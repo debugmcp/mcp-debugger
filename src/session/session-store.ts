@@ -422,6 +422,7 @@ export class SessionStore {
     const sessionName = name || `session-${sessionId.substring(0, 8)}`;
     
     // Validate language
+    // eslint-disable-next-line structure/language-branch -- validates the id against every DebugLanguage value; it singles no language out
     if (!Object.values(DebugLanguage).includes(language)) {
       throw new Error(`Language '${language}' is not supported.`);
     }

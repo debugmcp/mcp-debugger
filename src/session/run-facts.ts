@@ -19,6 +19,7 @@
  * belong to the root's row and not to the record: the root's id and the run
  * directory the tree's one worker logs into.
  */
+import type { DebugLanguage } from '@debugmcp/shared';
 import { proxyLogPathFor } from '../proxy/session-log-layout.js';
 import type { ManagedSession, Run } from './session-store.js';
 
@@ -90,16 +91,18 @@ export function rootOfTree<T extends TreeNode>(session: T, get: (sessionId: stri
  * invoked `debugpy.listen`, not reliably by the attach request alone.
  */
 export function detectChildDebuggingOptOut(
-  language: string,
+  language: `${DebugLanguage}`,
   isAttach: boolean,
   transformedConfig: Readonly<Record<string, unknown>> | undefined,
   callerConfig?: Readonly<Record<string, unknown>>
 ): Run['childDebuggingOptedOut'] {
+  // eslint-disable-next-line structure/language-branch -- debugpy's opt-out key is subProcess; an opt-out key on the policy's childAdoption contract would remove it
   if (language === 'python' && !isAttach) {
     if (callerConfig?.subProcess === false || transformedConfig?.subProcess === false) {
       return 'subProcess: false';
     }
   }
+  // eslint-disable-next-line structure/language-branch -- js-debug's opt-out key is autoAttachChildProcesses, off by default on attach; the same childAdoption opt-out key would remove it
   if (language === 'javascript') {
     if (callerConfig?.autoAttachChildProcesses === false) {
       return 'autoAttachChildProcesses: false';

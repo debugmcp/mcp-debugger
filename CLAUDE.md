@@ -127,11 +127,18 @@ npm run typecheck:tests -- --allow-improvement  # CI/Dependabot only (see the no
 # Both of the above. This is the exact command CI and pre-push run.
 npm run typecheck:all
 
-# Lint code
+# Lint code (includes the typed language-branch rule; see the note below)
 npm run lint
 
 # Fix linting issues automatically
 npm run lint:fix
+
+# Structure check (~7 s; CI runs it after the type-check): the contract ratchet against
+# tests/structure-baseline.json, and the comment on every language branch
+npm run structure:check
+npm run structure:update        # re-record a reduction or a rename (see the note below)
+npm run structure:update -- --accept-growth "<why>"  # accept growth, with its reason
+npm run structure:check -- --list  # print every member with its engines, every branch with its reason
 
 # Check for personal paths (pre-commit hook)
 npm run check:personal-paths
@@ -167,6 +174,64 @@ If the script refuses to read `tests/typecheck-baseline.json` at all (invalid JS
 wrong shape, a negative or non-integer count, a path outside the test trees), it exits 2
 and tells you to **delete the file first**: `--update` reads the baseline before writing
 one, so a corrupt file blocks its own repair.
+
+Two kinds of structural debt are guarded, each by the tool that is the authority for its facts: the adapter contract and language branches.
+
+**The adapter contract: `scripts/check-structure.mjs`** (`structure:check`, a CI step after the type-check). It counts two measures:
+- `AdapterPolicy` members, read from the type checker's view of the type, plus the optional fields of what a zero-argument member returns;
+- the members only one engine's policy uses, read from the engines' real policy objects (loaded from source with esbuild), with each descriptor getter called and its result read on darwin, linux and win32 in turn.
+
+Each check reports one of four results:
+- **Growth** fails, and is the only result called debt. It names the new items and says what to do instead. `structure:update` refuses growth. Only `--accept-growth "<why>"` records it, writing each accepted item and the reason into the baseline so the PR's diff shows both. Use it only when the growth is unavoidable.
+- **A reduction** fails as progress: run `npm run structure:update` and commit `tests/structure-baseline.json` in the same PR.
+- **A rename with an unchanged total** passes with a notice that nothing grew. Re-record to keep the item lists current.
+- **An analysis that cannot be done** exits 2: a source that does not parse or type-check, a policy that cannot be loaded or throws, an anchor that has moved. A corrupt baseline is also refused: restore it from main, since `--update` needs the old counts to know what grew.
+
+It does not see a placeholder: a required member that other engines fill with a no-op or a stub counts as used by all of them (issue #1356). It also does not see a value captured from `process.platform` when a module loads, because only getters are re-run per platform.
+
+**Language branches: the lint rule `structure/language-branch`** (`scripts/eslint-plugin-structure.mjs`, run by `npm run lint` on `src/` and `packages/shared/src/`, except the policy files listed by path in `languageBranchExempt` in the root `eslint.config.js`). It reads types. It reports these when an operand has the language type (`DebugLanguage`, found where it is declared, or a union of its values as string literals such as `` `${DebugLanguage}` ``):
+- a comparison or `case` against one specific language;
+- a membership test (`includes`, `has`, `indexOf`, `in`);
+- an index.
+
+Membership is also caught when the method is named by a string-literal key (`list['includes']`).
+
+**The rule's boundary:**
+- It recognises an operand whose type is the language type (the enum, one of its members, or a union of its values as string literals), a nullable form of it, an intersection one of whose parts is it, or a type parameter constrained to one of these. A union counts only when every member of it is a language value (`null` and `undefined` aside): a union that mixes the language type with another type, such as `DebugLanguage | number`, is not recognised.
+- A language widened or carried into another type is not recognised: a plain `string` (a parameter, a cast, `AdapterPolicy.name`), a mapped or a conditional type. It is invisible to the rule until it is typed: give it `DebugLanguage` or `` `${DebugLanguage}` ``.
+- A branch form outside the rule's list is not reported, for example a membership test through a function (`Reflect.has(table, language)`).
+- The rule counts places, not the languages a place names: a language added to an already-commented list needs no new comment.
+
+A branch that stays carries, on the line directly above it, exactly `// eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>`. Those comments are the ratchet, and there is no baseline.
+
+**No comment can silence the check.** An ESLint directive can switch any rule off, so the policy is enforced by `structure:check`, not by the lint run.
+
+**How `structure:check` finds the sites.** It runs ESLint itself:
+- with the root `eslint.config.js` named explicitly (`overrideConfigFile`);
+- over the files the `lint` script lints, read from `package.json`;
+- with only this rule on and inline configuration ignored (`allowInlineConfig: false`).
+
+That lists every site, whatever the comments say. The `lint` script pins the same file with `--config eslint.config.js`, so neither entry point looks a configuration up from a file's directory, and a nested `eslint.config.*` changes neither.
+
+**When it fails.** Each failure names the file, the line and the form the comment must take:
+- a site whose line above has no comment token of exactly that form. The comment is read by the parser ESLint uses (template text and a `//` inside a block comment are not comments) and by ESLint's own directive parser;
+- a reason shorter than 4 words or 24 characters (a sentence, not a token);
+- two sites on one line;
+- a file of the scope that is not linted with the rule on as an error in the configuration ESLint resolves for it: the guard's scope was narrowed. The scope is every source file of the TypeScript program under `src/` and `packages/shared/src/` (whatever its extension; declaration files and anything under a `node_modules` directory aside), except the files listed by path in `languageBranchExempt`. A file becomes exempt only by being added to that list, never by its name. A listed path that is no file of the program fails too.
+
+**What is left to other checks:**
+- a lint script it cannot read, one that does not pin the configuration, or an ESLint run that fails, exits 2;
+- `npm run lint` still has to pass, so the comment really is what suppresses the report;
+- a stale comment is an error there (`reportUnusedDisableDirectives`).
+
+**What the guard is, and exactly what it checks:**
+- **The guard.** It exists so that structural debt is not added unnoticed. It is not a security boundary. Its own files (the root `eslint.config.js`, `scripts/check-structure.mjs`, `scripts/eslint-plugin-structure.mjs`, `tests/structure-baseline.json`) are the guard, and a change to one of them is reviewed as a change to the guard.
+- **Sites.** A site is what the rule reports when ESLint runs with inline configuration ignored, within the rule's boundary above. What lies outside that boundary is not promised.
+- **Scope.** Every source file of the TypeScript program under `src/` and `packages/shared/src/` is linted with the rule on, except the files listed by path in the configuration. Declaration files and anything under a `node_modules` directory are not source files of the scope.
+- **Comments.** Every site carries its own directive with a reason. No comment, no nested configuration and no ignore file removes a site from the list.
+- **The audited result** is `npm run lint` and `npm run structure:check`. A bare `npx eslint <file>` run from a subdirectory looks its configuration up from there, and can differ.
+
+**A session's state is not guarded here in any form:** a direct assignment, a call of the store's setter, or a new call of the state gate. That is tracked in #1362.
 
 ### Docker
 
@@ -246,6 +311,7 @@ The codebase follows a **layered architecture with dependency injection** and **
      - `execution/execution-controller.ts` (`ExecutionController`): stepping (table-driven over `STEP_KINDS`), continue, pause, thread list, `waitForStop`; `execution/session-state-wait.ts` (`waitForSessionState`): the one level-triggered wait on a session's state — it re-reads the state in a microtask after each change (`OperationsContext.onStateChange`, fed by `_updateSessionState`), so an entry stop the core auto-continues within one call stack is never reported (issue #849)
      - `inspection/stop-anchor.ts` (`selectStopAnchor`: the one verdict on which thread a stop is anchored on, shared by the attach controller and the frame-anchor resolver — a `pause` reported on a thread with no program frame moves to the first sibling whose stack reaches the program and says so; breakpoint/step/exception/entry stops never move; issues #904/#898), `inspection/stop-location.ts` (`describeStopLocation`: the one landing read behind the pause, step, wait_for_stop, attach and launch answers — a `start_debugging`/`restart_debugging` that is paused when it answers reads it too, issue #951 — `location`, and `threadId`/`note` when the answer is anchored off the reported thread or no frame is program code; the landing also carries its resolver read internally as `StopLanding.stackResult`, which `inspection/stop-snapshot.ts` (`composeStopSnapshot`, issue #982) turns into the bounded `snapshot` — exception from the redacted stop record, top ≤3 frames, locals via `extractLocalsFromResolved` under `snapshotLocalsLimits` and the `snapshotLocalsTimeoutMs` tunable — that every PAUSED arrival answer carries (entry stops, dry runs, pending answers and the pause "Already paused" fast path carry none; `DEBUG_MCP_NO_SNAPSHOT` opts out, explicit variable-access mode withholds locals); the handlers hoist the landing fields and the snapshot through `handlers/shared.ts` `hoistStopLanding` — attach included (issue #982 parity) — which also reads the line context and the stale-build sentence and dedupes the snapshot out of the embedded `data`), `inspection/expression-evaluator.ts` (`ExpressionEvaluator`), `jvm/redefine-classes-controller.ts` (`RedefineClassesController`), `mirror/mirror-controller.ts` (`MirrorController`)
    - Collaborators see the facade through `OperationsContext` (`operations-context.ts`), whose members are late-bound arrows and getters — never captured references — so reassigning a facade method or writing a tunable on a live instance is visible to them; each takes the narrowest `Pick<>` slice it uses. Collaborator-to-collaborator dependencies are constructor arguments (`DebugLauncher(ctx, proxyLauncher, breakpoints, inFlight)`, `AttachController(ctx, proxyLauncher, breakpoints, pauseCoordinator, inFlight)`) held as captured instance references: their methods resolve at call time, so `vi.spyOn(internals(ops).proxyLauncher, 'start')` intercepts, but reassigning a collaborator field after construction is not observed. The facade owns one shared `InFlightGuard` (`in-flight-guard.ts`, issue #711) that the launcher and the attach controller both take: `startDebugging`, `restartDebugging`, `attachToProcess` and `detachFromProcess` each claim the session before their first await and release it in `finally`, so one launch-shaped call per session at a time; `restartDebugging` replays through the launcher's private `launch()` under its own claim, never through the facade's `startDebugging`. The guard also holds the session's ending in flight (issue #1325): `close_debug_session` goes through the facade's `closeDebugSession` → `AttachController.closeSession`, and a close or a plain detach that arrives while another close or detach of the session is in flight joins it (`InFlightGuard.runEnding`/`ending`), and no second `disconnect` goes out after a confirmed release, also after a detach whose cleanup failed once its release was confirmed (the detach's record keeps the release; the joined close passes a confirmed one, `released` or `program-ended`, to `closeSessionReporting` as `releaseSent` and stops the worker itself; after a detach whose release was not confirmed, which may never have reached the adapter, or that failed before its release, the close sends its own, as one that joined nothing does); a terminating detach is refused instead. While an ending is in flight `InFlightGuard.tryAcquire` refuses every launch, restart or attach, whoever holds the claim ("This session is being closed …"), so an attach that was in flight when the close came and answers meanwhile lets nothing in under it. The close also claims the session when nothing holds it, and is itself never refused: with a launch-shaped call in flight it goes ahead unclaimed. The server's exit and the idle policy call `closeSessionReporting` directly, outside the join. Shared per-request DAP helpers live in `dap-request-helpers.ts`
+   - Session state has one gate, `SessionManagerCore._updateSessionState`, and every call of it names its site and event (`{ site, event, facts? }`, paired by the compiler through `EVENT_OF_SITE`). `src/session/machine/` holds the transition table (`transition-table.ts`) and its shadow check (`shadow.ts`), which judges each write against the table and records a verdict without refusing anything (`MCP_STATE_SHADOW`: `record` by default, `strict` in the unit project, `off`). See `docs/architecture/session-state-machine.md` for the verdicts, the `legacy`/`future` marks, and how to add a site, an event or a row
    - Coordinates ProxyManager instances (one per session)
    - Handles breakpoint management and queuing
    - The session tree (issue #1081, `docs/architecture/session-tree.md`): a child the adapter reports (debugpy and js-debug; on by default for launches; an attach injects no bootloader into the target for processes it starts afterwards by default; enabling `adapterConfig: { autoAttachChildProcesses: true }` on the attach makes later children load a file from this server through `NODE_OPTIONS` and wait at startup for the debugger; they can fail if the file is unavailable, start late if forks outpace attaches, or remain waiting if forked during detach (#1286), `dapLaunchArgs: { subProcess: false }` or `{ autoAttachChildProcesses: false }` opts a launch out, an explicit `adapterConfig: { autoAttachChildProcesses: false }` keeps the default for future children) is adopted by `SessionManagerCore.adoptReportedChild` as a session of its own — `parentSessionId`, the parent's language and breakpoints, a child proxy view over the parent's worker wired with the same handlers — under the per-tree cap of `child-session-cap.ts` (`DEBUG_MCP_MAX_CHILD_SESSIONS`, default 32, `0` off; beyond it the child is released); `closeSession` closes a subtree deepest first, a root that ends with live children defers its worker's reap until the last ends (`stopOrDeferWorker`), and the launch-shaped tools and the mirror refuse a child id by name (`handlers/shared.ts` `childSessionRefusal`). The tree-aware wait: `ExecutionController.waitForStop` runs on `waitForSubtreeSettle` (`execution/session-state-wait.ts`, the `waitForSettle` primitive shared with `waitForSessionState`) over the core's subtree listeners (`onSubtreeStateChange`, fired for a session and each ancestor on every transition and removal) and `selectSettledInTree` (`execution/tree-settle.ts`, the four-rule read: the session itself when paused or errored, else the first paused or errored descendant depth first in adoption order, else the session itself when ended, else keep waiting; `describeTreeAnswer` builds `children`/`childrenReleased`; `describeReleasedChildren` words what the number means from the causes recorded with it, and every launch, restart and wait message that carries the number ends with that sentence, issue #1137). A descendant's user-visible stop is counted on every ancestor (`ManagedSession.descendantStops`, per run), so the end summary of a session whose tree stopped does not say it hit nothing (`summarizeProgramEnd`, issue #1128). The answer fields: `sessionId` (the selected session; set by the wait handler in `handlers/execution-tools.ts`), `children`/`childrenReleased`/`childrenClosed` (hoisted beside `pending` by `handlers/shared.ts` `hoistTreeFields` on the wait, launch, restart and detach answers; `get_output` on a session with descendants carries `children` too, from `SessionManagerCore.treeChildrenOf`, because a logpoint's line is on the session of the process that hit it, issue #1212) and `processEnded`/`released` (spread by the `close_debug_session` handler from the `closeSessionReporting` outcome — the close outcome it answers from, `childrenClosed` included); `releaseDescendants` is the detach cascade (children detached deepest first with `terminateDebuggee: false`, their rows kept as `stopped` with `programEnd.data.released`, then the parent). How a tree was started is one record, `Run` (`session.run`, `src/session/session-store.ts`): launch or attach, the attach target's locality, the transformed launch and the replayable request, the exception arming, the debugger-off decision, the start's notes and toolchain verdict, what the attach left in its target (`attachFootprint`, issue #1261), and per-run step-filter hints already delivered (`deliveredStepFilterHints`, issue #1328; reset in `ProxyLauncher.start` on each launch, attach or replayed restart, and kept across a hot restart because the same run goes on and the hint was already given in it). The root owns it and adoption hands it to each child by reference (`child.run = parent.run`), so a reader holding any session of the tree reads the same object; the launcher, the proxy launcher and the attach controller write its start facts (with per-run runtime observations recorded in place by the core, breakpoint verification, and `ExecutionController` when a returned stop answer carries a step-in filter hint), and the server layer reads it through the view `runFactsOf` (`src/session/run-facts.ts`), which also gives the root's id and the worker's one log path
