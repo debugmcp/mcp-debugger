@@ -1926,7 +1926,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         handlers['stopped']?.();
         await vi.advanceTimersByTimeAsync(10);  // into the held stack read
-        session.state = SessionState.STOPPED;   // the core, with no event left to deliver
+        setSessionStateForTest(session, SessionState.STOPPED);   // the core, with no event left to deliver
         releaseStack([{ file: '/app/main.py', line: 42, column: 5 }]);
 
         const result = await promise;

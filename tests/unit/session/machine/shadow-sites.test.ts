@@ -14,12 +14,17 @@
  * - an assignment to `.state` on any receiver but `this` (the store's own
  *   write, in session-store.ts, aside).
  * What a scan of names cannot see: a write through an alias (a method taken
- * off its object and called later), a computed key (`{ ['state']: … }`), an
- * object spread or `Object.assign` from a variable, and anything outside
- * src/session (except rollback calls). ManagedSession.state is readonly, so
- * the compiler rejects direct writes, including computed keys. Assertions,
- * Object.assign, partial-update literals, the store setter and any remain
- * limits of readonly; see the property comment and the state-machine docs.
+ * off its object and called later, the rollback function imported under
+ * another name or passed as a value), an update literal whose key is a string
+ * or computed (`{ 'state': … }`, `{ ['state']: … }`), an object spread or
+ * `Object.assign`, a write by key (`Reflect.set`, `Object.defineProperty`, a
+ * generic helper), and anything outside src/session (except rollback calls
+ * by name).
+ * Beside it, the compiler: ManagedSession.state is readonly, so an assignment
+ * whose target is `state` on a managed session does not compile, with a
+ * computed member access (`session['state'] = …`) included. That is all
+ * readonly checks; see the property comment and the state-machine docs for
+ * the kinds of write that still compile.
  */
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
@@ -55,7 +60,7 @@ const EXPECTED: Array<{ file: string; site: string; kind: Kind; events: string[]
   { file: 'execution/execution-controller.ts', site: 'step.failed', kind: 'gate', events: ['resume-failed', 'answer-failed'] }, // -> ERROR, before or after the step landed
   { file: 'execution/execution-controller.ts', site: 'executeStep.sent', kind: 'gate', events: ['resume'] }, // PAUSED -> RUNNING, the step request goes out
   { file: 'execution/execution-controller.ts', site: 'executeStep.refused', kind: 'gate', events: ['resume-refused'] }, // -> PAUSED, the adapter refused, no continued
-  { file: 'execution/execution-controller.ts', site: 'executeStep.refused-unrecorded', kind: 'direct', events: ['resume-refused'] }, // -> PAUSED by assignment, no stop recorded
+  { file: 'execution/execution-controller.ts', site: 'executeStep.refused-unrecorded', kind: 'direct', events: ['resume-refused'] }, // -> PAUSED by the store's rollback function, no stop recorded
   { file: 'execution/execution-controller.ts', site: 'executeStep.failed', kind: 'gate', events: ['resume-failed'] }, // -> ERROR, the step request failed otherwise
   { file: 'execution/execution-controller.ts', site: 'continue.sent', kind: 'gate', events: ['resume', 'resume-unseen'] }, // PAUSED -> RUNNING, the caller's or the core's own
   { file: 'execution/execution-controller.ts', site: 'continue.rejected', kind: 'gate', events: ['resume-refused', 'resume-unanswered', 'resume-unseen-failed'] }, // -> PAUSED unless terminal

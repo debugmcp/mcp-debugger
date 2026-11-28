@@ -278,11 +278,19 @@ export interface Run {
 
 export interface ManagedSession extends DebugSessionInfo {
   /**
-   * Written only by this module; callers use the state gate (#1362).
-   * TypeScript readonly rejects direct writes, but still permits an assignment
-   * through an `as` assertion, Object.assign, a partial-update literal passed
-   * to a function, a call to the store's setter, and a write through any.
-   * This is a compile-time guarantee, not runtime immutability.
+   * In shipped code, written only by this module; callers use the state
+   * gate (#1362). Tests set it through one helper.
+   * What `readonly` checks is one thing: an assignment whose target is
+   * `state` read off an expression typed ManagedSession (or the public
+   * DebugSessionInfo) does not compile. It checks nothing else, and it is
+   * not runtime immutability. Every other kind of write still compiles: a
+   * cast or `any`; a write by key through a runtime API or a generic helper
+   * (Object.assign, Reflect.set, Object.defineProperty, a function that
+   * assigns `o[k]` for a `K extends keyof T`); an update object handed to a
+   * function that applies it; a call of the store's setter; and, with
+   * nothing to search for, a write through a reference whose own type
+   * declares `state` mutable (a hand-written `{ state: SessionState }`),
+   * because TypeScript assigns a read-only object to such a type silently.
    */
   readonly state: SessionState;
   /**

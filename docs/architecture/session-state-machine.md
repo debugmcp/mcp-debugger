@@ -17,30 +17,63 @@ check.
 
 ## Read-only state
 
-`ManagedSession.state` is `readonly`; `DebugSessionInfo.state` is unchanged.
-The compiler rejects a plain assignment, a string-index write, a write through a
-constant key, a non-null assignment target, a destructuring target, a logical
-assignment (`||=`), and a `for … of` target. The compile-only contract in
+`ManagedSession.state` is `readonly`, and so is `state` on the public
+`DebugSessionInfo` it extends. On a managed session the compiler rejects a plain
+assignment, a string-index write, a write through a constant key, a non-null
+assignment target, a destructuring target, a logical assignment (`||=`), and a
+`for … of` target; on the public type it rejects the plain assignment. The
+compile-only contract in
 [`tests/typecheck/managed-session-state.ts`](../../tests/typecheck/managed-session-state.ts)
-pins all seven with `@ts-expect-error`: removing `readonly` makes each directive
-unused and fails the test type check.
+pins each with `@ts-expect-error`: removing either `readonly` makes its
+directives unused and fails the test type check.
 
-This is a compile-time guarantee with five limits: TypeScript still accepts an
-assignment through an `as` assertion, `Object.assign`, a partial-update literal
-handed to a function, a call of the store's setter, and a write through `any`.
-It does not provide runtime immutability or close those routes in this stage.
+What `readonly` checks is one thing: an assignment whose target is `state` read
+off an expression typed `ManagedSession` or `DebugSessionInfo` does not compile.
+It checks nothing else, and it is not runtime immutability. The kinds of write
+that still compile, each with examples and none as a complete list:
 
-Only [`session-store.ts`](../../src/session/session-store.ts) casts away readonly
-in shipped code. `SessionStore.updateState` performs the gate's write. Its exported
+- the type set aside in the source: an `as` assertion, `any`;
+- a write by key through a runtime API or a generic helper: `Object.assign`,
+  `Reflect.set`, `Object.defineProperty`, a function that assigns `o[k]` for a
+  `K extends keyof T`;
+- an update object handed to a function that applies it;
+- a call of the store's setter;
+- a mutable alias, which needs no cast and so leaves nothing to search for:
+  TypeScript assigns a read-only object to any type that declares the same
+  property mutable, so a session handed to a parameter or a variable typed
+  `{ state: SessionState }` can be written through it. The types shipped code
+  itself declares for a slice of a session (`DebuggerOffView`,
+  `SettleCandidate`) and the public type declare `state` read-only, so the
+  route needs a new type that declares it mutable. The compile-only file holds
+  this case as code that must keep compiling, so the day the compiler closes
+  it, the type check says so.
+
+None of these is closed in this stage. What still sees such a write is the
+source scan described below, which reads names and not types: inside
+`src/session` it fails on any of them that is spelled as an assignment to
+`.state`, on whatever type, and on an update literal with a `state` key handed
+to the store. It does not see a write by key (`Object.assign`, `Reflect.set`,
+`Object.defineProperty`, a generic helper), an update literal whose `state` key
+is quoted or computed, an update object built elsewhere, or anything outside
+`src/session`.
+
+The two writes in shipped code are in
+[`session-store.ts`](../../src/session/session-store.ts), each through a cast
+local to that module. `SessionStore.updateState` performs the gate's write. Its exported
 `rollbackRefusedStepWithoutStop` preserves the existing plain write for a refused
 step with no recorded stop, where the gate's `lastStop` invariant would reject it.
 `ExecutionController.executeStep` is its only caller; its shadow `note` stays beside
 the call. Issue #1362 removes this exception. The source scan counts 29 gate calls
-and this one rollback call, and rejects a second caller across `src/` and
-`packages/*/src`. Tests use one helper,
-[`setSessionStateForTest`](../../tests/test-utils/helpers/session-state.ts), for
-their plain setup writes; that helper holds the test-only cast and runs no gate,
-shadow, timestamp update or listeners.
+and this one rollback call, and fails on a second call of that name, direct or
+through a namespace import, anywhere in `src/` and `packages/*/src`. It does not
+see the function imported under another name or passed as a value, and nothing
+checks that the store exports no second writer: that the store is the one
+module that writes the state is a rule for review, not a test. Tests set a
+managed session's state through one helper,
+[`setSessionStateForTest`](../../tests/test-utils/helpers/session-state.ts),
+which holds the test-only cast and runs no gate, shadow, timestamp update or
+listeners; a fake with a type of its own is a plain object and is written
+directly.
 
 ## The table
 
