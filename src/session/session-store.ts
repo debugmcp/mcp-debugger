@@ -278,8 +278,9 @@ export interface Run {
 
 export interface ManagedSession extends DebugSessionInfo {
   /**
-   * In shipped code, written only by this module; callers use the state
-   * gate (#1362). Tests set it through one helper.
+   * In shipped code, written only by this module: callers go through the
+   * state gate, and one of them through the rollback function below, which
+   * writes around it (#1362). Tests set it through one helper.
    * What `readonly` buys is pinned in tests/typecheck/managed-session-state.ts:
    * an assignment whose target is `state`, read off an expression typed
    * ManagedSession (or the public DebugSessionInfo), does not compile. It is

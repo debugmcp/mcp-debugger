@@ -197,8 +197,8 @@ It does not see a placeholder: a required member that other engines fill with a 
 Membership is also caught when the method is named by a string-literal key (`list['includes']`).
 
 **The rule's boundary:**
-- It recognises an operand whose type is the language type (the enum, one of its members, or a union of its values as string literals), a nullable form of it, an intersection one of whose parts is it, or a type parameter constrained to one of these. A union counts only when every member of it is a language value (`null` and `undefined` aside): a union that mixes the language type with another type, such as `DebugLanguage | number`, is not recognised.
-- A language widened or carried into another type is not recognised: a plain `string` (a parameter, a cast, `AdapterPolicy.name`), a mapped or a conditional type. It is invisible to the rule until it is typed: give it `DebugLanguage` or `` `${DebugLanguage}` ``.
+- It recognises an operand whose type is the language type (the enum, one of its members, or a union of its values as string literals), a nullable form of it, an intersection one of whose parts is it, or a type parameter constrained to one of these. A union counts only when every member of it is a language value (`null`, `undefined` and `void` aside): a union that mixes the language type with another type, such as `DebugLanguage | number`, is not recognised.
+- A language widened to a plain `string` is not recognised (a parameter, a cast, `AdapterPolicy.name`). It is invisible to the rule until it is typed: give it `DebugLanguage` or `` `${DebugLanguage}` ``. The rule reads the type the checker resolves for the operand, so a mapped or a conditional type counts when it resolves to the language type.
 - A branch form outside the rule's list is not reported, for example a membership test through a function (`Reflect.has(table, language)`).
 - The rule counts places, not the languages a place names: a language added to an already-commented list needs no new comment.
 

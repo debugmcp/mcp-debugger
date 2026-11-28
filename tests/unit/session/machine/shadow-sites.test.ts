@@ -15,8 +15,9 @@
  *   session-store.ts aside).
  * What a scan of names cannot see: a write through an alias (a method taken
  * off its object and called later, the rollback function imported under
- * another name or passed as a value), a compound or destructuring assignment
- * to `.state`, a `for … of` target, a computed member access
+ * another name or passed as a value), a call through a bracket access
+ * (`store['updateState'](…)`), a compound or destructuring assignment to
+ * `.state`, a non-null or `for … of` target, a computed member access
  * (`x['state'] = …`), an update literal whose key is a string or computed
  * (`{ 'state': … }`, `{ ['state']: … }`), an object spread or
  * `Object.assign`, a write by key (`Reflect.set`, `Object.defineProperty`, a

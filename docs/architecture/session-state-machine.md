@@ -56,11 +56,12 @@ source scan described below, which reads names and not types. Inside
 `src/session`, the store's own module aside, it fails on a plain `=` assignment
 to `.state` on any receiver but `this`, whatever the receiver's type, and on an
 update literal with a `state` key handed to the store. It does not see a
-compound or destructuring assignment, a `for … of` target or a computed member
-access (`x['state'] = …`): on a managed session those do not compile, but
-through a mutable alias or `any` they do. Nor does it see a write by key, an
-update literal whose `state` key is quoted or computed, an update object built
-elsewhere, or anything outside `src/session`.
+compound or destructuring assignment, a non-null or `for … of` target or a
+computed member access (`x['state'] = …`): on a managed session those do not
+compile, but through a mutable alias or `any` they do. Nor does it see a write
+by key, an update literal whose `state` key is quoted or computed, an update
+object built elsewhere, a call made through a bracket access (`store['updateState']`
+in place of `store.updateState`), or anything outside `src/session`.
 
 The two writes in shipped code are in
 [`session-store.ts`](../../src/session/session-store.ts), each through a cast
@@ -69,10 +70,11 @@ local to that module. `SessionStore.updateState` performs the gate's write. Its 
 step with no recorded stop, where the gate's `lastStop` invariant would reject it.
 `ExecutionController.executeStep` is its only caller; its shadow `note` stays beside
 the call. Issue #1362 removes this exception. The source scan counts 29 gate calls
-and this one rollback call, and fails on a second call of that name, direct or
-through a namespace import, anywhere in `src/` and `packages/*/src`. It does not
-see the function imported under another name or passed as a value, and nothing
-checks that the store exports no second writer: that the store is the one
+and this one rollback call, and fails on a second call of that name, bare or
+through a namespace's dot access, anywhere in `src/` and `packages/*/src`. It
+does not see the function imported under another name, passed as a value or
+called through a bracket access, and nothing checks that the store exports no
+second writer: that the store is the one
 module that writes the state is a rule for review, not a test. Tests set a
 managed session's state through one helper,
 [`setSessionStateForTest`](../../tests/test-utils/helpers/session-state.ts),
