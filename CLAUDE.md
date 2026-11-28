@@ -115,7 +115,7 @@ npm run test:e2e:smoke
 ### Code Quality
 
 ```bash
-# Type-check the shipped sources (src + packages/*/src, no build needed)
+# Type-check the shipped sources (src + packages/*/src) and the compile-only contracts in tests/typecheck; no build needed
 npm run typecheck
 
 # Type-check the tests against the per-file ratchet in tests/typecheck-baseline.json

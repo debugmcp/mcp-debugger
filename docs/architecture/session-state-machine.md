@@ -17,22 +17,25 @@ check.
 
 ## Read-only state
 
-`ManagedSession.state` is `readonly`, and so is `state` on the public
-`DebugSessionInfo` it extends. On a managed session the compiler rejects a plain
-assignment, a string-index write, a write through a constant key, a non-null
-assignment target, a destructuring target, a logical assignment (`||=`), and a
-`for … of` target; on the public type it rejects the plain assignment. The
-compile-only contract in
+`state` is `readonly` on `ManagedSession`, on the public `DebugSessionInfo` it
+extends, and on the two slices of a session that shipped code declares
+(`DebuggerOffView`, `SettleCandidate`).
+
+What that buys is what the compile-only contract in
 [`tests/typecheck/managed-session-state.ts`](../../tests/typecheck/managed-session-state.ts)
-pins each with `@ts-expect-error`: removing either `readonly` makes its
-directives unused and fails the test type check.
+pins with `@ts-expect-error`, one directive per form. On a managed session: a
+plain assignment, a string-index write, a write through a constant key, a
+non-null assignment target, a destructuring target, a logical assignment
+(`||=`) and a `for … of` target. On the public type and on each of the two
+slices: the plain assignment. Removing a `readonly` makes its directives
+unused. The file is compiled by `npm run typecheck`, which has no baseline, so
+that fails outright.
 
-What `readonly` checks is one thing: an assignment whose target is `state` read
-off an expression typed `ManagedSession` or `DebugSessionInfo` does not compile.
-It checks nothing else, and it is not runtime immutability. The kinds of write
-that still compile, each with examples and none as a complete list:
+It is not runtime immutability, and kinds of write are known that still
+compile. These are examples, not a complete list:
 
-- the type set aside in the source: an `as` assertion, `any`;
+- the type set aside in the source: an `as` assertion, `any`, a suppression
+  comment above the write;
 - a write by key through a runtime API or a generic helper: `Object.assign`,
   `Reflect.set`, `Object.defineProperty`, a function that assigns `o[k]` for a
   `K extends keyof T`;
@@ -41,21 +44,23 @@ that still compile, each with examples and none as a complete list:
 - a mutable alias, which needs no cast and so leaves nothing to search for:
   TypeScript assigns a read-only object to any type that declares the same
   property mutable, so a session handed to a parameter or a variable typed
-  `{ state: SessionState }` can be written through it. The types shipped code
-  itself declares for a slice of a session (`DebuggerOffView`,
-  `SettleCandidate`) and the public type declare `state` read-only, so the
-  route needs a new type that declares it mutable. The compile-only file holds
-  this case as code that must keep compiling, so the day the compiler closes
-  it, the type check says so.
+  `{ state: SessionState }` can be written through it. Measured when this was
+  written: the only types in shipped code that declare `state` mutable and that
+  a session fits without a cast were the store's own two cast literals, so the
+  route needs a new type. The compile-only file holds this case as code that
+  must keep compiling, so the day the compiler closes it, the type check says
+  so.
 
-None of these is closed in this stage. What still sees such a write is the
-source scan described below, which reads names and not types: inside
-`src/session` it fails on any of them that is spelled as an assignment to
-`.state`, on whatever type, and on an update literal with a `state` key handed
-to the store. It does not see a write by key (`Object.assign`, `Reflect.set`,
-`Object.defineProperty`, a generic helper), an update literal whose `state` key
-is quoted or computed, an update object built elsewhere, or anything outside
-`src/session`.
+None of these is closed in this stage. What can still see such a write is the
+source scan described below, which reads names and not types. Inside
+`src/session`, the store's own module aside, it fails on a plain `=` assignment
+to `.state` on any receiver but `this`, whatever the receiver's type, and on an
+update literal with a `state` key handed to the store. It does not see a
+compound or destructuring assignment, a `for … of` target or a computed member
+access (`x['state'] = …`): on a managed session those do not compile, but
+through a mutable alias or `any` they do. Nor does it see a write by key, an
+update literal whose `state` key is quoted or computed, an update object built
+elsewhere, or anything outside `src/session`.
 
 The two writes in shipped code are in
 [`session-store.ts`](../../src/session/session-store.ts), each through a cast

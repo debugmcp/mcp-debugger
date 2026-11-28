@@ -11,20 +11,21 @@
  * - a call of `updateState` or `_updateSessionState` on any receiver;
  * - a call of `rollbackRefusedStepWithoutStop` (across src/ and package sources);
  * - a call of `update` or `updateSession` whose object literal has a `state` key;
- * - an assignment to `.state` on any receiver but `this` (the store's own
- *   write, in session-store.ts, aside).
+ * - a plain `=` assignment to `.state` on any receiver but `this` (all of
+ *   session-store.ts aside).
  * What a scan of names cannot see: a write through an alias (a method taken
  * off its object and called later, the rollback function imported under
- * another name or passed as a value), an update literal whose key is a string
- * or computed (`{ 'state': … }`, `{ ['state']: … }`), an object spread or
+ * another name or passed as a value), a compound or destructuring assignment
+ * to `.state`, a `for … of` target, a computed member access
+ * (`x['state'] = …`), an update literal whose key is a string or computed
+ * (`{ 'state': … }`, `{ ['state']: … }`), an object spread or
  * `Object.assign`, a write by key (`Reflect.set`, `Object.defineProperty`, a
  * generic helper), and anything outside src/session (except rollback calls
  * by name).
- * Beside it, the compiler: ManagedSession.state is readonly, so an assignment
- * whose target is `state` on a managed session does not compile, with a
- * computed member access (`session['state'] = …`) included. That is all
- * readonly checks; see the property comment and the state-machine docs for
- * the kinds of write that still compile.
+ * Beside it, the compiler: `state` is readonly on a managed session, and
+ * tests/typecheck/managed-session-state.ts pins the assignment forms that
+ * therefore do not compile. See the property comment and the state-machine
+ * docs for kinds of write that still compile.
  */
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';

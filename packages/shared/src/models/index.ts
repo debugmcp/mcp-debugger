@@ -463,8 +463,8 @@ export interface DebugSessionInfo {
   language: DebugLanguage;
   name: string;
   /**
-   * Read-only in the type: a snapshot is read, and the live session behind
-   * it is written through the state gate alone (#1362).
+   * Read-only in the type: a snapshot is read. The server writes a live
+   * session's state in its session store (#1362).
    */
   readonly state: SessionState;
   createdAt: Date;

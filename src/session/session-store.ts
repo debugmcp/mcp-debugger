@@ -280,11 +280,12 @@ export interface ManagedSession extends DebugSessionInfo {
   /**
    * In shipped code, written only by this module; callers use the state
    * gate (#1362). Tests set it through one helper.
-   * What `readonly` checks is one thing: an assignment whose target is
-   * `state` read off an expression typed ManagedSession (or the public
-   * DebugSessionInfo) does not compile. It checks nothing else, and it is
-   * not runtime immutability. Every other kind of write still compiles: a
-   * cast or `any`; a write by key through a runtime API or a generic helper
+   * What `readonly` buys is pinned in tests/typecheck/managed-session-state.ts:
+   * an assignment whose target is `state`, read off an expression typed
+   * ManagedSession (or the public DebugSessionInfo), does not compile. It is
+   * not runtime immutability, and kinds of write are known that still
+   * compile (examples, not a complete list): a cast, `any` or a suppression
+   * comment; a write by key through a runtime API or a generic helper
    * (Object.assign, Reflect.set, Object.defineProperty, a function that
    * assigns `o[k]` for a `K extends keyof T`); an update object handed to a
    * function that applies it; a call of the store's setter; and, with

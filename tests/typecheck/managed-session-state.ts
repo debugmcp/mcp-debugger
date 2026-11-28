@@ -1,14 +1,17 @@
 import { SessionState } from '@debugmcp/shared';
 import type { DebugSessionInfo } from '@debugmcp/shared';
+import type { DebuggerOffView } from '../../src/session/debugger-off.js';
+import type { SettleCandidate } from '../../src/session/execution/tree-settle.js';
 import type { ManagedSession } from '../../src/session/session-store.js';
 
 /**
- * Compile-only contract, included by tsconfig.spec.json and never executed.
- * Removing readonly from ManagedSession makes the seven @ts-expect-error
- * directives of the first function fail (TS2578); removing it from
- * DebugSessionInfo makes the one in the second fail. Such an error is never
- * to be recorded in tests/typecheck-baseline.json: it says a guarantee is
- * gone, and a baseline that lists this file hides that.
+ * Compile-only contract, never executed. `npm run typecheck` compiles it
+ * (tsconfig.typecheck.json includes tests/typecheck), and that check has no
+ * baseline, so an unused directive here fails it outright; the tests' type
+ * check compiles it too. Removing readonly from ManagedSession makes the
+ * seven @ts-expect-error directives of the first function unused (TS2578),
+ * from DebugSessionInfo the one in the second, from DebuggerOffView or
+ * SettleCandidate its one in the third.
  */
 export function managedSessionStateIsReadonly(session: ManagedSession): void {
   // @ts-expect-error -- state is readonly: plain assignment
@@ -31,6 +34,13 @@ export function managedSessionStateIsReadonly(session: ManagedSession): void {
 export function publicSessionStateIsReadonly(info: DebugSessionInfo): void {
   // @ts-expect-error -- state is readonly on the public session type too
   info.state = SessionState.PAUSED;
+}
+
+export function sessionSlicesAreReadonly(view: DebuggerOffView, candidate: SettleCandidate): void {
+  // @ts-expect-error -- state is readonly on the debugger-off slice
+  view.state = SessionState.PAUSED;
+  // @ts-expect-error -- state is readonly on the settle candidate
+  candidate.state = SessionState.PAUSED;
 }
 
 /**
