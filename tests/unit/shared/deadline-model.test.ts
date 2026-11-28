@@ -20,9 +20,14 @@
  *   nominal end before a sleep's wake, the backstop before a later
  *   cancellation), and an outcome once decided is never rewritten.
  * - Every call into the primitive is an entry, and an entry observes the
- *   clock before it acts. A settlement is an entry when the work it settles
- *   is still pending.
+ *   clock before it acts. A settlement is an entry whether or not the
+ *   operation it settles is still pending: a late answer observes the whole
+ *   tree too.
  * - A sleep is answered by an observation after the one that started it.
+ * - A value is delivered to the caller as JavaScript delivers it: an object
+ *   whose `then` accessor throws rejects the caller's promise with what it
+ *   threw. The driver's values may carry such an accessor (driver code that
+ *   moves time, or throws), and the driver's sleeps may ask for NaN ms.
  *
  * The properties, as checked (P1 to P12 below):
  *
@@ -171,7 +176,8 @@ type Action =
   | { a: 'child'; node: number; cap?: number }
   | { a: 'dispose'; node: number }
   | { a: 'abortOutside' }
-  | { a: 'settle'; pick: number; ok: boolean }
+  | { a: 'settle'; pick: number; ok: boolean; value: SettleValue; by: number }
+  | { a: 'settleLate'; by: number; pick: number; ok: boolean; value: SettleValue; moves: number }
   | { a: 'fire'; which: 'armed' | 'stale'; pick: number; when: 'early' | 'onTime' | 'late'; frac: number }
   | { a: 'read'; node: number; what: 'expired' | 'remaining' | 'signal' }
   | { a: 'held'; pick: number }
@@ -179,11 +185,18 @@ type Action =
 
 type ActionName = Action['a'];
 
+/**
+ * What a fulfilled work's value is: a string, or an object whose `then`
+ * accessor (defined after the work is fulfilled, as a caller's object can
+ * be) moves the driver's time or throws when it is read.
+ */
+type SettleValue = 'plain' | 'movesTime' | 'throws';
+
 // Mostly small steps, so a run spends its time near the boundaries rather than after them.
 const SMALL_ADVANCES = [0, 0.4, 1, 3, 7, 12, 20, 30];
 const LARGE_ADVANCES = [49.6, 50, 99.6, 100, 250, 260, 400];
 const NESTED_ADVANCES = [0.5, 10, 60, 120, 260, 300, 400];
-const SLEEPS = [-3, 0, 5, 30, 49.6, 80, 400];
+const SLEEPS = [-3, 0, 5, 30, 49.6, 80, 400, Number.NaN];
 const CAPS: ReadonlyArray<number | undefined> = [undefined, -5, 0, 20, 60, 150, 10_000];
 
 function generate(r: Random, kind: ActionName, depth: number): Action {
@@ -211,7 +224,17 @@ function generate(r: Random, kind: ActionName, depth: number): Action {
     case 'abortOutside':
       return { a: 'abortOutside' };
     case 'settle':
-      return { a: 'settle', pick: r.int(1000), ok: r.chance(0.6) };
+      return { a: 'settle', pick: r.int(1000), ok: r.chance(0.6), value: settleValue(r), by: r.pick(NESTED_ADVANCES) };
+    case 'settleLate':
+      // Time passes with nobody entering, then work whose operation has already ended answers.
+      return {
+        a: 'settleLate',
+        by: r.pick(LARGE_ADVANCES),
+        pick: r.int(1000),
+        ok: r.chance(0.6),
+        value: settleValue(r),
+        moves: r.pick(NESTED_ADVANCES)
+      };
     case 'fire':
       return {
         a: 'fire',
@@ -227,6 +250,10 @@ function generate(r: Random, kind: ActionName, depth: number): Action {
     case 'listen':
       return { a: 'listen', node: r.int(1000), then: generateNested(r, depth + 1) };
   }
+}
+
+function settleValue(r: Random): SettleValue {
+  return r.weighted<SettleValue>([['plain', 6], ['movesTime', 3], ['throws', 2]]);
 }
 
 function generateNested(r: Random, depth: number): Action[] {
@@ -245,7 +272,7 @@ function generateNested(r: Random, depth: number): Action[] {
 function generateStep(r: Random, hasOutside: boolean): Action {
   const kind = r.weighted<ActionName>([
     ['advance', 14], ['sleep', 8], ['race', 6], ['request', 14], ['child', 6], ['dispose', 3],
-    ['abortOutside', hasOutside ? 2 : 0], ['settle', 12], ['fire', 10], ['read', 8], ['held', 6], ['listen', 6]
+    ['abortOutside', hasOutside ? 2 : 0], ['settle', 12], ['settleLate', 5], ['fire', 10], ['read', 8], ['held', 6], ['listen', 6]
   ]);
   return generate(r, kind, 0);
 }
@@ -389,14 +416,22 @@ class Spec {
     if (op.outcome.k === 'pending') this.decide(op, { k: 'error', e: error }, 'a synchronous throw from send');
   }
 
-  /** A settlement the deadline learns of; returns whether it was an entry (the work was still pending). */
-  settle(op: SOp, ok: boolean, payload: unknown, now: number): boolean {
-    if (op.outcome.k !== 'pending') return false;
+  /**
+   * A settlement the deadline learns of: an entry, whether or not its
+   * operation is still pending. `thrownOnResolve` is what a fulfilled
+   * value's `then` accessor throws when the caller's promise is resolved
+   * with it, which rejects that promise with it.
+   */
+  settle(op: SOp, ok: boolean, payload: unknown, now: number, thrownOnResolve?: Error): void {
     this.observe(now, `the settlement of ${op.kind}#${op.id}`);
     if (op.outcome.k === 'pending') {
-      this.decide(op, ok ? { k: 'value', v: payload } : { k: 'error', e: payload }, `the settlement of ${op.kind}#${op.id}`);
+      const outcome: Outcome = !ok
+        ? { k: 'error', e: payload }
+        : thrownOnResolve
+          ? { k: 'error', e: thrownOnResolve }
+          : { k: 'value', v: payload };
+      this.decide(op, outcome, `the settlement of ${op.kind}#${op.id}`);
     }
-    return true;
   }
 
   dispose(node: SNode, now: number): void {
@@ -651,11 +686,16 @@ class Run {
       case 'settle': {
         const open = this.ops.filter((op) => op.settleWork && !op.workSettled);
         if (open.length === 0) return;
-        const op = open[action.pick % open.length];
-        op.workSettled = true;
-        const payload = action.ok ? `answer#${op.id}` : new Error(`work#${op.id} failed`);
-        if (this.spec.settle(op.spec, action.ok, payload, this.now)) this.entered = true;
-        op.settleWork?.(action.ok, payload);
+        this.settleOne(open[action.pick % open.length], action.ok, action.value, action.by);
+        return;
+      }
+      case 'settleLate': {
+        this.now += action.by;
+        const open = this.ops.filter((op) => op.settleWork && !op.workSettled);
+        if (open.length === 0) return;
+        const late = open.filter((op) => op.spec.outcome.k !== 'pending');
+        const pool = late.length > 0 ? late : open;
+        this.settleOne(pool[action.pick % pool.length], action.ok, action.value, action.moves);
         return;
       }
       case 'fire': {
@@ -722,9 +762,28 @@ class Run {
     }
   }
 
+  /** Fulfil or reject one work; a fulfilled object gets its `then` accessor only after the work holds it. */
+  private settleOne(op: DOp, ok: boolean, value: SettleValue, by: number): void {
+    op.workSettled = true;
+    const thrown = new Error(`the then accessor of answer#${op.id} threw`);
+    const payload: unknown = !ok ? new Error(`work#${op.id} failed`) : value === 'plain' ? `answer#${op.id}` : { answer: op.id };
+    this.spec.settle(op.spec, ok, payload, this.now, ok && value === 'throws' ? thrown : undefined);
+    this.entered = true;
+    op.settleWork?.(ok, payload);
+    if (ok && value !== 'plain') {
+      Object.defineProperty(payload, 'then', {
+        get: () => {
+          if (value === 'throws') throw thrown;
+          this.now += by;
+          return undefined;
+        }
+      });
+    }
+  }
+
   async step(action: Action): Promise<void> {
     if (this.stopped) return;
-    this.trace.push(JSON.stringify(action));
+    this.trace.push(JSON.stringify(action, (_key, v: unknown) => (typeof v === 'number' && Number.isNaN(v) ? 'NaN' : v)));
     this.entered = false;
     this.spec.context = `step ${this.trace.length} (${action.a})`;
     try {
@@ -820,7 +879,7 @@ async function runSeed(seed: number): Promise<Result> {
     const held = run.ops.filter((op) => op.held).length;
     for (let i = 0; i < held && !run.stopped; i++) await run.step({ a: 'held', pick: i });
     while (!run.stopped && run.ops.some((op) => op.settleWork && !op.workSettled)) {
-      await run.step({ a: 'settle', pick: 0, ok: r.chance(0.5) });
+      await run.step({ a: 'settle', pick: 0, ok: r.chance(0.5), value: settleValue(r), by: r.pick(NESTED_ADVANCES) });
     }
     await run.step({ a: 'dispose', node: 0 });
     if (!run.stopped && run.timers.some((t) => t.state === 'armed')) {

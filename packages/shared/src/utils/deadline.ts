@@ -24,21 +24,53 @@
  *
  * The invariant. A root and every child made from it are one state machine
  * on one clock. Every way in (a method, a getter, `held()`, the settlement of
- * work it races or holds, its timer, `dispose`, an abort of the outside
- * signal) first reads the clock once and applies everything due at that
- * reading to the whole tree, in a fixed order: the nominal end before a
+ * work it races, holds or refused, its timer, `dispose`, an abort of the
+ * outside signal) first reads the clock once and applies everything due at
+ * that reading to the whole tree, in a fixed order: the nominal end before a
  * sleep's wake, the backstop before a later cancellation, and an outcome
- * once decided is never decided again. Applying runs none of the caller's
- * code. What would (aborting a signal runs its listeners inside the call) is
- * queued as it is decided, and the outermost entry delivers the queue in
- * order, reading the clock again after each delivery, then arms the one
- * timer for the earliest boundary still ahead and returns. So an outcome is
- * a function of the readings and the calls, and of nothing else: the timer
- * only makes the deadline read the clock when nobody else does, and one that
- * runs early, late, twice or after it was replaced changes nothing by itself.
+ * once decided is never decided again. A call refused for an invalid budget
+ * (`child(NaN)`, or a cap past the largest timer delay) throws its
+ * RangeError before it enters: it reads nothing and is not a way in. What
+ * an entry decides that would run code the deadline does not own (an abort,
+ * whose listeners run inside the call; resolving a caller's promise with a
+ * value, which looks up that value's `then`) is queued as it is decided, and
+ * the outermost entry delivers the queue in order, reading the clock again
+ * after each delivery, then arms the one timer for the earliest boundary
+ * still ahead and returns. So an outcome is a function of the readings and
+ * the calls, and of nothing else: the timer only makes the deadline read the
+ * clock when nobody else does, and one that runs early, late, twice or after
+ * it was replaced changes nothing by itself.
+ *
+ * The calls the deadline makes into code it does not own, and where each
+ * one happens:
+ *
+ * - the clock's `now`: the reading that starts every entry, and the ones an
+ *   entry takes after `send` returns or throws and after each delivery;
+ * - the clock's `setTimeout` and `clearTimeout`: when the outermost entry
+ *   arms or clears the one timer, after its deliveries; and once at a root's
+ *   creation, before anything is listening, to check the clock's contract;
+ * - `send`: inside the entry of `request`, which reads the clock again when
+ *   `send` returns or throws;
+ * - the `then` of what `send` returned, looked up by `Promise.resolve`
+ *   inside that entry, before that reading;
+ * - the `then` (and `constructor`) of the work given to `race`, looked up by
+ *   `Promise.resolve` before the entry;
+ * - the work's `then` method, called to attach the deadline's handlers
+ *   inside the entry, after its last reading: the platform's own for a
+ *   native promise;
+ * - listeners on `signal` and on a request's `abandoned`, through an abort:
+ *   a queued delivery;
+ * - the `then` of a value a `race` or `request` is answered with, looked up
+ *   when the caller's promise is resolved with it: a queued delivery.
+ *   Rejecting looks nothing up, so a rejection (with a DeadlineExpired, or
+ *   with the work's own error) is made where it is decided.
+ *
+ * Applying the step (`observe`, at every reading) calls none of these but
+ * the clock's `now`.
  *
  * Inside a callback the deadline invoked (a listener on `signal`, a `send`,
- * a listener on a request's `abandoned`), the state is already current: a
+ * a listener on a request's `abandoned`, the `then` accessor of a value it
+ * delivers), the state is already current: a
  * `request` there is admitted or refused on its own reading, `expired`,
  * `remaining()` and `held()` answer from it, a `dispose` is recorded at once.
  * Only the deliveries wait for that callback to return: `signal.aborted` and
@@ -75,7 +107,9 @@
  * first registration and refuses one that calls back inline, with a
  * TypeError from `deadline()` that leaves no timer armed and no listener
  * behind (a root born ended arms nothing, so it is not checked). A clock
- * that turns synchronous later is outside the contract.
+ * that turns synchronous later is outside the contract. A clock's `now`,
+ * `setTimeout` and `clearTimeout` must not call into a deadline they serve;
+ * what happens if one does is not defined.
  *
  * Details the contract settles:
  *
@@ -97,6 +131,7 @@
  *   ends with it.
  * - A child runs on its parent's clock, and its end is clamped to its
  *   parent's from one reading.
+ * - `sleep(ms)` takes a negative or NaN `ms` as zero.
  * - A sleep is answered by a reading after the one that started it, so a
  *   `sleep(0)` called on its own waits for the timer like any other sleep
  *   (one started inside a `send` is answered by that request's next reading).
@@ -136,7 +171,9 @@ export function invalidDeadlineBudget(budgetMs: unknown): string | undefined {
  * (monotonic within one process, unlike `Date.now()`) and uses the global
  * timers, both looked up at call time so a fake-timer test fakes them
  * together. Across IPC no time point travels: only `remaining()` does.
- * `setTimeout` must call back asynchronously (see the clock's contract).
+ * `setTimeout` must call back asynchronously (see the clock's contract), and
+ * none of the three methods may call into a deadline it serves: what happens
+ * if one does is not defined.
  */
 export interface MonotonicClock {
   now(): number;
@@ -485,7 +522,10 @@ class DeadlineImpl implements Deadline {
     const settling = Promise.resolve(work);
     return this.tree.enter(() => {
       if (this.ended !== undefined) {
-        settling.then(undefined, noop);
+        // Refused: the work is consumed either way, its value handed to no
+        // promise (so its `then` is not looked up), and its settlement is an
+        // entry like any other.
+        settling.then(() => this.tree.enter(noop), () => this.tree.enter(noop));
         return Promise.reject(this.reason);
       }
       return new Promise<T>((resolve, reject) => {
@@ -494,9 +534,12 @@ class DeadlineImpl implements Deadline {
         // A settlement is an entry: at or past the deadline, that reading has rejected the race first.
         settling.then(
           (value) => this.tree.enter(() => {
-            if (this.races.delete(race)) resolve(value);
+            // Accepted on this reading. Resolving with a caller's value looks
+            // up its `then`, which is the caller's code: a delivery.
+            if (this.races.delete(race)) this.tree.queue(() => resolve(value));
           }),
           (error: unknown) => this.tree.enter(() => {
+            // A rejection looks nothing up, so it is made here.
             if (this.races.delete(race)) reject(error);
           })
         );
@@ -540,7 +583,10 @@ class DeadlineImpl implements Deadline {
       // `send` may have taken time: what it ran past is applied before request returns.
       tree.observe();
       work.then(
-        (value) => tree.enter(() => settle(() => resolveOuter(value))),
+        // Accepted on the entry's reading; resolving with the caller's value
+        // looks up its `then` (the caller's code), so it is a delivery.
+        (value) => tree.enter(() => settle(() => tree.queue(() => resolveOuter(value)))),
+        // A rejection looks nothing up, so it is made in the entry.
         (error: unknown) => tree.enter(() => settle(() => rejectOuter(error)))
       );
       return outer;

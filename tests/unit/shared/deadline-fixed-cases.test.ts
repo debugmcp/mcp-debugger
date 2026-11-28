@@ -588,3 +588,97 @@ describe('what the state records, and the order it is delivered in', () => {
     expect(getEventListeners(outside.signal, 'abort')).toHaveLength(0);
   });
 });
+
+describe('a caller\'s values and late answers', () => {
+  /** An object a promise already holds, given a `then` accessor afterwards, as a caller's object can be. */
+  function heldWithAccessor(get: () => unknown): { value: Record<string, unknown>; fulfilled: Promise<Record<string, unknown>> } {
+    const value: Record<string, unknown> = {};
+    const fulfilled = Promise.resolve(value);
+    Object.defineProperty(value, 'then', { get });
+    return { value, fulfilled };
+  }
+
+  it.each(['race', 'request'] as const)('a %s answered with a value whose then accessor moves time keeps the answer, and the rest of the tree catches up', async (kind) => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const signal = d.signal;
+    const other = watch(d.request(never));
+    const { value, fulfilled } = heldWithAccessor(() => {
+      h.set(400);
+      return undefined;
+    });
+    const accepted = watch(kind === 'race' ? d.race(fulfilled) : d.request(() => fulfilled));
+    await flush();
+    const seen = { other: other.why, signal: signal.aborted, armed: h.dueTimes() };
+    d.dispose();
+    await flush();
+    expect(accepted).toMatchObject({ state: 'resolved', value });
+    expect(seen).toEqual({ other: 'backstop', signal: true, armed: [] });
+  });
+
+  it('a late answer for work whose request has ended is an entry: it takes an unrelated branch past its backstop', async () => {
+    const h = handClock();
+    const root = deadline(100, { clock: h.clock });
+    const child = root.child(20);
+    let answer!: (value: string) => void;
+    const onChild = watch(child.request(() => new Promise<string>((resolve) => { answer = resolve; })));
+    child.dispose();
+    await flush();
+    const onRoot = watch(root.request(never));
+    h.set(400);
+    answer('late');
+    await flush();
+    const state = { root: onRoot.why, child: onChild.why };
+    root.dispose();
+    expect(state).toEqual({ root: 'backstop', child: 'disposed' });
+  });
+
+  it('a late answer for a race refused at once is an entry too', async () => {
+    const h = handClock();
+    const root = deadline(100, { clock: h.clock });
+    const child = root.child(20);
+    child.dispose();
+    let answer!: (value: string) => void;
+    const refused = watch(child.race(new Promise<string>((resolve) => { answer = resolve; })));
+    const onRoot = watch(root.request(never));
+    h.set(400);
+    answer('late');
+    await flush();
+    const state = { refused: refused.why, root: onRoot.why };
+    root.dispose();
+    expect(state).toEqual({ refused: 'disposed', root: 'backstop' });
+  });
+
+  it('a sleep of NaN ms counts as zero: the next reading answers it', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const s = watch(d.sleep(Number.NaN));
+    void d.remaining();
+    await flush();
+    const value = s.value;
+    d.dispose();
+    expect(value).toBe('slept');
+  });
+
+  it('a refused race whose work holds a value with a throwing then accessor leaves no unhandled rejection', async () => {
+    const reported: unknown[] = [];
+    const onReported = (reason: unknown): void => {
+      reported.push(reason);
+    };
+    process.on('unhandledRejection', onReported);
+    try {
+      const { fulfilled } = heldWithAccessor(() => {
+        throw new Error('the then accessor of a value nobody receives ran');
+      });
+      const d = deadline(0);
+      const refusal = await d.race(fulfilled).then(() => undefined, (error: unknown) => error);
+      expect(refusal).toBeInstanceOf(DeadlineExpired);
+      // Let a rejection nobody handles be reported before the check.
+      await new Promise((resolve) => setImmediate(resolve));
+      d.dispose();
+    } finally {
+      process.off('unhandledRejection', onReported);
+    }
+    expect(reported).toEqual([]);
+  });
+});
