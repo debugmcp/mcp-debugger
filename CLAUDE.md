@@ -203,13 +203,27 @@ Membership is also caught when the method is named by a string-literal key (`lis
 
 A branch that stays carries, on the line directly above it, exactly `// eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>`. Those comments are the ratchet, and there is no baseline.
 
-**No comment can silence the check.** An ESLint directive can switch any rule off, so the policy is enforced by `structure:check`, not by the lint run. It runs ESLint with the repo's config, only this rule on, and inline configuration ignored (`allowInlineConfig: false`), which lists every site whatever the comments say. It fails, naming the file, the line and the form the comment must take, on:
-- a site without exactly that comment on the line above it;
+**No comment can silence the check.** An ESLint directive can switch any rule off, so the policy is enforced by `structure:check`, not by the lint run.
+
+**How `structure:check` finds the sites.** It runs ESLint itself:
+- with the root `eslint.config.js` named explicitly (`overrideConfigFile`);
+- over the files the `lint` script lints, read from `package.json`;
+- with only this rule on and inline configuration ignored (`allowInlineConfig: false`).
+
+That lists every site, whatever the comments say. The `lint` script pins the same file with `--config eslint.config.js`, so neither entry point looks a configuration up from a file's directory, and a nested `eslint.config.*` changes neither.
+
+**When it fails.** Each failure names the file, the line and the form the comment must take:
+- a site whose line above has no comment token of exactly that form. The comment is read by the parser ESLint uses (template text and a `//` inside a block comment are not comments) and by ESLint's own directive parser;
 - a reason shorter than 4 words or 24 characters (a sentence, not a token);
 - two sites on one line;
-- a comment with no branch under it.
+- a file of the minimum scope (every `.ts` file under `src/` and `packages/shared/src/` but the policy files) for which ESLint's resolved configuration does not have the rule on as an error: the guard's scope was narrowed.
 
-An ESLint run that fails, or finds no file the rule is on for, exits 2. `npm run lint` still has to pass, so the comment really is what suppresses the report, and a stale one is an error there too (`reportUnusedDisableDirectives`).
+**What is left to other checks:**
+- a lint script it cannot read, one that does not pin the configuration, or an ESLint run that fails, exits 2;
+- `npm run lint` still has to pass, so the comment really is what suppresses the report;
+- a stale comment is an error there (`reportUnusedDisableDirectives`).
+
+**What the guard is.** It exists so that structural debt cannot be added without anyone noticing; it is not a security boundary. Its own files (the root `eslint.config.js`, `scripts/check-structure.mjs`, `scripts/eslint-plugin-structure.mjs`, `tests/structure-baseline.json`) are the guard, and a change to one of them is reviewed as a change to the guard. What it promises is about everything else: no change to a product source file, and no new file elsewhere, hides a site from it.
 
 **A session's state is not guarded here in any form:** a direct assignment, a call of the store's setter, or a new call of the state gate. That is tracked in #1362.
 

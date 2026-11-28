@@ -29,8 +29,10 @@ import type { Measurement, MeasureId } from '../../../scripts/check-structure.mj
 const REPO = fileURLToPath(new URL('../../..', import.meta.url));
 
 const BASE: Record<string, string> = {
+  // A lint script of the shape the check reads, pinning the root configuration.
+  'package.json': JSON.stringify({ type: 'module', scripts: { lint: 'eslint --config eslint.config.js "src/**/*.ts" "packages/*/src/**/*.ts"' } }),
   // The repo's language rule and parser, wired the way eslint.config.js wires them.
-  'eslint.config.mjs': `import { createRequire } from 'module';
+  'eslint.config.js': `import { createRequire } from 'module';
 import structure from ${JSON.stringify(pathToFileURL(path.join(REPO, 'scripts/eslint-plugin-structure.mjs')).href)};
 const tseslint = createRequire(${JSON.stringify(path.join(REPO, 'package.json'))})('typescript-eslint');
 export default [
@@ -521,21 +523,22 @@ describe('language branches: every site has its own comment, and no comment can 
     expect(result.stdout).toContain('structure: language branches outside the policy files: 1, each with its own comment');
   });
 
+  const NO_COMMENT = 'the line above has no comment of exactly that form';
   it.each<[string, string, string]>([
-    ['no comment', SITE, `${BRANCHES}:3  comparison: the line above is not its comment`],
+    ['no comment', SITE, `${BRANCHES}:3  comparison: ${NO_COMMENT}`],
     ['a reason that is a token', `  // eslint-disable-next-line structure/language-branch -- legacy\n${SITE}`, 'the reason "legacy" is a token, not a sentence'],
-    ['a block comment of the same text', `  /* eslint-disable-next-line structure/language-branch -- ${REASON} */\n${SITE}`, `${BRANCHES}:4  comparison: the line above is not its comment`],
-    ['a comment two lines above', `${COMMENT}  const unrelated = 1;\n${SITE}  void unrelated;\n`, `${BRANCHES}:5  comparison: the line above is not its comment`],
+    ['a block comment of the same text', `  /* eslint-disable-next-line structure/language-branch -- ${REASON} */\n${SITE}`, `${BRANCHES}:4  comparison: ${NO_COMMENT}`],
+    ['a comment two lines above', `${COMMENT}  const unrelated = 1;\n${SITE}  void unrelated;\n`, `${BRANCHES}:5  comparison: ${NO_COMMENT}`],
+    ['a comment after code on the line above', `  void 0; // eslint-disable-next-line structure/language-branch -- ${REASON}\n${SITE}`, `${BRANCHES}:4  comparison: ${NO_COMMENT}`],
     ['two sites on one commented line', `${COMMENT}  if (language === DebugLanguage.PYTHON || language === DebugLanguage.RUBY) return true;\n`,
       `${BRANCHES}:4  comparison: shares its line with another branch`],
     ['a comment that names another rule as well',
       `  // eslint-disable-next-line structure/language-branch, @typescript-eslint/no-explicit-any -- ${REASON}\n${SITE}`,
-      `${BRANCHES}:4  comparison: the line above is not its comment`],
-    ['a comment whose branch is gone', `${COMMENT}  void language;\n`, `${BRANCHES}:3  a language-branch comment with no branch on the line below it`],
-    // The third review's ways of silencing the policy from inside a file: each now fails.
-    ['a bare /* eslint-disable */ at the top of the file', `/* eslint-disable */\n${SITE}`, `${BRANCHES}:4  comparison: the line above is not its comment`],
-    ['the rule switched off inline', `  /* eslint structure/language-branch: "off" */\n${SITE}`, `${BRANCHES}:4  comparison: the line above is not its comment`],
-    ['the rule set to warn inline', `  /* eslint structure/language-branch: "warn" */\n${SITE}`, `${BRANCHES}:4  comparison: the line above is not its comment`]
+      `${BRANCHES}:4  comparison: ${NO_COMMENT}`],
+    // The third review's ways of silencing the policy from inside a file: each fails.
+    ['a bare /* eslint-disable */ at the top of the file', `/* eslint-disable */\n${SITE}`, `${BRANCHES}:4  comparison: ${NO_COMMENT}`],
+    ['the rule switched off inline', `  /* eslint structure/language-branch: "off" */\n${SITE}`, `${BRANCHES}:4  comparison: ${NO_COMMENT}`],
+    ['the rule set to warn inline', `  /* eslint structure/language-branch: "warn" */\n${SITE}`, `${BRANCHES}:4  comparison: ${NO_COMMENT}`]
   ])('fails on %s, naming the file, the line and the form the comment must take', async (_name, body, says) => {
     const { result } = await recordedThen(branches(body));
     expect(result.code).toBe(1);
@@ -543,17 +546,60 @@ describe('language branches: every site has its own comment, and no comment can 
     expect(result.stderr).toContain('    // eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>');
   });
 
+  // The fourth review's bypasses: text that only looks like the directive, under a blanket disable
+  // that hides the site from the ordinary lint run.
+  const LOOKS_LIKE = `// eslint-disable-next-line structure/language-branch -- ${REASON}`;
+  const ADAPTER = 'packages/adapter-x/src/a.ts';
+  const adapterBlock = "  { files: ['packages/adapter-x/src/**/*.ts'], languageOptions: { parser: tseslint.parser, parserOptions: { project: './tsconfig.typecheck.json', tsconfigRootDir: import.meta.dirname } }, plugins: { structure }, rules: { 'structure/language-branch': ['error', { enumFile: import.meta.dirname + '/packages/shared/src/models/index.ts', enumName: 'DebugLanguage' }] } }";
+  it.each<[string, Edit, string]>([
+    ['template data posing as the directive', {
+      [BRANCHES]: `/* eslint-disable structure/language-branch */\nimport { DebugLanguage } from '@debugmcp/shared';\nexport function f(language: DebugLanguage): string {\n  return \`\n${LOOKS_LIKE}\n\${language === DebugLanguage.PYTHON}\n\`;\n}\n`
+    }, `${BRANCHES}:6  comparison: ${NO_COMMENT}`],
+    ['a // line inside a block comment posing as the directive', {
+      [BRANCHES]: `/* eslint-disable structure/language-branch */\nimport { DebugLanguage } from '@debugmcp/shared';\nexport function f(language: DebugLanguage): boolean {\n  /*\n  ${LOOKS_LIKE}\n  */ if (language === DebugLanguage.PYTHON) return true;\n  return false;\n}\n`
+    }, `${BRANCHES}:6  comparison: ${NO_COMMENT}`],
+    ['a nested eslint.config.js that turns the rule off for its directory', {
+      'src/server/eslint.config.js': "import root from '../../eslint.config.js';\nexport default [...root, { files: ['**/*.ts'], rules: { 'structure/language-branch': 'off' } }];\n",
+      ...branches(SITE)
+    }, `${BRANCHES}:3  comparison: ${NO_COMMENT}`],
+    ['the rule turned on for an adapter file, whose comment gives a one-character reason', {
+      'eslint.config.js': text => text.replace('\n];\n', `,\n${adapterBlock}\n];\n`),
+      [ADAPTER]: "import { DebugLanguage } from '@debugmcp/shared';\nexport function f(language: DebugLanguage): boolean {\n  // eslint-disable-next-line structure/language-branch -- x\n  return language === DebugLanguage.PYTHON;\n}\n"
+    }, `${ADAPTER}:4  comparison: the reason "x" is a token, not a sentence`],
+    ['an ignores entry that takes one core file out of the rule\'s block', {
+      'eslint.config.js': text => text.replace("ignores: ['packages/shared/src/interfaces/adapter-policy-*.ts'", "ignores: ['src/server/reads.ts', 'packages/shared/src/interfaces/adapter-policy-*.ts'"),
+      // A second core file, so that src/**/*.ts still matches one (otherwise ESLint, and lint, refuse).
+      'src/server/other.ts': 'export const other = 1;\n'
+    }, "src/server/reads.ts  "]
+  ])('fails on %s', async (_name, edit, says) => {
+    const { result } = await recordedThen(edit);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain(says);
+    if (says === 'src/server/reads.ts  ') expect(result.stderr).toContain("the guard's scope was narrowed");
+  });
+
+  it('passes directive-looking template data with no site under it: a stale comment is lint\'s to report, and this is not a comment', async () => {
+    const { result } = await recordedThen({ 'src/server/doc.ts': `export const doc = \`\n${LOOKS_LIKE}\n\`;\n` });
+    expect(result.code, result.stderr).toBe(0);
+  });
+
   it.each<[string, Edit, string]>([
     ['a core file the ESLint parser cannot place in the project', {
       'tsconfig.typecheck.json': text => text.replace('"include":["src/**/*","packages/*/src/**/*"]', '"include":["src/**/*","packages/*/src/**/*"],"exclude":["src/server/outside.ts"]'),
       'src/server/outside.ts': 'export const outside = 1;\n'
-    }, 'ESLint could not lint every core file'],
+    }, 'ESLint could not lint every file'],
     ['a config that does not turn the rule on', {
-      'eslint.config.mjs': text => text.replace("'structure/language-branch': ['error'", "'structure/language-branch': ['off'")
-    }, 'No core file has structure/language-branch on as an error'],
+      'eslint.config.js': text => text.replace("'structure/language-branch': ['error'", "'structure/language-branch': ['off'")
+    }, 'No file has structure/language-branch on as an error'],
     ['a rule that cannot find the language enum', {
-      'eslint.config.mjs': text => text.replace("/packages/shared/src/models/index.ts'", "/packages/shared/src/models/moved.ts'")
-    }, 'structure/language-branch could not run as configured']
+      'eslint.config.js': text => text.replace("/packages/shared/src/models/index.ts'", "/packages/shared/src/models/moved.ts'")
+    }, 'structure/language-branch could not run as configured'],
+    ['a lint script that does not pin the configuration', {
+      'package.json': text => text.replace('eslint --config eslint.config.js ', 'eslint ')
+    }, 'it does not pin the configuration with --config eslint.config.js'],
+    ['a lint script of a shape this check cannot read', {
+      'package.json': text => text.replace('eslint --config eslint.config.js ', 'eslint --config eslint.config.js --max-warnings 0 ')
+    }, 'it passes --max-warnings']
   ])('exits 2, never passes, on %s', async (_name, edit, says) => {
     const { result } = await recordedThen(edit);
     expect(result.code).toBe(2);

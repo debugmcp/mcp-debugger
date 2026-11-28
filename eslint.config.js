@@ -82,7 +82,9 @@ export default [
   //   // eslint-disable-next-line structure/language-branch -- <reason>
   // A stale one is an error here. A comment can switch this rule off, so `npm run
   // structure:check` runs it again with inline configuration ignored, and fails on any branch
-  // without exactly that comment above it.
+  // without exactly that comment above it, and on any file under src/ or packages/shared/src/
+  // (the policy files apart) this block does not cover. Both `npm run lint` and the check name
+  // this file explicitly, so no nested eslint.config.* is read.
   {
     files: ["src/**/*.ts", "packages/shared/src/**/*.ts"],
     ignores: [

@@ -13,10 +13,19 @@
  *   - which engine uses which member from the engines' real policy objects, loaded from source
  *     (esbuild, in memory) through the policy registry, with the descriptor getters called and
  *     their results read on every platform;
- *   - which places branch on a language from ESLint itself, run with the repo's config, only
- *     the rule `structure/language-branch` on, and inline configuration ignored, so no comment
- *     can take a site off the list. Each site must carry its own comment (see
- *     `checkBranchComments`); a site without one fails the check. There is no count to record.
+ *   - which places branch on a language from ESLint itself: the root eslint.config.js, named
+ *     explicitly, over the files the `lint` script lints, with only the rule
+ *     `structure/language-branch` on and inline configuration ignored, so no comment can take a
+ *     site off the list. Each site must carry its own comment, read as a comment token by the
+ *     parser ESLint uses and as a directive by ESLint's own directive parser
+ *     (`checkBranchComments`). Each file of the minimum scope must have the rule on, as ESLint
+ *     resolves its configuration. A failure of either fails the check; there is no count to record.
+ *
+ * What this guard is: it exists so that structural debt cannot be added without anyone noticing.
+ * It is not a security boundary. Its own files (the root eslint.config.js, this script, the
+ * plugin, the baseline) are the guard, and a change to one of them is reviewed as a change to the
+ * guard; what it promises is about everything else: no change to a product source file, and no
+ * new file elsewhere, hides a site from it.
  *
  * A session's state is not guarded here in any form (a direct assignment, a call of the store's
  * setter, a new call of the state gate); that is tracked in #1362.
@@ -34,10 +43,12 @@
  *              re-records it.
  *   (exit 2)   the analysis could not be done: a source that does not parse or type-check,
  *              a policy that could not be loaded or throws, an anchor that could not be
- *              resolved, a corrupt baseline, an ESLint run that failed or found no file the
+ *              resolved, a corrupt baseline, a lint script this check cannot read or that does
+ *              not pin eslint.config.js, an ESLint run that failed or found no file the
  *              language rule is on for.
- * A language branch without its own comment, or a comment with no branch under it, fails with
- * exit 1 in the default mode (the baseline modes do not run that check).
+ * A language branch without its own comment, or a file of the minimum scope without the rule,
+ * fails with exit 1 in the default mode (the baseline modes do not run that check). A stale
+ * comment is the lint run's to report (`reportUnusedDisableDirectives`).
  *
  * Modes:
  *   (default)                      compare the tree with tests/structure-baseline.json, and
@@ -47,8 +58,8 @@
  *   --list                         print every member and its users and every branch with its
  *                                  reason, then check as usual
  *
- * Exit codes: 0 clean (notices allowed), 1 growth, reduction or a branch without its comment,
- * 2 the check could not be run.
+ * Exit codes: 0 clean (notices allowed), 1 growth, reduction, a branch without its comment or a
+ * narrowed scope, 2 the check could not be run.
  */
 import fs from 'fs';
 import path from 'path';
@@ -629,12 +640,21 @@ export async function measure(root) {
 /** The lint rule whose sites must each carry their own comment. */
 const BRANCH_RULE = 'structure/language-branch';
 
-/** The one form that comment takes, on the line directly above the site. */
-const BRANCH_COMMENT = /^\s*\/\/ eslint-disable-next-line structure\/language-branch -- (.*)$/;
-const BRANCH_COMMENT_FORM = '// eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>';
+/**
+ * The one ESLint configuration. Both entry points name it, so neither looks one up from a file's
+ * directory and a nested config cannot change what either sees: the `lint` script passes
+ * `--config` with it (checked below), and the run here passes it as `overrideConfigFile`.
+ */
+const ESLINT_CONFIG = 'eslint.config.js';
 
-/** A line that looks like a comment for the rule, of whatever form: one with no site under it is stale. */
-const ANY_BRANCH_COMMENT = /^\s*\/\/\s*eslint-disable-next-line\b.*\bstructure\/language-branch\b/;
+/**
+ * The guard's minimum scope, stated once: every TypeScript file under the source roots except the
+ * policy files, which are where engine differences belong. The rule must be on as an error for
+ * each of them in the resolved configuration; it may be on for more.
+ */
+const POLICY_FILE = /^packages\/shared\/src\/interfaces\/(adapter-policy-[^/]+|[^/]+-policy-shared)\.ts$/;
+
+const BRANCH_COMMENT_FORM = '// eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>';
 
 /**
  * A reason must be a sentence, not a token. Every reason in the tree says what the branch is for
@@ -645,9 +665,57 @@ const REASON_MIN_WORDS = 4;
 const REASON_MIN_LENGTH = 24;
 
 /**
- * Every language branch in the core, as ESLint reports it with the repo's own config, only the
- * language rule on, and inline configuration ignored: no `eslint-disable` of any kind, and no
- * `/* eslint structure/language-branch: "off" *\/`, can take a site off this list.
+ * What the `lint` script lints, read from `package.json`: its patterns, and the configuration it
+ * pins. The audit lints the same patterns, so a site anywhere the ordinary lint has the rule on
+ * gets its comment checked. A script of any other shape is not read by guessing.
+ */
+function lintTargets(root) {
+  const unreadable = why => new StructureError(
+    `The lint script in package.json is not one this check can read (${why}), so it cannot audit what lint covers. ` +
+    `It must be: eslint --config ${ESLINT_CONFIG} "<pattern>" ...`
+  );
+  let script;
+  try {
+    script = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf-8')).scripts?.lint;
+  } catch (error) {
+    throw unreadable(describe(error));
+  }
+  if (typeof script !== 'string') throw unreadable('there is no lint script');
+  const words = [...script.matchAll(/"([^"]*)"|(\S+)/g)].map(match => match[1] ?? match[2]);
+  if (words[0] !== 'eslint') throw unreadable(`it does not run eslint: ${script}`);
+  let config;
+  const patterns = [];
+  for (let i = 1; i < words.length; i++) {
+    if (words[i] === '--config' || words[i] === '-c') config = words[++i];
+    else if (words[i].startsWith('--config=')) config = words[i].slice('--config='.length);
+    else if (words[i].startsWith('-')) throw unreadable(`it passes ${words[i]}`);
+    else patterns.push(words[i]);
+  }
+  if (config !== ESLINT_CONFIG) {
+    throw unreadable(`it does not pin the configuration with --config ${ESLINT_CONFIG}, so lint and this check could resolve different ones`);
+  }
+  if (patterns.length === 0) throw unreadable('it names no files');
+  return patterns;
+}
+
+/** The files of the minimum scope, from the file system. */
+function scopeFiles(root) {
+  const found = [];
+  for (const dir of SOURCE_ROOTS) {
+    if (!fs.existsSync(path.join(root, dir))) continue;
+    for (const entry of fs.readdirSync(path.join(root, dir), { recursive: true })) {
+      const file = `${dir}/${String(entry).split(path.sep).join('/')}`;
+      if (isSourcePath(file) && !POLICY_FILE.test(file) && fs.statSync(path.join(root, file)).isFile()) found.push(file);
+    }
+  }
+  return found.sort(byText);
+}
+
+/**
+ * Every language branch, as ESLint reports it with the root configuration, only the language rule
+ * on, and inline configuration ignored: no `eslint-disable` of any kind, and no
+ * `/* eslint structure/language-branch: "off" *\/`, can take a site off this list. Also every
+ * file of the minimum scope that the configuration leaves without the rule.
  */
 async function languageBranchSites(root) {
   let ESLint;
@@ -656,8 +724,12 @@ async function languageBranchSites(root) {
   } catch (error) {
     throw new StructureError(`Cannot load eslint -- run 'pnpm install' first.\n${describe(error)}`);
   }
+  const notListed = 'so the language branches were not listed';
+  const patterns = lintTargets(root);
+  if (!fs.existsSync(path.join(root, ESLINT_CONFIG))) throw new StructureError(`Missing ${ESLINT_CONFIG}, ${notListed}.`);
   const eslint = new ESLint({
     cwd: root,
+    overrideConfigFile: path.join(root, ESLINT_CONFIG),
     allowInlineConfig: false,
     ruleFilter: ({ ruleId }) => ruleId === BRANCH_RULE,
     // typescript-eslint infers a "single run" from CI=true and then keeps its programs for the
@@ -665,72 +737,108 @@ async function languageBranchSites(root) {
     // would read the first run's program. Every run here reads the tree as it is now.
     overrideConfig: { languageOptions: { parserOptions: { disallowAutomaticSingleRunInference: true } } }
   });
-  const notListed = 'so the language branches were not listed';
   let results;
   try {
-    results = await eslint.lintFiles(SOURCE_ROOTS.map(dir => `${dir}/**/*.ts`));
+    results = await eslint.lintFiles(patterns);
   } catch (error) {
-    throw new StructureError(`ESLint could not run over ${SOURCE_ROOTS.join(' and ')}, ${notListed}:\n${describe(error)}`);
+    throw new StructureError(`ESLint could not run over the lint script's files, ${notListed}:\n${describe(error)}`);
   }
   const fatal = results.flatMap(result => result.messages.filter(message => message.fatal)
     .map(message => `  ${relative(root, result.filePath)}:${message.line ?? 0}  ${message.message}`));
-  if (fatal.length > 0) throw new StructureError(`ESLint could not lint every core file, ${notListed}:\n${fatal.slice(0, 10).join('\n')}`);
+  if (fatal.length > 0) throw new StructureError(`ESLint could not lint every file, ${notListed}:\n${fatal.slice(0, 10).join('\n')}`);
   // The rule's own setup messages (the language enum is not where its options say) are not sites.
   const setup = results.flatMap(result => result.messages.filter(message => message.ruleId === BRANCH_RULE && message.messageId !== 'branch')
     .map(message => `  ${relative(root, result.filePath)}:${message.line}  ${message.message}`));
   if (setup.length > 0) throw new StructureError(`${BRANCH_RULE} could not run as configured, ${notListed}:\n${setup.slice(0, 3).join('\n')}`);
 
-  // The config is what puts the rule on: if no file has it as an error, nothing would be listed
-  // and the check would pass for no reason.
-  const scope = [];
-  for (const result of results) {
-    const setting = (await eslint.calculateConfigForFile(result.filePath))?.rules?.[BRANCH_RULE];
+  // ESLint is asked for each file's resolved configuration; it is never re-read here.
+  const configOf = new Map();
+  const resolved = async file => {
+    if (!configOf.has(file)) configOf.set(file, await eslint.calculateConfigForFile(path.join(root, file)));
+    return configOf.get(file);
+  };
+  const ruleOn = config => {
+    const setting = config?.rules?.[BRANCH_RULE];
     const severity = Array.isArray(setting) ? setting[0] : setting;
-    if (severity === 2 || severity === 'error') scope.push(relative(root, result.filePath));
+    return severity === 2 || severity === 'error';
+  };
+  const linted = new Set(results.map(result => relative(root, result.filePath)));
+  let on = 0;
+  for (const file of linted) if (ruleOn(await resolved(file))) on += 1;
+  if (on === 0) throw new StructureError(`No file has ${BRANCH_RULE} on as an error in ${ESLINT_CONFIG}, ${notListed}.`);
+
+  const narrowed = [];
+  for (const file of scopeFiles(root)) {
+    if (!linted.has(file)) narrowed.push(`  ${file}  is not among the lint script's files: the guard's scope was narrowed`);
+    else if (!ruleOn(await resolved(file))) narrowed.push(`  ${file}  has no ${BRANCH_RULE} error in ${ESLINT_CONFIG}: the guard's scope was narrowed in the configuration`);
   }
-  if (scope.length === 0) throw new StructureError(`No core file has ${BRANCH_RULE} on as an error in the ESLint config, ${notListed}.`);
 
   const sites = results.flatMap(result => result.messages.filter(message => message.ruleId === BRANCH_RULE && message.messageId === 'branch').map(message => ({
     file: relative(root, result.filePath),
     line: message.line,
     form: /specific language \((.+?)\) puts/.exec(message.message)?.[1] ?? 'branch'
   })));
-  return { sites, scope };
+  const parserOf = new Map();
+  for (const file of new Set(sites.map(site => site.file))) parserOf.set(file, (await resolved(file))?.languageOptions?.parser);
+  return { sites, narrowed, parserOf };
 }
 
 /**
- * Each site must have, on the line directly above it, exactly `BRANCH_COMMENT_FORM` with a reason
- * that is a sentence, and one site per commented line. A comment of that kind with no site under
- * it is stale. Returns the sites with their reasons and every place that fails.
+ * Each site on line L must have, on line L-1, a comment token, taken from the parser ESLint uses
+ * for the file, of the line kind and alone on its line, that ESLint's own directive parser reads
+ * as `eslint-disable-next-line` naming exactly this rule, with a reason that is a sentence; and
+ * one site per line. Text that only looks like a comment (a line of a template string, a `//`
+ * inside a block comment) is not a token, so it is not a directive. A stale directive is the
+ * ordinary lint run's to report.
  */
-function checkBranchComments(root, { sites, scope }) {
-  const lines = new Map();
-  const linesOf = file => {
-    if (!lines.has(file)) lines.set(file, fs.readFileSync(path.join(root, file), 'utf-8').split(/\r?\n/));
-    return lines.get(file);
+function checkBranchComments(root, { sites, parserOf }) {
+  let directives;
+  try {
+    const { ConfigCommentParser } = createRequire(require.resolve('eslint'))('@eslint/plugin-kit');
+    directives = new ConfigCommentParser();
+  } catch (error) {
+    throw new StructureError(`Cannot load ESLint's directive parser (@eslint/plugin-kit) -- run 'pnpm install' first.\n${describe(error)}`);
+  }
+  const parsed = new Map();
+  const programOf = file => {
+    if (parsed.has(file)) return parsed.get(file);
+    const parser = parserOf.get(file);
+    const code = fs.readFileSync(path.join(root, file), 'utf-8');
+    // Comments, tokens and places only: no type information is needed to read a comment.
+    const options = { comment: true, tokens: true, loc: true, range: true, ecmaVersion: 'latest', sourceType: 'module', filePath: path.join(root, file) };
+    let program;
+    try {
+      program = parser?.parseForESLint ? parser.parseForESLint(code, options).ast : parser?.parse?.(code, options);
+    } catch (error) {
+      throw new StructureError(`The parser ESLint uses for ${file} could not read it, so its comments were not checked:\n${describe(error)}`);
+    }
+    if (!program?.comments || !program?.tokens) throw new StructureError(`The parser ESLint uses for ${file} gave no comments, so its comments were not checked.`);
+    parsed.set(file, program);
+    return program;
   };
+  const onLine = (item, line) => item.loc.start.line <= line && item.loc.end.line >= line;
+
   const perLine = new Map();
   for (const site of sites) perLine.set(`${site.file}:${site.line}`, (perLine.get(`${site.file}:${site.line}`) ?? 0) + 1);
-
   const failures = [];
   const listed = [];
   for (const site of sites) {
-    const above = linesOf(site.file)[site.line - 2] ?? '';
-    const reason = BRANCH_COMMENT.exec(above)?.[1].trim();
+    const program = programOf(site.file);
+    const above = site.line - 1;
+    const comments = program.comments.filter(comment => onLine(comment, above));
+    const alone = comments.length === 1 && comments[0].type === 'Line' && !program.tokens.some(token => onLine(token, above));
+    const directive = alone ? directives.parseDirective(comments[0].value) : undefined;
+    const rules = directive?.value.split(',').map(rule => rule.trim()).filter(Boolean) ?? [];
+    const reason = directive?.justification?.trim() ?? '';
     let problem;
     if (perLine.get(`${site.file}:${site.line}`) > 1) problem = 'shares its line with another branch; give each its own line and comment';
-    else if (reason === undefined) problem = 'the line above is not its comment';
-    else if (reason.split(/\s+/).length < REASON_MIN_WORDS || reason.length < REASON_MIN_LENGTH) problem = `the reason "${reason}" is a token, not a sentence`;
+    else if (!directive || directive.label !== 'eslint-disable-next-line' || rules.length !== 1 || rules[0] !== BRANCH_RULE) {
+      problem = 'the line above has no comment of exactly that form';
+    } else if (reason.split(/\s+/).length < REASON_MIN_WORDS || reason.length < REASON_MIN_LENGTH) {
+      problem = `the reason "${reason}" is a token, not a sentence`;
+    }
     if (problem) failures.push(`  ${site.file}:${site.line}  ${site.form}: ${problem}`);
     else listed.push({ ...site, reason });
-  }
-  // Every file the rule is on for, so a comment left behind where no branch remains is found too.
-  for (const file of scope) {
-    linesOf(file).forEach((text, index) => {
-      if (ANY_BRANCH_COMMENT.test(text) && !perLine.has(`${file}:${index + 2}`)) {
-        failures.push(`  ${file}:${index + 1}  a language-branch comment with no branch on the line below it: remove it`);
-      }
-    });
   }
   return { listed, failures: [...new Set(failures)].sort(byText) };
 }
@@ -1001,7 +1109,9 @@ export async function run(root, argv) {
 
   let branches;
   try {
-    branches = checkBranchComments(root, await languageBranchSites(root));
+    const found = await languageBranchSites(root);
+    branches = checkBranchComments(root, found);
+    branches.failures.unshift(...found.narrowed);
   } catch (error) {
     if (error instanceof StructureError) return fail(`the analysis could not be done. ${error.message}`);
     throw error;
@@ -1017,13 +1127,14 @@ export async function run(root, argv) {
   for (const c of changed) err.push(...report(c.m, measurement, c, baseline[c.m.id].count), '');
   if (branches.failures.length > 0) {
     err.push(
-      `structure: language branches outside the policy files: ${branches.failures.length} without their own comment, or a comment without its branch.`,
+      `structure: language branches outside the policy files: ${branches.failures.length} problem(s): a branch without its own comment, or a file the guard no longer covers.`,
       ...branches.failures,
       '  Move the difference into the adapter\'s policy, and the branch and its comment both go. A branch that must',
       '  stay needs, on the line directly above it, exactly',
       `    ${BRANCH_COMMENT_FORM}`,
       `  with a reason of at least ${REASON_MIN_WORDS} words and ${REASON_MIN_LENGTH} characters, one branch per line. ESLint ran with inline`,
-      '  configuration ignored, so no other comment takes a branch off this list.',
+      '  configuration ignored, so no other comment takes a branch off this list. A file whose scope was narrowed must have the',
+      `  rule back on as an error in ${ESLINT_CONFIG}: every .ts file under ${SOURCE_ROOTS.join(' and ')} but the policy files is in scope.`,
       ''
     );
   }
