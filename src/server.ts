@@ -284,6 +284,7 @@ export class DebugMcpServer implements ToolContext {
     // Reads MCP_CONTAINER live rather than through the IEnvironment in scope: the
     // gating tests stub it with `vi.stubEnv` after a ProcessEnvironment has already
     // snapshotted process.env, so only the live read sees them.
+    // eslint-disable-next-line structure/language-branch -- the container admits Python even when discovery misses it (c251b3ff); trusting discovery there would remove it
     const allowInContainer = isContainerRuntime() && requested === DebugLanguage.PYTHON;
     if (isLanguageDisabled(requested)) {
       throw new ProtocolError(

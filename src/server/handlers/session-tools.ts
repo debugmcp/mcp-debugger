@@ -32,7 +32,9 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
   // Reads MCP_CONTAINER live rather than through the IEnvironment in scope: the
   // gating tests stub it with `vi.stubEnv` after a ProcessEnvironment has already
   // snapshotted process.env, so only the live read sees them.
+  // eslint-disable-next-line structure/language-branch -- the container admits Python even when discovery misses it (c251b3ff); trusting discovery there would remove it
   const allowInContainer = isContainerRuntime() && requested === DebugLanguage.PYTHON;
+  // eslint-disable-next-line structure/language-branch -- checks the requested id against the discovered list; it singles no language out
   if (!allowInContainer && !supported.includes(lang)) {
     throw new UnsupportedLanguageError(lang, supported);
   }

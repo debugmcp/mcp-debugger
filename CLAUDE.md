@@ -127,11 +127,18 @@ npm run typecheck:tests -- --allow-improvement  # CI/Dependabot only (see the no
 # Both of the above. This is the exact command CI and pre-push run.
 npm run typecheck:all
 
-# Lint code
+# Lint code (includes the typed language-branch rule; see the note below)
 npm run lint
 
 # Fix linting issues automatically
 npm run lint:fix
+
+# Structure check (~7 s; CI runs it after the type-check): the contract ratchet against
+# tests/structure-baseline.json, and the comment on every language branch
+npm run structure:check
+npm run structure:update        # re-record a reduction or a rename (see the note below)
+npm run structure:update -- --accept-growth "<why>"  # accept growth, with its reason
+npm run structure:check -- --list  # print every member with its engines, every branch with its reason
 
 # Check for personal paths (pre-commit hook)
 npm run check:personal-paths
@@ -167,6 +174,64 @@ If the script refuses to read `tests/typecheck-baseline.json` at all (invalid JS
 wrong shape, a negative or non-integer count, a path outside the test trees), it exits 2
 and tells you to **delete the file first**: `--update` reads the baseline before writing
 one, so a corrupt file blocks its own repair.
+
+Two kinds of structural debt are guarded, each by the tool that is the authority for its facts: the adapter contract and language branches.
+
+**The adapter contract: `scripts/check-structure.mjs`** (`structure:check`, a CI step after the type-check). It counts two measures:
+- `AdapterPolicy` members, read from the type checker's view of the type, plus the optional fields of what a zero-argument member returns;
+- the members only one engine's policy uses, read from the engines' real policy objects (loaded from source with esbuild), with each descriptor getter called and its result read on darwin, linux and win32 in turn.
+
+Each check reports one of four results:
+- **Growth** fails, and is the only result called debt. It names the new items and says what to do instead. `structure:update` refuses growth. Only `--accept-growth "<why>"` records it, writing each accepted item and the reason into the baseline so the PR's diff shows both. Use it only when the growth is unavoidable.
+- **A reduction** fails as progress: run `npm run structure:update` and commit `tests/structure-baseline.json` in the same PR.
+- **A rename with an unchanged total** passes with a notice that nothing grew. Re-record to keep the item lists current.
+- **An analysis that cannot be done** exits 2: a source that does not parse or type-check, a policy that cannot be loaded or throws, an anchor that has moved. A corrupt baseline is also refused: restore it from main, since `--update` needs the old counts to know what grew.
+
+It does not see a placeholder: a required member that other engines fill with a no-op or a stub counts as used by all of them (issue #1356). It also does not see a value captured from `process.platform` when a module loads, because only getters are re-run per platform.
+
+**Language branches: the lint rule `structure/language-branch`** (`scripts/eslint-plugin-structure.mjs`, run by `npm run lint` on `src/` and `packages/shared/src/`, except the policy files listed by path in `languageBranchExempt` in the root `eslint.config.js`). It reads types. It reports these when an operand has the language type (`DebugLanguage`, found where it is declared, or a union of its values as string literals such as `` `${DebugLanguage}` ``):
+- a comparison or `case` against one specific language;
+- a membership test (`includes`, `has`, `indexOf`, `in`);
+- an index.
+
+Membership is also caught when the method is named by a string-literal key (`list['includes']`).
+
+**The rule's boundary:**
+- It recognises an operand whose type is the language type (the enum, one of its members, or a union of its values as string literals), a nullable form of it, an intersection one of whose parts is it, or a type parameter constrained to one of these. A union counts only when every member of it is a language value (`null` and `undefined` aside): a union that mixes the language type with another type, such as `DebugLanguage | number`, is not recognised.
+- A language widened or carried into another type is not recognised: a plain `string` (a parameter, a cast, `AdapterPolicy.name`), a mapped or a conditional type. It is invisible to the rule until it is typed: give it `DebugLanguage` or `` `${DebugLanguage}` ``.
+- A branch form outside the rule's list is not reported, for example a membership test through a function (`Reflect.has(table, language)`).
+- The rule counts places, not the languages a place names: a language added to an already-commented list needs no new comment.
+
+A branch that stays carries, on the line directly above it, exactly `// eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>`. Those comments are the ratchet, and there is no baseline.
+
+**No comment can silence the check.** An ESLint directive can switch any rule off, so the policy is enforced by `structure:check`, not by the lint run.
+
+**How `structure:check` finds the sites.** It runs ESLint itself:
+- with the root `eslint.config.js` named explicitly (`overrideConfigFile`);
+- over the files the `lint` script lints, read from `package.json`;
+- with only this rule on and inline configuration ignored (`allowInlineConfig: false`).
+
+That lists every site, whatever the comments say. The `lint` script pins the same file with `--config eslint.config.js`, so neither entry point looks a configuration up from a file's directory, and a nested `eslint.config.*` changes neither.
+
+**When it fails.** Each failure names the file, the line and the form the comment must take:
+- a site whose line above has no comment token of exactly that form. The comment is read by the parser ESLint uses (template text and a `//` inside a block comment are not comments) and by ESLint's own directive parser;
+- a reason shorter than 4 words or 24 characters (a sentence, not a token);
+- two sites on one line;
+- a file of the scope that is not linted with the rule on as an error in the configuration ESLint resolves for it: the guard's scope was narrowed. The scope is every source file of the TypeScript program under `src/` and `packages/shared/src/` (whatever its extension; declaration files and anything under a `node_modules` directory aside), except the files listed by path in `languageBranchExempt`. A file becomes exempt only by being added to that list, never by its name. A listed path that is no file of the program fails too.
+
+**What is left to other checks:**
+- a lint script it cannot read, one that does not pin the configuration, or an ESLint run that fails, exits 2;
+- `npm run lint` still has to pass, so the comment really is what suppresses the report;
+- a stale comment is an error there (`reportUnusedDisableDirectives`).
+
+**What the guard is, and exactly what it checks:**
+- **The guard.** It exists so that structural debt is not added unnoticed. It is not a security boundary. Its own files (the root `eslint.config.js`, `scripts/check-structure.mjs`, `scripts/eslint-plugin-structure.mjs`, `tests/structure-baseline.json`) are the guard, and a change to one of them is reviewed as a change to the guard.
+- **Sites.** A site is what the rule reports when ESLint runs with inline configuration ignored, within the rule's boundary above. What lies outside that boundary is not promised.
+- **Scope.** Every source file of the TypeScript program under `src/` and `packages/shared/src/` is linted with the rule on, except the files listed by path in the configuration. Declaration files and anything under a `node_modules` directory are not source files of the scope.
+- **Comments.** Every site carries its own directive with a reason. No comment, no nested configuration and no ignore file removes a site from the list.
+- **The audited result** is `npm run lint` and `npm run structure:check`. A bare `npx eslint <file>` run from a subdirectory looks its configuration up from there, and can differ.
+
+**A session's state is not guarded here in any form:** a direct assignment, a call of the store's setter, or a new call of the state gate. That is tracked in #1362.
 
 ### Docker
 

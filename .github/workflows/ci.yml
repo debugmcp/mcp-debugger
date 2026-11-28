@@ -294,7 +294,22 @@ jobs:
       run: |
         pnpm run typecheck
         pnpm run typecheck:tests -- --allow-improvement
-    
+
+    # Structure check (~7 s, no build needed). The contract ratchet: AdapterPolicy
+    # members and the ones only one engine uses, against
+    # tests/structure-baseline.json, from the type checker's program over
+    # tsconfig.typecheck.json and the engine policies loaded from source with
+    # esbuild. Growth fails and names the new items; a reduction fails until the
+    # baseline is re-recorded in the same PR; a rename passes with a notice. And
+    # language branches: ESLint runs the rule structure/language-branch with
+    # inline configuration ignored, so no comment can hide a site, and every site
+    # must carry its own `eslint-disable-next-line ... -- <reason>` comment. Run
+    # for every author: a toolchain bump that moved a count needs a human
+    # re-record. A session's state is not guarded here in any form; tracked in
+    # #1362.
+    - name: Check structure ratchet
+      run: pnpm run structure:check
+
     - name: Check for personal information
       run: pnpm run check:all-personal-paths
 
