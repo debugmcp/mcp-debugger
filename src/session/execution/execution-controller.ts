@@ -640,7 +640,6 @@ export class ExecutionController {
             if (session.lastStop) {
               this.ctx.updateState(session, SessionState.PAUSED);
             } else {
-              // eslint-disable-next-line structure/session-state-write -- reverts a refused step to PAUSED with no lastStop, which the gate's invariant refuses; routing the revert through the gate (#1362) removes it
               session.state = SessionState.PAUSED;
             }
             let hint: string | undefined;

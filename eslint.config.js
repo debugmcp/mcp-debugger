@@ -5,14 +5,6 @@ import { fileURLToPath } from "url";
 import structure from "./scripts/eslint-plugin-structure.mjs";
 
 const repoRoot = fileURLToPath(new URL(".", import.meta.url));
-// The anchors of the structure rules, found by their declarations: the language type, and the
-// session's state property with the one module that owns writes to it.
-const languageEnum = {
-  enumFile: fileURLToPath(new URL("./packages/shared/src/models/index.ts", import.meta.url)),
-  enumName: "DebugLanguage"
-};
-const sessionStore = fileURLToPath(new URL("./src/session/session-store.ts", import.meta.url));
-const sessionState = { typeFile: sessionStore, typeName: "ManagedSession", property: "state", ownerFile: sessionStore };
 
 export default [
   // Global ignores - exclude build artifacts and non-essential files
@@ -83,15 +75,20 @@ export default [
     },
   },
 
-  // Structure rules (scripts/eslint-plugin-structure.mjs says exactly what each reports). They
-  // read types, so these files are parsed with the program `npm run typecheck` checks. An item
-  // that stays carries
-  //   // eslint-disable-next-line structure/<rule> -- <reason>
-  // and those comments are the ratchet: a stale one is an error here, so removing an item
-  // removes its comment. Direct writes to a session's state are reported everywhere here but
-  // in the module that owns them (sessionState.ownerFile).
+  // Language branches outside the policy files, which are where engine differences belong
+  // (scripts/eslint-plugin-structure.mjs says exactly what is reported). The rule reads types,
+  // so these files are parsed with the program `npm run typecheck` checks. A branch that stays
+  // carries, on the line directly above it,
+  //   // eslint-disable-next-line structure/language-branch -- <reason>
+  // A stale one is an error here. A comment can switch this rule off, so `npm run
+  // structure:check` runs it again with inline configuration ignored, and fails on any branch
+  // without exactly that comment above it.
   {
     files: ["src/**/*.ts", "packages/shared/src/**/*.ts"],
+    ignores: [
+      "packages/shared/src/interfaces/adapter-policy-*.ts",
+      "packages/shared/src/interfaces/*-policy-shared.ts"
+    ],
     languageOptions: {
       parserOptions: {
         project: "./tsconfig.typecheck.json",
@@ -103,20 +100,10 @@ export default [
     },
     plugins: { structure },
     rules: {
-      "structure/session-state-write": ["error", sessionState],
-      "structure/disable-comment": ["error", { languageBranch: languageEnum, sessionStateWrite: sessionState }]
-    }
-  },
-
-  // Language branches, outside the policy files: those are where engine differences belong.
-  {
-    files: ["src/**/*.ts", "packages/shared/src/**/*.ts"],
-    ignores: [
-      "packages/shared/src/interfaces/adapter-policy-*.ts",
-      "packages/shared/src/interfaces/*-policy-shared.ts"
-    ],
-    rules: {
-      "structure/language-branch": ["error", languageEnum]
+      "structure/language-branch": ["error", {
+        enumFile: fileURLToPath(new URL("./packages/shared/src/models/index.ts", import.meta.url)),
+        enumName: "DebugLanguage"
+      }]
     }
   },
 

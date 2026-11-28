@@ -127,17 +127,18 @@ npm run typecheck:tests -- --allow-improvement  # CI/Dependabot only (see the no
 # Both of the above. This is the exact command CI and pre-push run.
 npm run typecheck:all
 
-# Lint code (includes the typed structure rules; see the note below)
+# Lint code (includes the typed language-branch rule; see the note below)
 npm run lint
 
 # Fix linting issues automatically
 npm run lint:fix
 
-# Contract ratchet against tests/structure-baseline.json (~3 s; CI runs it after the type-check)
+# Structure check (~7 s; CI runs it after the type-check): the contract ratchet against
+# tests/structure-baseline.json, and the comment on every language branch
 npm run structure:check
 npm run structure:update        # re-record a reduction or a rename (see the note below)
 npm run structure:update -- --accept-growth "<why>"  # accept growth, with its reason
-npm run structure:check -- --list  # print every member and the engines that use it
+npm run structure:check -- --list  # print every member with its engines, every branch with its reason
 
 # Check for personal paths (pre-commit hook)
 npm run check:personal-paths
@@ -174,7 +175,7 @@ wrong shape, a negative or non-integer count, a path outside the test trees), it
 and tells you to **delete the file first**: `--update` reads the baseline before writing
 one, so a corrupt file blocks its own repair.
 
-Structural debt is watched by the tool that is the authority for each fact:
+Two kinds of structural debt are guarded, each by the tool that is the authority for its facts: the adapter contract and language branches.
 
 **The adapter contract: `scripts/check-structure.mjs`** (`structure:check`, a CI step after the type-check). It counts two measures:
 - `AdapterPolicy` members, read from the type checker's view of the type, plus the optional fields of what a zero-argument member returns;
@@ -193,25 +194,24 @@ It does not see a placeholder: a required member that other engines fill with a 
 - a membership test (`includes`, `has`, `indexOf`, `in`);
 - an index.
 
-**The rule's boundary:** an operand typed as plain `string` is not reported. A language passed as `string` (a parameter, a cast, `AdapterPolicy.name`) is invisible to the rule until it is typed. Give it `DebugLanguage` or `` `${DebugLanguage}` ``. The rule counts places, not the languages a place names: a language added to an already-commented list needs no new comment.
+Membership is also caught when the method is named by a string-literal key (`list['includes']`).
 
-**Direct writes to a session's state: the lint rule `structure/session-state-write`** (same plugin, same scope, policy files included). It reports a write whose target resolves, through the type checker, to the `state` property of `ManagedSession`:
-- an assignment (plain, compound or logical), `session['state'] = …`, `++`/`--`, or a destructuring or `for…of` target;
-- through `Pick<>`, a union or a constrained generic too, and not an unrelated object's `state`;
-- everywhere except `src/session/session-store.ts`, the module that owns the write.
+**The rule's boundary:**
+- An operand typed as plain `string` is not reported. A language passed as `string` (a parameter, a cast, `AdapterPolicy.name`) is invisible to the rule until it is typed. Give it `DebugLanguage` or `` `${DebugLanguage}` ``.
+- A membership test through a function (`Reflect.has(table, language)`) is not reported.
+- The rule counts places, not the languages a place names: a language added to an already-commented list needs no new comment.
 
-Its boundary: `Object.assign(session, { state })`, a partial-update literal handed to a function, and a write through `any` are not reported. Tests are out of its scope, as they are of `npm run lint`.
+A branch that stays carries, on the line directly above it, exactly `// eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>`. Those comments are the ratchet, and there is no baseline.
 
-**A new call of the state gate (`_updateSessionState`) is not guarded here; tracked in #1362.**
+**No comment can silence the check.** An ESLint directive can switch any rule off, so the policy is enforced by `structure:check`, not by the lint run. It runs ESLint with the repo's config, only this rule on, and inline configuration ignored (`allowInlineConfig: false`), which lists every site whatever the comments say. It fails, naming the file, the line and the form the comment must take, on:
+- a site without exactly that comment on the line above it;
+- a reason shorter than 4 words or 24 characters (a sentence, not a token);
+- two sites on one line;
+- a comment with no branch under it.
 
-An item either lint rule reports that must stay carries `// eslint-disable-next-line structure/<rule> -- <what it is for; what would remove it>` on the line above it. Those comments are the ratchet, and there is no baseline:
-- a new item needs a new comment, visible in review where it is written;
-- a comment whose item is gone is an error (`reportUnusedDisableDirectives`);
-- `structure/disable-comment` refuses, for either rule:
-  - a block-wide disable;
-  - a comment without a reason;
-  - one comment over a line with two reported items;
-  - a directive that names no rule.
+An ESLint run that fails, or finds no file the rule is on for, exits 2. `npm run lint` still has to pass, so the comment really is what suppresses the report, and a stale one is an error there too (`reportUnusedDisableDirectives`).
+
+**A session's state is not guarded here in any form:** a direct assignment, a call of the store's setter, or a new call of the state gate. That is tracked in #1362.
 
 ### Docker
 
