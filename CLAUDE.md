@@ -197,7 +197,7 @@ It does not see a placeholder: a required member that other engines fill with a 
 Membership is also caught when the method is named by a string-literal key (`list['includes']`).
 
 **The rule's boundary:**
-- It recognises an operand whose type is the language type (the enum, one of its members, or a union of its values as string literals), or a union, an intersection or a constrained type parameter that contains it.
+- It recognises an operand whose type is the language type (the enum, one of its members, or a union of its values as string literals), a nullable form of it, an intersection one of whose parts is it, or a type parameter constrained to one of these. A union counts only when every member of it is a language value (`null` and `undefined` aside): a union that mixes the language type with another type, such as `DebugLanguage | number`, is not recognised.
 - A language widened or carried into another type is not recognised: a plain `string` (a parameter, a cast, `AdapterPolicy.name`), a mapped or a conditional type. It is invisible to the rule until it is typed: give it `DebugLanguage` or `` `${DebugLanguage}` ``.
 - A branch form outside the rule's list is not reported, for example a membership test through a function (`Reflect.has(table, language)`).
 - The rule counts places, not the languages a place names: a language added to an already-commented list needs no new comment.
@@ -217,7 +217,7 @@ That lists every site, whatever the comments say. The `lint` script pins the sam
 - a site whose line above has no comment token of exactly that form. The comment is read by the parser ESLint uses (template text and a `//` inside a block comment are not comments) and by ESLint's own directive parser;
 - a reason shorter than 4 words or 24 characters (a sentence, not a token);
 - two sites on one line;
-- a file of the scope that is not linted with the rule on as an error in the configuration ESLint resolves for it: the guard's scope was narrowed. The scope is every source file of the TypeScript program under `src/` and `packages/shared/src/` (whatever its extension, declaration files aside), except the files listed by path in `languageBranchExempt`. A file becomes exempt only by being added to that list, never by its name. A listed path that is no file of the program fails too.
+- a file of the scope that is not linted with the rule on as an error in the configuration ESLint resolves for it: the guard's scope was narrowed. The scope is every source file of the TypeScript program under `src/` and `packages/shared/src/` (whatever its extension; declaration files and anything under a `node_modules` directory aside), except the files listed by path in `languageBranchExempt`. A file becomes exempt only by being added to that list, never by its name. A listed path that is no file of the program fails too.
 
 **What is left to other checks:**
 - a lint script it cannot read, one that does not pin the configuration, or an ESLint run that fails, exits 2;
@@ -227,7 +227,7 @@ That lists every site, whatever the comments say. The `lint` script pins the sam
 **What the guard is, and exactly what it checks:**
 - **The guard.** It exists so that structural debt is not added unnoticed. It is not a security boundary. Its own files (the root `eslint.config.js`, `scripts/check-structure.mjs`, `scripts/eslint-plugin-structure.mjs`, `tests/structure-baseline.json`) are the guard, and a change to one of them is reviewed as a change to the guard.
 - **Sites.** A site is what the rule reports when ESLint runs with inline configuration ignored, within the rule's boundary above. What lies outside that boundary is not promised.
-- **Scope.** Every source file of the TypeScript program under `src/` and `packages/shared/src/` is linted with the rule on, except the files listed by path in the configuration.
+- **Scope.** Every source file of the TypeScript program under `src/` and `packages/shared/src/` is linted with the rule on, except the files listed by path in the configuration. Declaration files and anything under a `node_modules` directory are not source files of the scope.
 - **Comments.** Every site carries its own directive with a reason. No comment, no nested configuration and no ignore file removes a site from the list.
 - **The audited result** is `npm run lint` and `npm run structure:check`. A bare `npx eslint <file>` run from a subdirectory looks its configuration up from there, and can differ.
 

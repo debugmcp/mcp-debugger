@@ -27,13 +27,17 @@
  *     and a change to one of them is reviewed as a change to the guard.
  *   - Sites: a site is what the rule reports when ESLint runs with inline configuration ignored.
  *     The rule recognises an operand whose type is the language type (the enum, one of its
- *     members, a union of its values as string literals), or a union, an intersection or a
- *     constrained type parameter that contains it. A language widened or carried into another
+ *     members, a union of its values as string literals), a nullable form of it, an
+ *     intersection one of whose parts is it, or a type parameter constrained to one of these.
+ *     A union counts only when every member of it is a language value (null and undefined
+ *     aside): one that mixes the language type with another type (`DebugLanguage | number`)
+ *     is not recognised. A language widened or carried into another
  *     type (a plain string, a cast, a mapped or conditional type) is not recognised, and neither
  *     is a branch form outside the rule's list. Those are boundaries of the rule, not promises.
  *   - Scope: every source file of the TypeScript program under src/ and packages/shared/src/ is
  *     linted with the rule on, except the files listed by path in the configuration
- *     (`languageBranchExempt`).
+ *     (`languageBranchExempt`). Declaration files and anything under a node_modules directory
+ *     are not source files of the scope.
  *   - Comments: every site carries its own directive with a reason. No comment, no nested
  *     configuration and no ignore file removes a site from the list.
  *   - The audited result is `npm run lint` and `npm run structure:check`; a bare

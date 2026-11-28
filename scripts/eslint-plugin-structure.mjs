@@ -7,9 +7,11 @@
  * comparison, a `switch` case, a membership test (`includes`, `has`, `indexOf`, also written
  * `list['includes'](…)`, or `in`) or an index whose operand has the language type. The language
  * type is the `DebugLanguage` enum, found where it is declared, or a union of its values as
- * string literals (`${DebugLanguage}`, `'python' | 'ruby'`); a union or an intersection that
- * contains it (`DebugLanguage & { tag?: never }`), and a type parameter constrained to one, count
- * as it. Precisely:
+ * string literals (`${DebugLanguage}`, `'python' | 'ruby'`); a nullable form of it, an
+ * intersection one of whose parts is it (`DebugLanguage & { tag?: never }`), and a type parameter
+ * constrained to one of these, count as it. A union counts only when every member of it is a
+ * language value (null and undefined aside): `DebugLanguage | number` is not recognised.
+ * Precisely:
  *   - a comparison (`===`, `!==`, `==`, `!=`), or a `case` against its `switch` value, is
  *     reported when one side is a `DebugLanguage` member, or when one side has the language
  *     type and the other is a single literal (one specific language). Two language values
