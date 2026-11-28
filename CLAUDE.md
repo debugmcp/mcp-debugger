@@ -127,17 +127,17 @@ npm run typecheck:tests -- --allow-improvement  # CI/Dependabot only (see the no
 # Both of the above. This is the exact command CI and pre-push run.
 npm run typecheck:all
 
-# Lint code
+# Lint code (includes the typed structure rules; see the note below)
 npm run lint
 
 # Fix linting issues automatically
 npm run lint:fix
 
-# Structure ratchet against tests/structure-baseline.json (~3 s; CI runs it after the type-check)
+# Contract ratchet against tests/structure-baseline.json (~3 s; CI runs it after the type-check)
 npm run structure:check
-npm run structure:update        # re-record a reduction or a move (see the note below)
+npm run structure:update        # re-record a reduction or a rename (see the note below)
 npm run structure:update -- --accept-growth "<why>"  # accept growth, with its reason
-npm run structure:check -- --list  # print every counted item
+npm run structure:check -- --list  # print every member and the engines that use it
 
 # Check for personal paths (pre-commit hook)
 npm run check:personal-paths
@@ -174,23 +174,44 @@ wrong shape, a negative or non-integer count, a path outside the test trees), it
 and tells you to **delete the file first**: `--update` reads the baseline before writing
 one, so a corrupt file blocks its own repair.
 
-The structure ratchet (`scripts/check-structure.mjs`) counts five measures:
-- session-state writers;
-- the direct writes among them that skip `_updateSessionState`;
-- `AdapterPolicy` members;
-- the members only one engine's policy uses;
-- language branches outside the policy files.
+Structural debt is watched by the tool that is the authority for each fact:
 
-It asks rather than pattern-matches. Its header and each rule's comment say exactly what is counted:
-- The writer and branch rules read the type checker over `tsconfig.typecheck.json`. A write is a write to the session's own `state` symbol, and a branch is one whose operand is typed as a language.
-- Who uses a contract member is read from the engines' real policy objects, loaded from source with esbuild.
+**The adapter contract: `scripts/check-structure.mjs`** (`structure:check`, a CI step after the type-check). It counts two measures:
+- `AdapterPolicy` members, read from the type checker's view of the type, plus the optional fields of what a zero-argument member returns;
+- the members only one engine's policy uses, read from the engines' real policy objects (loaded from source with esbuild), with each descriptor getter called and its result read on darwin, linux and win32 in turn.
 
-Comments, formatting, and moving code between files never change an item. Each check reports one of four results:
-
+Each check reports one of four results:
 - **Growth** fails, and is the only result called debt. It names the new items and says what to do instead. `structure:update` refuses growth. Only `--accept-growth "<why>"` records it, writing each accepted item and the reason into the baseline so the PR's diff shows both. Use it only when the growth is unavoidable.
 - **A reduction** fails as progress: run `npm run structure:update` and commit `tests/structure-baseline.json` in the same PR.
-- **A move or rename with an unchanged total** passes with a notice that nothing grew. Re-record to keep the item lists current.
-- **An analysis that cannot be done** exits 2: a source that does not parse or type-check, a policy that cannot be loaded, an anchor type that has moved. A corrupt baseline is also refused: restore it from main, since `--update` needs the old counts to know what grew.
+- **A rename with an unchanged total** passes with a notice that nothing grew. Re-record to keep the item lists current.
+- **An analysis that cannot be done** exits 2: a source that does not parse or type-check, a policy that cannot be loaded or throws, an anchor that has moved. A corrupt baseline is also refused: restore it from main, since `--update` needs the old counts to know what grew.
+
+It does not see a placeholder: a required member that other engines fill with a no-op or a stub counts as used by all of them (issue #1356). It also does not see a value captured from `process.platform` when a module loads, because only getters are re-run per platform.
+
+**Language branches: the lint rule `structure/language-branch`** (`scripts/eslint-plugin-structure.mjs`, run by `npm run lint` on `src/` and `packages/shared/src/`, policy files excluded). It reads types. It reports these when an operand has the language type (`DebugLanguage`, found where it is declared, or a union of its values as string literals such as `` `${DebugLanguage}` ``):
+- a comparison or `case` against one specific language;
+- a membership test (`includes`, `has`, `indexOf`, `in`);
+- an index.
+
+**The rule's boundary:** an operand typed as plain `string` is not reported. A language passed as `string` (a parameter, a cast, `AdapterPolicy.name`) is invisible to the rule until it is typed. Give it `DebugLanguage` or `` `${DebugLanguage}` ``. The rule counts places, not the languages a place names: a language added to an already-commented list needs no new comment.
+
+**Direct writes to a session's state: the lint rule `structure/session-state-write`** (same plugin, same scope, policy files included). It reports a write whose target resolves, through the type checker, to the `state` property of `ManagedSession`:
+- an assignment (plain, compound or logical), `session['state'] = …`, `++`/`--`, or a destructuring or `for…of` target;
+- through `Pick<>`, a union or a constrained generic too, and not an unrelated object's `state`;
+- everywhere except `src/session/session-store.ts`, the module that owns the write.
+
+Its boundary: `Object.assign(session, { state })`, a partial-update literal handed to a function, and a write through `any` are not reported. Tests are out of its scope, as they are of `npm run lint`.
+
+**A new call of the state gate (`_updateSessionState`) is not guarded here; tracked in #1362.**
+
+An item either lint rule reports that must stay carries `// eslint-disable-next-line structure/<rule> -- <what it is for; what would remove it>` on the line above it. Those comments are the ratchet, and there is no baseline:
+- a new item needs a new comment, visible in review where it is written;
+- a comment whose item is gone is an error (`reportUnusedDisableDirectives`);
+- `structure/disable-comment` refuses, for either rule:
+  - a block-wide disable;
+  - a comment without a reason;
+  - one comment over a line with two reported items;
+  - a directive that names no rule.
 
 ### Docker
 

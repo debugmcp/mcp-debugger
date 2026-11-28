@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
+import type { DebugLanguage } from '@debugmcp/shared';
 import { buildPendingAttachBreakpointClause, buildAttachBreakpointScopeWarning } from '../../../../../src/session/breakpoints/launch-warnings.js';
 import { describeLaunchArming } from '../../../../../src/session/launch/launch-arming.js';
 import { detectChildDebuggingOptOut, runFactsOf } from '../../../../../src/session/run-facts.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
 
 describe('pending attach breakpoint clause (#1288)', () => {
-  function build(opts: { language?: string; attached?: boolean; enabled?: boolean; armed?: boolean; hit?: boolean; logpoint?: boolean; supportsLogPoints?: boolean; functionBreakpoint?: boolean; multiple?: boolean } = {}) {
+  function build(opts: { language?: `${DebugLanguage}`; attached?: boolean; enabled?: boolean; armed?: boolean; hit?: boolean; logpoint?: boolean; supportsLogPoints?: boolean; functionBreakpoint?: boolean; multiple?: boolean } = {}) {
     const language = opts.language ?? 'javascript';
     const attached = opts.attached ?? true;
     const config = language === 'javascript' ? { autoAttachChildProcesses: opts.enabled ?? false } : { subProcess: false };
@@ -26,7 +27,7 @@ describe('pending attach breakpoint clause (#1288)', () => {
   it.each([
     { attached: false }, { enabled: true }, { armed: false }, { hit: true },
     { language: 'python' }, { language: 'go' }, { logpoint: true }
-  ])('omits the clause for %j', opts => expect(build(opts)).toBeUndefined());
+  ] as const)('omits the clause for %j', opts => expect(build(opts)).toBeUndefined());
   it('also explains an explicit opt-out', () => {
     expect(buildPendingAttachBreakpointClause({ lineBreakpoints: 1, logpointsThatPause: 0, functionBreakpoints: 0 },
       { attached: true, childDebuggingOptedOut: 'autoAttachChildProcesses: false' })).toBe(clause);

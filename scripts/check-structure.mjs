@@ -1,51 +1,52 @@
 /**
- * Structure ratchet.
+ * Contract ratchet.
  *
- * A review on 2026-11-24 counted how this codebase's structure had moved over two months, and
- * every count had gone the wrong way while each change, read alone, looked careful: more
- * places that write session state, more members in the adapter contract, more of them
- * serving a single engine, more `if language is X` in the core. This script counts them, so a
- * pull request that adds one has to say so instead of slipping it in.
+ * A review on 2026-11-24 counted how this codebase's structure had moved over eight weeks, and
+ * every count had gone the wrong way while each change, read alone, looked careful. Two of
+ * those counts are about the adapter contract: `AdapterPolicy` went from 73 members to 97, and
+ * the members only one engine uses from 29 to 49. This script counts them, so a pull request
+ * that adds one has to say so instead of slipping it in.
  *
- * It asks rather than pattern-matches:
+ * Each fact is taken from the tool that is its authority:
+ *   - the members of `AdapterPolicy` from the TypeScript checker's view of the type, over the
+ *     program `tsconfig.typecheck.json` already type-checks;
+ *   - which engine uses which member from the engines' real policy objects, loaded from source
+ *     (esbuild, in memory) through the policy registry, with the descriptor getters called and
+ *     their results read on every platform.
  *
- *   - The static measures come from the TypeScript checker, over the program
- *     `tsconfig.typecheck.json` already type-checks: a write is a write to the session's own
- *     `state` property symbol, a call to the gate is a call whose resolved signature is the
- *     gate's, a language branch is one whose operand is typed as a language.
- *   - Which engine uses which contract member is read from the engines' real policy objects,
- *     loaded from source (esbuild, in memory) through the policy registry, with the
- *     descriptor getters called.
+ * The review's other counts are not measured here:
+ *   - language branches outside the policy files, and direct writes to a session's state
+ *     outside the store, are the lint rules `structure/language-branch` and
+ *     `structure/session-state-write` (scripts/eslint-plugin-structure.mjs), with a disable
+ *     comment and its reason at each one that stays;
+ *   - a new call of the state gate is not guarded here; tracked in #1362.
  *
- * Measures (each rule is spelled out where it is implemented):
- *
- *   session-state writers        places that decide a session's next state
- *   direct session-state writes  the subset that bypasses `_updateSessionState`
- *   AdapterPolicy members        the contract every adapter is written against
- *   one-adapter members          members exactly one engine's policy uses
- *   language branches            branches on a specific language outside the policy files
+ * Measures:
+ *   AdapterPolicy members   the contract every adapter is written against
+ *   one-adapter members     members exactly one engine's policy uses
  *
  * A check reports one of four things per measure, and only the first is called debt:
  *   growth     the count went up: exit 1, names the new items. `--update` refuses it; it is
  *              recorded only with `--update --accept-growth "<reason>"`, which writes each
  *              accepted item and the reason into the baseline, so the diff shows both.
  *   reduction  the count went down: exit 1 until `--update` re-records it (progress).
- *   change     same count, different items (a move or a rename): passes, with a notice;
- *              `--update` re-records it.
+ *   change     same count, different items (a rename): passes, with a notice; `--update`
+ *              re-records it.
  *   (exit 2)   the analysis could not be done: a source that does not parse or type-check,
- *              a policy that could not be loaded, an anchor type that could not be resolved.
+ *              a policy that could not be loaded or throws, an anchor that could not be
+ *              resolved, a corrupt baseline.
  *
  * Modes:
  *   (default)                      compare the tree with tests/structure-baseline.json
  *   --update [--accept-growth why] re-record reductions and changes; growth only with a reason
  *   --init                         write a first baseline (refused when one exists)
- *   --list                         print every counted item, then compare as usual
+ *   --list                         print every member and its users, then compare as usual
  *
  * Exit codes: 0 clean (notices allowed), 1 growth or reduction, 2 the check could not be run.
  */
 import fs from 'fs';
 import path from 'path';
-import { createRequire } from 'module';
+import { createRequire, SourceMap } from 'module';
 import { fileURLToPath } from 'url';
 import { isMain } from './lib/is-main.mjs';
 
@@ -56,28 +57,16 @@ export const BASELINE_FILE = 'tests/structure-baseline.json';
 export const CONFIG_FILE = 'tsconfig.typecheck.json';
 
 const UPDATE_COMMAND = 'pnpm run structure:update';
-const ACCEPT_COMMAND = `${UPDATE_COMMAND} -- --accept-growth "<why the structure must grow>"`;
+const ACCEPT_COMMAND = `${UPDATE_COMMAND} -- --accept-growth "<why the contract must grow>"`;
 const RESTORE_BASELINE =
   `--update needs the recorded counts to know what grew, so it cannot repair a broken baseline. ` +
   `Restore it and re-run: git checkout origin/main -- ${BASELINE_FILE}`;
 
-/** The core: the server's own sources and the shared package. */
+/** The core: the server's own sources and the shared package, where the contract is read. */
 const SOURCE_ROOTS = ['src', 'packages/shared/src'];
-
-/**
- * The policy files: one per engine, the language-to-policy registry, and the module the three
- * LLDB policies share. Engine differences are meant to live there, so a language branch in
- * them is not counted.
- */
-const POLICY_FILE = /^packages\/shared\/src\/interfaces\/(adapter-policy-[^/]+|[^/]+-policy-shared)\.ts$/;
 
 /** Where the anchors are exported from. Each is resolved through the checker, never by text. */
 const SHARED_INDEX = 'packages/shared/src/index.ts';
-const SESSION_STORE = 'src/session/session-store.ts';
-const SESSION_CORE = 'src/session/session-manager-core.ts';
-
-/** The one method that moves a session between states with its invariant and listeners. */
-const GATE = '_updateSessionState';
 
 /**
  * The mock adapter's language. Its policy is the test infrastructure's stand-in, not an
@@ -85,26 +74,7 @@ const GATE = '_updateSessionState';
  */
 const TEST_DOUBLE_LANGUAGE = 'mock';
 
-/** Longest source text an item quotes. */
-const SNIPPET_LENGTH = 160;
-
 export const MEASURES = [
-  {
-    id: 'sessionStateWriters',
-    label: 'session-state writers',
-    advice:
-      'A new place that decides a session\'s state is one more path through the state machine that ' +
-      'the others do not know about. Reach the state through an existing transition, or the event ' +
-      'that already drives it.'
-  },
-  {
-    id: 'directStateWrites',
-    label: 'direct session-state writes',
-    advice:
-      `A direct write skips ${GATE}'s invariant (no PAUSED without lastStop) and its listeners, so ` +
-      `waiters and subscribers never hear of the change. Call ${GATE} (ctx.updateState from a ` +
-      'collaborator) instead.'
-  },
   {
     id: 'policyMembers',
     label: 'AdapterPolicy members',
@@ -118,37 +88,21 @@ export const MEASURES = [
     advice:
       "A member that only one engine's policy uses is that engine's quirk entering the core's " +
       'contract. Express it through an existing member, or keep it inside the adapter.'
-  },
-  {
-    id: 'languageBranches',
-    label: 'language branches outside the policy files',
-    advice:
-      'A branch on one language outside the policy files puts engine knowledge in the core. Move ' +
-      "the difference into that adapter's policy and keep the core language-blind."
   }
 ];
 
 /** A check that cannot be run: reported with exit code 2, never as a ratchet result. */
 export class StructureError extends Error {}
 
-// ---------------------------------------------------------------------------
-// Scope
-// ---------------------------------------------------------------------------
-
 /**
- * Is this repo-relative, forward-slash path a core source the measures read? Hand-written
- * TypeScript under the source roots; tests and generated files are not shipped source.
+ * Is this repo-relative, forward-slash path a core source? Hand-written TypeScript under the
+ * source roots; tests and generated files are not shipped source.
  */
-export function isSourcePath(file) {
+function isSourcePath(file) {
   if (!SOURCE_ROOTS.some(root => file.startsWith(`${root}/`))) return false;
   if (!file.endsWith('.ts') || file.endsWith('.d.ts')) return false;
   if (/\.(test|spec)\.ts$/.test(file)) return false;
   return !file.split('/').some(part => ['node_modules', 'dist', 'tests', '__tests__'].includes(part));
-}
-
-/** Is this a policy file, where language branches are the point? */
-export function isPolicyFile(file) {
-  return POLICY_FILE.test(file);
 }
 
 // ---------------------------------------------------------------------------
@@ -193,9 +147,9 @@ function relative(root, fileName) {
 }
 
 /**
- * The checker's program over `tsconfig.typecheck.json`, refused when the files the analysis
- * reads do not parse or do not type-check: every rule below reads types, and on a program tsc
- * rejects they would be guesses.
+ * The checker's program over `tsconfig.typecheck.json`, refused when the core does not parse
+ * or does not type-check: the rules below read types, and on a program tsc rejects they would
+ * be guesses.
  */
 function createAnalysisProgram(root) {
   const ts = tsApi();
@@ -245,10 +199,7 @@ function createAnalysisProgram(root) {
   return { ts, program, checker: program.getTypeChecker(), root, files, scope };
 }
 
-// ---------------------------------------------------------------------------
-// Anchors: the types and declarations the rules are about
-// ---------------------------------------------------------------------------
-
+/** An export of a module, resolved through the checker (aliases followed). */
 function moduleExport(an, file, name, why) {
   const { ts, checker } = an;
   const sf = an.files.get(file);
@@ -264,51 +215,19 @@ function moduleExport(an, file, name, why) {
 }
 
 function findAnchors(an) {
-  const { ts, checker } = an;
-
-  const managed = moduleExport(an, SESSION_STORE, 'ManagedSession', 'the session-state rules read');
-  const stateProperty = checker.getPropertyOfType(checker.getDeclaredTypeOfSymbol(managed), 'state');
-  if (!stateProperty?.declarations?.length) throw new StructureError("ManagedSession has no 'state' property to follow.");
-
-  const sessionStateEnum = checker.getDeclaredTypeOfSymbol(moduleExport(an, SHARED_INDEX, 'SessionState', 'the gate takes'));
-  const languageSymbol = moduleExport(an, SHARED_INDEX, 'DebugLanguage', 'the language rules read');
-  const languageEnum = checker.getDeclaredTypeOfSymbol(languageSymbol);
+  const { checker } = an;
   const policySymbol = moduleExport(an, SHARED_INDEX, 'AdapterPolicy', 'the contract measures read');
   const registrySymbol = moduleExport(an, SHARED_INDEX, 'getPolicyForLanguage', 'the engines are loaded through');
-
-  const core = moduleExport(an, SESSION_CORE, 'SessionManagerCore', 'declares the state gate');
-  const gateSymbol = checker.getPropertyOfType(checker.getDeclaredTypeOfSymbol(core), GATE);
-  const gate = gateSymbol?.declarations?.find(decl => ts.isMethodDeclaration(decl) && decl.body);
-  if (!gate) {
-    throw new StructureError(`SessionManagerCore has no method ${GATE}; the writer rules count calls to it.`);
-  }
-  const sessionStateMembers = new Set(sessionStateEnum.isUnion() ? sessionStateEnum.types : [sessionStateEnum]);
-  const gateStateIndex = gate.parameters.findIndex(param => sessionStateMembers.has(checker.getTypeAtLocation(param)) ||
-    checker.getTypeAtLocation(param) === sessionStateEnum);
-  if (gateStateIndex < 0) throw new StructureError(`${GATE} has no parameter typed SessionState.`);
-
-  const policyType = checker.getDeclaredTypeOfSymbol(policySymbol);
-  const nameProperty = checker.getPropertyOfType(policyType, 'name');
-  const languageMembers = languageEnum.isUnion() ? languageEnum.types : [languageEnum];
-
+  const languageSymbol = moduleExport(an, SHARED_INDEX, 'DebugLanguage', 'lists the engines');
   return {
-    stateDecls: new Set(stateProperty.declarations),
-    sessionStateEnum,
-    sessionStateMembers,
-    gate,
-    gateStateIndex,
-    policyType,
-    policyNameDecls: new Set(nameProperty?.declarations ?? []),
-    languageEnum,
-    languageMembers: new Set(languageMembers),
-    languageValues: languageMembers.map(member => member.value).filter(value => typeof value === 'string'),
+    policyType: checker.getDeclaredTypeOfSymbol(policySymbol),
     registryFile: registrySymbol.valueDeclaration?.getSourceFile().fileName,
     languageFile: languageSymbol.valueDeclaration?.getSourceFile().fileName
   };
 }
 
 // ---------------------------------------------------------------------------
-// Shared syntax helpers
+// The contract, and how the core reads it
 // ---------------------------------------------------------------------------
 
 function unwrap(ts, node) {
@@ -328,63 +247,6 @@ function nameText(ts, name) {
   return undefined;
 }
 
-/** The name a function-like node goes by: its own, or the binding it is assigned to. */
-function functionName(ts, node) {
-  const own = nameText(ts, node.name);
-  if (own) return own;
-  const parent = node.parent;
-  if (parent && (ts.isPropertyAssignment(parent) || ts.isVariableDeclaration(parent) || ts.isPropertyDeclaration(parent))) {
-    return nameText(ts, parent.name);
-  }
-  return undefined;
-}
-
-/** `Class.method`, `function`, or `(top level)`. */
-function whereIs(ts, node) {
-  let fn;
-  for (let current = node.parent; current; current = current.parent) {
-    if (!fn && ts.isFunctionLike(current) && functionName(ts, current)) fn = functionName(ts, current);
-    if (ts.isClassLike(current) && current.name) return fn ? `${current.name.text}.${fn}` : current.name.text;
-  }
-  return fn ?? '(top level)';
-}
-
-function innermostFunction(ts, node) {
-  for (let current = node.parent; current; current = current.parent) {
-    if (ts.isFunctionLike(current) && current.body) return current;
-  }
-  return undefined;
-}
-
-let printer;
-
-/** A node's source, comments dropped and whitespace collapsed: the same for any formatting. */
-function printed(ts, node) {
-  printer ??= ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
-  const text = printer.printNode(ts.EmitHint.Unspecified, node, node.getSourceFile()).replace(/\s+/g, ' ').trim();
-  return text.length > SNIPPET_LENGTH ? `${text.slice(0, SNIPPET_LENGTH - 3)}...` : text;
-}
-
-/** A located item: what the gate prints, keyed without file or line so a move never changes it. */
-function item(an, node, extra = {}, textNode = node) {
-  const { ts } = an;
-  const sf = node.getSourceFile();
-  const where = whereIs(ts, node);
-  const text = extra.text ?? printed(ts, textNode);
-  return {
-    file: relative(an.root, sf.fileName),
-    line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-    where,
-    ...extra,
-    text,
-    key: `${where} :: ${text}`
-  };
-}
-
-function isAssignmentOperator(ts, kind) {
-  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
-}
-
 /** Is this expression on the receiving side of an assignment (directly or in a pattern)? */
 function isAssignmentTarget(ts, node) {
   let child = node;
@@ -393,227 +255,15 @@ function isAssignmentTarget(ts, node) {
       ts.isSpreadAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) continue;
     if (ts.isPropertyAssignment(parent) && parent.initializer === child) continue;
     if (ts.isObjectLiteralExpression(parent)) continue;
-    if (ts.isBinaryExpression(parent)) return isAssignmentOperator(ts, parent.operatorToken.kind) && parent.left === child;
+    if (ts.isBinaryExpression(parent)) {
+      const kind = parent.operatorToken.kind;
+      return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment && parent.left === child;
+    }
     if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) return parent.initializer === child;
     return false;
   }
   return false;
 }
-
-// ---------------------------------------------------------------------------
-// Measures 1 and 2: session-state writers, and the direct ones among them
-// ---------------------------------------------------------------------------
-
-/**
- * Every place that decides a session's next state.
- *
- * A write site is any of:
- *   - a call whose resolved signature is the gate (`_updateSessionState`) or a setter (below),
- *     however the callee was reached: `this.ctx.updateState`, a destructured alias, a `Pick<>`;
- *   - a write to the `state` property symbol `ManagedSession` carries (declared on
- *     `DebugSessionInfo`): an assignment, an element access `session['state']`, a destructuring
- *     target; a `state` on any other type is a different symbol and is never counted;
- *   - an object literal that sets `state` where the literal is typed as a partial session (the
- *     property is optional there, as in `Partial<ManagedSession>`): it is merged into an existing
- *     session. A literal where `state` is required constructs a session or a snapshot, and is
- *     not a write;
- *   - an `Object.assign` whose target is a session and whose source literal sets `state`.
- *
- * A site that passes its own function's parameter straight through is not a decision: it makes
- * that function a setter, and the setter's callers are the write sites. That is how the
- * plumbing drops out without naming it: the store's `session.state = newState`, the gate's call
- * to the store, the operations context's `updateState: (s, n) => this._updateSessionState(s, n)`.
- * A setter implementing an interface member (the context's `updateState`) is reached through
- * calls to that member.
- *
- * A site is direct when it does not go through the gate: a raw write, or a call to a setter
- * that ends in one (the store's `updateState`).
- */
-function findStateWriters(an, anchors) {
-  const { ts, checker } = an;
-  const writerDecls = new Map([[anchors.gate, { index: anchors.gateStateIndex, gated: true }]]);
-
-  const refersToState = expression => {
-    const node = unwrap(ts, expression);
-    let symbol;
-    if (ts.isPropertyAccessExpression(node)) symbol = checker.getSymbolAtLocation(node.name);
-    else if (ts.isElementAccessExpression(node)) symbol = checker.getSymbolAtLocation(node.argumentExpression);
-    else return false;
-    return Boolean(symbol?.declarations?.some(decl => anchors.stateDecls.has(decl)));
-  };
-
-  const stateTargetsIn = (pattern, found = []) => {
-    const node = unwrap(ts, pattern);
-    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-      if (refersToState(node)) found.push(node);
-    } else if (ts.isObjectLiteralExpression(node)) {
-      for (const property of node.properties) {
-        if (ts.isPropertyAssignment(property)) stateTargetsIn(property.initializer, found);
-        else if (ts.isSpreadAssignment(property)) stateTargetsIn(property.expression, found);
-      }
-    } else if (ts.isArrayLiteralExpression(node)) {
-      for (const element of node.elements) stateTargetsIn(ts.isSpreadElement(element) ? element.expression : element, found);
-    } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      stateTargetsIn(node.left, found);
-    }
-    return found;
-  };
-
-  const literalStateProperty = literal => literal.properties.find(property =>
-    (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) && nameText(ts, property.name) === 'state');
-
-  const valueOf = property => ts.isShorthandPropertyAssignment(property) ? property.name : property.initializer;
-
-  /** Literals (this one and those spread into it) that set `state`. */
-  const stateLiterals = (expression, found = []) => {
-    const node = unwrap(ts, expression);
-    if (!ts.isObjectLiteralExpression(node)) return found;
-    const property = literalStateProperty(node);
-    if (property) found.push({ literal: node, property });
-    for (const spread of node.properties.filter(p => ts.isSpreadAssignment(p))) stateLiterals(spread.expression, found);
-    return found;
-  };
-
-  const isObjectAssign = (call, declaration) =>
-    declaration && ts.isMethodSignature(declaration) && nameText(ts, declaration.name) === 'assign' &&
-    ts.isInterfaceDeclaration(declaration.parent) && declaration.parent.name.text === 'ObjectConstructor';
-
-  const hasSessionState = expression => {
-    const type = checker.getTypeAtLocation(expression);
-    const property = checker.getPropertyOfType(checker.getApparentType(type), 'state');
-    return Boolean(property?.declarations?.some(decl => anchors.stateDecls.has(decl)));
-  };
-
-  /** The call (or property) a partial-update literal belongs to, for its message. */
-  const ownerOf = literal => {
-    for (let current = literal; current.parent; current = current.parent) {
-      if (ts.isCallExpression(current.parent) && current.parent.arguments.includes(current)) return current.parent;
-      if (!(ts.isObjectLiteralExpression(current.parent) || ts.isSpreadAssignment(current.parent) ||
-        ts.isParenthesizedExpression(current.parent) || ts.isAsExpression(current.parent) ||
-        ts.isSatisfiesExpression(current.parent) || ts.isPropertyAssignment(current.parent))) break;
-    }
-    return literal;
-  };
-
-  const collect = () => {
-    const sites = [];
-    const add = (node, kind, gated, value, textNode = node) => sites.push({ node, kind, gated, value, textNode });
-    for (const sf of an.scope) {
-      const visit = node => {
-        if (ts.isCallExpression(node)) {
-          const declaration = checker.getResolvedSignature(node)?.declaration;
-          const writer = declaration && writerDecls.get(declaration);
-          if (writer) {
-            add(node, 'call', writer.gated, node.arguments[writer.index]);
-            sites[sites.length - 1].callee = declaration;
-          }
-          else if (isObjectAssign(node, declaration) && node.arguments.length > 1 && hasSessionState(node.arguments[0])) {
-            for (const source of node.arguments.slice(1)) {
-              for (const { property } of stateLiterals(source)) add(node, 'Object.assign', false, valueOf(property));
-            }
-          }
-        } else if (ts.isBinaryExpression(node) && isAssignmentOperator(ts, node.operatorToken.kind)) {
-          const left = unwrap(ts, node.left);
-          if (ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left)) {
-            if (refersToState(left)) {
-              add(node, 'assignment', false, node.operatorToken.kind === ts.SyntaxKind.EqualsToken ? node.right : undefined);
-            }
-          } else if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-            for (const target of stateTargetsIn(left)) add(target, 'destructuring', false, undefined, node);
-          }
-        } else if (ts.isObjectLiteralExpression(node) && !isAssignmentTarget(ts, node)) {
-          const property = literalStateProperty(node);
-          if (property) {
-            const contextual = checker.getContextualType(node);
-            const target = contextual && checker.getPropertyOfType(contextual, 'state');
-            if (target && target.flags & ts.SymbolFlags.Optional &&
-              target.declarations?.some(decl => anchors.stateDecls.has(decl))) {
-              add(node, 'partial update', false, valueOf(property), ownerOf(node));
-            }
-          }
-        }
-        node.forEachChild(visit);
-      };
-      visit(sf);
-    }
-    return sites;
-  };
-
-  /** The function and parameter position a site passes straight through, if any. */
-  const forwarded = site => {
-    const value = unwrap(ts, site.value);
-    if (!value || !ts.isIdentifier(value)) return undefined;
-    const symbol = ts.isShorthandPropertyAssignment(value.parent) && value.parent.name === value
-      ? checker.getShorthandAssignmentValueSymbol(value.parent)
-      : checker.getSymbolAtLocation(value);
-    const declaration = symbol?.valueDeclaration;
-    const fn = innermostFunction(ts, site.node);
-    if (!declaration || !ts.isParameter(declaration) || declaration.parent !== fn) return undefined;
-    return { fn, index: fn.parameters.indexOf(declaration) };
-  };
-
-  /** The interface members a function implements, so calls through them reach it. */
-  const implemented = fn => {
-    const found = [];
-    const expand = declarations => {
-      for (const declaration of declarations ?? []) {
-        found.push(declaration);
-        if (ts.isPropertySignature(declaration) && declaration.type && ts.isFunctionTypeNode(declaration.type)) found.push(declaration.type);
-      }
-    };
-    const holder = ts.isMethodDeclaration(fn) ? fn : fn.parent;
-    const name = nameText(ts, holder.name);
-    if (name && (ts.isPropertyAssignment(holder) || ts.isMethodDeclaration(holder)) && ts.isObjectLiteralExpression(holder.parent)) {
-      const contextual = checker.getContextualType(holder.parent);
-      expand(contextual && checker.getPropertyOfType(contextual, name)?.declarations);
-    } else if (name && ts.isMethodDeclaration(fn) && ts.isClassLike(fn.parent)) {
-      for (const clause of fn.parent.heritageClauses ?? []) {
-        for (const heritage of clause.types) {
-          expand(checker.getPropertyOfType(checker.getTypeAtLocation(heritage), name)?.declarations);
-        }
-      }
-    }
-    return found.filter(declaration => declaration !== fn);
-  };
-
-  let sites;
-  for (let changed = true; changed;) {
-    changed = false;
-    sites = collect();
-    for (const site of sites) {
-      const pass = forwarded(site);
-      if (!pass) continue;
-      site.forwarding = pass.fn === anchors.gate ? 'gate' : [pass.fn, ...implemented(pass.fn)];
-      if (pass.fn === anchors.gate) continue;
-      for (const declaration of site.forwarding) {
-        if (!writerDecls.has(declaration)) {
-          writerDecls.set(declaration, { index: pass.index, gated: site.gated });
-          changed = true;
-        }
-      }
-    }
-  }
-
-  // A setter stands in for its callers only if it has some: a forwarding site whose function
-  // no call in the core reaches (`states.forEach(s => this._updateSessionState(session, s))`,
-  // a `.then(state => ...)`, a helper nothing calls yet) is counted where it is. An
-  // implementation of an interface member (the operations context's `updateState`) is the
-  // entry itself, called or not.
-  const called = new Set(sites.filter(site => site.callee).map(site => site.callee));
-  for (const site of sites) {
-    if (!Array.isArray(site.forwarding)) continue;
-    const [fn, ...implementedMembers] = site.forwarding;
-    if (implementedMembers.length === 0 && !called.has(fn)) site.forwarding = undefined;
-  }
-
-  const writers = sites.filter(site => !site.forwarding)
-    .map(site => item(an, site.node, { direct: !site.gated, form: site.kind }, site.textNode));
-  return { writers, direct: writers.filter(writer => writer.direct) };
-}
-
-// ---------------------------------------------------------------------------
-// Measures 3 and 4: the contract, and which engine uses which member
-// ---------------------------------------------------------------------------
 
 function isBooleanType(ts, type) {
   const parts = type.isUnion() ? type.types : [type];
@@ -753,6 +403,44 @@ function classifyReads(an, members) {
   return reads;
 }
 
+// ---------------------------------------------------------------------------
+// The engines, and who uses what
+// ---------------------------------------------------------------------------
+
+/** The bundle's data: URL in an error message, with the "..." Node may cut it off with. */
+const BUNDLE_URL = /data:text\/javascript;base64,[A-Za-z0-9+/=]+(?:\.\.\.)?/g;
+
+/**
+ * The message for a bundle that does not load. The bundle is the guard's, so the place is
+ * mapped back to the source file through the bundle's map, the data: URL is not printed, and
+ * the message says which side the failure is likely on without asking anyone to accept a count.
+ */
+function loadFailure(an, error, map) {
+  const stack = error instanceof Error ? String(error.stack ?? error.message) : String(error);
+  let where = 'a module the policy registry imports (the error carries no place in the bundle)';
+  const frame = /data:text\/javascript;base64,[A-Za-z0-9+/=]+:(\d+):(\d+)/.exec(stack);
+  if (frame && map) {
+    try {
+      const entry = new SourceMap(JSON.parse(map)).findEntry(Number(frame[1]) - 1, Number(frame[2]) - 1);
+      if (entry?.originalSource) {
+        const source = entry.originalSource.startsWith('file:') ? fileURLToPath(entry.originalSource) : path.resolve(an.root, entry.originalSource);
+        where = `${relative(an.root, source)}:${entry.originalLine + 1}`;
+      }
+    } catch {
+      // The place stays general; the error below still says what failed.
+    }
+  }
+  return [
+    'The guard could not load the engine policies, so neither contract count was measured and nothing was compared or recorded.',
+    `  where: ${where}`,
+    `  error: ${describe(error).replace(BUNDLE_URL, "<the data: URL of the guard's bundle>")}`,
+    "The guard runs the policies from its own in-memory bundle (esbuild, imported from a data: URL), not the way the build",
+    'runs them, and code that is correct there can fail here: anything that reads import.meta.url while its module loads',
+    "(createRequire, fileURLToPath) is handed a data: URL. If that is what happened, the cause is the guard's loader, not",
+    'your code: report it so the loader can be changed. If the policy also fails when the server starts, fix it there.'
+  ].join('\n');
+}
+
 /** Load the policy registry from source and evaluate it: the real objects the engines export. */
 async function loadEnginePolicies(an, anchors) {
   let esbuild;
@@ -764,6 +452,7 @@ async function loadEnginePolicies(an, anchors) {
   if (!anchors.registryFile || !anchors.languageFile) throw new StructureError('Cannot locate the policy registry or DebugLanguage source.');
   const specifier = file => JSON.stringify(file.split(path.sep).join('/'));
   let code;
+  let map;
   try {
     const result = esbuild.buildSync({
       stdin: {
@@ -780,18 +469,26 @@ async function loadEnginePolicies(an, anchors) {
       target: 'node20',
       write: false,
       logLevel: 'silent',
-      tsconfig: path.join(an.root, CONFIG_FILE)
+      tsconfig: path.join(an.root, CONFIG_FILE),
+      // Nothing is written: the outfile only names the bundle, so its map can say where a load
+      // failure is in the sources.
+      outfile: path.join(an.root, 'structure-policies.js'),
+      sourcemap: 'external'
     });
-    code = result.outputFiles[0].text;
+    code = result.outputFiles.find(output => output.path.endsWith('.js')).text.replace(/\n\/\/# sourceMappingURL=\S+\s*$/, '\n');
+    map = result.outputFiles.find(output => output.path.endsWith('.js.map'))?.text;
   } catch (error) {
-    throw new StructureError(`The policies could not be bundled from source:\n${describe(error)}`);
+    throw new StructureError(
+      `The guard could not bundle the engine policies from source, so neither contract count was measured and ` +
+      `nothing was compared or recorded:\n${describe(error)}`
+    );
   }
 
   let registry;
   try {
     registry = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
   } catch (error) {
-    throw new StructureError(`The policies could not be loaded:\n${describe(error)}`);
+    throw new StructureError(loadFailure(an, error, map));
   }
 
   const fallback = registry.getPolicyForLanguage('\u0000structure-guard:no-such-language');
@@ -812,10 +509,10 @@ async function loadEnginePolicies(an, anchors) {
 }
 
 /**
- * The platforms a descriptor getter is evaluated on. A getter may answer from the host
+ * The platforms an engine's members are read on. A getter may answer from the host
  * (`stopsOnUncaughtWithoutFilter: process.platform !== 'win32'`), and the recorded baseline
- * must not depend on which machine recorded it, so each getter is called once per platform
- * with `process.platform` set to it, and a member set on any of them is used.
+ * must not depend on which machine recorded it, so the members are read once per platform with
+ * `process.platform` set to it, and a member set on any of them is used.
  */
 const PLATFORMS = ['darwin', 'linux', 'win32'];
 
@@ -830,229 +527,61 @@ function onPlatform(platform, fn) {
 }
 
 /**
- * Who uses each member. An engine uses a member when its policy object (after every spread
- * and helper has been applied, because this is the object itself) has it set to a value other
- * than `undefined`; for a descriptor switch, when the object its getter returns does, on any
- * platform. `false` is a use except where every read of a boolean member is a truth test
+ * What one engine's policy says on the platform that is active: each member's value and the
+ * keys it sets, copied out while the platform is active. A getter that mutates and returns one
+ * shared descriptor would otherwise show every platform its last platform's values.
+ */
+function readEngine(engine, members, getters, platform) {
+  const values = new Map();
+  const keys = new Set(Object.keys(engine.policy));
+  for (const member of members) if (!member.getter) values.set(member.key, engine.policy[member.name]);
+  for (const getter of getters) {
+    const fn = engine.policy[getter];
+    if (typeof fn !== 'function') continue;
+    let result;
+    try {
+      result = fn.call(engine.policy);
+    } catch (error) {
+      throw new StructureError(`${engine.name}'s ${getter}() threw when called with no arguments on ${platform}: ${describe(error)}`);
+    }
+    if (result === null || typeof result !== 'object') continue;
+    for (const key of Object.keys(result)) keys.add(`${getter}().${key}`);
+    for (const member of members) if (member.getter === getter) values.set(member.key, result[member.field]);
+  }
+  return { values, keys };
+}
+
+/**
+ * Who uses each member. An engine uses a member when its policy object (after every spread and
+ * helper has been applied, because this is the object itself) has it set to a value other than
+ * `undefined` on some platform; for a descriptor switch, when the object its getter returns
+ * does. `false` is a use except where every read of a boolean member is a truth test
  * (`classifyReads`).
  */
 function memberUsage(members, reads, engines) {
   const usersOf = new Map(members.map(member => [member.key, []]));
-  const ownKeys = new Map();
   const getters = [...new Set(members.filter(member => member.getter).map(member => member.getter))];
+  const declared = new Set(members.filter(member => !member.getter).map(member => member.name));
+  for (const [getter, fields] of members.descriptorFields) for (const field of fields) declared.add(`${getter}().${field}`);
+  const isUse = (member, value) => {
+    if (value === undefined) return false;
+    const stat = reads.get(member.key);
+    const falseIsAbsent = member.boolean && stat.reads > 0 && stat.valueReads === 0;
+    return !(value === false && falseIsAbsent);
+  };
+  const outside = [];
   for (const engine of engines) {
-    const results = new Map(getters.map(getter => [getter, []]));
-    for (const platform of PLATFORMS) {
-      onPlatform(platform, () => {
-        for (const getter of getters) {
-          const fn = engine.policy[getter];
-          if (typeof fn !== 'function') continue;
-          try {
-            results.get(getter).push(fn.call(engine.policy));
-          } catch (error) {
-            throw new StructureError(`${engine.name}'s ${getter}() threw when called with no arguments on ${platform}: ${describe(error)}`);
-          }
-        }
-      });
-    }
-    const isUse = (member, value) => {
-      if (value === undefined) return false;
-      const stat = reads.get(member.key);
-      const falseIsAbsent = member.boolean && stat.reads > 0 && stat.valueReads === 0;
-      return !(value === false && falseIsAbsent);
-    };
+    const views = PLATFORMS.map(platform => onPlatform(platform, () => readEngine(engine, members, getters, platform)));
     for (const member of members) {
-      const values = member.getter
-        ? results.get(member.getter).map(result => (result !== null && typeof result === 'object' ? result[member.field] : undefined))
-        : [engine.policy[member.name]];
-      if (values.some(value => isUse(member, value))) usersOf.get(member.key).push(engine.name);
+      if (views.some(view => isUse(member, view.values.get(member.key)))) usersOf.get(member.key).push(engine.name);
     }
     // Keys the engine sets that the contract does not declare: on the policy, or in what a
     // descriptor getter returns.
-    const topLevel = new Set(members.filter(member => !member.getter).map(member => member.name));
-    const extra = Object.keys(engine.policy).filter(key => !topLevel.has(key));
-    for (const [getter, list] of results) {
-      const fields = members.descriptorFields.get(getter) ?? new Set();
-      for (const result of list) {
-        if (result !== null && typeof result === 'object') extra.push(...Object.keys(result).filter(key => !fields.has(key)).map(key => `${getter}().${key}`));
-      }
-    }
-    ownKeys.set(engine.name, [...new Set(extra)]);
+    const keys = new Set(views.flatMap(view => [...view.keys]));
+    outside.push(...[...keys].filter(key => !declared.has(key)).map(key => `${engine.name}: ${key}`));
   }
-  const outside = [...ownKeys].flatMap(([engine, keys]) => keys.map(key => `${engine}: ${key}`));
   return { usersOf, outside };
 }
-
-// ---------------------------------------------------------------------------
-// Measure 5: language branches outside the policy files
-// ---------------------------------------------------------------------------
-
-/**
- * Every place outside the policy files where the core branches on one specific language.
- *
- * A branch is one of:
- *   - an equality comparison (`===`, `!==`, `==`, `!=`) of a language-valued operand with a
- *     specific language, or of anything with a `DebugLanguage.<MEMBER>`;
- *   - a `case` labelled with a specific language under a language-valued `switch`, or labelled
- *     `DebugLanguage.<MEMBER>`;
- *   - a membership test (`.includes`, `.has`, `.indexOf`) on a literal list that names specific
- *     languages, with a language-valued argument (or a list of `DebugLanguage` members);
- *   - an `in` test or an index (`table[language]`) on a table whose keys are languages, with a
- *     language-valued key.
- *
- * A specific language is an expression whose type is one `DebugLanguage` member or one string
- * literal equal to a language id (a `DebugLanguage` value or an engine policy's `name`), so
- * `const engine = 'python'` counts as one. An operand is language-valued when its type is
- * `DebugLanguage` (or a union of language literals), and, where the type was lost on the way:
- * through a cast, through a `const` holding one, through a `string` parameter that some call
- * in the core passes one, or as an `AdapterPolicy`'s `name`. A string that is never a
- * language (`flavour === 'java'`) is not counted.
- */
-function findLanguageBranches(an, anchors, languageIds) {
-  const { ts, checker } = an;
-
-  const callsByDecl = new Map();
-  for (const sf of an.scope) {
-    const visit = node => {
-      if (ts.isCallExpression(node)) {
-        const declaration = checker.getResolvedSignature(node)?.declaration;
-        if (declaration) {
-          if (!callsByDecl.has(declaration)) callsByDecl.set(declaration, []);
-          callsByDecl.get(declaration).push(node);
-        }
-      }
-      node.forEachChild(visit);
-    };
-    visit(sf);
-  }
-
-  const isLanguageMember = type => type.flags & ts.TypeFlags.EnumLiteral && anchors.languageMembers.has(type);
-  const specific = expression => {
-    const type = checker.getTypeAtLocation(expression);
-    if (type.isUnion()) return undefined;
-    if (isLanguageMember(type)) return { language: String(type.value), spelling: 'enum' };
-    if (type.flags & ts.TypeFlags.StringLiteral && languageIds.has(type.value)) return { language: type.value, spelling: 'string' };
-    return undefined;
-  };
-  const typedAsLanguage = type => {
-    const parts = (type.isUnion() ? type.types : [type]).filter(part => !(part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)));
-    if (parts.length === 0) return false;
-    if (parts.every(isLanguageMember)) return true;
-    return parts.length >= 2 && parts.every(part => part.flags & ts.TypeFlags.StringLiteral && languageIds.has(part.value));
-  };
-
-  const memo = new Map();
-  const languageValued = (expression, visiting = new Set()) => {
-    if (!expression) return undefined;
-    if (memo.has(expression)) return memo.get(expression);
-    if (visiting.has(expression)) return undefined;
-    visiting.add(expression);
-    let via;
-    if (typedAsLanguage(checker.getTypeAtLocation(expression))) via = 'typed';
-    const node = unwrap(ts, expression);
-    if (!via && node !== expression && languageValued(node, visiting)) via = 'cast';
-    if (!via && ts.isPropertyAccessExpression(node) &&
-      checker.getSymbolAtLocation(node.name)?.declarations?.some(decl => anchors.policyNameDecls.has(decl))) via = 'policy name';
-    if (!via && ts.isIdentifier(node)) {
-      const declaration = checker.getSymbolAtLocation(node)?.valueDeclaration;
-      if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer &&
-        ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const && languageValued(declaration.initializer, visiting)) {
-        via = 'const';
-      } else if (declaration && ts.isParameter(declaration) && declaration.parent.body) {
-        // `some`, not `every`: a second caller passing a plain string must not make the
-        // branch disappear and read as progress.
-        const index = declaration.parent.parameters.indexOf(declaration);
-        const calls = callsByDecl.get(declaration.parent) ?? [];
-        if (calls.some(call => call.arguments[index] && languageValued(call.arguments[index], visiting))) {
-          via = 'string parameter';
-        }
-      }
-    }
-    visiting.delete(expression);
-    memo.set(expression, via);
-    return via;
-  };
-
-  const constInitializer = node => {
-    if (!ts.isIdentifier(node)) return undefined;
-    const declaration = checker.getSymbolAtLocation(node)?.valueDeclaration;
-    return declaration && ts.isVariableDeclaration(declaration) && declaration.initializer &&
-      ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const ? declaration.initializer : undefined;
-  };
-  /** The specific languages a literal list names, following a `const` and `new Set([...])`. */
-  const listed = expression => {
-    let node = unwrap(ts, expression);
-    node = unwrap(ts, constInitializer(node) ?? node);
-    if (ts.isNewExpression(node) && node.arguments?.length) node = unwrap(ts, node.arguments[0]);
-    if (!ts.isArrayLiteralExpression(node)) return [];
-    return node.elements.map(element => specific(element)).filter(Boolean);
-  };
-  /** Does this table have languages as keys? */
-  const keyedByLanguage = expression => {
-    let node = unwrap(ts, expression);
-    node = unwrap(ts, constInitializer(node) ?? node);
-    if (ts.isObjectLiteralExpression(node)) {
-      return node.properties.some(property => {
-        const name = property.name;
-        if (name && ts.isComputedPropertyName(name)) return Boolean(specific(name.expression));
-        const text = nameText(ts, name);
-        return text !== undefined && languageIds.has(text);
-      });
-    }
-    return checker.getPropertiesOfType(checker.getApparentType(checker.getTypeAtLocation(expression)))
-      .some(property => languageIds.has(property.name));
-  };
-
-  const branches = [];
-  const add = (node, found, form, textOverride) =>
-    branches.push(item(an, node, { language: found.language, spelling: found.spelling, form, via: found.via, ...(textOverride ? { text: textOverride } : {}) }));
-
-  const equality = new Set([
-    ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken,
-    ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken
-  ]);
-  const branchOn = (candidate, other) => {
-    const found = specific(candidate);
-    if (!found) return undefined;
-    if (found.spelling === 'enum') return { ...found, via: 'enum member' };
-    const via = languageValued(other);
-    return via ? { ...found, via } : undefined;
-  };
-
-  for (const sf of an.scope) {
-    if (isPolicyFile(relative(an.root, sf.fileName))) continue;
-    const visit = node => {
-      if (ts.isBinaryExpression(node) && equality.has(node.operatorToken.kind)) {
-        const found = branchOn(node.right, node.left) ?? branchOn(node.left, node.right);
-        if (found) add(node, found, 'comparison');
-      } else if (ts.isCaseClause(node)) {
-        const found = branchOn(node.expression, node.parent.parent.expression);
-        if (found) add(node.expression, found, 'case', `case ${printed(ts, node.expression)}:`);
-      } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) &&
-        ['includes', 'has', 'indexOf'].includes(node.expression.name.text) && node.arguments.length > 0) {
-        const names = listed(node.expression.expression);
-        if (names.length > 0) {
-          const via = names.some(found => found.spelling === 'enum') ? 'enum member' : languageValued(node.arguments[0]);
-          if (via) add(node, { language: names.map(found => found.language).join(','), spelling: names[0].spelling, via }, 'membership');
-        }
-      } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InKeyword) {
-        const key = specific(node.left) ?? (languageValued(node.left) ? { language: '(language)', spelling: 'typed' } : undefined);
-        if (key && keyedByLanguage(node.right)) add(node, { ...key, via: key.spelling === 'enum' ? 'enum member' : languageValued(node.left) ?? 'literal' }, 'in');
-      } else if (ts.isElementAccessExpression(node) && keyedByLanguage(node.expression)) {
-        const key = specific(node.argumentExpression);
-        const via = key?.spelling === 'enum' ? 'enum member' : languageValued(node.argumentExpression) ?? (key ? 'literal' : undefined);
-        if (via) add(node, { language: key?.language ?? '(language)', spelling: key?.spelling ?? 'typed', via }, 'index');
-      }
-      node.forEachChild(visit);
-    };
-    visit(sf);
-  }
-  return branches;
-}
-
-// ---------------------------------------------------------------------------
-// All measures
-// ---------------------------------------------------------------------------
 
 /**
  * Count everything.
@@ -1062,35 +591,26 @@ function findLanguageBranches(an, anchors, languageIds) {
 export async function measure(root) {
   const an = createAnalysisProgram(root);
   const anchors = findAnchors(an);
-  const { writers, direct } = findStateWriters(an, anchors);
-
   const members = contractMembers(an, anchors);
   const reads = classifyReads(an, members);
   const engines = await loadEnginePolicies(an, anchors);
   const { usersOf, outside } = memberUsage(members, reads, engines);
-
-  const languageIds = new Set([...anchors.languageValues, ...engines.map(engine => engine.name)]);
-  const branches = findLanguageBranches(an, anchors, languageIds);
-
-  const oneAdapter = members.filter(member => usersOf.get(member.key).length === 1)
-    .map(member => ({ key: `${member.key} [${usersOf.get(member.key)[0]}]`, member: member.key, policy: usersOf.get(member.key)[0] }));
+  const falseIsAbsent = member => member.boolean && reads.get(member.key).reads > 0 && reads.get(member.key).valueReads === 0;
 
   return {
     items: {
-      sessionStateWriters: writers,
-      directStateWrites: direct,
       policyMembers: members.map(member => ({ key: member.key, users: usersOf.get(member.key) })),
-      oneAdapterMembers: oneAdapter,
-      languageBranches: branches
+      oneAdapterMembers: members.filter(member => usersOf.get(member.key).length === 1).map(member => {
+        const [policy] = usersOf.get(member.key);
+        return { key: `${member.key} [${policy}]`, member: member.key, policy };
+      })
     },
     contract: {
       engines: engines.map(engine => engine.name),
       usersOf,
       unread: members.filter(member => reads.get(member.key).reads === 0).map(member => member.key),
-      falseIsAbsent: members.filter(member => member.boolean && reads.get(member.key).reads > 0 && reads.get(member.key).valueReads === 0)
-        .map(member => member.key),
-      falseIsAUse: members.filter(member => member.boolean && !(reads.get(member.key).reads > 0 && reads.get(member.key).valueReads === 0))
-        .map(member => member.key),
+      falseIsAbsent: members.filter(falseIsAbsent).map(member => member.key),
+      falseIsAUse: members.filter(member => member.boolean && !falseIsAbsent(member)).map(member => member.key),
       outside
     }
   };
@@ -1181,20 +701,12 @@ function serialize(baseline) {
 // Reports
 // ---------------------------------------------------------------------------
 
-/** An item for a message: located items with every place that has this key. */
+/** An item for a message: a member with its users, or a one-adapter member with its engine. */
 function describeItem(m, measurement, key) {
-  const entries = measurement.items[m.id].filter(candidate => candidate.key === key);
-  if (entries.length === 0) return key;
-  const [entry] = entries;
+  const entry = measurement.items[m.id].find(candidate => candidate.key === key);
+  if (!entry) return key;
   if (m.id === 'policyMembers') return `${key}  (used by: ${entry.users.join(', ') || 'no engine'})`;
-  if (m.id === 'oneAdapterMembers') return `${entry.member}: used only by ${entry.policy}`;
-  return `${entries.map(e => `${e.file}:${e.line}`).join(', ')}  ${key}`;
-}
-
-function describeEntry(m, entry) {
-  if (m.id === 'policyMembers') return `${entry.key}  (used by: ${entry.users.join(', ') || 'no engine'})`;
-  if (m.id === 'oneAdapterMembers') return `${entry.member}: used only by ${entry.policy}`;
-  return `${entry.file}:${entry.line}  ${entry.key}${entry.via ? `  [${entry.form}; ${entry.via}]` : entry.direct ? '  [direct]' : ''}`;
+  return `${entry.member}: used only by ${entry.policy}`;
 }
 
 function summaryLine(m, measurement) {
@@ -1220,7 +732,7 @@ function report(m, measurement, comparison, recordedCount) {
     for (const key of removed) lines.push(`  gone: ${key}`);
     for (const key of added) lines.push(`  new:  ${describeItem(m, measurement, key)}`);
   } else if (outcome === 'change') {
-    lines.push(`structure: ${m.label}: ${now}, unchanged. Nothing grew; ${added.length} recorded item(s) moved, were renamed or changed:`);
+    lines.push(`structure: ${m.label}: ${now}, unchanged. Nothing grew; ${added.length} recorded item(s) were renamed or changed:`);
     for (const key of removed) lines.push(`  was: ${key}`);
     for (const key of added) lines.push(`  now: ${describeItem(m, measurement, key)}`);
   }
@@ -1232,7 +744,7 @@ function listing(measurement) {
   for (const m of MEASURES) {
     const items = measurement.items[m.id];
     lines.push(`${m.label} (${items.length}):`);
-    for (const entry of items) lines.push(`  ${describeEntry(m, entry)}`);
+    for (const entry of items) lines.push(`  ${describeItem(m, measurement, entry.key)}`);
   }
   const { contract } = measurement;
   lines.push(`engines: ${contract.engines.join(', ')}`);
