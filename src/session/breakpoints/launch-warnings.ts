@@ -10,6 +10,7 @@
 import {
   getPolicyForLanguage,
   type AdapterPolicy,
+  type DebugLanguage,
   type ExceptionBreakMode,
   type ProgramOutputContract
 } from '@debugmcp/shared';
@@ -393,8 +394,9 @@ export function buildNoDebugLaunchWarning(
  * Go's exec, which on Windows wants the .exe extension, so go gets that
  * sentence and no one else does.
  */
-export function buildNoDebugFailureNote(language: string): string {
+export function buildNoDebugFailureNote(language: `${DebugLanguage}`): string {
   const quirk =
+    // eslint-disable-next-line structure/language-branch -- Delve's noDebug launch needs .exe on Windows; a policy member for the noDebug failure note would remove it
     language === 'go'
       ? ' (Delve launches the binary through Go\'s exec, which on Windows needs the .exe extension)'
       : '';

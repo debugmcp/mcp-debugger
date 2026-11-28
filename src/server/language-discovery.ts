@@ -94,6 +94,7 @@ export function buildLanguageMetadata(languages: string[]): LanguageMetadata[] {
   // Hardcoded metadata fallback; adapters could provide this via registry in the future
   return languages.map((lang: string) => {
     switch (lang) {
+      // eslint-disable-next-line structure/language-branch -- Python's row of the hardcoded display metadata; metadata from each adapter's factory would remove it
       case DebugLanguage.PYTHON:
         return {
           id: DebugLanguage.PYTHON,
@@ -102,6 +103,7 @@ export function buildLanguageMetadata(languages: string[]): LanguageMetadata[] {
           requiresExecutable: true,
           defaultExecutable: 'python'
         };
+      // eslint-disable-next-line structure/language-branch -- Ruby's row of the hardcoded display metadata; metadata from each adapter's factory would remove it
       case DebugLanguage.RUBY:
         return {
           id: DebugLanguage.RUBY,
@@ -110,6 +112,7 @@ export function buildLanguageMetadata(languages: string[]): LanguageMetadata[] {
           requiresExecutable: true,
           defaultExecutable: 'ruby'
         };
+      // eslint-disable-next-line structure/language-branch -- the mock adapter's row of the hardcoded display metadata; metadata from each adapter's factory would remove it
       case DebugLanguage.MOCK:
         return {
           id: DebugLanguage.MOCK,
@@ -117,6 +120,7 @@ export function buildLanguageMetadata(languages: string[]): LanguageMetadata[] {
           version: '1.0.0',
           requiresExecutable: false
         };
+      // eslint-disable-next-line structure/language-branch -- JavaScript's row of the hardcoded display metadata; metadata from each adapter's factory would remove it
       case DebugLanguage.JAVASCRIPT:
         return {
           id: DebugLanguage.JAVASCRIPT,
@@ -125,6 +129,7 @@ export function buildLanguageMetadata(languages: string[]): LanguageMetadata[] {
           requiresExecutable: true,
           defaultExecutable: 'node'
         };
+      // eslint-disable-next-line structure/language-branch -- C/C++'s row of the hardcoded display metadata; metadata from each adapter's factory would remove it
       case DebugLanguage.CPP:
         return {
           id: DebugLanguage.CPP,
@@ -133,6 +138,7 @@ export function buildLanguageMetadata(languages: string[]): LanguageMetadata[] {
           requiresExecutable: true,
           defaultExecutable: 'g++'
         };
+      // eslint-disable-next-line structure/language-branch -- COBOL's row of the hardcoded display metadata; metadata from each adapter's factory would remove it
       case DebugLanguage.COBOL:
         return {
           id: DebugLanguage.COBOL,
@@ -141,6 +147,7 @@ export function buildLanguageMetadata(languages: string[]): LanguageMetadata[] {
           requiresExecutable: true,
           defaultExecutable: 'cobc'
         };
+      // eslint-disable-next-line structure/language-branch -- Dart's row of the hardcoded display metadata; metadata from each adapter's factory would remove it
       case DebugLanguage.DART:
         return {
           id: DebugLanguage.DART,

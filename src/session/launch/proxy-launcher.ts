@@ -667,6 +667,7 @@ export class ProxyLauncher {
       );
 
       // Convert to appropriate error type based on language
+      // eslint-disable-next-line structure/language-branch -- Python's resolver failure becomes PythonNotFoundError; a typed error from resolveExecutablePath would remove it
       if (session.language === 'python' && msg.includes('not found')) {
         throw new PythonNotFoundError(session.executablePath || 'python');
       }
