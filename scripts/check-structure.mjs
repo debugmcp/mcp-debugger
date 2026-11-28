@@ -18,14 +18,27 @@
  *     `structure/language-branch` on and inline configuration ignored, so no comment can take a
  *     site off the list. Each site must carry its own comment, read as a comment token by the
  *     parser ESLint uses and as a directive by ESLint's own directive parser
- *     (`checkBranchComments`). Each file of the minimum scope must have the rule on, as ESLint
- *     resolves its configuration. A failure of either fails the check; there is no count to record.
+ *     (`checkBranchComments`). Each file of the scope must have the rule on, as ESLint resolves
+ *     its configuration. A failure of either fails the check; there is no count to record.
  *
- * What this guard is: it exists so that structural debt cannot be added without anyone noticing.
- * It is not a security boundary. Its own files (the root eslint.config.js, this script, the
- * plugin, the baseline) are the guard, and a change to one of them is reviewed as a change to the
- * guard; what it promises is about everything else: no change to a product source file, and no
- * new file elsewhere, hides a site from it.
+ * What this guard is, and exactly what it checks:
+ *   - It exists so that structural debt is not added unnoticed. It is not a security boundary: its
+ *     own files (the root eslint.config.js, this script, the plugin, the baseline) are the guard,
+ *     and a change to one of them is reviewed as a change to the guard.
+ *   - Sites: a site is what the rule reports when ESLint runs with inline configuration ignored.
+ *     The rule recognises an operand whose type is the language type (the enum, one of its
+ *     members, a union of its values as string literals), or a union, an intersection or a
+ *     constrained type parameter that contains it. A language widened or carried into another
+ *     type (a plain string, a cast, a mapped or conditional type) is not recognised, and neither
+ *     is a branch form outside the rule's list. Those are boundaries of the rule, not promises.
+ *   - Scope: every source file of the TypeScript program under src/ and packages/shared/src/ is
+ *     linted with the rule on, except the files listed by path in the configuration
+ *     (`languageBranchExempt`).
+ *   - Comments: every site carries its own directive with a reason. No comment, no nested
+ *     configuration and no ignore file removes a site from the list.
+ *   - The audited result is `npm run lint` and `npm run structure:check`; a bare
+ *     `npx eslint <file>` run from a subdirectory looks its configuration up from there and can
+ *     differ.
  *
  * A session's state is not guarded here in any form (a direct assignment, a call of the store's
  * setter, a new call of the state gate); that is tracked in #1362.
@@ -64,7 +77,7 @@
 import fs from 'fs';
 import path from 'path';
 import { createRequire, SourceMap } from 'module';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { isMain } from './lib/is-main.mjs';
 
 /** Recorded counts and items, relative to the repo root (beside the test-typing baseline). */
@@ -615,6 +628,11 @@ export async function measure(root) {
   const falseIsAbsent = member => member.boolean && reads.get(member.key).reads > 0 && reads.get(member.key).valueReads === 0;
 
   return {
+    // Every source file of the program under the source roots, declaration files and anything
+    // under node_modules aside, whatever its extension: the language-branch check's scope.
+    sources: [...an.files.entries()]
+      .filter(([file, sf]) => SOURCE_ROOTS.some(dir => file.startsWith(`${dir}/`)) && !sf.isDeclarationFile && !file.split('/').includes('node_modules'))
+      .map(([file]) => file).sort(byText),
     items: {
       policyMembers: members.map(member => ({ key: member.key, users: usersOf.get(member.key) })),
       oneAdapterMembers: members.filter(member => usersOf.get(member.key).length === 1).map(member => {
@@ -648,11 +666,13 @@ const BRANCH_RULE = 'structure/language-branch';
 const ESLINT_CONFIG = 'eslint.config.js';
 
 /**
- * The guard's minimum scope, stated once: every TypeScript file under the source roots except the
- * policy files, which are where engine differences belong. The rule must be on as an error for
- * each of them in the resolved configuration; it may be on for more.
+ * The guard's minimum scope: every source file of the TypeScript program under the source roots
+ * (`measure().sources`), except the files the root configuration lists one by one in its export
+ * `languageBranchExempt`. That list is the one copy: the configuration's rule block ignores it,
+ * and this check reads it from there. The rule must be on as an error for each file in scope, in
+ * the configuration ESLint resolves for it; it may be on for more.
  */
-const POLICY_FILE = /^packages\/shared\/src\/interfaces\/(adapter-policy-[^/]+|[^/]+-policy-shared)\.ts$/;
+const EXEMPT_EXPORT = 'languageBranchExempt';
 
 const BRANCH_COMMENT_FORM = '// eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>';
 
@@ -698,17 +718,25 @@ function lintTargets(root) {
   return patterns;
 }
 
-/** The files of the minimum scope, from the file system. */
-function scopeFiles(root) {
-  const found = [];
-  for (const dir of SOURCE_ROOTS) {
-    if (!fs.existsSync(path.join(root, dir))) continue;
-    for (const entry of fs.readdirSync(path.join(root, dir), { recursive: true })) {
-      const file = `${dir}/${String(entry).split(path.sep).join('/')}`;
-      if (isSourcePath(file) && !POLICY_FILE.test(file) && fs.statSync(path.join(root, file)).isFile()) found.push(file);
-    }
+/** The exemption list, imported from the root configuration (a fresh copy on every call). */
+async function exemptFiles(root) {
+  const unread = why => new StructureError(
+    `${ESLINT_CONFIG} must export ${EXEMPT_EXPORT}, the files the language-branch rule does not cover, as an array of ` +
+    `repo-relative paths (${why}), so the guard's scope is not known.`
+  );
+  let config;
+  try {
+    // The query keeps a configuration edited since the last import in this process from being
+    // read from the module cache.
+    config = await import(`${pathToFileURL(path.join(root, ESLINT_CONFIG)).href}?structure-check=${Date.now()}-${Math.random()}`);
+  } catch (error) {
+    throw unread(`it could not be imported: ${describe(error)}`);
   }
-  return found.sort(byText);
+  const list = config[EXEMPT_EXPORT];
+  if (!Array.isArray(list) || list.some(entry => typeof entry !== 'string' || entry === '' || entry !== entry.replace(/\\/g, '/'))) {
+    throw unread('it is missing or not a list of forward-slash paths');
+  }
+  return new Set(list);
 }
 
 /**
@@ -717,7 +745,7 @@ function scopeFiles(root) {
  * `/* eslint structure/language-branch: "off" *\/`, can take a site off this list. Also every
  * file of the minimum scope that the configuration leaves without the rule.
  */
-async function languageBranchSites(root) {
+async function languageBranchSites(root, sources) {
   let ESLint;
   try {
     ({ ESLint } = require('eslint'));
@@ -767,8 +795,12 @@ async function languageBranchSites(root) {
   for (const file of linted) if (ruleOn(await resolved(file))) on += 1;
   if (on === 0) throw new StructureError(`No file has ${BRANCH_RULE} on as an error in ${ESLINT_CONFIG}, ${notListed}.`);
 
+  const exempt = await exemptFiles(root);
   const narrowed = [];
-  for (const file of scopeFiles(root)) {
+  for (const file of [...exempt].filter(entry => !sources.includes(entry)).sort(byText)) {
+    narrowed.push(`  ${file}  is listed in ${EXEMPT_EXPORT} but is no source file of the TypeScript program: remove it from the list`);
+  }
+  for (const file of sources.filter(source => !exempt.has(source))) {
     if (!linted.has(file)) narrowed.push(`  ${file}  is not among the lint script's files: the guard's scope was narrowed`);
     else if (!ruleOn(await resolved(file))) narrowed.push(`  ${file}  has no ${BRANCH_RULE} error in ${ESLINT_CONFIG}: the guard's scope was narrowed in the configuration`);
   }
@@ -1109,7 +1141,7 @@ export async function run(root, argv) {
 
   let branches;
   try {
-    const found = await languageBranchSites(root);
+    const found = await languageBranchSites(root, measurement.sources);
     branches = checkBranchComments(root, found);
     branches.failures.unshift(...found.narrowed);
   } catch (error) {
@@ -1134,7 +1166,8 @@ export async function run(root, argv) {
       `    ${BRANCH_COMMENT_FORM}`,
       `  with a reason of at least ${REASON_MIN_WORDS} words and ${REASON_MIN_LENGTH} characters, one branch per line. ESLint ran with inline`,
       '  configuration ignored, so no other comment takes a branch off this list. A file whose scope was narrowed must have the',
-      `  rule back on as an error in ${ESLINT_CONFIG}: every .ts file under ${SOURCE_ROOTS.join(' and ')} but the policy files is in scope.`,
+      `  rule back on as an error, and be linted, by ${ESLINT_CONFIG} and the lint script: every source file of the TypeScript`,
+      `  program under ${SOURCE_ROOTS.join(' and ')} but the files listed in ${EXEMPT_EXPORT} is in scope.`,
       ''
     );
   }

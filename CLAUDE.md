@@ -189,7 +189,7 @@ Each check reports one of four results:
 
 It does not see a placeholder: a required member that other engines fill with a no-op or a stub counts as used by all of them (issue #1356). It also does not see a value captured from `process.platform` when a module loads, because only getters are re-run per platform.
 
-**Language branches: the lint rule `structure/language-branch`** (`scripts/eslint-plugin-structure.mjs`, run by `npm run lint` on `src/` and `packages/shared/src/`, policy files excluded). It reads types. It reports these when an operand has the language type (`DebugLanguage`, found where it is declared, or a union of its values as string literals such as `` `${DebugLanguage}` ``):
+**Language branches: the lint rule `structure/language-branch`** (`scripts/eslint-plugin-structure.mjs`, run by `npm run lint` on `src/` and `packages/shared/src/`, except the policy files listed by path in `languageBranchExempt` in the root `eslint.config.js`). It reads types. It reports these when an operand has the language type (`DebugLanguage`, found where it is declared, or a union of its values as string literals such as `` `${DebugLanguage}` ``):
 - a comparison or `case` against one specific language;
 - a membership test (`includes`, `has`, `indexOf`, `in`);
 - an index.
@@ -197,8 +197,9 @@ It does not see a placeholder: a required member that other engines fill with a 
 Membership is also caught when the method is named by a string-literal key (`list['includes']`).
 
 **The rule's boundary:**
-- An operand typed as plain `string` is not reported. A language passed as `string` (a parameter, a cast, `AdapterPolicy.name`) is invisible to the rule until it is typed. Give it `DebugLanguage` or `` `${DebugLanguage}` ``.
-- A membership test through a function (`Reflect.has(table, language)`) is not reported.
+- It recognises an operand whose type is the language type (the enum, one of its members, or a union of its values as string literals), or a union, an intersection or a constrained type parameter that contains it.
+- A language widened or carried into another type is not recognised: a plain `string` (a parameter, a cast, `AdapterPolicy.name`), a mapped or a conditional type. It is invisible to the rule until it is typed: give it `DebugLanguage` or `` `${DebugLanguage}` ``.
+- A branch form outside the rule's list is not reported, for example a membership test through a function (`Reflect.has(table, language)`).
 - The rule counts places, not the languages a place names: a language added to an already-commented list needs no new comment.
 
 A branch that stays carries, on the line directly above it, exactly `// eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>`. Those comments are the ratchet, and there is no baseline.
@@ -216,14 +217,19 @@ That lists every site, whatever the comments say. The `lint` script pins the sam
 - a site whose line above has no comment token of exactly that form. The comment is read by the parser ESLint uses (template text and a `//` inside a block comment are not comments) and by ESLint's own directive parser;
 - a reason shorter than 4 words or 24 characters (a sentence, not a token);
 - two sites on one line;
-- a file of the minimum scope (every `.ts` file under `src/` and `packages/shared/src/` but the policy files) for which ESLint's resolved configuration does not have the rule on as an error: the guard's scope was narrowed.
+- a file of the scope that is not linted with the rule on as an error in the configuration ESLint resolves for it: the guard's scope was narrowed. The scope is every source file of the TypeScript program under `src/` and `packages/shared/src/` (whatever its extension, declaration files aside), except the files listed by path in `languageBranchExempt`. A file becomes exempt only by being added to that list, never by its name. A listed path that is no file of the program fails too.
 
 **What is left to other checks:**
 - a lint script it cannot read, one that does not pin the configuration, or an ESLint run that fails, exits 2;
 - `npm run lint` still has to pass, so the comment really is what suppresses the report;
 - a stale comment is an error there (`reportUnusedDisableDirectives`).
 
-**What the guard is.** It exists so that structural debt cannot be added without anyone noticing; it is not a security boundary. Its own files (the root `eslint.config.js`, `scripts/check-structure.mjs`, `scripts/eslint-plugin-structure.mjs`, `tests/structure-baseline.json`) are the guard, and a change to one of them is reviewed as a change to the guard. What it promises is about everything else: no change to a product source file, and no new file elsewhere, hides a site from it.
+**What the guard is, and exactly what it checks:**
+- **The guard.** It exists so that structural debt is not added unnoticed. It is not a security boundary. Its own files (the root `eslint.config.js`, `scripts/check-structure.mjs`, `scripts/eslint-plugin-structure.mjs`, `tests/structure-baseline.json`) are the guard, and a change to one of them is reviewed as a change to the guard.
+- **Sites.** A site is what the rule reports when ESLint runs with inline configuration ignored, within the rule's boundary above. What lies outside that boundary is not promised.
+- **Scope.** Every source file of the TypeScript program under `src/` and `packages/shared/src/` is linted with the rule on, except the files listed by path in the configuration.
+- **Comments.** Every site carries its own directive with a reason. No comment, no nested configuration and no ignore file removes a site from the list.
+- **The audited result** is `npm run lint` and `npm run structure:check`. A bare `npx eslint <file>` run from a subdirectory looks its configuration up from there, and can differ.
 
 **A session's state is not guarded here in any form:** a direct assignment, a call of the store's setter, or a new call of the state gate. That is tracked in #1362.
 

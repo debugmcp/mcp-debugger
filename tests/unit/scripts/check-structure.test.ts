@@ -35,11 +35,19 @@ const BASE: Record<string, string> = {
   'eslint.config.js': `import { createRequire } from 'module';
 import structure from ${JSON.stringify(pathToFileURL(path.join(REPO, 'scripts/eslint-plugin-structure.mjs')).href)};
 const tseslint = createRequire(${JSON.stringify(path.join(REPO, 'package.json'))})('typescript-eslint');
+export const languageBranchExempt = [
+  'packages/shared/src/interfaces/adapter-policy-java.ts',
+  'packages/shared/src/interfaces/adapter-policy-map.ts',
+  'packages/shared/src/interfaces/adapter-policy-mock.ts',
+  'packages/shared/src/interfaces/adapter-policy-python.ts',
+  'packages/shared/src/interfaces/adapter-policy-ruby.ts',
+  'packages/shared/src/interfaces/common-policy-shared.ts'
+];
 export default [
   { ignores: ['**/*.d.ts'] },
   {
     files: ['src/**/*.ts', 'packages/shared/src/**/*.ts'],
-    ignores: ['packages/shared/src/interfaces/adapter-policy-*.ts', 'packages/shared/src/interfaces/*-policy-shared.ts'],
+    ignores: languageBranchExempt,
     languageOptions: { parser: tseslint.parser, parserOptions: { project: './tsconfig.typecheck.json', tsconfigRootDir: import.meta.dirname } },
     linterOptions: { reportUnusedDisableDirectives: 'error' },
     plugins: { structure },
@@ -515,6 +523,7 @@ describe('language branches: every site has its own comment, and no comment can 
     [BRANCHES]: `import { DebugLanguage } from '@debugmcp/shared';\nexport function f(language: DebugLanguage): boolean {\n${body}  return false;\n}\n`
   });
   const SITE = '  if (language === DebugLanguage.PYTHON) return true;\n';
+  const IMPORT_LANGUAGE = "import { DebugLanguage } from '@debugmcp/shared';\n";
 
   it('passes when each site has its comment, and lists the site with its reason', async () => {
     const { result } = await recordedThen(branches(`${COMMENT}${SITE}`), ['--list']);
@@ -563,11 +572,11 @@ describe('language branches: every site has its own comment, and no comment can 
       ...branches(SITE)
     }, `${BRANCHES}:3  comparison: ${NO_COMMENT}`],
     ['the rule turned on for an adapter file, whose comment gives a one-character reason', {
-      'eslint.config.js': text => text.replace('\n];\n', `,\n${adapterBlock}\n];\n`),
+      'eslint.config.js': text => `${text.slice(0, text.lastIndexOf('\n];\n'))},\n${adapterBlock}${text.slice(text.lastIndexOf('\n];\n'))}`,
       [ADAPTER]: "import { DebugLanguage } from '@debugmcp/shared';\nexport function f(language: DebugLanguage): boolean {\n  // eslint-disable-next-line structure/language-branch -- x\n  return language === DebugLanguage.PYTHON;\n}\n"
     }, `${ADAPTER}:4  comparison: the reason "x" is a token, not a sentence`],
     ['an ignores entry that takes one core file out of the rule\'s block', {
-      'eslint.config.js': text => text.replace("ignores: ['packages/shared/src/interfaces/adapter-policy-*.ts'", "ignores: ['src/server/reads.ts', 'packages/shared/src/interfaces/adapter-policy-*.ts'"),
+      'eslint.config.js': text => text.replace('    ignores: languageBranchExempt,', "    ignores: [...languageBranchExempt, 'src/server/reads.ts'],"),
       // A second core file, so that src/**/*.ts still matches one (otherwise ESLint, and lint, refuse).
       'src/server/other.ts': 'export const other = 1;\n'
     }, "src/server/reads.ts  "]
@@ -576,6 +585,43 @@ describe('language branches: every site has its own comment, and no comment can 
     expect(result.code, result.stderr).toBe(1);
     expect(result.stderr).toContain(says);
     if (says === 'src/server/reads.ts  ') expect(result.stderr).toContain("the guard's scope was narrowed");
+  });
+
+  // The fifth review: scope comes from the TypeScript program and the exemption list, not names.
+  const HELPER = `${IMPORT_LANGUAGE}export function isPython(language: DebugLanguage): boolean {\n  return language === DebugLanguage.PYTHON;\n}\n`;
+  const ZIG = 'packages/shared/src/interfaces/adapter-policy-zig.ts';
+  const ZIG_POLICY = `import type { AdapterPolicy } from './adapter-policy.js';\nimport { DebugLanguage } from '../models/index.js';\nexport const ZigAdapterPolicy = {\n  name: 'zig',\n  describe: () => ({ type: DebugLanguage.JAVA === DebugLanguage.JAVA ? 'zig' : 'none' }),\n  format: () => ({}),\n  getInitBehavior: () => ({}),\n  getClientBehavior: () => ({})\n} satisfies AdapterPolicy;\n`;
+  it.each<[string, Edit, string]>([
+    ['a file named like a policy that is not on the exemption list', {
+      'packages/shared/src/interfaces/adapter-policy-structure-review.ts': HELPER.replace("'@debugmcp/shared'", "'../models/index.js'")
+    }, 'packages/shared/src/interfaces/adapter-policy-structure-review.ts:3  comparison: the line above has no comment of exactly that form'],
+    ['a .mts module under src/ that the lint script does not lint', {
+      'src/server/helper.mts': HELPER
+    }, "src/server/helper.mts  is not among the lint script's files: the guard's scope was narrowed"],
+    ["a new adapter's policy file that is not on the list", { [ZIG]: ZIG_POLICY }, `${ZIG}:5  comparison: the line above has no comment of exactly that form`],
+    ['an exempt path that is no file of the program', {
+      'eslint.config.js': text => text.replace("  'packages/shared/src/interfaces/common-policy-shared.ts'\n", "  'packages/shared/src/interfaces/common-policy-shared.ts',\n  'packages/shared/src/interfaces/adapter-policy-gone.ts'\n")
+    }, 'packages/shared/src/interfaces/adapter-policy-gone.ts  is listed in languageBranchExempt but is no source file of the TypeScript program']
+  ])('fails on %s', async (_name, edit, says) => {
+    const { result } = await recordedThen(edit);
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toContain(says);
+  });
+
+  it('passes a new policy file once it is on the exemption list', async () => {
+    const { result } = await recordedThen({
+      [ZIG]: ZIG_POLICY,
+      'eslint.config.js': text => text.replace("  'packages/shared/src/interfaces/common-policy-shared.ts'\n", `  'packages/shared/src/interfaces/common-policy-shared.ts',\n  '${ZIG}'\n`)
+    });
+    expect(result.code, result.stderr).toBe(0);
+  });
+
+  it('exits 2 when the configuration does not export the exemption list', async () => {
+    const { result } = await recordedThen({
+      'eslint.config.js': text => text.replace('export const languageBranchExempt = [', 'const languageBranchExempt = [')
+    });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain('eslint.config.js must export languageBranchExempt');
   });
 
   it('passes directive-looking template data with no site under it: a stale comment is lint\'s to report, and this is not a comment', async () => {

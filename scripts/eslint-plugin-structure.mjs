@@ -1,14 +1,15 @@
 /**
  * The lint rule for language branches in the core (`src/` and `packages/shared/src/`, the policy
- * files excluded; wired in eslint.config.js). It reads the type checker, never names or
+ * files listed in eslint.config.js excluded). It reads the type checker, never names or
  * spelling.
  *
  * `language-branch` reports a place where the core treats one language differently: a
  * comparison, a `switch` case, a membership test (`includes`, `has`, `indexOf`, also written
  * `list['includes'](…)`, or `in`) or an index whose operand has the language type. The language
  * type is the `DebugLanguage` enum, found where it is declared, or a union of its values as
- * string literals (`${DebugLanguage}`, `'python' | 'ruby'`); a type parameter is read through
- * its constraint. Precisely:
+ * string literals (`${DebugLanguage}`, `'python' | 'ruby'`); a union or an intersection that
+ * contains it (`DebugLanguage & { tag?: never }`), and a type parameter constrained to one, count
+ * as it. Precisely:
  *   - a comparison (`===`, `!==`, `==`, `!=`), or a `case` against its `switch` value, is
  *     reported when one side is a `DebugLanguage` member, or when one side has the language
  *     type and the other is a single literal (one specific language). Two language values
@@ -17,9 +18,10 @@
  *     language type. The collection's contents are not in its type, so a test against data
  *     (`supported.includes(language)`) is reported too, and its comment says so. A substring
  *     search (`message.includes(language)`, the receiver a string) is not a membership test.
- * Its boundary: an operand typed as a plain `string` is not reported, so a language that arrives
- * as `string` is invisible to the rule until it is typed; and a membership test through a
- * function (`Reflect.has(table, language)`) or a method not listed above is not one.
+ * Its boundary: a language widened or carried into another type is not recognised (a plain
+ * `string`, a cast, a mapped or conditional type), so it is invisible to the rule until it is
+ * typed; and a branch form outside the list above (`Reflect.has(table, language)`, a method not
+ * listed) is not one.
  *
  * A branch that stays carries, on the line directly above it,
  *   // eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>
@@ -117,22 +119,29 @@ const languageBranch = {
       Boolean(type.symbol?.declarations?.some(declaration => declaration.parent === language.declaration));
     const isLanguageValue = type => isMember(type) ||
       (type.isStringLiteral() && !(type.flags & ts.TypeFlags.EnumLiteral) && language.values.has(type.value));
+    /**
+     * The value parts of a type, an intersection read as the language value it contains, as a
+     * union is read as its members: `DebugLanguage & { tag?: never }` is still the language type
+     * (the checker spreads it into one intersection per member).
+     */
+    const languageParts = node => valueTypes(typeOf(node))
+      .map(part => (part.isIntersection() ? part.types.find(isLanguageValue) ?? part : part));
 
     /** One `DebugLanguage` member: a specific language, spelled through the enum. */
     const languageMember = node => {
-      const parts = valueTypes(typeOf(node));
+      const parts = languageParts(node);
       return parts.length === 1 && isMember(parts[0]);
     };
     /** The language type: enum members, or two or more of its values as string literals. */
     const languageTyped = node => {
-      const parts = valueTypes(typeOf(node));
+      const parts = languageParts(node);
       if (parts.length === 0 || !parts.every(isLanguageValue)) return false;
       // A single string literal on its own is a constant ('java'), not a value of the language type.
       return parts.length > 1 || isMember(parts[0]);
     };
     /** One literal value: a specific language when the other side has the language type. */
     const single = node => {
-      const parts = valueTypes(typeOf(node));
+      const parts = languageParts(node);
       return parts.length === 1 && Boolean(parts[0].flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.EnumLiteral));
     };
     const comparesOneLanguage = (a, b) =>

@@ -66,7 +66,8 @@ ruleTester.run('language-branch', plugin.rules['language-branch'], {
     valid('boundary: a string parameter', "export function f(language: string): boolean { return ['python', 'ruby'].includes(language) || language === 'go'; }"),
     valid('boundary: a constant widened to string', "const engine: string = 'python';\nexport function f(s: Session): boolean { return s.language === engine; }"),
     valid('boundary: a language cast to string', "export function f(s: Session): boolean { return (s.language as string) === 'ruby'; }"),
-    valid('boundary: Reflect.has(table, language)', 'const table = { python: 1 };\nexport function f(s: Session): boolean { return Reflect.has(table, s.language); }')
+    valid('boundary: Reflect.has(table, language)', 'const table = { python: 1 };\nexport function f(s: Session): boolean { return Reflect.has(table, s.language); }'),
+    valid('a branded string that is not the language type', "type Id = string & { readonly brand: 'id' };\nexport function f(id: Id): boolean { return id === ('python' as Id); }")
   ],
   invalid: [
     invalid('a membership test on a literal list', "export function f(s: Session): boolean { return ['python', 'ruby'].includes(s.language); }", '.includes()'),
@@ -89,6 +90,13 @@ ruleTester.run('language-branch', plugin.rules['language-branch'], {
     invalid('a parameter typed as the union of the enum values', "export function note(language: `${DebugLanguage}`): string { return language === 'go' ? 'exe' : ''; }", 'comparison'),
     invalid('a parameter typed as a union of language literals', "export function f(l: 'python' | 'ruby'): boolean { return l === 'python'; }", 'comparison'),
     invalid('a type parameter constrained to the language type', "export function f<L extends DebugLanguage>(l: L): boolean { return l === 'python'; }", 'comparison'),
+    // The fifth review: the language type inside an intersection is still the language type.
+    invalid('a comparison on an intersection with the language type',
+      "type ContextualLanguage = DebugLanguage & { readonly tag?: never };\nexport function f(language: ContextualLanguage): boolean { return language === 'python'; }\nexport function caller(language: DebugLanguage): boolean { return f(language); }", 'comparison'),
+    invalid('a membership test on an intersection with the language type',
+      "type ContextualLanguage = DebugLanguage & { readonly tag?: never };\nexport function f(language: ContextualLanguage): boolean { return ['python', 'ruby'].includes(language); }", '.includes()'),
+    invalid('a type parameter constrained to an intersection with the language type',
+      "type ContextualLanguage = DebugLanguage & { readonly tag?: never };\nexport function f<L extends ContextualLanguage>(l: L): boolean { return l === DebugLanguage.GO; }", 'comparison'),
     invalid('a test against data, reported because its comment must say so',
       'export function f(supported: string[], s: Session): boolean { return supported.includes(s.language); }', '.includes()'),
     {

@@ -4,6 +4,8 @@
  */
 
 export interface Measurement {
+  /** Every source file of the TypeScript program under the source roots (declarations aside): the language-branch check's scope. */
+  sources: string[];
   items: {
     /** Every contract member, with the engines that use it. */
     policyMembers: { key: string; users: string[] }[];
