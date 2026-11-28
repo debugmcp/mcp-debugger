@@ -65,6 +65,19 @@ set_breakpoint { "sessionId": "...", "file": "/abs/path/script.py", "line": 15, 
 
 A logpoint never pauses: it interpolates the `{expressions}` and writes the line to `get_output` while the program keeps running. Each hit does cost time, however — measured at 24.7 µs per hit on Python 3.13 + debugpy (`sys.monitoring`, 2.5% of a core at 1,000 hits/s), and placing a logpoint anywhere in a function slows that whole function by 58× — so keep logpoints off tight loops. When hits outrun debugpy's delivery rate (measured at 3,200–4,400 lines/s during a run and about 6,000 lines/s draining afterward), lines still queued when the program exits are lost and the session's end answer does not report the loss (issue #1265). See [Logpoints](../tool-reference.md#logpoints) for measurement conditions and what was not measured.
 
+#### What a logpoint message may contain
+
+A field is an expression in the program's language. For Python, f-string field syntax (`{x!r}`, `{total:.2f}`, `{x=}`) is accepted where the server checked the message on the program's own interpreter, which is a launched session. Elsewhere the message goes to debugpy as written, which evaluates each field as a plain expression, and the answer says it was not checked. debugpy's own reading wins whenever it can run the message: `{{x}}` is a set and `%%` is `%`.
+
+debugpy turns the message into one Python expression — the text becomes a `%`-template and each `{...}` group a plain expression — and evaluates it at every hit. When the launch starts (and for a logpoint set while the program runs), the server asks the program's own interpreter, with the debugpy it runs, whether that expression can run; nothing is evaluated in that check, and nothing is refused:
+
+- A message that runs is sent exactly as written. If it contains an assignment expression (`{step:=99}`, which an f-string would read as a format spec), the answer says so, because where it runs it assigns — on Python 3.13 and later to the running function's own variable — and names the f-string reading.
+- A message that cannot run for any values is repaired in the smallest way that the interpreter validates: each group that does not compile on its own becomes the same field as an f-string (`{x!r}` is sent as `{f'{x!r}'}`), and when the text cannot be formatted with `%` for any values (`100% {x}`), the text's `%` is doubled. Every other part is untouched. The answer shows `logMessageSent`, what debugpy received, and `logMessageCheck`, why; `list_breakpoints` keeps the message you wrote in `logMessage`.
+- A message that cannot run and has no such repair (a brace inside a string in a field, `{d['}']}`, which debugpy splits there) is sent as written, and the answer says what every hit will log.
+- Not checked, and sent as written, with the reason in the answer: an attach (the program runs in a process this server did not start), a launch that names its own interpreter or interpreter flags (`python`, `pythonPath`, `pythonArgs`), a child process whose interpreter cannot be confirmed as the checked one, a message longer than 4,096 characters, a `%`-directive width or precision of more than 4 digits or widths adding up to more than 65,536, and anything the check itself could not finish (its recursion limit, for one).
+
+The check runs in a short-lived helper process on the program's interpreter, started for a run's first logpoint and stopped when the run ends, on `close_debug_session`, and when the server exits; it reads its input until the server goes away. A repair claims only a compile: it was not run, and real values can still raise. A rewritten field is different source text from the one you wrote, so a program that inspects what it compiles — an audit hook that judges `compile` events by their source — can tell `{f'{x!r}'}` from `{repr(x)}` and treat them differently.
+
 ### 3. Start Debugging
 
 Start debugging your Python script:

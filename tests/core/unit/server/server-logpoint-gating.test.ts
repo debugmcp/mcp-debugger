@@ -142,8 +142,8 @@ describe('set_breakpoint logMessage gating', () => {
       name: 'js-debug',
       supportsLogPoints: true,
       validateLogMessage: (logMessage: string, condition?: string) =>
-        logMessage === 'x is {x +}' ? `logMessage expression {x +}: Unexpected token ')'` :
-        condition === 'x >=' ? 'condition "x >=": Unexpected token' : undefined
+        logMessage === 'x is {x +}' ? { status: 'refused', reason: `logMessage expression {x +}: Unexpected token ')'` } :
+        condition === 'x >=' ? { status: 'refused', reason: 'condition "x >=": Unexpected token' } : { status: 'runs' }
     });
 
     await expect(callSetBreakpoint({ logMessage: 'x is {x +}' })).rejects.toThrow(/Unexpected token/);
@@ -158,7 +158,7 @@ describe('set_breakpoint logMessage gating', () => {
     mockSessionManager.getSessionPolicy.mockReturnValue({
       name: 'js-debug',
       supportsLogPoints: true,
-      validateLogMessage: () => 'bad interpolation'
+      validateLogMessage: () => ({ status: 'refused', reason: 'bad interpolation' })
     });
     mockSessionManager.getSession.mockReturnValue({
       run: {},
@@ -168,6 +168,27 @@ describe('set_breakpoint logMessage gating', () => {
     });
 
     await expect(callSetBreakpoint()).rejects.toThrow(/bad interpolation/);
+  });
+
+  it('refuses nothing for a policy whose check needs the program (Python, issue #1334): only a synchronous refusal counts here', async () => {
+    const checks: unknown[] = [];
+    mockSessionManager.getSessionPolicy.mockReturnValue({
+      name: 'python',
+      supportsLogPoints: true,
+      // What the Python policy does without a checker: nothing; and a check that would need one, a promise.
+      validateLogMessage: (logMessage: string, _condition?: string, checker?: unknown) => {
+        checks.push(checker);
+        return logMessage === '{x!r}' ? Promise.resolve({ status: 'fails', note: 'cannot run' }) : undefined;
+      }
+    });
+
+    const result = await callSetBreakpoint({ logMessage: '{x!r}' });
+    expect(JSON.parse(result.content[0].text).success).toBe(true);
+    const plain = await callSetBreakpoint({ logMessage: '{x:.2f}' });
+    expect(JSON.parse(plain.content[0].text).success).toBe(true);
+    // The gate asks without a checker: the run's check is the session layer's.
+    expect(checks).toEqual([undefined, undefined]);
+    expect(mockSessionManager.setBreakpoint).toHaveBeenCalledTimes(2);
   });
 
   it('applies no gating when logMessage is absent', async () => {

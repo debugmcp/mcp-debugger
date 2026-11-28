@@ -196,6 +196,10 @@ export type {
   LiveUpdateRequest,
   ProgramEndContext,
   ProgramEndExplanation,
+  LogMessageVerdict,
+  LogMessageChecker,
+  LogMessageCheckerSpec,
+  LogMessageCheckerReply,
   ChildSessionStrategy,
   AdapterSpecificState,
   CommandHandling,
@@ -236,6 +240,12 @@ export {
 } from './interfaces/js-launch-defaults.js';
 export type { JsLaunchSkipInputs, JsLaunchSourceMapInputs, JsLaunchWorkspaceOptions } from './interfaces/js-launch-defaults.js';
 export { PythonAdapterPolicy } from './interfaces/adapter-policy-python.js';
+export {
+  PYTHON_LOGPOINT_CHECKER,
+  PYTHON_LOGPOINT_CHECKER_SOURCE,
+  checkPythonLogMessage,
+  verdictFromCheckerAnswer
+} from './interfaces/python-logpoint-check.js';
 export { RubyAdapterPolicy } from './interfaces/adapter-policy-ruby.js';
 export { RustAdapterPolicy } from './interfaces/adapter-policy-rust.js';
 export { CppAdapterPolicy } from './interfaces/adapter-policy-cpp.js';
@@ -311,7 +321,7 @@ export {
   type VersionProbeOptions,
   type VersionProbeResult
 } from './utils/version-probe.js';
-export { toSourceBreakpoint, toWireSourceBreakpoint, type BreakpointFields, toFunctionBreakpoint, type FunctionBreakpointFields } from './utils/to-source-breakpoint.js';
+export { toSourceBreakpoint, toWireSourceBreakpoint, type BreakpointFields, toFunctionBreakpoint, type FunctionBreakpointFields, toInitialBreakpoint, type InitialBreakpoint } from './utils/to-source-breakpoint.js';
 export {
   JS_LOGPOINT_BINDING,
   JS_LOGPOINT_CLEAR,

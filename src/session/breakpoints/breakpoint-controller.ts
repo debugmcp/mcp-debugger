@@ -37,6 +37,7 @@ import type { BreakpointContext } from '../operations-context.js';
 import { runFactsOf } from '../run-facts.js';
 import { getCurrentPauseIntent } from '../execution/pause-intent.js';
 import { buildFunctionBreakpointLaunchWarning, fileLabel } from './launch-warnings.js';
+import { applyLogMessageVerdict, verdictFor } from './logpoint-checks.js';
 import {
   applyBoundLocation,
   keepHitProven,
@@ -204,6 +205,20 @@ export class BreakpointController {
     }
     if (bp.anchor !== undefined) {
       newBreakpoint.anchor = bp.anchor;
+    }
+
+    // A logpoint set while a run is under way is checked by that run's
+    // checker before it is stored and sent (issue #1334); one set before any
+    // run is checked by the launch. The verdict is kept only if the run it
+    // was asked in still lasts: the next run's own check decides otherwise.
+    if (bp.logMessage !== undefined) {
+      const checking = this.ctx.logpointChecker(session);
+      if (checking) {
+        const verdict = await verdictFor(this.wirePolicy(session), bp.logMessage, bp.condition, checking.checker);
+        if (checking.isCurrent()) {
+          applyLogMessageVerdict(newBreakpoint, verdict);
+        }
+      }
     }
 
     if (!session.breakpoints) session.breakpoints = new Map();

@@ -21,10 +21,12 @@ import type {
   IAdapterRegistry,
   IFileSystem,
   ILogger,
+  LogMessageChecker,
   SessionState,
   StackFrame
 } from '@debugmcp/shared';
 import type { ManagedSession } from './session-store.js';
+import type { LogMessageCheckers } from './log-message-checkers.js';
 import type { StackTraceResult } from './inspection/frame-anchor-resolver.js';
 import type { LocalVariablesResult } from './session-manager-data.js';
 import type { CloseSessionOutcome, CustomLaunchRequestArguments } from './session-manager-core.js';
@@ -176,6 +178,16 @@ export interface OperationsContext {
   snapshotEnabled(): boolean;
   /** Least-privilege mode (issue #237): 'explicit' withholds snapshot locals. */
   variableAccessMode(): VariableAccessMode;
+  /** The processes that check logpoint messages on a run's own runtime (issues #1334, #1349). */
+  readonly logMessageCheckers: LogMessageCheckers;
+  /**
+   * The checker a logpoint of `session` is checked through now — its root's
+   * run, with the child's report when `session` is an adopted child — and a
+   * test that the run is still the one the check was asked in. Undefined
+   * before any run, between runs and once the run ended: the next launch
+   * checks the message.
+   */
+  logpointChecker(session: ManagedSession): { checker: LogMessageChecker; isCurrent: () => boolean } | undefined;
 }
 
 /**
@@ -195,6 +207,7 @@ export type ProxyLaunchContext = Pick<
   | 'findFreePort'
   | 'setupProxyEventHandlers'
   | 'redactionEnabled'
+  | 'logMessageCheckers'
 >;
 
 /**
@@ -258,10 +271,10 @@ export type AttachContext = Pick<
   | 'variableAccessMode'
 >;
 
-/** Breakpoint tooling: the store, the wire, and both policy sources. */
+/** Breakpoint tooling: the store, the wire, both policy sources, and the run's logpoint checker. */
 export type BreakpointContext = Pick<
   OperationsContext,
-  'logger' | 'getSession' | 'selectPolicy' | 'selectStorePolicy' | 'clientBehaviorOf' | 'onStateChange'
+  'logger' | 'getSession' | 'selectPolicy' | 'selectStorePolicy' | 'clientBehaviorOf' | 'onStateChange' | 'logpointChecker'
 >;
 
 /**

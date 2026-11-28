@@ -36,6 +36,7 @@ import type {
 } from '../session-manager-core.js';
 import type { AttachContext } from '../operations-context.js';
 import type { BreakpointController } from '../breakpoints/breakpoint-controller.js';
+import { logpointChecksField } from '../breakpoints/logpoint-checks.js';
 import { failProxySetup, sessionRemovedDuringTeardown } from '../launch/proxy-failure-diagnostics.js';
 import type { ProxyLauncher } from '../launch/proxy-launcher.js';
 import { recordExceptionArming } from '../launch/launch-arming.js';
@@ -493,7 +494,9 @@ export class AttachController {
         ...(attachPausePending ? { pending: true } : {}),
         ...(landing ? landingFields(landing) : {}),
         ...(snapshot ? { snapshot } : {}),
-        ...(session.run.attachFootprint ? { attachFootprint: session.run.attachFootprint } : {})
+        ...(session.run.attachFootprint ? { attachFootprint: session.run.attachFootprint } : {}),
+        // What the attach's logpoint check said (issue #1334): not checked, and why.
+        ...logpointChecksField(session.breakpoints.values())
       };
       // Surface adapterConfig keys the adapter's attach transform dropped
       // (issue #450) and keys forwarded to the adapter unrecognized (issue

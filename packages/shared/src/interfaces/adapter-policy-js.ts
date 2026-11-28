@@ -6,7 +6,7 @@
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
-import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariableExtraction, QueuedDapCommand, StopReasonContext, PendingStopContext, StepInFilterContext, UnresolvedSourceContext, GeneratedFileCandidate, GeneratedFileContext } from './adapter-policy.js';
+import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariableExtraction, LogMessageVerdict, QueuedDapCommand, StopReasonContext, PendingStopContext, StepInFilterContext, UnresolvedSourceContext, GeneratedFileCandidate, GeneratedFileContext } from './adapter-policy.js';
 import { generatedFileCandidatesFrom } from './adapter-policy.js';
 import {
   jsLaunchBlackboxesNodeModules,
@@ -324,8 +324,12 @@ export const JsDebugAdapterPolicy = {
       condition: compiled.condition
     };
   },
-  validateLogMessage: (logMessage: string, condition?: string): string | undefined =>
-    validateJsLogpoint(logMessage, condition),
+  // A message that does not compile is refused up front (issue #853); the
+  // checker argument is never used: the compile is this policy's own.
+  validateLogMessage: (logMessage: string, condition?: string): LogMessageVerdict => {
+    const problem = validateJsLogpoint(logMessage, condition);
+    return problem === undefined ? { status: 'runs' } : { status: 'refused', reason: problem };
+  },
   // js-debug implements no DAP setFunctionBreakpoints (upstream out of scope,
   // vscode-js-debug#952), so ours are delivered out of band (issue #295): the
   // proxy's CdpFunctionBreakpointBridge resolves names over the child

@@ -24,6 +24,7 @@ describe('DebugResultData type contract (issue #590)', () => {
       | 'hotRestart'
       | 'anchorResolution'
       | 'resumedBeforeDetach'
+      | 'logMessageChecks'
     >();
   });
 

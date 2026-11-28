@@ -43,7 +43,8 @@ function makeController(policy?: unknown): { controller: BreakpointController; c
     selectPolicy: vi.fn((language) => (policy !== undefined ? (policy as AdapterPolicy) : getPolicyForLanguage(language))),
     clientBehaviorOf: (s) => connectionBehaviorOf(s, ctx.selectPolicy(s.language)),
     selectStorePolicy: vi.fn(),
-    onStateChange: vi.fn().mockReturnValue(() => undefined)
+    onStateChange: vi.fn().mockReturnValue(() => undefined),
+    logpointChecker: () => undefined
   };
   return { controller: new BreakpointController(ctx), ctx };
 }

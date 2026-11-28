@@ -33,7 +33,8 @@ function makeController(): BreakpointController {
     selectPolicy: vi.fn().mockReturnValue({}),
     clientBehaviorOf: (s) => connectionBehaviorOf(s, ctx.selectPolicy(s.language)),
     selectStorePolicy: vi.fn(),
-    onStateChange: vi.fn().mockReturnValue(() => undefined)
+    onStateChange: vi.fn().mockReturnValue(() => undefined),
+    logpointChecker: () => undefined
   };
   return new BreakpointController(ctx);
 }

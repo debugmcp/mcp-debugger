@@ -9,7 +9,8 @@ import {
   SessionState, SessionLifecycleState, DebugLanguage, DebugSessionInfo, mapLegacyState,
   isTerminalSessionState, AdapterPolicy, SessionOutputEntry, redactSecretsInString
 } from '@debugmcp/shared';
-import type { AttachFootprint, Breakpoint, DapClientBehavior, FunctionBreakpoint, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
+import type { AttachFootprint, Breakpoint, DapClientBehavior, FunctionBreakpoint, LogMessageChecker, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
+import { toInitialBreakpoint } from '@debugmcp/shared';
 import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
 import { isRedactionEnabled } from '../utils/redaction-mode.js';
@@ -57,6 +58,8 @@ import {
   quotesAdapterStderrLine
 } from './launch/proxy-failure-diagnostics.js';
 import type { AnchorResolution } from './breakpoints/anchor-resolution.js';
+import { LogMessageCheckers } from './log-message-checkers.js';
+import { checkLogpoints, clearLogMessageCheck, type LogpointCheckNote } from './breakpoints/logpoint-checks.js';
 import {
   applyBoundLocation,
   applyHitBreakpointIds,
@@ -128,6 +131,8 @@ export interface DebugResultData extends ProxyFailureDiagnostics {
    * asks for no resume or the target was not paused.
    */
   resumedBeforeDetach?: boolean;
+  /** The logpoints whose check has something to say (issues #1334, #1349): launch, restart and attach answers. */
+  logMessageChecks?: LogpointCheckNote[];
 }
 
 /**
@@ -530,6 +535,14 @@ export abstract class SessionManagerCore extends EventEmitter {
   private readonly idleExpired = new Map<string, IdleExpiryRecord>();
 
   /**
+   * The processes that check logpoint messages on a run's own runtime (issues
+   * #1334, #1349), keyed by root session. A run's checkers end with the run
+   * (its root's state goes terminal, or the root is removed), with the
+   * session's close (awaited below) and with closeAllSessions.
+   */
+  protected readonly logMessageCheckers: LogMessageCheckers;
+
+  /**
    * Constructor with full dependency injection
    */
   constructor(
@@ -553,6 +566,14 @@ export abstract class SessionManagerCore extends EventEmitter {
     };
 
     this.fileSystem.ensureDirSync(this.logDirBase);
+    this.logMessageCheckers = new LogMessageCheckers({
+      logger: this.logger,
+      watch: (sessionId, listener) => this.onSessionStateChange(sessionId, listener),
+      runEnded: (sessionId) => {
+        const session = this.sessionStore.get(sessionId);
+        return !session || isTerminalSessionState(session.state);
+      }
+    });
     this.logger.info(`[SessionManager] Initialized. Session logs will be stored in: ${this.logDirBase}`);
   }
 
@@ -1456,6 +1477,9 @@ export abstract class SessionManagerCore extends EventEmitter {
       session.pendingProxyStop = undefined;
     }
 
+    // The run's logpoint checkers end before the close answers (issue #1334).
+    await this.logMessageCheckers.closeSession(sessionId);
+
     this._updateSessionState(session, SessionState.STOPPED);
 
     // Also update session lifecycle to TERMINATED
@@ -1581,6 +1605,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
       await this.closeSession(session.id);
     }
+    // Any logpoint checker still stopping (a run that ended just now) is awaited too (issue #1334).
+    await this.logMessageCheckers.closeAll();
     this.logger.info('All debug sessions closed');
   }
 
@@ -1714,6 +1740,24 @@ export abstract class SessionManagerCore extends EventEmitter {
   }
 
   /**
+   * The logpoint checker for `session`'s current run (issue #1334): its
+   * root's, with the child's report for an adopted child, and whether that
+   * run still lasts. Undefined when no run of the root is under way.
+   */
+  protected logpointCheckerOf(session: ManagedSession): { checker: LogMessageChecker; isCurrent: () => boolean } | undefined {
+    const root = this.rootOf(session);
+    if (session.parentSessionId !== undefined && session.childReport === undefined) {
+      return undefined;
+    }
+    const generation = this.logMessageCheckers.currentGeneration(root.id);
+    const checker = this.logMessageCheckers.checkerFor(root.id, session.parentSessionId !== undefined ? session.childReport : undefined);
+    if (generation === undefined || checker === undefined) {
+      return undefined;
+    }
+    return { checker, isCurrent: () => this.logMessageCheckers.currentGeneration(root.id) === generation };
+  }
+
+  /**
    * A child the worker reported on `parent`'s connection. Under the per-tree
    * cap it becomes a session of its own: the parent's language and
    * breakpoints, a proxy view over the same worker, wired like a root. The
@@ -1800,12 +1844,15 @@ export abstract class SessionManagerCore extends EventEmitter {
       // attach), where two of those facts used to be copied at this point
       // and the rest were left empty.
       child.run = parent.run;
+      child.childReport = { targetId: reported.targetId, configuration: reported.configuration };
       // The parent's current breakpoint set, re-sent to the child before it
       // runs (the hold before configurationDone is where they bind); from then
-      // on each session's set is its own.
+      // on each session's set is its own. The parent's logpoint check does
+      // not travel with it: the child's own, below, decides (issue #1334).
       for (const bp of parent.breakpoints.values()) {
         const copy = { ...bp };
         resetBinding(copy);
+        clearLogMessageCheck(copy);
         child.breakpoints.set(copy.id, copy);
       }
       for (const bp of parent.functionBreakpoints?.values() ?? []) {
@@ -1822,17 +1869,32 @@ export abstract class SessionManagerCore extends EventEmitter {
         `[SessionManager] Adopting child ${reported.name} (${reported.targetId}) of session ${parent.id} as session ${child.id}`
       );
 
+      // The child's logpoints, checked for its own process before it runs
+      // (issue #1334): a check that cannot establish the child's interpreter
+      // leaves each message as written, and no failure of it fails the adoption.
+      const adopted = child;
+      const childLogpoints = [...adopted.breakpoints.values()].filter((bp) => bp.logMessage !== undefined);
+      let childPolicy: AdapterPolicy | undefined;
+      try {
+        childPolicy = childLogpoints.length > 0 ? this.sessionStore.selectPolicy(adopted.language) : undefined;
+      } catch {
+        childPolicy = undefined;
+      }
+      const checking = childPolicy?.validateLogMessage ? this.logpointCheckerOf(adopted) : undefined;
+      if (checking) {
+        await checkLogpoints(
+          childPolicy,
+          childLogpoints,
+          checking.checker,
+          checking.isCurrent,
+          (bp) => adopted.breakpoints.get(bp.id) === bp
+        ).catch(() => undefined);
+      }
+
       await view.adopt(
         {
           reportId: reported.reportId,
-          breakpoints: Array.from(child.breakpoints.values()).map((bp) => ({
-            id: bp.id,
-            file: bp.file,
-            line: bp.line,
-            condition: bp.condition,
-            logMessage: bp.logMessage,
-            suspendPolicy: bp.suspendPolicy
-          })),
+          breakpoints: Array.from(child.breakpoints.values()).map(toInitialBreakpoint),
           functionBreakpoints: Array.from(child.functionBreakpoints.values()).map((bp) => ({
             name: bp.functionName,
             condition: bp.condition

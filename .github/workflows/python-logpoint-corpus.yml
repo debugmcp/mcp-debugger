@@ -1,0 +1,83 @@
+name: Python logpoint corpus
+
+# The Python logpoint check (issues #1334, #1349) on the second side of the
+# f-string grammar change in Python 3.12. ci.yml's build-and-test job runs the
+# same corpus on its own Python (3.11); this job runs it on 3.13, row by row,
+# against what was recorded for that interpreter. Pull requests that touch
+# the check, and on demand; never on a push to main (ci.yml is the badge).
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'packages/shared/src/interfaces/python-logpoint-check.ts'
+      - 'packages/shared/src/interfaces/adapter-policy-python.ts'
+      - 'packages/shared/src/interfaces/adapter-policy.ts'
+      - 'packages/shared/src/utils/to-source-breakpoint.ts'
+      - 'packages/adapter-python/src/**'
+      - 'src/session/log-message-checkers.ts'
+      - 'src/session/breakpoints/logpoint-checks.ts'
+      - 'src/session/breakpoints/breakpoint-controller.ts'
+      - 'src/session/launch/proxy-launcher.ts'
+      - 'src/session/launch/spawn-command.ts'
+      - 'src/session/session-manager-core.ts'
+      - 'src/proxy/adapter-cwd.ts'
+      - 'tests/adapters/python/integration/logpoint-interpreters.ts'
+      - 'tests/adapters/python/integration/python-logpoint-*.test.ts'
+      - 'tests/adapters/python/integration/logpoint-corpus/**'
+      - 'requirements/debugpy.txt'
+      - '.github/workflows/python-logpoint-corpus.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-logpoint-corpus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  corpus:
+    name: Logpoint corpus (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 has no recorded expectations yet: the corpus test fails on an
+        # interpreter it has none for rather than passing on invariants alone.
+        python-version: ['3.13']
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Setup pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - name: Setup Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: '22.x'
+        cache: 'pnpm'
+    - name: Setup Python ${{ matrix.python-version }}
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Install Python dependencies
+      run: |
+        python -m pip install --require-hashes -r requirements/pip.txt
+        python -m pip install --require-hashes -r requirements/debugpy.txt
+        python -c "import sys, debugpy; print(sys.version, debugpy.__version__)"
+    - name: Install dependencies
+      run: pnpm install --frozen-lockfile
+      env:
+        SKIP_ADAPTER_VENDOR: 'true'
+    - name: Build project
+      run: pnpm run build:ci
+    # Both suites skip without a Python that has debugpy; a skip here would
+    # mean this job proved nothing, so the report must show passes and no skips.
+    - name: Run the logpoint corpus, emulated and live
+      env:
+        MCP_LOGPOINT_PYTHONS: python
+        PYTHON_PATH: python
+      run: |
+        pnpm exec vitest run --project integration tests/adapters/python/integration/python-logpoint-corpus.test.ts tests/adapters/python/integration/python-logpoint-live.test.ts --reporter=default --reporter=json --outputFile=/tmp/logpoint-corpus.json
+        node -e "const r=require('/tmp/logpoint-corpus.json'); console.log('passed', r.numPassedTests, 'skipped', r.numPendingTests + r.numTodoTests); if (r.numPassedTests === 0 || r.numPendingTests + r.numTodoTests > 0) process.exit(1)"

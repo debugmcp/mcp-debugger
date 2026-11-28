@@ -1,0 +1,8248 @@
+{
+ "about": "The 562-row live table of #1346 (357 rows and 205 replacements): per row the message as written and, per interpreter, the verdict of the reviewed rule, the message it sends when that is not the one written (wire), and the line debugpy logs for what was sent (line; null: nothing; an address is written 0x\u2026). Recorded with debugpy 1.8.20 on CPython 3.11.15 and 3.13.12, every line confirmed by a live run.",
+ "rows": [
+  {
+   "key": "row0",
+   "msg": "stale={entry!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry!r}'}",
+     "line": "stale='old'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry!r}'}",
+     "line": "stale='old'"
+    }
+   }
+  },
+  {
+   "key": "fix0",
+   "msg": "stale={repr(entry)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "stale='old'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "stale='old'"
+    }
+   }
+  },
+  {
+   "key": "row1",
+   "msg": "{x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1",
+   "msg": "{repr(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row2",
+   "msg": "{x!s}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!s}'}",
+     "line": "caf\u00e9"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!s}'}",
+     "line": "caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "fix2",
+   "msg": "{str(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row3",
+   "msg": "{x!a}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!a}'}",
+     "line": "'caf\\xe9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!a}'}",
+     "line": "'caf\\xe9'"
+    }
+   }
+  },
+  {
+   "key": "fix3",
+   "msg": "{ascii(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\\xe9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\\xe9'"
+    }
+   }
+  },
+  {
+   "key": "row4",
+   "msg": "{total:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:.2f}'}",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total:.2f}'}",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "fix4",
+   "msg": "{format(total, '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "row5",
+   "msg": "{x!r:>10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>10}'}",
+     "line": "    'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>10}'}",
+     "line": "    'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix5",
+   "msg": "{format(repr(x), '>10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row6",
+   "msg": "{x != 1}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row7",
+   "msg": "{items[1:3]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[20, 30]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[20, 30]"
+    }
+   }
+  },
+  {
+   "key": "row8",
+   "msg": "{d['a:b']}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "colon-key"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "colon-key"
+    }
+   }
+  },
+  {
+   "key": "row9",
+   "msg": "{(lambda v: v)(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row10",
+   "msg": "{lambda v: v}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row11",
+   "msg": "{y := 7}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "7"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "7"
+    }
+   }
+  },
+  {
+   "key": "row12",
+   "msg": "{ {'k': total} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    }
+   }
+  },
+  {
+   "key": "row13",
+   "msg": "{{literal}}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{5}"
+    }
+   }
+  },
+  {
+   "key": "row14",
+   "msg": "{'a!r'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a!r"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a!r"
+    }
+   }
+  },
+  {
+   "key": "row15",
+   "msg": "{\"x:y\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x:y"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x:y"
+    }
+   }
+  },
+  {
+   "key": "row16",
+   "msg": "{'x:.2f'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x:.2f"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x:.2f"
+    }
+   }
+  },
+  {
+   "key": "row17",
+   "msg": "{'{x!r}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{x!r}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{x!r}"
+    }
+   }
+  },
+  {
+   "key": "row18",
+   "msg": "{'{}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{}"
+    }
+   }
+  },
+  {
+   "key": "row19",
+   "msg": "{'{:.2f}'.format(total)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "row20",
+   "msg": "{\"{}:{}\".format(a, b)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1:2"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1:2"
+    }
+   }
+  },
+  {
+   "key": "row21",
+   "msg": "{'{}'.format(x)!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{'{}'.format(x)!r}\"}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{'{}'.format(x)!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix21",
+   "msg": "{repr('{}'.format(x))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row22",
+   "msg": "{'}'}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row23",
+   "msg": "{'{'}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "Unbalanced braces in: {'{'}"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "Unbalanced braces in: {'{'}"
+    }
+   }
+  },
+  {
+   "key": "row24",
+   "msg": "{'}' + x!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row25",
+   "msg": "{'{' + x!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "Unbalanced braces in: {'{' + x!r}"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "Unbalanced braces in: {'{' + x!r}"
+    }
+   }
+  },
+  {
+   "key": "row26",
+   "msg": "{'{'} {x!r}}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "closing parenthesis '}' does not match opening parenthesis '(' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "closing parenthesis '}' does not match opening parenthesis '(' (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row27",
+   "msg": "{f\"{x!r}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row28",
+   "msg": "{f'{x!r}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row29",
+   "msg": "{f'{total:.2f}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "row30",
+   "msg": "{f\"{x:{w}}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "row31",
+   "msg": "{f\"{x!r:>{w}}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row32",
+   "msg": "{f\"{f'{x!r}'}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row33",
+   "msg": "{f'{f\"{total:.2f}\"}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "row34",
+   "msg": "{f\"{d[\"a:b\"]}\"}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "colon-key"
+    }
+   }
+  },
+  {
+   "key": "row35",
+   "msg": "{f\"{d[\"a:b\"]!r}\"}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'colon-key'"
+    }
+   }
+  },
+  {
+   "key": "row36",
+   "msg": "{f\"{{a:b}}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{a:b}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{a:b}"
+    }
+   }
+  },
+  {
+   "key": "row37",
+   "msg": "{f\"{{{x}}}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{caf\u00e9}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{caf\u00e9}"
+    }
+   }
+  },
+  {
+   "key": "row38",
+   "msg": "{f\"\\{x}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\\caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\\caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row39",
+   "msg": "{f'{x:\"<4}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row40",
+   "msg": "{f\"{x:'^9}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "''caf\u00e9'''"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "''caf\u00e9'''"
+    }
+   }
+  },
+  {
+   "key": "row41",
+   "msg": "{f\"{total!=1}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row42",
+   "msg": "{f\"{x:=^9}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "==caf\u00e9==="
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "==caf\u00e9==="
+    }
+   }
+  },
+  {
+   "key": "row43",
+   "msg": "{f\"\\N{EM DASH}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\u2014"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\u2014"
+    }
+   }
+  },
+  {
+   "key": "row44",
+   "msg": "{rf\"\\N{x}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\\Ncaf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\\Ncaf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row45",
+   "msg": "{f\"{x=}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row46",
+   "msg": "{f\"{x=!r:>12}\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x=      'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x=      'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row47",
+   "msg": "{f'{(lambda: 1)()}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1"
+    }
+   }
+  },
+  {
+   "key": "row48",
+   "msg": "{f'a:b' + x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a:bcaf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a:bcaf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row49",
+   "msg": "{F'{x!r}' + 'c:d'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'c:d"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'c:d"
+    }
+   }
+  },
+  {
+   "key": "row50",
+   "msg": "{fr'{x!r}:'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9':"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9':"
+    }
+   }
+  },
+  {
+   "key": "row51",
+   "msg": "{Rf'{x}:'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9:"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9:"
+    }
+   }
+  },
+  {
+   "key": "row52",
+   "msg": "{items[::2]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[10, 30]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[10, 30]"
+    }
+   }
+  },
+  {
+   "key": "row53",
+   "msg": "{items[1:5:2]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[20, 40]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[20, 40]"
+    }
+   }
+  },
+  {
+   "key": "row54",
+   "msg": "{items[::-1]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    }
+   }
+  },
+  {
+   "key": "row55",
+   "msg": "{items[(i := 1):]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[20, 30, 40]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[20, 30, 40]"
+    }
+   }
+  },
+  {
+   "key": "row56",
+   "msg": "{items[1:3]!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{items[1:3]!r}'}",
+     "line": "[20, 30]"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{items[1:3]!r}'}",
+     "line": "[20, 30]"
+    }
+   }
+  },
+  {
+   "key": "fix56",
+   "msg": "{repr(items[1:3])}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[20, 30]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[20, 30]"
+    }
+   }
+  },
+  {
+   "key": "row57",
+   "msg": "{ {k: v for k, v in d.items()} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    }
+   }
+  },
+  {
+   "key": "row58",
+   "msg": "{ {k: len(v) for k, v in d.items()} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 9}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 9}"
+    }
+   }
+  },
+  {
+   "key": "row59",
+   "msg": "{dict((k, v) for k, v in d.items())}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    }
+   }
+  },
+  {
+   "key": "row60",
+   "msg": "{ {1, 2} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{1, 2}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{1, 2}"
+    }
+   }
+  },
+  {
+   "key": "row61",
+   "msg": "{ {'a': {'b': 1}} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a': {'b': 1}}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a': {'b': 1}}"
+    }
+   }
+  },
+  {
+   "key": "row62",
+   "msg": "{ {**d} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    }
+   }
+  },
+  {
+   "key": "row63",
+   "msg": "{x if total > 1 else 'no'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row64",
+   "msg": "{'a:b' if x else 'c!r'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a:b"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a:b"
+    }
+   }
+  },
+  {
+   "key": "row65",
+   "msg": "{(lambda: 1) if x else (lambda: 2)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row66",
+   "msg": "{x if total else 0:>8}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x if total else 0:>8}'}",
+     "line": "    caf\u00e9"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x if total else 0:>8}'}",
+     "line": "    caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "fix66",
+   "msg": "{format(x if total else 0, '>8')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row67",
+   "msg": "{(lambda v=1: v)()}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1"
+    }
+   }
+  },
+  {
+   "key": "row68",
+   "msg": "{lambda v=1: v}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row69",
+   "msg": "{(lambda v=d['a:b']: v)()}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "colon-key"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "colon-key"
+    }
+   }
+  },
+  {
+   "key": "row70",
+   "msg": "{(lambda v=items[1:3]: v)()}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[20, 30]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[20, 30]"
+    }
+   }
+  },
+  {
+   "key": "row71",
+   "msg": "{lambda: 0}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row72",
+   "msg": "{lambda x=lambda a: a: x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row73",
+   "msg": "{(lambda *, kk=1: kk)()}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1"
+    }
+   }
+  },
+  {
+   "key": "row74",
+   "msg": "{(lambda *aa, **kw: aa)(1)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "(1,)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "(1,)"
+    }
+   }
+  },
+  {
+   "key": "row75",
+   "msg": "{(lambda vv, /: vv)(1)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1"
+    }
+   }
+  },
+  {
+   "key": "row76",
+   "msg": "{(lambda vv: (ww := vv))(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row77",
+   "msg": "{sorted(items, key=lambda vv: -vv)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    }
+   }
+  },
+  {
+   "key": "row78",
+   "msg": "{lambda vv=1: vv, total}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "not all arguments converted during string formatting"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "not all arguments converted during string formatting"
+    }
+   }
+  },
+  {
+   "key": "row79",
+   "msg": "{lambda vv=lambda: 1: vv}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row80",
+   "msg": "{lambda vv={1: 2}: vv}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row81",
+   "msg": "{(lambda v: v)(total):.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda v: v)(total):.2f}'}",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda v: v)(total):.2f}'}",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "fix81",
+   "msg": "{format((lambda v: v)(total), '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "row82",
+   "msg": "{lambda: x!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "fix82",
+   "msg": "{repr(lambda: x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row83",
+   "msg": "{lambda a, b=1: a + b}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row84",
+   "msg": "{lambda x: lambda y: x + y}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row85",
+   "msg": "{fn if ready else lambda q: q}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<built-in function len>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<built-in function len>"
+    }
+   }
+  },
+  {
+   "key": "row86",
+   "msg": "{(lambda v: int: v)}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row87",
+   "msg": "{x != 1 != 2}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row88",
+   "msg": "{total!=1}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row89",
+   "msg": "{a!=b!=x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row90",
+   "msg": "{a!=r}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "name 'r' is not defined"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "name 'r' is not defined"
+    }
+   }
+  },
+  {
+   "key": "row91",
+   "msg": "{x != 'r'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row92",
+   "msg": "{'''a:b!r'''}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a:b!r"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a:b!r"
+    }
+   }
+  },
+  {
+   "key": "row93",
+   "msg": "{\"\"\"x\"y:z\"\"\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x\"y:z"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x\"y:z"
+    }
+   }
+  },
+  {
+   "key": "row94",
+   "msg": "{\"\"\"a:b:.2f\"\"\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a:b:.2f"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a:b:.2f"
+    }
+   }
+  },
+  {
+   "key": "row95",
+   "msg": "{'''it's:''' + x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "it's:caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "it's:caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row96",
+   "msg": "{r'a:b!r'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a:b!r"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a:b!r"
+    }
+   }
+  },
+  {
+   "key": "row97",
+   "msg": "{b'a:b'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "b'a:b'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "b'a:b'"
+    }
+   }
+  },
+  {
+   "key": "row98",
+   "msg": "{rb'a:b'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "b'a:b'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "b'a:b'"
+    }
+   }
+  },
+  {
+   "key": "row99",
+   "msg": "{Br'a:b'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "b'a:b'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "b'a:b'"
+    }
+   }
+  },
+  {
+   "key": "row100",
+   "msg": "{u'a:b'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a:b"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a:b"
+    }
+   }
+  },
+  {
+   "key": "row101",
+   "msg": "{x # :.2f}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row102",
+   "msg": "{x # !r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row103",
+   "msg": "{entr\u00e9e!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e!r}'}",
+     "line": "'\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e!r}'}",
+     "line": "'\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix103",
+   "msg": "{repr(entr\u00e9e)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row104",
+   "msg": "{land!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{land!r}'}",
+     "line": "'L'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{land!r}'}",
+     "line": "'L'"
+    }
+   }
+  },
+  {
+   "key": "fix104",
+   "msg": "{repr(land)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'L'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'L'"
+    }
+   }
+  },
+  {
+   "key": "row105",
+   "msg": "{minor}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3"
+    }
+   }
+  },
+  {
+   "key": "row106",
+   "msg": "{1.:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{1.:.2f}'}",
+     "line": "1.00"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{1.:.2f}'}",
+     "line": "1.00"
+    }
+   }
+  },
+  {
+   "key": "fix106",
+   "msg": "{format(1., '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1.00"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1.00"
+    }
+   }
+  },
+  {
+   "key": "row107",
+   "msg": "{1_000:,}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{1_000:,}'}",
+     "line": "1,000"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{1_000:,}'}",
+     "line": "1,000"
+    }
+   }
+  },
+  {
+   "key": "fix107",
+   "msg": "{format(1_000, ',')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1,000"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1,000"
+    }
+   }
+  },
+  {
+   "key": "row108",
+   "msg": "{0x1f:#x}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{0x1f:#x}'}",
+     "line": "0x\u2026"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{0x1f:#x}'}",
+     "line": "0x\u2026"
+    }
+   }
+  },
+  {
+   "key": "fix108",
+   "msg": "{format(0x1f, '#x')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "0x\u2026"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "0x\u2026"
+    }
+   }
+  },
+  {
+   "key": "row109",
+   "msg": "{1e3:.1f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{1e3:.1f}'}",
+     "line": "1000.0"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{1e3:.1f}'}",
+     "line": "1000.0"
+    }
+   }
+  },
+  {
+   "key": "fix109",
+   "msg": "{format(1e3, '.1f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1000.0"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1000.0"
+    }
+   }
+  },
+  {
+   "key": "row110",
+   "msg": "{x, lambda a}{b: a}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row111",
+   "msg": "{x, total, \"a}{b:c}{\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e93.5a, b:c, "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e93.5a, b:c, "
+    }
+   }
+  },
+  {
+   "key": "row112",
+   "msg": "{x, total, \"a}{b!r}{\"}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e93.5a, b!r, "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e93.5a, b!r, "
+    }
+   }
+  },
+  {
+   "key": "row113",
+   "msg": "{a, d[1}{2:3]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "unhashable type: 'slice'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "(1, slice(2, 3, None))"
+    }
+   }
+  },
+  {
+   "key": "row114",
+   "msg": "{0, (lambda p}{q: p)(1, 2)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "01"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "01"
+    }
+   }
+  },
+  {
+   "key": "row115",
+   "msg": "{match!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match!r}'}",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{match!r}'}",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    }
+   }
+  },
+  {
+   "key": "fix115",
+   "msg": "{repr(match)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    }
+   }
+  },
+  {
+   "key": "row116",
+   "msg": "{match.group(0)!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match.group(0)!r}'}",
+     "line": "'ab'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{match.group(0)!r}'}",
+     "line": "'ab'"
+    }
+   }
+  },
+  {
+   "key": "fix116",
+   "msg": "{repr(match.group(0))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'ab'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'ab'"
+    }
+   }
+  },
+  {
+   "key": "row117",
+   "msg": "{case:>5}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{case:>5}'}",
+     "line": "    C"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{case:>5}'}",
+     "line": "    C"
+    }
+   }
+  },
+  {
+   "key": "fix117",
+   "msg": "{format(case, '>5')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    C"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    C"
+    }
+   }
+  },
+  {
+   "key": "row118",
+   "msg": "{x=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix118",
+   "msg": "x={repr(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row119",
+   "msg": "{x=!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r}'}",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r}'}",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix119",
+   "msg": "x={repr(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row120",
+   "msg": "{total=:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total=:.2f}'}",
+     "line": "total=3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total=:.2f}'}",
+     "line": "total=3.50"
+    }
+   }
+  },
+  {
+   "key": "fix120",
+   "msg": "total={format(total, '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "total=3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "total=3.50"
+    }
+   }
+  },
+  {
+   "key": "row121",
+   "msg": "{len(items)=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{len(items)=}'}",
+     "line": "len(items)=4"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{len(items)=}'}",
+     "line": "len(items)=4"
+    }
+   }
+  },
+  {
+   "key": "fix121",
+   "msg": "len(items)={repr(len(items))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "len(items)=4"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "len(items)=4"
+    }
+   }
+  },
+  {
+   "key": "row122",
+   "msg": "{x # note}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row123",
+   "msg": "{str(x!r)}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row124",
+   "msg": "{x! r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row125",
+   "msg": "{x:=^10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:=^10}'}",
+     "line": "===caf\u00e9==="
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:=^10}'}",
+     "line": "===caf\u00e9==="
+    }
+   }
+  },
+  {
+   "key": "row126",
+   "msg": "{x:=10}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "10"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "10"
+    }
+   }
+  },
+  {
+   "key": "row127",
+   "msg": "{x!r!s}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row128",
+   "msg": "{x!}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row129",
+   "msg": "{a, b}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "not all arguments converted during string formatting"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "not all arguments converted during string formatting"
+    }
+   }
+  },
+  {
+   "key": "row130",
+   "msg": "100% {x}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "100%% {x}",
+     "line": "100% caf\u00e9"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "100%% {x}",
+     "line": "100% caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row131",
+   "msg": "{x!R}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row132",
+   "msg": "{type!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{type!r}'}",
+     "line": "<class 'type'>"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{type!r}'}",
+     "line": "<class 'type'>"
+    }
+   }
+  },
+  {
+   "key": "fix132",
+   "msg": "{repr(type)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<class 'type'>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<class 'type'>"
+    }
+   }
+  },
+  {
+   "key": "row133",
+   "msg": "{x.!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row134",
+   "msg": "{!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row135",
+   "msg": "{:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row136",
+   "msg": "{\"k\": total}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix136",
+   "msg": "{ {\"k\": total} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    }
+   }
+  },
+  {
+   "key": "row137",
+   "msg": "{k: v}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix137-format",
+   "msg": "{format(k, ' v')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix137-dict",
+   "msg": "{ {k: v} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    }
+   }
+  },
+  {
+   "key": "row138",
+   "msg": "{k: v for k, v in d.items()}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items()}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items()' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items()}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items()' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix138",
+   "msg": "{ {k: v for k, v in d.items()} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    }
+   }
+  },
+  {
+   "key": "row139",
+   "msg": "{x:{wd['a']}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{x:{wd['a']}}\"}",
+     "line": "caf\u00e9    "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:{wd['a']}}'}",
+     "line": "caf\u00e9    "
+    }
+   }
+  },
+  {
+   "key": "fix139",
+   "msg": "{format(x, f\"{wd['a']}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9    "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9    "
+    }
+   }
+  },
+  {
+   "key": "row140",
+   "msg": "{x!r:}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix140",
+   "msg": "{format(repr(x), '')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row141",
+   "msg": "{total:}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:}'}",
+     "line": "3.5"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total:}'}",
+     "line": "3.5"
+    }
+   }
+  },
+  {
+   "key": "fix141",
+   "msg": "{format(total, '')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.5"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.5"
+    }
+   }
+  },
+  {
+   "key": "row142",
+   "msg": "{total:.{prec}f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:.{prec}f}'}",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total:.{prec}f}'}",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "fix142",
+   "msg": "{format(total, f'.{prec}f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "row143",
+   "msg": "{x:>{w}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:>{w}}'}",
+     "line": "      caf\u00e9"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:>{w}}'}",
+     "line": "      caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "fix143",
+   "msg": "{format(x, f'>{w}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "      caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "      caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row144",
+   "msg": "{x!r:>{w}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>{w}}'}",
+     "line": "    'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>{w}}'}",
+     "line": "    'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix144",
+   "msg": "{format(repr(x), f'>{w}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row145",
+   "msg": "{x:{w}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}}'}",
+     "line": "caf\u00e9      "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}}'}",
+     "line": "caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "fix145",
+   "msg": "{format(x, f'{w}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "row146",
+   "msg": "{dt:%H:%M}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H:%M}'}",
+     "line": "13:45"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H:%M}'}",
+     "line": "13:45"
+    }
+   }
+  },
+  {
+   "key": "fix146",
+   "msg": "{format(dt, '%H:%M')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "13:45"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "13:45"
+    }
+   }
+  },
+  {
+   "key": "row147",
+   "msg": "{n:#08x}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{n:#08x}'}",
+     "line": "0x\u2026"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{n:#08x}'}",
+     "line": "0x\u2026"
+    }
+   }
+  },
+  {
+   "key": "fix147",
+   "msg": "{format(n, '#08x')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "0x\u2026"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "0x\u2026"
+    }
+   }
+  },
+  {
+   "key": "row148",
+   "msg": "{x:'<10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{x:'<10}\"}",
+     "line": "caf\u00e9''''''"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f\"{x:'<10}\"}",
+     "line": "caf\u00e9''''''"
+    }
+   }
+  },
+  {
+   "key": "fix148",
+   "msg": "{format(x, \"'<10\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9''''''"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9''''''"
+    }
+   }
+  },
+  {
+   "key": "row149",
+   "msg": "{x:\"<10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:\"<10}'}",
+     "line": "caf\u00e9\"\"\"\"\"\""
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:\"<10}'}",
+     "line": "caf\u00e9\"\"\"\"\"\""
+    }
+   }
+  },
+  {
+   "key": "fix149",
+   "msg": "{format(x, '\"<10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9\"\"\"\"\"\""
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9\"\"\"\"\"\""
+    }
+   }
+  },
+  {
+   "key": "row150",
+   "msg": "{x:!<10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:!<10}'}",
+     "line": "caf\u00e9!!!!!!"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:!<10}'}",
+     "line": "caf\u00e9!!!!!!"
+    }
+   }
+  },
+  {
+   "key": "fix150",
+   "msg": "{format(x, '!<10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9!!!!!!"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9!!!!!!"
+    }
+   }
+  },
+  {
+   "key": "row151",
+   "msg": "{a, b!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a, b!r}'}",
+     "line": "(1, 2)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a, b!r}'}",
+     "line": "(1, 2)"
+    }
+   }
+  },
+  {
+   "key": "fix151",
+   "msg": "{repr((a, b))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "(1, 2)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "(1, 2)"
+    }
+   }
+  },
+  {
+   "key": "row152",
+   "msg": "{a, b:>10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a, b:>10}'}",
+     "line": "unsupported format string passed to tuple.__format__"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a, b:>10}'}",
+     "line": "unsupported format string passed to tuple.__format__"
+    }
+   }
+  },
+  {
+   "key": "fix152",
+   "msg": "{format((a, b), '>10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "unsupported format string passed to tuple.__format__"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "unsupported format string passed to tuple.__format__"
+    }
+   }
+  },
+  {
+   "key": "row153",
+   "msg": "{f(a, b)!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f(a, b)!r}'}",
+     "line": "(1, 2)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f(a, b)!r}'}",
+     "line": "(1, 2)"
+    }
+   }
+  },
+  {
+   "key": "fix153",
+   "msg": "{repr(f(a, b))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "(1, 2)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "(1, 2)"
+    }
+   }
+  },
+  {
+   "key": "row154",
+   "msg": "{x!a:>12}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!a:>12}'}",
+     "line": "   'caf\\xe9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!a:>12}'}",
+     "line": "   'caf\\xe9'"
+    }
+   }
+  },
+  {
+   "key": "fix154",
+   "msg": "{format(ascii(x), '>12')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "   'caf\\xe9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "   'caf\\xe9'"
+    }
+   }
+  },
+  {
+   "key": "row155",
+   "msg": "{x!s:^9}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!s:^9}'}",
+     "line": "  caf\u00e9   "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!s:^9}'}",
+     "line": "  caf\u00e9   "
+    }
+   }
+  },
+  {
+   "key": "fix155",
+   "msg": "{format(str(x), '^9')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "  caf\u00e9   "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "  caf\u00e9   "
+    }
+   }
+  },
+  {
+   "key": "row156",
+   "msg": "{ entry !r }",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{ entry !r }'}",
+     "line": "'old'"
+    }
+   }
+  },
+  {
+   "key": "fix156",
+   "msg": "{repr(entry)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'old'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'old'"
+    }
+   }
+  },
+  {
+   "key": "row157",
+   "msg": "{d['a:b']:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{d['a:b']:.2f}\"}",
+     "line": "Unknown format code 'f' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{d['a:b']:.2f}'}",
+     "line": "Unknown format code 'f' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix157",
+   "msg": "{format(d['a:b'], '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'f' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'f' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row158",
+   "msg": "{(y := 3.5):.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(y := 3.5):.2f}'}",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{(y := 3.5):.2f}'}",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "fix158",
+   "msg": "{format((y := 3.5), '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "row159",
+   "msg": "{x:\"'<10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{x:\"'<10}'''}",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'''{x:\"'<10}'''}",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix159",
+   "msg": "{format(x, '\"\\'<10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row160",
+   "msg": "{x:{w}.{prec}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}.{prec}}'}",
+     "line": "ca        "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}.{prec}}'}",
+     "line": "ca        "
+    }
+   }
+  },
+  {
+   "key": "fix160",
+   "msg": "{format(x, f'{w}.{prec}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "ca        "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "ca        "
+    }
+   }
+  },
+  {
+   "key": "row161",
+   "msg": "{total:{wd['a']}.{prec}f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{total:{wd['a']}.{prec}f}\"}",
+     "line": "    3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total:{wd['a']}.{prec}f}'}",
+     "line": "    3.50"
+    }
+   }
+  },
+  {
+   "key": "fix161",
+   "msg": "{format(total, f\"{wd['a']}.{prec}f\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    3.50"
+    }
+   }
+  },
+  {
+   "key": "row162",
+   "msg": "{x:{d[\"a:b\"]!r}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:{d[\"a:b\"]!r}}'}",
+     "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:{d[\"a:b\"]!r}}'}",
+     "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix162",
+   "msg": "{format(x, f'{d[\"a:b\"]!r}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row163",
+   "msg": "{x # c\n!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 2)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x # c\n!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row164",
+   "msg": "entry={entry!r} total={total:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "entry={f'{entry!r}'} total={f'{total:.2f}'}",
+     "line": "entry='old' total=3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "entry={f'{entry!r}'} total={f'{total:.2f}'}",
+     "line": "entry='old' total=3.50"
+    }
+   }
+  },
+  {
+   "key": "fix164",
+   "msg": "entry={repr(entry)} total={format(total, '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "entry='old' total=3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "entry='old' total=3.50"
+    }
+   }
+  },
+  {
+   "key": "row165",
+   "msg": "x={x}, items={items[:2]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x=caf\u00e9, items=[10, 20]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x=caf\u00e9, items=[10, 20]"
+    }
+   }
+  },
+  {
+   "key": "row166",
+   "msg": "items[{i}]={items[i]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "items[1]=20"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "items[1]=20"
+    }
+   }
+  },
+  {
+   "key": "row167",
+   "msg": "ok={x} bad={entry!r} later={total:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "ok={x} bad={f'{entry!r}'} later={f'{total:.2f}'}",
+     "line": "ok=caf\u00e9 bad='old' later=3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "ok={x} bad={f'{entry!r}'} later={f'{total:.2f}'}",
+     "line": "ok=caf\u00e9 bad='old' later=3.50"
+    }
+   }
+  },
+  {
+   "key": "fix167",
+   "msg": "ok={x} bad={repr(entry)} later={format(total, '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "ok=caf\u00e9 bad='old' later=3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "ok=caf\u00e9 bad='old' later=3.50"
+    }
+   }
+  },
+  {
+   "key": "row168",
+   "msg": "{n:,} rows",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{n:,}'} rows",
+     "line": "255 rows"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{n:,}'} rows",
+     "line": "255 rows"
+    }
+   }
+  },
+  {
+   "key": "fix168",
+   "msg": "{format(n, ',')} rows",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "255 rows"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "255 rows"
+    }
+   }
+  },
+  {
+   "key": "row169",
+   "msg": "pct={total/7:.1%}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "pct={f'{total/7:.1%}'}",
+     "line": "pct=50.0%"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "pct={f'{total/7:.1%}'}",
+     "line": "pct=50.0%"
+    }
+   }
+  },
+  {
+   "key": "fix169",
+   "msg": "pct={format(total/7, '.1%')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "pct=50.0%"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "pct=50.0%"
+    }
+   }
+  },
+  {
+   "key": "row170",
+   "msg": "{x!r} at {dt:%Y-%m-%d}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} at {f'{dt:%Y-%m-%d}'}",
+     "line": "'caf\u00e9' at 2026-11-28"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} at {f'{dt:%Y-%m-%d}'}",
+     "line": "'caf\u00e9' at 2026-11-28"
+    }
+   }
+  },
+  {
+   "key": "fix170",
+   "msg": "{repr(x)} at {format(dt, '%Y-%m-%d')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9' at 2026-11-28"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9' at 2026-11-28"
+    }
+   }
+  },
+  {
+   "key": "row171",
+   "msg": "{x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row172",
+   "msg": "{repr(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row173",
+   "msg": "{str(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row174",
+   "msg": "{ascii(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\\xe9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\\xe9'"
+    }
+   }
+  },
+  {
+   "key": "row175",
+   "msg": "{format(total, '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "3.50"
+    }
+   }
+  },
+  {
+   "key": "row176",
+   "msg": "{format(repr(x), '>10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row177",
+   "msg": "{matrix[1:3, 2:4]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "M[(slice(1, 3, None), slice(2, 4, None))]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "M[(slice(1, 3, None), slice(2, 4, None))]"
+    }
+   }
+  },
+  {
+   "key": "row178",
+   "msg": "{(items[1:3])}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[20, 30]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[20, 30]"
+    }
+   }
+  },
+  {
+   "key": "row179",
+   "msg": "{d[\"a:b\"]}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "colon-key"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "colon-key"
+    }
+   }
+  },
+  {
+   "key": "row180",
+   "msg": "{ {k: v for k, v in pairs} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'p': 1}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'p': 1}"
+    }
+   }
+  },
+  {
+   "key": "row181",
+   "msg": "{x:=1}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "1"
+    }
+   }
+  },
+  {
+   "key": "row182",
+   "msg": "{land}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "L"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "L"
+    }
+   }
+  },
+  {
+   "key": "row183",
+   "msg": "{dt:%Y-%m-%d %H:%M:%S}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%Y-%m-%d %H:%M:%S}'}",
+     "line": "2026-11-28 13:45:07"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%Y-%m-%d %H:%M:%S}'}",
+     "line": "2026-11-28 13:45:07"
+    }
+   }
+  },
+  {
+   "key": "fix183",
+   "msg": "{format(dt, '%Y-%m-%d %H:%M:%S')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "2026-11-28 13:45:07"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "2026-11-28 13:45:07"
+    }
+   }
+  },
+  {
+   "key": "row184",
+   "msg": "open {entry!r",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "Unbalanced braces in: open {entry!r"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "Unbalanced braces in: open {entry!r"
+    }
+   }
+  },
+  {
+   "key": "row185",
+   "msg": "{(entry!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row186",
+   "msg": "{entry):.2f}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row187",
+   "msg": "{'unterminated:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row188",
+   "msg": "{entry=!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{entry=!r}'}",
+     "line": "entry='old'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{entry=!r}'}",
+     "line": "entry='old'"
+    }
+   }
+  },
+  {
+   "key": "fix188",
+   "msg": "entry={repr(entry)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "entry='old'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "entry='old'"
+    }
+   }
+  },
+  {
+   "key": "row189",
+   "msg": "{a + !r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row190",
+   "msg": "{obj.:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row191",
+   "msg": "{if x: y}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row192",
+   "msg": "{x and:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row193",
+   "msg": "{lambda x!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row194",
+   "msg": "{a ! b!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row195",
+   "msg": "{a ! b:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row196",
+   "msg": "{x!repr}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row1000",
+   "msg": "{f\"{x}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x}\"!r}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x}\"!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1000",
+   "msg": "{repr(f\"{x}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row1001",
+   "msg": "{f\"{x:>{w}}\":^20}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:>{w}}\":^20}'}",
+     "line": "           caf\u00e9     "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:>{w}}\":^20}'}",
+     "line": "           caf\u00e9     "
+    }
+   }
+  },
+  {
+   "key": "fix1001",
+   "msg": "{format(f\"{x:>{w}}\", '^20')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "           caf\u00e9     "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "           caf\u00e9     "
+    }
+   }
+  },
+  {
+   "key": "row1002",
+   "msg": "{f\"{d[\"a:b\"]}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{d[\"a:b\"]}\"!r}'}",
+     "line": "'colon-key'"
+    }
+   }
+  },
+  {
+   "key": "fix1002",
+   "msg": "{repr(f\"{d[\"a:b\"]}\")}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'colon-key'"
+    }
+   }
+  },
+  {
+   "key": "row1003",
+   "msg": "{f'{x # c\n}'!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f'{x # c\n}'!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1003",
+   "msg": "{repr(f'{x # c\n}')}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row1004",
+   "msg": "{f\"{'a'}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{f\"{'a'}\"!r}'''}",
+     "line": "'a'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{'a'}\"!r}'}",
+     "line": "'a'"
+    }
+   }
+  },
+  {
+   "key": "fix1004",
+   "msg": "{repr(f\"{'a'}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'a'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'a'"
+    }
+   }
+  },
+  {
+   "key": "row1005",
+   "msg": "{rf'{x}'!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{rf'{x}'!r}\"}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{rf'{x}'!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1005",
+   "msg": "{repr(rf'{x}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row1006",
+   "msg": "{f\"{x=}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x=}\"!r}'}",
+     "line": "\"x='caf\u00e9'\""
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x=}\"!r}'}",
+     "line": "\"x='caf\u00e9'\""
+    }
+   }
+  },
+  {
+   "key": "fix1006",
+   "msg": "{repr(f\"{x=}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\"x='caf\u00e9'\""
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\"x='caf\u00e9'\""
+    }
+   }
+  },
+  {
+   "key": "row1007",
+   "msg": "{f\"{ x }\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{ x }\"!r}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{ x }\"!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1007",
+   "msg": "{repr(f\"{ x }\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row1008",
+   "msg": "{f\"{(lambda: 1)()}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{(lambda: 1)()}\"!r}'}",
+     "line": "'1'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{(lambda: 1)()}\"!r}'}",
+     "line": "'1'"
+    }
+   }
+  },
+  {
+   "key": "fix1008",
+   "msg": "{repr(f\"{(lambda: 1)()}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'1'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'1'"
+    }
+   }
+  },
+  {
+   "key": "row1009",
+   "msg": "{f'''{x}'''!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{f'''{x}'''!r}\"}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f'''{x}'''!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1009",
+   "msg": "{repr(f'''{x}''')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row1010",
+   "msg": "{'a\\'b'!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{'a\\'b'!r}'}",
+     "line": "\"a'b\""
+    }
+   }
+  },
+  {
+   "key": "fix1010",
+   "msg": "{repr('a\\'b')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\"a'b\""
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\"a'b\""
+    }
+   }
+  },
+  {
+   "key": "row1011",
+   "msg": "{'''x'y'''!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{'''x'y'''!r}\"}",
+     "line": "\"x'y\""
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{'''x'y'''!r}'}",
+     "line": "\"x'y\""
+    }
+   }
+  },
+  {
+   "key": "fix1011",
+   "msg": "{repr('''x'y''')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\"x'y\""
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\"x'y\""
+    }
+   }
+  },
+  {
+   "key": "row1012",
+   "msg": "{\"\"\"a\"b\"\"\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"\"\"a\"b\"\"\"!r}'}",
+     "line": "'a\"b'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"\"\"a\"b\"\"\"!r}'}",
+     "line": "'a\"b'"
+    }
+   }
+  },
+  {
+   "key": "fix1012",
+   "msg": "{repr(\"\"\"a\"b\"\"\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'a\"b'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'a\"b'"
+    }
+   }
+  },
+  {
+   "key": "row1013",
+   "msg": "{rb'a:b'!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{rb'a:b'!r}\"}",
+     "line": "b'a:b'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{rb'a:b'!r}'}",
+     "line": "b'a:b'"
+    }
+   }
+  },
+  {
+   "key": "fix1013",
+   "msg": "{repr(rb'a:b')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "b'a:b'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "b'a:b'"
+    }
+   }
+  },
+  {
+   "key": "row1014",
+   "msg": "{fr'{x}:'!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{fr'{x}:'!r}\"}",
+     "line": "'caf\u00e9:'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{fr'{x}:'!r}'}",
+     "line": "'caf\u00e9:'"
+    }
+   }
+  },
+  {
+   "key": "fix1014",
+   "msg": "{repr(fr'{x}:')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9:'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9:'"
+    }
+   }
+  },
+  {
+   "key": "row1015",
+   "msg": "{Rb'x'!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{Rb'x'!r}\"}",
+     "line": "b'x'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{Rb'x'!r}'}",
+     "line": "b'x'"
+    }
+   }
+  },
+  {
+   "key": "fix1015",
+   "msg": "{repr(Rb'x')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "b'x'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "b'x'"
+    }
+   }
+  },
+  {
+   "key": "row1016",
+   "msg": "{f\"{x!r:{w}}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x!r:{w}}\"!r}'}",
+     "line": "\"'caf\u00e9'    \""
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x!r:{w}}\"!r}'}",
+     "line": "\"'caf\u00e9'    \""
+    }
+   }
+  },
+  {
+   "key": "fix1016",
+   "msg": "{repr(f\"{x!r:{w}}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'    \""
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'    \""
+    }
+   }
+  },
+  {
+   "key": "row1017",
+   "msg": "{f\"{x:{w}.{prec}}\":>30}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:{w}.{prec}}\":>30}'}",
+     "line": "                    ca        "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:{w}.{prec}}\":>30}'}",
+     "line": "                    ca        "
+    }
+   }
+  },
+  {
+   "key": "fix1017",
+   "msg": "{format(f\"{x:{w}.{prec}}\", '>30')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "                    ca        "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "                    ca        "
+    }
+   }
+  },
+  {
+   "key": "row1018",
+   "msg": "{f\"{{a}}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{{a}}\"!r}'}",
+     "line": "'{a}'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{{a}}\"!r}'}",
+     "line": "'{a}'"
+    }
+   }
+  },
+  {
+   "key": "fix1018",
+   "msg": "{repr(f\"{{a}}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'{a}'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'{a}'"
+    }
+   }
+  },
+  {
+   "key": "row1019",
+   "msg": "{f\"\\{x}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"\\{x}\"!r}'}",
+     "line": "'\\\\caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1019",
+   "msg": "{repr(f\"\\{x}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'\\\\caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'\\\\caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row1020",
+   "msg": "{f\"{items[1:3]}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{items[1:3]}\"!r}'}",
+     "line": "'[20, 30]'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{items[1:3]}\"!r}'}",
+     "line": "'[20, 30]'"
+    }
+   }
+  },
+  {
+   "key": "fix1020",
+   "msg": "{repr(f\"{items[1:3]}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'[20, 30]'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'[20, 30]'"
+    }
+   }
+  },
+  {
+   "key": "row1021",
+   "msg": "{f'{x!r}' + 'c:d'!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{f'{x!r}' + 'c:d'!r}\"}",
+     "line": "\"'caf\u00e9'c:d\""
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f'{x!r}' + 'c:d'!r}'}",
+     "line": "\"'caf\u00e9'c:d\""
+    }
+   }
+  },
+  {
+   "key": "fix1021",
+   "msg": "{repr(f'{x!r}' + 'c:d')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'c:d\""
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'c:d\""
+    }
+   }
+  },
+  {
+   "key": "row1022",
+   "msg": "{f\"{x:=^9}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:=^9}\"!r}'}",
+     "line": "'==caf\u00e9==='"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:=^9}\"!r}'}",
+     "line": "'==caf\u00e9==='"
+    }
+   }
+  },
+  {
+   "key": "fix1022",
+   "msg": "{repr(f\"{x:=^9}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'==caf\u00e9==='"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'==caf\u00e9==='"
+    }
+   }
+  },
+  {
+   "key": "row1023",
+   "msg": "{t'{x}'!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "fix1023",
+   "msg": "{repr(t'{x}')}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row1024",
+   "msg": "{f\"{f'{x}'}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{f\"{f'{x}'}\"!r}'''}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{f'{x}'}\"!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1024",
+   "msg": "{repr(f\"{f'{x}'}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row1025",
+   "msg": "{b'\\x00'!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{b'\\x00'!r}'}",
+     "line": "b'\\x00'"
+    }
+   }
+  },
+  {
+   "key": "fix1025",
+   "msg": "{repr(b'\\x00')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "b'\\x00'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "b'\\x00'"
+    }
+   }
+  },
+  {
+   "key": "row1026",
+   "msg": "{\"a\\\\\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\\\\\"!r}'}",
+     "line": "'a\\\\'"
+    }
+   }
+  },
+  {
+   "key": "fix1026",
+   "msg": "{repr(\"a\\\\\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'a\\\\'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'a\\\\'"
+    }
+   }
+  },
+  {
+   "key": "row1027",
+   "msg": "{lambda: f'{x}'!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "fix1027",
+   "msg": "{repr(lambda: f'{x}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row1028",
+   "msg": "{(lambda v: v)(f\"{x}\")!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda v: v)(f\"{x}\")!r}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda v: v)(f\"{x}\")!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix1028",
+   "msg": "{repr((lambda v: v)(f\"{x}\"))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row1029",
+   "msg": "{'''a\nb'''!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"\"\"{'''a\nb'''!r}\"\"\"}",
+     "line": "'a\\nb'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{'''a\nb'''!r}'}",
+     "line": "'a\\nb'"
+    }
+   }
+  },
+  {
+   "key": "fix1029",
+   "msg": "{repr('''a\nb''')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'a\\nb'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'a\\nb'"
+    }
+   }
+  },
+  {
+   "key": "row1030",
+   "msg": "{f'{x!r:\"<4}'!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{f'{x!r:\"<4}'!r}'''}",
+     "line": "\"'caf\u00e9'\""
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f'{x!r:\"<4}'!r}'}",
+     "line": "\"'caf\u00e9'\""
+    }
+   }
+  },
+  {
+   "key": "fix1030",
+   "msg": "{repr(f'{x!r:\"<4}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'\""
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'\""
+    }
+   }
+  },
+  {
+   "key": "row1031",
+   "msg": "{f'{x:{\"<\"}10}'!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{f'{x:{\"<\"}10}'!r}'''}",
+     "line": "'caf\u00e9      '"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f'{x:{\"<\"}10}'!r}'}",
+     "line": "'caf\u00e9      '"
+    }
+   }
+  },
+  {
+   "key": "fix1031",
+   "msg": "{repr(f'{x:{\"<\"}10}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9      '"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9      '"
+    }
+   }
+  },
+  {
+   "key": "row1032",
+   "msg": "{f\"\"\"{x}\n\"\"\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{f\"\"\"{x}\n\"\"\"!r}'''}",
+     "line": "'caf\u00e9\\n'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"\"\"{x}\n\"\"\"!r}'}",
+     "line": "'caf\u00e9\\n'"
+    }
+   }
+  },
+  {
+   "key": "fix1032",
+   "msg": "{repr(f\"\"\"{x}\n\"\"\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9\\n'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9\\n'"
+    }
+   }
+  },
+  {
+   "key": "row2000",
+   "msg": "{x=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix2000",
+   "msg": "x={repr(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row2001",
+   "msg": "{ x = }",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{ x = }'}",
+     "line": " x = 'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{ x = }'}",
+     "line": " x = 'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix2001",
+   "msg": " x = {repr(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": " x = 'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": " x = 'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row2002",
+   "msg": "{x=!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r}'}",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r}'}",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix2002",
+   "msg": "x={repr(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row2003",
+   "msg": "{x=!s}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!s}'}",
+     "line": "x=caf\u00e9"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=!s}'}",
+     "line": "x=caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "fix2003",
+   "msg": "x={str(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x=caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x=caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row2004",
+   "msg": "{x=!a}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!a}'}",
+     "line": "x='caf\\xe9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=!a}'}",
+     "line": "x='caf\\xe9'"
+    }
+   }
+  },
+  {
+   "key": "fix2004",
+   "msg": "x={ascii(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x='caf\\xe9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x='caf\\xe9'"
+    }
+   }
+  },
+  {
+   "key": "row2005",
+   "msg": "stale={entry=!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry=!r}'}",
+     "line": "stale=entry='old'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry=!r}'}",
+     "line": "stale=entry='old'"
+    }
+   }
+  },
+  {
+   "key": "fix2005",
+   "msg": "stale=entry={repr(entry)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "stale=entry='old'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "stale=entry='old'"
+    }
+   }
+  },
+  {
+   "key": "row2006",
+   "msg": "{total=:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total=:.2f}'}",
+     "line": "total=3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total=:.2f}'}",
+     "line": "total=3.50"
+    }
+   }
+  },
+  {
+   "key": "fix2006",
+   "msg": "total={format(total, '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "total=3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "total=3.50"
+    }
+   }
+  },
+  {
+   "key": "row2007",
+   "msg": "{x=:>10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=:>10}'}",
+     "line": "x=      caf\u00e9"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=:>10}'}",
+     "line": "x=      caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "fix2007",
+   "msg": "x={format(x, '>10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x=      caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x=      caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row2008",
+   "msg": "{x=!r:>10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r:>10}'}",
+     "line": "x=    'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r:>10}'}",
+     "line": "x=    'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix2008",
+   "msg": "x={format(repr(x), '>10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x=    'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x=    'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row2009",
+   "msg": "{len(items)=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{len(items)=}'}",
+     "line": "len(items)=4"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{len(items)=}'}",
+     "line": "len(items)=4"
+    }
+   }
+  },
+  {
+   "key": "fix2009",
+   "msg": "len(items)={repr(len(items))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "len(items)=4"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "len(items)=4"
+    }
+   }
+  },
+  {
+   "key": "row2010",
+   "msg": "{a == b=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a == b=}'}",
+     "line": "a == b=False"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a == b=}'}",
+     "line": "a == b=False"
+    }
+   }
+  },
+  {
+   "key": "fix2010",
+   "msg": "a == b={repr(a == b)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a == b=False"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a == b=False"
+    }
+   }
+  },
+  {
+   "key": "row2011",
+   "msg": "{a, b=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a, b=}'}",
+     "line": "a, b=(1, 2)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a, b=}'}",
+     "line": "a, b=(1, 2)"
+    }
+   }
+  },
+  {
+   "key": "fix2011",
+   "msg": "a, b={repr((a, b))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "a, b=(1, 2)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "a, b=(1, 2)"
+    }
+   }
+  },
+  {
+   "key": "row2012",
+   "msg": "{x=:}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=:}'}",
+     "line": "x=caf\u00e9"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=:}'}",
+     "line": "x=caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "fix2012",
+   "msg": "x={format(x, '')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x=caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x=caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "row2013",
+   "msg": "{x= !r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x= !r}'}",
+     "line": "x= 'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x= !r}'}",
+     "line": "x= 'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix2013",
+   "msg": "x= {repr(x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x= 'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x= 'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row2014",
+   "msg": "{d['a:b']=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{d['a:b']=}\"}",
+     "line": "d['a:b']='colon-key'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{d['a:b']=}'}",
+     "line": "d['a:b']='colon-key'"
+    }
+   }
+  },
+  {
+   "key": "fix2014",
+   "msg": "d['a:b']={repr(d['a:b'])}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "d['a:b']='colon-key'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "d['a:b']='colon-key'"
+    }
+   }
+  },
+  {
+   "key": "row2015",
+   "msg": "{ {1: 2}[1]=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{ {1: 2}[1]=}'}",
+     "line": " {1: 2}[1]=2"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{ {1: 2}[1]=}'}",
+     "line": " {1: 2}[1]=2"
+    }
+   }
+  },
+  {
+   "key": "fix2015",
+   "msg": "{' {1: 2}[1]='}{repr({1: 2}[1])}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": " {1: 2}[1]=2"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": " {1: 2}[1]=2"
+    }
+   }
+  },
+  {
+   "key": "row2016",
+   "msg": "{total % 2=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total % 2=}'}",
+     "line": "total % 2=1.5"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total % 2=}'}",
+     "line": "total % 2=1.5"
+    }
+   }
+  },
+  {
+   "key": "fix2016",
+   "msg": "{'total % 2='}{repr(total % 2)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "total % 2=1.5"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "total % 2=1.5"
+    }
+   }
+  },
+  {
+   "key": "row2017",
+   "msg": "{match=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match=}'}",
+     "line": "match=<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{match=}'}",
+     "line": "match=<re.Match object; span=(0, 2), match='ab'>"
+    }
+   }
+  },
+  {
+   "key": "fix2017",
+   "msg": "match={repr(match)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "match=<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "match=<re.Match object; span=(0, 2), match='ab'>"
+    }
+   }
+  },
+  {
+   "key": "row2018",
+   "msg": "{x=:{w}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=:{w}}'}",
+     "line": "x=caf\u00e9      "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=:{w}}'}",
+     "line": "x=caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "fix2018",
+   "msg": "x={format(x, f'{w}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "x=caf\u00e9      "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "x=caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "row2019",
+   "msg": "{(y := 3)=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(y := 3)=}'}",
+     "line": "(y := 3)=3"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{(y := 3)=}'}",
+     "line": "(y := 3)=3"
+    }
+   }
+  },
+  {
+   "key": "fix2019",
+   "msg": "(y := 3)={repr((y := 3))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "(y := 3)=3"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "(y := 3)=3"
+    }
+   }
+  },
+  {
+   "key": "row2020",
+   "msg": "{a == b}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "False"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "False"
+    }
+   }
+  },
+  {
+   "key": "row2021",
+   "msg": "{a <= b}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row2022",
+   "msg": "{a != b}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row2023",
+   "msg": "{a >= b}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "False"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "False"
+    }
+   }
+  },
+  {
+   "key": "row2024",
+   "msg": "{y := 5}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "5"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "5"
+    }
+   }
+  },
+  {
+   "key": "row2025",
+   "msg": "{dict(a=1)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a': 1}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a': 1}"
+    }
+   }
+  },
+  {
+   "key": "row2026",
+   "msg": "{sorted(items, reverse=True)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    }
+   }
+  },
+  {
+   "key": "row2027",
+   "msg": "{x==}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row2028",
+   "msg": "{x+=}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row2029",
+   "msg": "{x:=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:=}'}",
+     "line": "'=' alignment not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:=}'}",
+     "line": "'=' alignment not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "row2030",
+   "msg": "{=}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row2031",
+   "msg": "{\"k\": total}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2031",
+   "msg": "{ {\"k\": total} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    }
+   }
+  },
+  {
+   "key": "row2032",
+   "msg": "{'a': 1, 'b': 2}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{'a': 1, 'b': 2}\"}",
+     "line": "Invalid format specifier ' 1, 'b': 2' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f\"{'a': 1, 'b': 2}\"}",
+     "line": "Invalid format specifier ' 1, 'b': 2' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2032",
+   "msg": "{ {'a': 1, 'b': 2} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a': 1, 'b': 2}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a': 1, 'b': 2}"
+    }
+   }
+  },
+  {
+   "key": "row2033",
+   "msg": "{1: 'a'}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{1: 'a'}\"}",
+     "line": "Invalid format specifier ' 'a'' for object of type 'int'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f\"{1: 'a'}\"}",
+     "line": "Invalid format specifier ' 'a'' for object of type 'int'"
+    }
+   }
+  },
+  {
+   "key": "fix2033-format",
+   "msg": "{format(1, \" 'a'\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ' 'a'' for object of type 'int'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ' 'a'' for object of type 'int'"
+    }
+   }
+  },
+  {
+   "key": "fix2033-dict",
+   "msg": "{ {1: 'a'} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{1: 'a'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{1: 'a'}"
+    }
+   }
+  },
+  {
+   "key": "row2034",
+   "msg": "{\"k\":total}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\":total}'}",
+     "line": "Invalid format specifier 'total' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\":total}'}",
+     "line": "Invalid format specifier 'total' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2034",
+   "msg": "{ {\"k\":total} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    }
+   }
+  },
+  {
+   "key": "row2035",
+   "msg": "{k: v}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2035-format",
+   "msg": "{format(k, ' v')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2035-dict",
+   "msg": "{ {k: v} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    }
+   }
+  },
+  {
+   "key": "row2036",
+   "msg": "{k: v for k, v in d.items()}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items()}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items()' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items()}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items()' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2036",
+   "msg": "{ {k: v for k, v in d.items()} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    }
+   }
+  },
+  {
+   "key": "row2037",
+   "msg": "{\"k\": 5}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 5}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 5}'}",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "fix2037",
+   "msg": "{ {\"k\": 5} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 5}"
+    }
+   }
+  },
+  {
+   "key": "row2038",
+   "msg": "{k: lambda: 1}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: lambda: 1}'}",
+     "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: lambda: 1}'}",
+     "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2038-format",
+   "msg": "{format(k, ' lambda: 1')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2038-dict",
+   "msg": "{ {k: lambda: 1} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'kk': <function <lambda> at 0x\u2026>}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'kk': <function <lambda> at 0x\u2026>}"
+    }
+   }
+  },
+  {
+   "key": "row2039",
+   "msg": "{**d, \"k\": 1}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "fix2039",
+   "msg": "{ {**d, \"k\": 1} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key', 'k': 1}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key', 'k': 1}"
+    }
+   }
+  },
+  {
+   "key": "row2040",
+   "msg": "{\"a\": {\"b\": 1}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\": {\"b\": 1}}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\": {\"b\": 1}}'}",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "fix2040",
+   "msg": "{ {\"a\": {\"b\": 1}} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'a': {'b': 1}}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a': {'b': 1}}"
+    }
+   }
+  },
+  {
+   "key": "row2041",
+   "msg": "{x:10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:10}'}",
+     "line": "caf\u00e9      "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:10}'}",
+     "line": "caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "fix2041",
+   "msg": "{format(x, '10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "row2042",
+   "msg": "{x:{w}}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}}'}",
+     "line": "caf\u00e9      "
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}}'}",
+     "line": "caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "fix2042",
+   "msg": "{format(x, f'{w}')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    }
+   }
+  },
+  {
+   "key": "row2043",
+   "msg": "{\"k\": total,}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total,}'}",
+     "line": "Invalid format specifier ' total,' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total,}'}",
+     "line": "Invalid format specifier ' total,' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2043",
+   "msg": "{ {\"k\": total,} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    }
+   }
+  },
+  {
+   "key": "row2044",
+   "msg": "{k: v, j}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v, j}'}",
+     "line": "Invalid format specifier ' v, j' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v, j}'}",
+     "line": "Invalid format specifier ' v, j' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2044",
+   "msg": "{format(k, ' v, j')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v, j' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v, j' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row2045",
+   "msg": "{match!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match!r}'}",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{match!r}'}",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    }
+   }
+  },
+  {
+   "key": "fix2045",
+   "msg": "{repr(match)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    }
+   }
+  },
+  {
+   "key": "row2046",
+   "msg": "{match.group(0)!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match.group(0)!r}'}",
+     "line": "'ab'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{match.group(0)!r}'}",
+     "line": "'ab'"
+    }
+   }
+  },
+  {
+   "key": "fix2046",
+   "msg": "{repr(match.group(0))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'ab'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'ab'"
+    }
+   }
+  },
+  {
+   "key": "row2047",
+   "msg": "{case:>5}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{case:>5}'}",
+     "line": "    C"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{case:>5}'}",
+     "line": "    C"
+    }
+   }
+  },
+  {
+   "key": "fix2047",
+   "msg": "{format(case, '>5')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    C"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    C"
+    }
+   }
+  },
+  {
+   "key": "row2048",
+   "msg": "{matches!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{matches!r}'}",
+     "line": "['m']"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{matches!r}'}",
+     "line": "['m']"
+    }
+   }
+  },
+  {
+   "key": "fix2048",
+   "msg": "{repr(matches)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "['m']"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "['m']"
+    }
+   }
+  },
+  {
+   "key": "row2049",
+   "msg": "entry={entry!r} total={total:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "entry={f'{entry!r}'} total={f'{total:.2f}'}",
+     "line": "entry='old' total=3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "entry={f'{entry!r}'} total={f'{total:.2f}'}",
+     "line": "entry='old' total=3.50"
+    }
+   }
+  },
+  {
+   "key": "fix2049",
+   "msg": "entry={repr(entry)} total={format(total, '.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "entry='old' total=3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "entry='old' total=3.50"
+    }
+   }
+  },
+  {
+   "key": "row2050",
+   "msg": "{a!r} {b!r} {x!r} {total!r} {entry!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a!r}'} {f'{b!r}'} {f'{x!r}'} {f'{total!r}'} {f'{entry!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5 'old'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a!r}'} {f'{b!r}'} {f'{x!r}'} {f'{total!r}'} {f'{entry!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5 'old'"
+    }
+   }
+  },
+  {
+   "key": "fix2050",
+   "msg": "{repr(a)} {repr(b)} {repr(x)} {total!r} {entry!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'} {f'{entry!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5 'old'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'} {f'{entry!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5 'old'"
+    }
+   }
+  },
+  {
+   "key": "row2051",
+   "msg": "{a!r} {b!r} {x!r} {total!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a!r}'} {f'{b!r}'} {f'{x!r}'} {f'{total!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a!r}'} {f'{b!r}'} {f'{x!r}'} {f'{total!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5"
+    }
+   }
+  },
+  {
+   "key": "fix2051",
+   "msg": "{repr(a)} {repr(b)} {repr(x)} {total!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5"
+    }
+   }
+  },
+  {
+   "key": "row2052",
+   "msg": "{x, lambda a}{b: a} {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row2053",
+   "msg": "{x!r} {x, lambda a}{b: a}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "fix2053",
+   "msg": "{repr(x)} {x, lambda a}{b: a}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9' caf\u00e9<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9' caf\u00e9<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row2054",
+   "msg": "{dt:%H\\%M}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H\\%M}'}",
+     "line": "13\\45"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H\\%M}'}",
+     "line": "13\\45"
+    }
+   }
+  },
+  {
+   "key": "fix2054",
+   "msg": "{format(dt, '%H\\\\%M')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "13\\45"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "13\\45"
+    }
+   }
+  },
+  {
+   "key": "row2055",
+   "msg": "{dt:%H\n%M}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{dt:%H\n%M}'''}",
+     "line": "13\n45"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'''{dt:%H\n%M}'''}",
+     "line": "13\n45"
+    }
+   }
+  },
+  {
+   "key": "fix2055",
+   "msg": "{format(dt, '%H\\n%M')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "13\n45"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "13\n45"
+    }
+   }
+  },
+  {
+   "key": "row2056",
+   "msg": "{dt:%H\t%M}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H\t%M}'}",
+     "line": "13\t45"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H\t%M}'}",
+     "line": "13\t45"
+    }
+   }
+  },
+  {
+   "key": "fix2056",
+   "msg": "{format(dt, '%H\\t%M')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "13\t45"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "13\t45"
+    }
+   }
+  },
+  {
+   "key": "row2057",
+   "msg": "{dt:%H\r%M}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{dt:%H\r%M}'''}",
+     "line": "13\n45"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'''{dt:%H\r%M}'''}",
+     "line": "13\n45"
+    }
+   }
+  },
+  {
+   "key": "fix2057",
+   "msg": "{format(dt, '%H\\r%M')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "13\r45"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "13\r45"
+    }
+   }
+  },
+  {
+   "key": "row2058",
+   "msg": "{...!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{...!r}'}",
+     "line": "Ellipsis"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{...!r}'}",
+     "line": "Ellipsis"
+    }
+   }
+  },
+  {
+   "key": "fix2058",
+   "msg": "{repr(...)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Ellipsis"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Ellipsis"
+    }
+   }
+  },
+  {
+   "key": "row2059",
+   "msg": "{x:\"'<10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{x:\"'<10}'''}",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'''{x:\"'<10}'''}",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix2059",
+   "msg": "{format(x, '\"\\'<10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row2060",
+   "msg": "{x:=^10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:=^10}'}",
+     "line": "===caf\u00e9==="
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:=^10}'}",
+     "line": "===caf\u00e9==="
+    }
+   }
+  },
+  {
+   "key": "row2061",
+   "msg": "{'}' + x!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row2062",
+   "msg": "{x # note!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row2063",
+   "msg": "{str(x!r)}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row2064",
+   "msg": "{(x # c\n)!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 2)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{(x # c\n)!r}'}",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix2064",
+   "msg": "{repr((x # c\n))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row3000",
+   "msg": "{fr\"{d[\"a:b\"]}\"}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "colon-key"
+    }
+   }
+  },
+  {
+   "key": "row3001",
+   "msg": "{rf\"{d[\"a:b\"]}\"}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "colon-key"
+    }
+   }
+  },
+  {
+   "key": "row3002",
+   "msg": "{t\"{d[\"a:b\"]}\"}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row3003",
+   "msg": "{u\"k\": total}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{u\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{u\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3003",
+   "msg": "{ {u\"k\": total} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    }
+   }
+  },
+  {
+   "key": "row3004",
+   "msg": "{f'{x)}'!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row3005",
+   "msg": "{f\"{lambda: '}'+'{'}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "f-string: lambda expressions are not allowed without parentheses (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row3006",
+   "msg": "{(x]!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "closing parenthesis ']' does not match opening parenthesis '(' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "closing parenthesis ']' does not match opening parenthesis '(' (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row3007",
+   "msg": "{a != b!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a != b!r}'}",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a != b!r}'}",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "fix3007",
+   "msg": "{repr(a != b)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "True"
+    }
+   }
+  },
+  {
+   "key": "row3008",
+   "msg": "{a != b:>5}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a != b:>5}'}",
+     "line": "    1"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a != b:>5}'}",
+     "line": "    1"
+    }
+   }
+  },
+  {
+   "key": "fix3008",
+   "msg": "{format(a != b, '>5')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "    1"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "    1"
+    }
+   }
+  },
+  {
+   "key": "row3009",
+   "msg": "{lambda q, /: a: v}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "fix3009-format",
+   "msg": "{format((lambda q, /: a), ' v')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "unsupported format string passed to function.__format__"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "unsupported format string passed to function.__format__"
+    }
+   }
+  },
+  {
+   "key": "fix3009-dict",
+   "msg": "{ {lambda q, /: a: v} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{<function <lambda> at 0x\u2026>: 'vv'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{<function <lambda> at 0x\u2026>: 'vv'}"
+    }
+   }
+  },
+  {
+   "key": "row3010",
+   "msg": "{lambda a, b: a!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "fix3010",
+   "msg": "{repr((lambda a, b: a))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x\u2026>"
+    }
+   }
+  },
+  {
+   "key": "row3011",
+   "msg": "{f\"{x:='^9}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{f\"{x:='^9}\"!r}'''}",
+     "line": "Invalid format specifier '='^9' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:='^9}\"!r}'}",
+     "line": "Invalid format specifier '='^9' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3011",
+   "msg": "{repr(f\"{x:='^9}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier '='^9' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier '='^9' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row3012",
+   "msg": "{y := 1: v}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{y := 1: v}'}",
+     "line": "Invalid format specifier '= 1: v' for object of type 'int'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{y := 1: v}'}",
+     "line": "Invalid format specifier '= 1: v' for object of type 'int'"
+    }
+   }
+  },
+  {
+   "key": "fix3012",
+   "msg": "{format(y := 1, ' v')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'int'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'int'"
+    }
+   }
+  },
+  {
+   "key": "row3013",
+   "msg": "{b\"k\": total}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{b\"k\": total}'}",
+     "line": "unsupported format string passed to bytes.__format__"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{b\"k\": total}'}",
+     "line": "unsupported format string passed to bytes.__format__"
+    }
+   }
+  },
+  {
+   "key": "fix3013",
+   "msg": "{ {b\"k\": total} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{b'k': 3.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{b'k': 3.5}"
+    }
+   }
+  },
+  {
+   "key": "row3014",
+   "msg": "{\"a\" + k: v}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\" + k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\" + k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3014-format",
+   "msg": "{format(\"a\" + k, ' v')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3014-dict",
+   "msg": "{ {\"a\" + k: v} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'akk': 'vv'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'akk': 'vv'}"
+    }
+   }
+  },
+  {
+   "key": "row3015",
+   "msg": "{1.: v}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{1.: v}'}",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{1.: v}'}",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    }
+   }
+  },
+  {
+   "key": "fix3015-format",
+   "msg": "{format(1., ' v')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    }
+   }
+  },
+  {
+   "key": "fix3015-dict",
+   "msg": "{ {1.: v} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{1.0: 'vv'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{1.0: 'vv'}"
+    }
+   }
+  },
+  {
+   "key": "row3016",
+   "msg": "{.5: v}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{.5: v}'}",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{.5: v}'}",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    }
+   }
+  },
+  {
+   "key": "fix3016-format",
+   "msg": "{format(.5, ' v')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    }
+   }
+  },
+  {
+   "key": "fix3016-dict",
+   "msg": "{ {.5: v} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{0.5: 'vv'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{0.5: 'vv'}"
+    }
+   }
+  },
+  {
+   "key": "row3017",
+   "msg": "{\"k\": x . upper()}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x . upper()}'}",
+     "line": "Invalid format specifier ' x . upper()' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x . upper()}'}",
+     "line": "Invalid format specifier ' x . upper()' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3017",
+   "msg": "{ {\"k\": x . upper()} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 'CAF\u00c9'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 'CAF\u00c9'}"
+    }
+   }
+  },
+  {
+   "key": "row3018",
+   "msg": "{k: v for k, v in d.items() for z in items}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items() for z in items}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items() for z in items' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items() for z in items}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items() for z in items' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3018",
+   "msg": "{ {k: v for k, v in d.items() for z in items} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "name 'items' is not defined"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    }
+   }
+  },
+  {
+   "key": "row3019",
+   "msg": "{k: v: w}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v: w}'}",
+     "line": "Invalid format specifier ' v: w' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v: w}'}",
+     "line": "Invalid format specifier ' v: w' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3019",
+   "msg": "{format(k, ' v: w')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v: w' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v: w' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row3020",
+   "msg": "{\"a\": 1, : 2}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\": 1, : 2}'}",
+     "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\": 1, : 2}'}",
+     "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3020",
+   "msg": "{format(\"a\", ' 1, : 2')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row3021",
+   "msg": "{a, k: v for k, v in d.items()}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a, k: v for k, v in d.items()}'}",
+     "line": "unsupported format string passed to tuple.__format__"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{a, k: v for k, v in d.items()}'}",
+     "line": "unsupported format string passed to tuple.__format__"
+    }
+   }
+  },
+  {
+   "key": "fix3021",
+   "msg": "{format((a, k), ' v for k, v in d.items()')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "unsupported format string passed to tuple.__format__"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "unsupported format string passed to tuple.__format__"
+    }
+   }
+  },
+  {
+   "key": "row3022",
+   "msg": "{total:{w}.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:{w}.2f}'}",
+     "line": "      3.50"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total:{w}.2f}'}",
+     "line": "      3.50"
+    }
+   }
+  },
+  {
+   "key": "fix3022",
+   "msg": "{format(total, f'{w}.2f')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "      3.50"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "      3.50"
+    }
+   }
+  },
+  {
+   "key": "row3023",
+   "msg": "{\"k\": ...}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": ...}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": ...}'}",
+     "line": "Format specifier missing precision"
+    }
+   }
+  },
+  {
+   "key": "fix3023",
+   "msg": "{ {\"k\": ...} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': Ellipsis}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': Ellipsis}"
+    }
+   }
+  },
+  {
+   "key": "row3024",
+   "msg": "{f\"{{\" + f\"}}\" + x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{{\" + f\"}}\" + x!r}'}",
+     "line": "'{}caf\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{{\" + f\"}}\" + x!r}'}",
+     "line": "'{}caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix3024",
+   "msg": "{repr(f\"{{\" + f\"}}\" + x)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'{}caf\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'{}caf\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row3025",
+   "msg": "{entr\u00e9e=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e=}'}",
+     "line": "entr\u00e9e='\u00e9'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e=}'}",
+     "line": "entr\u00e9e='\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "fix3025",
+   "msg": "entr\u00e9e={repr(entr\u00e9e)}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "entr\u00e9e='\u00e9'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "entr\u00e9e='\u00e9'"
+    }
+   }
+  },
+  {
+   "key": "row3026",
+   "msg": "{\"k\": 1.5}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.5}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.5}'}",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "fix3026",
+   "msg": "{ {\"k\": 1.5} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 1.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 1.5}"
+    }
+   }
+  },
+  {
+   "key": "row3027",
+   "msg": "{\"k\": x[0].real}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x[0].real}'}",
+     "line": "Invalid format specifier ' x[0].real' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x[0].real}'}",
+     "line": "Invalid format specifier ' x[0].real' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix3027",
+   "msg": "{ {\"k\": x[0].real} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'str' object has no attribute 'real'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'str' object has no attribute 'real'"
+    }
+   }
+  },
+  {
+   "key": "row4000",
+   "msg": "{\"k\": 0x1f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 0x1f}'}",
+     "line": "Invalid format specifier ' 0x\u2026' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 0x1f}'}",
+     "line": "Invalid format specifier ' 0x\u2026' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix4000",
+   "msg": "{ {\"k\": 0x1f} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 31}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 31}"
+    }
+   }
+  },
+  {
+   "key": "row4001",
+   "msg": "{\"k\": 1e3}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1e3}'}",
+     "line": "Invalid format specifier ' 1e3' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1e3}'}",
+     "line": "Invalid format specifier ' 1e3' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix4001",
+   "msg": "{ {\"k\": 1e3} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 1000.0}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 1000.0}"
+    }
+   }
+  },
+  {
+   "key": "row4002",
+   "msg": "{\"k\": 2j}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 2j}'}",
+     "line": "Unknown format code 'j' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 2j}'}",
+     "line": "Unknown format code 'j' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix4002",
+   "msg": "{ {\"k\": 2j} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 2j}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 2j}"
+    }
+   }
+  },
+  {
+   "key": "row4003",
+   "msg": "{\"k\": ...}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": ...}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": ...}'}",
+     "line": "Format specifier missing precision"
+    }
+   }
+  },
+  {
+   "key": "fix4003",
+   "msg": "{ {\"k\": ...} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': Ellipsis}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': Ellipsis}"
+    }
+   }
+  },
+  {
+   "key": "row4004",
+   "msg": "{\"k\": 08}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 08}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 08}'}",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "fix4004",
+   "msg": "{format(\"k\", ' 08')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "row4005",
+   "msg": "{\"k\": 08.5}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 08.5}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 08.5}'}",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "fix4005",
+   "msg": "{ {\"k\": 08.5} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 8.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 8.5}"
+    }
+   }
+  },
+  {
+   "key": "row4006",
+   "msg": "{\"k\": .08}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": .08}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": .08}'}",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "fix4006",
+   "msg": "{ {\"k\": .08} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 0.08}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 0.08}"
+    }
+   }
+  },
+  {
+   "key": "row4007",
+   "msg": "{\"k\": x.5}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x.5}'}",
+     "line": "Invalid format specifier ' x.5' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x.5}'}",
+     "line": "Invalid format specifier ' x.5' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix4007",
+   "msg": "{format(\"k\", ' x.5')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ' x.5' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ' x.5' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row4008",
+   "msg": "{f\"\\{'\"'}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"\\{'\"'}\"!r}'}",
+     "line": "'\\\\\"'"
+    }
+   }
+  },
+  {
+   "key": "fix4008",
+   "msg": "{repr(f\"\\{'\"'}\")}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'\\\\\"'"
+    }
+   }
+  },
+  {
+   "key": "row4009",
+   "msg": "{f'''{f\"{{\"}}}'''!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"\"\"{f'''{f\"{{\"}}}'''!r}\"\"\"}",
+     "line": "'{}'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f'''{f\"{{\"}}}'''!r}'}",
+     "line": "'{}'"
+    }
+   }
+  },
+  {
+   "key": "fix4009",
+   "msg": "{repr(f'''{f\"{{\"}}}''')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "'{}'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "'{}'"
+    }
+   }
+  },
+  {
+   "key": "row4010",
+   "msg": "{f\"{x:{'}' + '{'}}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{f\"{x:{'}' + '{'}}\"!r}'''}",
+     "line": "Invalid format specifier '}{' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:{'}' + '{'}}\"!r}'}",
+     "line": "Invalid format specifier '}{' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix4010",
+   "msg": "{repr(f\"{x:{'}' + '{'}}\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier '}{' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier '}{' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row4011",
+   "msg": "{\"a\" + f\"{x)}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row5000",
+   "msg": "{f\"{x:{)}}\"!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row5001",
+   "msg": "{f\"{x:{'}'}\"}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: expecting '}' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "closing parenthesis ')' does not match opening parenthesis '{' (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row5002",
+   "msg": "{\"k\": 1.}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.}'}",
+     "line": "Format specifier missing precision"
+    }
+   }
+  },
+  {
+   "key": "fix5002",
+   "msg": "{ {\"k\": 1.} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 1.0}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 1.0}"
+    }
+   }
+  },
+  {
+   "key": "row6000",
+   "msg": "{\"k\": 1.e3}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.e3}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.e3}'}",
+     "line": "Format specifier missing precision"
+    }
+   }
+  },
+  {
+   "key": "fix6000",
+   "msg": "{ {\"k\": 1.e3} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 1000.0}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 1000.0}"
+    }
+   }
+  },
+  {
+   "key": "row6001",
+   "msg": "{\"k\": 1.5.real}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.5.real}'}",
+     "line": "Invalid format specifier ' 1.5.real' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.5.real}'}",
+     "line": "Invalid format specifier ' 1.5.real' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix6001",
+   "msg": "{ {\"k\": 1.5.real} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 1.5}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 1.5}"
+    }
+   }
+  },
+  {
+   "key": "row6002",
+   "msg": "{\"k\": 1..real}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1..real}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1..real}'}",
+     "line": "Format specifier missing precision"
+    }
+   }
+  },
+  {
+   "key": "fix6002",
+   "msg": "{ {\"k\": 1..real} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 1.0}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 1.0}"
+    }
+   }
+  },
+  {
+   "key": "row6003",
+   "msg": "{\"k\": 1.real}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.real}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.real}'}",
+     "line": "Format specifier missing precision"
+    }
+   }
+  },
+  {
+   "key": "fix6003",
+   "msg": "{format(\"k\", ' 1.real')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Format specifier missing precision"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Format specifier missing precision"
+    }
+   }
+  },
+  {
+   "key": "row6004",
+   "msg": "{\"k\": 1 .real}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1 .real}'}",
+     "line": "Invalid format specifier ' 1 .real' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1 .real}'}",
+     "line": "Invalid format specifier ' 1 .real' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix6004",
+   "msg": "{ {\"k\": 1 .real} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 1}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 1}"
+    }
+   }
+  },
+  {
+   "key": "row6005",
+   "msg": "{\"k\": x1.real}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x1.real}'}",
+     "line": "Invalid format specifier ' x1.real' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x1.real}'}",
+     "line": "Invalid format specifier ' x1.real' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix6005",
+   "msg": "{ {\"k\": x1.real} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "name 'x1' is not defined"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "name 'x1' is not defined"
+    }
+   }
+  },
+  {
+   "key": "row6006",
+   "msg": "{\"k\": 2j.real}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 2j.real}'}",
+     "line": "Invalid format specifier ' 2j.real' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 2j.real}'}",
+     "line": "Invalid format specifier ' 2j.real' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix6006",
+   "msg": "{ {\"k\": 2j.real} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 0.0}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 0.0}"
+    }
+   }
+  },
+  {
+   "key": "row6007",
+   "msg": "{\"k\": 0x1f.real}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 0x1f.real}'}",
+     "line": "Invalid format specifier ' 0x\u2026.real' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 0x1f.real}'}",
+     "line": "Invalid format specifier ' 0x\u2026.real' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix6007",
+   "msg": "{ {\"k\": 0x1f.real} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'k': 31}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'k': 31}"
+    }
+   }
+  },
+  {
+   "key": "row7000",
+   "msg": "{k: v, j: w}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v, j: w}'}",
+     "line": "Invalid format specifier ' v, j: w' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v, j: w}'}",
+     "line": "Invalid format specifier ' v, j: w' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7000",
+   "msg": "{ {k: v, j: w} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'kk': 'vv', 'jj': 10}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'kk': 'vv', 'jj': 10}"
+    }
+   }
+  },
+  {
+   "key": "row7001",
+   "msg": "{k:v,j:w}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k:v,j:w}'}",
+     "line": "Invalid format specifier 'v,j:w' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k:v,j:w}'}",
+     "line": "Invalid format specifier 'v,j:w' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7001",
+   "msg": "{ {k:v,j:w} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'kk': 'vv', 'jj': 10}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'kk': 'vv', 'jj': 10}"
+    }
+   }
+  },
+  {
+   "key": "row7002",
+   "msg": "{f\"{d[\"a:b\"]}\": total}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{d[\"a:b\"]}\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7002",
+   "msg": "{ {f\"{d[\"a:b\"]}\": total} }",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'colon-key': 3.5}"
+    }
+   }
+  },
+  {
+   "key": "row7003",
+   "msg": "{t\"{d[\"a:b\"]}\": total}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "fix7003",
+   "msg": "{ {t\"{d[\"a:b\"]}\": total} }",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    },
+    "3.13": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    }
+   }
+  },
+  {
+   "key": "row7004",
+   "msg": "{k: v for k in d}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k in d}'}",
+     "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k in d}'}",
+     "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7004-format",
+   "msg": "{format(k, ' v for k in d')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7004-dict",
+   "msg": "{ {k: v for k in d} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "name 'v' is not defined"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'a:b': 'vv'}"
+    }
+   }
+  },
+  {
+   "key": "row7005",
+   "msg": "{k:v}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k:v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k:v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7005",
+   "msg": "{format(k, 'v')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row7006",
+   "msg": "{1:'a'}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{1:'a'}\"}",
+     "line": "Invalid format specifier ''a'' for object of type 'int'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f\"{1:'a'}\"}",
+     "line": "Invalid format specifier ''a'' for object of type 'int'"
+    }
+   }
+  },
+  {
+   "key": "fix7006",
+   "msg": "{format(1, \"'a'\")}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier ''a'' for object of type 'int'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier ''a'' for object of type 'int'"
+    }
+   }
+  },
+  {
+   "key": "row7007",
+   "msg": "{x:d}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:d}'}",
+     "line": "Unknown format code 'd' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x:d}'}",
+     "line": "Unknown format code 'd' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7007",
+   "msg": "{format(x, 'd')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Unknown format code 'd' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Unknown format code 'd' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "row7008",
+   "msg": "{x: 10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x: 10}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x: 10}'}",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "fix7008-format",
+   "msg": "{format(x, ' 10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Space not allowed in string format specifier"
+    }
+   }
+  },
+  {
+   "key": "fix7008-dict",
+   "msg": "{ {x: 10} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'caf\u00e9': 10}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'caf\u00e9': 10}"
+    }
+   }
+  },
+  {
+   "key": "row7009",
+   "msg": "{k:\tv}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k:\tv}'}",
+     "line": "Invalid format specifier '\tv' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{k:\tv}'}",
+     "line": "Invalid format specifier '\tv' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7009-format",
+   "msg": "{format(k, '\\tv')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier '\tv' for object of type 'str'"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "Invalid format specifier '\tv' for object of type 'str'"
+    }
+   }
+  },
+  {
+   "key": "fix7009-dict",
+   "msg": "{ {k:\tv} }",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    }
+   }
+  },
+  {
+   "key": "row7010",
+   "msg": "{x: >10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x: >10}'}",
+     "line": "      caf\u00e9"
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x: >10}'}",
+     "line": "      caf\u00e9"
+    }
+   }
+  },
+  {
+   "key": "fix7010",
+   "msg": "{format(x, ' >10')}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "line": "      caf\u00e9"
+    },
+    "3.13": {
+     "status": "runs",
+     "line": "      caf\u00e9"
+    }
+   }
+  }
+ ]
+}

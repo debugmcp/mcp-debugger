@@ -6,8 +6,12 @@
  * rendered as `command args…` or `[connect] host:port` — so the answer reads
  * the same as it always did.
  */
+import { existsSync } from 'fs';
 import { launchTargetKeysOf, type AdapterPolicy, type AdapterSpawnPayload } from '@debugmcp/shared';
 import type { ProxyConfig } from '../../proxy/proxy-config.js';
+import { adapterSpawnCwd } from '../../proxy/adapter-cwd.js';
+import { proxyWorkerCwd } from '../../implementations/process-launcher-impl.js';
+import type { CheckerRuntime } from '../log-message-checkers.js';
 
 /** A code-string target longer than this is cut in the dry run's `script`. */
 const TARGET_PREVIEW_LENGTH = 60;
@@ -53,11 +57,8 @@ export type SpawnCommandSource = Pick<
  * connect to) for this configuration. Throws, naming the policy, when the
  * policy cannot say — the worker refused the same way.
  */
-export function describeSpawnCommand(
-  policy: Pick<AdapterPolicy, 'name' | 'getAdapterSpawnConfig'>,
-  config: SpawnCommandSource
-): string {
-  const payload: AdapterSpawnPayload = {
+function spawnPayloadOf(config: SpawnCommandSource): AdapterSpawnPayload {
+  return {
     executablePath: config.executablePath ?? '',
     adapterHost: config.adapterHost,
     adapterPort: config.adapterPort,
@@ -66,7 +67,41 @@ export function describeSpawnCommand(
     launchConfig: config.launchConfig,
     adapterCommand: config.adapterCommand
   };
-  const spawn = policy.getAdapterSpawnConfig?.(payload);
+}
+
+/**
+ * Where the worker will run the adapter: its executable, environment and
+ * working directory, read from the policy's spawn config the way the worker
+ * reads it (and the cwd decided by the worker's own rule). The logpoint
+ * checker runs there, so it imports what the adapter imports (issue #1334).
+ * Undefined when the policy connects to an adapter instead of spawning one,
+ * or cannot say.
+ */
+export function describeAdapterRuntime(
+  policy: Pick<AdapterPolicy, 'getAdapterSpawnConfig'>,
+  config: SpawnCommandSource
+): CheckerRuntime | undefined {
+  let spawn: ReturnType<NonNullable<AdapterPolicy['getAdapterSpawnConfig']>> | undefined;
+  try {
+    spawn = policy.getAdapterSpawnConfig?.(spawnPayloadOf(config));
+  } catch {
+    return undefined;
+  }
+  if (!spawn || spawn.mode !== 'spawn' || spawn.command.length === 0) {
+    return undefined;
+  }
+  return {
+    command: spawn.command,
+    ...(spawn.env ? { env: spawn.env } : {}),
+    cwd: adapterSpawnCwd(spawn.cwd, process.env, existsSync) ?? proxyWorkerCwd()
+  };
+}
+
+export function describeSpawnCommand(
+  policy: Pick<AdapterPolicy, 'name' | 'getAdapterSpawnConfig'>,
+  config: SpawnCommandSource
+): string {
+  const spawn = policy.getAdapterSpawnConfig?.(spawnPayloadOf(config));
   if (!spawn) {
     throw new Error(`Cannot determine adapter command for dry run (policy: ${policy.name})`);
   }
