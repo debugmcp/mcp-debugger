@@ -7,6 +7,7 @@
  * clock reads; one case injects a clock of its own.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { getEventListeners } from 'node:events';
 import {
   deadline,
   DeadlineExpired,
@@ -136,16 +137,15 @@ describe('the nominal deadline', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('race settles with its work inside the deadline, and removes its listener', async () => {
+  it('race settles with its work inside the deadline, and leaves no listener on its signal', async () => {
     const d = deadline(500);
-    const remove = vi.spyOn(d.signal, 'removeEventListener');
     const work = deferred<number>();
     const r = watch(d.race(work.promise));
     work.resolve(7);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(r).toMatchObject({ state: 'resolved', value: 7 });
-    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(getEventListeners(d.signal, 'abort')).toHaveLength(0);
     d.dispose();
   });
 
@@ -922,10 +922,10 @@ describe('the clock is the only authority: one reading per decision', () => {
 });
 
 describe('promises that had no test of their own', () => {
-  it('an outstanding sleep\'s own timer is cleared when the deadline ends first', async () => {
+  it('an outstanding sleep has no timer of its own, and the deadline\'s one timer goes when it ends first', async () => {
     const d = deadline(1000);
     const s = watch(d.sleep(500));
-    expect(vi.getTimerCount()).toBe(2);
+    expect(vi.getTimerCount()).toBe(1);
     await vi.advanceTimersByTimeAsync(100);
     d.dispose();
     await vi.advanceTimersByTimeAsync(0);
@@ -941,22 +941,20 @@ describe('promises that had no test of their own', () => {
     d.dispose();
   });
 
-  it('a sleep that ends first removes its abort listener', async () => {
+  it('a sleep that ends first leaves no abort listener', async () => {
     const d = deadline(1000);
-    const remove = vi.spyOn(d.signal, 'removeEventListener');
     expect(await watchAsync(d.sleep(0))).toBe('slept');
-    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(getEventListeners(d.signal, 'abort')).toHaveLength(0);
     d.dispose();
   });
 
-  it('a race whose work rejects first removes its abort listener', async () => {
+  it('a race whose work rejects first leaves no abort listener', async () => {
     const d = deadline(1000);
-    const remove = vi.spyOn(d.signal, 'removeEventListener');
     const r = watch(d.race(Promise.reject(new Error('refused'))));
     await vi.advanceTimersByTimeAsync(0);
     expect(r.state).toBe('rejected');
     expect((r.error as Error).message).toBe('refused');
-    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(getEventListeners(d.signal, 'abort')).toHaveLength(0);
     d.dispose();
   });
 

@@ -75,4 +75,57 @@ describe('the default probe of the inspector wait (issue #1339)', () => {
     expect(probe.destroyedAt! - started).toBe(400);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('is given the wait\'s abandonment signal too, so a probe cut off at the backstop is destroyed even when its own timeout never runs', async () => {
+    // The probe's own timeout is a global timer, faked and never advanced here;
+    // the wait runs on a clock of its own that the test moves.
+    vi.useFakeTimers();
+    let now = 0;
+    let seq = 0;
+    const timers = new Map<number, { at: number; cb: () => void }>();
+    const clock = {
+      now: () => now,
+      setTimeout: (cb: () => void, ms: number) => {
+        timers.set(++seq, { at: now + ms, cb });
+        return seq;
+      },
+      clearTimeout: (handle: unknown) => {
+        timers.delete(handle as number);
+      }
+    };
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 50; i++) await Promise.resolve();
+    };
+    let error: Error | undefined;
+    let done = false;
+    void activateInspector({
+      pid: 4242,
+      platform: 'win32',
+      processExists: () => true,
+      selfPid: 1,
+      signal: vi.fn(),
+      pidOf: async () => undefined,
+      deadlineMs: 400,
+      pollMs: 100,
+      clock
+    }).then(
+      () => { done = true; },
+      (failure: Error) => { done = true; error = failure; }
+    );
+    await flush();
+    for (let i = 0; i < 20 && !done; i++) {
+      const next = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next) break;
+      timers.delete(next[0]);
+      now = Math.max(now, next[1].at);
+      next[1].cb();
+      await flush();
+    }
+
+    expect(error).toBeInstanceOf(SignalledActivationError);
+    expect(error!.message).toMatch(/none appeared on 127\.0\.0\.1:9229 within 400 ms/);
+    expect(requests.length).toBe(2);
+    // Its own timeout never ran: only the abandonment signal could have destroyed it.
+    expect(requests[1].destroyed).toBe(true);
+  });
 });

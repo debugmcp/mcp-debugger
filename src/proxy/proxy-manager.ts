@@ -835,11 +835,13 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       // contract), and the deadline has answered the caller already.
       const onAbandoned = (): void => this.clearActiveLaunchBarrier(barrier);
       abandoned?.addEventListener('abort', onAbandoned, { once: true });
-      if (abandoned?.aborted) {
-        // Abandoned while being set up: the command does not go out.
-        abandoned.removeEventListener('abort', onAbandoned);
+      if (within && !within.held()) {
+        // Abandoned while being set up: the command does not go out. This
+        // runs inside the deadline's send, where its abandonment signal is
+        // not delivered yet, so the deadline is asked.
+        abandoned?.removeEventListener('abort', onAbandoned);
         this.clearActiveLaunchBarrier(barrier);
-        throw abandoned.reason instanceof Error ? abandoned.reason : new Error(String(abandoned.reason));
+        throw new Error(`'${command}' was abandoned before it was sent`);
       }
 
       try {
@@ -928,12 +930,14 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         });
       }
 
-      if (abandoned?.aborted) {
+      if (within && !within.held()) {
         // Abandoned while being set up (a barrier's callback cancelled the
         // deadline): the command does not go out, and nothing of it stays.
+        // Asked of the deadline: inside its send the abandonment signal is
+        // not delivered yet.
         detach?.();
         removeEntry();
-        reject(abandoned.reason instanceof Error ? abandoned.reason : new Error(String(abandoned.reason)));
+        reject(new Error(`'${command}' was abandoned before it was sent`));
         return;
       }
 
