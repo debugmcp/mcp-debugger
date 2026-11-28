@@ -15,11 +15,24 @@
  * - Spoken to in ASCII-only JSON, one line each way: non-ASCII characters and
  *   lone surrogates travel as `\uXXXX` escapes, so no platform code page can
  *   touch them.
- * - Bounded: the first answer within `startMs` (the interpreter's start is in
- *   it), every later one within `requestMs`, an answer line within
- *   `maxAnswerBytes` (counted on the raw bytes before any newline is looked
- *   for or any JSON parsed), a question within `maxRequestBytes`. Every bound
- *   goes through `bounded()`, the one place that owns a timer.
+ * - Bounded from the question, not from the process: a check (one handle, one
+ *   validation: a live `set_breakpoint`'s message, a child's two questions, a
+ *   launch's or an adoption's whole batch) has one budget, starting at its
+ *   first question and covering every question it asks, queue time included:
+ *   `startMs` when the run's checker has not answered yet (its start is in
+ *   it), else `requestMs`. A question whose budget ends while it waits its
+ *   turn is answered "not checked" and never sent; one whose budget ends while
+ *   the process works on it is answered "not checked", and the process's late
+ *   answer settles that question only (answers come in order, one question in
+ *   flight), so it never reaches another. So the check delays a live
+ *   `set_breakpoint` by at most `requestMs` (2 s), or `startMs` (5 s) when it
+ *   asks the run's first question, however many calls are waiting. The
+ *   process itself is bounded too: an answer within `startMs` of sending the
+ *   first question and `requestMs` of every later one, or it is killed; an
+ *   answer line within `maxAnswerBytes` (counted on the raw bytes before any
+ *   newline is looked for or any JSON parsed), a question within
+ *   `maxRequestBytes`. Every bound goes through `bounded()`, the one place
+ *   that owns a timer.
  * - Settled on whichever of the child's `error`, `exit` and `close`, a stream
  *   `error`, a bound or a stop comes first, once: a spawn that fails emits
  *   `error` and `close` and no `exit`. Every waiter gets an answer — `ok:
@@ -28,12 +41,16 @@
  *   `startMs`) leaves its run unchecked from then on. One that answered and
  *   then failed (a crash, a bound) is replaced once per run; after that, the
  *   run is unchecked.
- * - Torn down when the run ends (the root session's state goes terminal, or it
- *   is removed), when the session closes (awaited), when the next run of the
- *   session begins, and at server exit (awaited): its stdin is closed — the
- *   checker exits when its input closes, which is also what happens when this
- *   server is killed outright — and it is killed if it has not exited within
- *   `stopGraceMs`.
+ * - Torn down when the run ends (the root session and every descendant are
+ *   terminal, or the root is removed: a child still being debugged keeps its
+ *   tree's checker), when the next run of the session begins, when a failed
+ *   process is replaced, when the session closes and at server exit: its stdin
+ *   is closed — the checker exits when its input closes, which is also what
+ *   happens when this server is killed outright — and it is killed if it has
+ *   not exited within `stopGraceMs`. A session's close awaits every stop that
+ *   belongs to it (a previous run's, a replaced process's, its current run's),
+ *   so no checker of it outlives `close_debug_session`; server exit awaits
+ *   them all.
  * - Every callback is tied to the process object it came from, and every
  *   question to the run generation it was asked in: an old process's late
  *   events reach only itself, and a handle from an ended run answers that the
@@ -104,12 +121,28 @@ const defaultSpawn: CheckerSpawn = (command, args, options) =>
 
 export interface LogMessageCheckersOptions {
   logger: ILogger;
-  /** Subscribe to a root session's state changes and its removal; returns the unsubscribe. */
+  /** Subscribe to the state changes and removals of a root session and its descendants; returns the unsubscribe. */
   watch: (sessionId: string, listener: () => void) => () => void;
-  /** Whether the session's run is over: its state is terminal, or it is gone. */
+  /** Whether the root's run is over: the root and every descendant are terminal, or the root is gone. */
   runEnded: (sessionId: string) => boolean;
   spawn?: CheckerSpawn;
   bounds?: Partial<LogMessageCheckerBounds>;
+}
+
+/** A check's budget: when its time is up, from its first question. */
+interface CheckBudget {
+  at: number;
+  ms: number;
+  /** It began before the run's checker had answered: its start is in it. */
+  cold: boolean;
+}
+
+/**
+ * A handle with no checker behind it: every question is answered with
+ * `cause`, so a policy says "not checked" and why — never nothing.
+ */
+export function unavailableChecker(cause: string): LogMessageChecker {
+  return { ask: () => Promise.resolve({ ok: false, cause }) };
 }
 
 /**
@@ -132,6 +165,9 @@ export function asciiJson(value: unknown): string {
 }
 
 const STDERR_TAIL_BYTES = 2048;
+
+/** What a question that was never sent "answers" to the queue (its asker was already answered). */
+const NOT_SENT: LogMessageCheckerReply = { ok: false, cause: 'not sent: its check ran out of time while it waited' };
 
 /** One checker process and its questions. Its listeners touch nothing but this object. */
 class CheckerProcess {
@@ -208,11 +244,28 @@ class CheckerProcess {
     this.logger.info(`[LogMessageCheckers] Started checker ${this.label} (pid ${child.pid ?? 'none'})`);
   }
 
-  /** Ask one question; questions run one at a time, in order. Never rejects. */
-  ask(line: string): Promise<LogMessageCheckerReply> {
-    const reply = this.turn.then(() => this.send(line));
+  /**
+   * Ask one question within its check's budget, queue time included.
+   * Questions run one at a time, in order; one whose budget is up when its
+   * turn comes is never sent, and one that is answered after its budget is
+   * up settles only itself (the turn moves on when the process answers or
+   * fails). Never rejects.
+   */
+  ask(line: string, budget: CheckBudget): Promise<LogMessageCheckerReply> {
+    let expired = false;
+    const reply = this.turn.then(() => (expired ? NOT_SENT : this.send(line)));
     this.turn = reply;
-    return reply;
+    const late = (): LogMessageCheckerReply => {
+      expired = true;
+      return {
+        ok: false,
+        cause: budget.cold
+          ? `the checker did not start and answer within ${budget.ms} ms of the check`
+          : `the checker did not answer within ${budget.ms} ms of the check`
+      };
+    };
+    const left = budget.at - Date.now();
+    return left > 0 ? bounded(left, reply, late) : Promise.resolve(late());
   }
 
   private send(line: string): Promise<LogMessageCheckerReply> {
@@ -369,7 +422,10 @@ interface RunState {
 export class LogMessageCheckers {
   private readonly runs = new Map<string, RunState>();
   private readonly watches = new Map<string, () => void>();
-  private readonly stops = new Set<Promise<void>>();
+  /** Per root session: every stop under way of a checker that belonged to it, whichever run. */
+  private readonly stops = new Map<string, Set<Promise<void>>>();
+  /** Per root session: why its last run ended, while no run follows it. */
+  private readonly endings = new Map<string, string>();
   private readonly bounds: LogMessageCheckerBounds;
   private readonly spawn: CheckerSpawn;
   private generations = 0;
@@ -388,11 +444,12 @@ export class LogMessageCheckers {
    * checkers, and a run begun after it would have nothing left to end it.
    */
   beginRun(rootSessionId: string, binding: CheckerRunBinding): number | undefined {
-    this.endRun(rootSessionId);
+    this.endRun(rootSessionId, 'a new run of this session began');
     if (this.options.runEnded(rootSessionId)) {
       this.runs.delete(rootSessionId);
       return undefined;
     }
+    this.endings.delete(rootSessionId);
     const generation = ++this.generations;
     this.runs.set(rootSessionId, {
       generation,
@@ -405,7 +462,7 @@ export class LogMessageCheckers {
     if (!this.watches.has(rootSessionId)) {
       const unsubscribe = this.options.watch(rootSessionId, () => {
         if (this.options.runEnded(rootSessionId)) {
-          this.endRun(rootSessionId);
+          this.endRun(rootSessionId, 'the program and every child process it started have ended');
         }
       });
       this.watches.set(rootSessionId, unsubscribe);
@@ -413,7 +470,11 @@ export class LogMessageCheckers {
     return generation;
   }
 
-  /** The handle `validateLogMessage` asks through, for the session's current run; undefined with no run. */
+  /**
+   * The handle `validateLogMessage` asks through, for the session's current
+   * run; undefined with no run. One handle is one check: its budget starts at
+   * its first question and covers every question asked through it.
+   */
   checkerFor(
     rootSessionId: string,
     child?: { targetId: string; configuration: Readonly<Record<string, unknown>> }
@@ -423,17 +484,34 @@ export class LogMessageCheckers {
       return undefined;
     }
     const generation = run.generation;
+    let budget: CheckBudget | undefined;
     return {
       ...(run.binding.launchConfig ? { launchConfig: run.binding.launchConfig } : {}),
       ...(child ? { child } : {}),
-      ask: (spec, request) => this.ask(rootSessionId, generation, spec, request)
+      ask: (spec, request) => {
+        budget ??= this.budgetFor(run, spec);
+        return this.ask(rootSessionId, generation, spec, request, budget);
+      }
     };
+  }
+
+  /** Why the root's last run ended, while no run follows it (for the "not checked" a live session then gets). */
+  endedBecause(rootSessionId: string): string | undefined {
+    return this.endings.get(rootSessionId);
   }
 
   /** The current run's generation for a root session, while it lasts. */
   currentGeneration(rootSessionId: string): number | undefined {
     const run = this.runs.get(rootSessionId);
     return run && !run.ended ? run.generation : undefined;
+  }
+
+  /** A check's budget from now: the start's when the run's process for the spec has not answered yet. */
+  private budgetFor(run: RunState, spec: LogMessageCheckerSpec): CheckBudget {
+    const process = run.processes.get(spec.key);
+    const cold = !(process !== undefined && process.failure === undefined && process.started);
+    const ms = cold ? this.bounds.startMs : this.bounds.requestMs;
+    return { at: Date.now() + ms, ms, cold };
   }
 
   /** The pids of the session's live checker processes (diagnostics and tests). */
@@ -448,7 +526,8 @@ export class LogMessageCheckers {
     rootSessionId: string,
     generation: number,
     spec: LogMessageCheckerSpec,
-    request: unknown
+    request: unknown,
+    budget: CheckBudget
   ): Promise<LogMessageCheckerReply> {
     const run = this.runs.get(rootSessionId);
     if (!run || run.generation !== generation || run.ended) {
@@ -471,7 +550,7 @@ export class LogMessageCheckers {
     if (typeof process === 'string') {
       return { ok: false, cause: process };
     }
-    return process.ask(line);
+    return process.ask(line, budget);
   }
 
   /** The run's process for a spec: the live one, a first one, or one replacement; else why there is none. */
@@ -500,7 +579,7 @@ export class LogMessageCheckers {
         return cause;
       }
       run.restarts.set(spec.key, restarts + 1);
-      this.track(current.stop('replaced'));
+      this.track(rootSessionId, current.stop('replaced'));
     }
     const label = `${spec.key} for session ${rootSessionId} (run ${run.generation})`;
     const process = new CheckerProcess(label, this.bounds, this.options.logger);
@@ -509,36 +588,49 @@ export class LogMessageCheckers {
     return process;
   }
 
-  /** The session's run is over: stop its checkers. Idempotent. */
-  endRun(rootSessionId: string): Promise<void> {
+  /** The session's run is over (`why`, for a live session's "not checked" until the next run): stop its checkers. Idempotent. */
+  endRun(rootSessionId: string, why: string): Promise<void> {
     const run = this.runs.get(rootSessionId);
     if (!run) {
       return Promise.resolve();
     }
+    if (!run.ended) {
+      this.endings.set(rootSessionId, why);
+    }
     run.ended = true;
     const stopping = Promise.all([...run.processes.values()].map((p) => p.stop('the run ended'))).then(() => undefined);
-    return this.track(stopping);
+    return this.track(rootSessionId, stopping);
   }
 
-  /** The session closes: its checkers are stopped and awaited, and it is forgotten. */
+  /** The session closes: every checker it had is stopped and awaited, whichever run it was of, and it is forgotten. */
   async closeSession(rootSessionId: string): Promise<void> {
-    const stopping = this.endRun(rootSessionId);
+    this.endRun(rootSessionId, 'the session closed');
     this.runs.delete(rootSessionId);
+    this.endings.delete(rootSessionId);
     this.watches.get(rootSessionId)?.();
     this.watches.delete(rootSessionId);
-    await stopping;
+    await Promise.all([...(this.stops.get(rootSessionId) ?? [])]);
   }
 
   /** Server exit: every checker stopped, every stop already under way awaited. */
   async closeAll(): Promise<void> {
     await Promise.all([...this.runs.keys()].map((id) => this.closeSession(id)));
-    await Promise.all([...this.stops]);
+    await Promise.all([...this.stops.values()].flatMap((stops) => [...stops]));
   }
 
-  private track(stop: Promise<void>): Promise<void> {
-    this.stops.add(stop);
+  private track(rootSessionId: string, stop: Promise<void>): Promise<void> {
+    let stops = this.stops.get(rootSessionId);
+    if (!stops) {
+      stops = new Set();
+      this.stops.set(rootSessionId, stops);
+    }
+    const own = stops;
+    own.add(stop);
     const forget = (): void => {
-      this.stops.delete(stop);
+      own.delete(stop);
+      if (own.size === 0 && this.stops.get(rootSessionId) === own) {
+        this.stops.delete(rootSessionId);
+      }
     };
     stop.then(forget, forget);
     return stop;

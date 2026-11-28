@@ -19,6 +19,7 @@ debuggee runs it; the conversion is the installed debugpy's. Reported, for the t
   resource   the messages that exhaust this process's recursion limit
   bounds     peak memory (tracemalloc) and time of the worst messages the bounds allow
 """
+import ast
 import builtins
 import datetime
 import itertools
@@ -87,7 +88,42 @@ def pydevd_hit(expr, frame):
     return None if m is None else ADDR.sub("0x\u2026", m)
 
 
-def hit_in_function(message, env, globals_extra=None, patch_repr=False):
+UNBALANCED = re.compile(r"^(['\"])Unbalanced braces in: ")
+
+
+def pydevd_outcome(expr, frame):
+    """What pydevd's eval of its expression does at a hit in this frame, by where it stops:
+    None (it runs: the line is the message), "unbalanced" (pydevd's own line about the braces,
+    not an evaluation), "compile" (it does not compile), "value" (evaluating a group raised:
+    the program's values, not the text) or "percent" (the groups evaluated and the %-template
+    rejected them). The steps are the ones eval takes: compile, the tuple, then the %."""
+    return pydevd_outcome_text(expr, frame)[0]
+
+
+def pydevd_outcome_text(expr, frame):
+    """pydevd_outcome, with what the line says when it is not the message: the exception's text,
+    or pydevd's braces line. property_violations checks it against pydevd's own hit."""
+    if UNBALANCED.match(expr):
+        return "unbalanced", ast.literal_eval(expr)
+    try:
+        compile(expr, "<string>", "eval")
+    except BaseException as e:  # noqa: BLE001
+        return "compile", str(e)
+    body = ast.parse(expr, mode="eval").body
+    if not (isinstance(body, ast.BinOp) and isinstance(body.op, ast.Mod) and isinstance(body.right, ast.Tuple)):
+        return None, None  # no group: the text itself
+    try:
+        values = eval(compile(ast.Expression(body.right), "<string>", "eval"), frame.f_globals, frame.f_locals)
+    except BaseException as e:  # noqa: BLE001
+        return "value", str(e)
+    try:
+        body.left.value % values
+    except BaseException as e:  # noqa: BLE001
+        return "percent", str(e)
+    return None, None
+
+
+def hit_in_function(message, env, globals_extra=None, patch_repr=False, probe=pydevd_hit):
     names = list(env)
     src = ("def _r(__L, __hook):\n" + "".join("    %s = __L[%r]\n" % (k, k) for k in names)
            + "    __res = __hook(sys._getframe())\n"
@@ -100,14 +136,14 @@ def hit_in_function(message, env, globals_extra=None, patch_repr=False):
     if patch_repr:
         builtins.repr = lambda o: "WRONG"
     try:
-        res, after = g["_r"](env, lambda fr: pydevd_hit(expr, fr))
+        res, after = g["_r"](env, lambda fr: probe(expr, fr))
     finally:
         builtins.repr = saved
     changed = {k: repr(after[k]) for k in names if after[k] is not env[k] and after[k] != env[k]}
     return {"log": res, **({"assigned": changed} if changed else {})}
 
 
-def hit_scopes(message):
+def hit_scopes(message, probe=pydevd_hit, which=None):
     expr = conv(message)
 
     def outer():
@@ -115,23 +151,29 @@ def hit_scopes(message):
 
         def inner():
             local = free + "-local"  # noqa: F841
-            return pydevd_hit(expr, sys._getframe())
+            return probe(expr, sys._getframe())
         return inner()
 
     class C:
         local, free = "class-local", "class-free"
-        res = pydevd_hit(expr, sys._getframe())
+        res = probe(expr, sys._getframe()) if which != "function" else None
+    if which == "function":
+        return {"log": outer()}
+    if which == "class":
+        return {"log": C.res}
     return {"log": "function: %s | class: %s" % (outer(), C.res)}
 
 
-def hit(message, env_name):
-    if env_name == "scopes":
-        return hit_scopes(message)
+def hit(message, env_name, probe=pydevd_hit):
+    if env_name.startswith("scopes"):
+        return hit_scopes(message, probe, env_name.partition(":")[2] or None)
     if env_name in ("A", "B"):
-        return hit_in_function(message, ENV_A if env_name == "A" else ENV_B)
+        return hit_in_function(message, ENV_A if env_name == "A" else ENV_B, probe=probe)
+    if env_name in ("T", "TB"):
+        return {"log": (_works_a if env_name == "T" else _works_b)(lambda fr: probe(conv(message), fr))}
     if env_name == "globalY":
-        return hit_in_function(message, SPECIAL[env_name], globals_extra={"y": 99})
-    return hit_in_function(message, SPECIAL[env_name], patch_repr=(env_name == "patchedBuiltinRepr"))
+        return hit_in_function(message, SPECIAL[env_name], globals_extra={"y": 99}, probe=probe)
+    return hit_in_function(message, SPECIAL[env_name], patch_repr=(env_name == "patchedBuiltinRepr"), probe=probe)
 
 
 def corpus_message(row):
@@ -171,27 +213,110 @@ def run_table():
     return [{"key": r["key"], "verdict": check(r["msg"])} for r in rows]
 
 
+# The guarantee, against this interpreter and its debugpy, with no recorded line: per row, the
+# verdict and the wire, and what the message as written and the wire do at pydevd's hit in each
+# of the row's value environments (pydevd_outcome). "Logs an error" is any outcome but None. A
+# group that raises on the environment's values (a name a nested scope cannot see, a None) says
+# nothing about the text, so "logs without an error" is: no environment's hit is a compile error
+# or the braces line, and not every environment's %-template rejected the values.
+#   runs       the wire is the message, and as written the hit logs without an error
+#   rewritten  as written the hit logs an error in every environment, and the wire's without one
+#   fails      the wire is the message, and as written the hit logs an error in every environment
+#   unchecked  the wire is the message
+TEXT_ERRORS = ("unbalanced", "compile")
+
+
+def _without_error(outcomes):
+    return not any(o in TEXT_ERRORS for o in outcomes.values()) and not all(o == "percent" for o in outcomes.values())
+
+
+def property_violations(m, verdict, envs, run_hits=True):
+    status, wire = verdict.get("status"), verdict.get("wire", m)
+    if status not in ("runs", "rewritten", "fails", "unchecked"):
+        return ["status %r" % (status,)]
+    out = []
+    if status == "rewritten" and wire == m:
+        out.append("rewritten, but the wire is the message")
+    if status != "rewritten" and wire != m:
+        out.append("%s, but the wire is not the message" % status)
+    if status == "unchecked" or not run_hits:
+        return out
+
+    def outcomes(message):
+        """Per environment, where the evaluation stopped; and that the staged reading is pydevd's:
+        when it stopped on an error, pydevd's own hit logged exactly that error's text."""
+        found = {}
+        for e in envs:
+            kind, text = hit(message, e, pydevd_outcome_text)["log"]
+            line = hit(message, e)["log"]
+            if kind is not None and (line is None or line != ADDR.sub("0x…", text)):
+                out.append("the staged outcome of %r in %s is %s %r, but pydevd's hit logged %r" % (message[:80], e, kind, text, line))
+            found[e] = kind
+        return found
+
+    as_written = outcomes(m)
+    if status == "runs" and not _without_error(as_written):
+        out.append("runs, but as written the hit logs an error: %r" % (as_written,))
+    if status in ("rewritten", "fails") and any(o is None for o in as_written.values()):
+        out.append("%s, but as written the hit ran in %r" % (status, [e for e, o in as_written.items() if o is None]))
+    if status == "rewritten":
+        sent = outcomes(wire)
+        if not _without_error(sent):
+            out.append("rewritten, but the wire's hit logs an error: %r" % (sent,))
+    return out
+
+
+def _row_envs(row):
+    if "env" in row:
+        return [row["env"]]
+    return ["scopes:function", "scopes:class"] if row.get("frame") else ["A", "B"]
+
+
+def run_properties():
+    out = {"counts": {"corpus": {}, "table": {}}, "violations": {}}
+    for row in json.load(open(os.path.join(HERE, "corpus.json"), encoding="utf-8"))["rows"]:
+        m = corpus_message(row)
+        v = check(m)
+        counts = out["counts"]["corpus"]
+        counts[v["status"]] = counts.get(v["status"], 0) + 1
+        bad = property_violations(m, v, _row_envs(row), run_hits=row.get("hit") is not False)
+        if bad:
+            out["violations"]["corpus:" + row["id"]] = {"msg": m[:300], "verdict": v, "violations": bad}
+    for row in json.load(open(os.path.join(HERE, "table.json"), encoding="utf-8"))["rows"]:
+        v = check(row["msg"])
+        counts = out["counts"]["table"]
+        counts[v["status"]] = counts.get(v["status"], 0) + 1
+        bad = property_violations(row["msg"], v, ["T", "TB"])
+        if bad:
+            out["violations"]["table:" + row["key"]] = {"msg": row["msg"], "verdict": v, "violations": bad}
+    return out
+
+
 class _Matrix:
     def __getitem__(self, key):
         return "M[%r]" % (key,)
 
 
-def _works_a(expr):
+def _works_a(hook):
+    """A frame with the table's values (T), handed to hook."""
     x = "café"; total = 3.5; items = [10, 20, 30, 40]; d = {"a:b": "colon-key", "a": 1}  # noqa: E702,F841
     entry = "old"; a = 1; b = 2; w = 10; wd = {"a": 8}; prec = 2; n = 255  # noqa: E702,F841
     dt = datetime.datetime(2026, 11, 28, 13, 45, 7); match = re.match("(a)b", "ab"); case = "C"  # noqa: E702,F841
     k = "kk"; v = "vv"; pairs = [("p", 1)]; matrix = _Matrix(); fn = len; ready = True; i = 1  # noqa: E702,F841
     f = (lambda *aa: aa); obj = object; entrée = "é"; land = "L"; minor = 3; literal = 5  # noqa: E702,F841
     y = 0; c = 7; q = 9; p = 8; j = "jj"; matches = ["m"]; r = 7; s = "str"; lam = (lambda *aa: aa)  # noqa: E702,F841
-    frame = sys._getframe()
-    return eval(expr, frame.f_globals, frame.f_locals)  # what pydevd does at a hit
+    return hook(sys._getframe())
 
 
-def _works_b(expr):
+def _works_b(hook):
+    """A frame with other types, None and empty values (TB), handed to hook."""
     x = None; total = "3.5"; items = []; d = {}; a = "1"; b = None; i = "three"; n = None  # noqa: E702,F841
     entry = None; w = "8"; y = "7"; r = None; s = 5; k = None; v = None; ch = 65; lam = None  # noqa: E702,F841
-    frame = sys._getframe()
-    return eval(expr, frame.f_globals, frame.f_locals)
+    return hook(sys._getframe())
+
+
+def _eval_in(expr):
+    return lambda frame: eval(expr, frame.f_globals, frame.f_locals)  # what pydevd does at a hit
 
 
 def works_as_written(m):
@@ -205,7 +330,7 @@ def works_as_written(m):
         return False
     for run in (_works_a, _works_b):
         try:
-            run(expr)
+            run(_eval_in(expr))
             return True
         except BaseException:  # noqa: BLE001
             continue
@@ -275,6 +400,11 @@ EXTRA = [
     "100% {total:.1%}",  # a rewritten group holds a % of its own: only the text's % is doubled
     "%s %s %s {*items}",  # a starred group whose element count makes the template work
     "a" * 4100 + "{x!r}",  # longer than the message bound: not checked
+    # Rows for the delimiter (the second review's R8): every version tries every delimiter and the
+    # tokenizer decides. An escaped quote in a format spec is one literal on 3.11 too...
+    "{x:\\'}",
+    # ...and a group holding the delimiter that would end the f-string and start another is not.
+    "{{' f'{x + \"}}\"}",
 ]
 
 
@@ -326,8 +456,8 @@ def run_bounds():
 
 started = time.perf_counter()
 result = {"python": sys.version.split()[0], "debugpy": str(debugpy.__version__),
-          "corpus": run_corpus(), "table": run_table(), "resource": run_resource(), "bounds": run_bounds(),
-          "extra": run_extra()}
+          "properties": run_properties(), "corpus": run_corpus(), "table": run_table(), "resource": run_resource(),
+          "bounds": run_bounds(), "extra": run_extra()}
 result["generated"] = run_generated()
 result["seconds"] = round(time.perf_counter() - started, 1)
 json.dump(result, open(out_path, "w", encoding="utf-8"), ensure_ascii=True)

@@ -37,7 +37,7 @@ import type { BreakpointContext } from '../operations-context.js';
 import { runFactsOf } from '../run-facts.js';
 import { getCurrentPauseIntent } from '../execution/pause-intent.js';
 import { buildFunctionBreakpointLaunchWarning, fileLabel } from './launch-warnings.js';
-import { applyLogMessageVerdict, verdictFor } from './logpoint-checks.js';
+import { applyLogMessageVerdict, RUN_CHANGED_VERDICT, verdictFor } from './logpoint-checks.js';
 import {
   applyBoundLocation,
   keepHitProven,
@@ -208,16 +208,18 @@ export class BreakpointController {
     }
 
     // A logpoint set while a run is under way is checked by that run's
-    // checker before it is stored and sent (issue #1334); one set before any
-    // run is checked by the launch. The verdict is kept only if the run it
-    // was asked in still lasts: the next run's own check decides otherwise.
+    // checker before it is stored and sent (issue #1334); one set before the
+    // session's first run, or after its run is over, is checked by the next
+    // launch. A verdict from a run that ended while it was asked is not kept:
+    // the record says it was not checked, and why, rather than nothing.
     if (bp.logMessage !== undefined) {
       const checking = this.ctx.logpointChecker(session);
       if (checking) {
         const verdict = await verdictFor(this.wirePolicy(session), bp.logMessage, bp.condition, checking.checker);
-        if (checking.isCurrent()) {
-          applyLogMessageVerdict(newBreakpoint, verdict);
-        }
+        applyLogMessageVerdict(
+          newBreakpoint,
+          checking.isCurrent() || verdict === undefined || verdict.status === 'refused' ? verdict : RUN_CHANGED_VERDICT
+        );
       }
     }
 

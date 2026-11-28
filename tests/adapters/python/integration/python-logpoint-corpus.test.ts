@@ -20,23 +20,26 @@
  * - the bounds: the worst message the digit and width bounds allow peaks under
  *   4 MB and 1 s, and the review's 28.6 MB message is declined.
  *
- * The expectations are recorded per Python minor version (the f-string grammar
- * changed in 3.12); an interpreter with none recorded fails here rather than
- * passing on the invariants alone. MCP_LOGPOINT_PYTHONS names the interpreters
- * (see logpoint-interpreters.ts).
+ * Two kinds of assertion. The guarantee, as properties of the interpreter
+ * itself, on any interpreter and debugpy, with no recorded line: per corpus and
+ * table row, the verdict and the wire against what the message as written and
+ * the wire do at pydevd's hit (emulate.py, run_properties); and the generated
+ * sets, the stated rows, the resource rows and the bounds above. And the pins:
+ * the recorded verdicts, wires and logs of the corpus and the table, per
+ * Python minor version (the f-string grammar changed in 3.12), compared only
+ * where recorded: logpoint-pins.ts has the rule. MCP_LOGPOINT_PYTHONS names
+ * the interpreters (see logpoint-interpreters.ts); MCP_LOGPOINT_RECORD=1
+ * records the pins of the named ones instead of comparing them.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { PYTHON_LOGPOINT_CHECKER_SOURCE } from '@debugmcp/shared';
-import { interpretersUnderTest, minorOf, type InterpreterUnderTest } from './logpoint-interpreters.js';
+import { interpretersUnderTest, type InterpreterUnderTest } from './logpoint-interpreters.js';
+import { DATA, hasPins, interpretersNamed as named, pinKeyOf, pinsSkipReason, recordingPins, sortedExpect, updateDataFile } from './logpoint-pins.js';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const DATA = path.join(here, 'logpoint-corpus');
-const named = Boolean(process.env.MCP_LOGPOINT_PYTHONS);
 const interpreters = interpretersUnderTest();
 const runnable = interpreters.filter((i) => i.version !== undefined);
 
@@ -61,6 +64,7 @@ interface Emulated {
   resource: Array<{ len: number; verdict: Verdict }>;
   bounds: Record<string, { len: number; status: string; wireChanged: boolean; peakBytes: number; ms: number }>;
   extra: Array<{ status: string; wire: string | null; logA: string | null }>;
+  properties: { counts: { corpus: Record<string, number>; table: Record<string, number> }; violations: Record<string, unknown> };
 }
 
 const corpus = (JSON.parse(fs.readFileSync(path.join(DATA, 'corpus.json'), 'utf8')) as { rows: CorpusRow[] }).rows;
@@ -100,18 +104,56 @@ describe('Python logpoint corpus: the interpreters are the ones named @requires-
 describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real debugpy @requires-python', () => {
   describe.each(runnable.map((i) => [`${i.version} (debugpy ${i.debugpy})`, i] as const))('on Python %s', (_label, interpreter) => {
     let result: Emulated;
-    const minor = minorOf(interpreter.version!);
+    const minor = pinKeyOf(interpreter.version!);
+    const skipPins = pinsSkipReason(interpreter.version!);
 
     beforeAll(() => {
       result = emulate(interpreter);
       console.log(`[logpoint corpus] Python ${result.python}, debugpy ${result.debugpy}: emulated in ${result.seconds} s`);
     }, 900_000);
 
-    it('has expectations recorded for this interpreter', () => {
+    it('emulates on this interpreter: debugpy imports and the checker loads', () => {
       expect(result.error).toBeUndefined();
-      expect(Object.keys(corpus[0].expect), `no expectations recorded for Python ${minor}`).toContain(minor);
     });
 
+    it("holds the guarantee here, row by row: each verdict and wire against what the message and the wire do at pydevd's hit", () => {
+      expect(result.properties.violations).toEqual({});
+      const total = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
+      expect(total(result.properties.counts.corpus)).toBe(corpus.length);
+      expect(total(result.properties.counts.table)).toBe(table.length);
+      console.log(`[logpoint corpus] Python ${result.python}, debugpy ${result.debugpy} properties: ${JSON.stringify(result.properties.counts)}`);
+    });
+
+    it.skipIf(!named || recordingPins)(`has pins recorded for Python ${minor}: it was named to be checked`, () => {
+      expect(hasPins(minor), `no pins recorded for Python ${minor} (${interpreter.version}); record them with MCP_LOGPOINT_RECORD=1`).toBe(true);
+    });
+
+    // Registered only while recording: the workflow counts a skipped test as a job that proved nothing.
+    if (recordingPins) it(`records the pins of Python ${minor}: verdicts, wires and emulated logs`, () => {
+      updateDataFile<{ rows: CorpusRow[] }>('corpus.json', (data) => data.rows.forEach((row, index) => {
+        const got = result.corpus[index];
+        expect(got.id).toBe(row.id);
+        const live = (row.expect[minor] as { live?: unknown } | undefined)?.live;
+        row.expect = sortedExpect({ ...row.expect, [minor]: {
+          status: got.verdict.status,
+          ...(got.verdict.wire !== undefined ? { wire: got.verdict.wire } : {}),
+          ...(got.verdict.assigns !== undefined ? { assigns: got.verdict.assigns } : {}),
+          envs: got.envs,
+          ...(live !== undefined ? { live } : {})
+        } as Expectation });
+      }));
+      updateDataFile<{ rows: TableRow[] }>('table.json', (data) => data.rows.forEach((row, index) => {
+        const got = result.table[index];
+        expect(got.key).toBe(row.key);
+        row.expect = sortedExpect({ ...row.expect, [minor]: {
+          status: got.verdict.status,
+          ...(got.verdict.wire !== undefined ? { wire: got.verdict.wire } : {}),
+          line: row.expect[minor]?.line ?? null
+        } });
+      }));
+    });
+
+    describe.skipIf(skipPins !== undefined || recordingPins)(`pins of Python ${minor}${skipPins ? ` (${skipPins})` : ''}`, () => {
     it('gives every counterexample its recorded verdict, wire and logs, row by row', () => {
       const mismatches: unknown[] = [];
       corpus.forEach((row, index) => {
@@ -150,6 +192,7 @@ describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real
       });
       expect(mismatches).toEqual([]);
     });
+    });
 
     it('never changes the wire of a message that runs as written (generated sets, the table)', () => {
       const changed = Object.entries(result.generated)
@@ -168,10 +211,20 @@ describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real
     });
 
     it("doubles only the text's %, never a group's own; leaves a starred count to the hit; does not check past the length bound", () => {
-      expect(result.extra).toEqual([
+      expect(result.extra.slice(0, 3)).toEqual([
         { status: 'rewritten', wire: "100%% {f'{total:.1%}'}", logA: '100% 350.0%' },
         { status: 'runs', wire: null, logA: '10 20 30 40' },
         { status: 'unchecked', wire: null, logA: 'invalid syntax (<string>, line 1)' }
+      ]);
+    });
+
+    it('takes the delimiter as the tokenizer reads it: an escaped quote in a format spec is one literal, a group that would end the f-string and start another is not', () => {
+      const pep701 = Number(minor.split('.')[1]) >= 12;
+      expect(result.extra.slice(3)).toEqual([
+        // The same wire on every version: before PEP 701 too, an escaped delimiter in a format spec stays inside the literal.
+        { status: 'rewritten', wire: "{f'{x:\\'}'}", logA: expect.any(String) },
+        // Not f'{{' f'{x + "}}"}' (two literals joined: `{` and the field): one literal holding the group's text.
+        { status: 'rewritten', wire: pep701 ? `{f"{{' f'{x + "}}"}"}` : `{f'''{{' f'{x + "}}"}'''}`, logA: "{' f'café}}" }
       ]);
     });
 

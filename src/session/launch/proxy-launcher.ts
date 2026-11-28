@@ -178,7 +178,7 @@ export class ProxyLauncher {
     for (const bp of session.breakpoints.values()) {
       clearLogMessageCheck(bp);
     }
-    void this.ctx.logMessageCheckers.endRun(session.id);
+    void this.ctx.logMessageCheckers.endRun(session.id, 'a new run of this session is starting; its launch checks the logpoints it has');
 
     // Log entrance for Windows CI debugging
     this.ctx.logger.info(

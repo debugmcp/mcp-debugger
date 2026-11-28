@@ -20,6 +20,12 @@ export interface LogpointCheckNote {
   logMessageCheck: string;
 }
 
+/** A verdict asked in a run that ended before it came back: what the record keeps instead of nothing. */
+export const RUN_CHANGED_VERDICT: LogMessageVerdict = Object.freeze({
+  status: 'unchecked',
+  note: 'Not checked (the run it was checked on ended while it was being checked); sent as written.'
+});
+
 /** Forget a previous run's check: no verdict, no wire (a launch, a restart, an attach, a child without its own check). */
 export function clearLogMessageCheck(bp: Pick<Breakpoint, 'wireLogMessage' | 'logMessageVerdict'>): void {
   delete bp.wireLogMessage;

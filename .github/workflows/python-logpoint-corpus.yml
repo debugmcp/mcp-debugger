@@ -1,10 +1,13 @@
 name: Python logpoint corpus
 
-# The Python logpoint check (issues #1334, #1349) on the second side of the
+# The Python logpoint check (issues #1334, #1349) on both sides of the
 # f-string grammar change in Python 3.12. ci.yml's build-and-test job runs the
-# same corpus on its own Python (3.11); this job runs it on 3.13, row by row,
-# against what was recorded for that interpreter. Pull requests that touch
-# the check, and on demand; never on a push to main (ci.yml is the badge).
+# same corpus on its own Python (3.11); this job runs it on 3.12 and 3.13: the
+# properties of the check against the interpreter itself, the pins recorded for
+# its minor version (named here, so an interpreter with none fails), and the
+# process-settings counterexamples, live. Pull requests that touch the check or
+# what the live tests go through, and on demand; never on a push to main
+# (ci.yml is the badge).
 
 on:
   pull_request:
@@ -14,7 +17,13 @@ on:
       - 'packages/shared/src/interfaces/adapter-policy-python.ts'
       - 'packages/shared/src/interfaces/adapter-policy.ts'
       - 'packages/shared/src/utils/to-source-breakpoint.ts'
+      - 'packages/shared/src/models/**'
       - 'packages/adapter-python/src/**'
+      - 'src/server.ts'
+      - 'src/server/handlers/breakpoint-tools.ts'
+      - 'src/server/handlers/shared.ts'
+      - 'src/session/launch/debug-launcher.ts'
+      - 'src/session/attach/attach-controller.ts'
       - 'src/session/log-message-checkers.ts'
       - 'src/session/breakpoints/logpoint-checks.ts'
       - 'src/session/breakpoints/breakpoint-controller.ts'
@@ -23,9 +32,11 @@ on:
       - 'src/session/session-manager-core.ts'
       - 'src/proxy/adapter-cwd.ts'
       - 'tests/adapters/python/integration/logpoint-interpreters.ts'
+      - 'tests/adapters/python/integration/logpoint-pins.ts'
       - 'tests/adapters/python/integration/python-logpoint-*.test.ts'
       - 'tests/adapters/python/integration/logpoint-corpus/**'
       - 'requirements/debugpy.txt'
+      - 'pnpm-lock.yaml'
       - '.github/workflows/python-logpoint-corpus.yml'
   workflow_dispatch:
 
@@ -44,9 +55,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.12 has no recorded expectations yet: the corpus test fails on an
-        # interpreter it has none for rather than passing on invariants alone.
-        python-version: ['3.13']
+        python-version: ['3.12', '3.13']
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,10 +83,10 @@ jobs:
       run: pnpm run build:ci
     # Both suites skip without a Python that has debugpy; a skip here would
     # mean this job proved nothing, so the report must show passes and no skips.
-    - name: Run the logpoint corpus, emulated and live
+    - name: Run the logpoint corpus, emulated and live, and the process settings
       env:
         MCP_LOGPOINT_PYTHONS: python
         PYTHON_PATH: python
       run: |
-        pnpm exec vitest run --project integration tests/adapters/python/integration/python-logpoint-corpus.test.ts tests/adapters/python/integration/python-logpoint-live.test.ts --reporter=default --reporter=json --outputFile=/tmp/logpoint-corpus.json
+        pnpm exec vitest run --project integration tests/adapters/python/integration/python-logpoint-corpus.test.ts tests/adapters/python/integration/python-logpoint-live.test.ts tests/adapters/python/integration/python-logpoint-process-settings.test.ts --reporter=default --reporter=json --outputFile=/tmp/logpoint-corpus.json
         node -e "const r=require('/tmp/logpoint-corpus.json'); console.log('passed', r.numPassedTests, 'skipped', r.numPendingTests + r.numTodoTests); if (r.numPassedTests === 0 || r.numPendingTests + r.numTodoTests > 0) process.exit(1)"

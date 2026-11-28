@@ -125,6 +125,8 @@ describe("verdictFromCheckerAnswer: the answers' sentences claim only what was c
     expect(note).toContain("on Python 3.13.12 that can change the running function's own variable");
     const older = verdictFromCheckerAnswer('{y := 7}', { python: '3.11.15', debugpy: '1.8.20', status: 'runs', assigns: ['y'] }, false);
     expect((older as { note: string }).note).not.toContain("function's own variable");
+    const twelve = verdictFromCheckerAnswer('{y := 7}', { python: '3.12.13', debugpy: '1.8.20', status: 'runs', assigns: ['y'] }, false);
+    expect((twelve as { note: string }).note).toContain("on Python 3.12.13 that can change the running function's own variable, depending on the debugpy version");
   });
 
   it("names the f-string reading of a walrus spec", () => {
@@ -141,7 +143,7 @@ describe("verdictFromCheckerAnswer: the answers' sentences claim only what was c
     }, false);
     expect(verdict).toEqual({
       status: 'rewritten', wire: "{f'{x!r}'}", groups: ['x!r'], percentDoubled: false,
-      note: "debugpy reads `{x!r}` as a plain Python expression, and it does not compile, so as written every hit logs `invalid syntax (<string>, line 1)`. " +
+      note: "debugpy reads `{x!r}` as a plain Python expression, and it does not compile (CPython: `invalid syntax (<string>, line 1)`), so as written every hit logs a compile error instead. " +
         "Sent as `{f'{x!r}'}`, the same field as an f-string. " +
         'Checked by compiling with Python 3.13.12 and debugpy 1.8.20, the interpreter this launch runs the program on; this check did not execute a hit.'
     });
@@ -172,7 +174,8 @@ describe("verdictFromCheckerAnswer: the answers' sentences claim only what was c
       ...VERSIONS, status: 'fails', cause: { kind: 'compile', text: 'unterminated string literal (detected at line 1) (<string>, line 1)' }, group: "d['"
     }, false);
     expect(verdict).toEqual({ status: 'fails', group: "d['", note: expect.stringContaining('Sent as written.') });
-    expect((verdict as { note: string }).note).toContain('every hit logs `unterminated string literal');
+    expect((verdict as { note: string }).note).toContain('it does not compile (CPython: `unterminated string literal');
+    expect((verdict as { note: string }).note).toContain('so as written every hit logs a compile error instead');
     const unbalanced = verdictFromCheckerAnswer('unclosed {x', { ...VERSIONS, status: 'fails', cause: { kind: 'unbalanced', text: 'Unbalanced braces in: unclosed {x' } }, false);
     expect((unbalanced as { note: string }).note).toContain('logs `Unbalanced braces in: unclosed {x` instead of evaluating it');
   });

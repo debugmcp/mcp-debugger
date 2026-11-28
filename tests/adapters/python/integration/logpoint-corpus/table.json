@@ -1,11 +1,16 @@
 {
- "about": "The 562-row live table of #1346 (357 rows and 205 replacements): per row the message as written and, per interpreter, the verdict of the reviewed rule, the message it sends when that is not the one written (wire), and the line debugpy logs for what was sent (line; null: nothing; an address is written 0x\u2026). Recorded with debugpy 1.8.20 on CPython 3.11.15 and 3.13.12, every line confirmed by a live run.",
+ "about": "The 562-row live table of #1346 (357 rows and 205 replacements): per row the message as written and, per interpreter, the verdict of the reviewed rule, the message it sends when that is not the one written (wire), and the line debugpy logs for what was sent (line; null: nothing; an address is written 0x\u2026). Recorded with debugpy 1.8.20 on CPython 3.11.15, 3.12.13 and 3.13.12, every line confirmed by a live run.",
  "rows": [
   {
    "key": "row0",
    "msg": "stale={entry!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry!r}'}",
+     "line": "stale='old'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "stale={f'{entry!r}'}",
      "line": "stale='old'"
@@ -25,6 +30,10 @@
      "status": "runs",
      "line": "stale='old'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "stale='old'"
+    },
     "3.13": {
      "status": "runs",
      "line": "stale='old'"
@@ -36,6 +45,11 @@
    "msg": "{x!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!r}'}",
      "line": "'caf\u00e9'"
@@ -55,6 +69,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -66,6 +84,11 @@
    "msg": "{x!s}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!s}'}",
+     "line": "caf\u00e9"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!s}'}",
      "line": "caf\u00e9"
@@ -85,6 +108,10 @@
      "status": "runs",
      "line": "caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9"
@@ -96,6 +123,11 @@
    "msg": "{x!a}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!a}'}",
+     "line": "'caf\\xe9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!a}'}",
      "line": "'caf\\xe9'"
@@ -115,6 +147,10 @@
      "status": "runs",
      "line": "'caf\\xe9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\\xe9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\\xe9'"
@@ -126,6 +162,11 @@
    "msg": "{total:.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:.2f}'}",
+     "line": "3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{total:.2f}'}",
      "line": "3.50"
@@ -145,6 +186,10 @@
      "status": "runs",
      "line": "3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "3.50"
@@ -156,6 +201,11 @@
    "msg": "{x!r:>10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>10}'}",
+     "line": "    'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!r:>10}'}",
      "line": "    'caf\u00e9'"
@@ -175,6 +225,10 @@
      "status": "runs",
      "line": "    'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "    'caf\u00e9'"
@@ -186,6 +240,10 @@
    "msg": "{x != 1}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.12": {
      "status": "runs",
      "line": "True"
     },
@@ -203,6 +261,10 @@
      "status": "runs",
      "line": "[20, 30]"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "[20, 30]"
+    },
     "3.13": {
      "status": "runs",
      "line": "[20, 30]"
@@ -214,6 +276,10 @@
    "msg": "{d['a:b']}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "colon-key"
+    },
+    "3.12": {
      "status": "runs",
      "line": "colon-key"
     },
@@ -231,6 +297,10 @@
      "status": "runs",
      "line": "caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9"
@@ -245,6 +315,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC3158720>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -256,6 +330,10 @@
    "msg": "{y := 7}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "7"
+    },
+    "3.12": {
      "status": "runs",
      "line": "7"
     },
@@ -273,6 +351,10 @@
      "status": "runs",
      "line": "{'k': 3.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 3.5}"
@@ -284,6 +366,10 @@
    "msg": "{{literal}}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "{5}"
+    },
+    "3.12": {
      "status": "runs",
      "line": "{5}"
     },
@@ -301,6 +387,10 @@
      "status": "runs",
      "line": "a!r"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "a!r"
+    },
     "3.13": {
      "status": "runs",
      "line": "a!r"
@@ -312,6 +402,10 @@
    "msg": "{\"x:y\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "x:y"
+    },
+    "3.12": {
      "status": "runs",
      "line": "x:y"
     },
@@ -329,6 +423,10 @@
      "status": "runs",
      "line": "x:.2f"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x:.2f"
+    },
     "3.13": {
      "status": "runs",
      "line": "x:.2f"
@@ -340,6 +438,10 @@
    "msg": "{'{x!r}'}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "{x!r}"
+    },
+    "3.12": {
      "status": "runs",
      "line": "{x!r}"
     },
@@ -357,6 +459,10 @@
      "status": "runs",
      "line": "{}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{}"
@@ -371,6 +477,10 @@
      "status": "runs",
      "line": "3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "3.50"
@@ -382,6 +492,10 @@
    "msg": "{\"{}:{}\".format(a, b)}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "1:2"
+    },
+    "3.12": {
      "status": "runs",
      "line": "1:2"
     },
@@ -400,6 +514,11 @@
      "wire": "{f\"{'{}'.format(x)!r}\"}",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{'{}'.format(x)!r}'}",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{'{}'.format(x)!r}'}",
@@ -412,6 +531,10 @@
    "msg": "{repr('{}'.format(x))}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'caf\u00e9'"
     },
@@ -429,6 +552,10 @@
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
@@ -440,6 +567,10 @@
    "msg": "{'{'}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "Unbalanced braces in: {'{'}"
+    },
+    "3.12": {
      "status": "fails",
      "line": "Unbalanced braces in: {'{'}"
     },
@@ -457,6 +588,10 @@
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
@@ -468,6 +603,10 @@
    "msg": "{'{' + x!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "Unbalanced braces in: {'{' + x!r}"
+    },
+    "3.12": {
      "status": "fails",
      "line": "Unbalanced braces in: {'{' + x!r}"
     },
@@ -485,6 +624,10 @@
      "status": "fails",
      "line": "closing parenthesis '}' does not match opening parenthesis '(' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "closing parenthesis '}' does not match opening parenthesis '(' (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "closing parenthesis '}' does not match opening parenthesis '(' (<string>, line 1)"
@@ -496,6 +639,10 @@
    "msg": "{f\"{x!r}\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'caf\u00e9'"
     },
@@ -513,6 +660,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -524,6 +675,10 @@
    "msg": "{f'{total:.2f}'}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.12": {
      "status": "runs",
      "line": "3.50"
     },
@@ -541,6 +696,10 @@
      "status": "runs",
      "line": "caf\u00e9      "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9      "
@@ -552,6 +711,10 @@
    "msg": "{f\"{x!r:>{w}}\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "    'caf\u00e9'"
     },
@@ -569,6 +732,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -580,6 +747,10 @@
    "msg": "{f'{f\"{total:.2f}\"}'}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.12": {
      "status": "runs",
      "line": "3.50"
     },
@@ -597,6 +768,10 @@
      "status": "fails",
      "line": "f-string: unmatched '[' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "colon-key"
+    },
     "3.13": {
      "status": "runs",
      "line": "colon-key"
@@ -611,6 +786,10 @@
      "status": "fails",
      "line": "f-string: unmatched '[' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'colon-key'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'colon-key'"
@@ -622,6 +801,10 @@
    "msg": "{f\"{{a:b}}\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "{a:b}"
+    },
+    "3.12": {
      "status": "runs",
      "line": "{a:b}"
     },
@@ -639,6 +822,10 @@
      "status": "runs",
      "line": "{caf\u00e9}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{caf\u00e9}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{caf\u00e9}"
@@ -650,6 +837,10 @@
    "msg": "{f\"\\{x}\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "\\caf\u00e9"
+    },
+    "3.12": {
      "status": "runs",
      "line": "\\caf\u00e9"
     },
@@ -667,6 +858,10 @@
      "status": "runs",
      "line": "caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9"
@@ -678,6 +873,10 @@
    "msg": "{f\"{x:'^9}\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "''caf\u00e9'''"
+    },
+    "3.12": {
      "status": "runs",
      "line": "''caf\u00e9'''"
     },
@@ -695,6 +894,10 @@
      "status": "runs",
      "line": "True"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "True"
+    },
     "3.13": {
      "status": "runs",
      "line": "True"
@@ -706,6 +909,10 @@
    "msg": "{f\"{x:=^9}\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "==caf\u00e9==="
+    },
+    "3.12": {
      "status": "runs",
      "line": "==caf\u00e9==="
     },
@@ -723,6 +930,10 @@
      "status": "runs",
      "line": "\u2014"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "\u2014"
+    },
     "3.13": {
      "status": "runs",
      "line": "\u2014"
@@ -734,6 +945,10 @@
    "msg": "{rf\"\\N{x}\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "\\Ncaf\u00e9"
+    },
+    "3.12": {
      "status": "runs",
      "line": "\\Ncaf\u00e9"
     },
@@ -751,6 +966,10 @@
      "status": "runs",
      "line": "x='caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "x='caf\u00e9'"
@@ -762,6 +981,10 @@
    "msg": "{f\"{x=!r:>12}\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "x=      'caf\u00e9'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "x=      'caf\u00e9'"
     },
@@ -779,6 +1002,10 @@
      "status": "runs",
      "line": "1"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "1"
+    },
     "3.13": {
      "status": "runs",
      "line": "1"
@@ -790,6 +1017,10 @@
    "msg": "{f'a:b' + x}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "a:bcaf\u00e9"
+    },
+    "3.12": {
      "status": "runs",
      "line": "a:bcaf\u00e9"
     },
@@ -807,6 +1038,10 @@
      "status": "runs",
      "line": "'caf\u00e9'c:d"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'c:d"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'c:d"
@@ -818,6 +1053,10 @@
    "msg": "{fr'{x!r}:'}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9':"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'caf\u00e9':"
     },
@@ -835,6 +1074,10 @@
      "status": "runs",
      "line": "caf\u00e9:"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9:"
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9:"
@@ -846,6 +1089,10 @@
    "msg": "{items[::2]}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "[10, 30]"
+    },
+    "3.12": {
      "status": "runs",
      "line": "[10, 30]"
     },
@@ -863,6 +1110,10 @@
      "status": "runs",
      "line": "[20, 40]"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "[20, 40]"
+    },
     "3.13": {
      "status": "runs",
      "line": "[20, 40]"
@@ -874,6 +1125,10 @@
    "msg": "{items[::-1]}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    },
+    "3.12": {
      "status": "runs",
      "line": "[40, 30, 20, 10]"
     },
@@ -891,6 +1146,10 @@
      "status": "runs",
      "line": "[20, 30, 40]"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "[20, 30, 40]"
+    },
     "3.13": {
      "status": "runs",
      "line": "[20, 30, 40]"
@@ -902,6 +1161,11 @@
    "msg": "{items[1:3]!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{items[1:3]!r}'}",
+     "line": "[20, 30]"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{items[1:3]!r}'}",
      "line": "[20, 30]"
@@ -921,6 +1185,10 @@
      "status": "runs",
      "line": "[20, 30]"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "[20, 30]"
+    },
     "3.13": {
      "status": "runs",
      "line": "[20, 30]"
@@ -932,6 +1200,10 @@
    "msg": "{ {k: v for k, v in d.items()} }",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
+    "3.12": {
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
     },
@@ -949,6 +1221,10 @@
      "status": "runs",
      "line": "{'a:b': 9}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a:b': 9}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a:b': 9}"
@@ -960,6 +1236,10 @@
    "msg": "{dict((k, v) for k, v in d.items())}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
+    "3.12": {
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
     },
@@ -977,6 +1257,10 @@
      "status": "runs",
      "line": "{1, 2}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{1, 2}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{1, 2}"
@@ -988,6 +1272,10 @@
    "msg": "{ {'a': {'b': 1}} }",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "{'a': {'b': 1}}"
+    },
+    "3.12": {
      "status": "runs",
      "line": "{'a': {'b': 1}}"
     },
@@ -1005,6 +1293,10 @@
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
@@ -1016,6 +1308,10 @@
    "msg": "{x if total > 1 else 'no'}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.12": {
      "status": "runs",
      "line": "caf\u00e9"
     },
@@ -1033,6 +1329,10 @@
      "status": "runs",
      "line": "a:b"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "a:b"
+    },
     "3.13": {
      "status": "runs",
      "line": "a:b"
@@ -1047,6 +1347,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D20D60>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -1058,6 +1362,11 @@
    "msg": "{x if total else 0:>8}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x if total else 0:>8}'}",
+     "line": "    caf\u00e9"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x if total else 0:>8}'}",
      "line": "    caf\u00e9"
@@ -1077,6 +1386,10 @@
      "status": "runs",
      "line": "    caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "    caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "    caf\u00e9"
@@ -1088,6 +1401,10 @@
    "msg": "{(lambda v=1: v)()}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.12": {
      "status": "runs",
      "line": "1"
     },
@@ -1105,6 +1422,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D21300>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -1116,6 +1437,10 @@
    "msg": "{(lambda v=d['a:b']: v)()}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "colon-key"
+    },
+    "3.12": {
      "status": "runs",
      "line": "colon-key"
     },
@@ -1133,6 +1458,10 @@
      "status": "runs",
      "line": "[20, 30]"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "[20, 30]"
+    },
     "3.13": {
      "status": "runs",
      "line": "[20, 30]"
@@ -1146,6 +1475,10 @@
     "3.11": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D214E0>"
     },
     "3.13": {
      "status": "runs",
@@ -1161,6 +1494,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D21800>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -1172,6 +1509,10 @@
    "msg": "{(lambda *, kk=1: kk)()}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.12": {
      "status": "runs",
      "line": "1"
     },
@@ -1189,6 +1530,10 @@
      "status": "runs",
      "line": "(1,)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "(1,)"
+    },
     "3.13": {
      "status": "runs",
      "line": "(1,)"
@@ -1200,6 +1545,10 @@
    "msg": "{(lambda vv, /: vv)(1)}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.12": {
      "status": "runs",
      "line": "1"
     },
@@ -1217,6 +1566,10 @@
      "status": "runs",
      "line": "caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9"
@@ -1228,6 +1581,10 @@
    "msg": "{sorted(items, key=lambda vv: -vv)}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    },
+    "3.12": {
      "status": "runs",
      "line": "[40, 30, 20, 10]"
     },
@@ -1245,6 +1602,10 @@
      "status": "fails",
      "line": "not all arguments converted during string formatting"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "not all arguments converted during string formatting"
+    },
     "3.13": {
      "status": "fails",
      "line": "not all arguments converted during string formatting"
@@ -1258,6 +1619,10 @@
     "3.11": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D222A0>"
     },
     "3.13": {
      "status": "runs",
@@ -1273,6 +1638,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D22480>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -1284,6 +1653,11 @@
    "msg": "{(lambda v: v)(total):.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda v: v)(total):.2f}'}",
+     "line": "3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{(lambda v: v)(total):.2f}'}",
      "line": "3.50"
@@ -1303,6 +1677,10 @@
      "status": "runs",
      "line": "3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "3.50"
@@ -1314,6 +1692,10 @@
    "msg": "{lambda: x!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -1331,6 +1713,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D22980>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -1344,6 +1730,10 @@
     "3.11": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
+    },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D22B60>"
     },
     "3.13": {
      "status": "runs",
@@ -1359,6 +1749,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D22AC0>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -1370,6 +1764,10 @@
    "msg": "{fn if ready else lambda q: q}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "<built-in function len>"
+    },
+    "3.12": {
      "status": "runs",
      "line": "<built-in function len>"
     },
@@ -1387,6 +1785,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -1398,6 +1800,10 @@
    "msg": "{x != 1 != 2}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.12": {
      "status": "runs",
      "line": "True"
     },
@@ -1415,6 +1821,10 @@
      "status": "runs",
      "line": "True"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "True"
+    },
     "3.13": {
      "status": "runs",
      "line": "True"
@@ -1426,6 +1836,10 @@
    "msg": "{a!=b!=x}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.12": {
      "status": "runs",
      "line": "True"
     },
@@ -1443,6 +1857,10 @@
      "status": "runs",
      "line": "name 'r' is not defined"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "name 'r' is not defined"
+    },
     "3.13": {
      "status": "runs",
      "line": "name 'r' is not defined"
@@ -1454,6 +1872,10 @@
    "msg": "{x != 'r'}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.12": {
      "status": "runs",
      "line": "True"
     },
@@ -1471,6 +1893,10 @@
      "status": "runs",
      "line": "a:b!r"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "a:b!r"
+    },
     "3.13": {
      "status": "runs",
      "line": "a:b!r"
@@ -1482,6 +1908,10 @@
    "msg": "{\"\"\"x\"y:z\"\"\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "x\"y:z"
+    },
+    "3.12": {
      "status": "runs",
      "line": "x\"y:z"
     },
@@ -1499,6 +1929,10 @@
      "status": "runs",
      "line": "a:b:.2f"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "a:b:.2f"
+    },
     "3.13": {
      "status": "runs",
      "line": "a:b:.2f"
@@ -1510,6 +1944,10 @@
    "msg": "{'''it's:''' + x}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "it's:caf\u00e9"
+    },
+    "3.12": {
      "status": "runs",
      "line": "it's:caf\u00e9"
     },
@@ -1527,6 +1965,10 @@
      "status": "runs",
      "line": "a:b!r"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "a:b!r"
+    },
     "3.13": {
      "status": "runs",
      "line": "a:b!r"
@@ -1538,6 +1980,10 @@
    "msg": "{b'a:b'}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "b'a:b'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "b'a:b'"
     },
@@ -1555,6 +2001,10 @@
      "status": "runs",
      "line": "b'a:b'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "b'a:b'"
+    },
     "3.13": {
      "status": "runs",
      "line": "b'a:b'"
@@ -1566,6 +2016,10 @@
    "msg": "{Br'a:b'}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "b'a:b'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "b'a:b'"
     },
@@ -1583,6 +2037,10 @@
      "status": "runs",
      "line": "a:b"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "a:b"
+    },
     "3.13": {
      "status": "runs",
      "line": "a:b"
@@ -1594,6 +2052,10 @@
    "msg": "{x # :.2f}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "'(' was never closed (<string>, line 1)"
     },
@@ -1611,6 +2073,10 @@
      "status": "fails",
      "line": "'(' was never closed (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "'(' was never closed (<string>, line 1)"
@@ -1622,6 +2088,11 @@
    "msg": "{entr\u00e9e!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e!r}'}",
+     "line": "'\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{entr\u00e9e!r}'}",
      "line": "'\u00e9'"
@@ -1641,6 +2112,10 @@
      "status": "runs",
      "line": "'\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'\u00e9'"
@@ -1652,6 +2127,11 @@
    "msg": "{land!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{land!r}'}",
+     "line": "'L'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{land!r}'}",
      "line": "'L'"
@@ -1671,6 +2151,10 @@
      "status": "runs",
      "line": "'L'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'L'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'L'"
@@ -1685,6 +2169,10 @@
      "status": "runs",
      "line": "3"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "3"
+    },
     "3.13": {
      "status": "runs",
      "line": "3"
@@ -1696,6 +2184,11 @@
    "msg": "{1.:.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{1.:.2f}'}",
+     "line": "1.00"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{1.:.2f}'}",
      "line": "1.00"
@@ -1715,6 +2208,10 @@
      "status": "runs",
      "line": "1.00"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "1.00"
+    },
     "3.13": {
      "status": "runs",
      "line": "1.00"
@@ -1726,6 +2223,11 @@
    "msg": "{1_000:,}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{1_000:,}'}",
+     "line": "1,000"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{1_000:,}'}",
      "line": "1,000"
@@ -1745,6 +2247,10 @@
      "status": "runs",
      "line": "1,000"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "1,000"
+    },
     "3.13": {
      "status": "runs",
      "line": "1,000"
@@ -1759,6 +2265,11 @@
      "status": "rewritten",
      "wire": "{f'{0x1f:#x}'}",
      "line": "0x\u2026"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{0x1f:#x}'}",
+     "line": "0x1f"
     },
     "3.13": {
      "status": "rewritten",
@@ -1775,6 +2286,10 @@
      "status": "runs",
      "line": "0x\u2026"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "0x1f"
+    },
     "3.13": {
      "status": "runs",
      "line": "0x\u2026"
@@ -1786,6 +2301,11 @@
    "msg": "{1e3:.1f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{1e3:.1f}'}",
+     "line": "1000.0"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{1e3:.1f}'}",
      "line": "1000.0"
@@ -1805,6 +2325,10 @@
      "status": "runs",
      "line": "1000.0"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "1000.0"
+    },
     "3.13": {
      "status": "runs",
      "line": "1000.0"
@@ -1819,6 +2343,10 @@
      "status": "runs",
      "line": "caf\u00e9<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9<function <lambda> at 0x0000016FC1D35A80>"
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9<function <lambda> at 0x\u2026>"
@@ -1830,6 +2358,10 @@
    "msg": "{x, total, \"a}{b:c}{\"}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "caf\u00e93.5a, b:c, "
+    },
+    "3.12": {
      "status": "runs",
      "line": "caf\u00e93.5a, b:c, "
     },
@@ -1847,6 +2379,10 @@
      "status": "runs",
      "line": "caf\u00e93.5a, b!r, "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e93.5a, b!r, "
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e93.5a, b!r, "
@@ -1860,6 +2396,10 @@
     "3.11": {
      "status": "runs",
      "line": "unhashable type: 'slice'"
+    },
+    "3.12": {
+     "status": "runs",
+     "line": "(1, slice(2, 3, None))"
     },
     "3.13": {
      "status": "runs",
@@ -1875,6 +2415,10 @@
      "status": "runs",
      "line": "01"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "01"
+    },
     "3.13": {
      "status": "runs",
      "line": "01"
@@ -1886,6 +2430,11 @@
    "msg": "{match!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match!r}'}",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{match!r}'}",
      "line": "<re.Match object; span=(0, 2), match='ab'>"
@@ -1905,6 +2454,10 @@
      "status": "runs",
      "line": "<re.Match object; span=(0, 2), match='ab'>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<re.Match object; span=(0, 2), match='ab'>"
@@ -1916,6 +2469,11 @@
    "msg": "{match.group(0)!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match.group(0)!r}'}",
+     "line": "'ab'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{match.group(0)!r}'}",
      "line": "'ab'"
@@ -1935,6 +2493,10 @@
      "status": "runs",
      "line": "'ab'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'ab'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'ab'"
@@ -1946,6 +2508,11 @@
    "msg": "{case:>5}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{case:>5}'}",
+     "line": "    C"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{case:>5}'}",
      "line": "    C"
@@ -1965,6 +2532,10 @@
      "status": "runs",
      "line": "    C"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "    C"
+    },
     "3.13": {
      "status": "runs",
      "line": "    C"
@@ -1976,6 +2547,11 @@
    "msg": "{x=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "line": "x='caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=}'}",
      "line": "x='caf\u00e9'"
@@ -1995,6 +2571,10 @@
      "status": "runs",
      "line": "x='caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "x='caf\u00e9'"
@@ -2006,6 +2586,11 @@
    "msg": "{x=!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r}'}",
+     "line": "x='caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=!r}'}",
      "line": "x='caf\u00e9'"
@@ -2025,6 +2610,10 @@
      "status": "runs",
      "line": "x='caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "x='caf\u00e9'"
@@ -2036,6 +2625,11 @@
    "msg": "{total=:.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total=:.2f}'}",
+     "line": "total=3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{total=:.2f}'}",
      "line": "total=3.50"
@@ -2055,6 +2649,10 @@
      "status": "runs",
      "line": "total=3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "total=3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "total=3.50"
@@ -2066,6 +2664,11 @@
    "msg": "{len(items)=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{len(items)=}'}",
+     "line": "len(items)=4"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{len(items)=}'}",
      "line": "len(items)=4"
@@ -2085,6 +2688,10 @@
      "status": "runs",
      "line": "len(items)=4"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "len(items)=4"
+    },
     "3.13": {
      "status": "runs",
      "line": "len(items)=4"
@@ -2096,6 +2703,10 @@
    "msg": "{x # note}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "'(' was never closed (<string>, line 1)"
     },
@@ -2113,6 +2724,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -2127,6 +2742,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -2138,6 +2757,11 @@
    "msg": "{x:=^10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:=^10}'}",
+     "line": "===caf\u00e9==="
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:=^10}'}",
      "line": "===caf\u00e9==="
@@ -2157,6 +2781,10 @@
      "status": "runs",
      "line": "10"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "10"
+    },
     "3.13": {
      "status": "runs",
      "line": "10"
@@ -2168,6 +2796,10 @@
    "msg": "{x!r!s}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -2185,6 +2817,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -2199,6 +2835,10 @@
      "status": "fails",
      "line": "not all arguments converted during string formatting"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "not all arguments converted during string formatting"
+    },
     "3.13": {
      "status": "fails",
      "line": "not all arguments converted during string formatting"
@@ -2210,6 +2850,11 @@
    "msg": "100% {x}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "100%% {x}",
+     "line": "100% caf\u00e9"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "100%% {x}",
      "line": "100% caf\u00e9"
@@ -2229,6 +2874,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -2240,6 +2889,11 @@
    "msg": "{type!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{type!r}'}",
+     "line": "<class 'type'>"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{type!r}'}",
      "line": "<class 'type'>"
@@ -2259,6 +2913,10 @@
      "status": "runs",
      "line": "<class 'type'>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<class 'type'>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<class 'type'>"
@@ -2270,6 +2928,10 @@
    "msg": "{x.!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -2287,6 +2949,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -2301,6 +2967,10 @@
      "status": "fails",
      "line": "invalid decimal literal (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid decimal literal (<string>, line 1)"
@@ -2312,6 +2982,11 @@
    "msg": "{\"k\": total}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": total}'}",
      "line": "Invalid format specifier ' total' for object of type 'str'"
@@ -2331,6 +3006,10 @@
      "status": "runs",
      "line": "{'k': 3.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 3.5}"
@@ -2342,6 +3021,11 @@
    "msg": "{k: v}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v}'}",
      "line": "Unknown format code 'v' for object of type 'str'"
@@ -2361,6 +3045,10 @@
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'str'"
@@ -2375,6 +3063,10 @@
      "status": "runs",
      "line": "{'kk': 'vv'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'kk': 'vv'}"
@@ -2386,6 +3078,11 @@
    "msg": "{k: v for k, v in d.items()}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items()}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items()' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v for k, v in d.items()}'}",
      "line": "Invalid format specifier ' v for k, v in d.items()' for object of type 'str'"
@@ -2405,6 +3102,10 @@
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
@@ -2418,6 +3119,11 @@
     "3.11": {
      "status": "rewritten",
      "wire": "{f\"{x:{wd['a']}}\"}",
+     "line": "caf\u00e9    "
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x:{wd['a']}}'}",
      "line": "caf\u00e9    "
     },
     "3.13": {
@@ -2435,6 +3141,10 @@
      "status": "runs",
      "line": "caf\u00e9    "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9    "
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9    "
@@ -2446,6 +3156,11 @@
    "msg": "{x!r:}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!r:}'}",
      "line": "'caf\u00e9'"
@@ -2465,6 +3180,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -2476,6 +3195,11 @@
    "msg": "{total:}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:}'}",
+     "line": "3.5"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{total:}'}",
      "line": "3.5"
@@ -2495,6 +3219,10 @@
      "status": "runs",
      "line": "3.5"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "3.5"
+    },
     "3.13": {
      "status": "runs",
      "line": "3.5"
@@ -2506,6 +3234,11 @@
    "msg": "{total:.{prec}f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:.{prec}f}'}",
+     "line": "3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{total:.{prec}f}'}",
      "line": "3.50"
@@ -2525,6 +3258,10 @@
      "status": "runs",
      "line": "3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "3.50"
@@ -2536,6 +3273,11 @@
    "msg": "{x:>{w}}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:>{w}}'}",
+     "line": "      caf\u00e9"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:>{w}}'}",
      "line": "      caf\u00e9"
@@ -2555,6 +3297,10 @@
      "status": "runs",
      "line": "      caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "      caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "      caf\u00e9"
@@ -2566,6 +3312,11 @@
    "msg": "{x!r:>{w}}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>{w}}'}",
+     "line": "    'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!r:>{w}}'}",
      "line": "    'caf\u00e9'"
@@ -2585,6 +3336,10 @@
      "status": "runs",
      "line": "    'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "    'caf\u00e9'"
@@ -2596,6 +3351,11 @@
    "msg": "{x:{w}}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}}'}",
+     "line": "caf\u00e9      "
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:{w}}'}",
      "line": "caf\u00e9      "
@@ -2615,6 +3375,10 @@
      "status": "runs",
      "line": "caf\u00e9      "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9      "
@@ -2626,6 +3390,11 @@
    "msg": "{dt:%H:%M}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H:%M}'}",
+     "line": "13:45"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{dt:%H:%M}'}",
      "line": "13:45"
@@ -2645,6 +3414,10 @@
      "status": "runs",
      "line": "13:45"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "13:45"
+    },
     "3.13": {
      "status": "runs",
      "line": "13:45"
@@ -2659,6 +3432,11 @@
      "status": "rewritten",
      "wire": "{f'{n:#08x}'}",
      "line": "0x\u2026"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{n:#08x}'}",
+     "line": "0x0000ff"
     },
     "3.13": {
      "status": "rewritten",
@@ -2675,6 +3453,10 @@
      "status": "runs",
      "line": "0x\u2026"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "0x0000ff"
+    },
     "3.13": {
      "status": "runs",
      "line": "0x\u2026"
@@ -2686,6 +3468,11 @@
    "msg": "{x:'<10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{x:'<10}\"}",
+     "line": "caf\u00e9''''''"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f\"{x:'<10}\"}",
      "line": "caf\u00e9''''''"
@@ -2705,6 +3492,10 @@
      "status": "runs",
      "line": "caf\u00e9''''''"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9''''''"
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9''''''"
@@ -2716,6 +3507,11 @@
    "msg": "{x:\"<10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:\"<10}'}",
+     "line": "caf\u00e9\"\"\"\"\"\""
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:\"<10}'}",
      "line": "caf\u00e9\"\"\"\"\"\""
@@ -2735,6 +3531,10 @@
      "status": "runs",
      "line": "caf\u00e9\"\"\"\"\"\""
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9\"\"\"\"\"\""
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9\"\"\"\"\"\""
@@ -2746,6 +3546,11 @@
    "msg": "{x:!<10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:!<10}'}",
+     "line": "caf\u00e9!!!!!!"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:!<10}'}",
      "line": "caf\u00e9!!!!!!"
@@ -2765,6 +3570,10 @@
      "status": "runs",
      "line": "caf\u00e9!!!!!!"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9!!!!!!"
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9!!!!!!"
@@ -2776,6 +3585,11 @@
    "msg": "{a, b!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a, b!r}'}",
+     "line": "(1, 2)"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a, b!r}'}",
      "line": "(1, 2)"
@@ -2795,6 +3609,10 @@
      "status": "runs",
      "line": "(1, 2)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "(1, 2)"
+    },
     "3.13": {
      "status": "runs",
      "line": "(1, 2)"
@@ -2806,6 +3624,11 @@
    "msg": "{a, b:>10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a, b:>10}'}",
+     "line": "unsupported format string passed to tuple.__format__"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a, b:>10}'}",
      "line": "unsupported format string passed to tuple.__format__"
@@ -2825,6 +3648,10 @@
      "status": "runs",
      "line": "unsupported format string passed to tuple.__format__"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "unsupported format string passed to tuple.__format__"
+    },
     "3.13": {
      "status": "runs",
      "line": "unsupported format string passed to tuple.__format__"
@@ -2836,6 +3663,11 @@
    "msg": "{f(a, b)!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f(a, b)!r}'}",
+     "line": "(1, 2)"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f(a, b)!r}'}",
      "line": "(1, 2)"
@@ -2855,6 +3687,10 @@
      "status": "runs",
      "line": "(1, 2)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "(1, 2)"
+    },
     "3.13": {
      "status": "runs",
      "line": "(1, 2)"
@@ -2866,6 +3702,11 @@
    "msg": "{x!a:>12}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!a:>12}'}",
+     "line": "   'caf\\xe9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!a:>12}'}",
      "line": "   'caf\\xe9'"
@@ -2885,6 +3726,10 @@
      "status": "runs",
      "line": "   'caf\\xe9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "   'caf\\xe9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "   'caf\\xe9'"
@@ -2896,6 +3741,11 @@
    "msg": "{x!s:^9}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!s:^9}'}",
+     "line": "  caf\u00e9   "
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!s:^9}'}",
      "line": "  caf\u00e9   "
@@ -2915,6 +3765,10 @@
      "status": "runs",
      "line": "  caf\u00e9   "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "  caf\u00e9   "
+    },
     "3.13": {
      "status": "runs",
      "line": "  caf\u00e9   "
@@ -2929,6 +3783,11 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{ entry !r }'}",
+     "line": "'old'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{ entry !r }'}",
@@ -2941,6 +3800,10 @@
    "msg": "{repr(entry)}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'old'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'old'"
     },
@@ -2959,6 +3822,11 @@
      "wire": "{f\"{d['a:b']:.2f}\"}",
      "line": "Unknown format code 'f' for object of type 'str'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{d['a:b']:.2f}'}",
+     "line": "Unknown format code 'f' for object of type 'str'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{d['a:b']:.2f}'}",
@@ -2974,6 +3842,10 @@
      "status": "runs",
      "line": "Unknown format code 'f' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'f' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'f' for object of type 'str'"
@@ -2985,6 +3857,11 @@
    "msg": "{(y := 3.5):.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(y := 3.5):.2f}'}",
+     "line": "3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{(y := 3.5):.2f}'}",
      "line": "3.50"
@@ -3004,6 +3881,10 @@
      "status": "runs",
      "line": "3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "3.50"
@@ -3015,6 +3896,11 @@
    "msg": "{x:\"'<10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{x:\"'<10}'''}",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'''{x:\"'<10}'''}",
      "line": "Invalid format specifier '\"'<10' for object of type 'str'"
@@ -3034,6 +3920,10 @@
      "status": "runs",
      "line": "Invalid format specifier '\"'<10' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier '\"'<10' for object of type 'str'"
@@ -3045,6 +3935,11 @@
    "msg": "{x:{w}.{prec}}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}.{prec}}'}",
+     "line": "ca        "
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:{w}.{prec}}'}",
      "line": "ca        "
@@ -3064,6 +3959,10 @@
      "status": "runs",
      "line": "ca        "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "ca        "
+    },
     "3.13": {
      "status": "runs",
      "line": "ca        "
@@ -3077,6 +3976,11 @@
     "3.11": {
      "status": "rewritten",
      "wire": "{f\"{total:{wd['a']}.{prec}f}\"}",
+     "line": "    3.50"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{total:{wd['a']}.{prec}f}'}",
      "line": "    3.50"
     },
     "3.13": {
@@ -3094,6 +3998,10 @@
      "status": "runs",
      "line": "    3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "    3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "    3.50"
@@ -3105,6 +4013,11 @@
    "msg": "{x:{d[\"a:b\"]!r}}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:{d[\"a:b\"]!r}}'}",
+     "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:{d[\"a:b\"]!r}}'}",
      "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
@@ -3124,6 +4037,10 @@
      "status": "runs",
      "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ''colon-key'' for object of type 'str'"
@@ -3138,6 +4055,11 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 2)"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x # c\n!r}'}",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{x # c\n!r}'}",
@@ -3150,6 +4072,11 @@
    "msg": "entry={entry!r} total={total:.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "entry={f'{entry!r}'} total={f'{total:.2f}'}",
+     "line": "entry='old' total=3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "entry={f'{entry!r}'} total={f'{total:.2f}'}",
      "line": "entry='old' total=3.50"
@@ -3169,6 +4096,10 @@
      "status": "runs",
      "line": "entry='old' total=3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "entry='old' total=3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "entry='old' total=3.50"
@@ -3180,6 +4111,10 @@
    "msg": "x={x}, items={items[:2]}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "x=caf\u00e9, items=[10, 20]"
+    },
+    "3.12": {
      "status": "runs",
      "line": "x=caf\u00e9, items=[10, 20]"
     },
@@ -3197,6 +4132,10 @@
      "status": "runs",
      "line": "items[1]=20"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "items[1]=20"
+    },
     "3.13": {
      "status": "runs",
      "line": "items[1]=20"
@@ -3208,6 +4147,11 @@
    "msg": "ok={x} bad={entry!r} later={total:.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "ok={x} bad={f'{entry!r}'} later={f'{total:.2f}'}",
+     "line": "ok=caf\u00e9 bad='old' later=3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "ok={x} bad={f'{entry!r}'} later={f'{total:.2f}'}",
      "line": "ok=caf\u00e9 bad='old' later=3.50"
@@ -3227,6 +4171,10 @@
      "status": "runs",
      "line": "ok=caf\u00e9 bad='old' later=3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "ok=caf\u00e9 bad='old' later=3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "ok=caf\u00e9 bad='old' later=3.50"
@@ -3238,6 +4186,11 @@
    "msg": "{n:,} rows",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{n:,}'} rows",
+     "line": "255 rows"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{n:,}'} rows",
      "line": "255 rows"
@@ -3257,6 +4210,10 @@
      "status": "runs",
      "line": "255 rows"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "255 rows"
+    },
     "3.13": {
      "status": "runs",
      "line": "255 rows"
@@ -3268,6 +4225,11 @@
    "msg": "pct={total/7:.1%}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "pct={f'{total/7:.1%}'}",
+     "line": "pct=50.0%"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "pct={f'{total/7:.1%}'}",
      "line": "pct=50.0%"
@@ -3287,6 +4249,10 @@
      "status": "runs",
      "line": "pct=50.0%"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "pct=50.0%"
+    },
     "3.13": {
      "status": "runs",
      "line": "pct=50.0%"
@@ -3298,6 +4264,11 @@
    "msg": "{x!r} at {dt:%Y-%m-%d}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} at {f'{dt:%Y-%m-%d}'}",
+     "line": "'caf\u00e9' at 2026-11-28"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x!r}'} at {f'{dt:%Y-%m-%d}'}",
      "line": "'caf\u00e9' at 2026-11-28"
@@ -3317,6 +4288,10 @@
      "status": "runs",
      "line": "'caf\u00e9' at 2026-11-28"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9' at 2026-11-28"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9' at 2026-11-28"
@@ -3328,6 +4303,10 @@
    "msg": "{x}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.12": {
      "status": "runs",
      "line": "caf\u00e9"
     },
@@ -3345,6 +4324,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -3356,6 +4339,10 @@
    "msg": "{str(x)}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "caf\u00e9"
+    },
+    "3.12": {
      "status": "runs",
      "line": "caf\u00e9"
     },
@@ -3373,6 +4360,10 @@
      "status": "runs",
      "line": "'caf\\xe9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\\xe9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\\xe9'"
@@ -3384,6 +4375,10 @@
    "msg": "{format(total, '.2f')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "3.50"
+    },
+    "3.12": {
      "status": "runs",
      "line": "3.50"
     },
@@ -3401,6 +4396,10 @@
      "status": "runs",
      "line": "    'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "    'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "    'caf\u00e9'"
@@ -3412,6 +4411,10 @@
    "msg": "{matrix[1:3, 2:4]}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "M[(slice(1, 3, None), slice(2, 4, None))]"
+    },
+    "3.12": {
      "status": "runs",
      "line": "M[(slice(1, 3, None), slice(2, 4, None))]"
     },
@@ -3429,6 +4432,10 @@
      "status": "runs",
      "line": "[20, 30]"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "[20, 30]"
+    },
     "3.13": {
      "status": "runs",
      "line": "[20, 30]"
@@ -3440,6 +4447,10 @@
    "msg": "{d[\"a:b\"]}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "colon-key"
+    },
+    "3.12": {
      "status": "runs",
      "line": "colon-key"
     },
@@ -3457,6 +4468,10 @@
      "status": "runs",
      "line": "{'p': 1}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'p': 1}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'p': 1}"
@@ -3468,6 +4483,10 @@
    "msg": "{x:=1}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "1"
+    },
+    "3.12": {
      "status": "runs",
      "line": "1"
     },
@@ -3485,6 +4504,10 @@
      "status": "runs",
      "line": "L"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "L"
+    },
     "3.13": {
      "status": "runs",
      "line": "L"
@@ -3496,6 +4519,11 @@
    "msg": "{dt:%Y-%m-%d %H:%M:%S}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%Y-%m-%d %H:%M:%S}'}",
+     "line": "2026-11-28 13:45:07"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{dt:%Y-%m-%d %H:%M:%S}'}",
      "line": "2026-11-28 13:45:07"
@@ -3515,6 +4543,10 @@
      "status": "runs",
      "line": "2026-11-28 13:45:07"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "2026-11-28 13:45:07"
+    },
     "3.13": {
      "status": "runs",
      "line": "2026-11-28 13:45:07"
@@ -3526,6 +4558,10 @@
    "msg": "open {entry!r",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "Unbalanced braces in: open {entry!r"
+    },
+    "3.12": {
      "status": "fails",
      "line": "Unbalanced braces in: open {entry!r"
     },
@@ -3543,6 +4579,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -3554,6 +4594,10 @@
    "msg": "{entry):.2f}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid decimal literal (<string>, line 1)"
     },
@@ -3571,6 +4615,10 @@
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
@@ -3582,6 +4630,11 @@
    "msg": "{entry=!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{entry=!r}'}",
+     "line": "entry='old'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{entry=!r}'}",
      "line": "entry='old'"
@@ -3601,6 +4654,10 @@
      "status": "runs",
      "line": "entry='old'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "entry='old'"
+    },
     "3.13": {
      "status": "runs",
      "line": "entry='old'"
@@ -3612,6 +4669,10 @@
    "msg": "{a + !r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -3629,6 +4690,10 @@
      "status": "fails",
      "line": "invalid decimal literal (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid decimal literal (<string>, line 1)"
@@ -3640,6 +4705,10 @@
    "msg": "{if x: y}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -3657,6 +4726,10 @@
      "status": "fails",
      "line": "invalid decimal literal (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid decimal literal (<string>, line 1)"
@@ -3668,6 +4741,10 @@
    "msg": "{lambda x!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -3685,6 +4762,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -3696,6 +4777,10 @@
    "msg": "{a ! b:.2f}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid decimal literal (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid decimal literal (<string>, line 1)"
     },
@@ -3713,6 +4798,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -3724,6 +4813,11 @@
    "msg": "{f\"{x}\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x}\"!r}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{x}\"!r}'}",
      "line": "'caf\u00e9'"
@@ -3743,6 +4837,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -3754,6 +4852,11 @@
    "msg": "{f\"{x:>{w}}\":^20}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:>{w}}\":^20}'}",
+     "line": "           caf\u00e9     "
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{x:>{w}}\":^20}'}",
      "line": "           caf\u00e9     "
@@ -3773,6 +4876,10 @@
      "status": "runs",
      "line": "           caf\u00e9     "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "           caf\u00e9     "
+    },
     "3.13": {
      "status": "runs",
      "line": "           caf\u00e9     "
@@ -3786,6 +4893,11 @@
     "3.11": {
      "status": "fails",
      "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{d[\"a:b\"]}\"!r}'}",
+     "line": "'colon-key'"
     },
     "3.13": {
      "status": "rewritten",
@@ -3802,6 +4914,10 @@
      "status": "fails",
      "line": "f-string: unmatched '[' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'colon-key'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'colon-key'"
@@ -3815,6 +4931,11 @@
     "3.11": {
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f'{x # c\n}'!r}'}",
+     "line": "'caf\u00e9'"
     },
     "3.13": {
      "status": "rewritten",
@@ -3831,6 +4952,10 @@
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -3846,6 +4971,11 @@
      "wire": "{f'''{f\"{'a'}\"!r}'''}",
      "line": "'a'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{'a'}\"!r}'}",
+     "line": "'a'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{f\"{'a'}\"!r}'}",
@@ -3858,6 +4988,10 @@
    "msg": "{repr(f\"{'a'}\")}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'a'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'a'"
     },
@@ -3876,6 +5010,11 @@
      "wire": "{f\"{rf'{x}'!r}\"}",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{rf'{x}'!r}'}",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{rf'{x}'!r}'}",
@@ -3891,6 +5030,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -3902,6 +5045,11 @@
    "msg": "{f\"{x=}\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x=}\"!r}'}",
+     "line": "\"x='caf\u00e9'\""
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{x=}\"!r}'}",
      "line": "\"x='caf\u00e9'\""
@@ -3921,6 +5069,10 @@
      "status": "runs",
      "line": "\"x='caf\u00e9'\""
     },
+    "3.12": {
+     "status": "runs",
+     "line": "\"x='caf\u00e9'\""
+    },
     "3.13": {
      "status": "runs",
      "line": "\"x='caf\u00e9'\""
@@ -3932,6 +5084,11 @@
    "msg": "{f\"{ x }\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{ x }\"!r}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{ x }\"!r}'}",
      "line": "'caf\u00e9'"
@@ -3951,6 +5108,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -3962,6 +5123,11 @@
    "msg": "{f\"{(lambda: 1)()}\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{(lambda: 1)()}\"!r}'}",
+     "line": "'1'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{(lambda: 1)()}\"!r}'}",
      "line": "'1'"
@@ -3981,6 +5147,10 @@
      "status": "runs",
      "line": "'1'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'1'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'1'"
@@ -3994,6 +5164,11 @@
     "3.11": {
      "status": "rewritten",
      "wire": "{f\"{f'''{x}'''!r}\"}",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f'''{x}'''!r}'}",
      "line": "'caf\u00e9'"
     },
     "3.13": {
@@ -4011,6 +5186,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -4025,6 +5204,11 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{'a\\'b'!r}'}",
+     "line": "\"a'b\""
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{'a\\'b'!r}'}",
@@ -4037,6 +5221,10 @@
    "msg": "{repr('a\\'b')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "\"a'b\""
+    },
+    "3.12": {
      "status": "runs",
      "line": "\"a'b\""
     },
@@ -4055,6 +5243,11 @@
      "wire": "{f\"{'''x'y'''!r}\"}",
      "line": "\"x'y\""
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{'''x'y'''!r}'}",
+     "line": "\"x'y\""
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{'''x'y'''!r}'}",
@@ -4070,6 +5263,10 @@
      "status": "runs",
      "line": "\"x'y\""
     },
+    "3.12": {
+     "status": "runs",
+     "line": "\"x'y\""
+    },
     "3.13": {
      "status": "runs",
      "line": "\"x'y\""
@@ -4081,6 +5278,11 @@
    "msg": "{\"\"\"a\"b\"\"\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"\"\"a\"b\"\"\"!r}'}",
+     "line": "'a\"b'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"\"\"a\"b\"\"\"!r}'}",
      "line": "'a\"b'"
@@ -4100,6 +5302,10 @@
      "status": "runs",
      "line": "'a\"b'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'a\"b'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'a\"b'"
@@ -4115,6 +5321,11 @@
      "wire": "{f\"{rb'a:b'!r}\"}",
      "line": "b'a:b'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{rb'a:b'!r}'}",
+     "line": "b'a:b'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{rb'a:b'!r}'}",
@@ -4127,6 +5338,10 @@
    "msg": "{repr(rb'a:b')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "b'a:b'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "b'a:b'"
     },
@@ -4145,6 +5360,11 @@
      "wire": "{f\"{fr'{x}:'!r}\"}",
      "line": "'caf\u00e9:'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{fr'{x}:'!r}'}",
+     "line": "'caf\u00e9:'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{fr'{x}:'!r}'}",
@@ -4157,6 +5377,10 @@
    "msg": "{repr(fr'{x}:')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9:'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'caf\u00e9:'"
     },
@@ -4175,6 +5399,11 @@
      "wire": "{f\"{Rb'x'!r}\"}",
      "line": "b'x'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{Rb'x'!r}'}",
+     "line": "b'x'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{Rb'x'!r}'}",
@@ -4190,6 +5419,10 @@
      "status": "runs",
      "line": "b'x'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "b'x'"
+    },
     "3.13": {
      "status": "runs",
      "line": "b'x'"
@@ -4201,6 +5434,11 @@
    "msg": "{f\"{x!r:{w}}\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x!r:{w}}\"!r}'}",
+     "line": "\"'caf\u00e9'    \""
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{x!r:{w}}\"!r}'}",
      "line": "\"'caf\u00e9'    \""
@@ -4220,6 +5458,10 @@
      "status": "runs",
      "line": "\"'caf\u00e9'    \""
     },
+    "3.12": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'    \""
+    },
     "3.13": {
      "status": "runs",
      "line": "\"'caf\u00e9'    \""
@@ -4231,6 +5473,11 @@
    "msg": "{f\"{x:{w}.{prec}}\":>30}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:{w}.{prec}}\":>30}'}",
+     "line": "                    ca        "
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{x:{w}.{prec}}\":>30}'}",
      "line": "                    ca        "
@@ -4250,6 +5497,10 @@
      "status": "runs",
      "line": "                    ca        "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "                    ca        "
+    },
     "3.13": {
      "status": "runs",
      "line": "                    ca        "
@@ -4261,6 +5512,11 @@
    "msg": "{f\"{{a}}\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{{a}}\"!r}'}",
+     "line": "'{a}'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{{a}}\"!r}'}",
      "line": "'{a}'"
@@ -4280,6 +5536,10 @@
      "status": "runs",
      "line": "'{a}'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'{a}'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'{a}'"
@@ -4293,6 +5553,11 @@
     "3.11": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"\\{x}\"!r}'}",
+     "line": "'\\\\caf\u00e9'"
     },
     "3.13": {
      "status": "rewritten",
@@ -4309,6 +5574,10 @@
      "status": "runs",
      "line": "'\\\\caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'\\\\caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'\\\\caf\u00e9'"
@@ -4320,6 +5589,11 @@
    "msg": "{f\"{items[1:3]}\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{items[1:3]}\"!r}'}",
+     "line": "'[20, 30]'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{items[1:3]}\"!r}'}",
      "line": "'[20, 30]'"
@@ -4339,6 +5613,10 @@
      "status": "runs",
      "line": "'[20, 30]'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'[20, 30]'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'[20, 30]'"
@@ -4352,6 +5630,11 @@
     "3.11": {
      "status": "rewritten",
      "wire": "{f\"{f'{x!r}' + 'c:d'!r}\"}",
+     "line": "\"'caf\u00e9'c:d\""
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f'{x!r}' + 'c:d'!r}'}",
      "line": "\"'caf\u00e9'c:d\""
     },
     "3.13": {
@@ -4369,6 +5652,10 @@
      "status": "runs",
      "line": "\"'caf\u00e9'c:d\""
     },
+    "3.12": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'c:d\""
+    },
     "3.13": {
      "status": "runs",
      "line": "\"'caf\u00e9'c:d\""
@@ -4380,6 +5667,11 @@
    "msg": "{f\"{x:=^9}\"!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:=^9}\"!r}'}",
+     "line": "'==caf\u00e9==='"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{x:=^9}\"!r}'}",
      "line": "'==caf\u00e9==='"
@@ -4399,6 +5691,10 @@
      "status": "runs",
      "line": "'==caf\u00e9==='"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'==caf\u00e9==='"
+    },
     "3.13": {
      "status": "runs",
      "line": "'==caf\u00e9==='"
@@ -4413,6 +5709,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -4424,6 +5724,10 @@
    "msg": "{repr(t'{x}')}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -4442,6 +5746,11 @@
      "wire": "{f'''{f\"{f'{x}'}\"!r}'''}",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{f'{x}'}\"!r}'}",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{f\"{f'{x}'}\"!r}'}",
@@ -4454,6 +5763,10 @@
    "msg": "{repr(f\"{f'{x}'}\")}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'caf\u00e9'"
     },
@@ -4471,6 +5784,11 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{b'\\x00'!r}'}",
+     "line": "b'\\x00'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{b'\\x00'!r}'}",
@@ -4483,6 +5801,10 @@
    "msg": "{repr(b'\\x00')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "b'\\x00'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "b'\\x00'"
     },
@@ -4500,6 +5822,11 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\\\\\"!r}'}",
+     "line": "'a\\\\'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{\"a\\\\\"!r}'}",
@@ -4512,6 +5839,10 @@
    "msg": "{repr(\"a\\\\\")}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'a\\\\'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'a\\\\'"
     },
@@ -4529,6 +5860,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -4543,6 +5878,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1CCFD80>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -4554,6 +5893,11 @@
    "msg": "{(lambda v: v)(f\"{x}\")!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda v: v)(f\"{x}\")!r}'}",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{(lambda v: v)(f\"{x}\")!r}'}",
      "line": "'caf\u00e9'"
@@ -4573,6 +5917,10 @@
      "status": "runs",
      "line": "'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9'"
@@ -4588,6 +5936,11 @@
      "wire": "{f\"\"\"{'''a\nb'''!r}\"\"\"}",
      "line": "'a\\nb'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{'''a\nb'''!r}'}",
+     "line": "'a\\nb'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{'''a\nb'''!r}'}",
@@ -4600,6 +5953,10 @@
    "msg": "{repr('''a\nb''')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'a\\nb'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'a\\nb'"
     },
@@ -4618,6 +5975,11 @@
      "wire": "{f'''{f'{x!r:\"<4}'!r}'''}",
      "line": "\"'caf\u00e9'\""
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f'{x!r:\"<4}'!r}'}",
+     "line": "\"'caf\u00e9'\""
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{f'{x!r:\"<4}'!r}'}",
@@ -4630,6 +5992,10 @@
    "msg": "{repr(f'{x!r:\"<4}')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "\"'caf\u00e9'\""
+    },
+    "3.12": {
      "status": "runs",
      "line": "\"'caf\u00e9'\""
     },
@@ -4648,6 +6014,11 @@
      "wire": "{f'''{f'{x:{\"<\"}10}'!r}'''}",
      "line": "'caf\u00e9      '"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f'{x:{\"<\"}10}'!r}'}",
+     "line": "'caf\u00e9      '"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{f'{x:{\"<\"}10}'!r}'}",
@@ -4660,6 +6031,10 @@
    "msg": "{repr(f'{x:{\"<\"}10}')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9      '"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'caf\u00e9      '"
     },
@@ -4678,6 +6053,11 @@
      "wire": "{f'''{f\"\"\"{x}\n\"\"\"!r}'''}",
      "line": "'caf\u00e9\\n'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"\"\"{x}\n\"\"\"!r}'}",
+     "line": "'caf\u00e9\\n'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{f\"\"\"{x}\n\"\"\"!r}'}",
@@ -4693,6 +6073,10 @@
      "status": "runs",
      "line": "'caf\u00e9\\n'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9\\n'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9\\n'"
@@ -4704,6 +6088,11 @@
    "msg": "{x=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "line": "x='caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=}'}",
      "line": "x='caf\u00e9'"
@@ -4723,6 +6112,10 @@
      "status": "runs",
      "line": "x='caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "x='caf\u00e9'"
@@ -4734,6 +6127,11 @@
    "msg": "{ x = }",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{ x = }'}",
+     "line": " x = 'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{ x = }'}",
      "line": " x = 'caf\u00e9'"
@@ -4753,6 +6151,10 @@
      "status": "runs",
      "line": " x = 'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": " x = 'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": " x = 'caf\u00e9'"
@@ -4764,6 +6166,11 @@
    "msg": "{x=!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r}'}",
+     "line": "x='caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=!r}'}",
      "line": "x='caf\u00e9'"
@@ -4783,6 +6190,10 @@
      "status": "runs",
      "line": "x='caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x='caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "x='caf\u00e9'"
@@ -4794,6 +6205,11 @@
    "msg": "{x=!s}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!s}'}",
+     "line": "x=caf\u00e9"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=!s}'}",
      "line": "x=caf\u00e9"
@@ -4813,6 +6229,10 @@
      "status": "runs",
      "line": "x=caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x=caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "x=caf\u00e9"
@@ -4824,6 +6244,11 @@
    "msg": "{x=!a}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!a}'}",
+     "line": "x='caf\\xe9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=!a}'}",
      "line": "x='caf\\xe9'"
@@ -4843,6 +6268,10 @@
      "status": "runs",
      "line": "x='caf\\xe9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x='caf\\xe9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "x='caf\\xe9'"
@@ -4854,6 +6283,11 @@
    "msg": "stale={entry=!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry=!r}'}",
+     "line": "stale=entry='old'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "stale={f'{entry=!r}'}",
      "line": "stale=entry='old'"
@@ -4873,6 +6307,10 @@
      "status": "runs",
      "line": "stale=entry='old'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "stale=entry='old'"
+    },
     "3.13": {
      "status": "runs",
      "line": "stale=entry='old'"
@@ -4884,6 +6322,11 @@
    "msg": "{total=:.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total=:.2f}'}",
+     "line": "total=3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{total=:.2f}'}",
      "line": "total=3.50"
@@ -4903,6 +6346,10 @@
      "status": "runs",
      "line": "total=3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "total=3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "total=3.50"
@@ -4914,6 +6361,11 @@
    "msg": "{x=:>10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=:>10}'}",
+     "line": "x=      caf\u00e9"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=:>10}'}",
      "line": "x=      caf\u00e9"
@@ -4933,6 +6385,10 @@
      "status": "runs",
      "line": "x=      caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x=      caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "x=      caf\u00e9"
@@ -4944,6 +6400,11 @@
    "msg": "{x=!r:>10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=!r:>10}'}",
+     "line": "x=    'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=!r:>10}'}",
      "line": "x=    'caf\u00e9'"
@@ -4963,6 +6424,10 @@
      "status": "runs",
      "line": "x=    'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x=    'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "x=    'caf\u00e9'"
@@ -4974,6 +6439,11 @@
    "msg": "{len(items)=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{len(items)=}'}",
+     "line": "len(items)=4"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{len(items)=}'}",
      "line": "len(items)=4"
@@ -4993,6 +6463,10 @@
      "status": "runs",
      "line": "len(items)=4"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "len(items)=4"
+    },
     "3.13": {
      "status": "runs",
      "line": "len(items)=4"
@@ -5004,6 +6478,11 @@
    "msg": "{a == b=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a == b=}'}",
+     "line": "a == b=False"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a == b=}'}",
      "line": "a == b=False"
@@ -5023,6 +6502,10 @@
      "status": "runs",
      "line": "a == b=False"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "a == b=False"
+    },
     "3.13": {
      "status": "runs",
      "line": "a == b=False"
@@ -5034,6 +6517,11 @@
    "msg": "{a, b=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a, b=}'}",
+     "line": "a, b=(1, 2)"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a, b=}'}",
      "line": "a, b=(1, 2)"
@@ -5053,6 +6541,10 @@
      "status": "runs",
      "line": "a, b=(1, 2)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "a, b=(1, 2)"
+    },
     "3.13": {
      "status": "runs",
      "line": "a, b=(1, 2)"
@@ -5064,6 +6556,11 @@
    "msg": "{x=:}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=:}'}",
+     "line": "x=caf\u00e9"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=:}'}",
      "line": "x=caf\u00e9"
@@ -5083,6 +6580,10 @@
      "status": "runs",
      "line": "x=caf\u00e9"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x=caf\u00e9"
+    },
     "3.13": {
      "status": "runs",
      "line": "x=caf\u00e9"
@@ -5094,6 +6595,11 @@
    "msg": "{x= !r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x= !r}'}",
+     "line": "x= 'caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x= !r}'}",
      "line": "x= 'caf\u00e9'"
@@ -5113,6 +6619,10 @@
      "status": "runs",
      "line": "x= 'caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x= 'caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "x= 'caf\u00e9'"
@@ -5126,6 +6636,11 @@
     "3.11": {
      "status": "rewritten",
      "wire": "{f\"{d['a:b']=}\"}",
+     "line": "d['a:b']='colon-key'"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{d['a:b']=}'}",
      "line": "d['a:b']='colon-key'"
     },
     "3.13": {
@@ -5143,6 +6658,10 @@
      "status": "runs",
      "line": "d['a:b']='colon-key'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "d['a:b']='colon-key'"
+    },
     "3.13": {
      "status": "runs",
      "line": "d['a:b']='colon-key'"
@@ -5154,6 +6673,11 @@
    "msg": "{ {1: 2}[1]=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{ {1: 2}[1]=}'}",
+     "line": " {1: 2}[1]=2"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{ {1: 2}[1]=}'}",
      "line": " {1: 2}[1]=2"
@@ -5173,6 +6697,10 @@
      "status": "runs",
      "line": " {1: 2}[1]=2"
     },
+    "3.12": {
+     "status": "runs",
+     "line": " {1: 2}[1]=2"
+    },
     "3.13": {
      "status": "runs",
      "line": " {1: 2}[1]=2"
@@ -5184,6 +6712,11 @@
    "msg": "{total % 2=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total % 2=}'}",
+     "line": "total % 2=1.5"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{total % 2=}'}",
      "line": "total % 2=1.5"
@@ -5203,6 +6736,10 @@
      "status": "runs",
      "line": "total % 2=1.5"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "total % 2=1.5"
+    },
     "3.13": {
      "status": "runs",
      "line": "total % 2=1.5"
@@ -5214,6 +6751,11 @@
    "msg": "{match=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match=}'}",
+     "line": "match=<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{match=}'}",
      "line": "match=<re.Match object; span=(0, 2), match='ab'>"
@@ -5233,6 +6775,10 @@
      "status": "runs",
      "line": "match=<re.Match object; span=(0, 2), match='ab'>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "match=<re.Match object; span=(0, 2), match='ab'>"
+    },
     "3.13": {
      "status": "runs",
      "line": "match=<re.Match object; span=(0, 2), match='ab'>"
@@ -5244,6 +6790,11 @@
    "msg": "{x=:{w}}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=:{w}}'}",
+     "line": "x=caf\u00e9      "
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x=:{w}}'}",
      "line": "x=caf\u00e9      "
@@ -5263,6 +6814,10 @@
      "status": "runs",
      "line": "x=caf\u00e9      "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "x=caf\u00e9      "
+    },
     "3.13": {
      "status": "runs",
      "line": "x=caf\u00e9      "
@@ -5274,6 +6829,11 @@
    "msg": "{(y := 3)=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(y := 3)=}'}",
+     "line": "(y := 3)=3"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{(y := 3)=}'}",
      "line": "(y := 3)=3"
@@ -5293,6 +6853,10 @@
      "status": "runs",
      "line": "(y := 3)=3"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "(y := 3)=3"
+    },
     "3.13": {
      "status": "runs",
      "line": "(y := 3)=3"
@@ -5304,6 +6868,10 @@
    "msg": "{a == b}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "False"
+    },
+    "3.12": {
      "status": "runs",
      "line": "False"
     },
@@ -5321,6 +6889,10 @@
      "status": "runs",
      "line": "True"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "True"
+    },
     "3.13": {
      "status": "runs",
      "line": "True"
@@ -5332,6 +6904,10 @@
    "msg": "{a != b}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "True"
+    },
+    "3.12": {
      "status": "runs",
      "line": "True"
     },
@@ -5349,6 +6925,10 @@
      "status": "runs",
      "line": "False"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "False"
+    },
     "3.13": {
      "status": "runs",
      "line": "False"
@@ -5360,6 +6940,10 @@
    "msg": "{y := 5}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "5"
+    },
+    "3.12": {
      "status": "runs",
      "line": "5"
     },
@@ -5377,6 +6961,10 @@
      "status": "runs",
      "line": "{'a': 1}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a': 1}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a': 1}"
@@ -5388,6 +6976,10 @@
    "msg": "{sorted(items, reverse=True)}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "[40, 30, 20, 10]"
+    },
+    "3.12": {
      "status": "runs",
      "line": "[40, 30, 20, 10]"
     },
@@ -5405,6 +6997,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -5419,6 +7015,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -5430,6 +7030,11 @@
    "msg": "{x:=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:=}'}",
+     "line": "'=' alignment not allowed in string format specifier"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:=}'}",
      "line": "'=' alignment not allowed in string format specifier"
@@ -5449,6 +7054,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -5460,6 +7069,11 @@
    "msg": "{\"k\": total}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": total}'}",
      "line": "Invalid format specifier ' total' for object of type 'str'"
@@ -5479,6 +7093,10 @@
      "status": "runs",
      "line": "{'k': 3.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 3.5}"
@@ -5490,6 +7108,11 @@
    "msg": "{'a': 1, 'b': 2}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{'a': 1, 'b': 2}\"}",
+     "line": "Invalid format specifier ' 1, 'b': 2' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f\"{'a': 1, 'b': 2}\"}",
      "line": "Invalid format specifier ' 1, 'b': 2' for object of type 'str'"
@@ -5509,6 +7132,10 @@
      "status": "runs",
      "line": "{'a': 1, 'b': 2}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a': 1, 'b': 2}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a': 1, 'b': 2}"
@@ -5520,6 +7147,11 @@
    "msg": "{1: 'a'}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{1: 'a'}\"}",
+     "line": "Invalid format specifier ' 'a'' for object of type 'int'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f\"{1: 'a'}\"}",
      "line": "Invalid format specifier ' 'a'' for object of type 'int'"
@@ -5539,6 +7171,10 @@
      "status": "runs",
      "line": "Invalid format specifier ' 'a'' for object of type 'int'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ' 'a'' for object of type 'int'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ' 'a'' for object of type 'int'"
@@ -5553,6 +7189,10 @@
      "status": "runs",
      "line": "{1: 'a'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{1: 'a'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{1: 'a'}"
@@ -5564,6 +7204,11 @@
    "msg": "{\"k\":total}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\":total}'}",
+     "line": "Invalid format specifier 'total' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\":total}'}",
      "line": "Invalid format specifier 'total' for object of type 'str'"
@@ -5583,6 +7228,10 @@
      "status": "runs",
      "line": "{'k': 3.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 3.5}"
@@ -5594,6 +7243,11 @@
    "msg": "{k: v}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v}'}",
      "line": "Unknown format code 'v' for object of type 'str'"
@@ -5613,6 +7267,10 @@
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'str'"
@@ -5627,6 +7285,10 @@
      "status": "runs",
      "line": "{'kk': 'vv'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'kk': 'vv'}"
@@ -5638,6 +7300,11 @@
    "msg": "{k: v for k, v in d.items()}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items()}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items()' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v for k, v in d.items()}'}",
      "line": "Invalid format specifier ' v for k, v in d.items()' for object of type 'str'"
@@ -5657,6 +7324,10 @@
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
@@ -5668,6 +7339,11 @@
    "msg": "{\"k\": 5}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 5}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 5}'}",
      "line": "Space not allowed in string format specifier"
@@ -5687,6 +7363,10 @@
      "status": "runs",
      "line": "{'k': 5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 5}"
@@ -5698,6 +7378,11 @@
    "msg": "{k: lambda: 1}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: lambda: 1}'}",
+     "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: lambda: 1}'}",
      "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
@@ -5717,6 +7402,10 @@
      "status": "runs",
      "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ' lambda: 1' for object of type 'str'"
@@ -5731,6 +7420,10 @@
      "status": "runs",
      "line": "{'kk': <function <lambda> at 0x\u2026>}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'kk': <function <lambda> at 0x0000016FC1D3A660>}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'kk': <function <lambda> at 0x\u2026>}"
@@ -5742,6 +7435,10 @@
    "msg": "{**d, \"k\": 1}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -5759,6 +7456,10 @@
      "status": "runs",
      "line": "{'a:b': 'colon-key', 'k': 1}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key', 'k': 1}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a:b': 'colon-key', 'k': 1}"
@@ -5770,6 +7471,11 @@
    "msg": "{\"a\": {\"b\": 1}}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\": {\"b\": 1}}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"a\": {\"b\": 1}}'}",
      "line": "Space not allowed in string format specifier"
@@ -5789,6 +7495,10 @@
      "status": "runs",
      "line": "{'a': {'b': 1}}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a': {'b': 1}}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a': {'b': 1}}"
@@ -5800,6 +7510,11 @@
    "msg": "{x:10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:10}'}",
+     "line": "caf\u00e9      "
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:10}'}",
      "line": "caf\u00e9      "
@@ -5819,6 +7534,10 @@
      "status": "runs",
      "line": "caf\u00e9      "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9      "
@@ -5830,6 +7549,11 @@
    "msg": "{x:{w}}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:{w}}'}",
+     "line": "caf\u00e9      "
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:{w}}'}",
      "line": "caf\u00e9      "
@@ -5849,6 +7573,10 @@
      "status": "runs",
      "line": "caf\u00e9      "
     },
+    "3.12": {
+     "status": "runs",
+     "line": "caf\u00e9      "
+    },
     "3.13": {
      "status": "runs",
      "line": "caf\u00e9      "
@@ -5860,6 +7588,11 @@
    "msg": "{\"k\": total,}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": total,}'}",
+     "line": "Invalid format specifier ' total,' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": total,}'}",
      "line": "Invalid format specifier ' total,' for object of type 'str'"
@@ -5879,6 +7612,10 @@
      "status": "runs",
      "line": "{'k': 3.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 3.5}"
@@ -5890,6 +7627,11 @@
    "msg": "{k: v, j}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v, j}'}",
+     "line": "Invalid format specifier ' v, j' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v, j}'}",
      "line": "Invalid format specifier ' v, j' for object of type 'str'"
@@ -5909,6 +7651,10 @@
      "status": "runs",
      "line": "Invalid format specifier ' v, j' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v, j' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ' v, j' for object of type 'str'"
@@ -5920,6 +7666,11 @@
    "msg": "{match!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match!r}'}",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{match!r}'}",
      "line": "<re.Match object; span=(0, 2), match='ab'>"
@@ -5939,6 +7690,10 @@
      "status": "runs",
      "line": "<re.Match object; span=(0, 2), match='ab'>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<re.Match object; span=(0, 2), match='ab'>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<re.Match object; span=(0, 2), match='ab'>"
@@ -5950,6 +7705,11 @@
    "msg": "{match.group(0)!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{match.group(0)!r}'}",
+     "line": "'ab'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{match.group(0)!r}'}",
      "line": "'ab'"
@@ -5969,6 +7729,10 @@
      "status": "runs",
      "line": "'ab'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'ab'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'ab'"
@@ -5980,6 +7744,11 @@
    "msg": "{case:>5}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{case:>5}'}",
+     "line": "    C"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{case:>5}'}",
      "line": "    C"
@@ -5999,6 +7768,10 @@
      "status": "runs",
      "line": "    C"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "    C"
+    },
     "3.13": {
      "status": "runs",
      "line": "    C"
@@ -6010,6 +7783,11 @@
    "msg": "{matches!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{matches!r}'}",
+     "line": "['m']"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{matches!r}'}",
      "line": "['m']"
@@ -6029,6 +7807,10 @@
      "status": "runs",
      "line": "['m']"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "['m']"
+    },
     "3.13": {
      "status": "runs",
      "line": "['m']"
@@ -6040,6 +7822,11 @@
    "msg": "entry={entry!r} total={total:.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "entry={f'{entry!r}'} total={f'{total:.2f}'}",
+     "line": "entry='old' total=3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "entry={f'{entry!r}'} total={f'{total:.2f}'}",
      "line": "entry='old' total=3.50"
@@ -6059,6 +7846,10 @@
      "status": "runs",
      "line": "entry='old' total=3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "entry='old' total=3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "entry='old' total=3.50"
@@ -6070,6 +7861,11 @@
    "msg": "{a!r} {b!r} {x!r} {total!r} {entry!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a!r}'} {f'{b!r}'} {f'{x!r}'} {f'{total!r}'} {f'{entry!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5 'old'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a!r}'} {f'{b!r}'} {f'{x!r}'} {f'{total!r}'} {f'{entry!r}'}",
      "line": "1 2 'caf\u00e9' 3.5 'old'"
@@ -6090,6 +7886,11 @@
      "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'} {f'{entry!r}'}",
      "line": "1 2 'caf\u00e9' 3.5 'old'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'} {f'{entry!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5 'old'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'} {f'{entry!r}'}",
@@ -6102,6 +7903,11 @@
    "msg": "{a!r} {b!r} {x!r} {total!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a!r}'} {f'{b!r}'} {f'{x!r}'} {f'{total!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a!r}'} {f'{b!r}'} {f'{x!r}'} {f'{total!r}'}",
      "line": "1 2 'caf\u00e9' 3.5"
@@ -6122,6 +7928,11 @@
      "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'}",
      "line": "1 2 'caf\u00e9' 3.5"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'}",
+     "line": "1 2 'caf\u00e9' 3.5"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{repr(a)} {repr(b)} {repr(x)} {f'{total!r}'}",
@@ -6134,6 +7945,10 @@
    "msg": "{x, lambda a}{b: a} {x!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -6151,6 +7966,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -6165,6 +7984,10 @@
      "status": "runs",
      "line": "'caf\u00e9' caf\u00e9<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'caf\u00e9' caf\u00e9<function <lambda> at 0x0000016FC1D6D4E0>"
+    },
     "3.13": {
      "status": "runs",
      "line": "'caf\u00e9' caf\u00e9<function <lambda> at 0x\u2026>"
@@ -6176,6 +7999,11 @@
    "msg": "{dt:%H\\%M}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H\\%M}'}",
+     "line": "13\\45"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{dt:%H\\%M}'}",
      "line": "13\\45"
@@ -6195,6 +8023,10 @@
      "status": "runs",
      "line": "13\\45"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "13\\45"
+    },
     "3.13": {
      "status": "runs",
      "line": "13\\45"
@@ -6206,6 +8038,11 @@
    "msg": "{dt:%H\n%M}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{dt:%H\n%M}'''}",
+     "line": "13\n45"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'''{dt:%H\n%M}'''}",
      "line": "13\n45"
@@ -6225,6 +8062,10 @@
      "status": "runs",
      "line": "13\n45"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "13\n45"
+    },
     "3.13": {
      "status": "runs",
      "line": "13\n45"
@@ -6236,6 +8077,11 @@
    "msg": "{dt:%H\t%M}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{dt:%H\t%M}'}",
+     "line": "13\t45"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{dt:%H\t%M}'}",
      "line": "13\t45"
@@ -6255,6 +8101,10 @@
      "status": "runs",
      "line": "13\t45"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "13\t45"
+    },
     "3.13": {
      "status": "runs",
      "line": "13\t45"
@@ -6266,6 +8116,11 @@
    "msg": "{dt:%H\r%M}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{dt:%H\r%M}'''}",
+     "line": "13\n45"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'''{dt:%H\r%M}'''}",
      "line": "13\n45"
@@ -6285,6 +8140,10 @@
      "status": "runs",
      "line": "13\r45"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "13\r45"
+    },
     "3.13": {
      "status": "runs",
      "line": "13\r45"
@@ -6296,6 +8155,11 @@
    "msg": "{...!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{...!r}'}",
+     "line": "Ellipsis"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{...!r}'}",
      "line": "Ellipsis"
@@ -6315,6 +8179,10 @@
      "status": "runs",
      "line": "Ellipsis"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Ellipsis"
+    },
     "3.13": {
      "status": "runs",
      "line": "Ellipsis"
@@ -6326,6 +8194,11 @@
    "msg": "{x:\"'<10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'''{x:\"'<10}'''}",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'''{x:\"'<10}'''}",
      "line": "Invalid format specifier '\"'<10' for object of type 'str'"
@@ -6345,6 +8218,10 @@
      "status": "runs",
      "line": "Invalid format specifier '\"'<10' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier '\"'<10' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier '\"'<10' for object of type 'str'"
@@ -6356,6 +8233,11 @@
    "msg": "{x:=^10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:=^10}'}",
+     "line": "===caf\u00e9==="
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:=^10}'}",
      "line": "===caf\u00e9==="
@@ -6375,6 +8257,10 @@
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
@@ -6386,6 +8272,10 @@
    "msg": "{x # note!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "'(' was never closed (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "'(' was never closed (<string>, line 1)"
     },
@@ -6403,6 +8293,10 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
@@ -6417,6 +8311,11 @@
      "status": "fails",
      "line": "invalid syntax (<string>, line 2)"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{(x # c\n)!r}'}",
+     "line": "'caf\u00e9'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{(x # c\n)!r}'}",
@@ -6429,6 +8328,10 @@
    "msg": "{repr((x # c\n))}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'caf\u00e9'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'caf\u00e9'"
     },
@@ -6446,6 +8349,10 @@
      "status": "fails",
      "line": "f-string: unmatched '[' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "colon-key"
+    },
     "3.13": {
      "status": "runs",
      "line": "colon-key"
@@ -6459,6 +8366,10 @@
     "3.11": {
      "status": "fails",
      "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.12": {
+     "status": "runs",
+     "line": "colon-key"
     },
     "3.13": {
      "status": "runs",
@@ -6474,6 +8385,10 @@
      "status": "fails",
      "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
@@ -6485,6 +8400,11 @@
    "msg": "{u\"k\": total}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{u\"k\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{u\"k\": total}'}",
      "line": "Invalid format specifier ' total' for object of type 'str'"
@@ -6504,6 +8424,10 @@
      "status": "runs",
      "line": "{'k': 3.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 3.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 3.5}"
@@ -6515,6 +8439,10 @@
    "msg": "{f'{x)}'!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "f-string: unmatched ')' (<string>, line 1)"
     },
@@ -6532,6 +8460,10 @@
      "status": "fails",
      "line": "f-string: invalid syntax (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "f-string: lambda expressions are not allowed without parentheses (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "f-string: lambda expressions are not allowed without parentheses (<string>, line 1)"
@@ -6546,6 +8478,10 @@
      "status": "fails",
      "line": "closing parenthesis ']' does not match opening parenthesis '(' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "closing parenthesis ']' does not match opening parenthesis '(' (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "closing parenthesis ']' does not match opening parenthesis '(' (<string>, line 1)"
@@ -6557,6 +8493,11 @@
    "msg": "{a != b!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a != b!r}'}",
+     "line": "True"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a != b!r}'}",
      "line": "True"
@@ -6576,6 +8517,10 @@
      "status": "runs",
      "line": "True"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "True"
+    },
     "3.13": {
      "status": "runs",
      "line": "True"
@@ -6587,6 +8532,11 @@
    "msg": "{a != b:>5}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a != b:>5}'}",
+     "line": "    1"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a != b:>5}'}",
      "line": "    1"
@@ -6606,6 +8556,10 @@
      "status": "runs",
      "line": "    1"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "    1"
+    },
     "3.13": {
      "status": "runs",
      "line": "    1"
@@ -6617,6 +8571,10 @@
    "msg": "{lambda q, /: a: v}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -6634,6 +8592,10 @@
      "status": "runs",
      "line": "unsupported format string passed to function.__format__"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "unsupported format string passed to function.__format__"
+    },
     "3.13": {
      "status": "runs",
      "line": "unsupported format string passed to function.__format__"
@@ -6648,6 +8610,10 @@
      "status": "runs",
      "line": "{<function <lambda> at 0x\u2026>: 'vv'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{<function <lambda> at 0x0000016FC1D6F560>: 'vv'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{<function <lambda> at 0x\u2026>: 'vv'}"
@@ -6659,6 +8625,10 @@
    "msg": "{lambda a, b: a!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax (<string>, line 1)"
     },
@@ -6676,6 +8646,10 @@
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "<function <lambda> at 0x0000016FC1D6F920>"
+    },
     "3.13": {
      "status": "runs",
      "line": "<function <lambda> at 0x\u2026>"
@@ -6689,6 +8663,11 @@
     "3.11": {
      "status": "rewritten",
      "wire": "{f'''{f\"{x:='^9}\"!r}'''}",
+     "line": "Invalid format specifier '='^9' for object of type 'str'"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:='^9}\"!r}'}",
      "line": "Invalid format specifier '='^9' for object of type 'str'"
     },
     "3.13": {
@@ -6706,6 +8685,10 @@
      "status": "runs",
      "line": "Invalid format specifier '='^9' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier '='^9' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier '='^9' for object of type 'str'"
@@ -6717,6 +8700,11 @@
    "msg": "{y := 1: v}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{y := 1: v}'}",
+     "line": "Invalid format specifier '= 1: v' for object of type 'int'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{y := 1: v}'}",
      "line": "Invalid format specifier '= 1: v' for object of type 'int'"
@@ -6736,6 +8724,10 @@
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'int'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'int'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'int'"
@@ -6747,6 +8739,11 @@
    "msg": "{b\"k\": total}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{b\"k\": total}'}",
+     "line": "unsupported format string passed to bytes.__format__"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{b\"k\": total}'}",
      "line": "unsupported format string passed to bytes.__format__"
@@ -6766,6 +8763,10 @@
      "status": "runs",
      "line": "{b'k': 3.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{b'k': 3.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{b'k': 3.5}"
@@ -6777,6 +8778,11 @@
    "msg": "{\"a\" + k: v}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\" + k: v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"a\" + k: v}'}",
      "line": "Unknown format code 'v' for object of type 'str'"
@@ -6796,6 +8802,10 @@
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'str'"
@@ -6810,6 +8820,10 @@
      "status": "runs",
      "line": "{'akk': 'vv'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'akk': 'vv'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'akk': 'vv'}"
@@ -6821,6 +8835,11 @@
    "msg": "{1.: v}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{1.: v}'}",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{1.: v}'}",
      "line": "Unknown format code 'v' for object of type 'float'"
@@ -6840,6 +8859,10 @@
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'float'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'float'"
@@ -6854,6 +8877,10 @@
      "status": "runs",
      "line": "{1.0: 'vv'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{1.0: 'vv'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{1.0: 'vv'}"
@@ -6865,6 +8892,11 @@
    "msg": "{.5: v}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{.5: v}'}",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{.5: v}'}",
      "line": "Unknown format code 'v' for object of type 'float'"
@@ -6884,6 +8916,10 @@
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'float'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'float'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'float'"
@@ -6898,6 +8934,10 @@
      "status": "runs",
      "line": "{0.5: 'vv'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{0.5: 'vv'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{0.5: 'vv'}"
@@ -6909,6 +8949,11 @@
    "msg": "{\"k\": x . upper()}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x . upper()}'}",
+     "line": "Invalid format specifier ' x . upper()' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": x . upper()}'}",
      "line": "Invalid format specifier ' x . upper()' for object of type 'str'"
@@ -6928,6 +8973,10 @@
      "status": "runs",
      "line": "{'k': 'CAF\u00c9'}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 'CAF\u00c9'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 'CAF\u00c9'}"
@@ -6939,6 +8988,11 @@
    "msg": "{k: v for k, v in d.items() for z in items}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k, v in d.items() for z in items}'}",
+     "line": "Invalid format specifier ' v for k, v in d.items() for z in items' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v for k, v in d.items() for z in items}'}",
      "line": "Invalid format specifier ' v for k, v in d.items() for z in items' for object of type 'str'"
@@ -6958,6 +9012,10 @@
      "status": "runs",
      "line": "name 'items' is not defined"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a:b': 'colon-key'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a:b': 'colon-key'}"
@@ -6969,6 +9027,11 @@
    "msg": "{k: v: w}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v: w}'}",
+     "line": "Invalid format specifier ' v: w' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v: w}'}",
      "line": "Invalid format specifier ' v: w' for object of type 'str'"
@@ -6988,6 +9051,10 @@
      "status": "runs",
      "line": "Invalid format specifier ' v: w' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v: w' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ' v: w' for object of type 'str'"
@@ -6999,6 +9066,11 @@
    "msg": "{\"a\": 1, : 2}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"a\": 1, : 2}'}",
+     "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"a\": 1, : 2}'}",
      "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
@@ -7018,6 +9090,10 @@
      "status": "runs",
      "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ' 1, : 2' for object of type 'str'"
@@ -7029,6 +9105,11 @@
    "msg": "{a, k: v for k, v in d.items()}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{a, k: v for k, v in d.items()}'}",
+     "line": "unsupported format string passed to tuple.__format__"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{a, k: v for k, v in d.items()}'}",
      "line": "unsupported format string passed to tuple.__format__"
@@ -7048,6 +9129,10 @@
      "status": "runs",
      "line": "unsupported format string passed to tuple.__format__"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "unsupported format string passed to tuple.__format__"
+    },
     "3.13": {
      "status": "runs",
      "line": "unsupported format string passed to tuple.__format__"
@@ -7059,6 +9144,11 @@
    "msg": "{total:{w}.2f}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:{w}.2f}'}",
+     "line": "      3.50"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{total:{w}.2f}'}",
      "line": "      3.50"
@@ -7078,6 +9168,10 @@
      "status": "runs",
      "line": "      3.50"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "      3.50"
+    },
     "3.13": {
      "status": "runs",
      "line": "      3.50"
@@ -7089,6 +9183,11 @@
    "msg": "{\"k\": ...}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": ...}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": ...}'}",
      "line": "Format specifier missing precision"
@@ -7108,6 +9207,10 @@
      "status": "runs",
      "line": "{'k': Ellipsis}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': Ellipsis}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': Ellipsis}"
@@ -7119,6 +9222,11 @@
    "msg": "{f\"{{\" + f\"}}\" + x!r}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{{\" + f\"}}\" + x!r}'}",
+     "line": "'{}caf\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{f\"{{\" + f\"}}\" + x!r}'}",
      "line": "'{}caf\u00e9'"
@@ -7138,6 +9246,10 @@
      "status": "runs",
      "line": "'{}caf\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'{}caf\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'{}caf\u00e9'"
@@ -7149,6 +9261,11 @@
    "msg": "{entr\u00e9e=}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e=}'}",
+     "line": "entr\u00e9e='\u00e9'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{entr\u00e9e=}'}",
      "line": "entr\u00e9e='\u00e9'"
@@ -7168,6 +9285,10 @@
      "status": "runs",
      "line": "entr\u00e9e='\u00e9'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "entr\u00e9e='\u00e9'"
+    },
     "3.13": {
      "status": "runs",
      "line": "entr\u00e9e='\u00e9'"
@@ -7179,6 +9300,11 @@
    "msg": "{\"k\": 1.5}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.5}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 1.5}'}",
      "line": "Space not allowed in string format specifier"
@@ -7198,6 +9324,10 @@
      "status": "runs",
      "line": "{'k': 1.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 1.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 1.5}"
@@ -7209,6 +9339,11 @@
    "msg": "{\"k\": x[0].real}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x[0].real}'}",
+     "line": "Invalid format specifier ' x[0].real' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": x[0].real}'}",
      "line": "Invalid format specifier ' x[0].real' for object of type 'str'"
@@ -7228,6 +9363,10 @@
      "status": "runs",
      "line": "'str' object has no attribute 'real'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'str' object has no attribute 'real'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'str' object has no attribute 'real'"
@@ -7242,6 +9381,11 @@
      "status": "rewritten",
      "wire": "{f'{\"k\": 0x1f}'}",
      "line": "Invalid format specifier ' 0x\u2026' for object of type 'str'"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 0x1f}'}",
+     "line": "Invalid format specifier ' 0x1f' for object of type 'str'"
     },
     "3.13": {
      "status": "rewritten",
@@ -7258,6 +9402,10 @@
      "status": "runs",
      "line": "{'k': 31}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 31}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 31}"
@@ -7269,6 +9417,11 @@
    "msg": "{\"k\": 1e3}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1e3}'}",
+     "line": "Invalid format specifier ' 1e3' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 1e3}'}",
      "line": "Invalid format specifier ' 1e3' for object of type 'str'"
@@ -7288,6 +9441,10 @@
      "status": "runs",
      "line": "{'k': 1000.0}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 1000.0}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 1000.0}"
@@ -7299,6 +9456,11 @@
    "msg": "{\"k\": 2j}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 2j}'}",
+     "line": "Unknown format code 'j' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 2j}'}",
      "line": "Unknown format code 'j' for object of type 'str'"
@@ -7318,6 +9480,10 @@
      "status": "runs",
      "line": "{'k': 2j}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 2j}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 2j}"
@@ -7329,6 +9495,11 @@
    "msg": "{\"k\": ...}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": ...}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": ...}'}",
      "line": "Format specifier missing precision"
@@ -7348,6 +9519,10 @@
      "status": "runs",
      "line": "{'k': Ellipsis}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': Ellipsis}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': Ellipsis}"
@@ -7359,6 +9534,11 @@
    "msg": "{\"k\": 08}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 08}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 08}'}",
      "line": "Space not allowed in string format specifier"
@@ -7378,6 +9558,10 @@
      "status": "runs",
      "line": "Space not allowed in string format specifier"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Space not allowed in string format specifier"
+    },
     "3.13": {
      "status": "runs",
      "line": "Space not allowed in string format specifier"
@@ -7389,6 +9573,11 @@
    "msg": "{\"k\": 08.5}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 08.5}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 08.5}'}",
      "line": "Space not allowed in string format specifier"
@@ -7408,6 +9597,10 @@
      "status": "runs",
      "line": "{'k': 8.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 8.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 8.5}"
@@ -7419,6 +9612,11 @@
    "msg": "{\"k\": .08}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": .08}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": .08}'}",
      "line": "Space not allowed in string format specifier"
@@ -7438,6 +9636,10 @@
      "status": "runs",
      "line": "{'k': 0.08}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 0.08}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 0.08}"
@@ -7449,6 +9651,11 @@
    "msg": "{\"k\": x.5}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x.5}'}",
+     "line": "Invalid format specifier ' x.5' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": x.5}'}",
      "line": "Invalid format specifier ' x.5' for object of type 'str'"
@@ -7468,6 +9675,10 @@
      "status": "runs",
      "line": "Invalid format specifier ' x.5' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ' x.5' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ' x.5' for object of type 'str'"
@@ -7481,6 +9692,11 @@
     "3.11": {
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"\\{'\"'}\"!r}'}",
+     "line": "'\\\\\"'"
     },
     "3.13": {
      "status": "rewritten",
@@ -7497,6 +9713,10 @@
      "status": "fails",
      "line": "unterminated string literal (detected at line 1) (<string>, line 1)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "'\\\\\"'"
+    },
     "3.13": {
      "status": "runs",
      "line": "'\\\\\"'"
@@ -7512,6 +9732,11 @@
      "wire": "{f\"\"\"{f'''{f\"{{\"}}}'''!r}\"\"\"}",
      "line": "'{}'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f'''{f\"{{\"}}}'''!r}'}",
+     "line": "'{}'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{f'''{f\"{{\"}}}'''!r}'}",
@@ -7524,6 +9749,10 @@
    "msg": "{repr(f'''{f\"{{\"}}}''')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "'{}'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "'{}'"
     },
@@ -7542,6 +9771,11 @@
      "wire": "{f'''{f\"{x:{'}' + '{'}}\"!r}'''}",
      "line": "Invalid format specifier '}{' for object of type 'str'"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{x:{'}' + '{'}}\"!r}'}",
+     "line": "Invalid format specifier '}{' for object of type 'str'"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{f\"{x:{'}' + '{'}}\"!r}'}",
@@ -7554,6 +9788,10 @@
    "msg": "{repr(f\"{x:{'}' + '{'}}\")}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "Invalid format specifier '}{' for object of type 'str'"
+    },
+    "3.12": {
      "status": "runs",
      "line": "Invalid format specifier '}{' for object of type 'str'"
     },
@@ -7571,6 +9809,10 @@
      "status": "fails",
      "line": "f-string: unmatched ')' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "f-string: unmatched ')' (<string>, line 1)"
@@ -7582,6 +9824,10 @@
    "msg": "{f\"{x:{)}}\"!r}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "f-string: unmatched ')' (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "f-string: unmatched ')' (<string>, line 1)"
     },
@@ -7599,6 +9845,10 @@
      "status": "fails",
      "line": "f-string: expecting '}' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "closing parenthesis ')' does not match opening parenthesis '{' (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "closing parenthesis ')' does not match opening parenthesis '{' (<string>, line 1)"
@@ -7610,6 +9860,11 @@
    "msg": "{\"k\": 1.}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 1.}'}",
      "line": "Format specifier missing precision"
@@ -7629,6 +9884,10 @@
      "status": "runs",
      "line": "{'k': 1.0}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 1.0}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 1.0}"
@@ -7640,6 +9899,11 @@
    "msg": "{\"k\": 1.e3}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.e3}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 1.e3}'}",
      "line": "Format specifier missing precision"
@@ -7659,6 +9923,10 @@
      "status": "runs",
      "line": "{'k': 1000.0}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 1000.0}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 1000.0}"
@@ -7670,6 +9938,11 @@
    "msg": "{\"k\": 1.5.real}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.5.real}'}",
+     "line": "Invalid format specifier ' 1.5.real' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 1.5.real}'}",
      "line": "Invalid format specifier ' 1.5.real' for object of type 'str'"
@@ -7689,6 +9962,10 @@
      "status": "runs",
      "line": "{'k': 1.5}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 1.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 1.5}"
@@ -7700,6 +9977,11 @@
    "msg": "{\"k\": 1..real}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1..real}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 1..real}'}",
      "line": "Format specifier missing precision"
@@ -7719,6 +10001,10 @@
      "status": "runs",
      "line": "{'k': 1.0}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 1.0}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 1.0}"
@@ -7730,6 +10016,11 @@
    "msg": "{\"k\": 1.real}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1.real}'}",
+     "line": "Format specifier missing precision"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 1.real}'}",
      "line": "Format specifier missing precision"
@@ -7749,6 +10040,10 @@
      "status": "runs",
      "line": "Format specifier missing precision"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Format specifier missing precision"
+    },
     "3.13": {
      "status": "runs",
      "line": "Format specifier missing precision"
@@ -7760,6 +10055,11 @@
    "msg": "{\"k\": 1 .real}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 1 .real}'}",
+     "line": "Invalid format specifier ' 1 .real' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 1 .real}'}",
      "line": "Invalid format specifier ' 1 .real' for object of type 'str'"
@@ -7779,6 +10079,10 @@
      "status": "runs",
      "line": "{'k': 1}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 1}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 1}"
@@ -7790,6 +10094,11 @@
    "msg": "{\"k\": x1.real}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": x1.real}'}",
+     "line": "Invalid format specifier ' x1.real' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": x1.real}'}",
      "line": "Invalid format specifier ' x1.real' for object of type 'str'"
@@ -7809,6 +10118,10 @@
      "status": "runs",
      "line": "name 'x1' is not defined"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "name 'x1' is not defined"
+    },
     "3.13": {
      "status": "runs",
      "line": "name 'x1' is not defined"
@@ -7820,6 +10133,11 @@
    "msg": "{\"k\": 2j.real}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 2j.real}'}",
+     "line": "Invalid format specifier ' 2j.real' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{\"k\": 2j.real}'}",
      "line": "Invalid format specifier ' 2j.real' for object of type 'str'"
@@ -7839,6 +10157,10 @@
      "status": "runs",
      "line": "{'k': 0.0}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 0.0}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 0.0}"
@@ -7853,6 +10175,11 @@
      "status": "rewritten",
      "wire": "{f'{\"k\": 0x1f.real}'}",
      "line": "Invalid format specifier ' 0x\u2026.real' for object of type 'str'"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{\"k\": 0x1f.real}'}",
+     "line": "Invalid format specifier ' 0x1f.real' for object of type 'str'"
     },
     "3.13": {
      "status": "rewritten",
@@ -7869,6 +10196,10 @@
      "status": "runs",
      "line": "{'k': 31}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'k': 31}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'k': 31}"
@@ -7880,6 +10211,11 @@
    "msg": "{k: v, j: w}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v, j: w}'}",
+     "line": "Invalid format specifier ' v, j: w' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v, j: w}'}",
      "line": "Invalid format specifier ' v, j: w' for object of type 'str'"
@@ -7899,6 +10235,10 @@
      "status": "runs",
      "line": "{'kk': 'vv', 'jj': 10}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'kk': 'vv', 'jj': 10}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'kk': 'vv', 'jj': 10}"
@@ -7910,6 +10250,11 @@
    "msg": "{k:v,j:w}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k:v,j:w}'}",
+     "line": "Invalid format specifier 'v,j:w' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k:v,j:w}'}",
      "line": "Invalid format specifier 'v,j:w' for object of type 'str'"
@@ -7929,6 +10274,10 @@
      "status": "runs",
      "line": "{'kk': 'vv', 'jj': 10}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'kk': 'vv', 'jj': 10}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'kk': 'vv', 'jj': 10}"
@@ -7942,6 +10291,11 @@
     "3.11": {
      "status": "fails",
      "line": "f-string: unmatched '[' (<string>, line 1)"
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{f\"{d[\"a:b\"]}\": total}'}",
+     "line": "Invalid format specifier ' total' for object of type 'str'"
     },
     "3.13": {
      "status": "rewritten",
@@ -7958,6 +10312,10 @@
      "status": "fails",
      "line": "f-string: unmatched '[' (<string>, line 1)"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'colon-key': 3.5}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'colon-key': 3.5}"
@@ -7969,6 +10327,10 @@
    "msg": "{t\"{d[\"a:b\"]}\": total}",
    "expect": {
     "3.11": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    },
+    "3.12": {
      "status": "fails",
      "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
     },
@@ -7986,6 +10348,10 @@
      "status": "fails",
      "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
     },
+    "3.12": {
+     "status": "fails",
+     "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
+    },
     "3.13": {
      "status": "fails",
      "line": "invalid syntax. Perhaps you forgot a comma? (<string>, line 1)"
@@ -7997,6 +10363,11 @@
    "msg": "{k: v for k in d}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k: v for k in d}'}",
+     "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k: v for k in d}'}",
      "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
@@ -8016,6 +10387,10 @@
      "status": "runs",
      "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ' v for k in d' for object of type 'str'"
@@ -8030,6 +10405,10 @@
      "status": "runs",
      "line": "name 'v' is not defined"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'a:b': 'vv'}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'a:b': 'vv'}"
@@ -8041,6 +10420,11 @@
    "msg": "{k:v}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k:v}'}",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k:v}'}",
      "line": "Unknown format code 'v' for object of type 'str'"
@@ -8060,6 +10444,10 @@
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'v' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'v' for object of type 'str'"
@@ -8071,6 +10459,11 @@
    "msg": "{1:'a'}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{1:'a'}\"}",
+     "line": "Invalid format specifier ''a'' for object of type 'int'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f\"{1:'a'}\"}",
      "line": "Invalid format specifier ''a'' for object of type 'int'"
@@ -8090,6 +10483,10 @@
      "status": "runs",
      "line": "Invalid format specifier ''a'' for object of type 'int'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier ''a'' for object of type 'int'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier ''a'' for object of type 'int'"
@@ -8101,6 +10498,11 @@
    "msg": "{x:d}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x:d}'}",
+     "line": "Unknown format code 'd' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x:d}'}",
      "line": "Unknown format code 'd' for object of type 'str'"
@@ -8120,6 +10522,10 @@
      "status": "runs",
      "line": "Unknown format code 'd' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Unknown format code 'd' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Unknown format code 'd' for object of type 'str'"
@@ -8131,6 +10537,11 @@
    "msg": "{x: 10}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x: 10}'}",
+     "line": "Space not allowed in string format specifier"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{x: 10}'}",
      "line": "Space not allowed in string format specifier"
@@ -8150,6 +10561,10 @@
      "status": "runs",
      "line": "Space not allowed in string format specifier"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Space not allowed in string format specifier"
+    },
     "3.13": {
      "status": "runs",
      "line": "Space not allowed in string format specifier"
@@ -8164,6 +10579,10 @@
      "status": "runs",
      "line": "{'caf\u00e9': 10}"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "{'caf\u00e9': 10}"
+    },
     "3.13": {
      "status": "runs",
      "line": "{'caf\u00e9': 10}"
@@ -8175,6 +10594,11 @@
    "msg": "{k:\tv}",
    "expect": {
     "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{k:\tv}'}",
+     "line": "Invalid format specifier '\tv' for object of type 'str'"
+    },
+    "3.12": {
      "status": "rewritten",
      "wire": "{f'{k:\tv}'}",
      "line": "Invalid format specifier '\tv' for object of type 'str'"
@@ -8194,6 +10618,10 @@
      "status": "runs",
      "line": "Invalid format specifier '\tv' for object of type 'str'"
     },
+    "3.12": {
+     "status": "runs",
+     "line": "Invalid format specifier '\tv' for object of type 'str'"
+    },
     "3.13": {
      "status": "runs",
      "line": "Invalid format specifier '\tv' for object of type 'str'"
@@ -8205,6 +10633,10 @@
    "msg": "{ {k:\tv} }",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "{'kk': 'vv'}"
+    },
+    "3.12": {
      "status": "runs",
      "line": "{'kk': 'vv'}"
     },
@@ -8223,6 +10655,11 @@
      "wire": "{f'{x: >10}'}",
      "line": "      caf\u00e9"
     },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x: >10}'}",
+     "line": "      caf\u00e9"
+    },
     "3.13": {
      "status": "rewritten",
      "wire": "{f'{x: >10}'}",
@@ -8235,6 +10672,10 @@
    "msg": "{format(x, ' >10')}",
    "expect": {
     "3.11": {
+     "status": "runs",
+     "line": "      caf\u00e9"
+    },
+    "3.12": {
      "status": "runs",
      "line": "      caf\u00e9"
     },

@@ -60,7 +60,7 @@ import {
   quotesAdapterStderrLine
 } from './launch/proxy-failure-diagnostics.js';
 import type { AnchorResolution } from './breakpoints/anchor-resolution.js';
-import { LogMessageCheckers } from './log-message-checkers.js';
+import { LogMessageCheckers, unavailableChecker } from './log-message-checkers.js';
 import { checkLogpoints, clearLogMessageCheck, type LogpointCheckNote } from './breakpoints/logpoint-checks.js';
 import {
   applyBoundLocation,
@@ -582,10 +582,11 @@ export abstract class SessionManagerCore extends EventEmitter {
     this.fileSystem.ensureDirSync(this.logDirBase);
     this.logMessageCheckers = new LogMessageCheckers({
       logger: this.logger,
-      watch: (sessionId, listener) => this.onSessionStateChange(sessionId, listener),
+      // The run is the tree's: it lasts while the root or any descendant is being debugged.
+      watch: (sessionId, listener) => this.onSubtreeStateChange(sessionId, listener),
       runEnded: (sessionId) => {
         const session = this.sessionStore.get(sessionId);
-        return !session || isTerminalSessionState(session.state);
+        return !session || [session, ...this.descendantsDeepestFirst(sessionId)].every((s) => isTerminalSessionState(s.state));
       }
     });
     this.logger.info(`[SessionManager] Initialized. Session logs will be stored in: ${this.logDirBase}`);
@@ -1774,19 +1775,32 @@ export abstract class SessionManagerCore extends EventEmitter {
   /**
    * The logpoint checker for `session`'s current run (issue #1334): its
    * root's, with the child's report for an adopted child, and whether that
-   * run still lasts. Undefined when no run of the root is under way.
+   * run still lasts. Undefined only for a root that has no run because it has
+   * not started or its run is over: its next launch checks its logpoints and
+   * says so in its answer. Every other session gets a handle — one with no
+   * checker behind it when there is none to ask, which answers why, so the
+   * policy's verdict is "not checked" with the reason and never nothing.
    */
   protected logpointCheckerOf(session: ManagedSession): { checker: LogMessageChecker; isCurrent: () => boolean } | undefined {
     const root = this.rootOf(session);
-    if (session.parentSessionId !== undefined && session.childReport === undefined) {
-      return undefined;
+    const isChild = session.parentSessionId !== undefined;
+    const checkers = this.logMessageCheckers;
+    const generation = checkers.currentGeneration(root.id);
+    if (generation === undefined) {
+      if (!isChild && (session.state === SessionState.CREATED || isTerminalSessionState(session.state))) {
+        return undefined;
+      }
+      return {
+        checker: unavailableChecker(checkers.endedBecause(root.id) ?? 'no run of this session is under way to check it on'),
+        isCurrent: () => checkers.currentGeneration(root.id) === undefined
+      };
     }
-    const generation = this.logMessageCheckers.currentGeneration(root.id);
-    const checker = this.logMessageCheckers.checkerFor(root.id, session.parentSessionId !== undefined ? session.childReport : undefined);
-    if (generation === undefined || checker === undefined) {
-      return undefined;
+    const isCurrent = (): boolean => checkers.currentGeneration(root.id) === generation;
+    if (isChild && session.childReport === undefined) {
+      return { checker: unavailableChecker("the child's report was not kept, so the interpreter it runs on is not known"), isCurrent };
     }
-    return { checker, isCurrent: () => this.logMessageCheckers.currentGeneration(root.id) === generation };
+    const checker = checkers.checkerFor(root.id, isChild ? session.childReport : undefined);
+    return { checker: checker ?? unavailableChecker('the run ended while it was being checked'), isCurrent };
   }
 
   /**
@@ -1912,6 +1926,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       } catch {
         childPolicy = undefined;
       }
+      // A child always gets a handle (logpointCheckerOf): with no checker to ask, it answers why.
       const checking = childPolicy?.validateLogMessage ? this.logpointCheckerOf(adopted) : undefined;
       if (checking) {
         await checkLogpoints(

@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PYTHON_LOGPOINT_CHECKER } from '@debugmcp/shared';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
@@ -45,6 +45,7 @@ const FIXTURE = [
   'def main():',
   '    mode = sys.argv[1] if len(sys.argv) > 1 else "plain"',
   '    if mode == "wait":',
+  '        print("LOGPOINT_FIXTURE_READY", flush=True)',
   '        deadline = time.time() + 60',
   '        while not os.path.exists(sys.argv[2]) and time.time() < deadline:',
   '            time.sleep(0.05)',
@@ -114,6 +115,64 @@ function alive(pid: number): boolean {
   }
 }
 
+/** Every process a test here started, killed after each test if it still runs. */
+const started: ChildProcess[] = [];
+
+/** A port the kernel just handed out (it can be taken again before debugpy binds it: startListeningTarget retries). */
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      server.close(() => (typeof address === 'object' && address ? resolve(address.port) : reject(new Error('no free port'))));
+    });
+  });
+}
+
+const PORT_IN_USE = /Address already in use|EADDRINUSE|10048/i;
+
+/**
+ * The fixture under `python -m debugpy --listen`, once its READY line is out:
+ * debugpy runs the script only after its listener is up. Not a TCP probe of
+ * the port: a connect with no DAP session behind it ends the adapter's
+ * listening on Linux (docs/python/spike-notes-subprocess.md), so the attach
+ * after it found nothing there. A port taken between freePort() and debugpy's
+ * bind is retried, as python-subprocess-attach.test.ts does (ed7373cb).
+ */
+async function startListeningTarget(command: string, script: string, go: string): Promise<{ port: number }> {
+  for (let attempt = 1; ; attempt++) {
+    const port = await freePort();
+    const target = spawn(command, ['-m', 'debugpy', '--listen', `127.0.0.1:${port}`, script, 'wait', go], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    started.push(target);
+    let output = '';
+    const ready = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), 30_000);
+      const onData = (chunk: Buffer): void => {
+        output += chunk.toString();
+        if (output.includes('LOGPOINT_FIXTURE_READY')) {
+          clearTimeout(timer);
+          resolve(true);
+        }
+      };
+      target.stdout!.on('data', onData);
+      target.stderr!.on('data', onData);
+      target.once('exit', () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+    });
+    if (ready) return { port };
+    target.kill();
+    if (attempt >= 4 || !PORT_IN_USE.test(output)) {
+      throw new Error(`the debugpy target did not come up (attempt ${attempt}): ${output.slice(-2000)}`);
+    }
+  }
+}
+
 async function until(predicate: () => boolean, ms: number): Promise<boolean> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -128,7 +187,6 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
   let scratch: string;
   let trace: string;
   let fixture: string;
-  const started: ChildProcess[] = [];
 
   async function open(name: string): Promise<StdioClientHandle> {
     scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-logpoint-paths-'));
@@ -294,22 +352,8 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
   it('an attach is not checked, before or after it: sent as written, each answer says why', async () => {
     const s = await open('logpoint-identity-attach');
     await s.call('set_breakpoint', { file: fixture, line: LP_A, logMessage: '{x!r}' });
-    let port = 0;
-    for (let candidate = 6210; candidate <= 6239 && port === 0; candidate++) {
-      const free = await new Promise<boolean>((resolve) => {
-        const probe = net.createServer().once('error', () => resolve(false)).listen(candidate, '127.0.0.1', () => probe.close(() => resolve(true)));
-      });
-      if (free) port = candidate;
-    }
-    expect(port).toBeGreaterThan(0);
     const go = path.join(scratch, 'go');
-    const target = spawn(python!.command, ['-m', 'debugpy', '--listen', `127.0.0.1:${port}`, fixture, 'wait', go], { stdio: 'ignore', windowsHide: true });
-    started.push(target);
-    const listening = await until(() => {
-      const probe = spawnSync(process.execPath, ['-e', `require('net').connect(${port}, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))`], { timeout: 5_000 });
-      return probe.status === 0;
-    }, 20_000);
-    expect(listening).toBe(true);
+    const { port } = await startListeningTarget(python!.command, fixture, go);
 
     const attached = await s.call<Answer>('attach_to_process', { host: '127.0.0.1', port });
     expect(attached.success, JSON.stringify(attached)).toBe(true);

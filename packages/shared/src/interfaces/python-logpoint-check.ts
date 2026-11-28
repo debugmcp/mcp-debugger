@@ -45,14 +45,68 @@ and ast.parse(), and formats pydevd's constant %-template with every element equ
              untouched parts are unchanged.
   fails      it cannot run for any values, and no such form was found: sent as written.
   unchecked  a bound declined it, or this process could not finish the check (recursion,
-             memory): sent as written. A limit of this process is never a verdict on the text.
+             memory, a hook): sent as written. A limit of this process is never a verdict on the text.
+
+This process is a sibling of the program on the same interpreter binary, not the program: what
+a process can set for itself, the program may have set otherwise. So every setting CPython's
+compiler and tokenizer consult that a process can change is put in its most permissive state
+here, and a compile failure seen here is one in every process; where that cannot be done, the
+failure is declined ("unchecked"), never a verdict. (Read in the 3.11, 3.12 and 3.13 sources.)
+
+  integer digit limit    -X int_max_str_digits, PYTHONINTMAXSTRDIGITS, sys.set_int_max_str_digits:
+                         a longer decimal literal is a SyntaxError (Parser/pegen.c,
+                         _PyPegen_number_token). Lifted: sys.set_int_max_str_digits(0).
+  warnings filters       -W, PYTHONWARNINGS, warnings.simplefilter: under "error" a warning the
+                         compiler or tokenizer emits becomes a SyntaxError (Python/compile.c
+                         compiler_warn; Parser/tokenizer.c, 3.13 Parser/tokenizer/helpers.c
+                         parser_warn and the invalid-escape warning; Parser/string_parser.c).
+                         Ignored around every compile, parse and tokenize (_permissive).
+  recursion limit        3.11 compiles to sys.getrecursionlimit() * 3 less the caller's depth
+                         (Python/symtable.c, Python/ast_opt.c), 3.12+ to the C recursion budget
+                         left: a RecursionError, never a verdict (Decline). The parser's own
+                         stack (Parser/parser.c MAXSTACK) and nesting limits are build constants.
+  audit hooks            sys.addaudithook: compile() raises the "compile" event first
+                         (Parser/peg_api.c), and a hook may raise anything. A SyntaxError or
+                         ValueError counts only when compile() itself raised it (_from_compile).
+  unicodedata            a named escape (backslash, N, a name in braces) and a non-ASCII name
+                         need the module (Objects/unicodeobject.c, Parser/pegen.c); a failed
+                         import makes the escape a SyntaxError. Imported from the standard
+                         library at start, the working directory left out, and the escape
+                         primed once; when that fails every check declines.
+  future imports         compile() inherits the caller's; dont_inherit here, and pydevd's eval
+                         at a hit (pydevd.py, no __future__ import) inherits none either.
+  optimization level     -O only folds __debug__ (Python/ast_opt.c); no compile fails by it.
+  memory                 MemoryError, never a verdict (Decline).
+
+The other way round stays advisory: a program that lowered the digit limit, turned warnings
+into errors, has another recursion depth or hooks, or a child started with other interpreter
+flags, can fail at a hit on a message that compiles here.
 """
-import ast
-import json
-import os
-import re
 import sys
-import warnings
+
+# The standard library first: "-c" puts the working directory (the program's) first on the path,
+# where a file named like a module this check or the compiler imports would shadow it.
+_cwd_entries = sys.path[:1] if sys.path[:1] == [""] else []
+del sys.path[:len(_cwd_entries)]
+try:
+    import ast
+    import io
+    import json
+    import os
+    import re
+    import tokenize
+    import warnings
+    try:
+        import unicodedata  # noqa: F401  the compiler's: \N{...} escapes, non-ASCII names
+        compile(r'"\N{BULLET}"', "<string>", "eval", dont_inherit=True)  # loads the name table once
+        SETUP_ERROR = None
+    except Exception as e:  # noqa: BLE001
+        SETUP_ERROR = "the compiler's unicodedata module could not be loaded here (%s)" % type(e).__name__
+finally:
+    sys.path[:0] = _cwd_entries
+
+if hasattr(sys, "set_int_max_str_digits"):
+    sys.set_int_max_str_digits(0)
 
 MAX_MESSAGE = 4096
 # A %-directive's width or precision is formatted only up to 4 digits, and the widths and
@@ -84,30 +138,44 @@ except Exception as e:  # noqa: BLE001  every check answers "unchecked"
     IMPORT_ERROR = "%s: %s" % (type(e).__name__, str(e)[:200])
 
 
-def _syntax_error(src):
-    """None when src compiles as an expression; the SyntaxError or ValueError compile() raises
-    for it otherwise (what debugpy logs at every hit). Anything else is this process's limit."""
+class _permissive(warnings.catch_warnings):
+    """Every warning ignored: under an "error" filter the compiler turns one into a SyntaxError."""
+
+    def __enter__(self):
+        entered = super().__enter__()
+        warnings.simplefilter("ignore")
+        return entered
+
+
+def _from_compile(e):
+    """Whether compile() itself raised e: no Python frame ran below the call (an audit hook's
+    would be on the traceback)."""
+    return e.__traceback__ is None or e.__traceback__.tb_next is None
+
+
+def _compile(src, flags):
+    """compile(src) as an expression; None for a SyntaxError or ValueError of the text, which is
+    returned with the result. Decline on anything else: a limit or a hook of this process."""
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            compile(src, "<string>", "eval")
-        return None
+        with _permissive():
+            return compile(src, "<string>", "eval", flags, dont_inherit=True), None
     except (SyntaxError, ValueError) as e:
-        return e
+        if not _from_compile(e):
+            raise Decline("something in this process raised %s while compiling (an audit hook?)" % type(e).__name__)
+        return None, e
     except Exception as e:  # noqa: BLE001  RecursionError, MemoryError, ...: not a property of the text
         raise Decline("the check could not compile it here (%s)" % type(e).__name__)
 
 
+def _syntax_error(src):
+    """None when src compiles as an expression; the SyntaxError or ValueError compile() raises
+    for it otherwise (what debugpy logs at every hit, in every process)."""
+    return _compile(src, 0)[1]
+
+
 def _tree(src):
-    """ast.parse(src, mode="eval"), or None when it is a syntax error; Decline on anything else."""
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            return ast.parse(src, mode="eval")
-    except (SyntaxError, ValueError):
-        return None
-    except Exception as e:  # noqa: BLE001
-        raise Decline("the check could not parse it here (%s)" % type(e).__name__)
+    """The expression's AST (ast.parse(src, mode="eval")), or None when it is a syntax error."""
+    return _compile(src, ast.PyCF_ONLY_AST)[0]
 
 
 class _Counting:
@@ -200,14 +268,42 @@ def assigns(tree):
                    if isinstance(x, ast.NamedExpr) and isinstance(x.target, ast.Name)})
 
 
+_FSTRING_START = getattr(tokenize, "FSTRING_START", None)  # 3.12+: an f-string is several tokens
+_FSTRING_END = getattr(tokenize, "FSTRING_END", None)
+_LAYOUT = {tokenize.NEWLINE, tokenize.NL, tokenize.ENDMARKER, tokenize.INDENT, tokenize.DEDENT}
+
+
+def _whole_literal(src):
+    """Whether the tokenizer reads src as one string literal and nothing else. A group that holds
+    the delimiter can end the f-string early and go on as another literal joined to it, or as
+    a comment that hides the rest of the group (f"{{" f"{y + '}}'}" on 3.12+)."""
+    try:
+        with _permissive():
+            tokens = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    except (tokenize.TokenError, SyntaxError):
+        return False
+    except Exception as e:  # noqa: BLE001  3.12's tokenize module raises SystemError on some f-strings it compiles
+        raise Decline("the tokenizer failed here (%s)" % type(e).__name__)
+    depth = top = 0
+    for tok in tokens:
+        if _FSTRING_START is not None and tok.type == _FSTRING_START:
+            top += depth == 0
+            depth += 1
+        elif _FSTRING_END is not None and tok.type == _FSTRING_END:
+            depth -= 1
+        elif depth == 0 and tok.type not in _LAYOUT:
+            top += 1
+    return top == 1
+
+
 def field_form(raw):
-    """f<q>{raw}<q>: the same field as an f-string, when CPython reads it as exactly one field."""
+    """f<q>{raw}<q>: the same field as an f-string, when CPython reads it as exactly one field.
+    Each delimiter is tried on every version: whether the group can hold it (an escaped quote in
+    a format spec, a single quote in a triple-quoted literal) is the tokenizer's to say."""
     for q in ("'", '"', "'''", '"""'):
-        if sys.version_info < (3, 12) and q in raw:
-            continue  # before PEP 701 the field sits inside one string literal: it cannot hold the delimiter
         src = "f" + q + "{" + raw + "}" + q
         tree = _tree(src)
-        if tree is None or _syntax_error(src) is not None:
+        if tree is None or _syntax_error(src) is not None or not _whole_literal(src):
             continue
         vals = tree.body.values if isinstance(tree.body, ast.JoinedStr) else None
         if vals and isinstance(vals[-1], ast.FormattedValue) and all(
@@ -225,6 +321,8 @@ def _fails(why, **extra):
 def check(m):
     if conv is None:
         return {"status": "unchecked", "cause": "debugpy's conversion could not be imported (%s)" % IMPORT_ERROR}
+    if SETUP_ERROR is not None:
+        return {"status": "unchecked", "cause": SETUP_ERROR}
     if len(m) > MAX_MESSAGE:
         return {"status": "unchecked", "cause": "the message is longer than %d characters" % MAX_MESSAGE}
     try:
@@ -248,7 +346,10 @@ def check(m):
                     group_tree = _tree(conv("{" + v + "}"))
                     if group_tree is None or not assigns(group_tree):
                         continue
-                    f = field_form(v)
+                    try:
+                        f = field_form(v)
+                    except Decline:
+                        continue  # the reading is a remark: one that cannot be established is left out
                     if f is not None and _tree(f).body.values[-1].format_spec is not None:
                         readings[v] = "{" + f + "}"
                 if readings:
@@ -429,11 +530,17 @@ function causeOf(value: unknown): CheckerCause | undefined {
     : undefined;
 }
 
-/** What the message as written does at every hit, in the checker's words. */
+/**
+ * What the message as written does at every hit, in the checker's words. A
+ * compile failure is one the checker saw with every setting a process can
+ * relax relaxed, so it fails in every process; which error a hit logs can
+ * differ in a program that made the compiler stricter, so the sentence quotes
+ * CPython's text as what the checker saw, not as the line every hit logs.
+ */
 function asWritten(cause: CheckerCause): string {
   switch (cause.kind) {
     case 'compile':
-      return `it does not compile, so as written every hit logs ${quote(cause.text)}`;
+      return `it does not compile (CPython: ${quote(cause.text)}), so as written every hit logs a compile error instead`;
     case 'percent':
       return `its text cannot be formatted with \`%\` for any values (with every value 1, CPython's \`%\` says ${quote(cause.text)}; real values can fail with another message), so as written every hit logs an error`;
     case 'unbalanced':
@@ -448,7 +555,9 @@ function asWritten(cause: CheckerCause): string {
  */
 function assignmentNote(names: string[], python: string, readings: Record<string, string> | undefined): string {
   const major = /^(\d+)\.(\d+)/.exec(python);
-  const writesThrough = major !== null && (Number(major[1]) > 3 || (Number(major[1]) === 3 && Number(major[2]) >= 13));
+  const version = major === null ? 0 : Number(major[1]) * 100 + Number(major[2]);
+  // Measured in the live corpus: 3.13 writes a hit's assignment into the frame (PEP 667); on 3.12
+  // it depends on how debugpy traces the program (1.8.0 does, 1.8.20 does not); 3.11 does not.
   const reading = readings && Object.keys(readings).length > 0
     ? ' ' + Object.entries(readings)
       .map(([group, form]) => `As an f-string field, ${quote(`{${group}}`)} would be a format spec instead: ${quote(form)}.`)
@@ -457,7 +566,11 @@ function assignmentNote(names: string[], python: string, readings: Record<string
   return (
     `The message contains an assignment expression (binding ${listOf(names.map(quote))}), possibly in a nested scope: ` +
     'debugpy evaluates it as Python, so where it runs it assigns' +
-    (writesThrough ? `, and on Python ${python} that can change the running function's own variable.` : '.') +
+    (version >= 313
+      ? `, and on Python ${python} that can change the running function's own variable.`
+      : version === 312
+        ? `, and on Python ${python} that can change the running function's own variable, depending on the debugpy version (1.8.0 does, 1.8.20 does not).`
+        : '.') +
     reading
   );
 }

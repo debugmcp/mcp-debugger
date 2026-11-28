@@ -8,8 +8,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { DebugLanguage, type LogMessageChecker, type LogMessageVerdict } from '@debugmcp/shared';
+import { DebugLanguage, type AdapterPolicy, type LogMessageChecker, type LogMessageVerdict } from '@debugmcp/shared';
 import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
+import type { LogMessageCheckers } from '../../../../src/session/log-message-checkers.js';
 
 const report = (reportId: string, pid = 4242) => ({
   reportId,
@@ -101,19 +102,94 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
     expect(dependencies.mockProxyManager.dapRequestCalls.filter((c) => c.command === 'childRelease')).toHaveLength(0);
   });
 
-  it('gives a child adopted after its run ended no verdict at all: the message goes as written', async () => {
+  /** A policy that, like the Python one, says "not checked" with the handle's reason when its question gets no answer. */
+  const consulting = vi.fn(async (_message: string, _condition?: string, checker?: LogMessageChecker): Promise<LogMessageVerdict | undefined> => {
+    if (!checker) return undefined;
+    const reply = await checker.ask({ key: 'probe', args: [] }, {});
+    return reply.ok ? ROOT_VERDICT : { status: 'unchecked', note: `Not checked (${reply.cause}); sent as written.` };
+  });
+
+  /** The policy the breakpoint controller reads (the facade's), beside the store's the adoption reads. */
+  function overrideBothPolicies(overrides: Partial<AdapterPolicy>): void {
+    overridePolicy(sessionManager, overrides);
+    const facade = sessionManager as unknown as { selectPolicy(language: string): AdapterPolicy };
+    const original = facade.selectPolicy.bind(facade);
+    vi.spyOn(facade, 'selectPolicy').mockImplementation((language: string) => ({ ...original(language), ...overrides }));
+  }
+
+  const checkersOf = (manager: SessionManager) =>
+    (manager as unknown as { logMessageCheckers: LogMessageCheckers }).logMessageCheckers;
+
+  it('says why a child adopted after its run ended is not checked, and sends it the message as written', async () => {
     const rootId = await startRoot();
-    const checking = vi.fn(async () => ROOT_VERDICT);
-    overridePolicy(sessionManager, { validateLogMessage: checking });
+    overridePolicy(sessionManager, { validateLogMessage: consulting });
     // The run ended (its checkers are gone) while the worker still reports a child.
-    await (sessionManager as unknown as { logMessageCheckers: { endRun(id: string): Promise<void> } }).logMessageCheckers.endRun(rootId);
+    await checkersOf(sessionManager).endRun(rootId, 'the run ended in this test');
     dependencies.mockProxyManager.simulateEvent('child-reported', report('r1'));
     await vi.runAllTimersAsync();
     const childId = sessionManager.getAllSessions().find((s) => s.parentSessionId === rootId)!.id;
 
-    expect(checking).not.toHaveBeenCalled();
     expect(dependencies.mockProxyManager.childViews.get(childId)?.adoptCalls[0].breakpoints).toEqual([
       expect.objectContaining({ logMessage: '{x!r}' })
     ]);
+    const [record] = sessionManager.getSession(childId)!.breakpoints.values();
+    expect(record.wireLogMessage).toBeUndefined();
+    expect(record.logMessageVerdict).toEqual({ status: 'unchecked', note: 'Not checked (the run ended in this test); sent as written.' });
+  });
+
+  it("keeps the tree's run while a child is being debugged: it ends when the root and every child have ended", async () => {
+    const { rootId, child } = await adoptWith(async () => ROOT_VERDICT);
+    const checkers = checkersOf(sessionManager);
+    const generation = checkers.currentGeneration(rootId);
+    expect(generation).toBeDefined();
+
+    dependencies.mockProxyManager.simulateEvent('terminated');
+    await vi.runAllTimersAsync();
+    expect(sessionManager.getSession(rootId)!.state).toBe('stopped');
+    expect(sessionManager.getSession(child!.id)!.state).not.toBe('stopped');
+    expect(checkers.currentGeneration(rootId)).toBe(generation);
+
+    // A logpoint set on the surviving child is checked through the tree's run, not sent unmarked.
+    const seen: Array<LogMessageChecker | undefined> = [];
+    overrideBothPolicies({
+      validateLogMessage: async (_m: string, _c?: string, checker?: LogMessageChecker) => {
+        seen.push(checker);
+        return ROOT_VERDICT;
+      }
+    });
+    await sessionManager.setBreakpoint(child!.id, { file: '/w/child.py', line: 9, logMessage: '{x!r} later' });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.child).toEqual({ targetId: '4242', configuration: { type: 'python', subProcessId: 4242 } });
+    const later = [...sessionManager.getSession(child!.id)!.breakpoints.values()].find((bp) => bp.line === 9)!;
+    expect(later.logMessageVerdict).toEqual(ROOT_VERDICT);
+
+    dependencies.mockProxyManager.childViews.get(child!.id)!.simulateEvent('terminated');
+    await vi.runAllTimersAsync();
+    expect(checkers.currentGeneration(rootId)).toBeUndefined();
+    expect(checkers.endedBecause(rootId)).toBe('the program and every child process it started have ended');
+  });
+
+  it("says why a logpoint set on a child whose report was not kept is not checked", async () => {
+    const { child } = await adoptWith(async () => ROOT_VERDICT);
+    overrideBothPolicies({ validateLogMessage: consulting });
+    delete (child as { childReport?: unknown }).childReport;
+    const result = await sessionManager.setBreakpoint(child!.id, { file: '/w/child.py', line: 9, logMessage: '{x!r} later' });
+    expect(result.breakpoint.logMessageVerdict).toEqual({
+      status: 'unchecked',
+      note: "Not checked (the child's report was not kept, so the interpreter it runs on is not known); sent as written."
+    });
+  });
+
+  it('says why a logpoint set on a live session with no run to check it on is not checked', async () => {
+    const rootId = await startRoot();
+    overrideBothPolicies({ validateLogMessage: consulting });
+    // What start() does first on a restart: the previous run ends before the next one begins.
+    await checkersOf(sessionManager).endRun(rootId, 'a new run of this session is starting');
+    expect(sessionManager.getSession(rootId)!.state).not.toBe('stopped');
+    const result = await sessionManager.setBreakpoint(rootId, { file: '/w/child.py', line: 9, logMessage: '{x!r} later' });
+    expect(result.breakpoint.logMessageVerdict).toEqual({
+      status: 'unchecked',
+      note: 'Not checked (a new run of this session is starting); sent as written.'
+    });
   });
 });

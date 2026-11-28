@@ -13,7 +13,9 @@ import type { LogMessageCheckerSpec } from '@debugmcp/shared';
 import {
   asciiJson,
   bounded,
+  DEFAULT_CHECKER_BOUNDS,
   LogMessageCheckers,
+  unavailableChecker,
   type CheckerRuntime,
   type CheckerSpawn,
   type LogMessageCheckerBounds
@@ -30,7 +32,7 @@ const SCRIPTS = {
   garbage: `require('readline').createInterface({ input: process.stdin }).on('line', () => process.stdout.write('not json\\n')); setInterval(() => {}, 1000);`,
   exitOnSecond: `let n = 0; require('readline').createInterface({ input: process.stdin }).on('line', () => { if (n++ === 0) process.stdout.write('{"ok":1}\\n'); else process.exit(3); });`,
   ignoresEof: `require('readline').createInterface({ input: process.stdin }).on('line', () => process.stdout.write('{"ok":1}\\n')); process.stdin.on('end', () => {}); setInterval(() => {}, 1000);`,
-  unsolicited: `require('readline').createInterface({ input: process.stdin }).on('line', () => process.stdout.write('{"ok":1}\\n{"extra":1}\\n')); setInterval(() => {}, 1000);`
+  unsolicited: `require('readline').createInterface({ input: process.stdin }).on('line', () => process.stdout.write('{"ok":1}\\n{"extra":1}\\n')); setInterval(() => {}, 1000);`,
 } as const;
 
 type ScriptName = keyof typeof SCRIPTS;
@@ -65,6 +67,8 @@ interface Harness {
   notify: (sessionId: string, ended: boolean) => void;
   /** Whether the service subscribed to the session. */
   watching: (sessionId: string) => boolean;
+  /** Mark the session ended (or not) without telling the service: what beginRun then reads. */
+  markEnded: (sessionId: string, ended: boolean) => void;
 }
 
 const harnesses: Harness[] = [];
@@ -95,7 +99,10 @@ function makeHarness(bounds: Partial<LogMessageCheckerBounds> = FAST): Harness {
       ended.set(id, isEnded);
       listeners.get(id)?.();
     },
-    watching: (id) => listeners.has(id)
+    watching: (id) => listeners.has(id),
+    markEnded: (id, isEnded) => {
+      ended.set(id, isEnded);
+    }
   };
   harnesses.push(harness);
   return harness;
@@ -109,6 +116,43 @@ afterEach(async () => {
     }
   }
 });
+
+/**
+ * A checker with no process behind it, for tests on the clock (fake timers):
+ * it answers each question with how many it has received and the question,
+ * `delayMs` after it arrives, the first `answers` of them only; it exits when
+ * its input closes.
+ */
+function fakeChild(options: { delayMs?: number; answers?: number }): ChildProcess {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    pid: 424242, exitCode: null, signalCode: null, stdin, stdout, stderr: new PassThrough(),
+    kill: () => {
+      child.emit('exit', null, 'SIGKILL');
+      return true;
+    }
+  });
+  let seen = 0;
+  stdin.on('data', (chunk: Buffer) => {
+    for (const line of String(chunk).split('\n').filter(Boolean)) {
+      const n = ++seen;
+      if (options.answers !== undefined && n > options.answers) continue;
+      const answer = JSON.stringify({ seen: n, q: JSON.parse(line) }) + '\n';
+      if (options.delayMs) setTimeout(() => stdout.write(answer), options.delayMs);
+      else stdout.write(answer);
+    }
+  });
+  stdin.on('finish', () => child.emit('exit', 0, null));
+  return child as unknown as ChildProcess;
+}
+
+function fakeCheckers(child: { delayMs?: number; answers?: number }, bounds?: Partial<LogMessageCheckerBounds>): LogMessageCheckers {
+  return new LogMessageCheckers({
+    logger: createMockLogger(), watch: () => () => undefined, runEnded: () => false,
+    spawn: () => fakeChild(child), ...(bounds ? { bounds: { ...FAST, ...bounds } } : {})
+  });
+}
 
 describe('LogMessageCheckers', () => {
   it('starts nothing until a policy asks, and a run with no question starts no process', async () => {
@@ -174,7 +218,7 @@ describe('LogMessageCheckers', () => {
     checkers.beginRun('s1', { runtime: NODE });
     const checker = checkers.checkerFor('s1')!;
     const reply = await checker.ask(spec('neverAnswers'), {});
-    expect(reply).toEqual({ ok: false, cause: 'the checker did not start and answer within 600 ms' });
+    expect(reply).toEqual({ ok: false, cause: 'the checker did not start and answer within 600 ms of the check' });
     expect(await until(() => !alive(spawned[0].pid))).toBe(true);
     const again = await checker.ask(spec('neverAnswers'), {});
     expect(again.ok).toBe(false);
@@ -329,6 +373,141 @@ describe('LogMessageCheckers', () => {
       cause: 'the question is longer than 100 bytes'
     });
     expect(spawned).toHaveLength(0);
+  });
+
+  it('bounds a check from its first question, queue time included: a queued question past its budget is never sent, and a late answer reaches no other question', async () => {
+    vi.useFakeTimers();
+    try {
+      // The checker answers each question 500 ms after it arrives; a started checker's check has 800 ms.
+      const checkers = fakeCheckers({ delayMs: 500 }, { requestMs: 800 });
+      checkers.beginRun('s1', { runtime: NODE });
+      const warm = checkers.checkerFor('s1')!.ask(spec('echo'), { q: 0 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await warm).toEqual({ ok: true, value: { seen: 1, q: { q: 0 } } });
+      const t0 = Date.now();
+      // Four checks at once (four set_breakpoint calls): one handle each.
+      const replies = [1, 2, 3, 4].map((q) => checkers.checkerFor('s1')!.ask(spec('echo'), { q }).then((reply) => ({ reply, ms: Date.now() - t0 })));
+      await vi.advanceTimersByTimeAsync(800);
+      const settled = await Promise.all(replies);
+      expect(settled[0]).toEqual({ reply: { ok: true, value: { seen: 2, q: { q: 1 } } }, ms: 500 });
+      for (const answer of settled.slice(1)) {
+        expect(answer).toEqual({ reply: { ok: false, cause: 'the checker did not answer within 800 ms of the check' }, ms: 800 });
+      }
+      // The second was sent at 500 ms and answered at 1,000 ms, to nobody; the third and fourth were never sent.
+      await vi.advanceTimersByTimeAsync(200);
+      const after = checkers.checkerFor('s1')!.ask(spec('echo'), { q: 5 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await after).toEqual({ ok: true, value: { seen: 4, q: { q: 5 } } });
+      const closing = checkers.closeAll();
+      await vi.advanceTimersByTimeAsync(2000);
+      await closing;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a check one budget for all its questions (a child's two)", async () => {
+    vi.useFakeTimers();
+    try {
+      const checkers = fakeCheckers({ delayMs: 500 }, { requestMs: 800 });
+      checkers.beginRun('s1', { runtime: NODE });
+      const warm = checkers.checkerFor('s1')!.ask(spec('echo'), {});
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await warm).ok).toBe(true);
+      const check = checkers.checkerFor('s1')!;
+      const first = check.ask(spec('echo'), { first: true });
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await first).ok).toBe(true);
+      // 500 ms of the 800 are gone: the second question gets the 300 left, not 800 of its own.
+      let settledAt: number | undefined;
+      const started = Date.now();
+      const second = check.ask(spec('echo'), { second: true }).then((reply) => { settledAt = Date.now() - started; return reply; });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await second).toEqual({ ok: false, cause: 'the checker did not answer within 800 ms of the check' });
+      expect(settledAt).toBe(300);
+      const closing = checkers.closeAll();
+      await vi.advanceTimersByTimeAsync(2000);
+      await closing;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('runs on the documented bounds: 5 s to start and answer, 2 s for every later check, 64 KiB each way, 1 s to stop, one replacement', () => {
+    expect(DEFAULT_CHECKER_BOUNDS).toEqual({
+      startMs: 5000, requestMs: 2000, maxAnswerBytes: 64 * 1024, maxRequestBytes: 64 * 1024, stopGraceMs: 1000, restartsPerRun: 1
+    });
+  });
+
+  it('answers "not checked" at the default bounds exactly: 5 s into the first check, 2 s into a later one', async () => {
+    vi.useFakeTimers();
+    try {
+      const settledAt = async (reply: Promise<unknown>, ms: number): Promise<unknown> => {
+        let settled = false;
+        void reply.then(() => { settled = true; });
+        await vi.advanceTimersByTimeAsync(ms - 1);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+        return reply;
+      };
+      // Defaults: no bounds passed.
+      const cold = fakeCheckers({ answers: 0 });
+      cold.beginRun('s1', { runtime: NODE });
+      expect(await settledAt(cold.checkerFor('s1')!.ask(spec('echo'), {}), 5000))
+        .toEqual({ ok: false, cause: 'the checker did not start and answer within 5000 ms of the check' });
+      const warm = fakeCheckers({ answers: 1 });
+      warm.beginRun('s1', { runtime: NODE });
+      const first = warm.checkerFor('s1')!.ask(spec('echo'), {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await first).toEqual({ ok: true, value: { seen: 1, q: {} } });
+      expect(await settledAt(warm.checkerFor('s1')!.ask(spec('echo'), {}), 2000))
+        .toEqual({ ok: false, cause: 'the checker did not answer within 2000 ms of the check' });
+      const closing = Promise.all([cold.closeAll(), warm.closeAll()]);
+      await vi.advanceTimersByTimeAsync(2000);
+      await closing;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops watching a session when it closes', async () => {
+    const { checkers, watching } = makeHarness();
+    checkers.beginRun('s1', { runtime: NODE });
+    expect(watching('s1')).toBe(true);
+    await checkers.closeSession('s1');
+    expect(watching('s1')).toBe(false);
+  });
+
+  it("waits, on close, for every checker the session had: a previous run's still stopping, and one a run begun on an ended session stopped", async () => {
+    const { checkers, spawned, markEnded } = makeHarness();
+    checkers.beginRun('s1', { runtime: NODE });
+    expect((await checkers.checkerFor('s1')!.ask(spec('ignoresEof'), {})).ok).toBe(true);
+    // The next run begins: the first run's checker ignores its closed input, so it is killed only after the grace.
+    checkers.beginRun('s1', { runtime: NODE });
+    expect(alive(spawned[0].pid)).toBe(true);
+    await checkers.closeSession('s1');
+    expect(alive(spawned[0].pid)).toBe(false);
+
+    checkers.beginRun('s2', { runtime: NODE });
+    expect((await checkers.checkerFor('s2')!.ask(spec('ignoresEof'), {})).ok).toBe(true);
+    markEnded('s2', true);
+    expect(checkers.beginRun('s2', { runtime: NODE })).toBeUndefined();
+    expect(alive(spawned[1].pid)).toBe(true);
+    await checkers.closeSession('s2');
+    expect(alive(spawned[1].pid)).toBe(false);
+  });
+
+  it('says why a run ended, until the next one begins', async () => {
+    const { checkers, notify } = makeHarness();
+    checkers.beginRun('s1', { runtime: NODE });
+    expect(checkers.endedBecause('s1')).toBeUndefined();
+    notify('s1', true);
+    expect(checkers.endedBecause('s1')).toBe('the program and every child process it started have ended');
+    notify('s1', false);
+    checkers.beginRun('s1', { runtime: NODE });
+    expect(checkers.endedBecause('s1')).toBeUndefined();
+    expect(await unavailableChecker('no run').ask(spec('echo'), {})).toEqual({ ok: false, cause: 'no run' });
   });
 
   it('passes the launch configuration and a child report through to the policy, untouched', () => {

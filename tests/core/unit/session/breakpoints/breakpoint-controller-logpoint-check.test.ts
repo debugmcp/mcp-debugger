@@ -2,8 +2,9 @@
  * A logpoint set while a run is under way (issue #1334): the run's checker is
  * asked before the record is stored and sent; the record keeps the caller's
  * message; the adapter gets the wire on the set and on every re-send; a
- * verdict from a run that ended while it was asked is not kept; before any run
- * nothing is checked.
+ * verdict from a run that ended while it was asked is not kept, and the record
+ * says it was not checked rather than nothing; before any run nothing is
+ * checked.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { connectionBehaviorOf } from '../../../../../src/session/connection-behavior.js';
@@ -73,13 +74,16 @@ describe('a logpoint set during a run is checked by the run (issue #1334)', () =
     ]);
   });
 
-  it('keeps no verdict, and sends the message as written, when the run ended while the checker was asked', async () => {
+  it('keeps no verdict of an ended run: the message goes as written, and the record says it was not checked and why', async () => {
     const { controller, sent } = harness({ current: () => false });
 
     const { breakpoint } = await controller.setBreakpoint('sess-1', { file: '/app/a.py', line: 7, logMessage: '{x!r}' });
 
     expect(breakpoint.wireLogMessage).toBeUndefined();
-    expect(breakpoint.logMessageVerdict).toBeUndefined();
+    expect(breakpoint.logMessageVerdict).toEqual({
+      status: 'unchecked',
+      note: 'Not checked (the run it was checked on ended while it was being checked); sent as written.'
+    });
     expect(sent()).toEqual([[{ line: 7, logMessage: '{x!r}' }]]);
   });
 
