@@ -12,6 +12,7 @@ import { SessionManager, type SessionManagerConfig } from '../../../../src/sessi
 import { DebugLanguage, SessionState, type AdapterPolicy, type Breakpoint, type ExceptionBreakMode, type FunctionBreakpoint } from '@debugmcp/shared';
 import { createMockDependencies, overridePolicy, setMockProxyRunning } from './session-manager-test-utils.js';
 import type { MockProxyManager } from '../../../test-utils/mocks/mock-proxy-manager.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 type BuilderSession = Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'language'>;
 
@@ -625,7 +626,7 @@ describe('SessionManager launches with noDebug (issue #710)', () => {
       expect(sessionManager.getSession(s.id)?.run.launchDebuggerOff).toBe(true);
 
       // The MSVC-toolchain refusal path: back to CREATED with the record intact.
-      sessionManager.getSession(s.id)!.state = SessionState.CREATED;
+      setSessionStateForTest(sessionManager.getSession(s.id)!, SessionState.CREATED);
 
       const listed = sessionManager.getAllSessions().find((x) => x.id === s.id);
       expect(listed).not.toHaveProperty('debuggerDisabled');

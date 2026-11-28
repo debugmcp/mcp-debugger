@@ -61,6 +61,7 @@ import {
   PROXY_STEP_WALK_STARTED_EVENT
 } from '../../proxy/dap-proxy-interfaces.js';
 import type { InFlightStep, ManagedSession } from '../session-store.js';
+import { rollbackRefusedStepWithoutStop } from '../session-store.js';
 import {
   captureStepOrigin,
   compareStepOriginAndLanding,
@@ -655,7 +656,7 @@ export class ExecutionController {
               });
             } else {
               const unrecordedFrom = session.state;
-              session.state = SessionState.PAUSED;
+              rollbackRefusedStepWithoutStop(session);
               this.ctx.stateShadow.note(
                 session,
                 { site: 'executeStep.refused-unrecorded', event: 'resume-refused', facts: { since: resumeToken } },

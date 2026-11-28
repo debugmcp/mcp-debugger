@@ -13,6 +13,7 @@ import type { StateWrite } from '../../../../src/session/machine/transition-tabl
 import type { ManagedSession } from '../../../../src/session/session-store.js';
 import { createMockDependencies } from './session-manager-test-utils.js';
 import { internals } from '../../../test-utils/helpers/operations-internals.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 const CONFIG: SessionManagerConfig = { logDirBase: '/tmp/test-sessions', defaultDapLaunchArgs: { stopOnEntry: false, justMyCode: true } };
 
@@ -405,7 +406,7 @@ describe('the transition table shadow, through the session manager', () => {
       const started = second.startDebugging(session.id, 'test.py', [], { stopOnEntry: false });
       await vi.runAllTimersAsync();
       await started;
-      managed(second, session.id).state = SessionState.STOPPED;
+      setSessionStateForTest(managed(second, session.id), SessionState.STOPPED);
       expect(() => deps2.mockProxyManager.emit('continued')).toThrow(StateShadowError);
       expect(takeStrictFailures().map((r) => `${r.event} ${r.from} -> ${r.actual}`)).toEqual(['continued ended -> running']);
       deps2.mockProxyManager.reset();

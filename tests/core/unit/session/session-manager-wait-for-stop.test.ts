@@ -11,6 +11,7 @@ import { ErrorMessages } from '../../../../src/utils/error-messages.js';
 import { SessionNotFoundError } from '../../../../src/errors/debug-errors.js';
 import type { DebugResult, WaitForStopResultData } from '../../../../src/session/session-manager-core.js';
 import { internals } from '../../../test-utils/helpers/operations-internals.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 describe('SessionManager - waitForStop (issue #849)', () => {
   let sessionManager: SessionManager;
@@ -170,7 +171,7 @@ describe('SessionManager - waitForStop (issue #849)', () => {
     const session = sessionManager.getSession(sessionId)!;
     session.run.attachMode = true;
     session.run.childDebuggingOptedOut = 'adapter-default';
-    session.state = SessionState.INITIALIZING;
+    setSessionStateForTest(session, SessionState.INITIALIZING);
     const spy = vi.spyOn(ErrorMessages, 'waitForStopPending');
     try {
       const wait = track(sessionManager.waitForStop(sessionId, 2_000));
@@ -604,7 +605,7 @@ describe('SessionManager - waitForStop (issue #849)', () => {
     const childManaged = sessionManager.getSession(childSession.id)!;
     childManaged.parentSessionId = rootId;
     childManaged.run = rootSession.run;
-    childManaged.state = SessionState.STOPPED;
+    setSessionStateForTest(childManaged, SessionState.STOPPED);
     childManaged.exitCode = 2;
 
     // Child's own buffer is empty even though root's buffer has output: do not walk the tree.

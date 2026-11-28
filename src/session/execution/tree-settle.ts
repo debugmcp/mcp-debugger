@@ -23,7 +23,8 @@ import { MAX_CHILD_SESSIONS_ENV } from '../child-session-cap.js';
 /** The slice of a session the selection reads. */
 export interface SettleCandidate {
   id: string;
-  state: SessionState;
+  /** Read, never written: a managed session is passed here as it is (#1362). */
+  readonly state: SessionState;
 }
 
 /**

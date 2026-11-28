@@ -10,7 +10,7 @@
  * string literals (`${DebugLanguage}`, `'python' | 'ruby'`); a nullable form of it, an
  * intersection one of whose parts is it (`DebugLanguage & { tag?: never }`), and a type parameter
  * constrained to one of these, count as it. A union counts only when every member of it is a
- * language value (null and undefined aside): `DebugLanguage | number` is not recognised.
+ * language value (null, undefined and void aside): `DebugLanguage | number` is not recognised.
  * Precisely:
  *   - a comparison (`===`, `!==`, `==`, `!=`), or a `case` against its `switch` value, is
  *     reported when one side is a `DebugLanguage` member, or when one side has the language
@@ -20,10 +20,11 @@
  *     language type. The collection's contents are not in its type, so a test against data
  *     (`supported.includes(language)`) is reported too, and its comment says so. A substring
  *     search (`message.includes(language)`, the receiver a string) is not a membership test.
- * Its boundary: a language widened or carried into another type is not recognised (a plain
- * `string`, a cast, a mapped or conditional type), so it is invisible to the rule until it is
- * typed; and a branch form outside the list above (`Reflect.has(table, language)`, a method not
- * listed) is not one.
+ * Its boundary: a language widened to a plain `string` (a parameter, a cast) is not recognised,
+ * so it is invisible to the rule until it is typed; and a branch form outside the list above
+ * (`Reflect.has(table, language)`, a method not listed) is not one. The rule reads the type the
+ * checker resolves for the operand, so a mapped or conditional type counts when it resolves to
+ * the language type.
  *
  * A branch that stays carries, on the line directly above it,
  *   // eslint-disable-next-line structure/language-branch -- <what it is for; what would remove it>

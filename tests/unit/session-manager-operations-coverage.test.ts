@@ -51,6 +51,7 @@ import {
 } from '../test-utils/mocks/session-doubles';
 import { FakeDebugAdapter } from '../test-utils/fakes/fake-debug-adapter';
 import { internals } from '../test-utils/helpers/operations-internals';
+import { setSessionStateForTest } from '../test-utils/helpers/session-state.js';
 
 /**
  * The landing read is the resolver's detailed result (issue #904); these
@@ -509,7 +510,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle continue request failure', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockSession.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: Date.now() };
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Network error'));
 
@@ -518,7 +519,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle stepOver failure with DAP error response', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Not in valid state for step'));
 
       const result = await operations.stepOver('test-session');
@@ -528,7 +529,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle stepInto failure with exception', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('DAP protocol error'));
 
       const result = await operations.stepInto('test-session');
@@ -540,7 +541,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it('should report a pending step when no stopped event arrives within the grace window', async () => {
       vi.useFakeTimers();
 
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       // Simulate a long-running step by not emitting the 'stopped' event
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
@@ -568,7 +569,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it("appends the policy's explanation to a pending step when the adapter can explain a lost step (issue #678)", async () => {
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockSession.run.attachMode = false;
         mockSession.run.lastLaunch = { scriptPath: '/app/dist/index.js', dapLaunchArgs: { justMyCode: true }, launchedAt: 1 };
         mockProxyManager.sendDapRequest.mockResolvedValue({});
@@ -604,7 +605,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it('keeps the pending-step message free of policy text while still reading the origin stack for provenance (issues #678, #1180)', async () => {
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         mockProxyManager.once.mockImplementation(() => {});
         vi.spyOn(operations as any, 'selectPolicy').mockReturnValue({} as any);
@@ -625,13 +626,13 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it('refuses the step, sending nothing, when the session stops being paused during the origin read (issue #678 review)', async () => {
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         vi.spyOn(operations as any, 'selectPolicy').mockReturnValue({ describePendingStop: () => undefined } as any);
         vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(async () => {
           // A continue_execution landed while the stackTrace was in flight:
           // the pre-flight PAUSED check is stale by the time the step is sent.
-          mockSession.state = SessionState.RUNNING;
+          setSessionStateForTest(mockSession, SessionState.RUNNING);
           return { frames: [], totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false } as never;
         });
 
@@ -649,7 +650,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it('sends the step after a bounded wait when the origin read hangs (issue #678 review)', async () => {
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         mockProxyManager.once.mockImplementation(() => {});
         vi.spyOn(operations as any, 'selectPolicy').mockReturnValue({ describePendingStop: () => undefined } as any);
@@ -668,7 +669,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('handles stepOut when internal execution rejects', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       const execSpy = vi.spyOn(internals(operations).execution, 'executeStep').mockRejectedValue(new Error('internal failure'));
 
       // Only this spy makes a step fail while paused, before any request: the
@@ -682,7 +683,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       // Recorded, never thrown, as a server runs: today's answer.
       vi.stubEnv('MCP_STATE_SHADOW', 'record');
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       const result = await operations.stepOut('test-session');
 
       expect(result.success).toBe(false);
@@ -706,7 +707,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle setBreakpoint with DAP failure', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({
         body: {
           breakpoints: [{
@@ -736,7 +737,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle setBreakpoint network error', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Connection lost'));
 
       // Error is caught and logged, breakpoint is still created but unverified
@@ -753,7 +754,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       it('appends topology guidance for a ruby attach session when rdbg rejects the path', async () => {
         mockSession.language = DebugLanguage.RUBY;
         mockSession.run.attachMode = true;
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockRejectedValue(RDBG_ERROR);
 
         const { warning } = await operations.setBreakpoint('test-session', { file: '/host/path/app.rb', line: 5 });
@@ -767,7 +768,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       it('does not append guidance for a ruby launch session', async () => {
         mockSession.language = DebugLanguage.RUBY;
         mockSession.run.attachMode = false;
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockRejectedValue(RDBG_ERROR);
 
         const { warning } = await operations.setBreakpoint('test-session', { file: '/host/path/app.rb', line: 5 });
@@ -779,7 +780,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       it('does not append guidance for other languages or other errors', async () => {
         mockSession.language = DebugLanguage.PYTHON;
         mockSession.run.attachMode = true;
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockRejectedValue(RDBG_ERROR);
 
         const { warning: pyWarning } = await operations.setBreakpoint('test-session', { file: 'a.py', line: 5 });
@@ -795,7 +796,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       it('appends the same guidance on the function-breakpoint sync path', async () => {
         mockSession.language = DebugLanguage.RUBY;
         mockSession.run.attachMode = true;
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockSession.functionBreakpoints = new Map();
         mockProxyManager.sendDapRequest.mockRejectedValue(RDBG_ERROR);
 
@@ -818,7 +819,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle getVariables when not paused', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
 
       const result = await operations.getVariables('test-session', 100);
       
@@ -827,7 +828,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle getVariables DAP error', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Invalid variables reference'));
 
       const result = await operations.getVariables('test-session', 999);
@@ -848,7 +849,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle getStackTrace when not paused', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
 
       const result = await operations.getStackTrace('test-session', 1);
       
@@ -857,7 +858,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle getStackTrace with empty frames', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({
         body: {
           stackFrames: []
@@ -870,7 +871,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should treat a malformed getStackTrace response as an error', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({
         body: {
           // Missing stackFrames property
@@ -884,7 +885,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should propagate getStackTrace network failures', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Proxy disconnected'));
 
       await expect(operations.getStackTrace('test-session', 1))
@@ -903,7 +904,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle getScopes when not paused', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
 
       const result = await operations.getScopes('test-session', 0);
       
@@ -912,7 +913,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle getScopes with invalid frame ID', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({
         body: {
           scopes: []
@@ -925,7 +926,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle getScopes protocol error', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Frame not found'));
 
       const result = await operations.getScopes('test-session', 999);
@@ -946,7 +947,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle evaluateExpression with evaluation error', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest
         .mockResolvedValueOnce({ // For stack trace
           body: {
@@ -968,7 +969,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should handle evaluateExpression network failure', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest
         .mockResolvedValueOnce({ // For stack trace
           body: {
@@ -984,7 +985,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('maps syntax errors to friendly messages', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest
         .mockResolvedValueOnce({
           body: {
@@ -1001,7 +1002,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
     it('should handle evaluateExpression with timeout', async () => {
       vi.useFakeTimers();
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest
         .mockResolvedValueOnce({ // For stack trace
           body: {
@@ -1031,7 +1032,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
   describe('Evaluate Expression Success Scenarios', () => {
     it('evaluates expression after resolving stack trace frame', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.isRunning.mockReturnValue(true);
       mockProxyManager.getCurrentThreadId.mockReturnValue(5);
 
@@ -1077,7 +1078,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
   describe('Evaluate Expression timeout override (issue #142)', () => {
     beforeEach(() => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (command === 'stackTrace') {
           return { body: { stackFrames: [{ id: 123 }] } };
@@ -1145,7 +1146,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       vi.stubEnv('CI', 'true');
       vi.stubEnv('GITHUB_ACTIONS', undefined);
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       mockSessionStore.getOrThrow.mockReturnValue(mockSession);
       const startSpy = vi.spyOn(internals(operations).proxyLauncher, 'start');
 
@@ -1359,7 +1360,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
   describe('Start Debugging Success Scenarios', () => {
     it('returns failure with diagnostics when the proxy exits non-zero during readiness', async () => {
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       mockSession.logDir = '/tmp/session-logs';
       vi.mocked(mockDependencies.fileSystem.readTail).mockResolvedValue('adapter crash details');
 
@@ -1402,7 +1403,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
     it('quotes the adapter last stderr line when the proxy exits during readiness (issue #897)', async () => {
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       mockSession.logDir = '/tmp/session-logs';
 
       const proxyStub: any = {
@@ -1438,7 +1439,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
     it('keeps a clean code-0 program completion as a successful stopped launch', async () => {
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
 
       const proxyStub: any = {
         ...mockProxyManager,
@@ -1484,7 +1485,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       proxyStub.removeListener.mockReturnValue(proxyStub);
 
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       const startProxySpy = vi.spyOn(internals(operations).proxyLauncher, 'start').mockImplementation(async () => {
         mockSession.proxyManager = proxyStub;
         return {};
@@ -1533,7 +1534,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       proxyStub.removeListener.mockReturnValue(proxyStub);
 
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       const startProxySpy = vi.spyOn(internals(operations).proxyLauncher, 'start').mockImplementation(async () => {
         mockSession.proxyManager = proxyStub;
         // Mirror core ordering: lastStop is recorded before PAUSED. (This
@@ -1571,7 +1572,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       proxyStub.removeListener.mockReturnValue(proxyStub);
 
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       const startProxySpy = vi.spyOn(internals(operations).proxyLauncher, 'start').mockImplementation(async () => {
         mockSession.proxyManager = proxyStub;
         moveSessionTo(SessionState.PAUSED, { reason: 'breakpoint', threadId: 1, timestamp: Date.now() });
@@ -1600,7 +1601,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       proxyStub.removeListener.mockReturnValue(proxyStub);
 
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.INITIALIZING;
+      setSessionStateForTest(mockSession, SessionState.INITIALIZING);
 
       const startProxySpy = vi.spyOn(internals(operations).proxyLauncher, 'start').mockImplementation(async () => {
         mockSession.proxyManager = proxyStub;
@@ -1645,11 +1646,11 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       proxyStub.removeListener.mockReturnValue(proxyStub);
 
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.INITIALIZING;
+      setSessionStateForTest(mockSession, SessionState.INITIALIZING);
 
       const startProxySpy = vi.spyOn(internals(operations).proxyLauncher, 'start').mockImplementation(async () => {
         mockSession.proxyManager = proxyStub;
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         return {};
       });
 
@@ -1688,7 +1689,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       proxyStub.off.mockReturnValue(proxyStub);
 
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.INITIALIZING;
+      setSessionStateForTest(mockSession, SessionState.INITIALIZING);
 
       const startProxySpy = vi.spyOn(internals(operations).proxyLauncher, 'start').mockImplementation(async () => {
         mockSession.proxyManager = proxyStub;
@@ -1747,7 +1748,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       function arrangeRunningLaunch() {
         vi.useFakeTimers();
         mockSession.proxyManager = undefined;
-        mockSession.state = SessionState.INITIALIZING;
+        setSessionStateForTest(mockSession, SessionState.INITIALIZING);
         const proxyStub = proxyThatConfiguresAndRuns();
         const startProxySpy = vi.spyOn(internals(operations).proxyLauncher, 'start').mockImplementation(async () => {
           // The core projected RUNNING on adapter-configured before start() resolved.
@@ -1925,7 +1926,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         handlers['stopped']?.();
         await vi.advanceTimersByTimeAsync(10);  // into the held stack read
-        session.state = SessionState.STOPPED;   // the core, with no event left to deliver
+        setSessionStateForTest(session, SessionState.STOPPED);   // the core, with no event left to deliver
         releaseStack([{ file: '/app/main.py', line: 42, column: 5 }]);
 
         const result = await promise;
@@ -2034,7 +2035,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
   describe('Operation Success Scenarios', () => {
     it('sets RUNNING state before sending DAP continue request', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.isRunning.mockReturnValue(true);
       mockProxyManager.getCurrentThreadId.mockReturnValue(7);
       mockProxyManager.sendDapRequest.mockResolvedValue(undefined);
@@ -2072,7 +2073,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       // The dry-run exit window: STOPPED (lifecycle TERMINATED) while the
       // proxy double still reports running — the live sync must skip on state.
       mockSession.sessionLifecycle = SessionLifecycleState.TERMINATED;
-      mockSession.state = SessionState.STOPPED;
+      setSessionStateForTest(mockSession, SessionState.STOPPED);
 
       await expect(() => operations.continue('test-session'))
         .rejects.toThrow(SessionTerminatedError);
@@ -2089,7 +2090,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
   describe('Edge Cases', () => {
     it('should handle proxy manager that returns undefined thread ID', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.getCurrentThreadId.mockReturnValue(undefined);
 
       const result = await operations.continue('test-session');
@@ -2100,7 +2101,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
     it('should handle concurrent step operations gracefully', async () => {
       vi.useFakeTimers();
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       
       // Simulate slow response and stopped events
       mockProxyManager.sendDapRequest.mockImplementation(() => 
@@ -2144,7 +2145,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(mockAdapter);
       mockSession.language = DebugLanguage.JAVA;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       mockProxyManager.setCurrentThreadId = vi.fn();
       // Shrink the attach verification window so failure-path tests stay fast.
       (operations as unknown as { attachVerifyTimeoutMs: number }).attachVerifyTimeoutMs = 200;
@@ -2982,7 +2983,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     describe('a resume waits for held breakpoint requests (issue #1146)', () => {
       const pausedSession = () => {
         mockSession.proxyManager = mockProxyManager;
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockSession.lastStop = { reason: 'pause' } as ManagedSession['lastStop'];
         mockProxyManager.getCurrentThreadId.mockReturnValue(1);
       };
@@ -3010,7 +3011,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           expect(mockProxyManager.sendDapRequest.mock.calls.some(([sent]) => sent === command)).toBe(true)
         );
         // A step waits for its landing; this case is about the order only.
-        mockSession.state = SessionState.STOPPED;
+        setSessionStateForTest(mockSession, SessionState.STOPPED);
         void resumed.catch(() => undefined);
       });
 
@@ -3129,7 +3130,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         if (command === 'pause') {
           // The core listener is registered before the coordinator listener.
           mockSession.lastStop = { reason: 'pause', threadId: 1, timestamp: Date.now() };
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           stopped?.();
         }
         return {};
@@ -3255,7 +3256,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(mockAdapter);
       mockSession.language = DebugLanguage.JAVA;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
 
       const result = await operations.startDebugging(
         'test-session',
@@ -3281,7 +3282,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(mockAdapter);
       mockSession.language = DebugLanguage.JAVA;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
 
       const result = await operations.startDebugging(
         'test-session',
@@ -3312,7 +3313,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(mockAdapter);
       mockSession.language = DebugLanguage.JAVA;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
 
       const result = await operations.startDebugging(
         'test-session',
@@ -3340,7 +3341,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(mockAdapter);
       mockSession.language = DebugLanguage.PYTHON;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
 
       const result = await operations.startDebugging(
         'test-session',
@@ -3369,7 +3370,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(mockAdapter);
       mockSession.language = DebugLanguage.JAVA;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
 
       const result = await operations.startDebugging(
         'test-session',
@@ -3400,7 +3401,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(mockAdapter);
       mockSession.language = DebugLanguage.CPP;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
 
       const result = await operations.startDebugging(
         'test-session',
@@ -3434,7 +3435,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(mockAdapter);
       mockSession.language = DebugLanguage.CPP;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
 
       const result = await operations.startDebugging(
         'test-session', '/work/msvc.exe', [], undefined, undefined, { request: 'launch' }
@@ -3470,7 +3471,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     }
 
     beforeEach(() => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockSession.breakpoints = new Map();
     });
 
@@ -3932,7 +3933,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('detachFromProcess should send disconnect with terminateDebuggee=false', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const result = await operations.detachFromProcess('test-session', false);
@@ -3946,7 +3947,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('detachFromProcess should survive proxyManager being nulled during disconnect (race condition)', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       // Simulate the race: sendDapRequest triggers a 'terminated' event handler
       // that sets proxyManager to undefined before we reach the .stop() call
       mockProxyManager.sendDapRequest.mockImplementation(async () => {
@@ -3962,7 +3963,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('detachFromProcess should call stop() when proxyManager survives disconnect', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const result = await operations.detachFromProcess('test-session', false);
@@ -3972,7 +3973,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('detachFromProcess should continue cleanup even when disconnect request fails', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Connection lost'));
 
       const result = await operations.detachFromProcess('test-session', false);
@@ -3987,7 +3988,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('detachFromProcess with terminateProcess=true tells the adapter to terminate, then closes the session', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       // closeSession uses sessionStore.get (not getOrThrow)
       mockSessionStore.get.mockReturnValue(mockSession);
       mockProxyManager.stop.mockResolvedValue(undefined);
@@ -4007,7 +4008,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('detachFromProcess should update session state to STOPPED and lifecycle to TERMINATED', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       await operations.detachFromProcess('test-session', false);
@@ -4019,7 +4020,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('detachFromProcess should handle stop() failure gracefully', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
       mockProxyManager.stop.mockRejectedValue(new Error('Process already gone'));
 
@@ -4052,7 +4053,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     // before anything is touched.
     describe('a launched program ends with its session (issue #1151)', () => {
       it('refuses a plain detach on a session that owns its program, and touches nothing', async () => {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockSession.proxyManager = mockProxyManager;
         mockSession.run.programOwnership = 'owned';
 
@@ -4079,7 +4080,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
 
       it('does not refuse a borrowed program', async () => {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockSession.proxyManager = mockProxyManager;
         mockSession.run.programOwnership = 'borrowed';
         mockProxyManager.sendDapRequest.mockResolvedValue({});
@@ -4109,7 +4110,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       };
 
       it('reports resumedBeforeDetach when the worker continued the target ahead of the disconnect', async () => {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         mockProxyManager.getPreDetachResume.mockReturnValue({ trigger: 'detach', threadId: 25096, resumed: true });
 
@@ -4126,7 +4127,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
 
       it('reports nothing about a resume when no resume was called for', async () => {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         mockProxyManager.getPreDetachResume.mockReturnValue(undefined);
 
@@ -4138,7 +4139,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
 
       it('still detaches, and frames the refusal with the policy\'s reason, when the continue was refused', async () => {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         mockProxyManager.getPreDetachResume.mockReturnValue({
           trigger: 'detach', threadId: 25096, resumed: false, error: 'process is not stopped'
@@ -4161,7 +4162,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
 
       it('frames a refusal generically when the policy gives no reason', async () => {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         mockProxyManager.getPreDetachResume.mockReturnValue({ trigger: 'detach', threadId: 7, resumed: false });
         const selectPolicySpy = vi.spyOn(operations as any, 'selectPolicy')
@@ -4178,7 +4179,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
 
       it('reads the outcome even when the disconnect itself failed', async () => {
-        mockSession.state = SessionState.PAUSED;
+        setSessionStateForTest(mockSession, SessionState.PAUSED);
         mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Connection lost'));
         mockProxyManager.getPreDetachResume.mockReturnValue({ trigger: 'detach', threadId: 25096, resumed: true });
 
@@ -4204,7 +4205,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
     it('should apply dotnet filtering in getStackTrace for dotnet session', async () => {
       mockSession.language = DebugLanguage.DOTNET;
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.isRunning.mockReturnValue(true);
       mockProxyManager.getCurrentThreadId.mockReturnValue(1);
       mockProxyManager.sendDapRequest.mockResolvedValue({
@@ -4228,7 +4229,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
   describe('listThreads', () => {
     it('should return mapped threads from DAP response', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockResolvedValue({
         body: {
           threads: [
@@ -4248,7 +4249,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should return empty array when DAP response has no threads', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const threads = await operations.listThreads('test-session');
@@ -4290,7 +4291,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     };
 
     const emitStopped = () => {
-      mockSession.state = SessionState.PAUSED; // core handleStopped runs first
+      setSessionStateForTest(mockSession, SessionState.PAUSED); // core handleStopped runs first
       emit('stopped', 1, 'pause');
     };
 
@@ -4303,7 +4304,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should pass specific threadId to DAP request', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const promise = operations.pause('test-session', 42);
@@ -4318,7 +4319,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should auto-discover threadId when not provided', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       // First call: threads request returns thread list
       // Second call: pause request
       mockProxyManager.sendDapRequest
@@ -4338,7 +4339,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should fall back to threadId=0 when threads request fails', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       // threads request fails, pause succeeds
       mockProxyManager.sendDapRequest
         .mockRejectedValueOnce(new Error('not connected'))
@@ -4355,7 +4356,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should fall back to threadId=0 when threads response has no threads', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       // threads returns empty list, pause succeeds
       mockProxyManager.sendDapRequest
         .mockResolvedValueOnce({ body: { threads: [] } })
@@ -4372,7 +4373,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('reports state PAUSED when stopped arrives after the pause response (the common adapter ordering)', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const promise = operations.pause('test-session', 1);
@@ -4389,7 +4390,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('surfaces the recorded stop reason (and raw reason) in the pause result', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const promise = operations.pause('test-session', 1);
@@ -4408,7 +4409,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('does not echo a stale stop recorded before the pause was requested', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: Date.now() - 1000 };
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
@@ -4425,7 +4426,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('flags the in-flight pause for stop-reason normalization', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const promise = operations.pause('test-session', 1);
@@ -4437,7 +4438,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('clears pause intent when the pause request fails', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'pause') {
           return Promise.reject(new Error('pause not supported'));
@@ -4450,7 +4451,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('returns a structured failure (not a rejection) when the pause has no debug target (issue #513)', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'pause') {
           // The shape minimal-dap throws when a child-required command has no
@@ -4471,7 +4472,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('includes the last stop reason when already paused', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockSession.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: Date.now() };
 
       const result = await operations.pause('test-session');
@@ -4482,7 +4483,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('reports state PAUSED when stopped arrives before the pause response resolves (netcoredbg ordering)', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       // Emit 'stopped' from inside the pause request, before its promise resolves
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'pause') {
@@ -4498,12 +4499,12 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('reports state PAUSED when the stop happened during thread discovery (no further event arrives)', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       // The stop lands while awaiting the 'threads' request, before the
       // stopped listeners are registered — the post-response guard covers it.
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
         return Promise.resolve({});
@@ -4516,7 +4517,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('leaves pause intent clear when the stop happened during thread discovery (issue #574)', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
           // The stop lands and STAYS: handleStopped has already run and
@@ -4524,7 +4525,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           // armed after discovery and only for a still-RUNNING session, so
           // nothing re-arms it here. (The mock deliberately does not clear
           // the flag itself — that would hide a regression.)
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
         return Promise.resolve({});
@@ -4541,13 +4542,13 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       // again by the time discovery resolves — and handleStopped cleared the
       // flag on the way past. Arming before discovery meant THIS pause's own
       // stop was normalized without the flag, i.e. reported as 'step'.
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       let armedWhenPauseSent: boolean | undefined;
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;   // the entry stop lands
+          setSessionStateForTest(mockSession, SessionState.PAUSED);   // the entry stop lands
           mockSession.pauseIntent = undefined;       // handleStopped clears it
-          mockSession.state = SessionState.RUNNING;  // auto-continued
+          setSessionStateForTest(mockSession, SessionState.RUNNING);  // auto-continued
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
         if (command === 'pause') {
@@ -4569,11 +4570,11 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it('reports the same stopReason and location from the race branch as from the event path (issue #574)', async () => {
       // A pause delivered during auto-discovery settles through the
       // post-response guard, which used to return a bare {message:'Paused'}.
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       const raceStop = { reason: 'pause', rawReason: 'exception', threadId: 3, timestamp: Date.now() };
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = raceStop;
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
@@ -4597,11 +4598,11 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       // already-PAUSED branch the grace timer answers instead, a full 5s
       // later, with `pending: true` and "no 'stopped' event within 5s": both
       // false for a session that is demonstrably paused.
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       const raceStop = { reason: 'pause', rawReason: 'exception', threadId: 3, timestamp: Date.now() };
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = raceStop;
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
@@ -4628,12 +4629,12 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
      */
     const holdOpenRaceBranchStackRead = () => {
       const raceStop = { reason: 'pause', rawReason: 'exception', threadId: 3, timestamp: Date.now() };
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
           // The stop lands during discovery: state flips and handleStopped
           // records it before the listeners below are ever registered.
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = raceStop;
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
@@ -4687,7 +4688,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         await vi.advanceTimersByTimeAsync(10);   // into the held stack read
         // Exactly what the core does on 'terminated': terminal state first,
         // then the handle is dropped.
-        mockSession.state = SessionState.STOPPED;
+        setSessionStateForTest(mockSession, SessionState.STOPPED);
         mockSession.proxyManager = undefined;
         emit('terminated');
         await vi.advanceTimersByTimeAsync(5000);
@@ -4714,7 +4715,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       // "Failed to pause execution: Proxy exited" for a pause that worked.
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.RUNNING;
+        setSessionStateForTest(mockSession, SessionState.RUNNING);
         let rejectPause: (error: Error) => void = () => {};
         mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
           if (command === 'pause') {
@@ -4734,7 +4735,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         // The proxy dies: an unexpected exit maps to ERROR, the pending
         // request rejects, and 'exit' is emitted.
-        mockSession.state = SessionState.ERROR;
+        setSessionStateForTest(mockSession, SessionState.ERROR);
         rejectPause(new Error('Proxy exited'));
         emit('exit');
         await vi.advanceTimersByTimeAsync(0);
@@ -4753,14 +4754,14 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('fails with SessionTerminatedError when the session terminates during thread discovery (issue #574)', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       // What the core actually does on terminate/exit/close: STOPPED, which
       // mapLegacyState turns into lifecycle TERMINATED, and the handle is
       // dropped. The pre-flight check calls that SessionTerminatedError, so
       // the post-await re-check must not rename it to a proxy problem.
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.STOPPED;
+          setSessionStateForTest(mockSession, SessionState.STOPPED);
           mockSession.sessionLifecycle = SessionLifecycleState.TERMINATED;
           mockSession.proxyManager = undefined;
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
@@ -4776,7 +4777,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('fails with ProxyNotRunningError when only the proxy handle is cleared during discovery (issue #574)', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       // A session-preserving proxy stop: the handle goes, the lifecycle does
       // not. Reading the stale handle from before the await used to register
       // listeners on null and throw a TypeError.
@@ -4796,7 +4797,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it('reports a pending pause when no stopped event arrives within the grace window', async () => {
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.RUNNING;
+        setSessionStateForTest(mockSession, SessionState.RUNNING);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
 
         const promise = operations.pause('test-session', 1);
@@ -4819,7 +4820,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it("appends the policy's explanation to a pending pause when the adapter can explain it (issue #678)", async () => {
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.RUNNING;
+        setSessionStateForTest(mockSession, SessionState.RUNNING);
         mockSession.run.attachMode = false;
         mockSession.run.lastLaunch = { scriptPath: '/app/dist/index.js', adapterLaunchConfig: { skipFiles: ['**/node_modules/**'] }, launchedAt: 1 };
         mockProxyManager.sendDapRequest.mockResolvedValue({});
@@ -4845,7 +4846,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it('keeps the pending-pause message byte-identical when the policy has no explanation (issue #678)', async () => {
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.RUNNING;
+        setSessionStateForTest(mockSession, SessionState.RUNNING);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         vi.spyOn(operations as any, 'selectPolicy').mockReturnValue({} as any);
 
@@ -4866,7 +4867,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       // without stopReason/rawStopReason/location.
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.RUNNING;
+        setSessionStateForTest(mockSession, SessionState.RUNNING);
         mockProxyManager.sendDapRequest.mockResolvedValue({});
 
         let releaseStack: (frames: unknown[]) => void = () => {};
@@ -4894,7 +4895,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('resolves gracefully when the session terminates while waiting', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const promise = operations.pause('test-session', 1);
@@ -4909,7 +4910,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('rejects when the pause request itself fails', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'pause') {
           return Promise.reject(new Error('pause not supported'));
@@ -4923,7 +4924,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
   describe('setBreakpoint with suspendPolicy', () => {
     it('should include suspendPolicy in DAP setBreakpoints request', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({
         body: {
           breakpoints: [{ verified: true, line: 10, id: 1 }]
@@ -4943,7 +4944,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should not include suspendPolicy when not provided', async () => {
-      mockSession.state = SessionState.PAUSED;
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockResolvedValue({
         body: {
           breakpoints: [{ verified: true, line: 10, id: 1 }]
@@ -4978,7 +4979,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     it('explains a pause that the adapter accepted but that never lands, instead of guessing at native code', async () => {
       vi.useFakeTimers();
       try {
-        mockSession.state = SessionState.RUNNING;
+        setSessionStateForTest(mockSession, SessionState.RUNNING);
         mockSession.run.launchDebuggerOff = true;
         mockProxyManager.sendDapRequest.mockResolvedValue({});
         const describePendingStop = vi.fn().mockReturnValue('Explained by the policy.');
@@ -5007,7 +5008,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it("keeps the adapter's refusal of a pause as the cause, untouched, and appends the why", async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.run.launchDebuggerOff = true;
       const refusal = Object.assign(new Error('Internal debugger error: Not supported in noDebug mode.'), { code: 'E_NODEBUG' });
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
@@ -5028,7 +5029,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('carries the why on a pause that found no debug target yet (js-debug before the child adopts)', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.run.launchDebuggerOff = true;
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (command === 'pause') {
@@ -5045,7 +5046,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('carries the why while the launch is still initializing — the proxy is up and answering', async () => {
-      mockSession.state = SessionState.INITIALIZING;
+      setSessionStateForTest(mockSession, SessionState.INITIALIZING);
       mockSession.run.launchDebuggerOff = true;
 
       const result = await operations.getStackTraceDetailed('test-session');
@@ -5055,7 +5056,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('drops the why once the launch is over — the flag describes a launch that is no longer running', async () => {
-      mockSession.state = SessionState.STOPPED;
+      setSessionStateForTest(mockSession, SessionState.STOPPED);
       mockSession.run.launchDebuggerOff = true;
 
       const result = await operations.getStackTraceDetailed('test-session');
@@ -5065,7 +5066,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('says why stepping and continuing find nothing paused', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.run.launchDebuggerOff = true;
 
       const step = await operations.stepOver('test-session');
@@ -5079,7 +5080,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('leaves the plain "Not paused" alone when the debugger is on', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.run.launchDebuggerOff = undefined;
 
       const step = await operations.stepOver('test-session');
@@ -5088,7 +5089,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('drops the why once the adapter has verified a breakpoint — the build debugs after all', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.run.launchDebuggerOff = true;
       mockSession.breakpoints.set('bp-1', { id: 'bp-1', file: 'a.py', line: 3, verified: true } as never);
 
@@ -5100,7 +5101,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('says why a pause is refused while the launch is still initializing (issue #749)', async () => {
-      mockSession.state = SessionState.INITIALIZING;
+      setSessionStateForTest(mockSession, SessionState.INITIALIZING);
       mockSession.run.launchDebuggerOff = true;
 
       const result = await operations.pause('test-session', 1);
@@ -5112,7 +5113,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('keeps a non-Error refusal of a pause as the cause, as it was thrown', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.run.launchDebuggerOff = true;
       const refusal = { code: 'E_NODEBUG', text: 'not an Error instance' };
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
@@ -5131,7 +5132,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('says why an expression cannot be evaluated', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.run.launchDebuggerOff = true;
 
       const result = await operations.evaluateExpression('test-session', '1 + 1');
@@ -5142,7 +5143,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('says why the stack trace is empty', async () => {
-      mockSession.state = SessionState.RUNNING;
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
       mockSession.run.launchDebuggerOff = true;
 
       const result = await operations.getStackTraceDetailed('test-session');
