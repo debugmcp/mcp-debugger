@@ -47,7 +47,7 @@ const ruleTester = new RuleTester({ languageOptions });
 const valid = (name: string, code: string) => ({ name, code: `${PRELUDE}${code}\nexport const used = [DebugLanguage];`, filename, options });
 const invalid = (name: string, code: string, ...forms: string[]) => ({
   ...valid(name, code),
-  errors: forms.map(form => ({ message: new RegExp(`^A branch on a specific language \\(${form.replace(/[().]/g, '\\$&')}\\)`) }))
+  errors: forms.map(form => ({ message: new RegExp(`^A branch on a specific language \\(${form.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`) }))
 });
 
 ruleTester.run('language-branch', plugin.rules['language-branch'], {
