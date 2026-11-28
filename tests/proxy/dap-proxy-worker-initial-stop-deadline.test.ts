@@ -125,6 +125,24 @@ describe('DapProxyWorker ensureInitialStop keeps its budget', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('a thread first reported inside the grace is not paused, and the log says so instead of "pausing"', async () => {
+    mockDapClient.sendRequest.mockImplementation((command: string) => (
+      command === 'threads'
+        ? new Promise((resolve) => setTimeout(() => resolve({ body: { threads: [{ id: 7 }] } }), BUDGET_MS + 100))
+        : Promise.resolve({ success: true })
+    ));
+
+    const at = await run();
+
+    expect(at!).toBeLessThanOrEqual(BUDGET_MS + GRACE_MS);
+    expect(mockDapClient.sendRequest.mock.calls.map(([command]) => command)).toEqual(['threads']);
+    expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('pausing threadId=7'));
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(
+      `thread 7 was reported after the ${BUDGET_MS} ms budget; no pause was sent`
+    ));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('leaves no timer when the pause goes out early', async () => {
     mockDapClient.sendRequest.mockImplementation(async (command: string) => (
       command === 'threads' ? { body: { threads: [{ id: 7 }] } } : { success: true }

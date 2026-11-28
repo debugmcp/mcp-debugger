@@ -46,7 +46,7 @@ export const DEFAULT_INSPECTOR_PORT = 9229;
 /** The longest one `/json/list` probe may take; inside the wait, less when less remains. */
 export const DEFAULT_PROBE_TIMEOUT_MS = 1000;
 
-/** The longest one ownership query (`process.pid` over CDP) may take; inside the wait, less when less remains. */
+/** The longest one ownership query (`process.pid` over CDP) may take. Inside the wait it keeps this time, and the wait cuts it off at its deadline. */
 export const DEFAULT_PID_QUERY_TIMEOUT_MS = 1500;
 
 export interface InspectorTarget {
@@ -96,7 +96,10 @@ export interface InspectorActivationOptions {
    * if the wait abandons it. The probe before the signal is given neither.
    */
   listTargets?: (host: string, port: number, timeoutMs?: number, abandoned?: AbortSignal) => Promise<InspectorProbe>;
-  /** The PID behind an inspector target, or undefined when it cannot be told; given a time and a signal as `listTargets` is. */
+  /**
+   * The PID behind an inspector target, or undefined when it cannot be told. Inside the wait it is given its own full
+   * time and a signal that aborts when the wait's deadline passes; one still unanswered then is not verified.
+   */
   pidOf?: (target: InspectorTarget, timeoutMs?: number, abandoned?: AbortSignal) => Promise<number | undefined>;
   /** The clock the wait after the signal runs on (default: the process's monotonic clock and timers). */
   clock?: MonotonicClock;
@@ -410,14 +413,16 @@ export async function activateInspector(options: InspectorActivationOptions): Pr
   const isNodeProcess = options.isNodeProcess ?? ((p: number) => isNodeProcessByPid(p, platform));
   const inspectorSignalDisabled = options.inspectorSignalDisabled ?? ((p: number) => inspectorSignalDisabledByPid(p, platform));
   const signal = options.signal ?? ((p: number) => defaultSignal(p, platform));
-  const listTargets = options.listTargets ??
-    ((h: string, p: number, timeoutMs?: number, abandoned?: AbortSignal) => probeInspector(h, p, timeoutMs, abandoned));
+  // The probe itself, not a wrapper: whatever the wait hands a probe reaches it.
+  const listTargets = options.listTargets ?? probeInspector;
   const pidOf = options.pidOf ?? defaultPidOf;
   const deadlineMs = options.deadlineMs ?? 5000;
   const pollMs = options.pollMs ?? 100;
   // A bound the wait's deadline would refuse is refused here, before anything
   // is probed or signalled; the wait's clock still starts at the signal.
-  const badBound = invalidDeadlineBudget(deadlineMs);
+  // A wait of no time could not look once after the signal, so it is refused too.
+  const badBound = invalidDeadlineBudget(deadlineMs) ??
+    (deadlineMs <= 0 ? `the wait after the signal must be longer than 0 ms (got ${deadlineMs})` : undefined);
   if (badBound) {
     throw invalid(`deadlineMs: ${badBound}`);
   }
@@ -441,8 +446,8 @@ export async function activateInspector(options: InspectorActivationOptions): Pr
   // while the inspector's HTTP server comes up) is not a verdict — keep
   // polling and name it only if the deadline passes.
   let lastTransient: string | undefined;
-  /** Inside the wait: how long an ownership query may take now, and the signal that abandons it. */
-  type Ownership = { timeoutMs: () => number; abandoned: AbortSignal };
+  /** Inside the wait: how an ownership query is asked (bounded by the wait, which may cut it off). */
+  type Ownership = { ask: (target: InspectorTarget) => Promise<number | undefined> };
   const classify = async (
     probe: InspectorProbe,
     afterSignal: boolean,
@@ -457,7 +462,7 @@ export async function activateInspector(options: InspectorActivationOptions): Pr
       throw invalid(`${where} is in use by something that is not a Node inspector (${probe.detail}); pass port if PID ${pid} listens elsewhere, or free the port`);
     }
     const owners = await Promise.all(probe.targets.map((target) => (
-      ownership ? pidOf(target, ownership.timeoutMs(), ownership.abandoned) : pidOf(target)
+      ownership ? ownership.ask(target) : pidOf(target)
     )));
     const index = owners.indexOf(pid);
     if (index >= 0) {
@@ -523,34 +528,52 @@ export async function activateInspector(options: InspectorActivationOptions): Pr
       `and this server does not close it (#1310). To attach to it, pass that port with processId`,
     pid, host, port
   );
-  // The wait is a Deadline (issue #1339): each poll interval ends
-  // at the deadline, each probe and ownership query is given what remains
-  // (capped by its own default), none starts once the deadline has passed,
-  // and one still in flight that ignores what it was given is abandoned
-  // PARENT_GRACE_MS after it. A probe that answers inside the grace is
-  // classified as before: an inspector that appeared is not reported as
-  // none, and an ownership query asked then gets 1 ms, so the verdict falls
-  // to the title and the opened-after-the-signal rule.
+  // The wait is a Deadline (issue #1339). It looks first and then sleeps, so
+  // it always looks at least once; each poll interval ends at the deadline;
+  // each probe is given what remains (capped by its own default) and none
+  // starts once the deadline has passed; one still in flight that ignores
+  // what it was given is abandoned PARENT_GRACE_MS after it.
+  //
+  // An ownership query keeps its own time and is cut off by the wait itself
+  // (raced at the deadline, and aborted there), never by a timeout shortened
+  // to fit the window: an owner that could not be told before the window
+  // closed is a failure that says so, never "ours". A query that completes
+  // in time and cannot tell keeps the old verdict (opened right after the
+  // signal: taken as PID pid's). An inspector first seen after the deadline
+  // is not verified either: no query is started for it.
   const wait = deadline(deadlineMs, { clock: options.clock, label: `the inspector wait for PID ${pid}` });
+  let unverified: InspectorTarget[] | undefined;
   const noneAppeared = (): SignalledActivationError =>
     signalled(`none appeared on ${where} within ${wait.budgetMs} ms` + (lastTransient ? ` (last probe: ${lastTransient})` : ''));
+  const notVerified = (targets: InspectorTarget[]): SignalledActivationError => new SignalledActivationError(
+    `JavaScript attach: PID ${pid} was signalled to open its inspector, and an inspector answered on ${where} ` +
+      `(${describeTargets(targets)}), but whose it is could not be verified within ${wait.budgetMs} ms, so this attach did not take it; ` +
+      `if it is PID ${pid}'s, attach to it by port instead of processId. This server does not close it (#1310)`,
+    pid, host, port
+  );
+  const ownership: Ownership = {
+    ask: (target) => (wait.remaining() === 0
+      ? Promise.reject(wait.signal.reason as DeadlineExpired)
+      : wait.race(pidOf(target, DEFAULT_PID_QUERY_TIMEOUT_MS, wait.signal)))
+  };
   const attempt = async (remainingMs: number, abandoned: AbortSignal): Promise<InspectorActivationResult | undefined> => {
+    unverified = undefined;
     const probe = await listTargets(host, port, Math.min(DEFAULT_PROBE_TIMEOUT_MS, remainingMs), abandoned);
     if (abandoned.aborted) return undefined;
-    return classify(probe, true, {
-      timeoutMs: () => Math.min(DEFAULT_PID_QUERY_TIMEOUT_MS, Math.max(1, Math.ceil(wait.remaining()))),
-      abandoned
-    });
+    if (probe.status === 'inspector') unverified = probe.targets;
+    const result = await classify(probe, true, ownership);
+    unverified = undefined;
+    return result;
   };
   try {
-    while ((await wait.sleep(pollMs)) === 'slept') {
+    do {
       const result = await wait.request(attempt);
       if (result) return result;
-    }
+    } while ((await wait.sleep(pollMs)) === 'slept');
     throw noneAppeared();
   } catch (err) {
     if (err instanceof SignalledActivationError) throw err;
-    if (err instanceof DeadlineExpired) throw noneAppeared();
+    if (err instanceof DeadlineExpired) throw unverified ? notVerified(unverified) : noneAppeared();
     throw signalled(err instanceof Error ? err.message : String(err));
   } finally {
     wait.dispose();

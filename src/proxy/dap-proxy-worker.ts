@@ -64,7 +64,8 @@ import {
   getPolicyForLanguage,
   resolveExceptionFilters,
   sanitizePayloadForLogging,
-  deadline
+  deadline,
+  DeadlineExpired
 } from '@debugmcp/shared';
 
 export type DapProxyWorkerHooks = {
@@ -2477,11 +2478,20 @@ export class DapProxyWorker {
           if (typeof first === 'number') {
             if (first > 0) {
               const pauseTid = first;
-              this.logger?.info(`[Worker] ensureInitialStop: pausing threadId=${pauseTid}`);
               try {
-                await budget.request((remainingMs) => dapClient.sendRequest('pause', { threadId: pauseTid }, remainingMs));
-              } catch {
-                // ignore pause errors
+                await budget.request((remainingMs) => {
+                  // Logged only when it goes out: a thread reported inside the
+                  // grace gets no pause, and the warning below says so.
+                  this.logger?.info(`[Worker] ensureInitialStop: pausing threadId=${pauseTid}`);
+                  return dapClient.sendRequest('pause', { threadId: pauseTid }, remainingMs);
+                });
+              } catch (error) {
+                if (error instanceof DeadlineExpired && error.why === 'budget') {
+                  this.logger?.warn(
+                    `[Worker] ensureInitialStop: thread ${pauseTid} was reported after the ${budget.budgetMs} ms budget; no pause was sent`
+                  );
+                }
+                // other pause errors are ignored, as before
               }
               return;
             }

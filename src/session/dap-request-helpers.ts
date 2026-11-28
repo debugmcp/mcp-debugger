@@ -58,8 +58,8 @@ export function resolveDapTimeoutOverride(
 /**
  * Whether a failed DAP request got no answer at all, as against one the
  * adapter refused: the worker's and the parent's timeout wordings, or a
- * Deadline that ended it (by class: the DeadlineExpired itself, or an error
- * whose `cause` is one). Its `budget` and `backstop` ends are timeouts. Its
+ * Deadline that ended it (by class: the DeadlineExpired itself, or one
+ * anywhere along its `cause` chain). Its `budget` and `backstop` ends are timeouts. Its
  * `cancelled` and `disposed` ends are not: the caller gave the request up,
  * and the adapter was not left unanswering, so neither the timeout's
  * sentence nor its hint is true of it.
@@ -72,12 +72,14 @@ export function isDapRequestTimeout(failure: unknown): boolean {
   return /timed out|did not respond/i.test(failure instanceof Error ? failure.message : String(failure));
 }
 
-/** The DeadlineExpired a failure is, or carries as its cause (a few levels deep). */
+/** The DeadlineExpired a failure is, or carries anywhere along its cause chain (a chain that loops is walked once). */
 function deadlineExpiredIn(failure: unknown): DeadlineExpired | undefined {
-  for (let current = failure, depth = 0; current instanceof Error && depth < 4; current = current.cause, depth++) {
+  const seen = new Set<unknown>();
+  for (let current = failure; current instanceof Error && !seen.has(current); current = current.cause) {
     if (current instanceof DeadlineExpired) {
       return current;
     }
+    seen.add(current);
   }
   return undefined;
 }

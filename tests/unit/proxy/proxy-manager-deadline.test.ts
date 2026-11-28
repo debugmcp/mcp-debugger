@@ -21,9 +21,11 @@ import {
   type IFileSystem,
   type ILogger,
   type IProxyProcess,
-  type IProxyProcessLauncher
+  type IProxyProcessLauncher,
+  type MonotonicClock
 } from '@debugmcp/shared';
 import { ProxyManager } from '../../../src/proxy/proxy-manager.js';
+import { createInitialState } from '../../../src/dap-core/state.js';
 import { CHILD_ADOPT_COMMAND } from '../../../src/proxy/dap-proxy-interfaces.js';
 import type { ProxyConfig } from '../../../src/proxy/proxy-config.js';
 
@@ -338,5 +340,182 @@ describe('ProxyManager.sendDapRequest under a deadline', () => {
     expect(sentDap()[1]).not.toHaveProperty('timeoutMs');
     await vi.advanceTimersByTimeAsync(35_000);
     expect(plain).toMatchObject({ state: 'rejected', at: 35_000 });
+  });
+});
+
+/**
+ * The same manager, built by hand around a stand-in for the worker process:
+ * every case here drives one ordering the reviews found (a response that
+ * arrives with no timer run, a cancellation from inside the barrier's setup,
+ * a send that throws) and checks both records of the pending request.
+ */
+describe('ProxyManager under a deadline: orderings the timers do not decide', () => {
+  type Manual = { clock: MonotonicClock; set: (t: number) => void };
+  function manualClock(): Manual {
+    let now = 0;
+    return { clock: { now: () => now, setTimeout: () => 0, clearTimeout: () => {} }, set: (t) => { now = t; } };
+  }
+
+  function standIn(sendCommand: (command: DapCommand) => void = () => {}): {
+    manager: ProxyManager;
+    internals: {
+      pendingDapRequests: Map<string, unknown>;
+      dapState: { pendingRequests: ReadonlyMap<string, unknown> };
+      activeLaunchBarrier: unknown;
+      handleProxyMessage(message: unknown): void;
+    };
+    logger: ILogger & { debug: ReturnType<typeof vi.fn> };
+  } {
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as ILogger & { debug: ReturnType<typeof vi.fn> };
+    const manager = new ProxyManager(null, {} as IProxyProcessLauncher, {} as IFileSystem, logger);
+    const internals = manager as unknown as Record<string, unknown>;
+    internals.sessionId = 'root';
+    internals.isInitialized = true;
+    internals.proxyProcess = { sendCommand: vi.fn(sendCommand), exitCode: null, signalCode: null };
+    internals.dapState = createInitialState('root');
+    return { manager, internals: internals as never, logger };
+  }
+
+  const response = (command: DapCommand, body: unknown) => ({
+    type: 'dapResponse',
+    sessionId: command.sessionId,
+    requestId: command.requestId,
+    success: true,
+    body,
+    response: { type: 'response', seq: 1, request_seq: 1, success: true, command: command.dapCommand, body }
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a response that arrives after the backstop, with no timer run, changes nothing: the thread anchor stays unset', async () => {
+    let sent: DapCommand | undefined;
+    const { manager, internals } = standIn((command) => { sent = command; });
+    const m = manualClock();
+    const d = deadline(100, { clock: m.clock });
+    const r = manager.sendDapRequest('threads', {}, { deadline: d }).then(() => 'answered', (error: Error) => error);
+    m.set(351);
+    internals.handleProxyMessage(response(sent!, { threads: [{ id: 7, name: 'main' }] }));
+    const outcome = await r;
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toMatch(/did not respond to 'threads' request within 100 ms/);
+    expect(manager.getCurrentThreadId()).toBeNull();
+    expect(internals.pendingDapRequests.size).toBe(0);
+    expect(internals.dapState.pendingRequests.size).toBe(0);
+  });
+
+  it('a response inside the grace, with no timer run, still wins and anchors as before', async () => {
+    let sent: DapCommand | undefined;
+    const { manager, internals } = standIn((command) => { sent = command; });
+    const m = manualClock();
+    const d = deadline(100, { clock: m.clock });
+    const r = manager.sendDapRequest('threads', {}, { deadline: d });
+    m.set(349);
+    internals.handleProxyMessage(response(sent!, { threads: [{ id: 7, name: 'main' }] }));
+    await expect(r).resolves.toBeDefined();
+    expect(manager.getCurrentThreadId()).toBe(7);
+  });
+
+  it('a send that throws leaves neither record of the pending request, with or without a deadline', async () => {
+    for (const options of [undefined, { deadline: deadline(100) }]) {
+      const { manager, internals } = standIn(() => { throw new Error('IPC failure'); });
+      await expect(manager.sendDapRequest('threads', {}, options)).rejects.toThrow('IPC failure');
+      options?.deadline.dispose();
+      expect({ pending: internals.pendingDapRequests.size, mirror: internals.dapState.pendingRequests.size }).toEqual({ pending: 0, mirror: 0 });
+    }
+  });
+
+  it('an answered request releases its abandonment listener', async () => {
+    let sent: DapCommand | undefined;
+    const { manager, internals } = standIn((command) => { sent = command; });
+    const d = deadline(100);
+    let abandoned: AbortSignal | undefined;
+    const request = d.request.bind(d);
+    vi.spyOn(d, 'request').mockImplementation(((send: (t: number, s: AbortSignal, h: () => boolean) => Promise<unknown>) =>
+      request((t, s, h) => { abandoned = s; return send(t, s, h); })) as never);
+    const r = manager.sendDapRequest('threads', {}, { deadline: d });
+    const remove = vi.spyOn(abandoned!, 'removeEventListener');
+    internals.handleProxyMessage(response(sent!, {}));
+    await r;
+    d.dispose();
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it.each([false, true])('a cancellation from inside the barrier\'s setup sends nothing and leaves nothing (awaitResponse %s)', async (awaitResponse) => {
+    const { manager, internals } = standIn();
+    const d = deadline(100);
+    let rejectReady!: (error: Error) => void;
+    const ready = new Promise<void>((_resolve, reject) => { rejectReady = reject; });
+    ready.catch(() => {});
+    const barrier: AdapterLaunchBarrier = {
+      awaitResponse,
+      onRequestSent: () => d.dispose(),
+      onProxyStatus: vi.fn(),
+      onDapEvent: vi.fn(),
+      onProxyExit: vi.fn(),
+      waitUntilReady: () => ready,
+      dispose: vi.fn(() => rejectReady(new Error('barrier disposed')))
+    };
+    (internals as unknown as { adapter: unknown }).adapter = { createLaunchBarrier: () => barrier };
+    await expect(manager.sendDapRequest('launch', {}, { deadline: d })).rejects.toBeInstanceOf(DeadlineExpired);
+    const sendCommand = (internals as unknown as { proxyProcess: { sendCommand: ReturnType<typeof vi.fn> } }).proxyProcess.sendCommand;
+    expect({ sends: sendCommand.mock.calls.length, pending: internals.pendingDapRequests.size, active: internals.activeLaunchBarrier })
+      .toEqual({ sends: 0, pending: 0, active: null });
+  });
+
+  /** The microtask turn on which a promise settles, counted from now. */
+  async function turnOf(promise: Promise<unknown>, settle: () => void): Promise<number> {
+    let turns = 0;
+    let at: number | undefined;
+    void promise.then(() => { at = turns; }, () => { at = turns; });
+    settle();
+    for (let i = 0; i < 20 && at === undefined; i++) {
+      turns++;
+      await Promise.resolve();
+    }
+    return at ?? -1;
+  }
+
+  it('without a deadline a request settles on the same microtask turn as before the deadline existed', async () => {
+    // The shape before: an async sendDapRequest returning an async
+    // sendDapRequestAs that returns its pending-request promise.
+    let resolveReference!: () => void;
+    const inner = async (): Promise<void> => new Promise<void>((resolve) => { resolveReference = resolve; });
+    const outer = async (): Promise<void> => inner();
+    const reference = await turnOf(outer(), () => resolveReference());
+
+    let sent: DapCommand | undefined;
+    const { manager, internals } = standIn((command) => { sent = command; });
+    const request = manager.sendDapRequest('threads', {});
+    const actual = await turnOf(request, () => internals.handleProxyMessage(response(sent!, {})));
+    expect(actual).toBe(reference);
+  });
+
+  it('without a deadline the launch barrier\'s request settles on the same microtask turn as before', async () => {
+    // The shape before: an async sendDapRequest returning an async
+    // sendDapRequestAs that awaits the barrier and returns {}.
+    let readyReference!: () => void;
+    const referenceReady = new Promise<void>((resolve) => { readyReference = resolve; });
+    const inner = async (): Promise<object> => { await referenceReady; return {}; };
+    const outer = async (): Promise<object> => inner();
+    const reference = await turnOf(outer(), () => readyReference());
+
+    const { manager, internals } = standIn();
+    let ready!: () => void;
+    const barrierReady = new Promise<void>((resolve) => { ready = resolve; });
+    const barrier: AdapterLaunchBarrier = {
+      awaitResponse: false,
+      onRequestSent: vi.fn(),
+      onProxyStatus: vi.fn(),
+      onDapEvent: vi.fn(),
+      onProxyExit: vi.fn(),
+      waitUntilReady: () => barrierReady,
+      dispose: vi.fn()
+    };
+    (internals as unknown as { adapter: unknown }).adapter = { createLaunchBarrier: () => barrier };
+    const request = manager.sendDapRequest('launch', {});
+    const actual = await turnOf(request, () => ready());
+    expect(actual).toBe(reference);
   });
 });

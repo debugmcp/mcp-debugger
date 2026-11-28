@@ -63,6 +63,31 @@ describe('isDapRequestTimeout', () => {
       .toBe(true);
   });
 
+  it('walks the whole cause chain, however deep', () => {
+    let budget: Error = new DeadlineExpired('budget', 100);
+    let cancelled: Error = new DeadlineExpired('cancelled', 100);
+    for (let i = 0; i < 12; i++) {
+      budget = new Error('wrapped', { cause: budget });
+      cancelled = new Error('the request timed out', { cause: cancelled });
+    }
+    expect(isDapRequestTimeout(budget)).toBe(true);
+    expect(withTimeoutHint('failed', budget)).toContain(ErrorMessages.dapRequestTimeoutHint());
+    // A cancellation is not a timeout, whatever its wrappers say.
+    expect(isDapRequestTimeout(cancelled)).toBe(false);
+    expect(withTimeoutHint('the request timed out', cancelled)).toBe('the request timed out');
+  });
+
+  it('stops at a cause chain that loops back on itself', () => {
+    const a = new Error('a timed out');
+    const b = new Error('b', { cause: a });
+    (a as { cause?: unknown }).cause = b;
+    expect(isDapRequestTimeout(b)).toBe(false);
+    expect(isDapRequestTimeout(a)).toBe(true);
+    const looped = new Error('looped');
+    (looped as { cause?: unknown }).cause = looped;
+    expect(isDapRequestTimeout(looped)).toBe(false);
+  });
+
   it('any other failure is classified by its wording, as before', () => {
     expect(isDapRequestTimeout("Request 'evaluate' timed out after 500ms")).toBe(true);
     expect(isDapRequestTimeout(new Error(ErrorMessages.dapRequestTimeout('evaluate', 35)))).toBe(true);

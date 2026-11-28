@@ -65,7 +65,12 @@ interface DapCommand {
 }
 
 /** What the fake worker does with one request: answer now, answer after a delay, or never. */
-type WorkerAnswer = { body: unknown } | { body: unknown; afterMs: number } | 'never';
+type WorkerAnswer =
+  | { body: unknown }
+  | { body: unknown; afterMs: number }
+  /** A failure: the adapter's refusal (a DAP error response), or the worker's own (no DAP response, as its timeout is sent). */
+  | { fail: string; refusal?: boolean; afterMs: number }
+  | 'never';
 
 const config: ProxyConfig = {
   sessionId: 's1',
@@ -90,6 +95,18 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
 
   const sent = (): DapCommand[] =>
     fakeProcess.sendCommand.mock.calls.map(([cmd]) => cmd as DapCommand).filter((cmd) => cmd.cmd === 'dap');
+
+  function failWith(command: DapCommand, message: string, refusal: boolean): void {
+    fakeProcess.emit('message', {
+      type: 'dapResponse',
+      sessionId: command.sessionId,
+      requestId: command.requestId,
+      success: false,
+      ...(refusal
+        ? { response: { type: 'response', seq: 1, request_seq: 1, success: false, command: command.dapCommand, message } }
+        : { error: message })
+    });
+  }
 
   function respond(command: DapCommand, body: unknown): void {
     fakeProcess.emit('message', {
@@ -119,6 +136,10 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
       if (cmd.cmd !== 'dap') return;
       const what = answer(cmd, Date.now() - started);
       if (what === 'never') return;
+      if ('fail' in what) {
+        setTimeout(() => failWith(cmd, what.fail, what.refusal === true), what.afterMs);
+        return;
+      }
       if ('afterMs' in what) {
         setTimeout(() => respond(cmd, what.body), what.afterMs);
       } else {
@@ -308,6 +329,79 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
     expect(at).toBe(WINDOW_MS);
     expect(result!.note).toMatch(boundNote);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a session that leaves the paused state during the last interval says so, as before', async () => {
+    answer = (cmd) => (cmd.dapCommand === 'threads'
+      ? { body: { threads: [{ id: 1, name: 'main' }] } }
+      : { body: { stackFrames: [] } });
+    setTimeout(() => { session.state = SessionState.RUNNING; }, WINDOW_MS - 1);
+
+    const { at, result } = await read();
+
+    expect(at!).toBeLessThanOrEqual(WINDOW_MS);
+    expect(result!.note).toBe('The session left the paused state while waiting for the stack; it is no longer paused.');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('an adapter\'s refusal that arrives inside the grace is the answer, as before', async () => {
+    answer = (cmd, now) => {
+      if (cmd.dapCommand === 'threads') return { body: { threads: [{ id: 1, name: 'main' }] } };
+      if (now < WINDOW_MS - INTERVAL_MS - 10) return { body: { stackFrames: [] } };
+      return { fail: 'Invalid thread ID', refusal: true, afterMs: WINDOW_MS + 1 - now };
+    };
+
+    const { at, error } = await read();
+
+    expect(at!).toBeLessThanOrEqual(WINDOW_MS + GRACE_MS);
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.message).toBe('Invalid thread ID');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('an adapter\'s refusal is the answer even when its wording says it timed out', async () => {
+    // The class decides: a DAP error response is the adapter's answer, never the window's.
+    answer = (cmd, now) => {
+      if (cmd.dapCommand === 'threads') return { body: { threads: [{ id: 1, name: 'main' }] } };
+      if (now < WINDOW_MS - INTERVAL_MS - 10) return { body: { stackFrames: [] } };
+      return { fail: 'Unwinding the stack timed out in the engine', refusal: true, afterMs: WINDOW_MS + 1 - now };
+    };
+
+    const { error } = await read();
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.message).toBe('Unwinding the stack timed out in the engine');
+  });
+
+  it('the proxy exiting inside the grace is the answer, as before', async () => {
+    answer = (cmd, now) => {
+      if (cmd.dapCommand === 'threads') return { body: { threads: [{ id: 1, name: 'main' }] } };
+      if (now < WINDOW_MS - INTERVAL_MS - 10) return { body: { stackFrames: [] } };
+      setTimeout(() => fakeProcess.emit('exit', 1, null), WINDOW_MS + 1 - now);
+      return 'never';
+    };
+
+    const { at, error } = await read();
+
+    expect(at!).toBeLessThanOrEqual(WINDOW_MS + GRACE_MS);
+    expect(error).toBeInstanceOf(Error);
+    expect(error!.message).toBe('Proxy exited');
+  });
+
+  it('the worker\'s own timeout, which it was given the window\'s remaining time for, is the window\'s answer', async () => {
+    // A live worker that times the read out itself sends no DAP response:
+    // the failure carries only its wording, and arrives just after the window.
+    answer = (cmd, now) => {
+      if (cmd.dapCommand === 'threads') return { body: { threads: [{ id: 1, name: 'main' }] } };
+      if (now < WINDOW_MS - INTERVAL_MS - 10) return { body: { stackFrames: [] } };
+      return { fail: `Request 'stackTrace' timed out after ${cmd.timeoutMs}ms`, afterMs: (cmd.timeoutMs ?? 0) + 2 };
+    };
+
+    const { at, result, error } = await read();
+
+    expect(error).toBeUndefined();
+    expect(at!).toBeLessThanOrEqual(WINDOW_MS + GRACE_MS);
+    expect(result!.note).toMatch(boundNote);
   });
 
   it('leaves no timer when the stack appears early', async () => {

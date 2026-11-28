@@ -74,6 +74,7 @@ async function settle(opts: InspectorActivationOptions, limitMs = 20_000): Promi
 }
 
 const noneAppeared = /^JavaScript attach: PID 4242 was signalled to open its inspector, but none appeared on 127\.0\.0\.1:9229 within 5000 ms/;
+const notVerified = /^JavaScript attach: PID 4242 was signalled to open its inspector, and an inspector answered on 127\.0\.0\.1:9229 \(.*\), but whose it is could not be verified within 5000 ms, so this attach did not take it/;
 
 describe('activateInspector keeps its wait after the signal (issue #1339)', () => {
   afterEach(() => {
@@ -137,25 +138,88 @@ describe('activateInspector keeps its wait after the signal (issue #1339)', () =
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('an ownership query that keeps only its own timeout is given what remains, and the inspector it could not identify is taken as the one the signal opened', async () => {
+  it('an ownership query the window cuts off is a failure that says the owner could not be verified, never "ours"', async () => {
     vi.useFakeTimers();
     const given: number[] = [];
     const started = Date.now();
-    // The port stays closed until 4,800 ms, then an inspector whose title names no pid answers.
-    const late: ListTargets = async () => (Date.now() - started >= 4800 ? inspector('C:_app_server.js') : closed);
-    const pidOf: PidOf = (_target, timeoutMs = 1500) => {
+    // The port stays closed until 4,800 ms; then an inspector answers whose
+    // owner takes 500 ms to tell, and is another process.
+    const late: ListTargets = async () => (Date.now() - started >= 4800 ? inspector('foreign.js') : closed);
+    const aborted: boolean[] = [];
+    const pidOf: PidOf = (_target, timeoutMs = 1500, signal) => {
       given.push(timeoutMs);
-      return new Promise((resolve) => setTimeout(() => resolve(undefined), timeoutMs));
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(timeoutMs < 500 ? undefined : 9999), Math.min(timeoutMs, 500));
+        signal?.addEventListener('abort', () => { aborted.push(true); clearTimeout(timer); resolve(undefined); }, { once: true });
+      });
     };
 
     const { at, value, error } = await settle(options(late, { pidOf: pidOf as InspectorActivationOptions['pidOf'] }));
 
-    expect(error).toBeUndefined();
+    expect(value).toBeUndefined();
+    expect(error).toBeInstanceOf(SignalledActivationError);
+    expect(error!.message).toMatch(notVerified);
     expect(at!).toBeLessThanOrEqual(WINDOW_MS);
-    expect(value).toEqual({ host: '127.0.0.1', port: 9229, alreadyActive: false, title: 'C:_app_server.js' });
-    expect(given).toHaveLength(1);
-    expect(given[0]).toBeLessThanOrEqual(200);
+    // The query keeps its own time; the window, not a shortened timeout, is what cut it off,
+    // and it was told so at the window.
+    expect(given).toEqual([1500]);
+    expect(aborted).toEqual([true]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('an ownership query that completes and cannot tell keeps the old verdict: the inspector the signal opened is taken', async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    const soon: ListTargets = async () => (Date.now() - started >= 100 ? inspector('C:_app_server.js') : closed);
+    const pidOf: PidOf = () => new Promise((resolve) => setTimeout(() => resolve(undefined), 50));
+
+    const { value, error } = await settle(options(soon, { pidOf: pidOf as InspectorActivationOptions['pidOf'] }));
+
+    expect(error).toBeUndefined();
+    expect(value).toEqual({ host: '127.0.0.1', port: 9229, alreadyActive: false, title: 'C:_app_server.js' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('an ownership query that names another process inside the window refuses it, as before', async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    const soon: ListTargets = async () => (Date.now() - started >= 100 ? inspector('foreign.js') : closed);
+    const pidOf: PidOf = () => new Promise((resolve) => setTimeout(() => resolve(9999), 500));
+
+    const { error } = await settle(options(soon, { pidOf: pidOf as InspectorActivationOptions['pidOf'] }));
+
+    expect(error).toBeInstanceOf(SignalledActivationError);
+    expect(error!.message).toMatch(/already held by a Node inspector for a different process \(PID 9999: foreign\.js\)/);
+  });
+
+  it('an inspector that first answers inside the grace is not verified, and no ownership query is started for it', async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    // The probe sent last inside the window answers 100 ms after it, with an inspector.
+    const late: ListTargets = (_h, _p, _t) => {
+      const now = Date.now() - started;
+      if (now < 4900) return Promise.resolve(closed);
+      return new Promise((resolve) => setTimeout(() => resolve(inspector('C:_app_server.js')), WINDOW_MS + 100 - now));
+    };
+    const pidOf = vi.fn(async () => 4242);
+
+    const { at, error } = await settle(options(late, { pidOf: pidOf as InspectorActivationOptions['pidOf'] }));
+
+    expect(at!).toBeLessThanOrEqual(WINDOW_MS + GRACE_MS);
+    expect(error).toBeInstanceOf(SignalledActivationError);
+    expect(error!.message).toMatch(notVerified);
+    expect(pidOf).not.toHaveBeenCalled();
+  });
+
+  it('looks at least once, even when the window is no longer than one poll interval', async () => {
+    vi.useFakeTimers();
+    const after = vi.fn(async () => closed);
+
+    const { at, error } = await settle(options(after, { deadlineMs: 100, pollMs: 100 }));
+
+    expect(after).toHaveBeenCalled();
+    expect(at).toBe(100);
+    expect(error!.message).toMatch(/none appeared on 127\.0\.0\.1:9229 within 100 ms/);
   });
 
   it('an ownership query that keeps only its abort signal is cut off at the window plus the grace', async () => {
@@ -173,6 +237,7 @@ describe('activateInspector keeps its wait after the signal (issue #1339)', () =
     expect(at).toBeDefined();
     expect(at!).toBeLessThanOrEqual(WINDOW_MS + GRACE_MS);
     expect(error).toBeInstanceOf(SignalledActivationError);
+    expect(error!.message).toMatch(notVerified);
     expect(signals).toHaveLength(1);
     expect(signals[0].aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
@@ -190,7 +255,7 @@ describe('activateInspector keeps its wait after the signal (issue #1339)', () =
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each([Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31])('refuses a wait of %d ms before it probes or signals anything', async (deadlineMs) => {
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, 2 ** 31, 0, -5])('refuses a wait of %d ms before it probes or signals anything', async (deadlineMs) => {
     const listTargets = vi.fn(async () => closed);
     const signal = vi.fn();
     let caught: unknown;
@@ -202,7 +267,7 @@ describe('activateInspector keeps its wait after the signal (issue #1339)', () =
     expect(caught).toBeInstanceOf(AdapterError);
     expect(caught).not.toBeInstanceOf(SignalledActivationError);
     expect((caught as AdapterError).code).toBe(AdapterErrorCode.ENVIRONMENT_INVALID);
-    expect((caught as Error).message).toMatch(/^JavaScript attach: deadlineMs: the budget must be /);
+    expect((caught as Error).message).toMatch(/^JavaScript attach: deadlineMs: /);
     expect(signal).not.toHaveBeenCalled();
     expect(listTargets).not.toHaveBeenCalled();
   });
@@ -373,7 +438,7 @@ describe('the probes honour an abort signal (issue #1339)', () => {
 });
 
 describe('activateInspector\'s default ownership query (issue #1339)', () => {
-  it('is given what remains of the wait, so an inspector it cannot identify is still taken on time', async () => {
+  it('is cut off at the window, and an inspector whose owner it could not tell in time is not taken', async () => {
     let port = 0;
     const upgraded = new Set<{ destroy(): void }>();
     // A Node-shaped inspector whose title names no pid and whose WebSocket is
@@ -398,22 +463,31 @@ describe('activateInspector\'s default ownership query (issue #1339)', () => {
     const signal = vi.fn();
     try {
       const started = Date.now();
-      const result = await activateInspector({
-        pid: 4242,
-        port,
-        platform: 'win32',
-        processExists: () => true,
-        selfPid: 1,
-        signal,
-        // The real probe after the signal; the ownership query is the default one.
-        listTargets,
-        deadlineMs: 400,
-        pollMs: 100
-      });
+      let caught: unknown;
+      try {
+        await activateInspector({
+          pid: 4242,
+          port,
+          platform: 'win32',
+          processExists: () => true,
+          selfPid: 1,
+          signal,
+          // The real probe after the signal; the ownership query is the default one.
+          listTargets,
+          deadlineMs: 400,
+          pollMs: 100
+        });
+      } catch (err) {
+        caught = err;
+      }
       const elapsed = Date.now() - started;
       expect(signal).toHaveBeenCalledOnce();
-      expect(result).toEqual({ host: '127.0.0.1', port, alreadyActive: false, title: 'server.js' });
-      // Its own 1,500 ms would have outlasted the wait and its grace.
+      // The owner could not be told before the window closed: never taken as ours.
+      expect(caught).toBeInstanceOf(SignalledActivationError);
+      expect((caught as Error).message).toMatch(new RegExp(
+        `^JavaScript attach: PID 4242 was signalled to open its inspector, and an inspector answered on 127\\.0\\.0\\.1:${port} \\(server\\.js\\), but whose it is could not be verified within 400 ms`
+      ));
+      // At the window: its own 1,500 ms would have outlasted the wait and its grace.
       expect(elapsed).toBeLessThan(400 + GRACE_MS + 200);
     } finally {
       for (const socket of upgraded) socket.destroy();

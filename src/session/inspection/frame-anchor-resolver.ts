@@ -22,6 +22,8 @@ import path from 'path';
 import type { IProxyManager } from '../../proxy/proxy-manager.js';
 import type { ManagedSession } from '../session-store.js';
 import { debuggerOffWhy } from '../debugger-off.js';
+import { isDapRequestTimeout } from '../dap-request-helpers.js';
+import { DapResponseError } from '../../proxy/dap-response-error.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   isProgramNeutralStopReason,
@@ -54,6 +56,21 @@ export function frameSummary(frame: StackFrame): FrameSummary {
 function framesOf(rawFrames: DebugProtocol.StackFrame[], policy: Pick<AdapterPolicy, 'normalizeStackFrames'>): StackFrame[] {
   const frames = rawFrames.map(toStackFrame);
   return policy.normalizeStackFrames ? policy.normalizeStackFrames(frames) : frames;
+}
+
+/**
+ * Whether a read in the readiness window failed because the window ended:
+ * the window's Deadline refused or abandoned it (by class), or the worker's
+ * own timeout fired, which it was given the window's remaining time for and
+ * which arrives once the window has passed. That timeout crosses the IPC
+ * boundary with no DAP response, so its wording is all that names it; an
+ * adapter's refusal comes as a DapResponseError and is never the window's.
+ */
+function endedByTheWindow(error: unknown, readiness: Deadline): boolean {
+  if (error instanceof DapResponseError) {
+    return false;
+  }
+  return readiness.expired && isDapRequestTimeout(error);
 }
 
 /**
@@ -485,7 +502,10 @@ export class FrameAnchorResolver {
     // closed. So the sentence below that names the window is true.
     const readiness = deadline(pausedStackReadyTimeoutMs, { label: `paused stack readiness for session ${sessionId}` });
     try {
-      while ((await readiness.sleep(pausedStackReadyIntervalMs)) === 'slept') {
+      for (;;) {
+        const slept = await readiness.sleep(pausedStackReadyIntervalMs);
+        // Checked after every interval, the last one too: a session that
+        // resumed while it ran is answered as such.
         if (session.state !== SessionState.PAUSED) {
           return {
             frames: [],
@@ -493,12 +513,17 @@ export class FrameAnchorResolver {
             note: 'The session left the paused state while waiting for the stack; it is no longer paused.'
           };
         }
+        if (slept === 'expired') {
+          break;
+        }
         let frames: DebugProtocol.StackFrame[];
         try {
           frames = await this.requestRawStackFrames(sessionId, proxyManager, threadId, { within: readiness });
         } catch (error) {
-          // A read the window cut off is the window's answer, not a failure.
-          if (readiness.expired) {
+          // A read the window cut off is the window's answer, not a failure;
+          // any other failure (the adapter's refusal, the proxy exiting, a
+          // shutdown) is the answer, as it always was.
+          if (endedByTheWindow(error, readiness)) {
             break;
           }
           throw error;

@@ -22,26 +22,35 @@
  *   rejects, its `abandoned` signal aborts (the sender removes its pending
  *   entry there) and a later answer is dropped.
  *
+ * The clock is the only authority. Every decision reads the clock once and
+ * acts on that one reading: admitting a request, accepting a result (a
+ * `race` result at or past the nominal deadline, or a `request` result at or
+ * past the backstop, is dropped and the caller gets the expiry, exactly as if
+ * the timer had run on time), and ending or abandoning. The timers only make
+ * the deadline look at the clock when nobody else does: one that runs early
+ * by the clock arms itself again for what is left.
+ *
  * Cancellation from outside (the parent deadline is cancelled or disposed,
  * or an `AbortSignal` passed as the parent aborts) and `dispose()` end both
- * boundaries at once: requests are abandoned without waiting for the grace.
- * The parent's own expiry is not a cancellation: it reaches a child as the
- * child's own expiry (a child never outlives its parent's nominal deadline),
- * so a request sent under a child keeps its grace.
+ * boundaries at once: every request still held is abandoned, whatever ended
+ * the deadline first. The parent's own expiry is not a cancellation: it
+ * reaches a child as the child's own expiry (a child never outlives its
+ * parent's nominal deadline), so a request sent under a child keeps its
+ * grace.
  *
- * What is released at which boundary:
+ * What is released when:
  *
  * - at the nominal deadline: the expiry timer; each outstanding `sleep`'s
  *   timer and abort listener; each outstanding `race`'s listener; and, when
- *   no request is outstanding, the rest below as well;
- * - at the backstop (only when requests were outstanding at the nominal
- *   deadline): the backstop timer and each abandoned request's hold. The
- *   listener on an outside parent signal and the link to a parent deadline
- *   go when this deadline and every child under it have let go, so a child
- *   still inside its grace hears a cancellation from above;
- * - on `dispose()`, on cancellation from outside, or when the last
- *   outstanding request settles after the nominal deadline: all of it, at
- *   once, children included. `dispose()` on early completion is what leaves
+ *   no request is held, the deadline's own timers and holds altogether;
+ * - at the backstop, or when the last held request settles inside the grace:
+ *   the backstop timer and every hold;
+ * - on `dispose()` or a cancellation from outside: all of that at once, for
+ *   this deadline and every child under it;
+ * - the listener on an outside parent signal, and the link to a parent
+ *   deadline, go once this deadline has let go of its own and every child
+ *   under it has let go of its, so a child still inside its grace hears a
+ *   cancellation from above. `dispose()` on early completion is what leaves
  *   no timer behind.
  *
  * Promised: an answer within `budgetMs` plus the grace; no timer, listener or
@@ -53,25 +62,30 @@
  *
  * Details the contract settles:
  *
- * - A budget of zero or less makes a deadline that is born expired: nothing
- *   is armed, `request` refuses, `sleep` answers `'expired'`. A budget that is
- *   not a finite number, or that exceeds the largest timer delay (2^31 - 1
- *   ms), is a RangeError: a NaN or an overflowing timer would fire at once.
- *   `invalidDeadlineBudget()` states that rule, so a caller can refuse a bad
+ * - One rule for every budget, a root's or a child's cap, through
+ *   `deadline(n)`, `deadline(n, { parent })` and `child(n)` alike: a number
+ *   that is not finite, or that exceeds the largest timer delay (2^31 - 1
+ *   ms), is a RangeError; zero or less makes a deadline that is born
+ *   expired. Only an omitted cap, `child()`, means no cap of its own.
+ *   `invalidDeadlineBudget()` states the rule, so a caller can refuse a bad
  *   bound before it does anything the deadline would have had to cover.
- * - Expiry is observed as well as scheduled: `remaining()` and `expired`
- *   read the clock, and a reading at or past the deadline expires it on the
- *   spot, so `expired`, `signal.aborted` and `remaining() === 0` always agree
- *   even when the event loop is late to run the expiry timer.
+ * - Every member observes the clock, `signal` included: reading any of them
+ *   at or past the deadline expires it on the spot, so `expired`,
+ *   `signal.aborted` and `remaining() === 0` agree when read. A signal a
+ *   caller has kept is a platform object: it learns of an expiry only when
+ *   the deadline next observes the clock (any member, or its timer).
  * - `dispose()` aborts `signal` too (with the reason `disposed`) and ends the
  *   deadline: an outstanding `sleep` answers `'expired'`, an outstanding
  *   `race` rejects, an outstanding `request` is abandoned. Everything
  *   started under a deadline ends with it.
- * - `deadline(n, { parent: d })` is `d.child(n)`; the child runs on its
- *   parent's clock. A child whose cap reaches its parent's deadline arms no
- *   timer of its own: the parent's expiry is its expiry.
+ * - A child runs on its parent's clock, and its end is clamped to its
+ *   parent's from one reading. A child whose cap reaches its parent's
+ *   deadline arms no timer of its own: the parent's expiry is its expiry.
  * - `request` gives `send` the time that remains rounded up to a whole
- *   millisecond (at least 1), which is what a DAP or socket timeout takes.
+ *   millisecond (at least 1), which is what a DAP or socket timeout takes,
+ *   and a `held()` it can call to ask, on the deadline's clock, whether its
+ *   answer would still be accepted, for a sender that acts on an answer
+ *   before handing it back.
  */
 
 /** The grace a request already sent has to answer after the nominal deadline (#1213's figure). */
@@ -81,10 +95,11 @@ export const PARENT_GRACE_MS = 250;
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
- * Why `budgetMs` cannot be the budget of a `deadline()`, or undefined when it
- * can (zero and negative can: such a deadline is born expired). The one rule
- * the constructor applies, exported so a caller can refuse a bad bound before
- * it does anything the deadline would then have to cover.
+ * Why `budgetMs` cannot be the budget of a deadline (a root's, or a child's
+ * cap), or undefined when it can (zero and negative can: such a deadline is
+ * born expired). The one rule the constructor applies, exported so a caller
+ * can refuse a bad bound before it does anything the deadline would then have
+ * to cover.
  */
 export function invalidDeadlineBudget(budgetMs: unknown): string | undefined {
   if (typeof budgetMs !== 'number' || Number.isNaN(budgetMs)) {
@@ -147,17 +162,26 @@ function describeEnd(why: DeadlineEnd, budgetMs: number, label: string | undefin
   }
 }
 
+/**
+ * What `request` hands the work it starts: the time that remains (whole ms,
+ * at least 1), a signal that aborts if the work is abandoned, and `held()`,
+ * which reads the deadline's clock and answers whether a result delivered
+ * now would still be accepted (false once the request is abandoned; asking
+ * past the backstop abandons it then and there).
+ */
+export type DeadlineSend<T> = (timeoutMs: number, abandoned: AbortSignal, held: () => boolean) => Promise<T>;
+
 export interface Deadline extends Disposable {
   /** The "within N ms" an answer may state. A child's is what it was given: min(cap, its parent's remaining time). */
   readonly budgetMs: number;
   readonly label: string | undefined;
-  /** Aborts at the nominal deadline, with the parent, or on dispose; its reason is a DeadlineExpired. */
+  /** Aborts at the nominal deadline, with the parent, or on dispose; its reason is a DeadlineExpired. Reading it observes the clock. */
   readonly signal: AbortSignal;
   /** True once the deadline has ended, for any reason. */
   readonly expired: boolean;
   /** Milliseconds to the nominal deadline; 0 once it has ended. */
   remaining(): number;
-  /** A deadline of min(capMs, remaining()); the one way to sub-budget. */
+  /** A deadline of min(capMs, remaining()); the one way to sub-budget. An omitted cap is no cap of its own. */
   child(capMs?: number, label?: string): Deadline;
   /** Never throws; ends at `ms` or at the deadline, whichever comes first, and leaves no timer either way. */
   sleep(ms: number): Promise<'slept' | 'expired'>;
@@ -168,13 +192,12 @@ export interface Deadline extends Disposable {
    */
   race<T>(work: Promise<T>): Promise<T>;
   /**
-   * For work this deadline starts: `send` is called only if time remains,
-   * with that time (whole ms, at least 1) and a signal that aborts if the
-   * work is abandoned. Settles with the work, or rejects with a
+   * For work this deadline starts: `send` is called only if time remains
+   * (see DeadlineSend). Settles with the work, or rejects with a
    * DeadlineExpired at the backstop or on cancellation; a late result is
    * swallowed. Refuses (rejects at once, `send` not called) once expired.
    */
-  request<T>(send: (timeoutMs: number, abandoned: AbortSignal) => Promise<T>): Promise<T>;
+  request<T>(send: DeadlineSend<T>): Promise<T>;
   /** Idempotent; ends the deadline and releases everything it holds, children included. */
   dispose(): void;
 }
@@ -210,84 +233,90 @@ class DeadlineImpl implements Deadline {
   private expiryTimer: unknown;
   private backstopTimer: unknown;
 
+  /** `capMs` undefined: a child with no cap of its own. */
   constructor(
-    budgetMs: number,
+    capMs: number | undefined,
     clock: MonotonicClock,
     label: string | undefined,
     parentDeadline?: DeadlineImpl,
     parentSignal?: AbortSignal
   ) {
-    // A child's cap may be infinite (no cap); a root's budget follows the one rule.
-    const invalid = parentDeadline
-      ? (typeof budgetMs !== 'number' || Number.isNaN(budgetMs) ? invalidDeadlineBudget(budgetMs) : undefined)
-      : invalidDeadlineBudget(budgetMs);
-    if (invalid) {
-      throw new RangeError(`deadline: ${invalid}`);
+    if (capMs !== undefined || !parentDeadline) {
+      const invalid = invalidDeadlineBudget(capMs);
+      if (invalid) {
+        throw new RangeError(`deadline: ${invalid}`);
+      }
     }
     this.clock = clock;
     this.label = label;
     this.parentDeadline = parentDeadline;
-    const granted = parentDeadline ? Math.min(budgetMs, parentDeadline.remaining()) : budgetMs;
-    this.budgetMs = Math.max(0, granted);
-    this.end = clock.now() + this.budgetMs;
+    // One reading: the parent is observed, and this end set, on the same now.
+    const now = clock.now();
+    const own = capMs === undefined ? Number.POSITIVE_INFINITY : now + capMs;
+    if (parentDeadline && own >= parentDeadline.end) {
+      // Clamped to the parent's end itself, not to a sum that rounding can push past it.
+      parentDeadline.leftAt(now);
+      this.end = parentDeadline.end;
+      this.budgetMs = Math.max(0, parentDeadline.end - now);
+    } else {
+      parentDeadline?.leftAt(now);
+      this.end = own;
+      this.budgetMs = Math.max(0, capMs as number);
+    }
 
     if (parentDeadline) {
       if (parentDeadline.ended !== undefined) {
         // Born under an ended parent: its expiry is this one's, its cancellation too.
-        this.finish(parentDeadline.ended === 'budget' ? 'budget' : 'cancelled');
+        this.finish(parentDeadline.ended === 'budget' ? 'budget' : 'cancelled', now);
         return;
       }
       parentDeadline.children.add(this);
     }
     if (parentSignal) {
       if (parentSignal.aborted) {
-        this.finish('cancelled');
+        this.finish('cancelled', now);
         return;
       }
       this.parentSignal = parentSignal;
       parentSignal.addEventListener('abort', this.onParentSignal, { once: true });
     }
     if (this.budgetMs <= 0) {
-      this.finish('budget');
+      this.finish('budget', now);
       return;
     }
     // A child that ends with its parent needs no timer: the parent's expiry reaches it.
     if (!parentDeadline || this.end < parentDeadline.end) {
-      this.expiryTimer = clock.setTimeout(() => {
-        this.expiryTimer = undefined;
-        this.finish('budget');
-      }, this.budgetMs);
+      this.armExpiry(this.budgetMs);
     }
   }
 
   get signal(): AbortSignal {
+    this.remaining();
     return this.controller.signal;
   }
 
   get expired(): boolean {
-    if (this.ended === undefined) {
-      this.observe();
-    }
-    return this.ended !== undefined;
+    return this.remaining() === 0;
   }
 
   remaining(): number {
     if (this.ended !== undefined) {
       return 0;
     }
-    const left = this.observe();
-    return this.ended !== undefined ? 0 : left;
+    return this.leftAt(this.clock.now());
   }
 
   child(capMs?: number, label?: string): Deadline {
-    return new DeadlineImpl(capMs ?? Number.POSITIVE_INFINITY, this.clock, label ?? this.label, this);
+    return new DeadlineImpl(capMs, this.clock, label ?? this.label, this);
   }
 
   sleep(ms: number): Promise<'slept' | 'expired'> {
-    if (this.expired) {
+    const left = this.remaining();
+    if (left === 0) {
       return Promise.resolve('expired');
     }
     const delay = Number.isNaN(ms) ? 0 : Math.max(0, ms);
+    const signal = this.controller.signal;
     return new Promise((resolve) => {
       let timer: unknown;
       const onEnd = (): void => {
@@ -298,47 +327,49 @@ class DeadlineImpl implements Deadline {
         resolve('expired');
       };
       // A sleep that would reach the deadline is the deadline's: no timer of its own.
-      if (delay < this.remaining()) {
+      if (delay < left) {
         timer = this.clock.setTimeout(() => {
           timer = undefined;
-          this.signal.removeEventListener('abort', onEnd);
-          resolve(this.expired ? 'expired' : 'slept');
+          signal.removeEventListener('abort', onEnd);
+          resolve(this.remaining() === 0 ? 'expired' : 'slept');
         }, delay);
       }
-      if (this.ended !== undefined) {
-        onEnd();
-        return;
-      }
-      this.signal.addEventListener('abort', onEnd, { once: true });
+      signal.addEventListener('abort', onEnd, { once: true });
     });
   }
 
   race<T>(work: Promise<T>): Promise<T> {
-    if (this.expired) {
+    const signal = this.controller.signal;
+    if (this.remaining() === 0) {
       Promise.resolve(work).then(undefined, () => {});
-      return Promise.reject(this.signal.reason as DeadlineExpired);
+      return Promise.reject(signal.reason as DeadlineExpired);
     }
     return new Promise<T>((resolve, reject) => {
-      const onEnd = (): void => reject(this.signal.reason as DeadlineExpired);
-      this.signal.addEventListener('abort', onEnd, { once: true });
-      Promise.resolve(work).then(
-        (value) => {
-          this.signal.removeEventListener('abort', onEnd);
-          resolve(value);
-        },
-        (error: unknown) => {
-          this.signal.removeEventListener('abort', onEnd);
-          reject(error);
+      const onEnd = (): void => reject(signal.reason as DeadlineExpired);
+      signal.addEventListener('abort', onEnd, { once: true });
+      // Settlement reads the clock: at or past the deadline, the expiry is the answer.
+      const settle = (accept: () => void): void => {
+        signal.removeEventListener('abort', onEnd);
+        if (this.remaining() === 0) {
+          reject(signal.reason as DeadlineExpired);
+          return;
         }
+        accept();
+      };
+      Promise.resolve(work).then(
+        (value) => settle(() => resolve(value)),
+        (error: unknown) => settle(() => reject(error))
       );
     });
   }
 
-  request<T>(send: (timeoutMs: number, abandoned: AbortSignal) => Promise<T>): Promise<T> {
-    if (this.expired) {
-      return Promise.reject(this.signal.reason as DeadlineExpired);
+  request<T>(send: DeadlineSend<T>): Promise<T> {
+    // Admission is one reading of the clock.
+    const left = this.remaining();
+    if (left === 0) {
+      return Promise.reject(this.controller.signal.reason as DeadlineExpired);
     }
-    const timeoutMs = Math.max(1, Math.ceil(this.remaining()));
+    const timeoutMs = Math.max(1, Math.ceil(left));
     const abandoned = new AbortController();
     let resolveOuter!: (value: T) => void;
     let rejectOuter!: (reason: unknown) => void;
@@ -354,10 +385,18 @@ class DeadlineImpl implements Deadline {
     };
     // Held before it is sent, so an expiry that `send` itself observes still arms the backstop.
     this.holds.add(hold);
-    const settled = (): boolean => {
-      if (!this.holds.delete(hold)) {
-        return false; // abandoned already: the late result is swallowed
+    const held = (): boolean => {
+      if (this.holds.has(hold)) {
+        this.observeBackstop();
       }
+      return this.holds.has(hold);
+    };
+    // Settlement reads the clock: past the backstop the result is dropped for the backstop.
+    const settled = (): boolean => {
+      if (!held()) {
+        return false; // abandoned: the late result is swallowed
+      }
+      this.holds.delete(hold);
       if (this.ended !== undefined && this.holds.size === 0) {
         this.release();
       }
@@ -365,7 +404,7 @@ class DeadlineImpl implements Deadline {
     };
     let work: Promise<T>;
     try {
-      work = Promise.resolve(send(timeoutMs, abandoned.signal));
+      work = Promise.resolve(send(timeoutMs, abandoned.signal, held));
     } catch (error) {
       if (settled()) rejectOuter(error);
       return outer;
@@ -389,14 +428,57 @@ class DeadlineImpl implements Deadline {
     this.dispose();
   }
 
-  /** Read the clock; expire on the spot when it says the time is up. */
-  private observe(): number {
-    const left = this.end - this.clock.now();
+  /** What is left at `now`; at or past the end, the deadline ends on this reading. */
+  private leftAt(now: number): number {
+    if (this.ended !== undefined) {
+      return 0;
+    }
+    const left = this.end - now;
     if (left <= 0) {
-      this.finish('budget');
+      this.finish('budget', now);
       return 0;
     }
     return left;
+  }
+
+  /** One reading: end the deadline if it is due, and abandon what is held if the backstop has passed. */
+  private observeBackstop(): void {
+    if (this.released) {
+      return;
+    }
+    const now = this.clock.now();
+    this.leftAt(now);
+    if (this.ended === 'budget' && !this.released && now >= this.end + PARENT_GRACE_MS) {
+      this.runBackstop();
+    }
+  }
+
+  private armExpiry(delay: number): void {
+    this.expiryTimer = this.clock.setTimeout(() => {
+      this.expiryTimer = undefined;
+      // The clock decides: a timer that runs early by it arms itself again for what is left.
+      const left = this.leftAt(this.clock.now());
+      if (left > 0) {
+        this.armExpiry(left);
+      }
+    }, delay);
+  }
+
+  private armBackstop(delay: number): void {
+    this.backstopTimer = this.clock.setTimeout(() => {
+      this.backstopTimer = undefined;
+      const left = this.end + PARENT_GRACE_MS - this.clock.now();
+      if (left > 0) {
+        this.armBackstop(left);
+        return;
+      }
+      this.runBackstop();
+    }, delay);
+  }
+
+  private runBackstop(): void {
+    this.abandonAll(new DeadlineExpired('backstop', this.budgetMs, this.label));
+    this.release();
   }
 
   private readonly onParentSignal = (): void => {
@@ -404,8 +486,8 @@ class DeadlineImpl implements Deadline {
     this.cancel('cancelled');
   };
 
-  /** The nominal end: abort the signal, end the children the same way, and hold only what was sent. */
-  private finish(why: Exclude<DeadlineEnd, 'backstop'>): void {
+  /** The nominal end, on the reading `now`: abort the signal, end the children the same way, and hold only what was sent. */
+  private finish(why: Exclude<DeadlineEnd, 'backstop'>, now: number): void {
     if (this.ended !== undefined) {
       return;
     }
@@ -426,33 +508,32 @@ class DeadlineImpl implements Deadline {
     }
     // The parent's expiry is the child's own expiry, grace included.
     for (const child of [...this.children]) {
-      child.finish('budget');
+      child.finish('budget', now);
     }
     if (this.holds.size === 0) {
       this.release();
       return;
     }
-    const untilBackstop = Math.max(0, this.end + PARENT_GRACE_MS - this.clock.now());
-    this.backstopTimer = this.clock.setTimeout(() => {
-      this.backstopTimer = undefined;
-      this.abandonAll(new DeadlineExpired('backstop', this.budgetMs, this.label));
-      this.release();
-    }, untilBackstop);
+    const untilBackstop = this.end + PARENT_GRACE_MS - now;
+    if (untilBackstop <= 0) {
+      this.runBackstop();
+      return;
+    }
+    this.armBackstop(untilBackstop);
   }
 
   /** Cancellation from outside, or dispose: both boundaries end now, for this deadline and its children. */
   private cancel(why: 'cancelled' | 'disposed'): void {
     if (this.ended === undefined) {
-      this.finish(why);
+      this.finish(why, this.clock.now());
       return;
     }
     for (const child of [...this.children]) {
       child.cancel('cancelled');
     }
-    if (!this.released) {
-      this.abandonAll(new DeadlineExpired(why, this.budgetMs, this.label));
-      this.release();
-    }
+    // Every hold that exists is abandoned, whatever ended the deadline first.
+    this.abandonAll(new DeadlineExpired(why, this.budgetMs, this.label));
+    this.release();
   }
 
   private abandonAll(reason: DeadlineExpired): void {

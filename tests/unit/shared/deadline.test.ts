@@ -227,10 +227,16 @@ describe('budgets that are not ordinary', () => {
     }
   });
 
-  it('refuses a child cap that is not a number, and takes an infinite one as no cap', () => {
+  it('a child\'s cap follows the same rule, through child() and through deadline(n, { parent }); only an omitted cap means none', () => {
     const parent = deadline(1000);
-    expect(() => parent.child(Number.NaN)).toThrow(RangeError);
-    expect(parent.child(Number.POSITIVE_INFINITY).budgetMs).toBe(1000);
+    for (const cap of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 31]) {
+      expect(() => parent.child(cap)).toThrow(RangeError);
+      expect(() => deadline(cap, { parent })).toThrow(RangeError);
+    }
+    expect(parent.child().budgetMs).toBe(1000);
+    expect(parent.child(-5).expired).toBe(true);
+    expect(deadline(0, { parent }).expired).toBe(true);
+    expect(deadline(400, { parent }).budgetMs).toBe(400);
     parent.dispose();
   });
 
@@ -576,6 +582,8 @@ describe('requests: the backstop', () => {
     expect(d.expired).toBe(true);
     const backstop = timers.find((timer) => timer.ms === PARENT_GRACE_MS);
     expect(backstop).toBeDefined();
+    // The backstop timer runs when the clock says the backstop has come.
+    now = 100 + PARENT_GRACE_MS;
     backstop!.callback();
     expect(abandoned!.aborted).toBe(true);
     return Promise.resolve().then(() => expect(why(r.error)).toBe('backstop'));
@@ -633,5 +641,403 @@ describe('the invariant', () => {
       await vi.advanceTimersByTimeAsync(50);
     }
     agree();
+  });
+});
+
+/**
+ * A clock driven by hand, with its timers captured: they run only when the
+ * test says, so a late timer is the default, not a race to arrange.
+ */
+function handClock(start = 0): {
+  clock: MonotonicClock;
+  set: (t: number) => void;
+  timers: Map<number, { at: number; callback: () => void }>;
+  cleared: number[];
+  runDue: () => void;
+} {
+  let now = start;
+  let seq = 0;
+  const timers = new Map<number, { at: number; callback: () => void }>();
+  const cleared: number[] = [];
+  return {
+    clock: {
+      now: () => now,
+      setTimeout: (callback, ms) => { timers.set(++seq, { at: now + ms, callback }); return seq; },
+      clearTimeout: (handle) => { cleared.push(handle as number); timers.delete(handle as number); }
+    },
+    set: (t) => { now = t; },
+    timers,
+    cleared,
+    runDue: () => {
+      for (const [id, timer] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
+        if (timer.at <= now && timers.has(id)) {
+          timers.delete(id);
+          timer.callback();
+        }
+      }
+    }
+  };
+}
+
+const holdsOf = (d: Deadline): number => (d as unknown as { holds: Set<unknown> }).holds.size;
+const settleSoon = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+
+describe('the clock is the only authority: one reading per decision', () => {
+  // The clock reads 0 until the k-th read after the deadline is made, and
+  // far past the backstop from then on: wherever the crossing falls inside
+  // an entry point, its decision must agree with one reading.
+  function crossing(k: number): { clock: MonotonicClock; arm: () => void; timers: Map<number, () => void> } {
+    let armed = false;
+    let reads = 0;
+    let seq = 0;
+    const timers = new Map<number, () => void>();
+    return {
+      clock: {
+        now: () => (armed && ++reads >= k ? 10_000 : 0),
+        setTimeout: (callback) => { timers.set(++seq, callback); return seq; },
+        clearTimeout: (handle) => { timers.delete(handle as number); }
+      },
+      arm: () => { armed = true; },
+      timers
+    };
+  }
+
+  it.each([1, 2, 3])('request: crossing at read %d either refuses before send or is bounded by the deadline itself', async (k) => {
+    const c = crossing(k);
+    const d = deadline(100, { clock: c.clock });
+    c.arm();
+    const send = vi.fn((_t: number, _abandoned: AbortSignal) => new Promise<string>(() => {}));
+    const r = watch(d.request(send));
+    // Time passes: whatever timers the deadline armed run. Nobody disposes it.
+    for (let round = 0; round < 5 && c.timers.size > 0; round++) {
+      for (const [id, callback] of [...c.timers]) {
+        c.timers.delete(id);
+        callback();
+      }
+    }
+    await settleSoon();
+    expect(r.state).toBe('rejected');
+    d.dispose();
+    expect(holdsOf(d)).toBe(0);
+    if (send.mock.calls.length > 0) {
+      // Admitted on a reading before the crossing: what it sent was abandoned.
+      expect(send.mock.calls[0][1].aborted).toBe(true);
+    }
+    expect(c.timers.size).toBe(0);
+  });
+
+  it.each([1, 2, 3])('sleep and race: crossing at read %d settle them and leave no timer', async (k) => {
+    const c = crossing(k);
+    const d = deadline(100, { clock: c.clock });
+    c.arm();
+    const s = watch(d.sleep(50));
+    const r = watch(d.race(new Promise(() => {})));
+    d.dispose();
+    await settleSoon();
+    expect(s.state).toBe('resolved');
+    expect(r.state).toBe('rejected');
+    expect(c.timers.size).toBe(0);
+  });
+
+  it.each([1, 2, 3])('child: crossing at read %d never lets the child outlive its parent', (k) => {
+    const c = crossing(k);
+    const parent = deadline(100, { clock: c.clock });
+    c.arm();
+    const child = parent.child();
+    // A caller that holds only the child: once the clock has crossed (by
+    // the k-th read at the latest), the child reads as ended on its own,
+    // without anyone reading its parent.
+    let childEnded = false;
+    for (let read = 0; read <= k; read++) {
+      childEnded = child.expired;
+    }
+    expect(childEnded).toBe(true);
+    expect(parent.expired).toBe(true);
+  });
+
+  it('a child never ends after its parent, even by a rounding error', () => {
+    // Values where (end - t) + t > end in float64: found by search.
+    const h = handClock(89.87486441736081);
+    const parent = deadline(3000, { clock: h.clock });
+    const parentEnd = 89.87486441736081 + 3000;
+    h.set(668.0320640646621);
+    const child = parent.child();
+    h.set(parentEnd);
+    // Read the child first: it must not see time left that its parent does not have.
+    expect(child.expired).toBe(true);
+    expect(parent.expired).toBe(true);
+  });
+
+  it('signal: read first on a late clock, it has observed the expiry', () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    h.set(101);
+    const aborted = d.signal.aborted;
+    expect({ aborted, expired: d.expired, remaining: d.remaining() }).toEqual({ aborted: true, expired: true, remaining: 0 });
+  });
+
+  it('race: a result delivered at the deadline, before its timer has run, is dropped for the expiry', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const work = deferred<string>();
+    const r = watch(d.race(work.promise));
+    h.set(100);
+    work.resolve('late');
+    await settleSoon();
+    expect(r.state).toBe('rejected');
+    expect(why(r.error)).toBe('budget');
+  });
+
+  it('race: a result delivered just before the deadline is the answer', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const work = deferred<string>();
+    const r = watch(d.race(work.promise));
+    h.set(99.5);
+    work.resolve('in time');
+    await settleSoon();
+    expect(r).toMatchObject({ state: 'resolved', value: 'in time' });
+  });
+
+  it('race: same-tick resolution before the expiry callback still expires (fake timers)', async () => {
+    const work = new Promise<string>((resolve) => { setTimeout(() => resolve('late'), 100); });
+    const d = deadline(100);
+    const r = watch(d.race(work));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r.state).toBe('rejected');
+    expect(why(r.error)).toBe('budget');
+  });
+
+  it('request: a result delivered after the backstop, before its timer has run, is dropped for the backstop', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const work = deferred<string>();
+    const r = watch(d.request(() => work.promise));
+    h.set(350);
+    work.resolve('too late');
+    await settleSoon();
+    expect(r.state).toBe('rejected');
+    expect(why(r.error)).toBe('backstop');
+    expect(holdsOf(d)).toBe(0);
+  });
+
+  it('request: a result delivered inside the grace, before any timer has run, is the answer', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const work = deferred<string>();
+    const r = watch(d.request(() => work.promise));
+    h.set(349);
+    work.resolve('in the grace');
+    await settleSoon();
+    expect(r).toMatchObject({ state: 'resolved', value: 'in the grace' });
+  });
+
+  it('request: a send that keeps the event loop busy past the backstop does not deliver its result (real time)', async () => {
+    vi.useRealTimers();
+    const d = deadline(5);
+    const r = await d.request(() => {
+      const until = performance.now() + PARENT_GRACE_MS + 20;
+      while (performance.now() < until) { /* the event loop is busy */ }
+      return Promise.resolve('late');
+    }).then((value) => value, (error: unknown) => error);
+    d.dispose();
+    expect(r).toBeInstanceOf(DeadlineExpired);
+    expect((r as DeadlineExpired).why).toBe('backstop');
+  });
+
+  it('request: a sender can ask whether its request is still held, on the deadline\'s clock', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    let held!: () => boolean;
+    let abandoned!: AbortSignal;
+    const send = (_t: number, signal: AbortSignal, stillHeld: () => boolean): Promise<string> => {
+      held = stillHeld;
+      abandoned = signal;
+      return new Promise(() => {});
+    };
+    const r = watch(d.request(send as Parameters<Deadline['request']>[0]));
+    expect(held()).toBe(true);
+    h.set(349);
+    expect(held()).toBe(true);
+    expect(abandoned.aborted).toBe(false);
+    h.set(350);
+    // Asking is observing: past the backstop the request is abandoned now, as if its timer had run.
+    expect(held()).toBe(false);
+    expect(abandoned.aborted).toBe(true);
+    await settleSoon();
+    expect(why(r.error)).toBe('backstop');
+  });
+
+  it('a backstop timer that runs early by the clock re-arms instead of abandoning', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const r = watch(d.request(() => new Promise(() => {})));
+    h.set(100);
+    h.runDue(); // the nominal end: the backstop is armed for 250 ms
+    h.set(349.6);
+    const backstop = [...h.timers.values()][0];
+    backstop.callback();
+    await settleSoon();
+    expect(r.state).toBe('pending');
+    h.set(350);
+    h.runDue();
+    await settleSoon();
+    expect(why(r.error)).toBe('backstop');
+  });
+
+  it('an expiry noticed only after the backstop has passed abandons what is held at once', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const r = watch(d.request(() => new Promise(() => {})));
+    h.set(400);
+    h.runDue(); // the expiry timer runs late, past the backstop as well
+    await settleSoon();
+    expect(why(r.error)).toBe('backstop');
+    expect(h.timers.size).toBe(0);
+  });
+
+  it('an expiry timer that runs early by the clock re-arms instead of ending the deadline', () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const expiry = [...h.timers.values()][0];
+    h.set(99.6);
+    expiry.callback();
+    expect(d.expired).toBe(false);
+    h.set(100);
+    h.runDue();
+    expect(d.expired).toBe(true);
+  });
+
+  it('dispose abandons every hold that exists, whatever ended the deadline first', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const r = watch(d.request(() => new Promise(() => {})));
+    h.set(150); // ended by the clock, inside the grace, no timer run
+    expect(d.expired).toBe(true);
+    d.dispose();
+    await settleSoon();
+    expect(why(r.error)).toBe('disposed');
+    expect(holdsOf(d)).toBe(0);
+  });
+});
+
+describe('promises that had no test of their own', () => {
+  it('an outstanding sleep\'s own timer is cleared when the deadline ends first', async () => {
+    const d = deadline(1000);
+    const s = watch(d.sleep(500));
+    expect(vi.getTimerCount()).toBe(2);
+    await vi.advanceTimersByTimeAsync(100);
+    d.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s).toMatchObject({ state: 'resolved', value: 'expired', at: 100 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('sleep(0) is ready at zero virtual milliseconds', async () => {
+    const d = deadline(100);
+    const s = watch(d.sleep(0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s).toMatchObject({ state: 'resolved', value: 'slept' });
+    d.dispose();
+  });
+
+  it('a sleep that ends first removes its abort listener', async () => {
+    const d = deadline(1000);
+    const remove = vi.spyOn(d.signal, 'removeEventListener');
+    expect(await watchAsync(d.sleep(0))).toBe('slept');
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+    d.dispose();
+  });
+
+  it('a race whose work rejects first removes its abort listener', async () => {
+    const d = deadline(1000);
+    const remove = vi.spyOn(d.signal, 'removeEventListener');
+    const r = watch(d.race(Promise.reject(new Error('refused'))));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.state).toBe('rejected');
+    expect((r.error as Error).message).toBe('refused');
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+    d.dispose();
+  });
+
+  it('the listener on an outside signal goes at the deadline when nothing is held', async () => {
+    const outside = new AbortController();
+    const remove = vi.spyOn(outside.signal, 'removeEventListener');
+    deadline(100, { parent: outside.signal });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('the listener on an outside signal goes when the last held request settles in the grace', async () => {
+    const outside = new AbortController();
+    const remove = vi.spyOn(outside.signal, 'removeEventListener');
+    const d = deadline(100, { parent: outside.signal });
+    const answer = deferred<string>();
+    const r = watch(d.request(() => answer.promise));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(remove).not.toHaveBeenCalled();
+    answer.resolve('in the grace');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.state).toBe('resolved');
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the listener on an outside signal goes once the last child\'s grace is over', async () => {
+    const outside = new AbortController();
+    const remove = vi.spyOn(outside.signal, 'removeEventListener');
+    const parent = deadline(100, { parent: outside.signal });
+    const r = watch(parent.child().request(() => new Promise(() => {})));
+    await vi.advanceTimersByTimeAsync(100);
+    // The parent holds nothing, but its child is in its grace: the parent keeps listening.
+    expect(remove).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(PARENT_GRACE_MS);
+    expect(why(r.error)).toBe('backstop');
+    expect(remove).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('an expiry observed on the clock while a request is held clears the expiry timer', () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const expiryHandle = [...h.timers.keys()][0];
+    void d.request(() => new Promise(() => {})).catch(() => {});
+    h.set(100);
+    expect(d.expired).toBe(true);
+    expect(h.cleared).toContain(expiryHandle);
+    d.dispose();
+  });
+
+  it('a child runs on its parent\'s clock', () => {
+    const h = handClock();
+    const child = deadline(1000, { clock: h.clock }).child(500);
+    expect(child.remaining()).toBe(500);
+    h.set(200);
+    expect(child.remaining()).toBe(300);
+    h.set(500);
+    expect(child.expired).toBe(true);
+  });
+
+  it('sleep on a positive-budget deadline that has expired answers "expired" at once', async () => {
+    const d = deadline(100);
+    await vi.advanceTimersByTimeAsync(100);
+    const s = watch(d.sleep(50));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(s).toMatchObject({ state: 'resolved', value: 'expired', at: 0 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['cancelled', 'disposed'] as const)('a request is abandoned at once when its deadline is %s before the nominal end', async (end) => {
+    const outside = new AbortController();
+    const d = deadline(1000, { parent: outside.signal });
+    let abandoned!: AbortSignal;
+    const r = watch(d.request((_t, signal) => { abandoned = signal; return new Promise(() => {}); }));
+    await vi.advanceTimersByTimeAsync(300);
+    if (end === 'cancelled') outside.abort(); else d.dispose();
+    expect(abandoned.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r).toMatchObject({ state: 'rejected', at: 300 });
+    expect(why(r.error)).toBe(end);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -316,6 +316,12 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
      * the entry settles, beside clearing `timer`.
      */
     detach?: () => void;
+    /**
+     * Under a deadline: asks the deadline, on its clock, whether an answer
+     * arriving now is still accepted. False means the deadline has just
+     * abandoned the request (its entry is gone and its caller rejected).
+     */
+    held?: () => boolean;
   }>();
   /** The child sessions this worker also serves, by session id (the session tree, issue #1081). */
   private readonly childViews = new Map<string, IChildProxyView>();
@@ -728,32 +734,50 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
    * #1081): the root's own, or an adopted child's, whose connection lives in
    * the same worker. The launch barrier and the functional core's pending
    * mirror are the root's alone; the request/response correlation is shared.
+   *
+   * Not async itself: without a deadline it hands back the dispatch's own
+   * promise, so a request settles on the same microtask turn as it did
+   * before deadlines existed. Every throw is inside an async body, so a
+   * caller that chains `.catch` on the call still sees every failure.
    */
-  async sendDapRequestAs<T extends DebugProtocol.Response>(
+  sendDapRequestAs<T extends DebugProtocol.Response>(
     sessionId: string | null,
     command: string,
     args?: unknown,
     options?: DapRequestOptions
   ): Promise<T> {
+    const deadline = options?.deadline;
+    if (deadline) {
+      return this.sendUnderDeadline<T>(sessionId, command, args, deadline, options?.timeoutMs);
+    }
+    return this.dispatchDapRequest<T>(sessionId, command, args, options?.timeoutMs);
+  }
+
+  /**
+   * Under a deadline: the deadline decides whether the command goes out at
+   * all, gives the worker the time that remains, and abandons the entry at
+   * its backstop or on a cancellation from outside. Whether a response that
+   * arrives is still held is asked of the deadline before the response
+   * touches anything (handleProxyMessage).
+   */
+  private async sendUnderDeadline<T extends DebugProtocol.Response>(
+    sessionId: string | null,
+    command: string,
+    args: unknown,
+    deadline: Deadline,
+    requestedTimeoutMs: number | undefined
+  ): Promise<T> {
     if (!this.proxyProcess || !this.isInitialized) {
       throw new Error('Proxy not initialized');
     }
-    const deadline = options?.deadline;
-    if (!deadline) {
-      return this.dispatchDapRequest<T>(sessionId, command, args, options?.timeoutMs);
-    }
-    // Under a deadline: the deadline decides whether the command
-    // goes out at all, gives the worker the time that remains, and abandons
-    // the entry at its backstop or on a cancellation from outside.
-    const requestedTimeoutMs = options?.timeoutMs;
     try {
-      return await deadline.request<T>((remainingMs, abandoned) =>
+      return await deadline.request<T>((remainingMs, abandoned, held) =>
         this.dispatchDapRequest<T>(
           sessionId,
           command,
           args,
           requestedTimeoutMs !== undefined ? Math.min(requestedTimeoutMs, remainingMs) : remainingMs,
-          abandoned
+          { abandoned, held }
         )
       );
     } catch (error) {
@@ -765,19 +789,25 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   }
 
   /**
-   * One DAP command to the worker. Without `abandoned` it is bounded as it
+   * One DAP command to the worker. Without `within` it is bounded as it
    * always was: the worker's timeout, and a parent timer `dapParentMarginMs`
-   * after it. With `abandoned` (a deadline's request), the deadline's
-   * backstop stands in for the parent timer: the signal's abort removes the
-   * pending entry, or ends the launch barrier's wait, and rejects.
+   * after it. With `within` (a deadline's request), the deadline's backstop
+   * stands in for the parent timer: the abandonment signal's abort removes
+   * the pending entry, or ends the launch barrier's wait, and rejects; and a
+   * cancellation that arrives while the command is being set up (from a
+   * barrier's own callback) sends nothing.
    */
   private async dispatchDapRequest<T extends DebugProtocol.Response>(
     sessionId: string | null,
     command: string,
     args: unknown,
     timeoutMs: number | undefined,
-    abandoned?: AbortSignal
+    within?: { abandoned: AbortSignal; held: () => boolean }
   ): Promise<T> {
+    if (!this.proxyProcess || !this.isInitialized) {
+      throw new Error('Proxy not initialized');
+    }
+    const abandoned = within?.abandoned;
     const options = timeoutMs !== undefined ? { timeoutMs } : undefined;
     const forRoot = sessionId === this.sessionId;
     const barrier = forRoot ? this.adapter?.createLaunchBarrier?.(command, args) : undefined;
@@ -799,19 +829,27 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       this.setActiveLaunchBarrier(barrier, requestId);
       barrier.onRequestSent(requestId);
 
-      try {
-        this.sendCommand(commandToSend);
-      } catch (error) {
-        this.clearActiveLaunchBarrier(barrier);
-        throw error;
-      }
-
       // The barrier's readiness is this command's answer. Under a deadline its
       // wait ends where a pending entry's would: at the backstop, or at once
       // on a cancellation. Disposing the barrier settles the wait (its
       // contract), and the deadline has answered the caller already.
       const onAbandoned = (): void => this.clearActiveLaunchBarrier(barrier);
       abandoned?.addEventListener('abort', onAbandoned, { once: true });
+      if (abandoned?.aborted) {
+        // Abandoned while being set up: the command does not go out.
+        abandoned.removeEventListener('abort', onAbandoned);
+        this.clearActiveLaunchBarrier(barrier);
+        throw abandoned.reason instanceof Error ? abandoned.reason : new Error(String(abandoned.reason));
+      }
+
+      try {
+        this.sendCommand(commandToSend);
+      } catch (error) {
+        abandoned?.removeEventListener('abort', onAbandoned);
+        this.clearActiveLaunchBarrier(barrier);
+        throw error;
+      }
+
       try {
         await barrier.waitUntilReady();
         return {} as T;
@@ -828,6 +866,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
 
     return new Promise<T>((resolve, reject) => {
+      // The one removal of both records of this request (and of the launch
+      // barrier it carries), on every path that ends it here.
       const removeEntry = (): void => {
         this.pendingDapRequests.delete(requestId);
         if (this.dapState) {
@@ -874,7 +914,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         command,
         sessionId,
         timer,
-        detach
+        detach,
+        held: within?.held
       });
 
       // Mirror into functional core for observability (seq is placeholder; ProxyManager remains authoritative)
@@ -887,12 +928,21 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         });
       }
 
+      if (abandoned?.aborted) {
+        // Abandoned while being set up (a barrier's callback cancelled the
+        // deadline): the command does not go out, and nothing of it stays.
+        detach?.();
+        removeEntry();
+        reject(abandoned.reason instanceof Error ? abandoned.reason : new Error(String(abandoned.reason)));
+        return;
+      }
+
       try {
         this.sendCommand(commandToSend);
       } catch (error) {
         if (timer) clearTimeout(timer);
         detach?.();
-        this.pendingDapRequests.delete(requestId);
+        removeEntry();
         if (barrier) {
           this.clearActiveLaunchBarrier(barrier);
         }
@@ -1507,6 +1557,20 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
 
     const message = rawMessage as ProxyMessage;
+
+    // A response to a request sent under a deadline is accepted only if the
+    // deadline still holds the request, asked on the deadline's own clock
+    // before the response touches anything (the functional core's mirror,
+    // the thread anchor, the caller): one that arrives past the backstop,
+    // with the backstop's timer not yet run, is dropped as a later one is.
+    if (message.type === 'dapResponse') {
+      const requestId = (message as ProxyDapResponseMessage).requestId;
+      const held = this.pendingDapRequests.get(requestId)?.held;
+      if (held && !held()) {
+        this.logger.debug(`[ProxyManager] Dropping response for request ${requestId}: its deadline abandoned it`);
+        return;
+      }
+    }
 
     // The adapter's stderr tail travels with the worker's terminal status or
     // error report (issue #897). Recorded before anything is emitted: the
