@@ -278,6 +278,14 @@ export interface Run {
 
 export interface ManagedSession extends DebugSessionInfo {
   /**
+   * Written only by this module; callers use the state gate (#1362).
+   * TypeScript readonly rejects direct writes, but still permits an assignment
+   * through an `as` assertion, Object.assign, a partial-update literal passed
+   * to a function, a call to the store's setter, and a write through any.
+   * This is a compile-time guarantee, not runtime immutability.
+   */
+  readonly state: SessionState;
+  /**
    * How this session's tree was started: one record per run, the root's,
    * which every child of the tree references. A session nothing was started
    * on has an empty one.
@@ -400,6 +408,16 @@ export interface ManagedSession extends DebugSessionInfo {
 }
 
 /**
+ * Restores PAUSED after a refused step with no recorded stop, where the gate's
+ * lastStop invariant would reject it. ExecutionController.executeStep is the
+ * only caller. This preserves the old plain write, including no timestamp or
+ * listener updates; tracking issue #1362 removes this exception.
+ */
+export function rollbackRefusedStepWithoutStop(session: ManagedSession): void {
+  (session as { state: SessionState }).state = SessionState.PAUSED;
+}
+
+/**
  * SessionStore manages the lifecycle and state of debug sessions
  * without any external dependencies, making it highly testable.
  */
@@ -505,7 +523,7 @@ export class SessionStore {
   updateState(sessionId: string, newState: SessionState): void {
     const session = this.getOrThrow(sessionId);
     if (session.state !== newState) {
-      session.state = newState;
+      (session as { state: SessionState }).state = newState;
       session.updatedAt = new Date();
     }
   }

@@ -3,23 +3,26 @@
  * each names the event of its row (src/session/machine/transition-table.ts).
  * Read from the sources of src/session with the TypeScript parser, so that a
  * state write added without a site, a site named with the wrong event, a
- * second direct assignment of `.state`, or a test mark in production code
+ * direct assignment of `.state`, a second rollback caller, or a test mark in production code
  * fails here.
  *
  * What the scan sees, by name, outside the gate itself (`_updateSessionState`
  * and `writeSessionState`, and the context's forwarding `updateState`):
  * - a call of `updateState` or `_updateSessionState` on any receiver;
+ * - a call of `rollbackRefusedStepWithoutStop` (across src/ and package sources);
  * - a call of `update` or `updateSession` whose object literal has a `state` key;
  * - an assignment to `.state` on any receiver but `this` (the store's own
  *   write, in session-store.ts, aside).
  * What a scan of names cannot see: a write through an alias (a method taken
  * off its object and called later), a computed key (`{ ['state']: … }`), an
  * object spread or `Object.assign` from a variable, and anything outside
- * src/session. Closing those is the compiler's job, once the stage that makes
- * a session's `state` read-only to everything but the gate lands.
+ * src/session (except rollback calls). ManagedSession.state is readonly, so
+ * the compiler rejects direct writes, including computed keys. Assertions,
+ * Object.assign, partial-update literals, the store setter and any remain
+ * limits of readonly; see the property comment and the state-machine docs.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync, readdirSync, statSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import path from 'path';
 import ts from 'typescript';
 import { EVENT_OF_SITE } from '../../../../src/session/machine/transition-table.js';
@@ -148,15 +151,23 @@ interface Scan {
   patches: string[];
   /** `.state =` assignments on a receiver other than `this`. */
   assignments: string[];
+  /** Calls of the one temporary exception exported by the store. */
+  rollbacks: string[];
 }
 
 /** Every state write in one source text, by the parser. */
 function scanSource(relative: string, text: string): Scan {
-  const scan: Scan = { found: [], patches: [], assignments: [] };
+  const scan: Scan = { found: [], patches: [], assignments: [], rollbacks: [] };
   const source = ts.createSourceFile(relative, text, ts.ScriptTarget.Latest, true);
   const lineOf = (node: ts.Node) => source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
   const where = (node: ts.Node) => `${relative}:${lineOf(node)}`;
   const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && (
+      (ts.isIdentifier(node.expression) && node.expression.text === 'rollbackRefusedStepWithoutStop') ||
+      (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'rollbackRefusedStepWithoutStop')
+    )) {
+      scan.rollbacks.push(where(node));
+    }
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const name = node.expression.name.text;
       const receiver = node.expression.expression.getText(source);
@@ -192,12 +203,21 @@ function scanSource(relative: string, text: string): Scan {
   return scan;
 }
 
-/** Every state write in src/session; the store's own module aside for assignments and patches. */
+/** State sites in src/session, plus rollback callers throughout shipped source. */
 function scan(): Scan {
-  const all: Scan = { found: [], patches: [], assignments: [] };
-  for (const file of sourceFiles(SESSION_DIR, (f) => f.endsWith('.ts'))) {
+  const all: Scan = { found: [], patches: [], assignments: [], rollbacks: [] };
+  const files = sourceFiles(path.join(ROOT, 'src'), (f) => f.endsWith('.ts'));
+  for (const name of readdirSync(path.join(ROOT, 'packages'))) {
+    const src = path.join(ROOT, 'packages', name, 'src');
+    if (statSync(path.join(ROOT, 'packages', name)).isDirectory() && existsSync(src)) {
+      files.push(...sourceFiles(src, (f) => f.endsWith('.ts')));
+    }
+  }
+  for (const file of files) {
     const relative = path.relative(SESSION_DIR, file).split(path.sep).join('/');
     const one = scanSource(relative, readFileSync(file, 'utf8'));
+    all.rollbacks.push(...one.rollbacks);
+    if (relative.startsWith('../')) continue;
     all.found.push(...one.found.filter((f) => relative !== 'session-store.ts' || f.kind !== 'gate'));
     if (relative !== 'session-store.ts') {
       all.patches.push(...one.patches);
@@ -208,7 +228,7 @@ function scan(): Scan {
 }
 
 describe('the state-writing sites', () => {
-  const { found, patches, assignments } = scan();
+  const { found, patches, assignments, rollbacks } = scan();
 
   it('every gate call names a site and an event', () => {
     const unnamed = found.filter((f) => f.site === undefined || f.events.length === 0);
@@ -235,10 +255,11 @@ describe('the state-writing sites', () => {
     expect(Object.keys(EVENT_OF_SITE).filter((site) => !used.has(site))).toEqual([]);
   });
 
-  it('29 gate calls and one direct assignment write the state, and no patch carries a state: the count of writers does not rise', () => {
+  it('29 gate calls and one rollback call write the state, with no direct assignment or state patch: the count of writers does not rise', () => {
     expect(found.filter((f) => f.kind === 'gate')).toHaveLength(29);
-    expect(assignments).toHaveLength(1);
-    expect(assignments[0]).toMatch(/^execution\/execution-controller\.ts:\d+$/);
+    expect(rollbacks).toHaveLength(1);
+    expect(rollbacks[0]).toMatch(/^execution\/execution-controller\.ts:\d+$/);
+    expect(assignments).toEqual([]);
     expect(patches).toEqual([]);
   });
 
@@ -248,11 +269,13 @@ describe('the state-writing sites', () => {
       'class A { other(this: any, s: any) { this.sessionStore.updateState(s.id, "running"); }',
       '  writeSessionState(this: any, s: any) { this.sessionStore.updateState(s.id, "running"); } }',
       'function patch(store: any, id: string, state: string) { store.update(id, { state }); store.updateSession(id, { state: "x" }); store.update(id, { other: 1 }); }',
-      'function assign(s: any) { s.state = "paused"; }'
+      'function assign(s: any) { s.state = "paused"; }',
+      'function rollback(s: any) { rollbackRefusedStepWithoutStop(s); store.rollbackRefusedStepWithoutStop(s); }'
     ].join('\n'));
     expect(probe.found.map((f) => `${f.line} ${f.site ?? '(no site)'}`)).toEqual(['1 x', '2 (no site)']);
     expect(probe.patches).toEqual(['probe.ts:4', 'probe.ts:4']);
     expect(probe.assignments).toEqual(['probe.ts:5']);
+    expect(probe.rollbacks).toEqual(['probe.ts:6', 'probe.ts:6']);
   });
 
   it('the test mark is used by no production file, and by the listed test files only', () => {

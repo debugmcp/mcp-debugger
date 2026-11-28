@@ -15,6 +15,33 @@ The code is in [`src/session/machine/`](../../src/session/machine/):
 guards and the map of sites, and [`shadow.ts`](../../src/session/machine/shadow.ts) holds the
 check.
 
+## Read-only state
+
+`ManagedSession.state` is `readonly`; `DebugSessionInfo.state` is unchanged.
+The compiler rejects a plain assignment, a string-index write, a write through a
+constant key, a non-null assignment target, a destructuring target, a logical
+assignment (`||=`), and a `for … of` target. The compile-only contract in
+[`tests/typecheck/managed-session-state.ts`](../../tests/typecheck/managed-session-state.ts)
+pins all seven with `@ts-expect-error`: removing `readonly` makes each directive
+unused and fails the test type check.
+
+This is a compile-time guarantee with five limits: TypeScript still accepts an
+assignment through an `as` assertion, `Object.assign`, a partial-update literal
+handed to a function, a call of the store's setter, and a write through `any`.
+It does not provide runtime immutability or close those routes in this stage.
+
+Only [`session-store.ts`](../../src/session/session-store.ts) casts away readonly
+in shipped code. `SessionStore.updateState` performs the gate's write. Its exported
+`rollbackRefusedStepWithoutStop` preserves the existing plain write for a refused
+step with no recorded stop, where the gate's `lastStop` invariant would reject it.
+`ExecutionController.executeStep` is its only caller; its shadow `note` stays beside
+the call. Issue #1362 removes this exception. The source scan counts 29 gate calls
+and this one rollback call, and rejects a second caller across `src/` and
+`packages/*/src`. Tests use one helper,
+[`setSessionStateForTest`](../../tests/test-utils/helpers/session-state.ts), for
+their plain setup writes; that helper holds the test-only cast and runs no gate,
+shadow, timestamp update or listeners.
+
 ## The table
 
 A **phase** is a public state one to one (`created`, `starting`, `running`, `paused`,
@@ -77,7 +104,7 @@ Each write gets one verdict:
 Where today's code writes no state but the table has a row, the site calls `note` instead of
 the gate. The notes are a hot restart of a running program, a `continued` that arrives while
 paused, a run being replaced by a new launch or attach, the worker's exit after the session
-already ended, and the one place that assigns the state directly (a refused step with no stop
+already ended, and the one place that calls the store's rollback function (a refused step with no stop
 recorded). A note is judged the same way and records where the table takes the session; when
 the public state does not follow (a replaced run is `ended` in the table while its state is
 still `running`), the next write is judged from where the table put it.
@@ -137,7 +164,7 @@ own observation.
   its events to `EVENT_OF_SITE`. Add it to the expected list in
   `tests/unit/session/machine/shadow-sites.test.ts`, which reads every write in `src/session`
   with the TypeScript parser and fails on a write that names no site, a site it does not
-  expect, or a second direct assignment of `.state`. Pass a guard's facts from the site (a
+  expect, a direct assignment of `.state`, or a second rollback caller. Pass a guard's facts from the site (a
   resume's token from `stateShadow.token(session)`, taken before its request goes out).
 - **An event**: add it to `SESSION_EVENTS`, then the rows it needs; an event with no row at
   all is always `no-row`, which is how a transition that must be reported is expressed.

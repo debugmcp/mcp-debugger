@@ -6,6 +6,7 @@ import { SessionManager, SessionManagerConfig } from '../../../../src/session/se
 import { DebugLanguage, SessionState } from '@debugmcp/shared';
 import { createMockDependencies } from './session-manager-test-utils.js';
 import { MOCK_START_FAILURE_MESSAGE } from '../../../test-utils/mocks/mock-proxy-manager.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 describe('SessionManager - Error Recovery', () => {
   let sessionManager: SessionManager;
@@ -127,7 +128,7 @@ describe('SessionManager - Error Recovery', () => {
       // Force RUNNING state to test the empty array return
       const managedSession = sessionManager.getSession(session.id);
       if (managedSession) {
-        managedSession.state = SessionState.RUNNING;
+        setSessionStateForTest(managedSession, SessionState.RUNNING);
       }
       
       // Should return empty array when not paused
