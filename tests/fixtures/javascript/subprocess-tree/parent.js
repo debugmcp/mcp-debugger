@@ -18,7 +18,8 @@ console.log('parent start');
 const childScript = join(here, process.argv[2] ?? 'child.js'); // argv names another child (child_grand.js)
 const child = fork(childScript, [], { stdio: 'inherit', windowsHide: true });
 const marker = child.pid; // BREAKPOINT: the parent pauses here while the child is reported and adopted
-child.on('exit', (code) => {
-  console.log(`parent child exit ${code} (${marker})`);
+child.on('exit', (code, signal) => {
+  // A fork killed by a signal has no exit code; its signal is named after the marker.
+  console.log(`parent child exit ${code} (${marker})${signal ? ` signal ${signal}` : ''}`);
   process.exit(code ?? 1);
 });

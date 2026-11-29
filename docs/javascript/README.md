@@ -351,10 +351,24 @@ The program's own process gains from the same change: a logpoint on its first st
 go out through its `console.log` (measured on an ES module: the line arrived as `stdout` in 12
 of 12 runs, the binding not yet in), and is now delivered on the debugger's channel.
 
-Opt out per launch with `dapLaunchArgs: { autoAttachChildProcesses: false }` or server-wide with
-`DEBUG_MCP_MAX_CHILD_SESSIONS=0` (the program's own target is still adopted; every fork is released
-to run undebugged). Opted out, the children run as they did before the session tree: untouched by the
-debugger, their output on the parent's buffer where the parent's pipes carry it.
+A release detaches the debugger from a child so it can run undebugged; a child beyond
+`DEBUG_MCP_MAX_CHILD_SESSIONS` is released by a throwaway attach followed immediately by a detach.
+On Node without [nodejs/node#64209](https://github.com/nodejs/node/pull/64209), a released child can
+die with an access violation when the debugger detaches while the child's inspector is writing.
+The fix is in Node 24 from 24.19.0, Node 26 from 26.5.0, and Node 27 and later; no Node 22 release
+carries it (22.23.5 is the newest), and Node 25 ended without it. Measured through the server on
+one Windows machine with issue #1119's child: 44 of 259 releases on Node 24.14.1 crashed, and
+13 of 256 on Node 22.23.5.
+
+On any Node version, releasing a child that is starting worker threads at detach can leave a
+worker waiting for a debugger and never running: measured at engine level, a worker parked by
+the inspector stays parked after the debugger disconnects (#1119).
+
+Avoid releases by raising `DEBUG_MCP_MAX_CHILD_SESSIONS` to cover the children, or pass
+`dapLaunchArgs: { autoAttachChildProcesses: false }` to stop following child processes at all.
+Setting `DEBUG_MCP_MAX_CHILD_SESSIONS=0` still adopts the program's own target and releases every
+fork; it does not avoid these detach limits. With child following off, their output is on the
+parent's buffer where the parent's pipes carry it.
 
 ```javascript
 // parent.js
