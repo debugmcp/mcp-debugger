@@ -340,10 +340,9 @@ describe('Server Control Tools Tests', () => {
         state: 'stopped',
         sessionLifecycle: SessionLifecycleState.TERMINATED
       });
-      mockSessionManager.startDebugging.mockResolvedValue({
-        success: true,
-        state: 'paused',
-        data: { reason: 'breakpoint' }
+      mockSessionManager.startDebugging.mockImplementation(async () => {
+        mockSessionManager.getSession.mockReturnValue({ run: {}, id: 'test-session', state: 'paused', sessionLifecycle: SessionLifecycleState.ACTIVE });
+        return { success: true, state: 'paused', data: { reason: 'breakpoint' } };
       });
 
       const result = await callToolHandler({
@@ -1112,7 +1111,7 @@ describe('Server Control Tools Tests', () => {
       mockSessionManager.getSession.mockReturnValue({
         run: {},
         id: 'test-session',
-        state: 'running',
+        state: 'paused',
         sessionLifecycle: 'ACTIVE'
       });
       mockSessionManager.waitForStop.mockResolvedValue({

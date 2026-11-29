@@ -42,8 +42,8 @@ import { recordExceptionArming } from '../launch/launch-arming.js';
 import { verifyAttachThreads } from './attach-verification.js';
 import { ATTACH_ANCHOR_BOUNDS, selectStopAnchor } from '../inspection/stop-anchor.js';
 import { landingFields } from '../inspection/stop-location.js';
-import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
-import { resetStops } from '../stop-record.js';
+import { completeStopAnswer, describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
+import { pinBroken, pinStop, resetStops } from '../stop-record.js';
 import type { PauseCoordinator } from '../execution/pause-coordinator.js';
 import { refuseChildSession, type EndingRecord, type InFlightGuard, type SessionEnding } from '../in-flight-guard.js';
 import { releaseAttachedTarget, type TargetRelease } from './target-release.js';
@@ -345,6 +345,7 @@ export class AttachController {
       // thread is routinely a thread-pool worker. Only without such a stop does
       // the name heuristic apply: a thread named "main" (common in JVM
       // debugging), else the first thread.
+      const anchorPin = pinStop(session);
       const stoppedThreadId = observedAttachStopThread(session);
       const stoppedThread = typeof stoppedThreadId === 'number' ? threads.find(t => t.id === stoppedThreadId) : undefined;
       // The reported stop thread is not always the program's: CodeLLDB reports the
@@ -371,7 +372,7 @@ export class AttachController {
       this.ctx.logger.info(
         `[SessionManager] Discovered ${threads.length} threads. Using threadId=${discoveredThreadId} (name=${chosen.name}, ${rule})`
       );
-      proxyManager.setCurrentThreadId(discoveredThreadId);
+      if (!pinBroken(session, anchorPin)) proxyManager.setCurrentThreadId(discoveredThreadId);
       this.ctx.logger.info(`[SessionManager] Set threadId=${discoveredThreadId} for attach mode`);
 
       assertTargetPresent();
@@ -470,8 +471,8 @@ export class AttachController {
       const described = session.state === SessionState.PAUSED
         ? describedStop(await readPinnedStop(this.ctx, sessionId, 'attach'))
         : undefined;
-      const landing = described?.landing;
-      const snapshot = described?.snapshot;
+      const landing = session.state === SessionState.PAUSED ? described?.landing : undefined;
+      const snapshot = session.state === SessionState.PAUSED ? described?.snapshot : undefined;
       assertTargetPresent();
 
       // Named the way the request addressed it: a PID, a host:port, or a
@@ -538,11 +539,11 @@ export class AttachController {
         attachData.warning = warningParts.join('; ');
       }
 
-      return {
+      return completeStopAnswer({
         success: true,
         state: session.state,
         data: attachData
-      };
+      }, () => session.state);
     } catch (error) {
       this.ctx.logger.error(`[SessionManager] Failed to attach to process for session ${sessionId}:`, error);
       // Never leave a live proxy chain behind a failed attach — e.g.

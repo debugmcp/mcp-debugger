@@ -107,25 +107,38 @@ Tests give a session a stop through
 [`setStopForTest`](../../tests/test-utils/helpers/stop-record.ts); a `lastStop` written around
 the module has no record. The shadow is handed the record ids as its stop identities.
 
-An answer that describes a stop pins it
-([`pinned-stop-read.ts`](../../src/session/inspection/pinned-stop-read.ts)): it takes the
-session's record before its first await, makes its reads under it (the landing, which reads the
-pinned stop's reason and thread rather than the session's; the snapshot, whose exception, diff
-base and locals check are the pinned stop's), and checks the pin when they end. If the session is
-paused at another stop, all of the reads are made again once, under a pin of that stop; if it
-changed again, the answer gives the current stop's reason and state, no landing, and
-`ErrorMessages.stopChangedWhileRead`. A session that is not paused when the reads end is answered
-by the rules it always had (ended as ended, running as pending), from the pinned stop. The answers
-that pin: `wait_for_stop` (on the session the tree-aware selection names, its child releases
-inside the pinned reads), the three steps (the first stopped event owns the answer; the snapshot,
-composed once after any same-line repeats, is checked against the final landing's pin and reads
-again if the landing's own re-read is unspent), `pause_execution`, the launch and hot-restart
-answers and the launch's `pausedChild`, `attach_to_process`, a `hot_reload` of a running program
-that stops it, and `get_stack_trace` (in the handler). The step's origin read before the step is
-sent is pinned too: a stop that changes under it leaves the step without an origin. The probes are in
-[`session-manager-stop-pins.test.ts`](../../tests/core/unit/session/session-manager-stop-pins.test.ts),
-[`session-manager-stop-pin-routes.test.ts`](../../tests/core/unit/session/session-manager-stop-pin-routes.test.ts)
-and [`stop-pins-through-tools.test.ts`](../../tests/core/unit/server/stop-pins-through-tools.test.ts).
+The pinned answer paths are `wait_for_stop` (including descendant selection), the three
+steps, `pause_execution`, paused launch/restart and attach answers, `pausedChild`, a running
+program stopped by `hot_reload`, and `get_stack_trace`. They pin before the first dependent
+read. Launch pins after breakpoint re-send, which reads no stack or stop payload.
+
+Identity validation is independent of session state: `pinBroken` compares the recorded id,
+including when the session has resumed, ended or disappeared. `describeStopLocation` checks
+after its settle and after its stack read. The resolver receives the caller's pin and uses it
+as the adoption gate; it cannot acquire a newer stop's permission to move threads. The current
+inspection anchor may already differ from the reported thread; the landing discloses that
+choice rather than claiming that every stack request targets the reported thread.
+
+`readPinnedStop` re-reads once if another stop is paused, using the same `Deadline`. Step
+origin, landing and snapshot reads share the step answer budget; waits use the caller's
+original deadline. The default read budget is 35,000 ms, plus up to 250 ms for a request already
+sent. No new read is admitted after expiry. An expired budget and a changed stop have distinct,
+truthful notes. The latter directs the caller to call `get_stack_trace` again and makes no
+promise about unpinned inspection tools or a reason field absent from an attach answer.
+
+Callers sample state when assembling the answer. A resumed/ended session has no paused landing
+or snapshot; tool serialization checks state again after source/footprint enrichment. Snapshot
+composition stages its diff baseline. Only the snapshot actually returned publishes that
+baseline. Step hint delivery likewise follows the final selected answer, not an earlier attempt.
+The per-call publication scope keeps concurrent answers separate and publishes no effects if
+serialization fails; direct SessionManager callers publish at their own return boundary.
+
+This change does not pin get_local_variables, evaluate_expression, get_scopes or get_variables, or change which thread a step resumes; those are issue #1374.
+
+Regression probes live in `stop-pin-regressions.test.ts`, `stop-pin-boundaries.test.ts`,
+`stop-pin-ordinary.test.ts`, `session-manager-stop-pin-routes.test.ts`, the landing and attach
+tests, and `stop-pins-through-tools.test.ts`. The ordinary-answer fixture also matches
+`51d5886c`; it excludes only generated ids and timestamps.
 
 ## The table
 

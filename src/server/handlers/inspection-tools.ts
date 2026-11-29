@@ -3,9 +3,11 @@
  * evaluate_expression, get_source_context, get_local_variables.
  */
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { SessionState } from '@debugmcp/shared';
+import { deadline, SessionState } from '@debugmcp/shared';
 import { hasPausingBreakpoint } from '../../session/launch/launch-arming.js';
-import { pinBroken, pinStop, stopRecordOf } from '../../session/stop-record.js';
+import { pinBroken, pinStop, stopRecordOf, type StopPin } from '../../session/stop-record.js';
+import { retainStopAnswerDeadline } from '../../session/inspection/stop-answer-effects.js';
+import { STOP_READ_BUDGET_MS } from '../../session/inspection/pinned-stop-read.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { enforceExplicitNames, requireSessionId } from '../tool-validation.js';
@@ -83,6 +85,14 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
   const failureDiagnostics = () =>
     ctx.sessionManager.getSession(args.sessionId)?.failureDiagnostics;
 
+  const budget = deadline(STOP_READ_BUDGET_MS, { label: 'stack trace answer' });
+  const retained = retainStopAnswerDeadline(budget);
+  const changed = (note: string) => {
+    const after = ctx.sessionManager.getSession(args.sessionId);
+    const current = carriesLastStop(after?.state) ? stopRecordOf(after)?.info : undefined;
+    const lastStop = current ? emittableStopInfo(ctx, current) : undefined;
+    return jsonResult({ success: true, stackFrames: [], count: 0, includeInternals: args.includeInternals ?? false, stopReason: lastStop?.reason, lastStop, note });
+  };
   try {
     // Default to false for cleaner output
     const includeInternals = args.includeInternals ?? false;
@@ -104,26 +114,24 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
     // again once, and a second change answers the stop now current with no
     // frames, and says so.
     let pin = sessionBefore?.state === SessionState.PAUSED ? pinStop(sessionBefore) : undefined;
-    let stackTrace = await ctx.getStackTrace(args.sessionId, includeInternals, args.threadId);
+    const fetch = async (under: StopPin | undefined) => {
+      const stackTrace = await budget.request(() => ctx.getStackTrace(args.sessionId!, includeInternals, args.threadId, { pin: under, deadline: budget }));
+      if (under && pinBroken(ctx.sessionManager.getSession(args.sessionId), under)) return { stackTrace, staleBuild: undefined };
+      const top = stackTrace.frames[0];
+      const staleBuild = top && !top.unresolvedSource && hasOpenableSourcePath(top.file)
+        ? await budget.request(() => describeStaleBuild(ctx, args.sessionId!, top.file, 'stack trace'))
+        : undefined;
+      return { stackTrace, staleBuild };
+    };
+    let { stackTrace, staleBuild } = await fetch(pin);
     if (pin && pinBroken(ctx.sessionManager.getSession(args.sessionId), pin)) {
-      const now = ctx.sessionManager.getSession(args.sessionId)!;
+      const now = ctx.sessionManager.getSession(args.sessionId);
+      if (!now || now.state !== SessionState.PAUSED) return changed(ErrorMessages.stopChangedWhileRead());
       pin = pinStop(now);
       storedStop = pin.stop?.info;
-      stackTrace = await ctx.getStackTrace(args.sessionId, includeInternals, args.threadId);
+      ({ stackTrace, staleBuild } = await fetch(pin));
       const after = ctx.sessionManager.getSession(args.sessionId);
-      if (pinBroken(after, pin)) {
-        const current = stopRecordOf(after);
-        const currentStop = current ? emittableStopInfo(ctx, current.info) : undefined;
-        return jsonResult({
-          success: true,
-          stackFrames: [],
-          count: 0,
-          includeInternals,
-          stopReason: currentStop?.reason,
-          lastStop: currentStop,
-          note: ErrorMessages.stopChangedWhileRead()
-        });
-      }
+      if (pinBroken(after, pin)) return changed(ErrorMessages.stopChangedWhileRead());
     }
     const lastStop = storedStop ? emittableStopInfo(ctx, storedStop) : undefined;
     const payload: Record<string, unknown> = {
@@ -215,18 +223,13 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
     // #951). The top frame only, and only one with an openable path — a
     // `<…>` label, a relative spelling or an unresolvedSource frame names no
     // file on this host (the same rule the stop answers apply).
-    const top = stackTrace.frames[0];
-    if (top && !top.unresolvedSource && hasOpenableSourcePath(top.file)) {
-      const staleBuild = await describeStaleBuild(ctx, args.sessionId, top.file, 'stack trace');
-      if (staleBuild) {
-        notes.push(staleBuild);
-      }
-    }
+    if (staleBuild) notes.push(staleBuild);
     if (notes.length > 0) {
       payload.note = notes.join(' ');
     }
     return jsonResult(payload);
   } catch (error) {
+    if (budget.expired) return changed(ErrorMessages.stopReadBudgetExpired(budget.budgetMs));
     const sessionResult = sessionErrorToResult(error);
     if (sessionResult) {
       // An ended session gets the sentence get_local_variables always gave
@@ -246,6 +249,8 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
     }
     // Re-throw unexpected errors
     throw error;
+  } finally {
+    if (!retained) budget.dispose();
   }
 };
 

@@ -1,3 +1,4 @@
+import { beforeStopAnswerReturn, isTrackedStopAnswer, readStopEnrichment, stopAnswerDeadline, stopEnrichmentFor, trackStopAnswerState } from '../../session/inspection/stop-answer-effects.js';
 /**
  * Helpers shared by more than one tool handler: the best-effort line-context
  * read, the redaction notice, the get_variables / get_local_variables payload
@@ -323,18 +324,35 @@ export async function hoistPausedChild(
     return;
   }
   const pausedChild: Record<string, unknown> = { ...data.pausedChild };
+  if (isTrackedStopAnswer(data) || stopAnswerDeadline() || ctx.sessionManager.getSession(data.pausedChild.sessionId)?.state !== undefined) {
+    trackStopAnswerState(pausedChild, () => ctx.sessionManager.getSession(data.pausedChild!.sessionId)?.state);
+  }
   const location = data.pausedChild.location;
   if (location && !location.unresolvedSource && hasOpenableSourcePath(location.file)) {
-    const [context, staleBuild] = await Promise.all([
+    const cached = stopEnrichmentFor(location);
+    const enriched = cached ? [cached.context, cached.staleBuild] as const : await readStopEnrichment(() => Promise.all([
       readLineContext(ctx, location.file, location.line, logLabel),
-      describeStaleBuild(ctx, data.pausedChild.sessionId, location.file, logLabel)
-    ]);
+      describeStaleBuild(ctx, data.pausedChild!.sessionId, location.file, logLabel)
+    ]), pausedChild);
+    const [context, staleBuild] = enriched ?? [];
     if (context) {
       pausedChild.context = context;
     }
     appendNote(pausedChild, staleBuild);
   }
   response.pausedChild = pausedChild;
+  if (ctx.sessionManager.getSession(data.pausedChild.sessionId)?.state !== undefined) {
+    beforeStopAnswerReturn(response, () => {
+      const state = ctx.sessionManager.getSession(data.pausedChild!.sessionId)?.state;
+      if (state === SessionState.PAUSED) return;
+      delete response.pausedChild;
+      const embedded = response.data as Record<string, unknown> | undefined;
+      if (embedded) delete embedded.pausedChild;
+      const message = `The selected child is ${state ?? 'closed'}; its paused landing was omitted.`;
+      response.message = message;
+      if (embedded) embedded.message = message;
+    });
+  }
   if (data.pausedChild.snapshot) {
     const embedded = response.data;
     if (embedded && typeof embedded === 'object' && 'pausedChild' in embedded) {
@@ -372,6 +390,9 @@ export async function hoistStopLanding(
   sessionId: string,
   logLabel: string
 ): Promise<void> {
+  if (isTrackedStopAnswer(data) || stopAnswerDeadline() || ctx.sessionManager.getSession(sessionId)?.state !== undefined) {
+    trackStopAnswerState(response, () => ctx.sessionManager.getSession(sessionId)?.state);
+  }
   if (typeof data?.threadId === 'number') {
     response.threadId = data.threadId;
   }
@@ -400,10 +421,13 @@ export async function hoistStopLanding(
   if (location.unresolvedSource || !hasOpenableSourcePath(location.file)) {
     return;
   }
-  const [context, staleBuild] = await Promise.all([
+  const cached = stopEnrichmentFor(location);
+  const enriched = cached ? [cached.context, cached.staleBuild] as const : await readStopEnrichment(() => Promise.all([
     readLineContext(ctx, location.file, location.line, logLabel),
     describeStaleBuild(ctx, sessionId, location.file, logLabel)
-  ]);
+  ]), response);
+  if (!enriched) return;
+  const [context, staleBuild] = enriched;
   if (context) {
     response.context = context;
   }

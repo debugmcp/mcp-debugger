@@ -15,12 +15,13 @@
  * - never fail the answer: any throw degrades to no snapshot, debug-logged
  *   (the describeStopLocation pattern).
  */
-import { SessionState, redactStopInfo } from '@debugmcp/shared';
+import { deadline, SessionState, redactStopInfo, type Deadline } from '@debugmcp/shared';
+import { containsStopValue, publishStopEffect } from './stop-answer-effects.js';
 import type { OperationsContext } from '../operations-context.js';
 import type { ChangedVariable, SnapshotException, StopSnapshot } from '../session-manager-core.js';
 import type { StackTraceResult } from './frame-anchor-resolver.js';
 import { frameSummary } from './frame-anchor-resolver.js';
-import { pinHolds, pinStop, type StopPin } from '../stop-record.js';
+import { pinBroken, pinHolds, pinStop, type StopPin } from '../stop-record.js';
 import { applyVariableCaps, snapshotLocalsLimits } from '../variable-caps.js';
 import {
   buildSnapshotFrameKey,
@@ -54,6 +55,18 @@ export interface ComposeSnapshotOptions {
    * the session's stop when the compose begins is pinned.
    */
   pin?: StopPin;
+  deadline?: Deadline;
+}
+
+const pendingBaselines = new WeakMap<StopSnapshot, () => void>();
+
+/** Called only for the snapshot selected for return, never a discarded attempt. */
+export function commitStopSnapshot(snapshot: StopSnapshot | undefined): void {
+  if (!snapshot) return;
+  const commit = pendingBaselines.get(snapshot);
+  if (!commit) return;
+  pendingBaselines.delete(snapshot);
+  publishStopEffect(commit, payload => containsStopValue(payload, snapshot));
 }
 
 /** How many frames the snapshot shows, and how deep its locals read probes. */
@@ -173,8 +186,11 @@ export async function composeStopSnapshot(
       return undefined;
     }
     const pin = opts.pin ?? pinStop(session);
+    if (pinBroken(session, pin) || opts.deadline?.expired) return undefined;
     const stop = pin.stop?.info;
     const stopId = pin.stop?.id;
+    const run = session.run;
+    const generation = session.proxyGeneration;
     if (stop?.reason === 'entry') {
       // Locals at an entry stop are module scaffolding, not state worth paying for.
       return undefined;
@@ -248,22 +264,18 @@ export async function composeStopSnapshot(
       // and the walk-down (#468) exists exactly for that. A stack with no
       // program frame at all is caught by noProgramFrame above.
       const timeoutMs = ctx.tunables.snapshotLocalsTimeoutMs;
-      let timer: NodeJS.Timeout | undefined;
+      const localsBudget = deadline(timeoutMs, { parent: opts.deadline, label: 'stop snapshot locals' });
       try {
         // Failure folds into a sentinel so a read that loses the race can
         // never surface later as an unhandled rejection.
-        const guardedRead = ctx
-          .extractLocalsFromResolved(sessionId, stackResult, { maxFrames: SNAPSHOT_FRAMES })
-          .catch((error: unknown): typeof FAILED => {
-            ctx.logger.debug(`[SessionManager ${logTag} ${sessionId}] Snapshot locals read failed:`, error);
-            return FAILED;
-          });
-        const raced = await Promise.race([
-          guardedRead,
-          new Promise<typeof TIMED_OUT>((resolve) => {
-            timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
-          })
-        ]);
+        const raced = await localsBudget.race(ctx.extractLocalsFromResolved(
+          sessionId, stackResult, { maxFrames: SNAPSHOT_FRAMES, deadline: localsBudget, pin }
+        )).catch((error: unknown): typeof FAILED | typeof TIMED_OUT => {
+          if (localsBudget.expired) return TIMED_OUT;
+          ctx.logger.debug(`[SessionManager ${logTag} ${sessionId}] Snapshot locals read failed:`, error);
+          return FAILED;
+        });
+        if (pinBroken(ctx.getSession(sessionId), pin) || ctx.getSession(sessionId).state !== SessionState.PAUSED) return undefined;
         if (raced === TIMED_OUT) {
           notes.push(
             `locals omitted: the locals read exceeded ${timeoutMs}ms; get_local_variables reads them`
@@ -336,13 +348,18 @@ export async function composeStopSnapshot(
             const brokenCallerUnwind = !callerResolved || base?.callerResolved === false;
             if (stopId !== undefined && base && base.stopId === stopId) {
               snapshot.locals = flat;
-            } else if (stopId !== undefined && base && base.frameKey === frameKey && !stepOutSameFn && !brokenCallerUnwind) {
-              snapshot.changedVariables = diffLocals(base, flat, complete);
-              session.snapshotDiffBase = { stopId, frameKey, rendered: flat, complete, callerResolved };
             } else {
-              snapshot.locals = flat;
+              if (stopId !== undefined && base && base.frameKey === frameKey && !stepOutSameFn && !brokenCallerUnwind) {
+                snapshot.changedVariables = diffLocals(base, flat, complete);
+              } else {
+                snapshot.locals = flat;
+              }
               if (stopId !== undefined) {
-                session.snapshotDiffBase = { stopId, frameKey, rendered: flat, complete, callerResolved };
+                pendingBaselines.set(snapshot, () => {
+                  if (session.run === run && session.proxyGeneration === generation) {
+                    session.snapshotDiffBase = { stopId, frameKey, rendered: flat, complete, callerResolved };
+                  }
+                });
               }
             }
           }
@@ -364,9 +381,7 @@ export async function composeStopSnapshot(
           }
         }
       } finally {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
+        localsBudget.dispose();
       }
     }
 

@@ -10,9 +10,16 @@ import { SessionState, PythonAdapterPolicy } from '@debugmcp/shared';
 import type { StackTraceResult } from '../../../../../src/session/inspection/frame-anchor-resolver.js';
 import { setStopForTest } from '../../../../test-utils/helpers/stop-record.js';
 import {
-  composeStopSnapshot,
+  composeStopSnapshot as readSnapshot,
+  commitStopSnapshot,
   type StopSnapshotContext
 } from '../../../../../src/session/inspection/stop-snapshot.js';
+
+async function composeStopSnapshot(...args: Parameters<typeof readSnapshot>) {
+  const snapshot = await readSnapshot(...args);
+  commitStopSnapshot(snapshot);
+  return snapshot;
+}
 
 const FRAMES = [
   { id: 1, name: 'compute', file: '/proj/app.py', line: 44, column: 0 },
@@ -142,7 +149,7 @@ describe('composeStopSnapshot frames and locals', () => {
     ]);
     expect(snapshot?.locals).toEqual({ subtotal: '125.0', user: "'ada'" });
     expect(snapshot?.exception).toBeUndefined();
-    expect(extractLocalsFromResolved).toHaveBeenCalledWith('sid', read, { maxFrames: 3 });
+    expect(extractLocalsFromResolved).toHaveBeenCalledWith('sid', read, expect.objectContaining({ maxFrames: 3, deadline: expect.any(Object) }));
   });
 
   it('keeps the first value when a name repeats, and stores exotic names safely', async () => {

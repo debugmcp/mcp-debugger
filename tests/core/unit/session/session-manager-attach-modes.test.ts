@@ -583,6 +583,43 @@ describe('SessionManagerOperations attach modes', () => {
       expect(result.data?.snapshot?.locals).toBeUndefined();
     });
 
+    it.each(['resumed', 'twice', 'anchor'])('review attach %s keeps the answer and thread on a valid stop', async route => {
+      mockSession.language = DebugLanguage.CPP;
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(metadataWithModes({ launch: true, attach: 'direct-connect' }));
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(new FakeDebugAdapter({ language: DebugLanguage.CPP }).withAttachSupport({ directConnect: true }));
+      mockProxyManager.getCurrentThreadId.mockReturnValue(7);
+      let landingReads = 0, anchorChanged = false;
+      mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: any) => {
+        if (command === 'threads') {
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
+          if (!mockSession.lastStop) setStopForTest(mockSession, { reason: 'breakpoint', threadId: 7, timestamp: Date.now() });
+          return { success: true, body: { threads: [{ id: 7, name: 'main' }, { id: 8, name: 'worker' }] } };
+        }
+        if (command === 'stackTrace') {
+          if (route === 'anchor' && args?.levels === 32 && !anchorChanged) {
+            anchorChanged = true; setStopForTest(mockSession, { reason: 'breakpoint', threadId: 8, timestamp: Date.now() });
+            mockProxyManager.getCurrentThreadId.mockReturnValue(8);
+          }
+          if (args?.levels === undefined) {
+            landingReads++;
+            if (route === 'resumed' && landingReads === 1) {
+              setStopForTest(mockSession, { reason: 'exception', threadId: 8, timestamp: Date.now() });
+              setSessionStateForTest(mockSession, SessionState.RUNNING);
+            }
+            if (route === 'twice' && landingReads <= 2) setStopForTest(mockSession, { reason: landingReads === 1 ? 'exception' : 'breakpoint', threadId: 7, timestamp: Date.now() });
+          }
+          return { success: true, body: { stackFrames: [{ id: 1, name: 'main', line: 50, column: 0, source: { path: '/proj/app.cpp' } }] } };
+        }
+        return { success: true };
+      });
+      const result = await operations.attachToProcess('test-session', { host: '127.0.0.1', port: 12345, stopOnEntry: false });
+      expect(result.success).toBe(true);
+      if (route === 'anchor') { expect(anchorChanged).toBe(true); expect(mockProxyManager.setCurrentThreadId).not.toHaveBeenCalledWith(7); }
+      else { expect(result.data?.location).toBeUndefined(); expect(result.data?.snapshot).toBeUndefined(); }
+      if (route === 'resumed') expect(result.state).toBe(SessionState.RUNNING);
+      if (route === 'twice') { expect(landingReads).toBe(2); expect(result.data?.note).not.toMatch(/reason given|get_local_variables/); expect(result.data?.note).toMatch(/call get_stack_trace again/i); }
+    });
+
     it('describes one stop when the target stops again during the attach answer\'s landing read (tracking issue #1362)', async () => {
       mockSession.language = DebugLanguage.CPP;
       vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(

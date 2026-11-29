@@ -15,6 +15,8 @@ import { buildToolDefinitions, isToolName, TOOL_ALIASES, type ToolDefinition } f
 import { assertRequiredToolArguments } from './tool-validation.js';
 import type { ToolContext } from './tool-context.js';
 import { TOOL_HANDLERS } from './handlers/index.js';
+import { withStopAnswerEffects } from '../session/inspection/stop-answer-effects.js';
+import { describeStaleBuild, hasOpenableSourcePath, readLineContext } from './handlers/shared.js';
 
 /**
  * The owner-key gate (issue #1025, step 2). For a caller, a session outside
@@ -181,7 +183,17 @@ export function registerToolHandlers(server: Pick<Server, 'setRequestHandler'>, 
           releaseIdleHold = await holdForTheCall(ctx, definition, args.sessionId, outOfScope, callerKey);
           const result =
             idleExpiryResult(ctx, definition, args.sessionId, callerKey) ??
-            await TOOL_HANDLERS[toolName](ctx, args, requestedName, { signal: callCtx?.mcpReq.signal, callerKey });
+            await withStopAnswerEffects(
+              () => TOOL_HANDLERS[toolName](ctx, args, requestedName, { signal: callCtx?.mcpReq.signal, callerKey }),
+              async (sessionId, location) => {
+                if (toolName === 'hot_reload' || location.unresolvedSource || !hasOpenableSourcePath(location.file)) return {};
+                const [context, staleBuild] = await Promise.all([
+                  readLineContext(ctx, location.file, location.line, toolName),
+                  describeStaleBuild(ctx, sessionId, location.file, toolName)
+                ]);
+                return { context, staleBuild };
+              }
+            );
 
           // Log tool response; success mirrors the payload's own success flag (issue #397)
           ctx.logger.info('tool:response', {

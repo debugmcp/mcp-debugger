@@ -21,7 +21,7 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import path from 'path';
 import type { IProxyManager } from '../../proxy/proxy-manager.js';
 import type { ManagedSession } from '../session-store.js';
-import { stopIdOf, stopRecordOf, type StopRecord } from '../stop-record.js';
+import { pinBroken, stopIdOf, stopRecordOf, type StopPin, type StopRecord } from '../stop-record.js';
 import { debuggerOffWhy } from '../debugger-off.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
@@ -169,6 +169,9 @@ export interface FrameAnchorContext {
 }
 
 export interface ResolveFrameAnchorOptions {
+  /** The caller's stop owns permission to read and to move its thread anchor. */
+  pin?: StopPin;
+  deadline?: Deadline;
   /**
    * The caller's permission to re-anchor, passed by the implicit reads
    * (the server facade's default stack, locals, evaluate) and never with
@@ -221,6 +224,8 @@ export class FrameAnchorResolver {
     opts?: ResolveFrameAnchorOptions
   ): Promise<StackTraceResult> {
     const session = this.ctx.getSession(sessionId);
+    if (opts?.pin && pinBroken(session, opts.pin)) return emptyResult();
+    if (opts?.deadline?.expired) return emptyResult();
     const currentThreadId = session.proxyManager?.getCurrentThreadId();
     this.ctx.logger.info(
       `[FrameAnchor ${sessionId}] Requested threadId=${threadId}, currentThreadId=${currentThreadId}, state=${session.state}, includeInternals=${includeInternals}`
@@ -250,13 +255,14 @@ export class FrameAnchorResolver {
     // adoption only apply when the stop they reason about is still current,
     // by its record's id (stillAtGate).
     const stopAtGate = session.lastStop;
-    const gateRecord = stopRecordOf(session);
-    const stillAtGate = (): boolean => stopIdOf(session) === gateRecord?.id;
+    const gateRecord = opts?.pin ? opts.pin.stop : stopRecordOf(session);
+    const stillAtGate = (): boolean => stopIdOf(session) === gateRecord?.id && !opts?.deadline?.expired;
 
     const proxyManager = session.proxyManager;
     const policy = this.ctx.selectPolicy(session.language);
     try {
-      let rawFrames = await this.requestRawStackFrames(sessionId, proxyManager, effectiveThreadId);
+      let rawFrames = await this.requestRawStackFrames(sessionId, proxyManager, effectiveThreadId, { within: opts?.deadline });
+      if (opts?.pin && !stillAtGate()) return emptyResult();
       let note: string | undefined;
       let resultThreadId = effectiveThreadId;
 
@@ -268,13 +274,14 @@ export class FrameAnchorResolver {
           effectiveThreadId,
           stopAtGate,
           stillAtGate,
-          policy
+          policy,
+          opts?.deadline
         );
         rawFrames = ready.frames;
         note = ready.note;
         resultThreadId = ready.threadId;
       } else if (rawFrames.length === 0 && typeof threadId === 'number') {
-        note = await this.describeFramelessThread(sessionId, proxyManager, threadId, policy, stopAtGate?.reason);
+        note = await this.describeFramelessThread(sessionId, proxyManager, threadId, policy, stopAtGate?.reason, opts?.deadline);
       } else if (
         rawFrames.length > 0 &&
         opts?.ensureStackReady &&
@@ -299,7 +306,8 @@ export class FrameAnchorResolver {
           rawFrames,
           gateRecord,
           stillAtGate,
-          policy
+          policy,
+          opts?.deadline
         );
         if (adopted) {
           rawFrames = adopted.frames;
@@ -308,6 +316,7 @@ export class FrameAnchorResolver {
         }
       }
 
+      if (opts?.pin && !stillAtGate()) return emptyResult();
       let frames: StackFrame[] = framesOf(rawFrames, policy);
       const totalFrameCount = frames.length;
       let allFramesInternal = false;
@@ -467,7 +476,8 @@ export class FrameAnchorResolver {
     threadId: number,
     stopAtGate: ManagedSession['lastStop'],
     stillAtGate: () => boolean,
-    policy: AdapterPolicy
+    policy: AdapterPolicy,
+    parent?: Deadline
   ): Promise<{ frames: DebugProtocol.StackFrame[]; threadId: number; note?: string }> {
     const { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs } = this.ctx.tunables;
     // What an empty paused stack means under this adapter (issue #1132). Where
@@ -493,7 +503,8 @@ export class FrameAnchorResolver {
         policy,
         pausedStackReadyTimeoutMs,
         undefined,
-        pausedStackReadyIntervalMs
+        pausedStackReadyIntervalMs,
+        parent
       );
       if (sibling) {
         return this.adoptFramedSibling(sessionId, session, proxyManager, threadId, stillAtGate, sibling);
@@ -506,7 +517,7 @@ export class FrameAnchorResolver {
     // answered by the window's backstop, the window plus PARENT_GRACE_MS, if
     // the proxy never answers), and no read or scan starts once it has
     // closed. So the sentence below that names the window is true.
-    const readiness = deadline(pausedStackReadyTimeoutMs, { label: `paused stack readiness for session ${sessionId}` });
+    const readiness = deadline(pausedStackReadyTimeoutMs, { parent, label: `paused stack readiness for session ${sessionId}` });
     try {
       for (;;) {
         const slept = await readiness.sleep(pausedStackReadyIntervalMs);
@@ -629,7 +640,8 @@ export class FrameAnchorResolver {
     stoppedFrames: DebugProtocol.StackFrame[],
     gateRecord: StopRecord | undefined,
     stillAtGate: () => boolean,
-    policy: AdapterPolicy
+    policy: AdapterPolicy,
+    parent?: Deadline
   ): Promise<{ frames: DebugProtocol.StackFrame[]; threadId: number; note: string } | undefined> {
     const remembered = gateRecord ? this.verdicts.get(gateRecord) : undefined;
     const { verdict, threads } = remembered ?? await this.verdictFor(
@@ -638,7 +650,8 @@ export class FrameAnchorResolver {
       stoppedThreadId,
       stoppedFrames,
       policy,
-      this.ctx.tunables.pausedStackReadyTimeoutMs
+      this.ctx.tunables.pausedStackReadyTimeoutMs,
+      undefined, undefined, parent
     );
     if (!remembered && gateRecord) {
       // Kept whatever the outcome: a scan cut short by its budget or by
@@ -752,9 +765,10 @@ export class FrameAnchorResolver {
     proxyManager: IProxyManager,
     threadId: number,
     policy: AdapterPolicy,
-    stopReason: string | undefined
+    stopReason: string | undefined,
+    within?: Deadline
   ): Promise<string> {
-    const threads = await this.listThreadsForScan(sessionId, proxyManager) ?? [];
+    const threads = await this.listThreadsForScan(sessionId, proxyManager, within) ?? [];
     const label = (id: number, name?: string): string => name ? `${id} (${name})` : String(id);
     const requested = label(threadId, threads.find((thread) => thread?.id === threadId)?.name);
     const alternative = await this.scanSiblings(
@@ -763,7 +777,7 @@ export class FrameAnchorResolver {
       threadId,
       policy,
       this.ctx.tunables.pausedStackReadyTimeoutMs,
-      threads
+      threads, undefined, within
     );
     if (alternative) {
       return (

@@ -24,7 +24,7 @@ import type { ManagedSession } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
 import { waitForSessionState } from '../execution/session-state-wait.js';
 import { landingFields } from '../inspection/stop-location.js';
-import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
+import { completeStopAnswer, describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
 
 /** What a live update touches: the adapter's answer, the anchors, the session's stop. */
 export type LiveUpdateContext = LaunchContext;
@@ -120,12 +120,13 @@ export class LiveUpdateController {
     const current = this.ctx.getSession(sessionId);
     const after = await this.afterUpdate(current, live, first.kind === 'response' ? first.response : undefined);
     const body = first.kind === 'response' ? ((first.response?.body ?? {}) as Record<string, unknown>) : {};
-    return {
+    const observed = await this.describeState(current, first.kind !== 'response');
+    return completeStopAnswer({
       success: true,
       ...body,
       ...after,
-      ...(await this.describeState(current, first.kind !== 'response')),
-    };
+      ...observed,
+    }, () => current.state);
   }
 
   /** The plain path: await the response and answer it, with the anchor pass when code changed. */
@@ -149,7 +150,7 @@ export class LiveUpdateController {
         ...body,
         ...after,
         state: this.ctx.getSession(sessionId).state,
-        ...(reloadWhilePaused
+        ...(reloadWhilePaused && this.ctx.getSession(sessionId).state === SessionState.PAUSED
           ? { note: 'The program is paused: the reloaded code runs when it resumes (continue_execution). A breakpoint the reassemble reaches is then reported as a stop.' }
           : {}),
       };

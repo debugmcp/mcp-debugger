@@ -603,19 +603,31 @@ crashing state costs zero extra tool calls:
 
 ### One stop per answer
 
-An answer that describes a stop — the stop answers above, a `hot_reload` of a running program that
-stops it, `pausedChild` on a launch, and `get_stack_trace` — reads where the program stopped with requests
-to the debugger, and the program can stop again while they are in flight (a resumed thread that
-hits a breakpoint at once, a second thread's exception). Each stop has a record of its own, and
-the answer takes the stop's identity before its first read and checks every read against it
-(issues #1348, #1362), so its `location`, frames, `snapshot`, reason, `lastStop` and step note
-always describe the same stop. If the stop changed, the answer's reads are made again for the
-stop the program is at now, and the answer describes that one. If it changed again during that
-second read, the answer gives the stop the program is at now (its reason, and `lastStop` where the
-answer carries one) and its state, with no `location`, frames or `snapshot`, and `note` says: "The
-program stopped again while this answer was being read, twice, so where it is paused was not read:
-the reason given is the stop it is at now. get_stack_trace and get_local_variables read that stop."
-The source line (`context`) and the stale-build note are read from the answer's own `location`.
+The stop answers from `wait_for_stop`, the three step tools, `pause_execution`, paused launch,
+restart and attach answers, a launch's `pausedChild`, a `hot_reload` that stops a running program,
+and `get_stack_trace` pin a stop record before reading its stack. The record is checked where
+reads begin and return, including after the landing's settle. A replacement invalidates the
+read even if the session has subsequently resumed or ended. Thread adoption is allowed only
+while the same record remains current. Each caller reads the answer's state when building it;
+a session that resumed or ended receives no paused landing or snapshot.
+
+If the stop changes, these answers re-read it once under the remaining answer budget. If it
+changes again, they omit the landing, frames and snapshot. They retain the reason or `lastStop`
+only on answer shapes that carry those fields. The note says: "The stop changed while this
+answer was being read; its stack and snapshot were omitted. Call get_stack_trace again to read
+the current stop." Attach has no reason field; the note makes no claim that it has one.
+
+The debugger reads and their retry share a 35,000 ms deadline; `wait_for_stop` instead uses its
+requested timeout for the wait and answer reads together. Requests already sent have up to
+250 ms of deadline grace. A budget-expired answer names the budget and omits its landing and
+snapshot. Source/build enrichment uses the same remaining budget. A locals diff baseline and
+a step filter hint are recorded as shown only when the returned answer includes them.
+
+Source context and the stale-build note use the captured location. `get_stack_trace` checks
+stale builds using its captured top frame; `hot_reload` adds neither source context nor a
+stale-build note.
+
+This change does not pin get_local_variables, evaluate_expression, get_scopes or get_variables, or change which thread a step resumes; those are issue #1374.
 
 ### start_debugging
 

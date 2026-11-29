@@ -104,13 +104,13 @@ describe('the pin rules', () => {
     expect(pinBroken(session, pin)).toBe(true);
   });
 
-  it('a session that is not paused, or gone, never asks for the reads to be made again', () => {
+  it('identity changes remain invalid after resume or removal', () => {
     const session = holder(SessionState.RUNNING);
     applyStop(session, { reason: 'breakpoint', timestamp: 1 }, { shown: true });
     const pin = pinStop(session);
     applyStop(session, { reason: 'exception', timestamp: 2 }, { shown: true });
-    expect(pinBroken(session, pin)).toBe(false);
-    expect(pinBroken(undefined, pin)).toBe(false);
+    expect(pinBroken(session, pin)).toBe(true);
+    expect(pinBroken(undefined, pin)).toBe(true);
   });
 
   it('holding fails closed without a record; breaking treats "no record" as a value of its own', () => {

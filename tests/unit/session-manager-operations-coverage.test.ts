@@ -590,7 +590,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         expect(result.data?.pending).toBe(true);
         expect(result.data?.message).toBe(`${ErrorMessages.stepStillRunning(5)} Explained by the policy.`);
         // The raw paused frame, not the filtered display: internals included, no readiness wait
-        expect(detailed).toHaveBeenCalledWith('test-session', 1, true, { ensureStackReady: false });
+        expect(detailed).toHaveBeenCalledWith('test-session', 1, true, expect.objectContaining({ ensureStackReady: false, pin: expect.any(Object), deadline: expect.any(Object) }));
         expect(describePendingStop).toHaveBeenCalledWith({
           operation: 'step',
           attachMode: false,
@@ -618,7 +618,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         expect(result.data?.pending).toBe(true);
         expect(result.data?.message).toBe(ErrorMessages.stepStillRunning(5));
-        expect(detailed).toHaveBeenCalledWith('test-session', 1, true, { ensureStackReady: false });
+        expect(detailed).toHaveBeenCalledWith('test-session', 1, true, expect.objectContaining({ ensureStackReady: false, pin: expect.any(Object), deadline: expect.any(Object) }));
       } finally {
         vi.useRealTimers();
       }

@@ -177,8 +177,8 @@ export function currentStopOf(session: (StopReader & { readonly state: SessionSt
 }
 
 /**
- * The stop an answer describes, taken before the answer's first await
- * (inspection/pinned-stop-read.ts has the rule every answer follows).
+ * The stop a pinned answer describes, taken before its first dependent read
+ * (inspection/pinned-stop-read.ts lists the scoped callers).
  */
 export interface StopPin {
   readonly sessionId: string;
@@ -186,7 +186,7 @@ export interface StopPin {
   readonly stop: StopRecord | undefined;
 }
 
-/** Pin the session's stop now. Synchronous: call it before the answer's first await. */
+/** Pin the session's stop now. Synchronous: call it before the first dependent read. */
 export function pinStop(session: StopReader & { readonly id: string }): StopPin {
   return { sessionId: session.id, stop: stopRecordOf(session) };
 }
@@ -201,15 +201,11 @@ export function pinHolds(session: StopReader | undefined, pin: StopPin): boolean
 }
 
 /**
- * Whether an answer's reads must be made again: the session is paused, and
- * the id of the stop it records is not the pin's. Having no record counts as
- * a value of its own, so a session paused with none (the refused step's
- * rollback with no stop recorded) and pinned with none is unchanged, and its
- * answer names no stop, as before; one that has a record now, or has lost
- * the pinned one, is changed. A session that is gone, not paused, or still at
- * the pinned stop is not; how it is answered is the caller's rule (an ending
- * as ended, a resume as running).
+ * Identity validation is independent of state. A replacement remains a
+ * replacement after it resumes or ends. Callers separately decide whether
+ * another read is possible and how to report the current state. Two missing
+ * records compare equal (the refused-step rollback); a removed session fails.
  */
 export function pinBroken(session: (StopReader & { readonly state: SessionState }) | undefined, pin: StopPin): boolean {
-  return session !== undefined && session.state === SessionState.PAUSED && stopIdOf(session) !== pin.stop?.id;
+  return session === undefined || stopIdOf(session) !== pin.stop?.id;
 }

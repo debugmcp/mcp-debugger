@@ -1,3 +1,6 @@
+import type { StopPin } from './stop-record.js';
+import type { Deadline } from '@debugmcp/shared';
+import type { ResolveFrameAnchorOptions } from './inspection/frame-anchor-resolver.js';
 /**
  * The seam between `SessionManagerOperations` and the collaborators the debug
  * operations are split across.
@@ -173,7 +176,7 @@ export interface OperationsContext {
     sessionId: string,
     threadId?: number,
     includeInternals?: boolean,
-    opts?: { ensureStackReady?: boolean }
+    opts?: ResolveFrameAnchorOptions
   ): Promise<StackTraceResult>;
   /**
    * The locals pipeline behind an already-resolved stack (issue #982): the
@@ -182,7 +185,7 @@ export interface OperationsContext {
   extractLocalsFromResolved(
     sessionId: string,
     stackResult: StackTraceResult,
-    opts?: { includeSpecial?: boolean; names?: string[]; maxFrames?: number }
+    opts?: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; deadline?: Deadline; pin?: StopPin }
   ): Promise<LocalVariablesResult>;
   redactionEnabled(): boolean;
   /** Stop-snapshot switch (issue #982): DEBUG_MCP_NO_SNAPSHOT opts out. */

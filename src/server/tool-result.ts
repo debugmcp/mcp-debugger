@@ -7,6 +7,7 @@
  */
 import { ProtocolError, ServerResult, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import path from 'path';
+import { publishReturnedStopEffects, refreshStopAnswer } from '../session/inspection/stop-answer-effects.js';
 import {
   getErrorMessage,
   SessionNotFoundError,
@@ -19,12 +20,18 @@ export type ToolResult = { content: [{ type: 'text'; text: string }] };
 
 /** Wrap a JSON-serializable payload as a tool result. */
 export function jsonResult(payload: unknown): ToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
+  refreshStopAnswer(payload);
+  const text = JSON.stringify(payload);
+  publishReturnedStopEffects(payload);
+  return { content: [{ type: 'text', text }] };
 }
 
 /** Wrap a JSON-serializable payload as a pretty-printed (2-space) tool result. */
 export function prettyJsonResult(payload: unknown): ToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+  refreshStopAnswer(payload);
+  const text = JSON.stringify(payload, null, 2);
+  publishReturnedStopEffects(payload);
+  return { content: [{ type: 'text', text }] };
 }
 
 /**

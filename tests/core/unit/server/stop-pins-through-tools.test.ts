@@ -13,6 +13,7 @@ import { registerToolHandlers } from '../../../../src/server/tool-dispatch.js';
 import { createProductionDependencies, type Dependencies } from '../../../../src/container/dependencies.js';
 import { createMockDependencies } from '../session/session-manager-test-utils.js';
 import { ErrorMessages } from '../../../../src/utils/error-messages.js';
+import type { ToolContext } from '../../../../src/server/tool-context.js';
 
 vi.mock('../../../../src/container/dependencies.js');
 
@@ -92,6 +93,10 @@ describe('one answer, one stop, through the tools', () => {
 
   it('wait_for_stop: the hoisted location, its source line and lastStop are one stop\'s', async () => {
     const sessionId = await pausedAtA(['B']);
+    const context = core as unknown as ToolContext;
+    vi.spyOn(context.lineReader, 'getLineContext').mockResolvedValue({ lineContent: 'raise ValueError("B")', surrounding: [] });
+    const evidence = { sourceFile: '/w/app.py', sourceMtimeMs: 2000, generatedFile: '/w/app.pyc', generatedMtimeMs: 1000, linkedBy: 'launch' as const };
+    vi.spyOn(context.buildStaleness, 'check').mockResolvedValue(evidence);
 
     const response = await answer('wait_for_stop', { sessionId, timeout: 2000 });
 
@@ -99,6 +104,9 @@ describe('one answer, one stop, through the tools', () => {
     expect(response.location).toMatchObject({ line: 50 });
     expect(response.lastStop).toMatchObject({ reason: 'exception', threadId: 2 });
     expect(response.message).toBe('Paused (exception) at /w/app.py:50');
+    expect(context.lineReader.getLineContext).toHaveBeenCalledWith('/w/app.py', 50, { contextLines: 2 });
+    expect(response.context).toEqual({ lineContent: 'raise ValueError("B")', surrounding: [] });
+    expect(response.note).toBe(ErrorMessages.staleGeneratedFile(evidence));
   });
 
   it('step_over: the hoisted location and stopReason are one stop\'s', async () => {

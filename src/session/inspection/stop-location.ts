@@ -7,14 +7,14 @@
  * that explains a switch — instead of the top frame alone, which used to be
  * copied three times and knew nothing (issues #898/#900).
  */
-import { SessionState } from '@debugmcp/shared';
+import { SessionState, type Deadline } from '@debugmcp/shared';
 import type { OperationsContext } from '../operations-context.js';
 import type { StopLandingFields } from '../session-manager-core.js';
 import type { StackTraceResult } from './frame-anchor-resolver.js';
 import { hasPausingBreakpoint } from '../launch/launch-arming.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { isProgramNeutralStopReason } from './stop-anchor.js';
-import type { StopPin } from '../stop-record.js';
+import { pinBroken, type StopPin } from '../stop-record.js';
 
 /**
  * The landing as read: the answer's fields (`StopLandingFields`) plus the
@@ -42,24 +42,35 @@ export type StopLandingContext = Pick<OperationsContext, 'getStackTraceDetailed'
  * exception or entry stop is read plainly — it belongs to its thread. A
  * failed read is logged and answers nothing: the location is advisory.
  *
- * `pin` is the stop the answer describes (pinned-stop-read.ts): its reason and
- * thread decide the read, not whatever the session records once the settle
- * below has passed. The caller checks the pin after this returns. Without a
- * pin the session's stop at the read is used, as before.
+ * The pinned reason controls re-anchor permission. Its identity gates the
+ * resolver's current anchor before and after the read, including after the
+ * settle; that anchor may already have been adopted for this same record.
+ * Without a pin the standalone reader uses the session's stop as before.
  */
 export async function describeStopLocation(
   ctx: StopLandingContext,
   sessionId: string,
   logTag: string,
-  pin?: StopPin
+  pin?: StopPin,
+  budget?: Deadline
 ): Promise<StopLanding> {
   try {
     // A brief settle after the stopped event, as every reader here always had.
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (budget) {
+      if (await budget.sleep(10) === 'expired') return {};
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    if (pin && pinBroken(ctx.getSession(sessionId), pin)) return {};
     const stop = pin ? pin.stop?.info : ctx.getSession(sessionId).lastStop;
+    const options = { ...(pin ? { pin } : {}), ...(budget ? { deadline: budget } : {}) };
     const result = isProgramNeutralStopReason(stop?.reason)
-      ? await ctx.getStackTraceDetailed(sessionId, undefined, false, { ensureStackReady: true })
-      : await ctx.getStackTraceDetailed(sessionId);
+      ? await ctx.getStackTraceDetailed(sessionId, undefined, false, { ...options, ensureStackReady: true })
+      : pin || budget
+        ? await ctx.getStackTraceDetailed(sessionId, undefined, false, options)
+        : await ctx.getStackTraceDetailed(sessionId);
+    if (pin && pinBroken(ctx.getSession(sessionId), pin)) return {};
+    if (budget?.expired) return {};
     const top = result.frames[0];
     const landing: StopLanding = { stackResult: result };
     // The frames read are the landing even if the session left PAUSED under

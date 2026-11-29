@@ -139,13 +139,21 @@ describe('Stop pins: the routes beyond the landing read', () => {
       }
     });
 
+    const owner = sessionManager as unknown as { getStackTraceDetailed: (...args: unknown[]) => Promise<unknown> };
+    const stackRead = vi.spyOn(owner, 'getStackTraceDetailed');
+    const schedule = globalThis.setTimeout;
+    let changed = false;
+    const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, ms, ...args) => {
+      const atSettle = !changed && (new Error().stack ?? '').includes('describeStopLocation');
+      if (atSettle) changed = true;
+      return schedule(atSettle ? (() => { current = 'B'; stopB(proxy); (callback as () => void)(); }) : callback, ms, ...args);
+    });
     const pending = sessionManager.waitForStop(sessionId, 2000);
-    // Inside the 10 ms settle the landing read waits before it asks for the stack.
-    await vi.advanceTimersByTimeAsync(4);
-    current = 'B';
-    stopB(proxy);
     await vi.advanceTimersByTimeAsync(100);
     const answer = await pending;
+    timer.mockRestore();
+    expect(changed).toBe(true);
+    expect(stackRead).toHaveBeenCalledTimes(1);
 
     expect(answer.data?.lastStop).toMatchObject({ reason: 'exception', threadId: 2 });
     expect(answer.data?.location).toMatchObject({ line: 50 });
@@ -256,12 +264,19 @@ describe('Stop pins: the routes beyond the landing read', () => {
     expect(JSON.stringify(answer.data)).not.toContain('worker');
   });
 
-  it('start_debugging: a stop that lands while the launch re-sends its breakpoints is the stop the answer describes', async () => {
+  it('start_debugging: a stop during breakpoint re-send leaves the retry available for a replacement during landing', async () => {
     const session = await sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
     await sessionManager.setBreakpoint(session.id, { file: '/w/app.py', line: 11 });
     const proxy = dependencies.mockProxyManager;
     let stopShown = false;
-    const probe = engineChangingIn(proxy, 'setBreakpoints', () => stopShown);
+    let third = false, landingReads = 0;
+    const probe = engineChangingIn(proxy, 'setBreakpoints', () => stopShown, (command) => {
+      if (command === 'scopes' && third) return { success: true, body: { scopes: [] } };
+      if (command !== 'stackTrace' || !probe.fired()) return undefined;
+      landingReads++;
+      if (!third) { third = true; proxy.simulateStopped(3, 'breakpoint', { reason: 'breakpoint', threadId: 3 }); return { success: true, body: { stackFrames: [FRAME_B] } }; }
+      return { success: true, body: { stackFrames: [FRAME_WORKER] } };
+    });
     const started = sessionManager.startDebugging(session.id, 'app.py', [], { stopOnEntry: false });
     await vi.advanceTimersByTimeAsync(50);
     stopShown = true;
@@ -271,8 +286,9 @@ describe('Stop pins: the routes beyond the landing read', () => {
 
     expect(probe.fired()).toBe(true);
     expect(answer.state).toBe(SessionState.PAUSED);
-    expect(answer.data?.reason).toBe('exception');
-    expect(answer.data?.location).toMatchObject({ line: 50 });
+    expect(answer.data?.reason).toBe('breakpoint');
+    expect(landingReads).toBe(2);
+    expect(answer.data?.location).toMatchObject({ line: 30 });
   });
 
   it('the exceptionInfo of one stop is never merged into the next stop\'s record, nor carried by its answer', async () => {
@@ -319,6 +335,8 @@ describe('Stop pins: the routes beyond the landing read', () => {
     proxy.simulateStopped(1, 'breakpoint', { reason: 'breakpoint', threadId: 1 });
     await vi.advanceTimersByTimeAsync(20);
     let fired = false;
+    let stackReads = 0;
+    const commandReadFrame = () => ++stackReads === 1 ? FRAME_A : FRAME_B;
     proxy.setDapRequestHandler(async (name: string) => {
       if (name === 'stackTrace' && !fired) {
         fired = true;
@@ -326,10 +344,11 @@ describe('Stop pins: the routes beyond the landing read', () => {
         // entry stop, which the core resumes without showing it.
         void sessionManager.continue(sessionId);
         proxy.simulateStopped(1, 'entry', { reason: 'entry', threadId: 1 });
+        stopB(proxy);
       }
       switch (name) {
         case 'stackTrace':
-          return { success: true, body: { stackFrames: [FRAME_A] } };
+          return { success: true, body: { stackFrames: [commandReadFrame()] } };
         case 'scopes':
           return { success: true, body: { scopes: [] } };
         default:
@@ -340,12 +359,11 @@ describe('Stop pins: the routes beyond the landing read', () => {
     const answer = await sessionManager.waitForStop(sessionId, 200);
 
     expect(fired).toBe(true);
-    expect(answer.state).toBe(SessionState.RUNNING);
-    expect(answer.data?.pending).toBe(true);
+    expect(answer.state).toBe(SessionState.PAUSED);
+    expect(answer.data?.lastStop).toMatchObject({ reason: 'exception', threadId: 2 });
+    expect(answer.data?.location).toMatchObject({ line: 50 });
+    expect(answer.data?.snapshot?.frames?.[0]).toMatchObject({ line: 50 });
     expect(JSON.stringify(answer.data)).not.toContain('entry');
-    // A's landing does not ride on the running answer.
-    expect(answer.data?.location).toBeUndefined();
-    expect(answer.data?.lastStop).toBeUndefined();
   });
 
   it('step_into: an origin read during which the program stopped somewhere else is not the step\'s origin', async () => {

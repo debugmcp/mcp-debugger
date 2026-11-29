@@ -679,15 +679,17 @@ export const ErrorMessages = {
     `Session ${sessionId} was closed while waiting for a stop.`,
 
   /**
-   * A stop answer whose stop changed while it was being read, and again while
-   * it was read a second time (tracking issue #1362, stage "stop record";
-   * issue #1348): the answer names the stop the program is paused at now and
-   * carries no location, frames or locals, because none was read for that
-   * stop. Says where to read them.
+   * An invalid stop read with no retry left, or no paused stop to retry.
+   * Answer shapes differ, so this makes no promise about a reason field or
+   * about unpinned locals inspection. The next stack call takes a new pin.
    */
   stopChangedWhileRead: () =>
-    'The program stopped again while this answer was being read, twice, so where it is paused was not read: ' +
-    'the reason given is the stop it is at now. get_stack_trace and get_local_variables read that stop.',
+    'The stop changed while this answer was being read; its stack and snapshot were omitted. ' +
+    'Call get_stack_trace again to read the current stop.',
+
+  stopReadBudgetExpired: (budgetMs: number) =>
+    `Reading this stop exceeded the ${budgetMs} ms answer budget; its location, stack and snapshot were omitted. ` +
+    'Call get_stack_trace again to read the current stop.',
 
   /**
    * A launch answered while the program is still running (issues #815, #823,

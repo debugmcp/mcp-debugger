@@ -1,0 +1,614 @@
+{
+  "wait_for_stop/stackTrace": {
+    "lastStop": {
+      "description": "A",
+      "reason": "breakpoint",
+      "threadId": 1
+    },
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Paused (breakpoint) at /w/app.py:11",
+    "sessionId": "session-0",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "wait_for_stop/scopes": {
+    "lastStop": {
+      "description": "A",
+      "reason": "breakpoint",
+      "threadId": 1
+    },
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Paused (breakpoint) at /w/app.py:11",
+    "sessionId": "session-0",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "wait_for_stop/variables": {
+    "lastStop": {
+      "description": "A",
+      "reason": "breakpoint",
+      "threadId": 1
+    },
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Paused (breakpoint) at /w/app.py:11",
+    "sessionId": "session-0",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_over/stackTrace": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped over",
+    "note": "A",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_over/scopes": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped over",
+    "note": "A",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_over/variables": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped over",
+    "note": "A",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_into/stackTrace": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped into",
+    "note": "A The stop is in 'A' at the same visible call-stack depth as before step_into. It is on the starting source line.",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_into/scopes": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped into",
+    "note": "A The stop is in 'A' at the same visible call-stack depth as before step_into. It is on the starting source line.",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_into/variables": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped into",
+    "note": "A The stop is in 'A' at the same visible call-stack depth as before step_into. It is on the starting source line.",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_out/stackTrace": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped out",
+    "note": "A The stop is in 'A' at the same visible call-stack depth as before step_out (the same call, or another call of 'A').",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_out/scopes": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped out",
+    "note": "A The stop is in 'A' at the same visible call-stack depth as before step_out (the same call, or another call of 'A').",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "step_out/variables": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Stepped out",
+    "note": "A The stop is in 'A' at the same visible call-stack depth as before step_out (the same call, or another call of 'A').",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "pause_execution/stackTrace": {
+    "data": {
+      "location": {
+        "column": 0,
+        "file": "/w/app.py",
+        "line": 11
+      },
+      "message": "Paused",
+      "stopReason": "pause"
+    },
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Paused",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "stopReason": "pause",
+    "success": true
+  },
+  "pause_execution/scopes": {
+    "data": {
+      "location": {
+        "column": 0,
+        "file": "/w/app.py",
+        "line": 11
+      },
+      "message": "Paused",
+      "stopReason": "pause"
+    },
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Paused",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "stopReason": "pause",
+    "success": true
+  },
+  "pause_execution/variables": {
+    "data": {
+      "location": {
+        "column": 0,
+        "file": "/w/app.py",
+        "line": 11
+      },
+      "message": "Paused",
+      "stopReason": "pause"
+    },
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "message": "Paused",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ],
+      "locals": {
+        "who": "A"
+      }
+    },
+    "state": "paused",
+    "stopReason": "pause",
+    "success": true
+  },
+  "start_debugging/stackTrace": {
+    "data": {
+      "location": {
+        "column": 0,
+        "file": "/w/app.py",
+        "line": 11
+      },
+      "message": "Debugging started for app.py. Current state: paused",
+      "reason": "breakpoint",
+      "snapshot": {
+        "frames": [
+          {
+            "file": "/w/app.py",
+            "line": 11,
+            "name": "A"
+          }
+        ],
+        "locals": {
+          "who": "A"
+        }
+      },
+      "stopOnEntrySuccessful": false
+    },
+    "state": "paused",
+    "success": true
+  },
+  "start_debugging/scopes": {
+    "data": {
+      "location": {
+        "column": 0,
+        "file": "/w/app.py",
+        "line": 11
+      },
+      "message": "Debugging started for app.py. Current state: paused",
+      "reason": "breakpoint",
+      "snapshot": {
+        "frames": [
+          {
+            "file": "/w/app.py",
+            "line": 11,
+            "name": "A"
+          }
+        ],
+        "locals": {
+          "who": "A"
+        }
+      },
+      "stopOnEntrySuccessful": false
+    },
+    "state": "paused",
+    "success": true
+  },
+  "start_debugging/variables": {
+    "data": {
+      "location": {
+        "column": 0,
+        "file": "/w/app.py",
+        "line": 11
+      },
+      "message": "Debugging started for app.py. Current state: paused",
+      "reason": "breakpoint",
+      "snapshot": {
+        "frames": [
+          {
+            "file": "/w/app.py",
+            "line": 11,
+            "name": "A"
+          }
+        ],
+        "locals": {
+          "who": "A"
+        }
+      },
+      "stopOnEntrySuccessful": false
+    },
+    "state": "paused",
+    "success": true
+  },
+  "tree wait": {
+    "data": {
+      "children": [
+        {
+          "name": "Child",
+          "parentSessionId": "session-0",
+          "sessionId": "session-1",
+          "state": "paused"
+        }
+      ],
+      "lastStop": {
+        "description": "A",
+        "reason": "breakpoint",
+        "threadId": 1
+      },
+      "location": {
+        "column": 0,
+        "file": "/w/app.py",
+        "line": 11
+      },
+      "message": "Paused (breakpoint) at /w/app.py:11",
+      "sessionId": "session-1",
+      "snapshot": {
+        "frames": [
+          {
+            "file": "/w/app.py",
+            "line": 11,
+            "name": "A"
+          }
+        ]
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "paused child": {
+    "data": {
+      "children": [
+        {
+          "name": "Child",
+          "parentSessionId": "session-0",
+          "sessionId": "session-1",
+          "state": "paused"
+        }
+      ],
+      "message": "Debugging started for app.py. Current state: running. The launched process is running, and child session 'Child' (session-1) is already paused (breakpoint) at /w/app.py:11. Inspect, step, or continue session session-1 directly (pausedChild carries its stop snapshot).",
+      "pausedChild": {
+        "location": {
+          "column": 0,
+          "file": "/w/app.py",
+          "line": 11
+        },
+        "name": "Child",
+        "reason": "breakpoint",
+        "sessionId": "session-1",
+        "snapshot": {
+          "frames": [
+            {
+              "file": "/w/app.py",
+              "line": 11,
+              "name": "A"
+            }
+          ]
+        },
+        "state": "paused"
+      },
+      "pending": true,
+      "stopOnEntrySuccessful": false
+    },
+    "state": "running",
+    "success": true
+  },
+  "hidden": {
+    "answer": {
+      "data": {
+        "lastStop": {
+          "description": "ShownException",
+          "reason": "exception",
+          "threadId": 1
+        },
+        "location": {
+          "column": 0,
+          "file": "/w/app.py",
+          "line": 50
+        },
+        "message": "Paused (exception) at /w/app.py:50",
+        "sessionId": "session-0",
+        "snapshot": {
+          "frames": [
+            {
+              "file": "/w/app.py",
+              "line": 50,
+              "name": "exception"
+            }
+          ]
+        }
+      },
+      "state": "paused",
+      "success": true
+    },
+    "stateAfterHidden": {
+      "state": "running"
+    }
+  },
+  "restart": {
+    "data": {
+      "breakpointsReapplied": 0,
+      "hotRestart": true,
+      "location": {
+        "column": 0,
+        "file": "/w/app.py",
+        "line": 11
+      },
+      "message": "Restarted app.py in place (the adapter's hot restart). Current state: paused",
+      "reason": "breakpoint",
+      "snapshot": {
+        "frames": [
+          {
+            "file": "/w/app.py",
+            "line": 11,
+            "name": "A"
+          }
+        ]
+      }
+    },
+    "state": "paused",
+    "success": true
+  },
+  "reload": {
+    "location": {
+      "column": 0,
+      "file": "/w/app.py",
+      "line": 11
+    },
+    "reason": "breakpoint",
+    "snapshot": {
+      "frames": [
+        {
+          "file": "/w/app.py",
+          "line": 11,
+          "name": "A"
+        }
+      ]
+    },
+    "state": "paused",
+    "success": true
+  }
+}
