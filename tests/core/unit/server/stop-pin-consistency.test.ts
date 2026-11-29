@@ -7,6 +7,7 @@ import { createProductionDependencies, type Dependencies } from '../../../../src
 import { createMockDependencies, overridePolicy } from '../session/session-manager-test-utils.js';
 import { type OperationsContext } from '../../../../src/session/operations-context.js';
 import { pinStop } from '../../../../src/session/stop-record.js';
+import { FakeDebugAdapter } from '../../../test-utils/fakes/fake-debug-adapter.js';
 
 vi.mock('../../../../src/container/dependencies.js');
 
@@ -88,6 +89,75 @@ describe('stop pins: consistency and unchanged timing', () => {
     expect(answer.data?.snapshot?.changedVariables).toEqual({ x: { before: '1', after: '2' } });
   });
 
+
+  it('uses the attach snapshot as the next step diff base', async () => {
+    vi.mocked(deps.adapterRegistry.create).mockResolvedValue(
+      new FakeDebugAdapter({ language: DebugLanguage.MOCK }).withAttachSupport({ directConnect: true })
+    );
+    const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK });
+    let attachedStop = false, stepped = false;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'threads') {
+        if (!attachedStop) { attachedStop = true; stop('attached'); }
+        return { success: true, body: { threads: [{ id: 1, name: 'main' }] } };
+      }
+      if (command === 'next') {
+        stepped = true;
+        process.nextTick(() => stop('stepped', 'step'));
+        return { success: true };
+      }
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', stepped ? 12 : 11)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') return { success: true, body: { variables: [{ name: 'x', value: stepped ? '2' : '1', variablesReference: 0 }] } };
+      return { success: true };
+    });
+    const attaching = core.sessionManager.attachToProcess(session.id, { host: '127.0.0.1', port: 12345, stopOnEntry: false });
+    await vi.advanceTimersByTimeAsync(100);
+    const attached = await attaching;
+    expect(attachedStop).toBe(true);
+    expect(attached).toMatchObject({ success: true, state: SessionState.PAUSED });
+    expect(attached.data?.snapshot?.locals).toEqual({ x: '1' });
+    const pending = core.sessionManager.stepOver(session.id);
+    await vi.advanceTimersByTimeAsync(100);
+    const answer = await pending;
+    expect(answer.state).toBe(SessionState.PAUSED);
+    expect(answer.data?.snapshot?.locals).toBeUndefined();
+    expect(answer.data?.snapshot?.changedVariables).toEqual({ x: { before: '1', after: '2' } });
+  });
+
+  it('uses the hot reload snapshot as the next step diff base', async () => {
+    policy({ liveUpdate: DartAdapterPolicy.liveUpdate });
+    const s = await running();
+    const proxy = deps.mockProxyManager;
+    proxy.emit('dap-event', 'flutter.appStart', { launchMode: 'run', supportsRestart: true });
+    proxy.emit('dap-event', 'flutter.appStarted', {});
+    let stepped = false;
+    proxy.setDapRequestHandler(async command => {
+      if (command === 'hotReload') return new Promise(resolve => setTimeout(() => resolve({ success: true, body: {} }), 60_000));
+      if (command === 'next') {
+        stepped = true;
+        process.nextTick(() => stop('stepped', 'step'));
+        return { success: true };
+      }
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', stepped ? 12 : 11)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') return { success: true, body: { variables: [{ name: 'x', value: stepped ? '2' : '1', variablesReference: 0 }] } };
+      return { success: true };
+    });
+    const reloading = core.sessionManager.hotReload(s, {});
+    await vi.advanceTimersByTimeAsync(50); stop('reloaded');
+    await vi.advanceTimersByTimeAsync(100);
+    const reloaded = await reloading;
+    expect(reloaded).toMatchObject({ success: true, state: SessionState.PAUSED });
+    expect(reloaded.snapshot?.locals).toEqual({ x: '1' });
+    const pending = core.sessionManager.stepOver(s);
+    await vi.advanceTimersByTimeAsync(100);
+    const answer = await pending;
+    expect(answer.state).toBe(SessionState.PAUSED);
+    expect(answer.data?.snapshot?.locals).toBeUndefined();
+    expect(answer.data?.snapshot?.changedVariables).toEqual({ x: { before: '1', after: '2' } });
+    await vi.runAllTimersAsync();
+  });
 
   it.each(['get_stack_trace', 'wait_for_stop', 'pause_execution', 'step_over', 'start_debugging', 'restart', 'hot_reload'])(
     'B3 %s keeps the first stack request timeout and failure shape', async tool => {

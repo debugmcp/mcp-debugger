@@ -211,6 +211,106 @@ describe('stop pins: review regressions', () => {
     expect(core.sessionManager.getSession(s)!.run.deliveredStepFilterHints?.has('Run hint.')).not.toBe(true);
   });
 
+  it('returns a pending step when the snapshot re-read resumes the program', async () => {
+    policy({ describeStepInFilter: () => 'Run hint.' });
+    const s = await running(); stop('origin');
+    let stepped = false, localsReads = 0;
+    const landings: number[] = [];
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'stepIn') { stepped = true; process.nextTick(() => stop('A', 'step')); return { success: true }; }
+      if (command === 'stackTrace') {
+        const line = !stepped ? 1 : localsReads === 0 ? 11 : 50;
+        if (stepped) landings.push(line);
+        return { success: true, body: { stackFrames: [frame('main', line)] } };
+      }
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') {
+        if (++localsReads === 1) stop('B', 'step');
+        else await core.sessionManager.continue(s);
+        return { success: true, body: { variables: [{ name: 'x', value: '1', variablesReference: 0 }] } };
+      }
+      return { success: true };
+    });
+    const answer = await call('step_into', { sessionId: s });
+    expect(landings).toEqual([11, 50]);
+    expect(localsReads).toBe(2);
+    expect(answer.state).toBe(SessionState.RUNNING);
+    expect(answer.pending).toBe(true);
+    expect(answer.message).toBe('The program resumed while this answer was being read.');
+    expect(answer.location).toBeUndefined();
+    expect(answer.snapshot).toBeUndefined();
+    expect(answer.note ?? '').not.toContain('Run hint.');
+    expect(core.sessionManager.getSession(s)!.snapshotDiffBase).toBeUndefined();
+    expect(core.sessionManager.getSession(s)!.run.deliveredStepFilterHints?.has('Run hint.')).not.toBe(true);
+  });
+
+  it('returns a pending step when a retried landing resumes during a snapshot that exhausts the window', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const s = await running(); stop('origin');
+    let stepped = false, landingReads = 0, resumedAt = 0, firstReadAt = 0;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'next') { stepped = true; process.nextTick(() => stop('A', 'step')); return { success: true }; }
+      if (command === 'stackTrace') {
+        if (!stepped) return { success: true, body: { stackFrames: [frame('main', 1)] } };
+        const read = ++landingReads;
+        if (read === 1) firstReadAt = performance.now();
+        // Both requests finish inside their adapter caps. Together they leave
+        // less than the normal 2s locals cap in the 35s re-read window.
+        await new Promise<void>(resolve => setTimeout(resolve, read === 1 ? 29_500 : 4_900));
+        if (read === 1) stop('B', 'step');
+        return { success: true, body: { stackFrames: [frame('main', read === 1 ? 11 : 50)] } };
+      }
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') {
+        await core.sessionManager.continue(s);
+        resumedAt = performance.now();
+        // A real in-flight adapter read: it ignores its timeout, so the
+        // snapshot's parent deadline, rather than this response, settles it.
+        return new Promise(() => {});
+      }
+      return { success: true };
+    });
+    let answer: Payload | undefined;
+    const pending = call('step_over', { sessionId: s }).then(value => { answer = value; });
+    await vi.advanceTimersByTimeAsync(34_800);
+    expect(landingReads).toBe(2);
+    expect(resumedAt - firstReadAt).toBeGreaterThanOrEqual(34_400);
+    expect(resumedAt - firstReadAt).toBeLessThan(35_000);
+    expect(core.sessionManager.getSession(s)!.state).toBe(SessionState.RUNNING);
+    expect(answer).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(600);
+    await pending;
+    expect(answer?.state).toBe(SessionState.RUNNING);
+    expect(answer?.pending).toBe(true);
+    expect(answer?.message).toBe('The program resumed while this answer was being read.');
+    expect(answer?.location).toBeUndefined();
+    expect(answer?.snapshot).toBeUndefined();
+    expect(answer?.note).toBeUndefined();
+    expect(core.sessionManager.getSession(s)!.snapshotDiffBase).toBeUndefined();
+  });
+
+  it('does not request scopes from a caller frame after the stop is replaced', async () => {
+    const s = await running(); stop('A');
+    const pin = pinStop(core.sessionManager.getSession(s)!);
+    const frames: number[] = [];
+    deps.mockProxyManager.setDapRequestHandler(async (command, args) => {
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [
+        frame('main', 11), { ...frame('caller', 5), id: 2 }
+      ] } };
+      if (command === 'scopes') {
+        frames.push(args?.frameId as number);
+        if (args?.frameId === 1) stop('B', 'exception');
+        return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      }
+      return { success: true };
+    });
+    const stack = await core.sessionManager.getStackTraceDetailed(s, undefined, false, { pin });
+    expect(stack.frames.map(item => item.id)).toEqual([1, 2]);
+    const snapshot = await composeStopSnapshot(ctx(), s, stack, 'frame-scope-replacement', { pin });
+    expect(frames).toEqual([1]);
+    expect(snapshot).toBeUndefined();
+  });
+
   it('does not request variables from a second scope after the stop is replaced', async () => {
     const s = await running(); stop('A');
     const pin = pinStop(core.sessionManager.getSession(s)!);
