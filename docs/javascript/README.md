@@ -353,8 +353,12 @@ of 12 runs, the binding not yet in), and is now delivered on the debugger's chan
 
 A release detaches the debugger from a child so it can run undebugged; a child beyond
 `DEBUG_MCP_MAX_CHILD_SESSIONS` is released by a throwaway attach followed immediately by a detach.
-`close_debug_session` on a child session releases it the same way, and `detach_from_process`
-releases a tree's children.
+`close_debug_session` on a child session detaches its existing connection so the child can run on.
+On an attached root, `detach_from_process` without `terminateProcess: true` releases the tree's
+children, deepest first, before detaching the root. It is refused on child sessions and, without
+`terminateProcess: true`, on a launched root with an active proxy. With `terminateProcess: true`,
+it closes the tree with termination requested instead of releasing it to run on.
+Closing an attached root with `close_debug_session` also releases its children.
 On Node without [nodejs/node#64209](https://github.com/nodejs/node/pull/64209), a released child can
 die with an access violation when the debugger detaches while the child's inspector is writing.
 The fix is in Node 24 from 24.19.0, Node 26 from 26.5.0, and Node 27 and later; no Node 22 release
@@ -367,8 +371,11 @@ On any Node version, releasing a child that is starting worker threads at detach
 worker waiting for a debugger and never running: measured at engine level, a worker parked by
 the inspector stays parked after the debugger disconnects (#1119).
 
-Avoid releases by raising `DEBUG_MCP_MAX_CHILD_SESSIONS` to cover the children, or pass
-`dapLaunchArgs: { autoAttachChildProcesses: false }` to stop following child processes at all.
+Avoid cap-overflow releases by raising `DEBUG_MCP_MAX_CHILD_SESSIONS` to cover the children, or pass
+`dapLaunchArgs: { autoAttachChildProcesses: false }` on a launch to stop following child processes
+at all. Raising the cap does not prevent releases from closing a child or detaching/closing an
+attached root. For an attach, child following is off by default; its setting is
+`adapterConfig: { autoAttachChildProcesses: false }`.
 Setting `DEBUG_MCP_MAX_CHILD_SESSIONS=0` still adopts the program's own target and releases every
 fork; it does not avoid these detach limits. With child following off, their output is on the
 parent's buffer where the parent's pipes carry it.

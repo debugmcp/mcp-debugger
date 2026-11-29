@@ -12,7 +12,8 @@
  * `get_output` carries its own lines and no `outputOn` pointer (an attach does
  * not own the process pipes the way a launch does). The cascades on an attach
  * root release its targets: detach keeps the rows, close removes them, and the
- * target runs to its end either way. The last case is #501's wedge guard on
+ * target ends either way (a released fork can crash on affected Node, #1119).
+ * The last case is #501's wedge guard on
  * the fork target the e2e attach smoke uses, here so CI runs it.
  */
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
@@ -21,6 +22,7 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
+import { releasedForkRanOrEngineCrashed } from '../../../test-utils/helpers/released-fork-outcome.js';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const treeDir = path.join(root, 'tests/fixtures/javascript/subprocess-tree');
@@ -111,16 +113,22 @@ async function startTarget(script: string): Promise<Target> {
   return target;
 }
 
-/** The target's exit, with its own pipes' last lines: the proof that nothing killed it. */
-async function targetRanToItsEnd(target: Target): Promise<void> {
+/** The target's exit and final output; release cases also recognize #1119's native crash status. */
+async function targetRanToItsEnd(target: Target, options: { releasedFork?: boolean } = {}): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const exit = await Promise.race([target.exited, new Promise<string>((resolve) => {
-      timer = setTimeout(() => resolve('still running'), 20000);
+    const exit = await Promise.race([target.exited, new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`target still running: ${target.output()}`)), 20000);
     })]);
-    expect(exit, target.output()).toBe(0);
-    expect(target.output()).toContain('child done 3');
-    expect(target.output()).toContain('parent child exit 0');
+    if (options.releasedFork) {
+      // startTarget uses process.execPath; its fork inherits that same Node,
+      // so the shared check's process.version is the target's version too.
+      releasedForkRanOrEngineCrashed({ output: target.output(), exitCode: exit });
+    } else {
+      expect(exit, target.output()).toBe(0);
+      expect(target.output()).toContain('child done 3');
+      expect(target.output()).toContain('parent child exit 0');
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -288,8 +296,8 @@ describe('JavaScript session tree over a by-port attach (issue #1082)', () => {
     expect(childEnd.state, JSON.stringify(childEnd)).toBe('stopped');
     expect(childEnd.released, JSON.stringify(childEnd)).toBe(true);
 
-    // Nothing was killed: the released fork finished its ticks and the parent exited with its code.
-    await targetRanToItsEnd(target);
+    // The parent forwards the released fork's clean end or native crash status.
+    await targetRanToItsEnd(target, { releasedFork: true });
   }, 120_000);
 
   it('closing the attach root releases the paused fork and removes both rows; the target runs on to its end', async () => {
@@ -308,7 +316,7 @@ describe('JavaScript session tree over a by-port attach (issue #1082)', () => {
     const ids = (await rows()).map((row) => row.id);
     expect(ids).not.toContain(rootId);
     expect(ids).not.toContain(childId);
-    await targetRanToItsEnd(target);
+    await targetRanToItsEnd(target, { releasedFork: true });
   }, 120_000);
 
   it('never scans an existing child with its parent inspector port, with future child debugging off or on (#1286)', async () => {

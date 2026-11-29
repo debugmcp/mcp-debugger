@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
+import { releasedForkRanOrEngineCrashed } from '../../../test-utils/helpers/released-fork-outcome.js';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const treeDir = path.join(root, 'tests/fixtures/javascript/subprocess-tree');
@@ -153,7 +154,8 @@ describe('JavaScript session-tree lifecycle rows (issue #1082)', () => {
     }
     const [closedChild, survivor] = children;
 
-    // js-debug cannot end a target it adopted: the close releases the fork, which runs on undebugged.
+    // js-debug cannot end a target it adopted: the close releases the fork.
+    // On affected Node it can crash during the detach instead (issue #1119).
     const closed = await call<Closed>('close_debug_session', { sessionId: closedChild.id });
     expect(closed.success, JSON.stringify(closed)).toBe(true);
     expect(closed.released, JSON.stringify(closed)).toBe(true);
@@ -180,10 +182,24 @@ describe('JavaScript session-tree lifecycle rows (issue #1082)', () => {
     const ended = await call<Stop>('wait_for_stop', { sessionId: rootId, timeout: 30000 });
     expect(ended.state, JSON.stringify(ended)).toBe('stopped');
     expect(ended.sessionId).toBe(rootId);
-    expect(ended.exitCode).toBe(0);
     expect(ended.children).toEqual([expect.objectContaining({ sessionId: survivor.id, state: 'stopped' })]);
-    const output = await pollUntil(() => outputText(rootId), (text) => text.includes('parent done 0'), 5000);
-    expect(output).toContain('parent done 0');
+    const output = await pollUntil(() => outputText(rootId), (text) => /^parent done -?\d+\r?\n/m.test(text), 5000);
+    const pidOf = (row: Row): number => {
+      const match = /\[(\d+)\]$/.exec(row.name);
+      expect(match, JSON.stringify(row)).not.toBeNull();
+      return Number(match![1]);
+    };
+    // Only the closed fork may crash. Its sibling must finish normally, after
+    // the three breakpoint stops above, and both exits must reach the parent.
+    expect(output).toMatch(new RegExp(`^parent child exit 0 \\(${pidOf(survivor)}\\)\\r?$`, 'm'));
+    expect(output.match(/^parent child exit .*$/gm), output).toHaveLength(2);
+    const outcome = releasedForkRanOrEngineCrashed({
+      output, exitCode: ended.exitCode, childPid: pidOf(closedChild), parentExitMode: 'maximum'
+    });
+    expect(output).toMatch(/^child done 3\r?$/m);
+    if (outcome === 'ran') {
+      expect(output.match(/^child done 3\r?$/gm), output).toHaveLength(2);
+    }
   }, 120_000);
 
   it("a cluster primary's workers each become a child session and stop on the breakpoint in the worker branch", async () => {

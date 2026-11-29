@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
-import { hasInspectorSocketCrashFix } from '../../../test-utils/helpers/node-inspector-version.js';
+import { releasedForkRanOrEngineCrashed } from '../../../test-utils/helpers/released-fork-outcome.js';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const treeDir = path.join(root, 'tests/fixtures/javascript/subprocess-tree');
@@ -96,44 +96,14 @@ async function pollUntil<T>(read: () => Promise<T>, accept: (value: T) => boolea
 }
 
 /**
- * Issue #1119. On a Node without nodejs/node#64209 (it is in 24.19.0, 26.5.0
- * and from 27), the inspector can crash when it writes to its socket just
- * after a detach closed it. That is the engine's defect, and no server-side
- * workaround was found that is safe. The fork then dies of an access
- * violation (Windows) or of a fatal signal (elsewhere), and parent.js ends
- * with the fork's exit code, or with 1 when a signal killed it. Windows
- * reports 0xC0000005 unsigned or as a signed 32-bit number.
- *
  * Which Node runs the debuggee: these .js launches name no runtime, so the
  * adapter uses the Node that runs the server (startStdioClient starts it with
  * process.execPath), and parent.js's fork inherits it. process.version is the
  * debuggee's version.
  */
-const WINDOWS_ACCESS_VIOLATION = 0xC0000005;
-const ENGINE_CRASH_EXIT_CODES = process.platform === 'win32'
-  ? [WINDOWS_ACCESS_VIOLATION, WINDOWS_ACCESS_VIOLATION | 0]
-  : [1];
-/** parent.js saw its fork die of the access violation, or of a memory-fault signal: never of a signal sent from outside. */
-const ENGINE_CRASH_LINE = process.platform === 'win32'
-  ? new RegExp(`parent child exit (${WINDOWS_ACCESS_VIOLATION}|${WINDOWS_ACCESS_VIOLATION | 0}) \\(`)
-  : /parent child exit null \(\d+\) signal (SIGSEGV|SIGBUS|SIGABRT|SIGILL)/;
-
-/**
- * What a fork the debugger has just detached from did: it ran to its end, or,
- * only on a Node without the fix, the engine crashed it. Nothing else passes.
- */
-async function releasedForkRanOrEngineCrashed(rootId: string): Promise<'ran' | 'engine-crash'> {
-  const settled = (text: string): boolean => text.includes('parent child exit 0') || ENGINE_CRASH_LINE.test(text);
-  const output = await pollUntil(() => outputText(rootId), settled, 5000);
-  if (output.includes('parent child exit 0')) {
-    expect(output).toContain('child done 3');
-    return 'ran';
-  }
-  expect(hasInspectorSocketCrashFix(process.version), `a released fork did not finish on a Node that has the fix: ${output}`).toBe(false);
-  expect(output).toMatch(ENGINE_CRASH_LINE);
-  // A tolerated crash stays visible in the run's output.
-  console.warn(`[released fork] Node ${process.version} lacks nodejs/node#64209: the fork crashed when the debugger detached`);
-  return 'engine-crash';
+async function checkReleasedFork(rootId: string, exitCode: number | undefined): Promise<void> {
+  const output = await pollUntil(() => outputText(rootId), (text) => /^parent child exit [^\n]*\n/m.test(text), 5000);
+  releasedForkRanOrEngineCrashed({ output, exitCode });
 }
 
 async function launch(scriptPath: string, extra: Record<string, unknown> = {}): Promise<Stop> {
@@ -328,7 +298,7 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     expect(ended.message, JSON.stringify(ended)).toContain('Its child sessions stopped 1 time during this run.');
     expect(ended.message).not.toContain('without hitting any breakpoint');
     expect(ended.unhitBreakpoints).toBeUndefined();
-    await releasedForkRanOrEngineCrashed(rootId);
+    await checkReleasedFork(rootId, ended.exitCode);
   }, 120_000);
 
   it("restarting the parent closes the previous run's fork, and closing the parent takes the fork with it", async () => {
@@ -388,12 +358,6 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     }
     // A launch answer carries the exit code under `data`; a wait answer hoists it.
     const exitCode = ended.exitCode ?? (ended as { data?: { exitCode?: number } }).data?.exitCode;
-    // A clean exit, or (only on a Node without the fix) the engine's own crash: issue #1119, above.
-    if (hasInspectorSocketCrashFix(process.version)) {
-      expect(exitCode, JSON.stringify(ended)).toBe(0);
-    } else {
-      expect([0, ...ENGINE_CRASH_EXIT_CODES], JSON.stringify(ended)).toContain(exitCode);
-    }
     expect(ended.childrenReleased, JSON.stringify(ended)).toBe(1);
     expect(ended.children).toBeUndefined();
     // The count is explained where it appears (issue #1137): what it means,
@@ -413,7 +377,7 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     }
     expect((await rows()).filter((row) => row.parentSessionId === rootId)).toEqual([]);
     // The launch's exit code and what parent.js saw agree: 0 with a fork that ran, the crash code with one that crashed.
-    expect(await releasedForkRanOrEngineCrashed(rootId), JSON.stringify(ended)).toBe(exitCode === 0 ? 'ran' : 'engine-crash');
+    await checkReleasedFork(rootId, exitCode);
   }, 120_000);
 
   /**

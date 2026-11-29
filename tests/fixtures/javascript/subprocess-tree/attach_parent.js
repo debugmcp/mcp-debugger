@@ -51,8 +51,8 @@ process.stdin.once('data', (line) => {
     // The product no longer scans existing children (#1286); the fixture
     // retains this historical setup to isolate bootloader reports.
     const child = fork(join(here, 'child.js'), [], { execArgv: [], stdio: 'inherit', windowsHide: true });
-    child.on('exit', (code) => {
-      console.log(`parent child exit ${code}`);
+    child.on('exit', (code, signal) => {
+      console.log(`parent child exit ${code}${signal ? ` signal ${signal}` : ''}`);
       process.exit(code ?? 1);
     });
   };
