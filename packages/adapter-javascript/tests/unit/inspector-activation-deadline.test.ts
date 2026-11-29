@@ -434,7 +434,7 @@ describe('activateInspector against a real silent listener (issue #1339)', () =>
       const elapsed = Date.now() - started;
       expect(signal).toHaveBeenCalledOnce();
       expect(caught).toBeInstanceOf(SignalledActivationError);
-      expect((caught as Error).message).toMatch(new RegExp(`none appeared on 127\.0\.0\.1:${port} within 400 ms`));
+      expect((caught as Error).message).toContain(`none appeared on 127.0.0.1:${port} within 400 ms`);
       // 400 ms and the grace, with room for a loaded machine; the old probe ran on for its own 1,000 ms.
       expect(elapsed).toBeLessThan(400 + GRACE_MS + 200);
       // Each real probe was given what remained of the wait, and its abort signal.
