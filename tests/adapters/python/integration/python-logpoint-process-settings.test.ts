@@ -23,8 +23,9 @@
  *   working directory named like a module the compiler imports, an audit hook
  *   that raises on compile.
  *
- * And once, live: five set_breakpoint calls at once against a checker made to
- * take 1.6 s an answer each answer within the 2 s a check has.
+ * And once, live: of five set_breakpoint calls at once against a checker made
+ * to take 1.6 s an answer, none is held by its check past the 2 s a check has
+ * (each answers a little after that, by the call's own round trip).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -283,7 +284,7 @@ describe.skipIf(interpreters.length === 0)('Python logpoints: a process setting 
       const shadowed = await askChecker(interpreter.command, ['{x!r}', `{"${BS}N{BULLET}"}`], { env: { PYTHONPATH: partial } });
       const builtIn = hasBuiltInUnicodedata(interpreter.command);
       if (builtIn) {
-        // Compiled into this interpreter (Ubuntu's own Python): the import never searches the path,
+        // Compiled into this interpreter (Ubuntu 24.04's own Python 3.12): the import never searches the path,
         // the file is not loaded, and the checker answers as it does without it.
         console.log(`[logpoint settings] Python ${interpreter.version}: unicodedata is built in, so a file of that name on the path is not loaded`);
         expect(shadowed).toEqual([
@@ -324,7 +325,7 @@ describe.skipIf(interpreters.length === 0)('Python logpoints: a process setting 
     }, 180_000);
   });
 
-  it.skipIf(interpreters.length === 0)('bounds a live set_breakpoint by its check: five at once against a checker taking 1.6 s an answer each answer within 2 s', async () => {
+  it.skipIf(interpreters.length === 0)('bounds a live set_breakpoint by its check: of five at once against a checker taking 1.6 s an answer, none is held past the 2 s a check has', async () => {
     const interpreter = interpreters[0];
     const hooks = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-logpoint-slow-'));
     try {
