@@ -19,6 +19,61 @@ const APP = [
   ''
 ].join('\n');
 
+class StartupExitError extends Error {}
+
+/** End only the child whose handle this test retained. */
+async function stopChild(child: ChildProcess | undefined): Promise<void> {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, 'exit');
+  child.kill();
+  await exited;
+}
+
+/** Retry if another process claims the reserved port before the bridge binds it. */
+async function startBridge(work: string): Promise<{ child: ChildProcess; port: number; stderr: () => string }> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const reservation = net.createServer();
+    reservation.listen(0, '127.0.0.1');
+    await once(reservation, 'listening');
+    const port = (reservation.address() as net.AddressInfo).port;
+    await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+
+    const child = spawn('java', [
+      '-cp', work, 'JdiDapServer', '--port', String(port), '--owner-pid', String(process.pid), '--debug'
+    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stdout!.resume();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const cleanup = (): void => {
+          clearTimeout(timer);
+          child.off('error', fail);
+          child.off('exit', exited);
+        };
+        const fail = (error: Error): void => { cleanup(); reject(error); };
+        const exited = (code: number | null): void => fail(new StartupExitError(`Bridge exited (${code}): ${stderr}`));
+        const timer = setTimeout(() => fail(new Error(`Bridge startup timed out: ${stderr}`)), 10_000);
+        // Keep this reader for the child's lifetime: --debug continues writing
+        // after readiness, and the launch assertion reads the accumulated log.
+        child.stderr!.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString();
+          if (stderr.includes('JdiDapServer listening on port')) {
+            cleanup();
+            resolve();
+          }
+        });
+        child.once('error', fail);
+        child.once('exit', exited);
+      });
+      return { child, port, stderr: () => stderr };
+    } catch (error) {
+      await stopChild(child);
+      if (!(error instanceof StartupExitError) || attempt === 2) throw error;
+    }
+  }
+  throw new Error('Bridge startup attempts exhausted');
+}
+
 describe('Java launch JDWP address @requires-java', () => {
   let work: string;
 
@@ -35,42 +90,42 @@ describe('Java launch JDWP address @requires-java', () => {
   }, 30_000);
 
   afterAll(() => {
-    if (work) fs.rmSync(work, { recursive: true, force: true });
+    if (work) fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
   it('launches the JVM with JDWP bound to 127.0.0.1 and connects successfully', async () => {
     const client = new TcpDapClient();
     let bridge: ChildProcess | undefined;
-    let stderr = '';
+    let connected = false;
     try {
-      const reservation = net.createServer();
-      reservation.listen(0, '127.0.0.1');
-      await once(reservation, 'listening');
-      const port = (reservation.address() as net.AddressInfo).port;
-      await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
-
-      bridge = spawn('java', [
-        '-Djava.net.preferIPv4Stack=true', '-cp', work, 'JdiDapServer', '--port', String(port), '--debug'
-      ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      bridge.stderr!.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
-      bridge.stdout!.resume();
-      await expect.poll(() => stderr, { timeout: 10_000 }).toContain('JdiDapServer listening on port');
-      await client.connect(port);
+      const started = await startBridge(work);
+      bridge = started.child;
+      await client.connect(started.port);
+      connected = true;
       expect(await client.request('initialize', { adapterID: 'java' })).toMatchObject({ success: true });
       const launched = await client.request('launch', {
         mainClass: 'LaunchLoopback', classpath: work, cwd: work, stopOnEntry: false
       });
-      expect(launched, stderr).toMatchObject({ success: true });
+      expect(launched, started.stderr()).toMatchObject({ success: true });
 
       // HotSpot announces only the port, not the bind address. Inspect the
       // real launch's debug log and correlate it with that JVM announcement.
-      const output = await client.waitForEvent('output') as DebugProtocol.OutputEvent;
-      const announcement = /Listening for transport dt_socket at address: (\d+)/.exec(output.body.output);
-      expect(announcement, output.body.output).not.toBeNull();
-      const command = /Launching: ([^\r\n]+)/.exec(stderr)?.[1];
-      expect(command, stderr).toBeDefined();
+      const announcement = (): RegExpExecArray | null => {
+        for (const frame of client.frames) {
+          if (frame.type === 'event' && (frame as DebugProtocol.Event).event === 'output') {
+            const match = /Listening for transport dt_socket at address: (\d+)/.exec(
+              (frame as DebugProtocol.OutputEvent).body.output
+            );
+            if (match) return match;
+          }
+        }
+        return null;
+      };
+      await expect.poll(announcement, { timeout: 10_000 }).not.toBeNull();
+      const command = /Launching: ([^\r\n]+)/.exec(started.stderr())?.[1];
+      expect(command, started.stderr()).toBeDefined();
       const address = /-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=([^\s]+)/.exec(command!)?.[1];
-      expect(address).toBe(`127.0.0.1:${announcement![1]}`);
+      expect(address).toBe(`127.0.0.1:${announcement()![1]}`);
 
       expect(await client.request('configurationDone')).toMatchObject({ success: true });
       await client.waitForEvent('terminated');
@@ -79,20 +134,20 @@ describe('Java launch JDWP address @requires-java', () => {
       ).map(frame => frame.body.output).join('');
       expect(stdout).toContain('launch completed');
     } finally {
-      if (bridge && bridge.exitCode === null && bridge.signalCode === null) {
-        // The bridge owns the launched Process handle; disconnect cleans it
-        // up there. Only our retained bridge handle is terminated here.
-        if (!client.isClosed) {
-          await client.request('disconnect').catch(() => {});
-          await client.waitForClose().catch(() => {});
+      try {
+        // The bridge owns the target's Process handle; disconnect ends it.
+        // A failed connection needs no DAP request or request-timeout wait.
+        if (connected && !client.isClosed && bridge?.exitCode === null && bridge.signalCode === null) {
+          await client.request('disconnect', undefined, 1_000).catch(() => {});
+          await client.waitForClose(1_000).catch(() => {});
         }
-        if (bridge.exitCode === null && bridge.signalCode === null) {
-          const exited = once(bridge, 'exit');
-          bridge.kill();
-          await exited;
+      } finally {
+        try {
+          client.close();
+        } finally {
+          await stopChild(bridge);
         }
       }
-      client.close();
     }
   }, 30_000);
 });
