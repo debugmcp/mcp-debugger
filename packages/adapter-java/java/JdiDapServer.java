@@ -1867,6 +1867,7 @@ public class JdiDapServer {
                     boolean resume = true;
 
                     boolean stopped = false; // true once a stopping event (breakpoint/step/exception) is seen
+                    Map<String, Object> stoppedBody = null;
 
                     for (Event event : eventSet) {
                         if (event instanceof BreakpointEvent) {
@@ -1885,10 +1886,15 @@ public class JdiDapServer {
                             }
 
                             log("Breakpoint hit: " + bpe.location());
-                            boolean allStopped = bpr == null || bpr.suspendPolicy() == EventRequest.SUSPEND_ALL;
                             // Function breakpoints report their own DAP stop reason
                             boolean isFnBp = bpr != null && bpr.getProperty("jdi-fnbp-name") != null;
-                            sendStoppedEvent(isFnBp ? "function breakpoint" : "breakpoint", bpe.thread().uniqueID(), allStopped);
+                            // One suspension can contain both step and breakpoint events,
+                            // in either order. A stopping breakpoint takes precedence.
+                            if (stoppedBody == null || "step".equals(stoppedBody.get("reason"))) {
+                                stoppedBody = new HashMap<>();
+                                stoppedBody.put("reason", isFnBp ? "function breakpoint" : "breakpoint");
+                                stoppedBody.put("threadId", bpe.thread().uniqueID());
+                            }
                             resume = false;
                             stopped = true;
 
@@ -1897,7 +1903,11 @@ public class JdiDapServer {
                             // Delete the step request (one-shot)
                             vm.eventRequestManager().deleteEventRequest(se.request());
                             log("Step completed: " + se.location());
-                            sendStoppedEvent("step", se.thread().uniqueID());
+                            if (stoppedBody == null) {
+                                stoppedBody = new HashMap<>();
+                                stoppedBody.put("reason", "step");
+                                stoppedBody.put("threadId", se.thread().uniqueID());
+                            }
                             resume = false;
                             stopped = true;
 
@@ -1947,19 +1957,23 @@ public class JdiDapServer {
                             log("Exception: " + fqcn + " at " + ee.location());
                             lastException = new ExceptionStop(exObj, ee.thread().uniqueID(), ee.catchLocation() != null);
                             String message = throwableMessage(exObj);
-                            lastStopAllThreads = true; // exception requests are SUSPEND_ALL
                             Map<String, Object> body = new HashMap<>();
                             body.put("reason", "exception");
                             body.put("threadId", ee.thread().uniqueID());
                             body.put("text", fqcn);
                             body.put("description", message != null ? fqcn + ": " + message : fqcn);
-                            body.put("allThreadsStopped", true);
-                            sendEvent("stopped", body);
+                            stoppedBody = body;
                             resume = false;
                             stopped = true;
                         }
                     }
 
+                    if (stoppedBody != null) {
+                        boolean allStopped = eventSet.suspendPolicy() == EventRequest.SUSPEND_ALL;
+                        stoppedBody.put("allThreadsStopped", allStopped);
+                        lastStopAllThreads = allStopped;
+                        sendEvent("stopped", stoppedBody);
+                    }
                     if (resume) {
                         eventSet.resume();
                     }
