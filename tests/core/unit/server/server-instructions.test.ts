@@ -12,8 +12,10 @@
  * descriptions are checked at the end: each long one is stated once.
  */
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'fs';
 import {
   buildServerInstructions,
+  DEBUGGING_WORKFLOW_PROMPT,
   SERVER_INSTRUCTIONS_LIMIT,
   type ServerInstructionsOptions
 } from '../../../../src/skill-content.js';
@@ -316,6 +318,24 @@ describe('server instructions (issue #1331)', () => {
         expect(text, label).toContain('statement: "<text of the line>"');
         expect(text, label).toContain('function breakpoint');
       }
+    }
+  });
+});
+
+describe('Java attach guidance (#1389)', () => {
+  it('keeps the workflow prompt, agent skill and attach tool on loopback', () => {
+    const skill = readFileSync(new URL('../../../../skills/debugging/SKILL.md', import.meta.url), 'utf8');
+    const tools = buildToolDefinitions({
+      supportedLanguages: ['java'],
+      environment: {
+        get: () => undefined,
+        getAll: () => ({}),
+        getCurrentWorkingDirectory: () => process.cwd()
+      }
+    });
+    const attach = tools.find(tool => tool.name === 'attach_to_process')?.description ?? '';
+    for (const text of [DEBUGGING_WORKFLOW_PROMPT, skill, attach]) {
+      expect(text).toContain('-agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:');
     }
   });
 });
