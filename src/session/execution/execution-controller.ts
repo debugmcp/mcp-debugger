@@ -1,4 +1,3 @@
-import { containsStopNote, publishStopEffect, retainStopAnswerDeadline, trackStopAnswerState } from '../inspection/stop-answer-effects.js';
 /**
  * Execution control: stepping, continue, pause, waiting for a stop, and the
  * thread list.
@@ -43,14 +42,13 @@ import { containsStopNote, publishStopEffect, retainStopAnswerDeadline, trackSto
  */
 import { getErrorMessage } from '../../errors/debug-errors.js';
 import {
-  deadline,
-  type Deadline,
   isSessionTerminated,
   isTerminalSessionState,
   NO_DEBUG_TARGET_MARKER,
   redactStopInfo,
   SessionState,
   USER_BREAK_REASONS,
+  type Deadline,
   type SessionStopInfo,
   type StackFrame
 } from '@debugmcp/shared';
@@ -85,7 +83,7 @@ import type { ExecutionContext } from '../operations-context.js';
 import { runFactsOf, type RunFacts } from '../run-facts.js';
 import { landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { commitStopSnapshot, composeStopSnapshot } from '../inspection/stop-snapshot.js';
-import { readPinnedStop, STOP_READ_BUDGET_MS, type PinnedStopRead } from '../inspection/pinned-stop-read.js';
+import { readPinnedStop, rereadStop, startStopRead, type PinnedStopRead } from '../inspection/pinned-stop-read.js';
 import {
   nextOperationId,
   pinBroken,
@@ -156,7 +154,6 @@ const PAUSED_THEN_ENDED_MESSAGE = 'Paused; the session ended before the stack co
 
 /** The per-step options `executeStep` waits on. */
 export interface StepOperationOptions {
-  deadline?: Deadline;
   command: 'next' | 'stepIn' | 'stepOut';
   threadId: number;
   logTag: string;
@@ -215,10 +212,11 @@ interface StepAnswer {
  * changes under the snapshot it composes afterwards.
  */
 export interface StepLandingRead {
-  deliver?: () => void;
   landing?: StopLanding;
   pin?: StopPin;
   reread: boolean;
+  startedAt?: number;
+  deliver?: () => void;
   answerAgain: (pin: StopPin, landing: StopLanding) => StepAnswer;
   changedAnswer: (current: StopRecord | undefined) => DebugResult<StepResultData>;
   endedAnswer: () => DebugResult<StepResultData>;
@@ -288,120 +286,115 @@ export class ExecutionController {
    * checks, the current thread, and the error handling around the wait.
    */
   private async step(sessionId: string, kind: StepKindName): Promise<DebugResult<StepResultData>> {
-    const stopBudget = deadline(STOP_READ_BUDGET_MS, { label: 'step answer' });
-    const retained = retainStopAnswerDeadline(stopBudget);
+    const { command, toolName, operation, logTag, successMessage } = STEP_KINDS[kind];
+    const session = this.ctx.getSession(sessionId);
+
+    // Check if session is terminated
+    if (isSessionTerminated(session)) {
+      throw new SessionTerminatedError(sessionId);
+    }
+
+    const threadId = session.proxyManager?.getCurrentThreadId();
+    this.ctx.logger.info(
+      `[SM ${logTag} ${sessionId}] Entered. Current state: ${session.state}, ThreadID: ${threadId}`
+    );
+
+    if (!session.proxyManager || !session.proxyManager.isRunning()) {
+      throw new ProxyNotRunningError(sessionId, operation);
+    }
+    if (session.state !== SessionState.PAUSED) {
+      this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] Not paused. State: ${session.state}`);
+      return { success: false, error: notPausedError(session), state: session.state };
+    }
+    if (typeof threadId !== 'number') {
+      this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No current thread ID.`);
+      return { success: false, error: 'No current thread ID', state: session.state };
+    }
+
+    // Read the starting stack for every adapter (issue #1180): one bounded
+    // stackTrace supplies the raw top frame (JS pending hints and Dart
+    // same-line repeats) and the policy-filtered stack (landing provenance and
+    // changedVariables call identity, issues #1183/#1184).
+    const repeatsOnSameLine =
+      kind === 'stepOver' && this.ctx.selectPolicy(session.language).stepsByTokenPosition === true;
+    const origin = await this.readStepOrigin(session, sessionId, threadId);
+    const fromFrame = origin?.rawTop;
+    const stepFilterHint = kind === 'stepInto' ? this.describeStepInFilter(session, sessionId) : undefined;
+    const describePending = (record: StepperRecord | undefined): string | undefined =>
+      this.describePendingStop(session, sessionId, 'step', fromFrame, record);
+
+    // Re-check after the awaits — the origin read is a real DAP round trip
+    // — in the order and spirit of pause()'s re-check (#574): a
+    // continue_execution or a second step can have resumed the thread, or
+    // the session can have ended, in the meantime. Without this the step
+    // would go to a running thread and its rejection would flip a healthy
+    // session to ERROR.
+    if (isSessionTerminated(session)) {
+      throw new SessionTerminatedError(sessionId);
+    }
+    if (!session.proxyManager || !session.proxyManager.isRunning()) {
+      throw new ProxyNotRunningError(sessionId, operation);
+    }
+    if (session.state !== SessionState.PAUSED) {
+      this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No longer paused after the origin read. State: ${session.state}`);
+      return { success: false, error: notPausedError(session), state: session.state };
+    }
+
+    this.ctx.logger.info(`[SM ${logTag} ${sessionId}] Sending DAP '${command}' for threadId ${threadId}`);
+
+    // Set once the step (and any same-line repeats) has landed: a failure
+    // after that is in reading the answer, not in the resume.
+    let landed = false;
     try {
-      const { command, toolName, operation, logTag, successMessage } = STEP_KINDS[kind];
-      const session = this.ctx.getSession(sessionId);
-
-      // Check if session is terminated
-      if (isSessionTerminated(session)) {
-        throw new SessionTerminatedError(sessionId);
+      // The last landing read, whatever attempt made it (issue #983): the
+      // snapshot is composed once per ANSWER, after any same-line repeats,
+      // under the pin that landing was read with.
+      let finalRead: StepLandingRead | undefined;
+      const stepOptions: StepOperationOptions = {
+        command,
+        flavor: kind,
+        toolName,
+        threadId,
+        logTag,
+        successMessage,
+        describePending,
+        ...(origin ? { stepOrigin: origin } : {}),
+        ...(stepFilterHint ? { stepFilterHint } : {}),
+        ...(fromFrame ? { origin: { file: fromFrame.file, line: fromFrame.line, column: fromFrame.column } } : {}),
+        onLanding: (read) => { finalRead = read; },
+      };
+      const first = await this.executeStep(session, sessionId, stepOptions);
+      const result = repeatsOnSameLine && origin?.rawTop
+        ? await this.repeatWhileOnOriginLine(session, sessionId, stepOptions, origin, first)
+        : first;
+      landed = true;
+      const read = finalRead;
+      if (
+        result.success &&
+        result.data !== undefined &&
+        !result.data.pending &&
+        session.state === SessionState.PAUSED &&
+        read?.pin !== undefined &&
+        read.landing !== undefined
+      ) {
+        return await this.withStepSnapshot(session, sessionId, logTag, result, { ...read, pin: read.pin, landing: read.landing });
       }
-
-      const threadId = session.proxyManager?.getCurrentThreadId();
-      this.ctx.logger.info(
-        `[SM ${logTag} ${sessionId}] Entered. Current state: ${session.state}, ThreadID: ${threadId}`
-      );
-
-      if (!session.proxyManager || !session.proxyManager.isRunning()) {
-        throw new ProxyNotRunningError(sessionId, operation);
+      if (session.state !== SessionState.PAUSED && result.state === SessionState.PAUSED) {
+        if (isTerminalSessionState(session.state) && finalRead) return finalRead.endedAnswer();
+        return { success: true, state: session.state, data: { message: 'The program resumed while this answer was being read.', pending: true } };
       }
-      if (session.state !== SessionState.PAUSED) {
-        this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] Not paused. State: ${session.state}`);
-        return { success: false, error: notPausedError(session), state: session.state };
+      return result;
+    } catch (error) {
+      const errorMessage = getErrorMessage(error);
+      this.ctx.logger.error(`[SM ${logTag} ${sessionId}] Error during step:`, error);
+      if (!(error instanceof DapResponseError) && !isTerminalSessionState(session.state)) {
+        this.ctx.updateState(
+          session,
+          SessionState.ERROR,
+          landed ? { site: 'step.failed', event: 'answer-failed' } : { site: 'step.failed', event: 'resume-failed' }
+        );
       }
-      if (typeof threadId !== 'number') {
-        this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No current thread ID.`);
-        return { success: false, error: 'No current thread ID', state: session.state };
-      }
-
-      // Read the starting stack for every adapter (issue #1180): one bounded
-      // stackTrace supplies the raw top frame (JS pending hints and Dart
-      // same-line repeats) and the policy-filtered stack (landing provenance and
-      // changedVariables call identity, issues #1183/#1184).
-      const repeatsOnSameLine =
-        kind === 'stepOver' && this.ctx.selectPolicy(session.language).stepsByTokenPosition === true;
-      const origin = await this.readStepOrigin(session, sessionId, threadId, stopBudget);
-      const fromFrame = origin?.rawTop;
-      const stepFilterHint = kind === 'stepInto' ? this.describeStepInFilter(session, sessionId) : undefined;
-      const describePending = (record: StepperRecord | undefined): string | undefined =>
-        this.describePendingStop(session, sessionId, 'step', fromFrame, record);
-
-      if (stopBudget.expired) return { success: false, state: session.state, error: ErrorMessages.stopReadBudgetExpired(stopBudget.budgetMs) };
-
-      // Re-check after the awaits — the origin read is a real DAP round trip
-      // — in the order and spirit of pause()'s re-check (#574): a
-      // continue_execution or a second step can have resumed the thread, or
-      // the session can have ended, in the meantime. Without this the step
-      // would go to a running thread and its rejection would flip a healthy
-      // session to ERROR.
-      if (isSessionTerminated(session)) {
-        throw new SessionTerminatedError(sessionId);
-      }
-      if (!session.proxyManager || !session.proxyManager.isRunning()) {
-        throw new ProxyNotRunningError(sessionId, operation);
-      }
-      if (session.state !== SessionState.PAUSED) {
-        this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No longer paused after the origin read. State: ${session.state}`);
-        return { success: false, error: notPausedError(session), state: session.state };
-      }
-
-      this.ctx.logger.info(`[SM ${logTag} ${sessionId}] Sending DAP '${command}' for threadId ${threadId}`);
-
-      // Set once the step (and any same-line repeats) has landed: a failure
-      // after that is in reading the answer, not in the resume.
-      let landed = false;
-      try {
-        // The last landing read, whatever attempt made it (issue #983): the
-        // snapshot is composed once per ANSWER, after any same-line repeats,
-        // under the pin that landing was read with.
-        let finalRead: StepLandingRead | undefined;
-        const stepOptions: StepOperationOptions = {
-          deadline: stopBudget,
-          command,
-          flavor: kind,
-          toolName,
-          threadId,
-          logTag,
-          successMessage,
-          describePending,
-          ...(origin ? { stepOrigin: origin } : {}),
-          ...(stepFilterHint ? { stepFilterHint } : {}),
-          ...(fromFrame ? { origin: { file: fromFrame.file, line: fromFrame.line, column: fromFrame.column } } : {}),
-          onLanding: (read) => { finalRead = read; },
-        };
-        const first = await this.executeStep(session, sessionId, stepOptions);
-        const result = repeatsOnSameLine && origin?.rawTop
-          ? await this.repeatWhileOnOriginLine(session, sessionId, stepOptions, origin, first)
-          : first;
-        landed = true;
-        const read = finalRead;
-        if (
-          result.success &&
-          result.data !== undefined &&
-          !result.data.pending &&
-          session.state === SessionState.PAUSED &&
-          read?.pin !== undefined &&
-          read.landing !== undefined
-        ) {
-          return await this.withStepSnapshot(session, sessionId, logTag, result, { ...read, pin: read.pin, landing: read.landing }, stopBudget);
-        }
-        return trackStopAnswerState(result, () => session.state);
-      } catch (error) {
-        const errorMessage = getErrorMessage(error);
-        this.ctx.logger.error(`[SM ${logTag} ${sessionId}] Error during step:`, error);
-        if (!(error instanceof DapResponseError) && !isTerminalSessionState(session.state)) {
-          this.ctx.updateState(
-            session,
-            SessionState.ERROR,
-            landed ? { site: 'step.failed', event: 'answer-failed' } : { site: 'step.failed', event: 'resume-failed' }
-          );
-        }
-        return { success: false, error: errorMessage, state: session.state };
-      }
-    } finally {
-      if (!retained) stopBudget.dispose();
+      return { success: false, error: errorMessage, state: session.state };
     }
   }
 
@@ -461,7 +454,6 @@ export class ExecutionController {
 
     return new Promise((resolve) => {
       let settled = false;
-      const graceBudget = deadline(this.ctx.tunables.stepGraceMs, { parent: options.deadline, label: 'step grace' });
       // Rule 1's flag: "a stop has been observed, the stop path owns the
       // settle". Set as the first statement of onStopped, so every other path
       // can tell "nothing stopped" from "stopped, still resolving where".
@@ -483,7 +475,7 @@ export class ExecutionController {
         proxyManager.off('exited', onExited);
         proxyManager.off('exit', onExit);
         proxyManager.off('dap-event', onDapEvent);
-        graceBudget.dispose();
+        clearTimeout(timeout);
       };
 
       const settle = (result: DebugResult<StepResultData>) => {
@@ -593,7 +585,8 @@ export class ExecutionController {
               noProgramFrame: landing.noProgramFrame === true
             }
           );
-          deliver = () => this.recordDeliveredStepFilterHint(session, candidateHint, provenanceNote);
+          const run = session.run;
+          deliver = () => { if (session.run === run) this.recordDeliveredStepFilterHint(session, candidateHint, provenanceNote); };
           const mergedNotes = [adapterDescription, landing.note, provenanceNote].filter(
             (part): part is string => typeof part === 'string' && part.length > 0
           );
@@ -637,17 +630,21 @@ export class ExecutionController {
           return;
         }
         stopSeen = true;
-        graceBudget.dispose();
+        clearTimeout(timeout);
         // Where the step landed, through the resolver (issue #904), under a
         // pin of the stop taken here, before the read's first await: a failed
         // read answers no location and never fails the step.
-        const read = await readPinnedStop(this.ctx, sessionId, options.logTag, { snapshot: false, deadline: options.deadline });
+        const read = await readPinnedStop(this.ctx, sessionId, options.logTag, { snapshot: false });
         const builders = { answerAgain: answerFor, changedAnswer, endedAnswer };
         // Rule 2. An ended event that reached the listeners below has already
         // settled with its own wording; this covers the endings that did not
         // (handlers torn down by the core, an exit mapped straight to ERROR).
         if (sessionEnded()) {
           settle(endedAnswer());
+          return;
+        }
+        if (session.state !== SessionState.PAUSED) {
+          settle({ success: true, state: session.state, data: { message: 'The program resumed while this answer was being read.', pending: true } });
           return;
         }
         if (read.status === 'changed') {
@@ -657,12 +654,8 @@ export class ExecutionController {
           settle(changed);
           return;
         }
-        if (session.state !== SessionState.PAUSED) {
-          settle(resultFor('The program resumed while this answer was being read.'));
-          return;
-        }
         const answer = answerFor(read.pin, read.landing);
-        options.onLanding?.({ landing: read.landing, pin: read.pin, reread: read.reread, ...builders, deliver: answer.deliver });
+        options.onLanding?.({ landing: read.landing, pin: read.pin, reread: read.reread, startedAt: read.startedAt, deliver: answer.deliver, ...builders });
         if (!settled && !options.onLanding) answer.deliver?.();
         this.ctx.logger.info(`[SM ${options.logTag} ${sessionId}] ${answer.result.data?.message} Current state: ${session.state}`);
         settle(answer.result);
@@ -672,25 +665,17 @@ export class ExecutionController {
       const onExited = () => settleEnded(options.exitedMessage);
       const onExit = () => settleEnded(options.exitedMessage);
 
-      void graceBudget.sleep(this.ctx.tunables.stepGraceMs).then(() => {
-        if (settled) return;
+      const timeout = setTimeout(() => {
         // Rule 1: the stop already arrived, so onStopped owns the settle and
         // will report where it landed. "Still executing" from here would be a
         // lie the caller has no way to correct.
-        // The stop reader owns settlement now, within the shared answer
-        // Deadline. Its retry receives only the time still available.
+        // Once stopped, the landing and locals keep their existing request
+        // bounds. Only a replacement read gets what remains of 35s measured
+        // from the first landing read; the step's grace does not limit it.
         if (stopSeen) {
           this.ctx.logger.debug(
             `[SM ${options.logTag} ${sessionId}] Grace window elapsed but the stop is already being resolved; standing down`
           );
-          return;
-        }
-        if (options.deadline?.expired) {
-          settle({ success: true, state: session.state, data: {
-            pending: true,
-            message: 'The step is still executing; the answer budget expired.',
-            note: ErrorMessages.stopReadBudgetExpired(options.deadline.budgetMs)
-          } });
           return;
         }
         this.ctx.logger.info(
@@ -715,7 +700,7 @@ export class ExecutionController {
             pending: true,
           },
         });
-      });
+      }, this.ctx.tunables.stepGraceMs);
 
       proxyManager.on('stopped', onStopped);
       proxyManager.on('continued', onContinued);
@@ -1044,10 +1029,10 @@ export class ExecutionController {
           data: { message: 'Paused', ...ownStopReason(read.current), note: read.note }
         };
       }
-      commitStopSnapshot(read.snapshot);
       this.ctx.logger.info(
         `[SessionManager pause] Paused session ${sessionId}. Current state: ${session.state}`
       );
+      commitStopSnapshot(read.snapshot);
       return {
         success: true,
         state: session.state,
@@ -1178,241 +1163,235 @@ export class ExecutionController {
       ...this.ctx.descendantsOf(sessionId).map((d): [string, StopId | undefined] => [d.id, stopIdOf(d)])
     ]);
 
-    const waitBudget = deadline(waitMs, { parent: signal, label: 'wait_for_stop answer' });
-    const retained = retainStopAnswerDeadline(waitBudget);
-    try {
-      const wait = () => waitForSubtreeSettle(this.ctx, sessionId, {
-        timeoutMs: waitBudget.remaining(), signal
+    const deadline = Date.now() + waitMs;
+    const wait = () => waitForSubtreeSettle(this.ctx, sessionId, {
+      timeoutMs: Math.max(0, deadline - Date.now()), signal
+    });
+    let settled = await wait();
+    let target = session;
+    // The answer's reads, made under a pin of the target's stop when it is
+    // paused (pinned-stop-read.ts); undefined when it was not.
+    let read: PinnedStopRead | undefined;
+    for (;;) {
+      if (settled.outcome === 'gone') {
+        return {
+          success: false,
+          error: ErrorMessages.sessionClosedWhileWaiting(sessionId),
+          state: SessionState.STOPPED
+        };
+      }
+      // The session this answer is about: the selection's, or — pending —
+      // the one asked for.
+      target = settled.outcome === 'matched' ? settled.value : session;
+
+      // Settle any in-flight child releases (bounded to min(1.5 s, remaining
+      // deadline) and cancelled on abort) BEFORE the loop's final re-check so
+      // a child that resumed or closed during the wait never returns a stale
+      // landing (issue #1221). Made with the reads, so a stop that changes
+      // while the releases settle is caught by the same pin.
+      const settleReleases = () => this.ctx.settleInFlightChildReleases(sessionId, {
+        timeoutMs: Math.max(0, deadline - Date.now()),
+        signal
       });
-      let settled = await wait();
-      let target = session;
-      // The answer's reads, made under a pin of the target's stop when it is
-      // paused (pinned-stop-read.ts); undefined when it was not.
-      let read: PinnedStopRead | undefined;
-      for (;;) {
-        if (settled.outcome === 'gone') {
-          return {
-            success: false,
-            error: ErrorMessages.sessionClosedWhileWaiting(sessionId),
-            state: SessionState.STOPPED
-          };
-        }
-        // The session this answer is about: the selection's, or — pending —
-        // the one asked for.
-        target = settled.outcome === 'matched' ? settled.value : session;
-
-        // Settle any in-flight child releases (bounded to min(1.5 s, remaining
-        // deadline) and cancelled on abort) BEFORE the loop's final re-check so
-        // a child that resumed or closed during the wait never returns a stale
-        // landing (issue #1221). Made with the reads, so a stop that changes
-        // while the releases settle is caught by the same pin.
-        const settleReleases = () => this.ctx.settleInFlightChildReleases(sessionId, {
-          timeoutMs: waitBudget.remaining(),
-          signal
+      if (target.state === SessionState.PAUSED) {
+        // Where it stopped, best effort: the same short settle and stack read
+        // a step or a pause does, and the snapshot behind it, both under a
+        // pin of the stop taken here. lastStop already carries the
+        // exception, so the snapshot does not repeat it.
+        read = await readPinnedStop(this.ctx, target.id, 'waitForStop', {
+          snapshot: { omitException: true },
+          alsoAwait: settleReleases
         });
-        if (target.state === SessionState.PAUSED) {
-          // Where it stopped, best effort: the same short settle and stack read
-          // a step or a pause does, and the snapshot behind it, both under a
-          // pin of the stop taken here. lastStop already carries the
-          // exception, so the snapshot does not repeat it.
-          read = await readPinnedStop(this.ctx, target.id, 'waitForStop', {
-            snapshot: { omitException: true },
-            deadline: waitBudget,
-            alsoAwait: settleReleases
-          });
-        } else {
-          read = undefined;
-          await settleReleases();
-        }
+      } else {
+        read = undefined;
+        await settleReleases();
+      }
 
-        try {
-          this.ctx.getSession(sessionId);
-        } catch {
-          settled = { outcome: 'gone' };
-          continue;
-        }
-        if (target !== session && (
-          !this.ctx.descendantsOf(sessionId).includes(target) ||
-          (target.state !== SessionState.PAUSED && !isTerminalSessionState(target.state))
-        )) {
-          // A selected child may be closed or resumed by another caller while
-          // the answer is assembled. Re-select the tree under the ORIGINAL
-          // deadline: never return a removed id, or a pending root answer with
-          // the child's state. A still-present child that naturally ended keeps
-          // the ordinary ended-at-settle contract, including its recorded stop.
-          // waitForSubtreeSettle intentionally checks current state even with
-          // a zero timeout. That is useful for an initial read, but retries
-          // must not keep selecting alternating children past this deadline.
-          settled = waitBudget.expired
-            ? { outcome: signal?.aborted ? 'aborted' : 'timeout' }
-            : await wait();
-          continue;
-        }
-        break;
+      try {
+        this.ctx.getSession(sessionId);
+      } catch {
+        settled = { outcome: 'gone' };
+        continue;
       }
-      const tree = () => describeTreeAnswer(session, this.ctx.descendantsOf(sessionId));
-      // Every answer that carries the run's `childrenReleased` says what it means
-      // (issue #1137): read from the session asked about, as the count is.
-      const explained = (message: string): string => withReleasedChildren(message, describeReleasedChildren(session));
-      // Emit a redacted copy of the stop record (issue #982); the stored record
-      // is never mutated.
-      const emitStop = (stop: SessionStopInfo): SessionStopInfo =>
-        this.ctx.redactionEnabled() ? redactStopInfo(stop) : stop;
+      if (target !== session && (
+        !this.ctx.descendantsOf(sessionId).includes(target) ||
+        (target.state !== SessionState.PAUSED && !isTerminalSessionState(target.state))
+      )) {
+        // A selected child may be closed or resumed by another caller while
+        // the answer is assembled. Re-select the tree under the ORIGINAL
+        // deadline: never return a removed id, or a pending root answer with
+        // the child's state. A still-present child that naturally ended keeps
+        // the ordinary ended-at-settle contract, including its recorded stop.
+        // waitForSubtreeSettle intentionally checks current state even with
+        // a zero timeout. That is useful for an initial read, but retries
+        // must not keep selecting alternating children past this deadline.
+        settled = Date.now() >= deadline
+          ? { outcome: signal?.aborted ? 'aborted' : 'timeout' }
+          : await wait();
+        continue;
+      }
+      break;
+    }
+    const tree = () => describeTreeAnswer(session, this.ctx.descendantsOf(sessionId));
+    // Every answer that carries the run's `childrenReleased` says what it means
+    // (issue #1137): read from the session asked about, as the count is.
+    const explained = (message: string): string => withReleasedChildren(message, describeReleasedChildren(session));
+    // Emit a redacted copy of the stop record (issue #982); the stored record
+    // is never mutated.
+    const emitStop = (stop: SessionStopInfo): SessionStopInfo =>
+      this.ctx.redactionEnabled() ? redactStopInfo(stop) : stop;
 
-      const state = target.state;
-      // Rule 2 of the settle contract: a session that is over by now is
-      // reported as ended, with the stop that landed during this wait if there
-      // was one — an exception stop and the exit can arrive in one tick. A stop
-      // from before the wait is not this wait's to report: the program was
-      // resumed past it.
-      const stopDuringWait =
-        target.lastStop && stopIdOf(target) !== stopBefore.get(target.id) ? { lastStop: emitStop(target.lastStop) } : {};
-      if (state === SessionState.PAUSED && read?.status === 'changed') {
-        // The stop changed while the answer was read, and again while it was
-        // read a second time: the stop it is at now, no landing, and why.
-        const current = read.current;
-        return {
-          success: true,
-          state,
-          data: {
-            sessionId: target.id,
-            message: explained(`Paused (${current?.reason ?? 'unknown'})`),
-            ...(current ? { lastStop: emitStop(current.info) } : {}),
-            note: read.note,
-            ...tree()
-          }
-        };
-      }
-      // The stop this answer describes, and the reads made under its pin. A
-      // target that was not paused when it was read has no landing; if it is
-      // paused by now, its answer names the stop it is at and nothing more, as
-      // it always has (one synchronous read, nothing awaited after it).
-      const pinned = read?.status === 'pinned' ? read : undefined;
-      const stopAtLanding = pinned ? pinned.pin.stop : stopRecordOf(target);
-      const landing: StopLanding = pinned?.landing ?? {};
-      const snapshot = pinned?.snapshot;
-      const location = landing.location;
-      if (state === SessionState.PAUSED && stopAtLanding) {
-        commitStopSnapshot(snapshot);
-        const where = location ? ` at ${location.file}:${location.line}` : '';
-        let waitLanding = landing;
-        if (stopAtLanding.reason === 'step' && target.lastStepProvenance?.stopId === stopAtLanding.id) {
-          const prov = target.lastStepProvenance;
-          const landedOnOriginThread =
-            landing.stackResult?.threadId === undefined || landing.stackResult.threadId === prov.origin?.threadId;
-          const candidateHint =
-            prov.flavor === 'stepInto'
-              ? this.undeliveredStepFilterHint(target, this.describeStepInFilter(target, target.id))
-              : undefined;
-          const provenanceNote = compareStepOriginAndLanding(
-            prov.flavor,
-            landedOnOriginThread ? prov.origin : undefined,
-            landing.stackResult?.frames ?? [],
-            {
-              stepFilterHint: candidateHint,
-              hasStepperWalkNote: stopAtLanding.info.text !== undefined,
-              noProgramFrame: landing.noProgramFrame === true
-            }
-          );
-          if (provenanceNote) {
-            this.recordDeliveredStepFilterHint(target, candidateHint, provenanceNote);
-            waitLanding = {
-              ...landing,
-              note: landing.note ? `${landing.note} ${provenanceNote}` : provenanceNote
-            };
-          }
-        }
-        return {
-          success: true,
-          state,
-          data: {
-            sessionId: target.id,
-            message: explained(`Paused (${stopAtLanding.reason})${where}`),
-            lastStop: emitStop(stopAtLanding.info),
-            ...landingFields(waitLanding),
-            ...(snapshot ? { snapshot } : {}),
-            ...tree()
-          }
-        };
-      }
-      if (state === SessionState.ERROR) {
-        const detail = target.lastProxyError ? `: ${target.lastProxyError}` : '';
-        const which = target === session ? 'The debug session' : `Child session ${target.id}`;
-        return {
-          success: true,
-          state,
-          data: { sessionId: target.id, message: explained(`${which} ended in an error state${detail}`), ...stopDuringWait, ...tree() }
-        };
-      }
-      if (state === SessionState.STOPPED) {
-        // Only the session itself can be selected already ended (rule 3); a
-        // selected descendant can also end while its answer is assembled.
-        // No stop was recorded in this launch:
-        // the program ran past every breakpoint, and the answer says which —
-        // the same run-to-completion summary the launch gives when the program
-        // ends inside its hold (issues #701, #1033); it already joins the
-        // adapter's reading of the end (issue #877). A program resumed past a
-        // stop keeps the plain message: its breakpoints were not all missed.
-        const ranPast = target.lastStop ? undefined : buildRunToCompletionSummary(target);
-        const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
-        return {
-          success: true,
-          state,
-          data: {
-            sessionId: target.id,
-            message: explained(ranPast
-              ? ranPast.summary
-              : `${withOutputTailClause(`${describeProgramEnd(target.exitCode)}.`, outputTail)}${target.programEndExplanation?.note ? ` ${target.programEndExplanation.note}` : ''}`),
-            ...(typeof target.exitCode === 'number' ? { exitCode: target.exitCode } : {}),
-            ...(outputTail ? { outputTail } : {}),
-            ...(ranPast?.data ?? {}),
-            ...(target.programEndExplanation ? { programEnd: target.programEndExplanation } : {}),
-            ...stopDuringWait,
-            ...tree()
-          }
-        };
-      }
-      this.ctx.logger.info(
-        `[SessionManager waitForStop] Session ${sessionId} still ${state} after ${waitMs}ms (${settled.outcome}); answering with pending`
-      );
-      // What is armed now words the answer: with something armed, that it stays
-      // armed; with nothing, no pause is promised. An entry stop is not part of
-      // it — that belongs to the launch, which is behind a running program.
-      const arming = describeLaunchArming(session, false);
-      const pendingClause = state === SessionState.RUNNING
-        ? buildPendingAttachBreakpointClause(arming, this.runOf(session))
-        : undefined;
-      const inFlightStep =
-        state === SessionState.RUNNING && session.inFlightStep
-          ? {
-              kind: session.inFlightStep.kind,
-              ageSeconds: Math.max(1, Math.round((Date.now() - session.inFlightStep.sentAt) / 1000))
-            }
-          : undefined;
+    const state = target.state;
+    // Rule 2 of the settle contract: a session that is over by now is
+    // reported as ended, with the stop that landed during this wait if there
+    // was one — an exception stop and the exit can arrive in one tick. A stop
+    // from before the wait is not this wait's to report: the program was
+    // resumed past it.
+    const stopDuringWait =
+      target.lastStop && stopIdOf(target) !== stopBefore.get(target.id) ? { lastStop: emitStop(target.lastStop) } : {};
+    if (state === SessionState.PAUSED && read?.status === 'changed') {
+      // The stop changed while the answer was read, and again while it was
+      // read a second time: the stop it is at now, no landing, and why.
+      const current = read.current;
       return {
         success: true,
         state,
         data: {
-          sessionId: session.id,
-          message: explained(ErrorMessages.waitForStopPending(
-            waitMs / 1000,
-            state === SessionState.INITIALIZING ? 'initializing' : 'running',
-            {
-              ...(arming.armed ? { armedSummary: arming.summary } : {}),
-              ...(arming.loggingSummary ? { loggingSummary: arming.loggingSummary } : {}),
-              ...(debuggerOffWhy(session) ? { debuggerOffWhy: debuggerOffWhy(session) } : {}),
-              ...(inFlightStep ? { inFlightStep } : {}),
-              attachBreakpointClause: pendingClause,
-              noUncaughtStop: arming.noUncaughtStop
-            }
-          )),
-          pending: true,
+          sessionId: target.id,
+          message: explained(`Paused (${current?.reason ?? 'unknown'})`),
+          ...(current ? { lastStop: emitStop(current.info) } : {}),
+          note: read.note,
           ...tree()
         }
       };
-    } finally {
-      if (!retained) waitBudget.dispose();
     }
+    // The stop this answer describes, and the reads made under its pin. A
+    // target that was not paused when it was read has no landing; if it is
+    // paused by now, its answer names the stop it is at and nothing more, as
+    // it always has (one synchronous read, nothing awaited after it).
+    const pinned = read?.status === 'pinned' ? read : undefined;
+    const stopAtLanding = pinned ? pinned.pin.stop : stopRecordOf(target);
+    const landing: StopLanding = pinned?.landing ?? {};
+    const snapshot = pinned?.snapshot;
+    const location = landing.location;
+    if (state === SessionState.PAUSED && stopAtLanding) {
+      commitStopSnapshot(snapshot);
+      const where = location ? ` at ${location.file}:${location.line}` : '';
+      let waitLanding = landing;
+      if (stopAtLanding.reason === 'step' && target.lastStepProvenance?.stopId === stopAtLanding.id) {
+        const prov = target.lastStepProvenance;
+        const landedOnOriginThread =
+          landing.stackResult?.threadId === undefined || landing.stackResult.threadId === prov.origin?.threadId;
+        const candidateHint =
+          prov.flavor === 'stepInto'
+            ? this.undeliveredStepFilterHint(target, this.describeStepInFilter(target, target.id))
+            : undefined;
+        const provenanceNote = compareStepOriginAndLanding(
+          prov.flavor,
+          landedOnOriginThread ? prov.origin : undefined,
+          landing.stackResult?.frames ?? [],
+          {
+            stepFilterHint: candidateHint,
+            hasStepperWalkNote: stopAtLanding.info.text !== undefined,
+            noProgramFrame: landing.noProgramFrame === true
+          }
+        );
+        if (provenanceNote) {
+          this.recordDeliveredStepFilterHint(target, candidateHint, provenanceNote);
+          waitLanding = {
+            ...landing,
+            note: landing.note ? `${landing.note} ${provenanceNote}` : provenanceNote
+          };
+        }
+      }
+      return {
+        success: true,
+        state,
+        data: {
+          sessionId: target.id,
+          message: explained(`Paused (${stopAtLanding.reason})${where}`),
+          lastStop: emitStop(stopAtLanding.info),
+          ...landingFields(waitLanding),
+          ...(snapshot ? { snapshot } : {}),
+          ...tree()
+        }
+      };
+    }
+    if (state === SessionState.ERROR) {
+      const detail = target.lastProxyError ? `: ${target.lastProxyError}` : '';
+      const which = target === session ? 'The debug session' : `Child session ${target.id}`;
+      return {
+        success: true,
+        state,
+        data: { sessionId: target.id, message: explained(`${which} ended in an error state${detail}`), ...stopDuringWait, ...tree() }
+      };
+    }
+    if (state === SessionState.STOPPED) {
+      // Only the session itself can be selected already ended (rule 3); a
+      // selected descendant can also end while its answer is assembled.
+      // No stop was recorded in this launch:
+      // the program ran past every breakpoint, and the answer says which —
+      // the same run-to-completion summary the launch gives when the program
+      // ends inside its hold (issues #701, #1033); it already joins the
+      // adapter's reading of the end (issue #877). A program resumed past a
+      // stop keeps the plain message: its breakpoints were not all missed.
+      const ranPast = target.lastStop ? undefined : buildRunToCompletionSummary(target);
+      const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
+      return {
+        success: true,
+        state,
+        data: {
+          sessionId: target.id,
+          message: explained(ranPast
+            ? ranPast.summary
+            : `${withOutputTailClause(`${describeProgramEnd(target.exitCode)}.`, outputTail)}${target.programEndExplanation?.note ? ` ${target.programEndExplanation.note}` : ''}`),
+          ...(typeof target.exitCode === 'number' ? { exitCode: target.exitCode } : {}),
+          ...(outputTail ? { outputTail } : {}),
+          ...(ranPast?.data ?? {}),
+          ...(target.programEndExplanation ? { programEnd: target.programEndExplanation } : {}),
+          ...stopDuringWait,
+          ...tree()
+        }
+      };
+    }
+    this.ctx.logger.info(
+      `[SessionManager waitForStop] Session ${sessionId} still ${state} after ${waitMs}ms (${settled.outcome}); answering with pending`
+    );
+    // What is armed now words the answer: with something armed, that it stays
+    // armed; with nothing, no pause is promised. An entry stop is not part of
+    // it — that belongs to the launch, which is behind a running program.
+    const arming = describeLaunchArming(session, false);
+    const pendingClause = state === SessionState.RUNNING
+      ? buildPendingAttachBreakpointClause(arming, this.runOf(session))
+      : undefined;
+    const inFlightStep =
+      state === SessionState.RUNNING && session.inFlightStep
+        ? {
+            kind: session.inFlightStep.kind,
+            ageSeconds: Math.max(1, Math.round((Date.now() - session.inFlightStep.sentAt) / 1000))
+          }
+        : undefined;
+    return {
+      success: true,
+      state,
+      data: {
+        sessionId: session.id,
+        message: explained(ErrorMessages.waitForStopPending(
+          waitMs / 1000,
+          state === SessionState.INITIALIZING ? 'initializing' : 'running',
+          {
+            ...(arming.armed ? { armedSummary: arming.summary } : {}),
+            ...(arming.loggingSummary ? { loggingSummary: arming.loggingSummary } : {}),
+            ...(debuggerOffWhy(session) ? { debuggerOffWhy: debuggerOffWhy(session) } : {}),
+            ...(inFlightStep ? { inFlightStep } : {}),
+            attachBreakpointClause: pendingClause,
+            noUncaughtStop: arming.noUncaughtStop
+          }
+        )),
+        pending: true,
+        ...tree()
+      }
+    };
   }
 
   /**
@@ -1430,41 +1409,51 @@ export class ExecutionController {
     sessionId: string,
     logTag: string,
     result: DebugResult<StepResultData>,
-    read: StepLandingRead & { pin: StopPin; landing: StopLanding },
-    budget: Deadline
+    read: StepLandingRead & { pin: StopPin; landing: StopLanding }
   ): Promise<DebugResult<StepResultData>> {
+    const startedAt = read.startedAt ?? startStopRead();
+    const changed = (note: string, current = stopRecordOf(session)) => {
+      const answer = read.changedAnswer(current);
+      answer.data!.note = note;
+      return answer;
+    };
+    const resumed = (): DebugResult<StepResultData> => ({ success: true, state: session.state,
+      data: { message: 'The program resumed while this answer was being read.', pending: true } });
     let answer = result;
     let deliver = read.deliver;
-    let snapshot = await composeStopSnapshot(this.ctx, sessionId, read.landing.stackResult, logTag, { pin: read.pin, deadline: budget });
-    if (isTerminalSessionState(session.state)) return read.endedAnswer();
-    if (session.state !== SessionState.PAUSED) return trackStopAnswerState(result, () => session.state);
-    if (budget.expired) {
-      const expired = read.changedAnswer(stopRecordOf(session));
-      expired.data!.note = ErrorMessages.stopReadBudgetExpired(budget.budgetMs);
-      return expired;
+    let snapshot;
+    const compose = (budget?: Deadline) => composeStopSnapshot(this.ctx, sessionId, read.landing.stackResult, logTag, {
+      pin: read.pin, ...(budget ? { deadline: budget } : {})
+    });
+    if (read.reread) {
+      const completion = await rereadStop(startedAt, compose);
+      if (isTerminalSessionState(session.state)) return read.endedAnswer();
+      if (session.state !== SessionState.PAUSED) return resumed();
+      if (completion.status === 'expired') return changed(completion.note);
+      snapshot = completion.value;
+    } else {
+      snapshot = await compose();
     }
+    if (isTerminalSessionState(session.state)) return read.endedAnswer();
+    if (session.state !== SessionState.PAUSED) return resumed();
     if (pinBroken(session, read.pin)) {
-      if (read.reread) {
-        return read.changedAnswer(stopRecordOf(session));
-      }
-      this.ctx.logger.info(`[SM ${logTag} ${sessionId}] The stop changed under the step's snapshot; reading the stop now current`);
-      const again = await readPinnedStop(this.ctx, sessionId, logTag, { rereads: 0, deadline: budget });
-      if (isTerminalSessionState(session.state)) {
-        return read.endedAnswer();
-      }
-      if (again.status === 'changed') {
-        const changed = read.changedAnswer(again.current);
-        changed.data!.note = again.note;
-        return changed;
-      }
+      if (read.reread) return read.changedAnswer(stopRecordOf(session));
+      const retry = await rereadStop(startedAt, budget => readPinnedStop(this.ctx, sessionId, logTag, { rereads: 0, deadline: budget, startedAt }));
+      if (isTerminalSessionState(session.state)) return read.endedAnswer();
+      if (session.state !== SessionState.PAUSED) return resumed();
+      if (retry.status === 'expired') return changed(retry.note);
+      const again = retry.value;
+      if (again.status === 'changed') return changed(again.note, again.current);
       const rebuilt = read.answerAgain(again.pin, again.landing);
       deliver = rebuilt.deliver;
       answer = rebuilt.result;
       snapshot = again.snapshot;
     }
-    const completed = trackStopAnswerState(snapshot && answer.data ? { ...answer, data: { ...answer.data, snapshot } } : answer, () => session.state);
-    if (completed.state === SessionState.PAUSED) { commitStopSnapshot(snapshot); deliver?.(); }
-    return completed;
+    // Commit only the selected answer. Handler failure/cancellation after this
+    // session-layer return does not undo what it selected.
+    commitStopSnapshot(snapshot);
+    deliver?.();
+    return snapshot && answer.data ? { ...answer, state: session.state, data: { ...answer.data, snapshot } } : { ...answer, state: session.state };
   }
 
   /**
@@ -1479,14 +1468,19 @@ export class ExecutionController {
   private async readStepOrigin(
     session: ManagedSession,
     sessionId: string,
-    threadId: number,
-    parent?: Deadline
+    threadId: number
   ): Promise<StepOrigin | undefined> {
     const boundMs = Math.max(1, Math.floor(this.ctx.tunables.stepGraceMs / 5));
     const pin = pinStop(session);
-    const budget = deadline(boundMs, { parent, label: 'step origin' });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), boundMs);
+    });
     try {
-      const detailed = await budget.race(this.ctx.getStackTraceDetailed(sessionId, threadId, true, { ensureStackReady: false, pin, deadline: budget }));
+      const detailed = await Promise.race([
+        this.ctx.getStackTraceDetailed(sessionId, threadId, true, { ensureStackReady: false, pin }),
+        late
+      ]);
       if (!detailed) {
         this.ctx.logger.debug(`[SM step ${sessionId}] Origin stack read exceeded ${boundMs}ms; stepping without it`);
         return undefined;
@@ -1501,7 +1495,9 @@ export class ExecutionController {
       this.ctx.logger.debug(`[SM step ${sessionId}] Could not read the origin stack before stepping:`, error);
       return undefined;
     } finally {
-      budget.dispose();
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -1551,7 +1547,7 @@ export class ExecutionController {
         rereadFailedOnSameLine = true;
         break;
       }
-      const here = await this.readStepOrigin(session, sessionId, threadId, stepOptions.deadline);
+      const here = await this.readStepOrigin(session, sessionId, threadId);
       // Re-check after the read, as the step preamble does: a continue or
       // another step may have resumed the thread meanwhile.
       if (session.state !== SessionState.PAUSED) {
@@ -1673,10 +1669,7 @@ export class ExecutionController {
     provenanceNote: string | undefined
   ): void {
     if (hint && provenanceNote?.endsWith(hint)) {
-      const run = session.run;
-      publishStopEffect(() => {
-        if (session.run === run) (run.deliveredStepFilterHints ??= new Set()).add(hint);
-      }, payload => containsStopNote(payload, provenanceNote));
+      (session.run.deliveredStepFilterHints ??= new Set()).add(hint);
     }
   }
 

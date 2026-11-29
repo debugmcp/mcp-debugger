@@ -300,7 +300,7 @@ describe('Server Inspection Tools Tests', () => {
       expect(content.note).toMatch(/Signal Dispatcher/);
       expect(content.diagnostics).toEqual({ proxyLogPath: '/logs/proxy-test-session.log' });
       expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith(
-        'test-session', 4, false, expect.objectContaining({ deadline: expect.any(Object) })
+      'test-session', 4, false, expect.objectContaining({ pin: expect.any(Object) })
       );
       expect(mockSession.proxyManager.setCurrentThreadId).not.toHaveBeenCalled();
     });

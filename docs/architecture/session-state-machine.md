@@ -107,38 +107,47 @@ Tests give a session a stop through
 [`setStopForTest`](../../tests/test-utils/helpers/stop-record.ts); a `lastStop` written around
 the module has no record. The shadow is handed the record ids as its stop identities.
 
-The pinned answer paths are `wait_for_stop` (including descendant selection), the three
-steps, `pause_execution`, paused launch/restart and attach answers, `pausedChild`, a running
-program stopped by `hot_reload`, and `get_stack_trace`. They pin before the first dependent
-read. Launch pins after breakpoint re-send, which reads no stack or stop payload.
+**An answer describes one stop, as that stop was when the answer's reads completed.**
+It may be out of date by the time it is serialized or read. This is consistency, not
+freshness; nothing rewrites an answer after the session layer returns it.
 
-Identity validation is independent of session state: `pinBroken` compares the recorded id,
-including when the session has resumed, ended or disappeared. `describeStopLocation` checks
-after its settle and after its stack read. The resolver receives the caller's pin and uses it
-as the adoption gate; it cannot acquire a newer stop's permission to move threads. The current
-inspection anchor may already differ from the reported thread; the landing discloses that
-choice rather than claiming that every stack request targets the reported thread.
+The pinned paths are wait_for_stop (including descendant selection), the three steps,
+pause_execution, paused launch/restart and attach answers, pausedChild, a running program
+stopped by hot_reload, and get_stack_trace. Each pins before its dependent reads; launch
+pins after breakpoint re-send. The landing reads the current inspection anchor, which may
+already differ from the reported thread, and discloses that choice. It does not promise
+that every request targets the reported thread. Identity checks are independent of state:
+the landing checks after its settle and stack read, and the resolver uses the caller's
+pin to gate adoption. The session layer samples the root's and selected child's own state
+after their reads and selects a paused, running or ended answer there.
 
-`readPinnedStop` re-reads once if another stop is paused, using the same `Deadline`. Step
-origin, landing and snapshot reads share the step answer budget; waits use the caller's
-original deadline. The default read budget is 35,000 ms, plus up to 250 ms for a request already
-sent. No new read is admitted after expiry. An expired budget and a changed stop have distinct,
-truthful notes. The latter directs the caller to call `get_stack_trace` again and makes no
-promise about unpinned inspection tools or a reason field absent from an attach answer.
+First reads retain their existing bounds: the ordinary DAP timeout and proxy margin,
+readiness probes, the locals timer, the step-origin bound and the step's stop-wait grace.
+There is no new overall deadline on a first read. Only a replacement read takes a Deadline,
+with what remains of 35,000 ms measured from the first landing read. The outer retry race
+ends at that boundary and disposes its requests. If there is no time left, no retry starts.
+wait_for_stop's timeout bounds waiting and tree re-selection, not the landing/snapshot of
+a stop that arrived inside it; the answer can therefore arrive after that timeout by the
+time those reads take. Cancellation is not reported as expiry of a stop-read budget.
 
-Callers sample state when assembling the answer. A resumed/ended session has no paused landing
-or snapshot; tool serialization checks state again after source/footprint enrichment. Snapshot
-composition stages its diff baseline. Only the snapshot actually returned publishes that
-baseline. Step hint delivery likewise follows the final selected answer, not an earlier attempt.
-The per-call publication scope keeps concurrent answers separate and publishes no effects if
-serialization fails; direct SessionManager callers publish at their own return boundary.
+A broken pin is re-read once if another stop is paused and time remains. If that read
+changes too, the changed answer omits the landing/frames/snapshot and says the stop changed;
+it asks the caller to call get_stack_trace again. If the retry window expires, the note
+says either that the stop was not read again or that the re-read did not complete, as
+applicable. It does not promise a reason field on attach or same-stop unpinned locals.
+
+Source/build enrichment stays in the handlers, using the accepted location. Those file
+reads do not pin a stop or renew its transaction. Snapshot diff bases and step hints are
+staged during composition and committed synchronously when the session layer selects the
+answer it returns. An older snapshot cannot move the base backwards to an older stop.
+A later handler error, serialization failure or cancellation does not undo that selection.
+There is no per-call publication scope or serialization-time state refresh.
 
 This change does not pin get_local_variables, evaluate_expression, get_scopes or get_variables, or change which thread a step resumes; those are issue #1374.
 
-Regression probes live in `stop-pin-regressions.test.ts`, `stop-pin-boundaries.test.ts`,
-`stop-pin-ordinary.test.ts`, `session-manager-stop-pin-routes.test.ts`, the landing and attach
-tests, and `stop-pins-through-tools.test.ts`. The ordinary-answer fixture also matches
-`51d5886c`; it excludes only generated ids and timestamps.
+Regression tests include stop-pin-regressions, stop-pin-consistency, stop-pin-boundaries,
+stop-pin-ordinary, the landing/attach tests and stop-pins-through-tools. The ordinary
+fixture also matches 51d5886c and d511ae79, excluding generated ids and timestamps.
 
 ## The table
 

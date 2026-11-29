@@ -16,7 +16,6 @@
  *   (the describeStopLocation pattern).
  */
 import { deadline, SessionState, redactStopInfo, type Deadline } from '@debugmcp/shared';
-import { containsStopValue, publishStopEffect } from './stop-answer-effects.js';
 import type { OperationsContext } from '../operations-context.js';
 import type { ChangedVariable, SnapshotException, StopSnapshot } from '../session-manager-core.js';
 import type { StackTraceResult } from './frame-anchor-resolver.js';
@@ -66,7 +65,9 @@ export function commitStopSnapshot(snapshot: StopSnapshot | undefined): void {
   const commit = pendingBaselines.get(snapshot);
   if (!commit) return;
   pendingBaselines.delete(snapshot);
-  publishStopEffect(commit, payload => containsStopValue(payload, snapshot));
+  // Session-layer return boundary: a later handler failure or cancellation
+  // does not roll back an answer selected here.
+  commit();
 }
 
 /** How many frames the snapshot shows, and how deep its locals read probes. */
@@ -264,17 +265,28 @@ export async function composeStopSnapshot(
       // and the walk-down (#468) exists exactly for that. A stack with no
       // program frame at all is caught by noProgramFrame above.
       const timeoutMs = ctx.tunables.snapshotLocalsTimeoutMs;
-      const localsBudget = deadline(timeoutMs, { parent: opts.deadline, label: 'stop snapshot locals' });
+      const localsBudget = opts.deadline
+        ? deadline(timeoutMs, { parent: opts.deadline, label: 'stop snapshot locals re-read' })
+        : undefined;
+      let timer: NodeJS.Timeout | undefined;
       try {
         // Failure folds into a sentinel so a read that loses the race can
         // never surface later as an unhandled rejection.
-        const raced = await localsBudget.race(ctx.extractLocalsFromResolved(
-          sessionId, stackResult, { maxFrames: SNAPSHOT_FRAMES, deadline: localsBudget, pin }
-        )).catch((error: unknown): typeof FAILED | typeof TIMED_OUT => {
-          if (localsBudget.expired) return TIMED_OUT;
+        const guardedRead = ctx.extractLocalsFromResolved(
+          sessionId, stackResult, { maxFrames: SNAPSHOT_FRAMES, pin, ...(localsBudget ? { deadline: localsBudget } : {}) }
+        ).catch((error: unknown): typeof FAILED => {
           ctx.logger.debug(`[SessionManager ${logTag} ${sessionId}] Snapshot locals read failed:`, error);
           return FAILED;
         });
+        const raced = localsBudget
+          ? await localsBudget.race(guardedRead).catch((error: unknown): typeof TIMED_OUT => {
+              if (localsBudget.expired) return TIMED_OUT;
+              throw error;
+            })
+          : await Promise.race([
+              guardedRead,
+              new Promise<typeof TIMED_OUT>(resolve => { timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs); })
+            ]);
         if (pinBroken(ctx.getSession(sessionId), pin) || ctx.getSession(sessionId).state !== SessionState.PAUSED) return undefined;
         if (raced === TIMED_OUT) {
           notes.push(
@@ -356,7 +368,8 @@ export async function composeStopSnapshot(
               }
               if (stopId !== undefined) {
                 pendingBaselines.set(snapshot, () => {
-                  if (session.run === run && session.proxyGeneration === generation) {
+                  if (session.run === run && session.proxyGeneration === generation &&
+                      (!session.snapshotDiffBase || stopId >= session.snapshotDiffBase.stopId)) {
                     session.snapshotDiffBase = { stopId, frameKey, rendered: flat, complete, callerResolved };
                   }
                 });
@@ -381,7 +394,8 @@ export async function composeStopSnapshot(
           }
         }
       } finally {
-        localsBudget.dispose();
+        localsBudget?.dispose();
+        if (timer !== undefined) clearTimeout(timer);
       }
     }
 

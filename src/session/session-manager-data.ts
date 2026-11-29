@@ -193,7 +193,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
     try {
       this.logger.info(`[SM getVariables ${sessionId}] Sending DAP 'variables' for variablesReference ${variablesReference}.`);
       const response = budget
-        ? await session.proxyManager.sendDapRequest<DebugProtocol.VariablesResponse>('variables', { variablesReference }, { deadline: budget })
+        ? await session.proxyManager.sendDapRequest<DebugProtocol.VariablesResponse>('variables', { variablesReference }, { deadline: budget, timeoutMs: 30_000 })
         : await session.proxyManager.sendDapRequest<DebugProtocol.VariablesResponse>('variables', { variablesReference });
       if (pin && pinBroken(session, pin)) return { variables: [], readFailed: true };
       // Count only — the raw body carries unredacted values (issue #237); the
@@ -306,7 +306,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
     try {
       this.logger.info(`[SM ${prefix} ${sessionId}] Sending DAP 'scopes' for frameId ${frameId}.`);
       const response = budget
-        ? await session.proxyManager.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId }, { deadline: budget })
+        ? await session.proxyManager.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId }, { deadline: budget, timeoutMs: 30_000 })
         : await session.proxyManager.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId });
       if (pin && pinBroken(session, pin)) return { scopes: [], readFailed: true };
       this.logger.info(`[SM ${prefix} ${sessionId}] DAP 'scopes' response received. Body:`, response?.body);

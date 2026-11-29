@@ -42,8 +42,9 @@ import type { ProxyLauncher } from '../launch/proxy-launcher.js';
 import { recordExceptionArming } from '../launch/launch-arming.js';
 import { verifyAttachThreads } from './attach-verification.js';
 import { ATTACH_ANCHOR_BOUNDS, selectStopAnchor } from '../inspection/stop-anchor.js';
+import { commitStopSnapshot } from '../inspection/stop-snapshot.js';
 import { landingFields } from '../inspection/stop-location.js';
-import { completeStopAnswer, describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
+import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
 import { pinBroken, pinStop, resetStops } from '../stop-record.js';
 import type { PauseCoordinator } from '../execution/pause-coordinator.js';
 import { refuseChildSession, type EndingRecord, type InFlightGuard, type SessionEnding } from '../in-flight-guard.js';
@@ -501,7 +502,7 @@ export class AttachController {
           : attachedTo,
         ...(attachPausePending ? { pending: true } : {}),
         ...(landing ? landingFields(landing) : {}),
-        ...(described?.note ? { note: described.note } : {}),
+        ...(session.state === SessionState.PAUSED && described?.note ? { note: described.note } : {}),
         ...(snapshot ? { snapshot } : {}),
         ...(session.run.attachFootprint ? { attachFootprint: session.run.attachFootprint } : {}),
         // What the attach's logpoint check said (issue #1334): not checked, and why.
@@ -542,11 +543,12 @@ export class AttachController {
         attachData.warning = warningParts.join('; ');
       }
 
-      return completeStopAnswer({
+      commitStopSnapshot(snapshot);
+      return {
         success: true,
         state: session.state,
         data: attachData
-      }, () => session.state);
+      };
     } catch (error) {
       this.ctx.logger.error(`[SessionManager] Failed to attach to process for session ${sessionId}:`, error);
       // Never leave a live proxy chain behind a failed attach — e.g.

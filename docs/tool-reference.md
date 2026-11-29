@@ -603,29 +603,33 @@ crashing state costs zero extra tool calls:
 
 ### One stop per answer
 
-The stop answers from `wait_for_stop`, the three step tools, `pause_execution`, paused launch,
-restart and attach answers, a launch's `pausedChild`, a `hot_reload` that stops a running program,
-and `get_stack_trace` pin a stop record before reading its stack. The record is checked where
-reads begin and return, including after the landing's settle. A replacement invalidates the
-read even if the session has subsequently resumed or ended. Thread adoption is allowed only
-while the same record remains current. Each caller reads the answer's state when building it;
-a session that resumed or ended receives no paused landing or snapshot.
+**An answer describes one stop, as that stop was when the answer's reads completed.**
+It may be out of date by the time it is serialized or read. The pinned paths are
+wait_for_stop, the three step tools, pause_execution, paused launch/restart and attach
+answers, pausedChild, hot_reload when it stops a running program, and get_stack_trace.
+Their identity checks work even after resume or exit. Each session-layer caller samples
+state after the read and builds the answer there; handlers do not refresh its state later.
 
-If the stop changes, these answers re-read it once under the remaining answer budget. If it
-changes again, they omit the landing, frames and snapshot. They retain the reason or `lastStop`
-only on answer shapes that carry those fields. The note says: "The stop changed while this
-answer was being read; its stack and snapshot were omitted. Call get_stack_trace again to read
-the current stop." Attach has no reason field; the note makes no claim that it has one.
+If the stop changes, the answer re-reads it once while another stop is paused and time
+remains. A second change omits the landing, frames and snapshot. The note says: "The stop
+changed while this answer was being read; its stack and snapshot were omitted. Call
+get_stack_trace again to read the current stop." Only shapes that carry a reason/lastStop
+retain those fields; attach has no reason field.
 
-The debugger reads and their retry share a 35,000 ms deadline; `wait_for_stop` instead uses its
-requested timeout for the wait and answer reads together. Requests already sent have up to
-250 ms of deadline grace. A budget-expired answer names the budget and omits its landing and
-snapshot. Source/build enrichment uses the same remaining budget. A locals diff baseline and
-a step filter hint are recorded as shown only when the returned answer includes them.
+First reads keep their existing request/readiness/locals bounds. Only a re-read is bounded
+by what remains of 35,000 ms from the first landing read. If none remains, the changed
+answer says the stop changed and was not read again; if the retry began but could not
+finish, it says so. A first stack-trace timeout remains a failure, not an empty success.
+The step's wait for a stop keeps its original grace. wait_for_stop's timeout bounds waiting
+only: a stop arriving inside it is read normally, so the answer can arrive after the timeout
+by the time it takes to read that stop. Cancellation is not a stop-read-budget expiry.
 
-Source context and the stale-build note use the captured location. `get_stack_trace` checks
-stale builds using its captured top frame; `hot_reload` adds neither source context nor a
-stale-build note.
+Source context and stale-build enrichment stay in handlers and describe the answer's own
+location, whatever the session does meanwhile. get_stack_trace checks its captured top
+frame; hot_reload adds neither source context nor a stale-build note. Snapshot diff bases
+and hint delivery are committed when the session layer selects its returned answer, not
+when composing an attempt. An older stop cannot replace a newer diff base. Later handler
+failure or cancellation is accepted and does not roll back that commit.
 
 This change does not pin get_local_variables, evaluate_expression, get_scopes or get_variables, or change which thread a step resumes; those are issue #1374.
 

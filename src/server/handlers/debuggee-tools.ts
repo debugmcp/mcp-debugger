@@ -1,4 +1,3 @@
-import { trackStopAnswerState } from '../../session/inspection/stop-answer-effects.js';
 /**
  * Debuggee lifecycle tools: start_debugging, restart_debugging,
  * attach_to_process, detach_from_process, hot_reload.
@@ -244,7 +243,7 @@ export const hotReloadTool: ToolHandler = async (ctx, args, toolName) => {
       ...(args.sinceTimestamp !== undefined ? { sinceTimestamp: args.sinceTimestamp } : {}),
     };
     const result = await ctx.sessionManager.hotReload(args.sessionId as string, request, args.timeout);
-    const payload: Record<string, unknown> = trackStopAnswerState({ ...result }, () => ctx.sessionManager.getSession(args.sessionId)?.state);
+    const payload: Record<string, unknown> = { ...result };
     if (toolName === 'redefine_classes') {
       payload.warning = result.warning ? `${result.warning}; ${REDEFINE_CLASSES_ALIAS_WARNING}` : REDEFINE_CLASSES_ALIAS_WARNING;
     }

@@ -112,22 +112,28 @@ describe('stop pins: async boundaries', () => {
     expect(gap).toBe(true); expect(a.stopReason).toBe('breakpoint'); expect(a.location.line).toBe(50);
   });
 
-  it('M19 an invalid landing cannot acquire the replacement exception during a locals timeout', async () => {
+  it('M19 replacement reaches the snapshot and its locals timeout under B alone', async () => {
     const s = await running(); stop('A');
+    let reads = 0;
     vi.spyOn(ctx(), 'getStackTraceDetailed').mockImplementation(async () => {
-      stop('B', 'exception');
-      return { frames: [{ id: 1, name: 'A', file: '/w/app.py', line: 11, column: 0 }], threadId: 1, totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false };
+      reads++;
+      if (reads === 1) stop('B', 'exception');
+      return { frames: [{ id: 1, name: reads === 1 ? 'A' : 'B', file: '/w/app.py', line: reads === 1 ? 11 : 50, column: 0 }], threadId: 1, totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false };
     });
-    vi.spyOn(ctx(), 'extractLocalsFromResolved').mockImplementation(async () => {
-      deps.mockProxyManager.simulateExited(0); return new Promise(() => {});
-    });
-    const pending = readPinnedStop(ctx(), s, 'review', { pin: pinStop(core.sessionManager.getSession(s)!) });
-    await vi.advanceTimersByTimeAsync(2000); const a = await pending;
-    if (a.status === 'pinned') expect(a.snapshot?.exception).toBeUndefined();
-    else {
-      expect(a.current?.reason).toBe('exception');
-      expect(a.note).toMatch(/stop changed/i);
-    }
+    const locals = vi.spyOn(ctx(), 'extractLocalsFromResolved').mockImplementation(() => new Promise(() => {}));
+    let answer: Awaited<ReturnType<typeof readPinnedStop>> | undefined;
+    const pending = readPinnedStop(ctx(), s, 'review', { pin: pinStop(core.sessionManager.getSession(s)!) }).then(value => { answer = value; });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(answer, 'the reachable locals timeout settles the accepted B snapshot').toBeDefined();
+    await pending;
+    const a = answer!;
+    expect(reads).toBe(2);
+    expect(locals).toHaveBeenCalledTimes(1);
+    expect(a.status).toBe('pinned');
+    if (a.status !== 'pinned') throw new Error('Expected the accepted B read');
+    expect(a.landing.location?.line).toBe(50);
+    expect(a.snapshot?.exception?.type).toBe('B');
+    expect(a.snapshot?.note).toMatch(/locals read exceeded/);
   });
 
   it('M14 the origin reader rejects a replacement before using the old frames for provenance', async () => {
@@ -140,11 +146,26 @@ describe('stop pins: async boundaries', () => {
     expect(await execution.readStepOrigin(core.sessionManager.getSession(s), s, 1)).toBeUndefined();
   });
 
+  it('an exhausted re-read window does not start another read or claim it did', async () => {
+    const s = await running(); stop('A');
+    const stack = vi.spyOn(ctx(), 'getStackTraceDetailed').mockImplementation(async () => {
+      await new Promise(resolve => setTimeout(resolve, 36_000));
+      stop('B', 'exception');
+      return { frames: [{ id: 1, name: 'A', file: '/w/app.py', line: 11, column: 0 }], totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false };
+    });
+    const pending = readPinnedStop(ctx(), s, 'window');
+    await vi.advanceTimersByTimeAsync(36_020); const answer = await pending;
+    expect(stack).toHaveBeenCalledTimes(1);
+    expect(answer.status).toBe('changed');
+    if (answer.status !== 'changed') throw new Error('Expected an omitted re-read');
+    expect(answer.note).toMatch(/stop changed.*was not read again.*35000 ms window/i);
+  });
+
   it('M20 a replacement during the settle cannot borrow the pinned pause thread disclosure', async () => {
     const s = await running(); stop('A', 'pause');
     vi.spyOn(ctx(), 'getStackTraceDetailed').mockImplementation(async () => {
       deps.mockProxyManager.simulateExited(0);
-      return { frames: [{ id: 1, name: 'B', file: '/w/app.py', line: 50, column: 0 }], threadId: 2, totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false };
+      return { frames: [{ id: 1, name: 'B', file: '/w/app.py', line: 50, column: 0 }], threadId: 3, totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false };
     });
     const schedule = globalThis.setTimeout;
     let changed = false;
@@ -159,9 +180,8 @@ describe('stop pins: async boundaries', () => {
     expect(a.status).toBe('pinned');
     if (a.status === 'pinned') {
       expect(a.landing.location?.line).toBe(50);
-      // The reviewed head retained A; the fixed reader retries under B. In
-      // either case a thread disclosure must be relative to that actual pin.
-      expect(a.landing.threadId).toBe(a.pin.stop?.threadId === 2 ? undefined : 2);
+      expect(a.pin.stop?.threadId).toBe(2);
+      expect(a.landing.threadId).toBe(3);
     }
   });
 
@@ -182,7 +202,7 @@ describe('stop pins: async boundaries', () => {
     await vi.advanceTimersByTimeAsync(1);
     stack({ success: true, body: { stackFrames: [frame('A', 11)] } });
     const a = await pending;
-    if (a.lastStop?.description === 'A') expect(a.lastStop.exceptionInfo).toBeUndefined();
+    expect(a.stackFrames).toEqual([]);
     expect(original.info.exceptionInfo).toBeUndefined();
   });
 });

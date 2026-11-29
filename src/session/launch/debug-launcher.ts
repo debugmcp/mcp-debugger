@@ -34,8 +34,9 @@ import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
+import { commitStopSnapshot } from '../inspection/stop-snapshot.js';
 import { landingFields } from '../inspection/stop-location.js';
-import { completeStopAnswer, describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
+import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
 import { describeReleasedChildren, describeTreeAnswer, selectSettledInTree, withReleasedChildren } from '../execution/tree-settle.js';
 import type { BreakpointController, ResyncOutcome } from '../breakpoints/breakpoint-controller.js';
 import { reresolveAnchors, type AnchorResolution } from '../breakpoints/anchor-resolution.js';
@@ -59,7 +60,7 @@ import { describeLaunchTarget, describeSpawnCommand } from './spawn-command.js';
 import { classifyTestRunner, TEST_RUNNER_KEY } from './test-runner-gate.js';
 import type { InFlightGuard } from '../in-flight-guard.js';
 import { adapterVerifiedABreakpoint, debuggerOffWhy } from '../debugger-off.js';
-import { resetStops } from '../stop-record.js';
+import { resetStops, stopRecordOf } from '../stop-record.js';
 
 /**
  * A launch flag the way the adapter will see it. The proxy launcher merges
@@ -756,11 +757,11 @@ export class DebugLauncher {
       // stop that changed before any of the answer's reads began (measured
       // on the JDI bridge, which reports one stop per breakpoint request at
       // a location, a millisecond apart).
-      const described = describedStop(finalSession.state === SessionState.PAUSED
+      let described = describedStop(finalSession.state === SessionState.PAUSED
         ? await readPinnedStop(this.ctx, sessionId, 'launch')
         : undefined);
       finalState = finalSession.state;
-      const { landing, snapshot } = finalState === SessionState.PAUSED ? described : describedStop(undefined);
+      let { landing, snapshot } = finalState === SessionState.PAUSED ? described : describedStop(undefined);
 
       // The policy's word is a static pin; a stop that arrived anyway is the
       // stronger evidence (an adapter build that ignores the flag after all):
@@ -831,7 +832,7 @@ export class DebugLauncher {
 
       // Ended before the launch could report a pause (issue #701): say how
       // the program ended, with its exit code and the breakpoints it ran past.
-      const runToCompletion =
+      let runToCompletion =
         finalState === SessionState.STOPPED
           ? buildRunToCompletionSummary(finalSession)
           : undefined;
@@ -894,7 +895,20 @@ export class DebugLauncher {
         }
       }
 
-      return completeStopAnswer({
+      // The child read may have changed the root's state. Select this answer
+      // here, never by rewriting it in the handler or at serialization.
+      if (finalState !== finalSession.state) {
+        finalState = finalSession.state;
+        described = { ...describedStop(undefined), stop: stopRecordOf(finalSession) };
+        landing = {};
+        snapshot = undefined;
+        pausedChild = undefined;
+        stillRunning = undefined;
+        runToCompletion = finalState === SessionState.STOPPED ? buildRunToCompletionSummary(finalSession) : undefined;
+      }
+      commitStopSnapshot(snapshot);
+      commitStopSnapshot(pausedChild?.snapshot);
+      return {
         success: true,
         state: finalState,
         data: {
@@ -934,7 +948,7 @@ export class DebugLauncher {
           // What this run's logpoint check found, when it found something to say (issue #1334).
           ...logpointChecksField(finalSession.breakpoints.values()),
         },
-      }, () => finalSession.state);
+      };
     } catch (error) {
       const diagnosticData = await failProxySetup(this.ctx, session, error, 'startDebugging');
       session.failureDiagnostics = Object.keys(diagnosticData).length > 0
@@ -1217,7 +1231,8 @@ export class DebugLauncher {
     const warning = anchorWarnings(anchorResolution);
 
     this.ctx.logger.info(`[SessionManager] Hot restart of session ${sessionId} answered. State: ${finalState}`);
-    return completeStopAnswer({
+    commitStopSnapshot(snapshot);
+    return {
       success: true,
       state: finalState,
       data: {
@@ -1240,7 +1255,7 @@ export class DebugLauncher {
         // A hot restart keeps the process and its children (issue #1081).
         ...describeTreeAnswer(finalSession, this.ctx.descendantsOf(sessionId)),
       },
-    }, () => finalSession.state);
+    };
   }
 
   /**

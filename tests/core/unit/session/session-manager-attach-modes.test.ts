@@ -583,6 +583,43 @@ describe('SessionManagerOperations attach modes', () => {
       expect(result.data?.snapshot?.locals).toBeUndefined();
     });
 
+    it('B3 attach keeps the first landing timeout and advisory failure shape', async () => {
+      vi.useFakeTimers();
+      try {
+        mockSession.language = DebugLanguage.CPP;
+        vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(metadataWithModes({ launch: true, attach: 'direct-connect' }));
+        vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(new FakeDebugAdapter({ language: DebugLanguage.CPP }).withAttachSupport({ directConnect: true }));
+        mockProxyManager.getCurrentThreadId.mockReturnValue(7);
+        let landingTimeout: number | undefined;
+        let landingReads = 0;
+        mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: { levels?: number }, options?: { timeoutMs?: number }) => {
+          if (command === 'threads') {
+            setSessionStateForTest(mockSession, SessionState.PAUSED);
+            setStopForTest(mockSession, { reason: 'breakpoint', threadId: 7, timestamp: Date.now() });
+            return { success: true, body: { threads: [{ id: 7, name: 'main' }] } };
+          }
+          if (command === 'stackTrace') {
+            if (args?.levels === undefined) {
+              landingReads++;
+              landingTimeout = options?.timeoutMs;
+              return new Promise((_resolve, reject) => setTimeout(() => reject(new Error('DAP stackTrace timeout')), landingTimeout ?? 30_000));
+            }
+            return { success: true, body: { stackFrames: [{ id: 1, name: 'main', line: 50, column: 0, source: { path: '/proj/app.cpp' } }] } };
+          }
+          return { success: true };
+        });
+        let answer: Awaited<ReturnType<typeof operations.attachToProcess>> | undefined;
+        const pending = operations.attachToProcess('test-session', { host: '127.0.0.1', port: 12345, stopOnEntry: false }).then(value => { answer = value; });
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(landingReads).toBe(1);
+        expect(landingTimeout).toBeUndefined();
+        expect(answer).toMatchObject({ success: true, state: SessionState.PAUSED });
+        expect(answer?.data?.location).toBeUndefined();
+        expect(answer?.data?.note ?? '').not.toMatch(/budget|window/);
+        await pending;
+      } finally { vi.useRealTimers(); }
+    });
+
     it.each(['resumed', 'twice', 'anchor'])('review attach %s keeps the answer and thread on a valid stop', async route => {
       mockSession.language = DebugLanguage.CPP;
       vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(metadataWithModes({ launch: true, attach: 'direct-connect' }));

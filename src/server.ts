@@ -676,7 +676,7 @@ export class DebugMcpServer implements ToolContext {
     if (typeof currentThreadId !== 'number') {
       try {
         const threadsResp = readOptions?.deadline
-          ? await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {}, { deadline: readOptions.deadline })
+          ? await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {}, { deadline: readOptions.deadline, timeoutMs: 30_000 })
           : await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
         if (pinBroken(session, pin)) return changed();
         const threads = threadsResp?.body?.threads;

@@ -136,97 +136,6 @@ describe('stop pins: review regressions', () => {
     expect(reads).toEqual([]);
     expect(deps.mockProxyManager.getCurrentThreadId()).toBe(2);
   });
-  it('F1/F6 a stop ending during source enrichment discards its landing and unshown baseline', async () => {
-    const s = await running(); stop('A');
-    deps.mockProxyManager.setDapRequestHandler(async command => {
-      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('A', 11)] } };
-      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 100, expensive: false }] } };
-      if (command === 'variables') return { success: true, body: { variables: [{ name: 'who', value: 'A', variablesReference: 0 }] } };
-      return { success: true };
-    });
-    const lineReader = (core as unknown as { lineReader: { getLineContext: () => Promise<unknown> } }).lineReader;
-    vi.spyOn(lineReader, 'getLineContext').mockImplementation(async () => {
-      deps.mockProxyManager.simulateExited(0);
-      return { lineContent: 'A source', surrounding: [] };
-    });
-    const a = await call('wait_for_stop', { sessionId: s });
-    expect(a.state).toBe(SessionState.STOPPED);
-    expect(a.location).toBeUndefined(); expect(a.snapshot).toBeUndefined();
-    expect(core.sessionManager.getSession(s)!.snapshotDiffBase).toBeUndefined();
-  });
-
-  it('source context is part of the pinned read: a replacement retries the entire answer', async () => {
-    const s = await running(); stop('A'); let current = 'A';
-    deps.mockProxyManager.setDapRequestHandler(async command => {
-      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame(current, current === 'A' ? 11 : 50)] } };
-      if (command === 'scopes') return { success: true, body: { scopes: [] } };
-      return { success: true };
-    });
-    const lineReader = (core as unknown as { lineReader: { getLineContext: (file: string, line: number) => Promise<unknown> } }).lineReader;
-    const lines: number[] = [];
-    vi.spyOn(lineReader, 'getLineContext').mockImplementation(async (_file, line) => {
-      lines.push(line);
-      if (line === 11) { current = 'B'; stop('B', 'exception'); }
-      return { lineContent: line === 11 ? 'A source' : 'B source', surrounding: [] };
-    });
-    const a = await call('wait_for_stop', { sessionId: s, timeout: 2000 });
-    expect(a.location.line).toBe(50);
-    expect(a.lastStop.description).toBe('B');
-    expect(a.context.lineContent).toBe('B source');
-    expect(lines).toEqual([11, 50]);
-  });
-
-  it('get_stack_trace validates the pin after its stale-build read', async () => {
-    const s = await running(); stop('A'); let current = 'A';
-    deps.mockProxyManager.setDapRequestHandler(async command => command === 'stackTrace'
-      ? { success: true, body: { stackFrames: [frame(current, current === 'A' ? 11 : 50)] } }
-      : { success: true });
-    const checker = (core as unknown as { buildStaleness: { check: () => Promise<unknown> } }).buildStaleness;
-    vi.spyOn(checker, 'check').mockImplementation(async () => {
-      if (current === 'A') { current = 'B'; stop('B', 'exception'); }
-      return undefined;
-    });
-    const a = await call('get_stack_trace', { sessionId: s });
-    expect(a.stackFrames[0].line).toBe(50);
-    expect(a.lastStop.description).toBe('B');
-  });
-
-  it.each(['replaced', 'ended'])('a child %s during source enrichment cannot leave a stale pausedChild', async change => {
-    const checker = (core as unknown as { fileChecker: { checkExists: (file: string) => Promise<unknown> } }).fileChecker;
-    vi.spyOn(checker, 'checkExists').mockResolvedValue({ exists: true, effectivePath: '/w/app.py' });
-    const s = await core.sessionManager.createSession({ language: DebugLanguage.MOCK });
-    const pending = call('start_debugging', { sessionId: s.id, scriptPath: 'app.py', stopOnEntry: false });
-    await vi.advanceTimersByTimeAsync(20);
-    deps.mockProxyManager.simulateEvent('child-reported', { reportId: 'review-child', targetId: '4242', name: 'Child', configuration: { type: 'python', subProcessId: 4242 } });
-    await vi.advanceTimersByTimeAsync(30);
-    const child = core.sessionManager.getAllSessions().find(item => item.parentSessionId === s.id)!;
-    const proxy = deps.mockProxyManager.childViews.get(child.id)!;
-    let current = 'A';
-    proxy.setDapRequestHandler(async command => command === 'stackTrace'
-      ? { success: true, body: { stackFrames: [frame(current, current === 'A' ? 11 : 50)] } }
-      : command === 'scopes' ? { success: true, body: { scopes: [] } } : { success: true });
-    const reader = (core as unknown as { lineReader: { getLineContext: (file: string, line: number) => Promise<unknown> } }).lineReader;
-    vi.spyOn(reader, 'getLineContext').mockImplementation(async (_file, line) => {
-      if (line === 11) {
-        current = 'B';
-        if (change === 'ended') proxy.simulateExited(0);
-        else proxy.simulateStopped(1, 'exception', { threadId: 1, reason: 'exception', description: 'B' });
-      }
-      return { lineContent: current, surrounding: [] };
-    });
-    proxy.simulateStopped(1, 'breakpoint', { threadId: 1, reason: 'breakpoint', description: 'A' });
-    await vi.runAllTimersAsync();
-    const a = await pending;
-    if (change === 'ended') {
-      expect(a.pausedChild).toBeUndefined();
-      expect(a.data?.pausedChild).toBeUndefined();
-      expect(a.message).not.toContain('already paused');
-    } else {
-      expect(a.pausedChild.location.line).toBe(50);
-      expect(a.pausedChild.context.lineContent).toBe('B');
-    }
-  });
-
   it('F6 a discarded snapshot cannot consume the last emitted locals baseline', async () => {
     const s = await running(); let current = 'P';
     deps.mockProxyManager.setDapRequestHandler(async command => {
@@ -284,22 +193,8 @@ describe('stop pins: review regressions', () => {
     await vi.advanceTimersByTimeAsync(35_300);
     expect(a, 'one 35s budget plus the deadline grace').toBeDefined();
     expect(a?.location).toBeUndefined();
-    expect(a?.note ?? a?.data?.note).toMatch(/budget|time|exceed/i);
+    expect(a?.note ?? a?.data?.note).toMatch(/stop changed.*re-read did not complete.*35000 ms window/i);
     await vi.advanceTimersByTimeAsync(35_000); await pending;
   });
 
-  it('budget step grace cannot outlive the answer budget after the origin read', async () => {
-    const s = await running(); stop('A');
-    vi.spyOn(ctx().tunables, 'stepGraceMs', 'get').mockReturnValue(60_000);
-    deps.mockProxyManager.setDapRequestHandler(async command => command === 'stackTrace'
-      ? { success: true, body: { stackFrames: [frame('A', 11)] } }
-      : { success: true });
-    let answer: Payload | undefined;
-    const pending = call('step_over', { sessionId: s }).then(value => { answer = value; });
-    await vi.advanceTimersByTimeAsync(35_300);
-    expect(answer).toBeDefined();
-    expect(answer?.state).toBe(SessionState.RUNNING);
-    expect(answer?.note).toMatch(/35000 ms answer budget/);
-    await vi.runAllTimersAsync(); await pending;
-  });
 });

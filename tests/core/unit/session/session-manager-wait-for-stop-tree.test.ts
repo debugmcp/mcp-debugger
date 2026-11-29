@@ -336,16 +336,24 @@ describe('SessionManager - the tree-aware waitForStop (issue #1081)', () => {
     await vi.advanceTimersByTimeAsync(5);
     await sessionManager.continue(first.id);
     await vi.advanceTimersByTimeAsync(10);
-    // The answer budget expires at 15 ms, before the second settle can
-    // finish. Report that still-paused child without a landing, rather than
-    // waiting until 20 ms to observe a later resume or reselecting another.
-    expect(wait.result()).toMatchObject({ success: true, state: SessionState.PAUSED, data: { sessionId: second.id } });
-    expect(wait.result()?.data?.location).toBeUndefined();
-    expect(wait.result()?.data?.note).toMatch(/15 ms answer budget/);
+    // The second landing finishes at 20 ms. The first child is paused again,
+    // but another selection now would restart work beyond the 15 ms budget.
     first.view.simulateStopped(1, 'breakpoint', { reason: 'breakpoint', threadId: 1, allThreadsStopped: true });
     await sessionManager.continue(second.id);
     await vi.advanceTimersByTimeAsync(5);
-    expect(wait.result()?.data?.sessionId).toBe(second.id);
+
+    expect(wait.result()).toMatchObject({
+      success: true,
+      state: SessionState.RUNNING,
+      data: {
+        sessionId: rootId,
+        pending: true,
+        children: [
+          expect.objectContaining({ sessionId: first.id, state: SessionState.PAUSED }),
+          expect.objectContaining({ sessionId: second.id, state: SessionState.RUNNING })
+        ]
+      }
+    });
   });
 
   it('preserves ended-at-settle for a selected child that naturally ends during the landing read', async () => {

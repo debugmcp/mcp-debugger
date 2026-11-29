@@ -23,8 +23,10 @@ import type { BreakpointController } from '../breakpoints/breakpoint-controller.
 import type { ManagedSession } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
 import { waitForSessionState } from '../execution/session-state-wait.js';
+import { commitStopSnapshot } from '../inspection/stop-snapshot.js';
 import { landingFields } from '../inspection/stop-location.js';
-import { completeStopAnswer, describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
+import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
+import type { StopSnapshot } from '../session-manager-core.js';
 
 /** What a live update touches: the adapter's answer, the anchors, the session's stop. */
 export type LiveUpdateContext = LaunchContext;
@@ -49,6 +51,7 @@ export interface HotReloadResult {
   /** Statement-anchored breakpoints re-resolved against the new source (issue #464). */
   anchorResolution?: AnchorResolution;
   warning?: string;
+  snapshot?: StopSnapshot;
   [key: string]: unknown;
 }
 
@@ -121,12 +124,13 @@ export class LiveUpdateController {
     const after = await this.afterUpdate(current, live, first.kind === 'response' ? first.response : undefined);
     const body = first.kind === 'response' ? ((first.response?.body ?? {}) as Record<string, unknown>) : {};
     const observed = await this.describeState(current, first.kind !== 'response');
-    return completeStopAnswer({
+    commitStopSnapshot(observed.snapshot);
+    return {
       success: true,
       ...body,
       ...after,
       ...observed,
-    }, () => current.state);
+    };
   }
 
   /** The plain path: await the response and answer it, with the anchor pass when code changed. */
@@ -199,11 +203,14 @@ export class LiveUpdateController {
 
   /** The session's state for the answer: the landing and snapshot of a stop, or `pending` while running. */
   private async describeState(session: ManagedSession, raced: boolean): Promise<Partial<HotReloadResult>> {
-    const state = session.state;
-    if (state === SessionState.PAUSED) {
+    let described;
+    if (session.state === SessionState.PAUSED) {
       // Under a pin of the stop taken before the read's first await (tracking
       // issue #1362): the reason is the stop the landing was read for.
-      const described = describedStop(await readPinnedStop(this.ctx, session.id, 'launch'));
+      described = describedStop(await readPinnedStop(this.ctx, session.id, 'launch'));
+    }
+    const state = session.state;
+    if (state === SessionState.PAUSED && described) {
       return {
         state,
         reason: described.stop?.reason ?? 'unknown',

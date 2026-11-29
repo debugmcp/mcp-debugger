@@ -261,7 +261,9 @@ export class FrameAnchorResolver {
     const proxyManager = session.proxyManager;
     const policy = this.ctx.selectPolicy(session.language);
     try {
-      let rawFrames = await this.requestRawStackFrames(sessionId, proxyManager, effectiveThreadId, { within: opts?.deadline });
+      let rawFrames = await this.requestRawStackFrames(sessionId, proxyManager, effectiveThreadId, {
+        within: opts?.deadline, ...(opts?.deadline ? { timeoutMs: 30_000 } : {})
+      });
       if (opts?.pin && !stillAtGate()) return emptyResult();
       let note: string | undefined;
       let resultThreadId = effectiveThreadId;

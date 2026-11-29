@@ -80,7 +80,11 @@ describe('stop pins: ordinary answer compatibility', () => {
     const s = tool === 'start_debugging' ? (await core.sessionManager.createSession({language:DebugLanguage.MOCK})).id : await running();
     if (tool !== 'start_debugging' && tool !== 'pause_execution') stop('A');
     const p=deps.mockProxyManager;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let reached = false;
     p.setDapRequestHandler(async command=>{
+      if (command === read && !reached) { reached = true; await gate; }
       if(['next','stepIn','stepOut','pause'].includes(command)){process.nextTick(()=>stop('A',command==='pause'?'pause':'step'));return {success:true};}
       if(command==='stackTrace')return {success:true,body:{stackFrames:[frame('A',11)]}};
       if(command==='threads')return {success:true,body:{threads:[{id:1,name:'main'}]}};
@@ -91,6 +95,9 @@ describe('stop pins: ordinary answer compatibility', () => {
     let pending:Promise<unknown>;
     if(tool==='start_debugging'){pending=core.sessionManager.startDebugging(s,'app.py',[],{stopOnEntry:false});await vi.advanceTimersByTimeAsync(50);stop('A');}
     else pending=call(tool,{sessionId:s,timeout:2000});
+    await vi.advanceTimersByTimeAsync(20);
+    expect(reached, `ordinary ${tool}: gate at ${read}`).toBe(true);
+    release();
     await vi.advanceTimersByTimeAsync(3000);check(tool+'/'+read,await pending);
   });
   it.each(['tree wait','paused child'])('ordinary %s',async kind=>{

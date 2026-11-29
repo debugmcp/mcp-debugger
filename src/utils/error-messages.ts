@@ -687,8 +687,10 @@ export const ErrorMessages = {
     'The stop changed while this answer was being read; its stack and snapshot were omitted. ' +
     'Call get_stack_trace again to read the current stop.',
 
-  stopReadBudgetExpired: (budgetMs: number) =>
-    `Reading this stop exceeded the ${budgetMs} ms answer budget; its location, stack and snapshot were omitted. ` +
+  stopRereadBudgetExpired: (attempted: boolean) =>
+    'The stop changed while this answer was being read; ' +
+    (attempted ? 'its re-read did not complete' : 'it was not read again') +
+    ' within the 35000 ms window measured from the first read. Its stack and snapshot were omitted. ' +
     'Call get_stack_trace again to read the current stop.',
 
   /**

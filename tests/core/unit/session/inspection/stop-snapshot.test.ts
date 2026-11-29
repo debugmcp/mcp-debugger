@@ -94,6 +94,18 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it('E2 committing an older selected snapshot cannot move the baseline backwards', async () => {
+  const { ctx, session } = makeCtx();
+  const older = await readSnapshot(ctx, 'sid', stack(), 'older');
+  setStopForTest(session as never, { reason: 'breakpoint', threadId: 1, timestamp: 2 });
+  const newer = await readSnapshot(ctx, 'sid', stack(), 'newer');
+  commitStopSnapshot(newer);
+  const base = session.snapshotDiffBase;
+  commitStopSnapshot(older);
+  expect(base).toBeDefined();
+  expect(session.snapshotDiffBase).toBe(base);
+});
+
 describe('composeStopSnapshot gates (issue #982)', () => {
   it('answers nothing when the snapshot is disabled, and never reads locals', async () => {
     const { ctx, extractLocalsFromResolved } = makeCtx({ snapshot: false });
@@ -149,7 +161,7 @@ describe('composeStopSnapshot frames and locals', () => {
     ]);
     expect(snapshot?.locals).toEqual({ subtotal: '125.0', user: "'ada'" });
     expect(snapshot?.exception).toBeUndefined();
-    expect(extractLocalsFromResolved).toHaveBeenCalledWith('sid', read, expect.objectContaining({ maxFrames: 3, deadline: expect.any(Object) }));
+    expect(extractLocalsFromResolved).toHaveBeenCalledWith('sid', read, expect.objectContaining({ maxFrames: 3, pin: expect.any(Object) }));
   });
 
   it('keeps the first value when a name repeats, and stores exotic names safely', async () => {
