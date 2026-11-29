@@ -10,18 +10,18 @@
  * docs/, examples/ and READMEs outside those roots are not scanned: #1390 owns
  * their wildcards. dist output, dependencies and other languages are out.
  *
- * Rules: an IPv4 wildcard address, [::], --listen with a colon-leading value,
- * address=* anywhere and, on a line that names JDWP, address= without a
- * loopback host, .listen without a literal loopback host, and
- * ServerSocket/InetSocketAddress constructors without loopback arguments.
- * Calls are bounded by matching parentheses on this line, respecting quotes.
- * A call that continues on the next line is judged on the arguments it has
- * already finished, so `listen(0, '127.0.0.1', () => {` passes and
- * `listen({` goes to review. Fallbacks, ternaries and spreads cannot establish
- * a literal host. Comments and strings still count as text.
- * This is not a language parser or a network audit: aliases, computed calls,
- * runtime values and native adapters' defaults cannot be resolved. Only these
- * shapes are covered; another listener API or spelling may need a new rule.
+ * Two kinds of rule.
+ * An address written as text: an IPv4 wildcard address, [::], a --listen value
+ * that starts with a colon, address=* anywhere and, on a line that names JDWP,
+ * address= without a loopback host.
+ * A listening socket: every `.listen(` call and every Java ServerSocket or
+ * InetSocketAddress constructor. The check does not judge what such a line
+ * binds. A line scan cannot do that soundly (a literal may sit in a callback, a
+ * fallback, a nested call), so every one is recorded with what it binds and why,
+ * and a new one fails until someone has looked at it and written that down.
+ * Comments and strings count as text. Another listener API or another spelling
+ * of "every interface" needs a new rule: only these shapes are covered, and what
+ * a spawned debug adapter binds by its own default is outside this scan.
  */
 import { describe, expect, it } from 'vitest';
 import fs from 'fs';
@@ -124,6 +124,41 @@ const ALLOWED: AllowedOccurrence[] = [
     "file": "tools/dev-proxy/backend-subscriptions.mjs",
     "line": "      open = await client.listen({",
     "reason": "MCP client.listen opens a subscription stream to the backend, not a listening socket."
+  },
+  {
+    "file": "packages/adapter-cobol/src/shim/shim-core.ts",
+    "line": "    probe.listen(0, '127.0.0.1', () => {",
+    "reason": "The COBOL shim's free-port probe for its CodeLLDB: binds 127.0.0.1 and closes at once."
+  },
+  {
+    "file": "packages/adapter-cobol/src/shim/shim-core.ts",
+    "line": "    server.listen(config.listenPort, '127.0.0.1', () => {",
+    "reason": "The COBOL shim's DAP socket for the proxy: binds 127.0.0.1."
+  },
+  {
+    "file": "packages/adapter-dotnet/src/utils/netcoredbg-bridge-core.ts",
+    "line": "  server.listen(port, '127.0.0.1');",
+    "reason": "The netcoredbg TCP-to-stdio bridge, for the proxy: binds 127.0.0.1."
+  },
+  {
+    "file": "packages/adapter-java/java/JdiDapServer.java",
+    "line": "        try (ServerSocket serverSocket = new ServerSocket(port, 1, InetAddress.getLoopbackAddress())) {",
+    "reason": "The Java bridge's DAP socket for the proxy: binds the JVM's loopback address, one client (#1394 covers a JVM that prefers IPv6)."
+  },
+  {
+    "file": "packages/adapter-java/java/JdiDapServer.java",
+    "line": "        try (ServerSocket ss = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {",
+    "reason": "The Java bridge's free-port probe for the launched JVM's JDWP port: binds the loopback address and closes at once."
+  },
+  {
+    "file": "src/implementations/network-manager-impl.ts",
+    "line": "      server.listen(0, '127.0.0.1', () => {",
+    "reason": "The server's free-port probe for a session's adapter port: binds 127.0.0.1 and closes at once."
+  },
+  {
+    "file": "src/proxy/dap-mirror-server.ts",
+    "line": "      server.listen({ port, host: '127.0.0.1' }, () => {",
+    "reason": "The DAP mirror endpoint of expose_session: binds 127.0.0.1 on a random port, behind a token."
   }
 ];
 
@@ -155,57 +190,11 @@ function sourceFiles(): string[] {
   ].sort();
 }
 
-/** Only this line: balance parentheses, skipping parentheses inside quotes. */
-function callArguments(line: string, opening: number): { text: string; complete: boolean } {
-  let depth = 1;
-  let quote = '';
-  for (let index = opening + 1; index < line.length; index++) {
-    const char = line[index];
-    if (quote) {
-      if (char === '\\') index++;
-      else if (char === quote) quote = '';
-    } else if (char === '"' || char === "'" || char === '`') {
-      quote = char;
-    } else if (char === '(') {
-      depth++;
-    } else if (char === ')' && --depth === 0) {
-      return { text: line.slice(opening + 1, index), complete: true };
-    }
-  }
-  return { text: line.slice(opening + 1), complete: false };
-}
-
-/**
- * The arguments of an unfinished call that are already complete on this line:
- * everything before the last comma that sits outside any bracket or quote.
- * `0, '127.0.0.1', () => {` settles `0, '127.0.0.1'`; `{ port, host: 'x',`
- * settles nothing, because the object is still open.
- */
-function settledArguments(text: string): string {
-  let depth = 0;
-  let quote = '';
-  let lastComma = -1;
-  for (let index = 0; index < text.length; index++) {
-    const char = text[index];
-    if (quote) {
-      if (char === '\\') index++;
-      else if (char === quote) quote = '';
-    } else if (char === '"' || char === "'" || char === '`') {
-      quote = char;
-    } else if (char === '(' || char === '{' || char === '[') {
-      depth++;
-    } else if (char === ')' || char === '}' || char === ']') {
-      depth--;
-    } else if (char === ',' && depth === 0) {
-      lastComma = index;
-    }
-  }
-  return lastComma === -1 ? '' : text.slice(0, lastComma);
-}
+const LISTENER_RULES = ['listener', 'java-socket'];
 
 function rulesFor(line: string): string[] {
   const rules: string[] = [];
-  if (/(?<![\w.])0\.0\.0\.0(?![\w.])/.test(line)) rules.push('ipv4-wildcard');
+  if (/(?<![\d.])0\.0\.0\.0(?!\d|\.\d)/.test(line)) rules.push('ipv4-wildcard');
   if (/\[::\]/.test(line)) rules.push('ipv6-wildcard');
   if (/--listen(?:=|\s+)\s*:/.test(line)) rules.push('wildcard-listen-option');
   // `address=*` is a wildcard wherever it is written. Any other value is judged
@@ -217,33 +206,16 @@ function rulesFor(line: string): string[] {
       (/jdwp/i.test(line) && addresses.some(match => !loopbackAddress.test(match[1])))) {
     rules.push('jdwp-address');
   }
-
-  const calls: Array<[string, RegExp]> = [
-    ['listen-host', /\.listen\s*\(/g],
-    ['java-server-socket', /\bnew\s+(?:java\.net\.)?ServerSocket\s*\(/g],
-    ['java-inet-socket-address', /\bnew\s+(?:java\.net\.)?InetSocketAddress\s*\(/g]
-  ];
-  for (const [rule, pattern] of calls) {
-    for (const match of line.matchAll(pattern)) {
-      const args = callArguments(line, match.index + match[0].length - 1);
-      // A call that continues on the next line is judged on the arguments it has
-      // already finished: `listen(0, '127.0.0.1', () => {` names its host before
-      // the callback opens. With none finished, the line goes to review.
-      const text = args.complete ? args.text : settledArguments(args.text);
-      // Strip quoted text only for the operator check; a string containing '?' is inert.
-      const expressions = text.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '');
-      const dynamic = /\?\?|\|\||(?<!\?)\?(?![?.])|\.\.\./.test(expressions);
-      const literal = /(['"])(?:127\.0\.0\.1|localhost|::1)\1/.test(text);
-      const loopback = rule === 'listen-host'
-        ? literal
-        : /\bgetLoopbackAddress\s*\(\s*\)/.test(expressions) || literal;
-      if (dynamic || !loopback) {
-        rules.push(rule);
-        break;
-      }
-    }
-  }
+  // A listening socket, whatever it binds: recorded, not judged.
+  if (/\.listen\s*\(/.test(line)) rules.push('listener');
+  if (/\bnew\s+(?:java\.net\.)?(?:ServerSocket|InetSocketAddress)\s*\(/.test(line)) rules.push('java-socket');
   return rules;
+}
+
+function advice(rules: string[]): string {
+  return rules.some(rule => LISTENER_RULES.includes(rule))
+    ? 'A listening socket. Add this exact line to ALLOWED with what it binds and why; bind 127.0.0.1 unless an operator chooses the address.'
+    : 'Write a loopback address, or add this exact line to ALLOWED with a one-line reason.';
 }
 
 function differences(found: Occurrence[], allowed: AllowedOccurrence[]): string[] {
@@ -254,7 +226,7 @@ function differences(found: Occurrence[], allowed: AllowedOccurrence[]): string[
     const index = remaining.findIndex(entry => entry.file === occurrence.file && entry.line === occurrence.line);
     if (index === -1) {
       newFiles.add(occurrence.file);
-      problems.push(`New occurrence: ${occurrence.file}:${occurrence.number} [${occurrence.rules.join(', ')}]\n${occurrence.line}\nBind loopback (127.0.0.1), or add this exact line to ALLOWED with a one-line reason.`);
+      problems.push(`New occurrence: ${occurrence.file}:${occurrence.number} [${occurrence.rules.join(', ')}]\n${occurrence.line}\n${advice(occurrence.rules)}`);
     } else {
       remaining.splice(index, 1);
     }
@@ -286,8 +258,11 @@ describe('loopback bindings and guidance', () => {
 
   it.each([
     ['0.0.0.0', ['ipv4-wildcard']],
+    ['binds 0.0.0.0.', ['ipv4-wildcard']],
+    ['--host 0.0.0.0 --port 1', ['ipv4-wildcard']],
     ['// 10.0.0.0/8', []],
     ['// 0.0.0.01', []],
+    ['// 0.0.0.0.1', []],
     ['[::]:5005', ['ipv6-wildcard']],
     ['[::1]:5005', []],
     ['dlv dap --listen=:port', ['wildcard-listen-option']],
@@ -312,56 +287,23 @@ describe('loopback bindings and guidance', () => {
     ['-agentlib:jdwp=transport=dt_socket,server=y,address=', ['jdwp-address']],
     ['-agentlib:jdwp=transport=dt_socket,server=y,myaddress=5005', []],
     ['JDWP: address=5005', ['jdwp-address']],
-    ['server.listen(0, () => {', ['listen-host']],
-    ['server.listen({', ['listen-host']],
-    ['server.listen(0, "127.0.0.1",', []],
-    ["server.listen(0, '127.0.0.1', () => {", []],
-    ["server.listen({ port, host: '127.0.0.1' }, () => {", []],
-    ["server.listen({ port, host: '127.0.0.1',", ['listen-host']],
-    ["server.listen(port, host ?? '127.0.0.1', () => {", ['listen-host']],
-    ["server.listen(0, () => { log('127.0.0.1');", ['listen-host']],
-    ["server.listen(0, [1, '127.0.0.1'", ['listen-host']],
-    ['server.listen(port, host);', ['listen-host']],
-    ['server.listen(port); log("127.0.0.1");', ['listen-host']],
-    ['server.listen(0) // not "localhost"', ['listen-host']],
-    ['a.listen(0, "127.0.0.1"); b.listen(0);', ['listen-host']],
-    ['server.listen(0, "127.0.0.1", callback);', []],
-    ["server.listen(0, 'localhost', callback);", []],
-    ["server.listen(0, '::1', callback);", []],
-    ["server.listen({ port, host: '127.0.0.1' }, callback);", []],
-    ["server.listen(Number(port), '127.0.0.1', cb)", []],
-    ["server.listen(Number(')'), '127.0.0.1', cb)", []],
-    ['server.listen(Number("("), "127.0.0.1", cb)', []],
-    ["server.listen(port, host ?? '127.0.0.1');", ['listen-host']],
-    ["server.listen(port, host || 'localhost');", ['listen-host']],
-    ["server.listen(port, local ? '127.0.0.1' : host);", ['listen-host']],
-    ["server.listen({ port, host: '127.0.0.1', ...rest });", ['listen-host']],
-    ["server.listen(port, '127.0.0.1', () => log('?'));", []],
-    ['server.listen(port, "127.0.0.1", () => log("?"));', []],
-    ['server.listen(port, "127.0.0.1", () => log(`?`));', []],
-    [String.raw`server.listen(Number('\')'), '127.0.0.1', cb)`, []],
-    ['new ServerSocket(0)', ['java-server-socket']],
+    ['server.listen(0, () => {', ['listener']],
+    ['server.listen({', ['listener']],
+    ['server .listen (port);', ['listener']],
+    ['a.listen(0); b.listen(1);', ['listener']],
+    ["server.listen(0, '127.0.0.1', callback);", ['listener']],
+    ["server.listen({ port, host: '127.0.0.1' }, callback);", ['listener']],
+    ['tree.listen(outside);', ['listener']],
+    ['emitter.listening(port);', []],
+    ['const listen = 1;', []],
+    ['new ServerSocket(0)', ['java-socket']],
+    ['new ServerSocket(0, 1, InetAddress.getLoopbackAddress())', ['java-socket']],
+    ['new java.net.ServerSocket(port)', ['java-socket']],
     ['renew ServerSocket(port)', []],
-    ['new java.net.ServerSocket(port)', ['java-server-socket']],
-    ['new ServerSocket(port); log("127.0.0.1");', ['java-server-socket']],
-    ['new ServerSocket(0) // not "localhost"', ['java-server-socket']],
-    ['new ServerSocket(0, 1, InetAddress.getLoopbackAddress())', []],
-    ['new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))', []],
-    ['new ServerSocket(0, 1, InetAddress.getByName("localhost"))', []],
-    ['new ServerSocket(0, 1, InetAddress.getByName("::1"))', []],
-    ['new java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress())', []],
-    ['new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"),', []],
-    ['new ServerSocket(0, 1,', ['java-server-socket']],
-    ['new InetSocketAddress(port)', ['java-inet-socket-address']],
-    ['new java.net.InetSocketAddress(port)', ['java-inet-socket-address']],
-    ['new InetSocketAddress(port); log("127.0.0.1");', ['java-inet-socket-address']],
-    ['new InetSocketAddress(InetAddress.getLoopbackAddress(), port)', []],
-    ['new InetSocketAddress("127.0.0.1", port)', []],
-    ['new InetSocketAddress("localhost", port)', []],
-    ['new InetSocketAddress("::1", port)', []],
-    ['new java.net.InetSocketAddress("127.0.0.1", port)', []],
-    ['new InetSocketAddress("127.0.0.1",', []],
-    ['new InetSocketAddress(', ['java-inet-socket-address']]
+    ['ServerSocket serverSocket;', []],
+    ['new InetSocketAddress(port)', ['java-socket']],
+    ['new java.net.InetSocketAddress("127.0.0.1", port)', ['java-socket']],
+    ['InetSocketAddress remote;', []]
   ] satisfies Array<[string, string[]]>)('classifies %s', (line, expected) => {
     expect(rulesFor(line)).toEqual(expected);
   });

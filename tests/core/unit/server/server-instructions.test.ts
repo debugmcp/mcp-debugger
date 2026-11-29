@@ -336,7 +336,7 @@ describe('Java attach guidance (#1389)', () => {
     const attach = tools.find(tool => tool.name === 'attach_to_process')?.description ?? '';
     for (const text of [DEBUGGING_WORKFLOW_PROMPT, skill, attach]) {
       expect(text).toContain('-agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:');
-      expect(text).toContain('only for attach from another machine or container');
+      expect(text).toContain('in a Docker container reached through a published port');
       expect(text).toMatch(/-p 127\.0\.0\.1:(?:<port>|PORT):(?:<port>|PORT)/);
     }
     expect(skill).toContain('JDWP has no authentication');
