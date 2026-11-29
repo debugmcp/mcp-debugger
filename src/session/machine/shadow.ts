@@ -235,6 +235,12 @@ export interface StateShadowOptions {
   rootOf?: (session: ShadowSession) => ShadowSession;
   /** How many descendants (live or retained rows) a session has. */
   descendantsOf?: (session: ShadowSession) => number;
+  /**
+   * The identity of the stop a session records. The session manager passes
+   * its stop record's id (src/session/stop-record.ts); without it, the
+   * `lastStop` object itself is the identity.
+   */
+  stopOf?: (session: ShadowSession) => StopIdentity | undefined;
   /** How many mismatches the ring keeps (default 64). */
   ringSize?: number;
 }
@@ -355,7 +361,7 @@ export class StateShadow implements StateShadowPort {
 
   token(session: ShadowSession): ResumeToken | undefined {
     try {
-      return { runId: this.runIdOf(session), continued: this.stateOf(session).continued, fromStop: session.lastStop };
+      return { runId: this.runIdOf(session), continued: this.stateOf(session).continued, fromStop: this.stopOf(session) };
     } catch {
       return undefined;
     }
@@ -416,7 +422,7 @@ export class StateShadow implements StateShadowPort {
     state.seq += 1;
     return {
       seq: state.seq,
-      stop: session.lastStop,
+      stop: this.stopOf(session),
       lastShownStop: state.lastShownStop,
       continued: state.continued,
       runId: this.runIdOf(session),
@@ -581,6 +587,10 @@ export class StateShadow implements StateShadowPort {
     const rootState = root === session ? state : this.stateOf(root);
     rootState.runId += 1;
     state.lastShownStop = undefined;
+  }
+
+  private stopOf(session: ShadowSession): StopIdentity | undefined {
+    return this.options.stopOf ? this.options.stopOf(session) : session.lastStop;
   }
 
   private stateOf(session: ShadowSession): SessionShadowState {

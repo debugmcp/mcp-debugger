@@ -412,9 +412,10 @@ export async function hoistStopLanding(
 
 /**
  * The stop record as an answer may carry it (issue #982): a deep redacted
- * copy unless redaction is off. The stored record is never mutated — the
- * exceptionInfo merge guard and `lastStop !== before` checks compare by
- * identity. wait_for_stop redacts in the session layer (its snapshot is
+ * copy unless redaction is off. The stored record is never mutated: the
+ * exceptionInfo merge writes into it, and a copy would not be the stop the
+ * session records (src/session/stop-record.ts compares by the record's id,
+ * and the record holds this object). wait_for_stop redacts in the session layer (its snapshot is
  * built from the same copy); this helper serves the handlers that read
  * `session.lastStop` directly (get_stack_trace, list_debug_sessions).
  */

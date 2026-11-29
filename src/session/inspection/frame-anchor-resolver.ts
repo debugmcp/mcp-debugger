@@ -21,6 +21,7 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import path from 'path';
 import type { IProxyManager } from '../../proxy/proxy-manager.js';
 import type { ManagedSession } from '../session-store.js';
+import { stopIdOf, stopRecordOf, type StopRecord } from '../stop-record.js';
 import { debuggerOffWhy } from '../debugger-off.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
@@ -190,7 +191,6 @@ function emptyResult(note?: string, threadId?: number): StackTraceResult {
   };
 }
 
-type StopRecord = NonNullable<ManagedSession['lastStop']>;
 
 interface SiblingStack {
   threadId: number;
@@ -208,7 +208,7 @@ export class FrameAnchorResolver {
    * The verdict on an internal-only stop, once per stop: a stop that no
    * sibling can improve on (an idle js-debug pause) is scanned when first
    * resolved, not again by every locals or evaluate read that follows. Keyed
-   * by the stop record itself, which the core replaces on every stop.
+   * by the stop's record (src/session/stop-record.ts), one per stop.
    */
   private readonly verdicts = new WeakMap<StopRecord, { verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[] }>();
 
@@ -247,8 +247,11 @@ export class FrameAnchorResolver {
     }
     // The stop this stack belongs to. A new stop landing while the stack is
     // in flight makes the frames stale; the paused-frame rule below and every
-    // adoption only apply when the stop they reason about is still current.
+    // adoption only apply when the stop they reason about is still current,
+    // by its record's id (stillAtGate).
     const stopAtGate = session.lastStop;
+    const gateRecord = stopRecordOf(session);
+    const stillAtGate = (): boolean => stopIdOf(session) === gateRecord?.id;
 
     const proxyManager = session.proxyManager;
     const policy = this.ctx.selectPolicy(session.language);
@@ -264,6 +267,7 @@ export class FrameAnchorResolver {
           proxyManager,
           effectiveThreadId,
           stopAtGate,
+          stillAtGate,
           policy
         );
         rawFrames = ready.frames;
@@ -293,7 +297,8 @@ export class FrameAnchorResolver {
           proxyManager,
           effectiveThreadId,
           rawFrames,
-          stopAtGate,
+          gateRecord,
+          stillAtGate,
           policy
         );
         if (adopted) {
@@ -317,7 +322,7 @@ export class FrameAnchorResolver {
         } else if (
           filtered.length > 0 &&
           filtered[0].id !== rawTop.id &&
-          session.lastStop === stopAtGate &&
+          stillAtGate() &&
           this.isStoppedThread(stopAtGate, currentThreadId, resultThreadId)
         ) {
           // The paused frame itself was filtered out while ancestors survived
@@ -364,7 +369,7 @@ export class FrameAnchorResolver {
         opts?.ensureStackReady &&
         typeof stopAtGate?.threadId === 'number' &&
         resultThreadId !== stopAtGate.threadId &&
-        session.lastStop === stopAtGate
+        stillAtGate()
       ) {
         note = `The stop was reported on thread ${stopAtGate.threadId}; inspection is anchored on thread ${resultThreadId}.`;
       }
@@ -457,10 +462,11 @@ export class FrameAnchorResolver {
 
   private async waitForReadyStack(
     sessionId: string,
-    session: Pick<ManagedSession, 'state' | 'lastStop'>,
+    session: Pick<ManagedSession, 'state'>,
     proxyManager: IProxyManager,
     threadId: number,
     stopAtGate: ManagedSession['lastStop'],
+    stillAtGate: () => boolean,
     policy: AdapterPolicy
   ): Promise<{ frames: DebugProtocol.StackFrame[]; threadId: number; note?: string }> {
     const { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs } = this.ctx.tunables;
@@ -490,7 +496,7 @@ export class FrameAnchorResolver {
         pausedStackReadyIntervalMs
       );
       if (sibling) {
-        return this.adoptFramedSibling(sessionId, session, proxyManager, threadId, stopAtGate, sibling);
+        return this.adoptFramedSibling(sessionId, session, proxyManager, threadId, stillAtGate, sibling);
       }
       this.ctx.logger.info(`[FrameAnchor ${sessionId}] Thread ${threadId} is paused with no frames: ${empty.note}`);
       return { frames: [], threadId, note: empty.note };
@@ -552,7 +558,7 @@ export class FrameAnchorResolver {
           break;
         }
         if (scanned) {
-          return this.adoptFramedSibling(sessionId, session, proxyManager, threadId, stopAtGate, scanned);
+          return this.adoptFramedSibling(sessionId, session, proxyManager, threadId, stillAtGate, scanned);
         }
       }
     } finally {
@@ -578,15 +584,15 @@ export class FrameAnchorResolver {
   /** Anchor the session on a sibling thread that has frames, unless the stop changed while it was being found. */
   private adoptFramedSibling(
     sessionId: string,
-    session: Pick<ManagedSession, 'state' | 'lastStop'>,
+    session: Pick<ManagedSession, 'state'>,
     proxyManager: IProxyManager,
     threadId: number,
-    stopAtGate: ManagedSession['lastStop'],
+    stillAtGate: () => boolean,
     scanned: { threadId: number; frames: DebugProtocol.StackFrame[] }
   ): { frames: DebugProtocol.StackFrame[]; threadId: number; note: string } {
     // A stop that landed during the scan has re-anchored the session
     // itself; adopting now would clobber it with a stale verdict.
-    if (session.lastStop !== stopAtGate || session.state !== SessionState.PAUSED) {
+    if (!stillAtGate() || session.state !== SessionState.PAUSED) {
       this.ctx.logger.info(
         `[FrameAnchor ${sessionId}] The stop changed while scanning for a framed thread; not adopting thread ${scanned.threadId}.`
       );
@@ -617,14 +623,15 @@ export class FrameAnchorResolver {
    */
   private async adoptProgramThread(
     sessionId: string,
-    session: Pick<ManagedSession, 'state' | 'lastStop'>,
+    session: Pick<ManagedSession, 'state'>,
     proxyManager: IProxyManager,
     stoppedThreadId: number,
     stoppedFrames: DebugProtocol.StackFrame[],
-    stopAtGate: ManagedSession['lastStop'],
+    gateRecord: StopRecord | undefined,
+    stillAtGate: () => boolean,
     policy: AdapterPolicy
   ): Promise<{ frames: DebugProtocol.StackFrame[]; threadId: number; note: string } | undefined> {
-    const remembered = stopAtGate ? this.verdicts.get(stopAtGate) : undefined;
+    const remembered = gateRecord ? this.verdicts.get(gateRecord) : undefined;
     const { verdict, threads } = remembered ?? await this.verdictFor(
       sessionId,
       proxyManager,
@@ -633,11 +640,11 @@ export class FrameAnchorResolver {
       policy,
       this.ctx.tunables.pausedStackReadyTimeoutMs
     );
-    if (!remembered && stopAtGate) {
+    if (!remembered && gateRecord) {
       // Kept whatever the outcome: a scan cut short by its budget or by
       // rejecting siblings is not retried by the locals and evaluate reads
       // that follow — one bounded scan per stop, by design.
-      this.verdicts.set(stopAtGate, { verdict, threads });
+      this.verdicts.set(gateRecord, { verdict, threads });
     }
     const programThreadId = verdict.programThreadId;
     if (programThreadId === undefined || programThreadId === stoppedThreadId) {
@@ -647,7 +654,7 @@ export class FrameAnchorResolver {
     if (frames.length === 0) {
       return undefined;
     }
-    if (session.lastStop !== stopAtGate || session.state !== SessionState.PAUSED) {
+    if (!stillAtGate() || session.state !== SessionState.PAUSED) {
       this.ctx.logger.info(
         `[FrameAnchor ${sessionId}] The stop changed while scanning for the program thread; not adopting thread ${programThreadId}.`
       );

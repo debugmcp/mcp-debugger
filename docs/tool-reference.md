@@ -15,6 +15,7 @@ This document provides a complete reference for all tools available in mcp-debug
    - [clear_breakpoints](#clear_breakpoints)
 3. [Execution Control](#execution-control)
    - [The stop snapshot](#the-stop-snapshot)
+   - [One stop per answer](#one-stop-per-answer)
    - [start_debugging](#start_debugging)
    - [restart_debugging](#restart_debugging)
    - [step_over](#step_over)
@@ -599,6 +600,22 @@ crashing state costs zero extra tool calls:
   snapshot of the current stop), `continue_execution` (answers `running`), and any stop whose
   landing read failed. Under `DEBUG_MCP_VARIABLE_ACCESS=explicit` the `locals` half is withheld
   (exception and frames stay). `DEBUG_MCP_NO_SNAPSHOT=1` turns the snapshot off entirely.
+
+### One stop per answer
+
+An answer that describes a stop — the stop answers above, a `hot_reload` of a running program that
+stops it, `pausedChild` on a launch, and `get_stack_trace` — reads where the program stopped with requests
+to the debugger, and the program can stop again while they are in flight (a resumed thread that
+hits a breakpoint at once, a second thread's exception). Each stop has a record of its own, and
+the answer takes the stop's identity before its first read and checks every read against it
+(issues #1348, #1362), so its `location`, frames, `snapshot`, reason, `lastStop` and step note
+always describe the same stop. If the stop changed, the answer's reads are made again for the
+stop the program is at now, and the answer describes that one. If it changed again during that
+second read, the answer gives the stop the program is at now (its reason, and `lastStop` where the
+answer carries one) and its state, with no `location`, frames or `snapshot`, and `note` says: "The
+program stopped again while this answer was being read, twice, so where it is paused was not read:
+the reason given is the stop it is at now. get_stack_trace and get_local_variables read that stop."
+The source line (`context`) and the stale-build note are read from the answer's own `location`.
 
 ### start_debugging
 

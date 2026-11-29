@@ -41,8 +41,9 @@ import type { ProxyLauncher } from '../launch/proxy-launcher.js';
 import { recordExceptionArming } from '../launch/launch-arming.js';
 import { verifyAttachThreads } from './attach-verification.js';
 import { ATTACH_ANCHOR_BOUNDS, selectStopAnchor } from '../inspection/stop-anchor.js';
-import { describeStopLocation, landingFields } from '../inspection/stop-location.js';
-import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
+import { landingFields } from '../inspection/stop-location.js';
+import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
+import { resetStops } from '../stop-record.js';
 import type { PauseCoordinator } from '../execution/pause-coordinator.js';
 import { refuseChildSession, type EndingRecord, type InFlightGuard, type SessionEnding } from '../in-flight-guard.js';
 import { releaseAttachedTarget, type TargetRelease } from './target-release.js';
@@ -209,7 +210,7 @@ export class AttachController {
     // Same per-attempt reset as startDebugging: an attach that fails before a
     // proxy exists emits no stop, so a stop left over from a prior run would
     // be reported as this attempt's once the session lands in ERROR (#720).
-    session.lastStop = undefined;
+    resetStops(session);
     session.snapshotDiffBase = undefined;
     // The previous run's proxy error and exit are not this attempt's either
     // (issue #896): assertTargetPresent below reports lastProxyError.
@@ -462,15 +463,15 @@ export class AttachController {
       // Where the attach's stop landed, when it has one (issue #904): the
       // resolver's verdict on the reported thread. An idle js-debug target
       // pauses on a sourceless frame (issue #900), and only a note can say
-      // that the frame is not the program's.
-      const landing = session.state === SessionState.PAUSED
-        ? await describeStopLocation(this.ctx, sessionId, 'attach')
+      // that the frame is not the program's. And the snapshot behind the
+      // landing (issue #982): attach parity with the other stop answers —
+      // same resolver result, bounded locals. Both under a pin of the stop
+      // taken before the read's first await (tracking issue #1362).
+      const described = session.state === SessionState.PAUSED
+        ? describedStop(await readPinnedStop(this.ctx, sessionId, 'attach'))
         : undefined;
-      // The snapshot behind the landing (issue #982): attach parity with the
-      // other stop answers — same resolver result, bounded locals.
-      const snapshot = landing
-        ? await composeStopSnapshot(this.ctx, sessionId, landing.stackResult, 'attach')
-        : undefined;
+      const landing = described?.landing;
+      const snapshot = described?.snapshot;
       assertTargetPresent();
 
       // Named the way the request addressed it: a PID, a host:port, or a
@@ -498,6 +499,7 @@ export class AttachController {
           : attachedTo,
         ...(attachPausePending ? { pending: true } : {}),
         ...(landing ? landingFields(landing) : {}),
+        ...(described?.note ? { note: described.note } : {}),
         ...(snapshot ? { snapshot } : {}),
         ...(session.run.attachFootprint ? { attachFootprint: session.run.attachFootprint } : {})
       };

@@ -39,6 +39,7 @@ import type {
   LanguageSpecificLaunchConfig
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
+import { setStopForTest } from '../../../test-utils/helpers/stop-record.js';
 
 class TestableSessionManagerOperations extends SessionManagerOperations {
   protected attachVerifyIntervalMs = 5;
@@ -580,6 +581,47 @@ describe('SessionManagerOperations attach modes', () => {
       expect(result.data?.location).toBeDefined();
       expect(Array.isArray(result.data?.snapshot?.frames)).toBe(true);
       expect(result.data?.snapshot?.locals).toBeUndefined();
+    });
+
+    it('describes one stop when the target stops again during the attach answer\'s landing read (tracking issue #1362)', async () => {
+      mockSession.language = DebugLanguage.CPP;
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(
+        metadataWithModes({ launch: true, attach: 'direct-connect' })
+      );
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(
+        new FakeDebugAdapter({ language: DebugLanguage.CPP }).withAttachSupport({ directConnect: true })
+      );
+      mockProxyManager.getCurrentThreadId.mockReturnValue(7);
+      const FRAME_A = { id: 1, name: 'main', line: 11, column: 0, source: { path: '/proj/app.cpp' } };
+      const FRAME_B = { id: 2, name: 'callee', line: 50, column: 0, source: { path: '/proj/app.cpp' } };
+      let current: 'A' | 'B' = 'A';
+      mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: unknown) => {
+        if (command === 'threads') {
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
+          if (!mockSession.lastStop) setStopForTest(mockSession, { reason: 'breakpoint', threadId: 7, timestamp: Date.now() });
+          return { success: true, body: { threads: [{ id: 7, name: 'main' }] } };
+        }
+        if (command === 'stackTrace') {
+          const at = current;
+          // The resolver's read (no `levels`), not the attach's anchor unwind: the
+          // target reports an exception from inside it.
+          if (current === 'A' && (args as { levels?: number }).levels === undefined) {
+            current = 'B';
+            setStopForTest(mockSession, { reason: 'exception', threadId: 7, timestamp: Date.now(), description: 'B: ValueError' });
+          }
+          return { success: true, body: { stackFrames: [at === 'A' ? FRAME_A : FRAME_B] } };
+        }
+        return {};
+      });
+
+      const result = await operations.attachToProcess('test-session', { host: '127.0.0.1', port: 12345, stopOnEntry: true });
+
+      expect(result.success).toBe(true);
+      expect(current).toBe('B');
+      // Read again for the stop the target is at now: B's location and B's frames, never A's.
+      expect(result.data?.location).toMatchObject({ line: 50 });
+      expect(result.data?.snapshot?.frames?.[0]).toMatchObject({ line: 50 });
+      expect(result.data?.snapshot?.exception).toMatchObject({ type: 'B: ValueError' });
     });
 
     it('falls back to the thread named main, else the first thread, when no stop was observed', async () => {

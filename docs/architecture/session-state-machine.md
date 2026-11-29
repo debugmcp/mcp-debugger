@@ -82,6 +82,51 @@ which holds the test-only cast and runs no gate, shadow, timestamp update or
 listeners; a fake with a type of its own is a plain object and is written
 directly.
 
+## The stop record and the pins
+
+The first part of the `stop-record` stage (issue #1362; it closes #1348). A stop gets a record
+when the core applies it ([`stop-record.ts`](../../src/session/stop-record.ts)): an id that is
+never reused in the process, the run it arrived on (the session's proxy generation), its session,
+thread, reason, whether it is shown (`false` for the entry stop the core resumes unseen), and the
+operation in flight that it answers (`cause`: a pause armed on this run's proxy, else the step
+sent on its thread; the step in flight and the pause intent carry ids for this). The record's
+`info` is the session's `lastStop`, the object every answer projects; the record itself is never
+emitted. The field for the worker's receipt sequence number (`seq`) is in the type and empty: the
+second part stamps it in the worker and applies no observation older than one already applied.
+
+What a session has recorded, the stop it is at and the last stop it showed are readings of these
+records: `stopRecordOf` (the record behind `lastStop`, with today's lifetime: a hidden stop is
+recorded while its resume is in flight and erased after it), `currentStopOf` (that record while
+the session is paused; a reading of the state, so nothing is cleared on a resume or restored by a
+refused one), and `lastShownStop` (kept across resumes and hidden stops, reset per run; nothing
+reads it yet). Every write of `lastStop` in shipped code is one of the module's three functions,
+and every comparison of two stops is by record id, which
+[`stop-record-writes.test.ts`](../../tests/core/unit/session/stop-record-writes.test.ts) checks
+by name across `src/` and the package sources (its header says what a scan of names cannot see).
+Tests give a session a stop through
+[`setStopForTest`](../../tests/test-utils/helpers/stop-record.ts); a `lastStop` written around
+the module has no record. The shadow is handed the record ids as its stop identities.
+
+An answer that describes a stop pins it
+([`pinned-stop-read.ts`](../../src/session/inspection/pinned-stop-read.ts)): it takes the
+session's record before its first await, makes its reads under it (the landing, which reads the
+pinned stop's reason and thread rather than the session's; the snapshot, whose exception, diff
+base and locals check are the pinned stop's), and checks the pin when they end. If the session is
+paused at another stop, all of the reads are made again once, under a pin of that stop; if it
+changed again, the answer gives the current stop's reason and state, no landing, and
+`ErrorMessages.stopChangedWhileRead`. A session that is not paused when the reads end is answered
+by the rules it always had (ended as ended, running as pending), from the pinned stop. The answers
+that pin: `wait_for_stop` (on the session the tree-aware selection names, its child releases
+inside the pinned reads), the three steps (the first stopped event owns the answer; the snapshot,
+composed once after any same-line repeats, is checked against the final landing's pin and reads
+again if the landing's own re-read is unspent), `pause_execution`, the launch and hot-restart
+answers and the launch's `pausedChild`, `attach_to_process`, a `hot_reload` of a running program
+that stops it, and `get_stack_trace` (in the handler). The step's origin read before the step is
+sent is pinned too: a stop that changes under it leaves the step without an origin. The probes are in
+[`session-manager-stop-pins.test.ts`](../../tests/core/unit/session/session-manager-stop-pins.test.ts),
+[`session-manager-stop-pin-routes.test.ts`](../../tests/core/unit/session/session-manager-stop-pin-routes.test.ts)
+and [`stop-pins-through-tools.test.ts`](../../tests/core/unit/server/stop-pins-through-tools.test.ts).
+
 ## The table
 
 A **phase** is a public state one to one (`created`, `starting`, `running`, `paused`,
@@ -108,7 +153,7 @@ The stages a mark can name:
 
 | Stage | What it changes |
 |---|---|
-| `stop-record` | One record per stop, stamped with a sequence number where the proxy receives it, which every answer reads; an event older than one already applied changes no phase. |
+| `stop-record` | One record per stop, stamped with a sequence number where the proxy receives it, which every answer reads; an event older than one already applied changes no phase. The record and the answers' pins are in (above); the sequence number and the rule for an older event are the second part. |
 | `hidden-stop` | A stop the core resumes without showing it (an entry stop when `stopOnEntry` is off) never enters `paused`. |
 | `endings` | Every ending of a run is one record, which collects the evidence of every terminal event that reaches it (the program's exit, `terminated`, the worker's exit). |
 | `admission` | Which calls may run while another call or an ending is in flight on the session, and what a refused or unanswered request leaves behind. |

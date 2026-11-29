@@ -14,6 +14,7 @@ import type { StackTraceResult } from './frame-anchor-resolver.js';
 import { hasPausingBreakpoint } from '../launch/launch-arming.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { isProgramNeutralStopReason } from './stop-anchor.js';
+import type { StopPin } from '../stop-record.js';
 
 /**
  * The landing as read: the answer's fields (`StopLandingFields`) plus the
@@ -40,16 +41,22 @@ export type StopLandingContext = Pick<OperationsContext, 'getStackTraceDetailed'
  * may be traded for a sibling in the program's code; a breakpoint, step,
  * exception or entry stop is read plainly — it belongs to its thread. A
  * failed read is logged and answers nothing: the location is advisory.
+ *
+ * `pin` is the stop the answer describes (pinned-stop-read.ts): its reason and
+ * thread decide the read, not whatever the session records once the settle
+ * below has passed. The caller checks the pin after this returns. Without a
+ * pin the session's stop at the read is used, as before.
  */
 export async function describeStopLocation(
   ctx: StopLandingContext,
   sessionId: string,
-  logTag: string
+  logTag: string,
+  pin?: StopPin
 ): Promise<StopLanding> {
   try {
     // A brief settle after the stopped event, as every reader here always had.
     await new Promise((resolve) => setTimeout(resolve, 10));
-    const stop = ctx.getSession(sessionId).lastStop;
+    const stop = pin ? pin.stop?.info : ctx.getSession(sessionId).lastStop;
     const result = isProgramNeutralStopReason(stop?.reason)
       ? await ctx.getStackTraceDetailed(sessionId, undefined, false, { ensureStackReady: true })
       : await ctx.getStackTraceDetailed(sessionId);

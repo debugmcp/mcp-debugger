@@ -52,6 +52,7 @@ import {
 import { FakeDebugAdapter } from '../test-utils/fakes/fake-debug-adapter';
 import { internals } from '../test-utils/helpers/operations-internals';
 import { setSessionStateForTest } from '../test-utils/helpers/session-state.js';
+import { setStopForTest } from '../test-utils/helpers/stop-record.js';
 
 /**
  * The landing read is the resolver's detailed result (issue #904); these
@@ -209,7 +210,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
    */
   function moveSessionTo(state: SessionState, lastStop?: ManagedSession['lastStop']): void {
     if (lastStop) {
-      mockSession.lastStop = lastStop;
+      setStopForTest(mockSession, lastStop);
     }
     internals(operations).opsContext.updateState(mockSession, state, TEST_SETUP_WRITE);
   }
@@ -511,7 +512,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
     it('should handle continue request failure', async () => {
       setSessionStateForTest(mockSession, SessionState.PAUSED);
-      mockSession.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: Date.now() };
+      setStopForTest(mockSession, { reason: 'breakpoint', threadId: 1, timestamp: Date.now() });
       mockProxyManager.sendDapRequest.mockRejectedValue(new Error('Network error'));
 
       await expect(operations.continue('test-session'))
@@ -2984,7 +2985,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       const pausedSession = () => {
         mockSession.proxyManager = mockProxyManager;
         setSessionStateForTest(mockSession, SessionState.PAUSED);
-        mockSession.lastStop = { reason: 'pause' } as ManagedSession['lastStop'];
+        setStopForTest(mockSession, { reason: 'pause' });
         mockProxyManager.getCurrentThreadId.mockReturnValue(1);
       };
 
@@ -3129,7 +3130,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         }
         if (command === 'pause') {
           // The core listener is registered before the coordinator listener.
-          mockSession.lastStop = { reason: 'pause', threadId: 1, timestamp: Date.now() };
+          setStopForTest(mockSession, { reason: 'pause', threadId: 1, timestamp: Date.now() });
           setSessionStateForTest(mockSession, SessionState.PAUSED);
           stopped?.();
         }
@@ -4399,7 +4400,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
       // Emulate core handleStopped recording a normalized stop before the
       // operations-level listener observes the event.
-      mockSession.lastStop = { reason: 'pause', rawReason: 'exception', threadId: 1, timestamp: Date.now() };
+      setStopForTest(mockSession, { reason: 'pause', rawReason: 'exception', threadId: 1, timestamp: Date.now() });
       emitStopped();
       const result = await promise;
 
@@ -4410,7 +4411,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
     it('does not echo a stale stop recorded before the pause was requested', async () => {
       setSessionStateForTest(mockSession, SessionState.RUNNING);
-      mockSession.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: Date.now() - 1000 };
+      setStopForTest(mockSession, { reason: 'breakpoint', threadId: 1, timestamp: Date.now() - 1000 });
       mockProxyManager.sendDapRequest.mockResolvedValue({});
 
       const promise = operations.pause('test-session', 1);
@@ -4473,7 +4474,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
     it('includes the last stop reason when already paused', async () => {
       setSessionStateForTest(mockSession, SessionState.PAUSED);
-      mockSession.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: Date.now() };
+      setStopForTest(mockSession, { reason: 'breakpoint', threadId: 1, timestamp: Date.now() });
 
       const result = await operations.pause('test-session');
 
@@ -4575,7 +4576,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
           setSessionStateForTest(mockSession, SessionState.PAUSED);
-          mockSession.lastStop = raceStop;
+          setStopForTest(mockSession, raceStop);
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
         return Promise.resolve({});
@@ -4603,7 +4604,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       mockProxyManager.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'threads') {
           setSessionStateForTest(mockSession, SessionState.PAUSED);
-          mockSession.lastStop = raceStop;
+          setStopForTest(mockSession, raceStop);
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
         return Promise.reject(new Error('Cannot pause: process is already stopped'));
@@ -4635,7 +4636,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           // The stop lands during discovery: state flips and handleStopped
           // records it before the listeners below are ever registered.
           setSessionStateForTest(mockSession, SessionState.PAUSED);
-          mockSession.lastStop = raceStop;
+          setStopForTest(mockSession, raceStop);
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
         return Promise.resolve({});
@@ -4729,7 +4730,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         const promise = operations.pause('test-session', 1);
         await vi.advanceTimersByTimeAsync(0);
-        mockSession.lastStop = { reason: 'pause', threadId: 1, timestamp: Date.now() };
+        setStopForTest(mockSession, { reason: 'pause', threadId: 1, timestamp: Date.now() });
         emitStopped();
         await vi.advanceTimersByTimeAsync(10);   // into the held stack read
 
@@ -4876,7 +4877,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         const promise = operations.pause('test-session', 1);
         await vi.advanceTimersByTimeAsync(0);    // let the pause response resolve
-        mockSession.lastStop = { reason: 'pause', threadId: 1, timestamp: Date.now() };
+        setStopForTest(mockSession, { reason: 'pause', threadId: 1, timestamp: Date.now() });
         emitStopped();
         await vi.advanceTimersByTimeAsync(10);   // the post-stop settle delay
         await vi.advanceTimersByTimeAsync(5000); // the grace window elapses

@@ -181,10 +181,12 @@ export const TRANSITIONS: readonly TransitionRow[] = [
 ];
 
 /**
- * The stop identities the shadow compares, by reference. Opaque on purpose:
- * only identity is ever read.
+ * The stop identities the shadow compares. Opaque on purpose: only equality
+ * is ever read. The session manager's shadow is handed its stop records' ids
+ * (src/session/stop-record.ts); a shadow given none compares the `lastStop`
+ * objects themselves.
  */
-export type StopIdentity = object;
+export type StopIdentity = object | number;
 
 /** What a resume request started from, taken just before its command goes out. */
 export interface ResumeToken {

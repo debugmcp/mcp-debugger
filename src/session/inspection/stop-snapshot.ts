@@ -20,6 +20,7 @@ import type { OperationsContext } from '../operations-context.js';
 import type { ChangedVariable, SnapshotException, StopSnapshot } from '../session-manager-core.js';
 import type { StackTraceResult } from './frame-anchor-resolver.js';
 import { frameSummary } from './frame-anchor-resolver.js';
+import { pinHolds, pinStop, type StopPin } from '../stop-record.js';
 import { applyVariableCaps, snapshotLocalsLimits } from '../variable-caps.js';
 import {
   buildSnapshotFrameKey,
@@ -47,6 +48,12 @@ export interface ComposeSnapshotOptions {
    * (redacted) `lastStop`, and the same message must never ship twice.
    */
   omitException?: boolean;
+  /**
+   * The stop the answer describes (pinned-stop-read.ts): the exception, the diff
+   * base and the check after the locals read are this stop's. Without one,
+   * the session's stop when the compose begins is pinned.
+   */
+  pin?: StopPin;
 }
 
 /** How many frames the snapshot shows, and how deep its locals read probes. */
@@ -165,7 +172,9 @@ export async function composeStopSnapshot(
     if (session.state !== SessionState.PAUSED) {
       return undefined;
     }
-    const stop = session.lastStop;
+    const pin = opts.pin ?? pinStop(session);
+    const stop = pin.stop?.info;
+    const stopId = pin.stop?.id;
     if (stop?.reason === 'entry') {
       // Locals at an entry stop are module scaffolding, not state worth paying for.
       return undefined;
@@ -261,9 +270,10 @@ export async function composeStopSnapshot(
           );
         } else if (raced === FAILED) {
           notes.push('locals omitted: the locals read failed; get_local_variables reads them');
-        } else if (ctx.getSession(sessionId).lastStop !== stop) {
-          // The stop changed under the read: these locals belong to another
-          // stop's world. No snapshot beats a mixed one.
+        } else if (!pinHolds(ctx.getSession(sessionId), pin)) {
+          // The stop changed under the read (or has no record to tell): these
+          // locals may belong to another stop's world. No snapshot beats a
+          // mixed one.
           return undefined;
         } else {
           const cappedLocals = applyVariableCaps(raced.variables, snapshotLocalsLimits());
@@ -312,7 +322,7 @@ export async function composeStopSnapshot(
             const frameKey = buildSnapshotFrameKey(anchor, stackResult.frames, stackResult.threadId ?? stop?.threadId);
             const callerResolved = !hasUnresolvedCallerUnwind(stackResult.frames);
             const provenance =
-              session.lastStepProvenance && session.lastStepProvenance.stopRef === stop
+              session.lastStepProvenance && stopId !== undefined && session.lastStepProvenance.stopId === stopId
                 ? session.lastStepProvenance
                 : undefined;
             const stepOutSameFn = stepOutReenteredOriginFrame(
@@ -324,15 +334,15 @@ export async function composeStopSnapshot(
             // An unresolved caller cannot establish call identity on either
             // side of the comparison, even on consecutive broken unwinds.
             const brokenCallerUnwind = !callerResolved || base?.callerResolved === false;
-            if (stop && base && base.stopRef === stop) {
+            if (stopId !== undefined && base && base.stopId === stopId) {
               snapshot.locals = flat;
-            } else if (stop && base && base.frameKey === frameKey && !stepOutSameFn && !brokenCallerUnwind) {
+            } else if (stopId !== undefined && base && base.frameKey === frameKey && !stepOutSameFn && !brokenCallerUnwind) {
               snapshot.changedVariables = diffLocals(base, flat, complete);
-              session.snapshotDiffBase = { stopRef: stop, frameKey, rendered: flat, complete, callerResolved };
+              session.snapshotDiffBase = { stopId, frameKey, rendered: flat, complete, callerResolved };
             } else {
               snapshot.locals = flat;
-              if (stop) {
-                session.snapshotDiffBase = { stopRef: stop, frameKey, rendered: flat, complete, callerResolved };
+              if (stopId !== undefined) {
+                session.snapshotDiffBase = { stopId, frameKey, rendered: flat, complete, callerResolved };
               }
             }
           }

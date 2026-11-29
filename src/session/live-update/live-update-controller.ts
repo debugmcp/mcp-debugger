@@ -23,8 +23,8 @@ import type { BreakpointController } from '../breakpoints/breakpoint-controller.
 import type { ManagedSession } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
 import { waitForSessionState } from '../execution/session-state-wait.js';
-import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
-import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
+import { landingFields } from '../inspection/stop-location.js';
+import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
 
 /** What a live update touches: the adapter's answer, the anchors, the session's stop. */
 export type LiveUpdateContext = LaunchContext;
@@ -200,13 +200,15 @@ export class LiveUpdateController {
   private async describeState(session: ManagedSession, raced: boolean): Promise<Partial<HotReloadResult>> {
     const state = session.state;
     if (state === SessionState.PAUSED) {
-      const landing: StopLanding = await describeStopLocation(this.ctx, session.id, 'launch');
-      const snapshot = await composeStopSnapshot(this.ctx, session.id, landing.stackResult, 'launch');
+      // Under a pin of the stop taken before the read's first await (tracking
+      // issue #1362): the reason is the stop the landing was read for.
+      const described = describedStop(await readPinnedStop(this.ctx, session.id, 'launch'));
       return {
         state,
-        reason: session.lastStop?.reason ?? 'unknown',
-        ...landingFields(landing),
-        ...(snapshot ? { snapshot } : {}),
+        reason: described.stop?.reason ?? 'unknown',
+        ...landingFields(described.landing),
+        ...(described.note ? { note: described.note } : {}),
+        ...(described.snapshot ? { snapshot: described.snapshot } : {}),
       };
     }
     if (state === SessionState.RUNNING && raced) {

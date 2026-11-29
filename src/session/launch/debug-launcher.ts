@@ -34,9 +34,9 @@ import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
-import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
+import { landingFields } from '../inspection/stop-location.js';
+import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
 import { describeReleasedChildren, describeTreeAnswer, selectSettledInTree, withReleasedChildren } from '../execution/tree-settle.js';
-import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
 import type { BreakpointController, ResyncOutcome } from '../breakpoints/breakpoint-controller.js';
 import { reresolveAnchors, type AnchorResolution } from '../breakpoints/anchor-resolution.js';
 import {
@@ -58,6 +58,7 @@ import { describeLaunchTarget, describeSpawnCommand } from './spawn-command.js';
 import { classifyTestRunner, TEST_RUNNER_KEY } from './test-runner-gate.js';
 import type { InFlightGuard } from '../in-flight-guard.js';
 import { adapterVerifiedABreakpoint, debuggerOffWhy } from '../debugger-off.js';
+import { resetStops } from '../stop-record.js';
 
 /**
  * A launch flag the way the adapter will see it. The proxy launcher merges
@@ -507,7 +508,7 @@ export class DebugLauncher {
     session.lastProxyExit = undefined;
     session.lastProxyError = undefined;
     session.failureDiagnostics = undefined;
-    session.lastStop = undefined;
+    resetStops(session);
     session.snapshotDiffBase = undefined;
     session.run.launchConfigNotices = [];
     session.adapterNotices = [];
@@ -744,13 +745,20 @@ export class DebugLauncher {
       // re-read (issue #849) sees the RUNNING the continue sets in the same
       // call stack. Best effort, like every landing read: a stack that cannot
       // be read leaves the answer as it was.
-      const landing: StopLanding = finalState === SessionState.PAUSED
-        ? await describeStopLocation(this.ctx, sessionId, 'launch')
-        : {};
       // The bounded state snapshot the landing read pays for (issue #982):
       // frames and locals from the same resolver result. An entry stop and a
-      // launch that is not paused answer no snapshot (composer gates).
-      const snapshot = await composeStopSnapshot(this.ctx, sessionId, landing.stackResult, 'launch');
+      // launch that is not paused answer no snapshot (composer gates). Both
+      // under a pin of the stop taken by the read itself, before its first
+      // await (tracking issue #1362), and the answer's reason is the pin's.
+      // The pin comes after the breakpoint re-send above, which reads nothing
+      // of the stop: one taken before it would spend the one re-read on a
+      // stop that changed before any of the answer's reads began (measured
+      // on the JDI bridge, which reports one stop per breakpoint request at
+      // a location, a millisecond apart).
+      const described = describedStop(finalState === SessionState.PAUSED
+        ? await readPinnedStop(this.ctx, sessionId, 'launch')
+        : undefined);
+      const { landing, snapshot } = described;
 
       // The policy's word is a static pin; a stop that arrived anyway is the
       // stronger evidence (an adapter build that ignores the flag after all):
@@ -838,24 +846,23 @@ export class DebugLauncher {
         const descendants = this.ctx.descendantsOf(sessionId);
         const settledInTree = selectSettledInTree(finalSession, descendants);
         if (settledInTree && settledInTree !== finalSession && settledInTree.state === SessionState.PAUSED) {
-          const childLanding = await describeStopLocation(this.ctx, settledInTree.id, 'launch');
-          const childSnapshot = await composeStopSnapshot(
-            this.ctx,
-            settledInTree.id,
-            childLanding.stackResult,
-            'launch'
-          );
+          // The child's stop, read through its root's answer: pinned on the
+          // child's own record before the child's landing read.
+          const child = describedStop(await readPinnedStop(this.ctx, settledInTree.id, 'launch'));
+          const childLanding = child.landing;
+          const childSnapshot = child.snapshot;
           if (
             settledInTree.state === SessionState.PAUSED &&
             this.ctx.descendantsOf(sessionId).includes(settledInTree)
           ) {
-            const childReason = settledInTree.lastStop?.reason ?? 'unknown';
+            const childReason = child.stop?.reason ?? 'unknown';
             pausedChild = {
               sessionId: settledInTree.id,
               name: settledInTree.name,
               state: SessionState.PAUSED,
               reason: childReason,
               ...landingFields(childLanding),
+              ...(child.note ? { note: child.note } : {}),
               ...(childSnapshot ? { snapshot: childSnapshot } : {})
             };
             stillRunning = ErrorMessages.launchRunningWithPausedChild(
@@ -909,11 +916,12 @@ export class DebugLauncher {
           // otherwise — never a fabricated 'breakpoint' (issue #255).
           reason:
             finalState === SessionState.PAUSED
-              ? finalSession.lastStop?.reason ??
+              ? described.stop?.reason ??
                 (effectiveLaunchArgs?.stopOnEntry ? 'entry' : 'unknown')
               : undefined,
           stopOnEntrySuccessful: !!effectiveLaunchArgs?.stopOnEntry && finalState === SessionState.PAUSED,
           ...landingFields(landing),
+          ...(described.note ? { note: described.note } : {}),
           ...(snapshot ? { snapshot } : {}),
           // The session tree (issue #1081): the children adopted during the
           // hold, the run's released count, any already-paused child snapshot
@@ -1180,10 +1188,12 @@ export class DebugLauncher {
     });
     const finalSession = this.ctx.getSession(sessionId);
     const finalState = finalSession.state;
-    const landing: StopLanding = finalState === SessionState.PAUSED
-      ? await describeStopLocation(this.ctx, sessionId, 'launch')
-      : {};
-    const snapshot = await composeStopSnapshot(this.ctx, sessionId, landing.stackResult, 'launch');
+    // The landing and snapshot of a paused restart, under a pin of its stop
+    // taken before the read's first await (tracking issue #1362).
+    const described = describedStop(finalState === SessionState.PAUSED
+      ? await readPinnedStop(this.ctx, sessionId, 'launch')
+      : undefined);
+    const { landing, snapshot } = described;
     const runToCompletion = finalState === SessionState.STOPPED
       ? buildRunToCompletionSummary(finalSession)
       : undefined;
@@ -1218,8 +1228,9 @@ export class DebugLauncher {
         ...(warning ? { warning } : {}),
         ...(stillRunning ? { pending: true } : {}),
         ...(runToCompletion?.data ?? {}),
-        reason: finalState === SessionState.PAUSED ? finalSession.lastStop?.reason ?? 'unknown' : undefined,
+        reason: finalState === SessionState.PAUSED ? described.stop?.reason ?? 'unknown' : undefined,
         ...landingFields(landing),
+        ...(described.note ? { note: described.note } : {}),
         ...(snapshot ? { snapshot } : {}),
         // A hot restart keeps the process and its children (issue #1081).
         ...describeTreeAnswer(finalSession, this.ctx.descendantsOf(sessionId)),

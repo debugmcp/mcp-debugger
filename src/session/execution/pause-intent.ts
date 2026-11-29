@@ -1,8 +1,14 @@
+import { nextOperationId, type OperationId } from '../stop-record.js';
+
 /** A pause request scoped to the proxy generation that received it. */
 export interface PauseIntent {
+  /** The pause's identity (tracking issue #1362): the `cause` its stop names. */
+  id: OperationId;
   generation: number;
   source: 'user' | 'attach';
   armedAt: number;
+  /** The thread the pause was sent for (0: every thread). */
+  threadId?: number;
 }
 
 interface PauseIntentSession {
@@ -21,12 +27,15 @@ export function beginProxyGeneration(session: PauseIntentSession): number {
 /** Arm a pause against the currently installed proxy only. */
 export function armPauseIntent(
   session: PauseIntentSession,
-  source: PauseIntent['source']
+  source: PauseIntent['source'],
+  threadId?: number
 ): PauseIntent {
   const intent: PauseIntent = {
+    id: nextOperationId(),
     generation: session.proxyGeneration ?? 0,
     source,
-    armedAt: Date.now()
+    armedAt: Date.now(),
+    ...(typeof threadId === 'number' ? { threadId } : {})
   };
   session.pauseIntent = intent;
   return intent;
@@ -43,12 +52,12 @@ export function getCurrentPauseIntent(session: PauseIntentSession): PauseIntent 
   return hasCurrentPauseIntent(session) ? session.pauseIntent : undefined;
 }
 
-/** Clear one current intent, optionally only if it is the expected object. */
+/** Clear one current intent, optionally only if it is the expected one (by id). */
 export function clearPauseIntent(
   session: PauseIntentSession,
   expected?: PauseIntent
 ): void {
-  if (!expected || session.pauseIntent === expected) {
+  if (!expected || session.pauseIntent?.id === expected.id) {
     session.pauseIntent = undefined;
   }
 }

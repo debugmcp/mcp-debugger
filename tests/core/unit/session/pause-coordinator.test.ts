@@ -164,7 +164,7 @@ describe('PauseCoordinator', () => {
 
     it('evaluates again once the armed pause belongs to an earlier proxy generation', async () => {
       const { proxy, session, coordinator } = fixture({ pauseWakeExpression: WAKE });
-      session.pauseIntent = { generation: 6, source: 'user', armedAt: 1 };
+      session.pauseIntent = { id: 9004, generation: 6, source: 'user', armedAt: 1 };
       proxy.sendDapRequest.mockImplementation((command: string) => {
         if (command === 'pause') proxy.emit('stopped', { reason: 'pause', threadId: 1 });
         return Promise.resolve({ success: true });
