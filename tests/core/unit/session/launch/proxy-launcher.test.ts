@@ -19,6 +19,7 @@ import type { ProxyLaunchContext } from '../../../../../src/session/operations-c
 import type { CustomLaunchRequestArguments } from '../../../../../src/session/session-manager-core.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
 import { MockProxyManagerFactory } from '../../../../../src/factories/proxy-manager-factory.js';
+import { LogMessageCheckers } from '../../../../../src/session/log-message-checkers.js';
 import type { IProxyManager } from '../../../../../src/proxy/proxy-manager.js';
 import {
   DebugLanguage,
@@ -106,7 +107,16 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     selectPolicy: () => policy as unknown as AdapterPolicy,
     findFreePort: vi.fn(async () => 5678),
     setupProxyEventHandlers: vi.fn(),
-    redactionEnabled: vi.fn(() => true)
+    redactionEnabled: vi.fn(() => true),
+    // No policy here asks a checker: a spawn would be a defect (issue #1334).
+    logMessageCheckers: new LogMessageCheckers({
+      logger,
+      watch: () => () => undefined,
+      runEnded: () => false,
+      spawn: () => {
+        throw new Error('no logpoint checker may start in these tests');
+      }
+    })
   };
   return { launcher: new ProxyLauncher(ctx), ctx, policy };
 }
@@ -1033,5 +1043,158 @@ describe('ProxyLauncher.start', () => {
     expect(launchConfig).toMatchObject({ program: SCRIPT, args: ['--flag'], cwd: path.dirname(SCRIPT) });
     // Ownership moved to the ProxyManager: the lease's release is a no-op.
     expect(adapter.dispose).not.toHaveBeenCalled();
+  });
+});
+
+describe("ProxyLauncher.start: the run's logpoint check (issue #1334)", () => {
+  const REWRITE = { status: 'rewritten' as const, wire: "{f'{x!r}'}", groups: ['x!r'], percentDoubled: false, note: 'rewritten' };
+
+  function logpoint(id: string, line: number, extra: Partial<Breakpoint> = {}): Breakpoint {
+    return { id, file: SCRIPT, line, logMessage: '{x!r}', verified: false, ...extra };
+  }
+
+  /** The harness with a policy that spawns its adapter and checks logpoints the way `check` says. */
+  function checkingHarness(check: NonNullable<AdapterPolicy['validateLogMessage']>) {
+    const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE }).withAttachSupport();
+    const proxyManager = new MockProxyManager();
+    const h = makeHarness({ adapter, proxyManager });
+    const policy = {
+      getInitializationBehavior: () => ({}),
+      getAdapterSpawnConfig: (payload: { adapterCommand?: { command: string; args: string[] } }) => ({
+        mode: 'spawn', command: payload.adapterCommand?.command ?? FAKE_EXE, args: [], host: '127.0.0.1', port: 5678, logDir: LOG_DIR_BASE
+      }),
+      validateLogMessage: vi.fn(check)
+    };
+    h.ctx.selectPolicy = () => policy as unknown as AdapterPolicy;
+    return { h, proxyManager, policy };
+  }
+
+  it("clears the previous run's wire first, checks once the interpreter is resolved, and hands the worker the set the check left", async () => {
+    const stale = logpoint('bp-1', 4, { wireLogMessage: 'STALE', logMessageVerdict: { ...REWRITE, wire: 'STALE' } });
+    const plain = { id: 'bp-2', file: SCRIPT, line: 5, verified: false } as Breakpoint;
+    const session = makeSession({ breakpoints: new Map([[stale.id, stale], [plain.id, plain]]) });
+    const seen: Array<{ wireAtCall: string | undefined; launchConfig: unknown }> = [];
+    const { h, proxyManager, policy } = checkingHarness(async (_message, _condition, checker) => {
+      seen.push({ wireAtCall: stale.wireLogMessage, launchConfig: checker?.launchConfig });
+      return REWRITE;
+    });
+
+    await h.launcher.start(session, { scriptPath: SCRIPT });
+
+    expect(policy.validateLogMessage).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([{ wireAtCall: undefined, launchConfig: expect.objectContaining({ program: SCRIPT }) }]);
+    // The worker's set carries the wire in logMessage; the store keeps the caller's text.
+    expect(proxyManager.startCalls[0].initialBreakpoints).toEqual([
+      expect.objectContaining({ id: 'bp-1', line: 4, logMessage: "{f'{x!r}'}" }),
+      expect.objectContaining({ id: 'bp-2', line: 5, logMessage: undefined })
+    ]);
+    expect(stale.logMessage).toBe('{x!r}');
+    expect(stale.wireLogMessage).toBe("{f'{x!r}'}");
+    expect(h.ctx.logMessageCheckers.currentGeneration(session.id)).toBeDefined();
+  });
+
+  it('puts a breakpoint stored while the check ran into the worker set: the set is read after the check', async () => {
+    const first = logpoint('bp-1', 4);
+    const session = makeSession({ breakpoints: new Map([[first.id, first]]) });
+    const { h, proxyManager } = checkingHarness(async () => {
+      session.breakpoints.set('bp-late', { id: 'bp-late', file: SCRIPT, line: 9, verified: false });
+      return { status: 'runs' };
+    });
+
+    await h.launcher.start(session, { scriptPath: SCRIPT });
+
+    expect(proxyManager.startCalls[0].initialBreakpoints?.map((bp) => bp.id)).toEqual(['bp-1', 'bp-late']);
+  });
+
+  it('gives an attach no runtime to ask: the policy hears why, and the message goes as written', async () => {
+    const bp = logpoint('bp-1', 4, { wireLogMessage: 'STALE' });
+    const session = makeSession({ breakpoints: new Map([[bp.id, bp]]) });
+    const replies: unknown[] = [];
+    const { h, proxyManager } = checkingHarness(async (_message, _condition, checker) => {
+      const reply = await checker!.ask({ key: 'k', args: [] }, {});
+      replies.push(reply);
+      return { status: 'unchecked', note: `Not checked (${reply.ok ? '' : reply.cause}); sent as written.` };
+    });
+
+    await h.launcher.start(session, { scriptPath: 'attach://pid', dapLaunchArgs: launchArgs({ request: 'attach', __attachMode: true, pid: 4242 }) });
+
+    expect(replies).toEqual([{ ok: false, cause: 'the program runs in a process this server did not start' }]);
+    expect(proxyManager.startCalls[0].initialBreakpoints?.[0].logMessage).toBe('{x!r}');
+    expect(bp.wireLogMessage).toBeUndefined();
+    expect(bp.logMessageVerdict).toEqual({ status: 'unchecked', note: 'Not checked (the program runs in a process this server did not start); sent as written.' });
+  });
+
+  it('a policy that throws or rejects leaves the message as written, unchecked, and the launch goes on', async () => {
+    const bp = logpoint('bp-1', 4);
+    const session = makeSession({ breakpoints: new Map([[bp.id, bp]]) });
+    const { h, proxyManager } = checkingHarness(async () => {
+      throw new Error('checker exploded');
+    });
+
+    await h.launcher.start(session, { scriptPath: SCRIPT });
+
+    expect(proxyManager.startCalls[0].initialBreakpoints?.[0].logMessage).toBe('{x!r}');
+    expect(bp.logMessageVerdict).toEqual({ status: 'unchecked', note: 'Not checked (the check failed: checker exploded); sent as written.' });
+  });
+
+  it('begins no run when the session was closed while the launch was prepared: nothing starts, nothing is left', async () => {
+    const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    adapter.transformLaunchConfig.mockImplementation(async (config) => {
+      await gate;
+      return config as LanguageSpecificLaunchConfig;
+    });
+    const h = makeHarness({ adapter, proxyManager: new MockProxyManager() });
+    let gone = false;
+    const spawnChecker = vi.fn(() => {
+      throw new Error('no checker may start for a closed session');
+    });
+    const checkers = new LogMessageCheckers({ logger: h.ctx.logger, watch: () => () => undefined, runEnded: () => gone, spawn: spawnChecker });
+    Object.assign(h.ctx, { logMessageCheckers: checkers });
+    const checkersSeen: unknown[] = [];
+    h.ctx.selectPolicy = () => ({
+      getInitializationBehavior: () => ({}),
+      getAdapterSpawnConfig: () => ({ mode: 'spawn', command: FAKE_EXE, args: [], host: '127.0.0.1', port: 5678, logDir: LOG_DIR_BASE }),
+      validateLogMessage: async (_message: string, _condition?: string, checker?: { ask: (...a: unknown[]) => Promise<unknown> }) => {
+        checkersSeen.push(checker);
+        if (checker) await checker.ask({ key: 'k', args: [] }, {});
+        return undefined;
+      }
+    }) as unknown as AdapterPolicy;
+    // The commit's store write throws once the close has removed the session.
+    let touches = 0;
+    vi.mocked(h.ctx.updateSession).mockImplementation((_id, patch) => {
+      if (Object.keys(patch).length === 0 && ++touches === 2) {
+        throw new Error('Session not found: sess-1');
+      }
+    });
+    const bp = logpoint('bp-1', 4);
+    const session = makeSession({ breakpoints: new Map([[bp.id, bp]]) });
+
+    const starting = h.launcher.start(session, { scriptPath: SCRIPT });
+    await vi.waitFor(() => expect(adapter.transformLaunchConfig).toHaveBeenCalled());
+    gone = true;
+    await checkers.closeSession(session.id);
+    release();
+
+    await expect(starting).rejects.toThrow('Session not found');
+    expect(spawnChecker).not.toHaveBeenCalled();
+    expect(checkersSeen).toEqual([]);
+    expect(checkers.currentGeneration(session.id)).toBeUndefined();
+  });
+
+  it("starts no run from a dry run's preparation", async () => {
+    const bp = logpoint('bp-1', 4);
+    const session = makeSession({ breakpoints: new Map([[bp.id, bp]]) });
+    const { h, policy } = checkingHarness(async () => REWRITE);
+    const request: ProxyLaunchRequest = { scriptPath: SCRIPT };
+
+    const inputs = await h.launcher.prepareLaunchInputs(session, request);
+    const outcome = await h.launcher.prepareAdapter(session, inputs, request);
+    if (outcome.ok) await outcome.lease.release();
+
+    expect(policy.validateLogMessage).not.toHaveBeenCalled();
+    expect(h.ctx.logMessageCheckers.currentGeneration(session.id)).toBeUndefined();
   });
 });

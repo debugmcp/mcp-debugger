@@ -600,6 +600,23 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
     expect(policy.supportsLogPoints).toBe(pinned.supportsLogPoints);
   });
 
+  // The logpoint check (issues #853, #1334): two policies have one, and only
+  // js-debug's own compile refuses. Without a checker the answer is
+  // synchronous — the set_breakpoint gate reads it there — and a message
+  // that runs is never refused.
+  it('checks logpoint messages only where pinned, synchronously without a checker, refusing only js-debug\'s compile errors', () => {
+    const checks = language === DebugLanguage.PYTHON || language === DebugLanguage.JAVASCRIPT;
+    expect(typeof policy.validateLogMessage === 'function').toBe(checks);
+    if (policy.validateLogMessage) {
+      expect(policy.supportsLogPoints).toBe(true);
+      const plain = policy.validateLogMessage('x={x}');
+      expect(plain === undefined || (!(plain instanceof Promise) && plain.status === 'runs')).toBe(true);
+      const broken = policy.validateLogMessage('x={x +}');
+      expect(broken instanceof Promise).toBe(false);
+      expect(!(broken instanceof Promise) && broken?.status === 'refused').toBe(language === DebugLanguage.JAVASCRIPT);
+    }
+  });
+
   it('pins whether a noDebug launch turns the debugger off', () => {
     expect(policy.honoursNoDebug).toBe(pinned.honoursNoDebug);
     expect(policy.restartViaDapRequest).toBe(pinned.restartViaDapRequest);

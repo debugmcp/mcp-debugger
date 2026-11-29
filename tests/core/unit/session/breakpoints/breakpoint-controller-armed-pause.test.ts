@@ -63,7 +63,8 @@ function harness(policy: unknown = HOLDS) {
         unsubscribe();
         listeners.delete(listener);
       };
-    })
+    }),
+    logpointChecker: () => undefined
   };
   const controller = new BreakpointController(ctx);
   /** What the core does on a transition: tell the listeners, inside the change. */

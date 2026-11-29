@@ -471,6 +471,62 @@ export interface ProgramEndExplanation {
   data?: Record<string, unknown>;
 }
 
+/**
+ * What a policy found about one logpoint message (issues #1334, #1349). The
+ * core stores it beside the breakpoint, sends `wire` in place of the message
+ * only for `rewritten`, and repeats `note` in the answers; the stored
+ * `logMessage` is always the caller's. `refused` is JavaScript's existing
+ * up-front refusal (issue #853) and no other policy's.
+ */
+export type LogMessageVerdict =
+  /** The message runs as written. `note` only when there is something to say (an assignment). */
+  | { status: 'runs'; assigns?: string[]; note?: string }
+  /** It cannot run as written, and `wire` is the policy's checked repair of the failing parts. */
+  | { status: 'rewritten'; wire: string; groups: string[]; percentDoubled: boolean; note: string; assigns?: string[] }
+  /** It cannot run as written, and no repair was found: sent as written. */
+  | { status: 'fails'; note: string; group?: string }
+  /** Not checked, and why: sent as written. */
+  | { status: 'unchecked'; note: string }
+  | { status: 'refused'; reason: string };
+
+/**
+ * How a policy's checker process is started on the run's own runtime: the
+ * arguments that follow the executable of the run's adapter command. The
+ * core starts it lazily, once per run and key, with that command's
+ * environment and the adapter's working directory, and owns its lifecycle;
+ * what the arguments mean is the policy's.
+ */
+export interface LogMessageCheckerSpec {
+  /** Names the process within a run: one per key. */
+  key: string;
+  /** The arguments to the run's runtime executable. */
+  args: readonly string[];
+}
+
+/** One answer from a checker process, or why there is none (a bound, a crash, no runtime to ask). */
+export type LogMessageCheckerReply =
+  | { ok: true; value: unknown }
+  | { ok: false; cause: string };
+
+/**
+ * What the core hands `validateLogMessage` when it can say where the message
+ * will run (issues #1334, #1349). Absent before any run: the policy then
+ * decides nothing, and the launch checks the message.
+ */
+export interface LogMessageChecker {
+  /**
+   * Ask the policy's checker on the run's runtime. Answers `ok: false` with
+   * the reason when there is no runtime of this server's to ask (an attach),
+   * when the run ended, or when the checker failed or hit a bound; never
+   * throws. The core bounds every call in time and size.
+   */
+  ask(spec: LogMessageCheckerSpec, request: unknown): Promise<LogMessageCheckerReply>;
+  /** The launch configuration the adapter receives, merged and transformed; absent for an attach. */
+  readonly launchConfig?: Readonly<Record<string, unknown>>;
+  /** Set when the message is checked for an adopted child session: the adapter's report of it. */
+  readonly child?: { readonly targetId: string; readonly configuration: Readonly<Record<string, unknown>> };
+}
+
 export interface AdapterPolicy {
   /**
    * Identifying name for diagnostics (e.g., 'default', 'js-debug')
@@ -504,13 +560,23 @@ export interface AdapterPolicy {
   toWireBreakpoint?(bp: BreakpointFields): DebugProtocol.SourceBreakpoint;
 
   /**
-   * Up-front check of a logMessage (and its optional condition) for a policy
-   * that compiles logpoints itself (issue #853): the returned text refuses
-   * set_breakpoint the way an expectedContent mismatch does, instead of the
-   * adapter reporting the syntax error only in its output stream. Undefined
-   * means the message is acceptable (or the policy does not pre-validate).
+   * The policy's check of a logMessage (and its optional condition). Called
+   * without a checker at set_breakpoint time, where only a synchronous
+   * `refused` counts: js-debug compiles logpoints itself and refuses one that
+   * does not compile, the way an expectedContent mismatch is refused, instead
+   * of the adapter reporting the error only in its output stream (issue #853).
+   * Called with a checker once the core knows where the message will run (a
+   * launch, a live set on a launched or attached run, an adopted child):
+   * debugpy evaluates each brace group as a plain expression, so the Python
+   * policy asks the program's own interpreter, sends a checked repair of a
+   * message that cannot run as written, and refuses nothing (issues #1334,
+   * #1349). Undefined means the policy has nothing to say here.
    */
-  validateLogMessage?(logMessage: string, condition?: string): string | undefined;
+  validateLogMessage?(
+    logMessage: string,
+    condition?: string,
+    checker?: LogMessageChecker
+  ): LogMessageVerdict | undefined | Promise<LogMessageVerdict | undefined>;
 
   /**
    * Static pre-launch knowledge of function-breakpoint support (issue #271

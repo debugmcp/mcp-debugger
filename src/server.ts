@@ -202,11 +202,18 @@ export class DebugMcpServer implements ToolContext {
     // A policy that compiles logpoints itself (js-debug, issue #850) checks
     // the message up front, so a syntax error is refused here — like an
     // expectedContent mismatch — instead of surfacing only in the adapter's
-    // stderr as an unbound breakpoint (issue #853).
+    // stderr as an unbound breakpoint (issue #853). Only that policy's own
+    // synchronous refusal counts here: a check that needs the program's
+    // runtime (Python, issue #1334) runs in the session layer, with the run's
+    // checker, and refuses nothing.
     const compileCheck = (): void => {
-      const problem = logMessage !== undefined ? policy.validateLogMessage?.(logMessage, condition) : undefined;
-      if (problem) {
-        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid logpoint: ${problem}`);
+      const verdict = logMessage !== undefined ? policy.validateLogMessage?.(logMessage, condition) : undefined;
+      if (verdict instanceof Promise) {
+        verdict.catch(() => undefined);
+        return;
+      }
+      if (verdict?.status === 'refused') {
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid logpoint: ${verdict.reason}`);
       }
     };
 
