@@ -13,10 +13,10 @@ const children = [0, 1].map(() => fork(join(here, 'child.js'), [], { stdio: 'inh
 let worst = 0;
 let exited = 0;
 for (const child of children) {
-  child.on('exit', (code) => {
+  child.on('exit', (code, signal) => {
     worst = Math.max(worst, code ?? 1);
     exited += 1;
-    console.log(`parent child exit ${code}`);
+    console.log(`parent child exit ${code} (${child.pid})${signal ? ` signal ${signal}` : ''}`);
     if (exited === children.length) {
       console.log(`parent done ${worst}`);
       process.exit(worst);
