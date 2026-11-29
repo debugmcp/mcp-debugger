@@ -52,6 +52,8 @@ If you use a build tool:
 
 JDI bridge spawns the JVM and connects via JDI. The adapter derives `mainClass` from the `program` field in the launch configuration and forwards `classpath`, `vmArgs`, `javaPath`, and the program `args`.
 
+The launched JVM's JDWP debug port listens only on `127.0.0.1`; the bridge connects to that same literal address. Both run on the same machine or inside the same container, so the launch port does not need to be published.
+
 Put the Java-specific keys in `start_debugging`'s `adapterLaunchConfig` — the parameter reserved for adapter-specific overrides — and leave standard DAP keys such as `stopOnEntry` in `dapLaunchArgs`. Both objects are merged into the one launch config the adapter transforms, so either container reaches the bridge; `adapterLaunchConfig` is the documented home (see [tool reference](../tool-reference.md#start_debugging)).
 
 ```text
