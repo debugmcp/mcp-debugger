@@ -32,6 +32,8 @@ describe('SessionManager child sessions (issue #1081)', () => {
       dependencies.environment = createMockEnvironment(env);
     }
     sessionManager = new SessionManager(config, dependencies);
+    // Awaited setup launches only need a running root, not the production hold.
+    (sessionManager as unknown as { launchHoldMs: number }).launchHoldMs = 1;
   }
 
   beforeEach(() => {
@@ -1253,6 +1255,8 @@ describe('SessionManager child sessions (issue #1081)', () => {
 
       it('the launch answer says it when the child was released during the launch', async () => {
         build({ DEBUG_MCP_MAX_CHILD_SESSIONS: '0' });
+        // This test drives the hold explicitly and reports a child 100 ms into it.
+        (sessionManager as unknown as { launchHoldMs: number }).launchHoldMs = 1000;
         const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
         await sessionManager.setBreakpoint(session.id, { file: '/w/child.py', line: 7 });
         const starting = sessionManager.startDebugging(session.id, 'test.py');
@@ -1341,6 +1345,8 @@ describe('SessionManager child sessions (issue #1081)', () => {
     });
 
     it('a child adopted during the launch hold is listed on the launch answer', async () => {
+      // Keep the report inside the hold; this test advances the fake clock itself.
+      (sessionManager as unknown as { launchHoldMs: number }).launchHoldMs = 1000;
       const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
       const starting = sessionManager.startDebugging(session.id, 'test.py');
       await vi.advanceTimersByTimeAsync(100);
@@ -2000,6 +2006,8 @@ describe('a child session is read under its own connection (issues #1211, #1220)
       { logDirBase: '/tmp/test-sessions', defaultDapLaunchArgs: { stopOnEntry: false, justMyCode: true } },
       dependencies
     );
+    // adoptedChild awaits this launch before reporting the child.
+    (sessionManager as unknown as { launchHoldMs: number }).launchHoldMs = 1;
     overridePolicy(sessionManager, jsLike);
     // The operations layer has a lookup of its own (see overridePolicy).
     const facade = sessionManager as unknown as { selectPolicy: (language: string) => AdapterPolicy };
@@ -2273,6 +2281,8 @@ describe('session-tree truthfulness, turn reduction & release confirmation (issu
 
   it('propagates grandchild releases up to the root session (#1150 item 5)', async () => {
     setup({ [ 'DEBUG_MCP_MAX_CHILD_SESSIONS' ]: '1' });
+    // Unlike the other tests in this group, this one awaits the root's launch.
+    (sessionManager as unknown as { launchHoldMs: number }).launchHoldMs = 1;
     const root = await sessionManager.createSession({ language: DebugLanguage.MOCK });
     await sessionManager.setBreakpoint(root.id, { file: '/w/grandchild.py', line: 5 });
     await sessionManager.startDebugging(root.id, '/w/parent.py');
