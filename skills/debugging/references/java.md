@@ -53,7 +53,7 @@ close_debug_session   {"sessionId": "<id>"}
 Start the target JVM with the JDWP agent (`suspend=y` pauses until a debugger attaches; `suspend=n` for already-running servers):
 
 ```bash
-java -agentlib:jdwp=transport=dt_socket,server=y,address=5005,suspend=y -cp . MyServer
+java -agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:5005,suspend=y -cp . MyServer
 ```
 
 ```json

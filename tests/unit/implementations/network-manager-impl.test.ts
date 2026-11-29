@@ -71,7 +71,8 @@ describe('NetworkManagerImpl', () => {
       const freePort = 12345;
       
       // Setup mock behavior
-      mockServer.listen.mockImplementation(((port: number, host: string, callback?: Function) => {
+      mockServer.listen.mockImplementation(((...args: unknown[]) => {
+        const callback = args.find((arg): arg is () => void => typeof arg === 'function');
         if (callback) {
           process.nextTick(() => callback());
         }
@@ -113,7 +114,8 @@ describe('NetworkManagerImpl', () => {
 
     it('should handle invalid address format', async () => {
       
-      mockServer.listen.mockImplementation(((port: number, host: string, callback?: Function) => {
+      mockServer.listen.mockImplementation(((...args: unknown[]) => {
+        const callback = args.find((arg): arg is () => void => typeof arg === 'function');
         if (callback) {
           process.nextTick(() => callback());
         }
@@ -135,7 +137,8 @@ describe('NetworkManagerImpl', () => {
 
     it('should handle null address', async () => {
       
-      mockServer.listen.mockImplementation(((port: number, host: string, callback?: Function) => {
+      mockServer.listen.mockImplementation(((...args: unknown[]) => {
+        const callback = args.find((arg): arg is () => void => typeof arg === 'function');
         if (callback) {
           process.nextTick(() => callback());
         }
@@ -158,7 +161,8 @@ describe('NetworkManagerImpl', () => {
     it('should clean up server resources on success', async () => {
       const freePort = 54321;
       
-      mockServer.listen.mockImplementation(((port: number, host: string, callback?: Function) => {
+      mockServer.listen.mockImplementation(((...args: unknown[]) => {
+        const callback = args.find((arg): arg is () => void => typeof arg === 'function');
         if (callback) {
           process.nextTick(() => callback());
         }
