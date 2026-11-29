@@ -45,19 +45,27 @@
  *  6. A sleep answers 'slept' at the first observation at or past its wake
  *     time and before the end, 'expired' at the end or a cancellation.
  *  7. A child never ends after its parent; the parent's expiry is the
- *     child's expiry, its cancellation the child's cancellation.
+ *     child's expiry, its cancellation the child's cancellation. A child of
+ *     a live parent is given min(cap, what its parent has left) as its
+ *     budgetMs, and every ended deadline's signal carries the reason it
+ *     ended for.
  *  8. At the end of a step that entered it, the deadline agrees with the
  *     driver's time, not merely with the last reading it took.
  *  9. At most one armed timer, and while a boundary is outstanding exactly
  *     one, due at the earliest of them.
  * 10. Once everything has ended and settled: no timer, no listener on the
  *     outside signal or on a deadline's own signal (the test's excepted), no
- *     hold.
+ *     hold; and a child disposed while its root lives holds nothing at once.
  * 11. No unhandled rejection, late errors of discarded work included.
  * 12. Outcomes are a function of the ordered trace of readings and calls: a
- *     timer firing is one more observation at its reading. The oracle is
- *     built that way, and the driver inserts early, duplicate and obsolete
- *     timer callbacks and getter reads to hold the primitive to it.
+ *     timer firing is one more observation at its reading. Checked without
+ *     the specification: every seed's script is replayed three more times,
+ *     with observations that find nothing due inserted, repeated and
+ *     removed (a getter read, an early, duplicate or obsolete timer
+ *     callback, a held()), and the outcomes after every step must be the
+ *     same as the first run's. An observation finds nothing due when the
+ *     primitive's last reading equals the driver's time and no sleep has
+ *     started since that reading.
  *
  * A clock that calls back synchronously is outside the contract, so the
  * driver's clock never does; the fixed cases cover its refusal.
@@ -158,6 +166,20 @@ function describeOutcome(outcome: Outcome): string {
   }
 }
 
+/** An outcome as text, the same across replays (values and errors by what they say, not by identity). */
+function normalOutcome(outcome: Outcome): string {
+  switch (outcome.k) {
+    case 'value':
+      return `value(${typeof outcome.v === 'string' ? outcome.v : 'object'})`;
+    case 'error':
+      return `error(${outcome.e instanceof Error ? outcome.e.message : String(outcome.e)})`;
+    case 'deadline':
+      return `deadline(${outcome.why})`;
+    default:
+      return outcome.k;
+  }
+}
+
 function sameOutcome(a: Outcome, b: Outcome): boolean {
   if (a.k !== b.k) return false;
   if (a.k === 'value' && b.k === 'value') return Object.is(a.v, b.v);
@@ -178,7 +200,7 @@ type Action =
   | { a: 'abortOutside' }
   | { a: 'settle'; pick: number; ok: boolean; value: SettleValue; by: number }
   | { a: 'settleLate'; by: number; pick: number; ok: boolean; value: SettleValue; moves: number }
-  | { a: 'fire'; which: 'armed' | 'stale'; pick: number; when: 'early' | 'onTime' | 'late'; frac: number }
+  | { a: 'fire'; which: 'armed' | 'stale'; pick: number; when: 'early' | 'onTime' | 'late'; frac: number; inserted?: true }
   | { a: 'read'; node: number; what: 'expired' | 'remaining' | 'signal' }
   | { a: 'held'; pick: number }
   | { a: 'listen'; node: number; then: Action[] };
@@ -282,6 +304,8 @@ function generateStep(r: Random, hasOutside: boolean): Action {
 interface SNode {
   readonly id: number;
   readonly end: number;
+  /** What the contract says it is given: a root its budget, a child min(cap, what a live parent has left). */
+  readonly budgetMs: number;
   ended?: EndWhy;
   readonly children: SNode[];
 }
@@ -370,7 +394,7 @@ class Spec {
 
   createRoot(budget: number, now: number): SNode {
     const end = now + budget;
-    const node: SNode = { id: this.nodes.length, end, children: [] };
+    const node: SNode = { id: this.nodes.length, end, budgetMs: Math.max(0, budget), children: [] };
     if (now >= end) node.ended = 'budget';
     this.nodes.push(node);
     return node;
@@ -380,7 +404,9 @@ class Spec {
     this.observe(now, `child() on node#${parent.id}`);
     const own = cap === undefined ? Number.POSITIVE_INFINITY : now + cap;
     const end = own >= parent.end ? parent.end : own;
-    const node: SNode = { id: this.nodes.length, end, children: [] };
+    const left = parent.end - now;
+    const budgetMs = Math.max(0, cap === undefined ? left : Math.min(cap, left));
+    const node: SNode = { id: this.nodes.length, end, budgetMs, children: [] };
     if (parent.ended !== undefined) node.ended = parent.ended === 'budget' ? 'budget' : 'cancelled';
     else if (now >= end) node.ended = 'budget';
     parent.children.push(node);
@@ -460,6 +486,11 @@ class Spec {
     return at === Number.POSITIVE_INFINITY ? undefined : at;
   }
 
+  /** The node and every node made under it. */
+  subtree(node: SNode): SNode[] {
+    return [node, ...node.children.flatMap((child) => this.subtree(child))];
+  }
+
   quiescent(): boolean {
     return this.nodes.every((node) => node.ended !== undefined) && this.ops.every((op) => op.kind !== 'request' || op.outcome.k !== 'pending');
   }
@@ -492,6 +523,8 @@ interface Timer {
   readonly at: number;
   readonly cb: () => void;
   state: 'armed' | 'cleared' | 'fired';
+  /** Fired by an observation a replay inserted: not one of the stale callbacks the script's own steps may run. */
+  byInsertion?: true;
 }
 
 interface Violation {
@@ -523,12 +556,20 @@ class Run {
   private depth = 0;
   private entered = false;
   private reads = 0;
+  /** The primitive's last reading, as the driver's clock saw it (no specification involved). */
+  private lastReading = Number.NEGATIVE_INFINITY;
+  /** A sleep was started after the last reading: the next reading may answer it. */
+  private freshSleep = false;
+  /** The node a top-level dispose step disposed, for the hold check after it. */
+  private disposedChild: DNode | undefined;
   private cleanAdmission: { op: DOp; readsAtCall: number } | undefined;
   private readonly unhandledAtStart = unhandled.length;
 
   readonly clock: MonotonicClock = {
     now: () => {
       this.reads += 1;
+      this.lastReading = this.now;
+      this.freshSleep = false;
       this.spec.read(this.now);
       return this.now;
     },
@@ -610,6 +651,7 @@ class Run {
         const spec = this.spec.sleep(node.spec, action.ms, this.now);
         const op = this.addOp('sleep', node, spec);
         this.watch(op, node.d.sleep(action.ms));
+        this.freshSleep = true;
         return;
       }
       case 'race': {
@@ -667,11 +709,16 @@ class Run {
         const spec = this.spec.child(parent.spec, action.cap, this.now);
         const d = parent.d.child(action.cap);
         this.addNode(d, spec);
+        // A child of an ended parent is born ended: what it was given is not pinned here.
+        if (parent.spec.ended === undefined && Math.abs(d.budgetMs - spec.budgetMs) > EPSILON) {
+          this.violate('P7:budgetMs', `child node#${spec.id} of node#${parent.id} (cap ${String(action.cap)}) at ${this.now}: budgetMs ${d.budgetMs}, expected ${spec.budgetMs}`, true);
+        }
         return;
       }
       case 'dispose': {
         const node = this.node(action.node);
         this.entered = true;
+        if (this.depth === 0 && node.id !== 0 && this.nodes[0].spec.ended === undefined) this.disposedChild = node;
         this.spec.dispose(node.spec, this.now);
         node.d.dispose();
         return;
@@ -701,7 +748,7 @@ class Run {
       case 'fire': {
         const pool = action.which === 'armed'
           ? this.timers.filter((t) => t.state === 'armed').sort((x, y) => x.at - y.at || x.id - y.id)
-          : this.timers.filter((t) => t.state !== 'armed');
+          : this.timers.filter((t) => t.state !== 'armed' && !t.byInsertion);
         if (pool.length === 0) return;
         const timer = pool[action.pick % pool.length];
         if (action.which === 'armed') {
@@ -709,6 +756,7 @@ class Run {
           else if (action.when === 'onTime') this.now = Math.max(this.now, timer.at);
           else if (action.when === 'late') this.now = Math.max(this.now, timer.at) + 1 + action.frac * 300;
           timer.state = 'fired';
+          if (action.inserted) timer.byInsertion = true;
         }
         this.entered = true;
         timer.cb();
@@ -781,6 +829,44 @@ class Run {
     }
   }
 
+  /** Whether an observation now would find nothing due, judged from the primitive's own readings. */
+  inert(): boolean {
+    return this.lastReading === this.now && !this.freshSleep;
+  }
+
+  /** A step that only observes: a getter read, held(), or a stale timer callback. */
+  static observes(action: Action): boolean {
+    return action.a === 'read' || action.a === 'held' || (action.a === 'fire' && action.which === 'stale');
+  }
+
+  /** One observation that finds nothing due, chosen at random among those available now. */
+  noOpObservation(r: Random): Action {
+    const kind = r.weighted([['read', 3], ['stale', 2], ['early', 2], ['held', 1]] as const);
+    if (kind === 'stale' && this.timers.some((t) => t.state !== 'armed')) {
+      return { a: 'fire', which: 'stale', pick: r.int(1000), when: 'onTime', frac: 0 };
+    }
+    const [next] = this.timers.filter((t) => t.state === 'armed').sort((x, y) => x.at - y.at || x.id - y.id);
+    if (kind === 'early' && next && next.at > this.now) {
+      return { a: 'fire', which: 'armed', pick: 0, when: 'early', frac: 0, inserted: true };
+    }
+    if (kind === 'held' && this.ops.some((op) => op.held)) return { a: 'held', pick: r.int(1000) };
+    return { a: 'read', node: r.int(1000), what: r.pick(['expired', 'remaining', 'signal'] as const) };
+  }
+
+  /** What every operation and deadline has answered, and what is armed, at this point. */
+  snapshot(): string {
+    const ops = this.ops.map((op) => `${op.id}:${normalOutcome(op.observed)}:${op.sendCalls}`).join(' ');
+    const nodes = this.nodes.map((node) => {
+      const reason: unknown = node.signal.reason;
+      return `${node.id}:${node.signal.aborted ? (reason instanceof DeadlineExpired ? reason.why : 'other') : 'live'}`;
+    }).join(' ');
+    // Due times to the model's tolerance: a timer armed again from another reading is due at the same
+    // boundary, by a sum (reading plus delay) that can differ from the first in its last digit.
+    const armed = this.timers.filter((t) => t.state === 'armed').map((t) => t.at).sort((a, b) => a - b).map((at) => at.toFixed(6)).join(',');
+    // The driver's time too: the final phase moves it to those due times.
+    return `now ${this.now.toFixed(6)} | ops ${ops} | nodes ${nodes} | armed ${armed}`;
+  }
+
   async step(action: Action): Promise<void> {
     if (this.stopped) return;
     this.trace.push(JSON.stringify(action, (_key, v: unknown) => (typeof v === 'number' && Number.isNaN(v) ? 'NaN' : v)));
@@ -802,6 +888,18 @@ class Run {
   }
 
   check(): void {
+    // P10: a child disposed while its root lives holds nothing at once.
+    const disposed = this.disposedChild;
+    this.disposedChild = undefined;
+    if (disposed) {
+      const under = new Set(this.spec.subtree(disposed.spec));
+      for (const op of this.ops) {
+        if (op.held && under.has(op.node.spec) && op.held()) {
+          this.violate('P10:hold', `request#${op.id} on node#${op.node.id} is still held after node#${disposed.id} was disposed while its root lives`, true);
+          return;
+        }
+      }
+    }
     for (const op of this.ops) {
       if (!sameOutcome(op.observed, op.spec.outcome)) {
         const why = op.spec.decidedBy ? ` (decided by ${op.spec.decidedBy})` : '';
@@ -833,6 +931,12 @@ class Run {
     }
     for (const node of this.nodes) {
       if (node.spec.ended === undefined) continue;
+      // P7: an ended deadline's signal carries the reason it ended for.
+      const reason: unknown = node.signal.reason;
+      const why = reason instanceof DeadlineExpired ? reason.why : undefined;
+      if (!node.signal.aborted || why !== node.spec.ended) {
+        this.violate('P7:reason', `node#${node.id} ended (${node.spec.ended}), but its signal is ${node.signal.aborted ? `aborted with ${String(why)}` : 'not aborted'}`, false);
+      }
       const count = getEventListeners(node.signal, 'abort').length;
       if (count !== node.testListeners) {
         this.violate('P10:listeners', `node#${node.id} has ended with ${count} abort listener(s) on its signal; the test owns ${node.testListeners}`, false);
@@ -846,10 +950,17 @@ interface Result {
   readonly header: string;
   readonly trace: readonly string[];
   readonly violations: readonly Violation[];
+  /** What everything had answered after each step of the script, then after the final phase. */
+  readonly snapshots: readonly string[];
 }
 
-async function runSeed(seed: number): Promise<Result> {
+/** How a replay changes the script's observations; `base` runs it as generated. */
+type Replay = 'base' | 'inserted' | 'repeated' | 'removed';
+
+async function runSeed(seed: number, replay: Replay = 'base'): Promise<Result> {
   const r = new Random(mulberry32(seed));
+  // The replays' own choices come from a stream of their own, so the script's stream stays aligned.
+  const extra = new Random(mulberry32(seed ^ 0x5bd1e995));
   const run = new Run();
   run.now = r.pick([0, 89.87486441736081, 1000.25]);
   const budget = r.chance(0.04) ? r.pick([0, -5]) : r.pick([50, 100, 137.5, 300, 600]);
@@ -861,8 +972,19 @@ async function runSeed(seed: number): Promise<Result> {
   run.addNode(root, rootSpec);
 
   const steps = 18 + r.int(18);
-  for (let i = 0; i < steps && !run.stopped; i++) {
-    await run.step(generateStep(r, run.outside !== undefined));
+  const script: Action[] = [];
+  for (let i = 0; i < steps; i++) script.push(generateStep(r, run.outside !== undefined));
+  const snapshots: string[] = [];
+  for (const action of script) {
+    if (run.stopped) break;
+    if (replay === 'removed' && Run.observes(action) && run.inert()) {
+      snapshots.push(run.snapshot());
+      continue;
+    }
+    await run.step(action);
+    if (replay === 'repeated' && Run.observes(action)) await run.step(action);
+    if (replay === 'inserted' && !run.stopped && run.inert() && extra.chance(0.5)) await run.step(run.noOpObservation(extra));
+    snapshots.push(run.snapshot());
   }
   // Every boundary, on time, until nothing is armed.
   for (let i = 0; i < 40 && !run.stopped; i++) {
@@ -886,7 +1008,36 @@ async function runSeed(seed: number): Promise<Result> {
       run.violate('P10:timer', 'a timer is still armed after everything ended', false);
     }
   }
-  return { seed, header, trace: run.trace, violations: run.violations };
+  snapshots.push(run.snapshot());
+  return { seed, header: replay === 'base' ? header : `${header}; the ${replay} replay`, trace: run.trace, violations: run.violations, snapshots };
+}
+
+/** P12: the replays of a seed that passed must answer exactly as it did, step for step. */
+async function replays(base: Result): Promise<Result[]> {
+  const failures: Result[] = [];
+  for (const replay of ['inserted', 'repeated', 'removed'] as const) {
+    const result = await runSeed(base.seed, replay);
+    if (result.violations.length > 0) {
+      failures.push(result);
+      continue;
+    }
+    const length = Math.max(base.snapshots.length, result.snapshots.length);
+    for (let i = 0; i < length; i++) {
+      if (base.snapshots[i] !== result.snapshots[i]) {
+        const where = i < base.snapshots.length - 1 ? `after script step ${i + 1}` : 'after the final phase';
+        failures.push({
+          ...result,
+          violations: [{
+            tag: `P12:${replay}`,
+            message: `${where} the ${replay} replay answered differently.\n    first run:  ${base.snapshots[i] ?? '(nothing)'}\n    the replay: ${result.snapshots[i] ?? '(nothing)'}`,
+            step: result.trace.length
+          }]
+        });
+        break;
+      }
+    }
+  }
+  return failures;
 }
 
 function report(failures: readonly Result[], total: number): string {
@@ -922,6 +1073,7 @@ describe('the Deadline against a model of its contract (issue #1339)', () => {
       for (let seed = FIRST_SEED; seed < FIRST_SEED + SEEDS; seed++) {
         const result = await runSeed(seed);
         if (result.violations.length > 0) failures.push(result);
+        else failures.push(...await replays(result));
       }
     } finally {
       process.off('unhandledRejection', onUnhandled);

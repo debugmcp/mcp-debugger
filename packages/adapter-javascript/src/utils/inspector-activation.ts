@@ -35,6 +35,7 @@ import {
   DeadlineExpired,
   invalidDeadlineBudget,
   isLoopbackHost,
+  type Deadline,
   type MonotonicClock
 } from '@debugmcp/shared';
 
@@ -541,7 +542,14 @@ export async function activateInspector(options: InspectorActivationOptions): Pr
   // in time and cannot tell keeps the old verdict (opened right after the
   // signal: taken as PID pid's). An inspector first seen after the deadline
   // is not verified either: no query is started for it.
-  const wait = deadline(deadlineMs, { clock: options.clock, label: `the inspector wait for PID ${pid}` });
+  // A wait that cannot be made (a clock refused at creation; only a test
+  // supplies a clock) is a failure after the signal like any other.
+  let wait: Deadline;
+  try {
+    wait = deadline(deadlineMs, { clock: options.clock, label: `the inspector wait for PID ${pid}` });
+  } catch (err) {
+    throw signalled(err instanceof Error ? err.message : String(err));
+  }
   let unverified: InspectorTarget[] | undefined;
   const noneAppeared = (): SignalledActivationError =>
     signalled(`none appeared on ${where} within ${wait.budgetMs} ms` + (lastTransient ? ` (last probe: ${lastTransient})` : ''));
@@ -556,10 +564,17 @@ export async function activateInspector(options: InspectorActivationOptions): Pr
       ? Promise.reject(wait.signal.reason as DeadlineExpired)
       : wait.race(pidOf(target, DEFAULT_PID_QUERY_TIMEOUT_MS, wait.signal)))
   };
-  const attempt = async (remainingMs: number, abandoned: AbortSignal): Promise<InspectorActivationResult | undefined> => {
+  const attempt = async (
+    remainingMs: number,
+    abandoned: AbortSignal,
+    held: () => boolean
+  ): Promise<InspectorActivationResult | undefined> => {
     unverified = undefined;
     const probe = await listTargets(host, port, Math.min(DEFAULT_PROBE_TIMEOUT_MS, remainingMs), abandoned);
-    if (abandoned.aborted) return undefined;
+    // Whether this answer is still wanted is the deadline's to say, on its
+    // clock: the abandonment signal learns of the backstop only when the
+    // deadline next reads the clock, which may not have happened yet.
+    if (!held()) return undefined;
     if (probe.status === 'inspector') unverified = probe.targets;
     const result = await classify(probe, true, ownership);
     unverified = undefined;

@@ -473,7 +473,11 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('does not move the inspection anchor to a sibling whose stack arrives after the grace', async () => {
+  it('a sibling stack that would answer only after the grace is cut off at the backstop: the read answers by then, and nothing is left pending', async () => {
+    // (A stackTrace answer never moves the inspection anchor by itself, and
+    // the read has answered before this one arrives: what this case pins is
+    // that the scan's unwind is bounded by the window, and its late answer
+    // dropped. The anchor after the window is pinned by the case above.)
     answer = (cmd, now) => {
       if (cmd.dapCommand === 'threads') return { body: { threads: [{ id: 1, name: 'main' }, { id: 2, name: 'worker' }] } };
       if (cmd.dapArgs?.threadId === 1) return { body: { stackFrames: [] } };
@@ -487,7 +491,6 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
     expect(result!.note).toMatch(boundNote);
     // The late answer reaches the manager after the call answered; it is dropped.
     await vi.advanceTimersByTimeAsync(1000);
-    expect(root.getCurrentThreadId()).toBe(1);
     expect(pending()).toBe(0);
   });
 

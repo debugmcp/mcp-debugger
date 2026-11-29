@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { getEventListeners } from 'node:events';
-import { deadline, DeadlineExpired, type Deadline, type MonotonicClock } from '@debugmcp/shared';
+import { deadline, DeadlineExpired, type Deadline, type DeadlineSend, type MonotonicClock } from '@debugmcp/shared';
 
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown): void => {
@@ -215,28 +215,21 @@ describe('orderings the timers no longer decide', () => {
     d.dispose();
   });
 
-  it('at the nominal deadline, sleeps and races leave no listener on the signal', async () => {
+  it('at the nominal deadline, sleeps and races end and the deadline keeps nothing of them', async () => {
     const h = handClock();
     const d = deadline(100, { clock: h.clock });
     const signal = d.signal;
+    const kept = d as unknown as { sleeps: Set<unknown>; races: Set<unknown> };
     const s = d.sleep(1000);
     const r = d.race(never()).catch((error: unknown) => error);
+    expect({ sleeps: kept.sleeps.size, races: kept.races.size }).toEqual({ sleeps: 1, races: 1 });
     h.fireNext(100);
     expect(await s).toBe('expired');
     expect(await r).toBeInstanceOf(DeadlineExpired);
+    expect({ sleeps: kept.sleeps.size, races: kept.races.size }).toEqual({ sleeps: 0, races: 0 });
     expect(getEventListeners(signal, 'abort')).toHaveLength(0);
   });
 
-  it('the listener on an outside signal is gone once that signal aborts', async () => {
-    const outside = new AbortController();
-    const h = handClock();
-    const d = deadline(100, { clock: h.clock, parent: outside.signal });
-    const r = d.request(never).catch((error: unknown) => error);
-    outside.abort();
-    expect(await r).toBeInstanceOf(DeadlineExpired);
-    expect(getEventListeners(outside.signal, 'abort')).toHaveLength(0);
-    expect(h.armed()).toEqual([]);
-  });
 });
 
 describe('a clock that calls back from inside setTimeout is refused at creation', () => {
@@ -680,5 +673,40 @@ describe('a caller\'s values and late answers', () => {
       process.off('unhandledRejection', onReported);
     }
     expect(reported).toEqual([]);
+  });
+});
+
+describe('what deadline() refuses before it makes anything', () => {
+  it.each([undefined, Number.NaN, Number.POSITIVE_INFINITY])('a budget of %s under a Deadline parent is the RangeError deadline(n) gives, not an uncapped child', (budget) => {
+    const h = handClock();
+    const parent = deadline(100, { clock: h.clock });
+    const kept = parent as unknown as { children: Set<unknown> };
+    expect(() => deadline(budget as unknown as number, { parent })).toThrow(RangeError);
+    expect(() => deadline(budget as unknown as number)).toThrow(RangeError);
+    expect(kept.children.size).toBe(0);
+    parent.dispose();
+  });
+
+  it('a child() with an explicit undefined cap is a child with no cap of its own, as child() is', () => {
+    const h = handClock();
+    const parent = deadline(100, { clock: h.clock });
+    h.set(30);
+    expect([parent.child(undefined).budgetMs, parent.child().budgetMs]).toEqual([70, 70]);
+    parent.dispose();
+  });
+
+  it('a parent that is neither a Deadline nor an AbortSignal is a TypeError, before any timer is armed', () => {
+    const h = handClock();
+    expect(() => deadline(100, { clock: h.clock, parent: {} as unknown as AbortSignal })).toThrow(TypeError);
+    expect(() => deadline(100, { clock: h.clock, parent: { addEventListener: () => {} } as unknown as AbortSignal })).toThrow(TypeError);
+    expect(h.armed()).toEqual([]);
+  });
+
+  it('the type a send has is exported where Deadline is', async () => {
+    const h = handClock();
+    const d = deadline(100, { clock: h.clock });
+    const send: DeadlineSend<string> = (timeoutMs) => Promise.resolve(`given ${timeoutMs} ms`);
+    expect(await d.request(send)).toBe('given 100 ms');
+    d.dispose();
   });
 });

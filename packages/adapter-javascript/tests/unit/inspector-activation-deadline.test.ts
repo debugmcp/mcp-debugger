@@ -113,11 +113,14 @@ describe('activateInspector keeps its wait after the signal (issue #1339)', () =
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('a probe that keeps only its abort signal is cut off at the window plus the grace', async () => {
+  it('a probe that keeps only its abort signal is abandoned at the backstop, told so by its signal, and the wait answers there', async () => {
     vi.useFakeTimers();
     const signals: AbortSignal[] = [];
-    // It answers only when abandoned, and then with an inspector: a late
-    // answer the wait must not act on (no ownership query is started for it).
+    // It answers only when abandoned, and then with an inspector. The wait
+    // has answered by then (its backstop's rejection reaches the caller
+    // before the probe's answer does), so no ownership query can start; the
+    // attempt's own check of a late answer is pinned by the case where the
+    // answer comes before any timer has run, below.
     const signalOnly: ListTargets = (_h, _p, _timeoutMs, signal) => {
       if (signal) signals.push(signal);
       return new Promise((resolve) => {
@@ -136,6 +139,80 @@ describe('activateInspector keeps its wait after the signal (issue #1339)', () =
     expect(signals.at(-1)!.aborted).toBe(true);
     expect(pidOf).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  /** A clock the test moves by hand; its timers run only when the test runs them. */
+  function handClock() {
+    let now = 0;
+    let seq = 0;
+    const timers = new Map<number, { at: number; cb: () => void }>();
+    return {
+      clock: {
+        now: () => now,
+        setTimeout: (cb: () => void, ms: number) => {
+          timers.set(++seq, { at: now + ms, cb });
+          return seq;
+        },
+        clearTimeout: (handle: unknown) => {
+          timers.delete(handle as number);
+        }
+      },
+      set: (t: number): void => {
+        now = t;
+      },
+      fireNext: (): void => {
+        const [next] = [...timers.entries()].sort((a, b) => a[1].at - b[1].at);
+        timers.delete(next[0]);
+        now = Math.max(now, next[1].at);
+        next[1].cb();
+      }
+    };
+  }
+
+  const microtasks = async (): Promise<void> => {
+    for (let i = 0; i < 50; i++) await Promise.resolve();
+  };
+
+  it.each(['other', 'inspector'] as const)('a probe that answers (%s) past the backstop before any timer has run is not acted on: none appeared, and the last probe named is the last in time', async (status) => {
+    const h = handClock();
+    let probes = 0;
+    let answerLate!: (probe: InspectorProbe) => void;
+    const after: ListTargets = () => {
+      probes += 1;
+      if (probes === 1) return Promise.resolve({ status: 'other', detail: 'the probe in time' });
+      return new Promise<InspectorProbe>((resolve) => { answerLate = resolve; });
+    };
+    const pidOf = vi.fn(async () => undefined);
+    const outcome: { done?: boolean; error?: Error } = {};
+    void activateInspector(options(after, { clock: h.clock, deadlineMs: 400, pollMs: 100, pidOf: pidOf as InspectorActivationOptions['pidOf'] })).then(
+      () => { outcome.done = true; },
+      (error: Error) => { outcome.done = true; outcome.error = error; }
+    );
+    await microtasks();
+    // The poll interval ends: the second probe goes out and stays out.
+    h.fireNext();
+    await microtasks();
+    expect(probes).toBe(2);
+    // Past the window and its grace, with no timer run, the probe answers.
+    h.set(400 + GRACE_MS + 50);
+    answerLate(status === 'other' ? { status: 'other', detail: 'the probe too late' } : inspector('late.js'));
+    await microtasks();
+
+    expect(outcome.done).toBe(true);
+    expect(outcome.error).toBeInstanceOf(SignalledActivationError);
+    expect(outcome.error!.message).toMatch(/none appeared on 127\.0\.0\.1:9229 within 400 ms \(last probe: the probe in time\)/);
+    expect(pidOf).not.toHaveBeenCalled();
+  });
+
+  it('a wait that cannot be made after the signal is a failure that says the signal was sent', async () => {
+    // A clock that calls back from inside setTimeout is refused at creation.
+    const inline = { now: () => 0, setTimeout: (cb: () => void) => { cb(); return 1; }, clearTimeout: () => {} };
+    const signal = vi.fn();
+    const error = await activateInspector(options(() => Promise.resolve(closed), { clock: inline, signal })).then(() => undefined, (e: unknown) => e);
+
+    expect(signal).toHaveBeenCalledWith(4242);
+    expect(error).toBeInstanceOf(SignalledActivationError);
+    expect((error as Error).message).toMatch(/^JavaScript attach: PID 4242 was signalled to open its inspector, but deadline: the clock called back from inside setTimeout/);
   });
 
   it('an ownership query the window cuts off is a failure that says the owner could not be verified, never "ours"', async () => {

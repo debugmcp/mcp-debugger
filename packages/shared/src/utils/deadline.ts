@@ -108,8 +108,18 @@
  * TypeError from `deadline()` that leaves no timer armed and no listener
  * behind (a root born ended arms nothing, so it is not checked). A clock
  * that turns synchronous later is outside the contract. A clock's `now`,
- * `setTimeout` and `clearTimeout` must not call into a deadline they serve;
- * what happens if one does is not defined.
+ * `setTimeout` and `clearTimeout` must not call into a deadline they serve,
+ * and must have no effect on what a deadline reads: an outside signal
+ * aborted from inside one of them is seen at the deadline's next reading,
+ * not before. What happens if a clock breaks either is not defined. These
+ * rules are for test clocks: only a test supplies a clock (the inspector
+ * wait passes on its `options.clock`, which its one shipped caller never
+ * sets), so shipped code runs on `systemClock`.
+ *
+ * The callers' contract: what `race` is given and what `send` returns are
+ * promises, or thenables, whose `then` neither throws nor calls into the
+ * deadline. One that does is outside the contract: a `then` that throws
+ * where the deadline attaches its handlers leaves the request held.
  *
  * Details the contract settles:
  *
@@ -117,7 +127,11 @@
  *   `deadline(n)`, `deadline(n, { parent })` and `child(n)` alike: a number
  *   that is not finite, or that exceeds the largest timer delay (2^31 - 1
  *   ms), is a RangeError; zero or less makes a deadline that is born
- *   expired. Only an omitted cap, `child()`, means no cap of its own.
+ *   expired. Only an omitted cap, `child()`, means no cap of its own;
+ *   `child(undefined)` is that same call (an explicit `undefined` cannot be
+ *   told from an omitted argument), while `deadline(undefined, { parent })`
+ *   is a RangeError, as `deadline(undefined)` is. A parent that is neither a
+ *   Deadline nor an AbortSignal is a TypeError, before anything is armed.
  *   `invalidDeadlineBudget()` states the rule, so a caller can refuse a bad
  *   bound before it does anything the deadline would have had to cover.
  * - `expired`, `signal.aborted` and `remaining() === 0` agree when read from
@@ -227,7 +241,11 @@ function describeEnd(why: DeadlineEnd, budgetMs: number, label: string | undefin
  * now would still be accepted (false once the request is abandoned; asking
  * past the backstop abandons it then and there). Inside `send` itself, and
  * inside any callback the deadline invoked, `abandoned` is delivered only
- * once that callback has returned: ask `held()` there.
+ * once that callback has returned: ask `held()` there. And code that decides
+ * whether to act on an answer asks `held()` after it awaits, too: a kept
+ * `abandoned` learns of the backstop only when the deadline next reads the
+ * clock. What `send` returns is a promise, or a thenable whose `then`
+ * neither throws nor calls into the deadline (the callers' contract).
  */
 export type DeadlineSend<T> = (timeoutMs: number, abandoned: AbortSignal, held: () => boolean) => Promise<T>;
 
@@ -251,7 +269,9 @@ export interface Deadline extends Disposable {
   /**
    * For a wait on something this deadline did not start: settles with `work`,
    * or rejects with a DeadlineExpired at the nominal deadline. A late result
-   * is swallowed, a late rejection included.
+   * is swallowed, a late rejection included. `work` is a promise, or a
+   * thenable whose `then` neither throws nor calls into the deadline (the
+   * callers' contract).
    */
   race<T>(work: Promise<T>): Promise<T>;
   /**
@@ -716,8 +736,20 @@ function createRoot(budgetMs: number, clock: MonotonicClock, label: string | und
  */
 export function deadline(budgetMs: number, opts: DeadlineOptions = {}): Deadline {
   const { parent, clock, label } = opts;
+  // The one rule, here too: `child()` takes an undefined cap as none of its own.
+  const invalid = invalidDeadlineBudget(budgetMs);
+  if (invalid) {
+    throw new RangeError(`deadline: ${invalid}`);
+  }
   if (parent !== undefined && typeof (parent as Deadline).child === 'function') {
     return (parent as Deadline).child(budgetMs, label);
+  }
+  // Refused before anything is armed: a root listens to its outside signal.
+  if (parent !== undefined && (
+    typeof (parent as AbortSignal).addEventListener !== 'function' ||
+    typeof (parent as AbortSignal).removeEventListener !== 'function'
+  )) {
+    throw new TypeError('deadline: the parent must be a Deadline or an AbortSignal');
   }
   return createRoot(budgetMs, clock ?? systemClock, label, parent as AbortSignal | undefined);
 }

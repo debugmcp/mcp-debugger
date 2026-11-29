@@ -137,14 +137,16 @@ describe('the nominal deadline', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('race settles with its work inside the deadline, and leaves no listener on its signal', async () => {
+  it('race settles with its work inside the deadline, and the deadline keeps nothing of it', async () => {
     const d = deadline(500);
     const work = deferred<number>();
     const r = watch(d.race(work.promise));
+    expect(keptOf(d).races).toBe(1);
     work.resolve(7);
     await vi.advanceTimersByTimeAsync(0);
 
     expect(r).toMatchObject({ state: 'resolved', value: 7 });
+    expect(keptOf(d).races).toBe(0);
     expect(getEventListeners(d.signal, 'abort')).toHaveLength(0);
     d.dispose();
   });
@@ -680,6 +682,11 @@ function handClock(start = 0): {
 }
 
 const holdsOf = (d: Deadline): number => (d as unknown as { holds: Set<unknown> }).holds.size;
+/** What a deadline still keeps of its sleeps and races: nothing, once each has answered. */
+const keptOf = (d: Deadline): { sleeps: number; races: number } => {
+  const kept = d as unknown as { sleeps: Set<unknown>; races: Set<unknown> };
+  return { sleeps: kept.sleeps.size, races: kept.races.size };
+};
 const settleSoon = async (): Promise<void> => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
 
 describe('the clock is the only authority: one reading per decision', () => {
@@ -726,16 +733,21 @@ describe('the clock is the only authority: one reading per decision', () => {
     expect(c.timers.size).toBe(0);
   });
 
-  it.each([1, 2, 3])('sleep and race: crossing at read %d settle them and leave no timer', async (k) => {
+  it.each([1, 2, 3])('sleep and race: crossing at read %d settles them as expired, on that reading, and leaves no timer', async (k) => {
     const c = crossing(k);
     const d = deadline(100, { clock: c.clock });
     c.arm();
     const s = watch(d.sleep(50));
     const r = watch(d.race(new Promise(() => {})));
+    await settleSoon();
+    // At the first or second reading (the sleep's or the race's own), the
+    // crossing has ended them before anything else is called.
+    if (k < 3) expect({ s: s.state, r: r.state }).toEqual({ s: 'resolved', r: 'rejected' });
     d.dispose();
     await settleSoon();
-    expect(s.state).toBe('resolved');
-    expect(r.state).toBe('rejected');
+    // At the third, the dispose's own reading: the end it saw comes first.
+    expect(s).toMatchObject({ state: 'resolved', value: 'expired' });
+    expect((r.error as DeadlineExpired).why).toBe('budget');
     expect(c.timers.size).toBe(0);
   });
 
@@ -941,19 +953,21 @@ describe('promises that had no test of their own', () => {
     d.dispose();
   });
 
-  it('a sleep that ends first leaves no abort listener', async () => {
+  it('a sleep that ends first: the deadline keeps nothing of it', async () => {
     const d = deadline(1000);
     expect(await watchAsync(d.sleep(0))).toBe('slept');
+    expect(keptOf(d).sleeps).toBe(0);
     expect(getEventListeners(d.signal, 'abort')).toHaveLength(0);
     d.dispose();
   });
 
-  it('a race whose work rejects first leaves no abort listener', async () => {
+  it('a race whose work rejects first: the deadline keeps nothing of it', async () => {
     const d = deadline(1000);
     const r = watch(d.race(Promise.reject(new Error('refused'))));
     await vi.advanceTimersByTimeAsync(0);
     expect(r.state).toBe('rejected');
     expect((r.error as Error).message).toBe('refused');
+    expect(keptOf(d).races).toBe(0);
     expect(getEventListeners(d.signal, 'abort')).toHaveLength(0);
     d.dispose();
   });
