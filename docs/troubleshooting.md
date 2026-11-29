@@ -354,7 +354,7 @@ default, or a `sessions/` directory beside your `--log-file` when you set one:
   dap-trace-<sessionId>.ndjson   # only with DAP_TRACE=1
 ```
 
-Some debug engines drop their own logs into that same run directory.
+Some debug engines drop their own logs into that same run directory. Python's debugpy does not write its `debugpy.*.log` files by default: to turn them on for launched sessions, set `DEBUGPY_LOG_DIR` to a directory in the server's environment. Setting `DEBUGPY_LOG_DIR` also turns pydevd's debug log on inside the debugged program, which slows the program and should be left off unless you are diagnosing debugpy itself (issues #1264, #1384).
 
 The proxy log follows the server's `--log-level` / `DEBUG_MCP_LOG_LEVEL`, so raise it to
 `debug` before reproducing. The server logs the resolved base directory at startup
