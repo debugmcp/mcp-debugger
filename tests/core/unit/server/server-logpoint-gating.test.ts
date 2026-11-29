@@ -191,6 +191,31 @@ describe('set_breakpoint logMessage gating', () => {
     expect(mockSessionManager.setBreakpoint).toHaveBeenCalledTimes(2);
   });
 
+  it('neither waits for nor leaks a promised verdict: a promised refusal refuses nothing, a promise that rejects is not an unhandled rejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      mockSessionManager.getSessionPolicy.mockReturnValue({
+        name: 'python',
+        supportsLogPoints: true,
+        validateLogMessage: (logMessage: string) => logMessage === 'refused'
+          ? Promise.resolve({ status: 'refused', reason: 'a promised refusal' })
+          : Promise.reject(new Error('the check failed'))
+      });
+      const refused = await callSetBreakpoint({ logMessage: 'refused' });
+      expect(JSON.parse(refused.content[0].text).success).toBe(true);
+      const rejected = await callSetBreakpoint({ logMessage: 'rejects' });
+      expect(JSON.parse(rejected.content[0].text).success).toBe(true);
+      // An unhandled rejection is reported after the microtasks of the turn it happened in.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
   it('applies no gating when logMessage is absent', async () => {
     mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'java', supportsLogPoints: false });
     mockSessionManager.setBreakpoint.mockResolvedValue({

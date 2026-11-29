@@ -73,11 +73,21 @@ describe('a verdict on a stored logpoint', () => {
 describe('checking a set of records', () => {
   const policy = (verdict: (m: string) => LogMessageVerdict | undefined) => ({ validateLogMessage: async (m: string) => verdict(m) });
 
-  it('stores nothing when the run ended while the policy was asked', async () => {
+  it("keeps no verdict of a run that ended while the policy was asked: a record without one says so, one a newer run checked keeps that run's", async () => {
     const bp = record();
-    await checkLogpoints(policy(() => REWRITE), [bp], { ask: async () => ({ ok: false, cause: 'x' }) }, () => false, () => true);
+    const newer = record({ id: 'newer' });
+    const newerVerdict: LogMessageVerdict = { status: 'runs' };
+    const asked = checkLogpoints(policy(() => REWRITE), [bp, newer], { ask: async () => ({ ok: false, cause: 'x' }) }, () => false, () => true);
+    // While this run's check was out, a newer run's check gave this record its verdict.
+    newer.logMessageVerdict = newerVerdict;
+    await asked;
     expect(bp.wireLogMessage).toBeUndefined();
-    expect(bp.logMessageVerdict).toBeUndefined();
+    expect(bp.logMessageVerdict).toEqual({
+      status: 'unchecked',
+      note: 'Not checked (the run it was checked on ended while it was being checked); sent as written.'
+    });
+    expect(newer.wireLogMessage).toBeUndefined();
+    expect(newer.logMessageVerdict).toBe(newerVerdict);
   });
 
   it('stores nothing on a record that left the store meanwhile', async () => {

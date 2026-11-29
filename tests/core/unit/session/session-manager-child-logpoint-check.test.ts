@@ -69,7 +69,22 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
     return { rootId, child, view, seen };
   }
 
-  it("clears the inherited wire when the child's interpreter cannot be established: the child gets the message as written", async () => {
+  it("sends a child the message as written, not the parent's wire, when the child's policy has no check of its own", async () => {
+    // No override: the mock policy has no validateLogMessage, so nothing checks the child, and only
+    // the adoption's clearing of the copy stands between the parent's wire and the child.
+    const rootId = await startRoot();
+    dependencies.mockProxyManager.simulateEvent('child-reported', report('r1'));
+    await vi.runAllTimersAsync();
+    const childId = sessionManager.getAllSessions().find((s) => s.parentSessionId === rootId)!.id;
+    expect(dependencies.mockProxyManager.childViews.get(childId)?.adoptCalls[0].breakpoints).toEqual([
+      expect.objectContaining({ line: 7, logMessage: '{x!r}' })
+    ]);
+    const [record] = sessionManager.getSession(childId)!.breakpoints.values();
+    expect(record.wireLogMessage).toBeUndefined();
+    expect(record.logMessageVerdict).toBeUndefined();
+  });
+
+  it("replaces the inherited verdict with the child's own when its interpreter cannot be established: the child gets the message as written", async () => {
     const unchecked: LogMessageVerdict = { status: 'unchecked', note: "Not checked (the child's executable could not be looked up); sent as written." };
     const { child, view, rootId } = await adoptWith(async () => unchecked);
 
@@ -167,6 +182,50 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
     await vi.runAllTimersAsync();
     expect(checkers.currentGeneration(rootId)).toBeUndefined();
     expect(checkers.endedBecause(rootId)).toBe('the program and every child process it started have ended');
+  });
+
+  it("says why a child's logpoint is not checked when the tree's run ends while the child is being adopted", async () => {
+    const rootId = await startRoot();
+    let answer: (verdict: LogMessageVerdict) => void = () => undefined;
+    overridePolicy(sessionManager, {
+      validateLogMessage: () => new Promise<LogMessageVerdict>((resolve) => { answer = resolve; })
+    });
+    dependencies.mockProxyManager.simulateEvent('child-reported', report('r1'));
+    await vi.advanceTimersByTimeAsync(0);
+    // The check is under way; the run ends before it answers.
+    await checkersOf(sessionManager).endRun(rootId, 'the run ended in this test');
+    answer(ROOT_VERDICT);
+    await vi.runAllTimersAsync();
+    const childId = sessionManager.getAllSessions().find((s) => s.parentSessionId === rootId)!.id;
+    const [record] = sessionManager.getSession(childId)!.breakpoints.values();
+    expect(record.wireLogMessage).toBeUndefined();
+    expect(record.logMessageVerdict).toEqual({
+      status: 'unchecked',
+      note: 'Not checked (the run it was checked on ended while it was being checked); sent as written.'
+    });
+    expect(dependencies.mockProxyManager.childViews.get(childId)?.adoptCalls[0].breakpoints).toEqual([
+      expect.objectContaining({ logMessage: '{x!r}' })
+    ]);
+  });
+
+  it('answers the close of the last live child of an ended root only once the tree\'s checkers have stopped', async () => {
+    const { rootId, child } = await adoptWith(async () => ROOT_VERDICT);
+    dependencies.mockProxyManager.simulateEvent('terminated');
+    await vi.runAllTimersAsync();
+    expect(sessionManager.getSession(rootId)!.state).toBe('stopped');
+    // A checker of the tree still stopping (its grace not over): the child's close must wait for it.
+    let stopped: () => void = () => undefined;
+    const stopping = new Promise<void>((resolve) => { stopped = resolve; });
+    (checkersOf(sessionManager) as unknown as { track(id: string, stop: Promise<void>): Promise<void> }).track(rootId, stopping);
+    let closed = false;
+    const closing = sessionManager.closeSession(child!.id).then(() => { closed = true; });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(closed).toBe(false);
+    stopped();
+    await closing;
+    expect(closed).toBe(true);
+    // And the close ended the tree's run: the root had ended, and its last live child is gone.
+    expect(checkersOf(sessionManager).currentGeneration(rootId)).toBeUndefined();
   });
 
   it("says why a logpoint set on a child whose report was not kept is not checked", async () => {

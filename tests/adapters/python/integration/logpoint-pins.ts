@@ -20,6 +20,11 @@
  *   does) whose minor version has no pins is a failure: it was named to be
  *   checked. The machine's default interpreter without pins skips the pin
  *   tests, with a reason naming its version, and still runs the properties.
+ * - A row whose recorded lines depend on the platform rather than the text
+ *   carries `linesDependOn` with the reason (gm-9: how deep the compiler can
+ *   go at the hit is the C stack's, so 3.12 and 3.13 log a RecursionError on
+ *   Windows and the sum on Linux). Its verdict and wire are pinned, its lines
+ *   are not recorded or compared, and the properties hold it as any row.
  * - MCP_LOGPOINT_RECORD=1 records pins instead of comparing them, for the
  *   interpreters named: the corpus test writes the verdicts and the emulated
  *   logs, the live test the live lines. Then run the same files without it.

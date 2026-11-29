@@ -406,6 +406,54 @@ describe('LogMessageCheckers', () => {
     }
   });
 
+  it("sends no question whose budget is up by the clock when its turn comes, though the budget's timer has not run yet", async () => {
+    vi.useFakeTimers();
+    try {
+      // A checker that answers only when told to: the answer arrives as I/O would, between timers.
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const fake = Object.assign(new EventEmitter(), {
+        pid: 424243, exitCode: null, signalCode: null, stdin, stdout, stderr: new PassThrough(),
+        kill: () => { fake.emit('exit', null, 'SIGKILL'); return true; }
+      });
+      const received: unknown[] = [];
+      stdin.on('data', (chunk: Buffer) => {
+        for (const line of String(chunk).split('\n').filter(Boolean)) received.push(JSON.parse(line));
+      });
+      stdin.on('finish', () => fake.emit('exit', 0, null));
+      const answer = (): void => { stdout.write('{"ok":1}\n'); };
+      const microtasks = async (): Promise<void> => {
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+      };
+      const checkers = new LogMessageCheckers({
+        logger: createMockLogger(), watch: () => () => undefined, runEnded: () => false,
+        spawn: () => fake as unknown as ChildProcess, bounds: { ...FAST, requestMs: 800 }
+      });
+      checkers.beginRun('s1', { runtime: NODE });
+      const warm = checkers.checkerFor('s1')!.ask(spec('echo'), { q: 0 });
+      await microtasks();
+      answer();
+      expect(await warm).toEqual({ ok: true, value: { ok: 1 } });
+      const first = checkers.checkerFor('s1')!.ask(spec('echo'), { q: 1 });
+      await microtasks();
+      const second = checkers.checkerFor('s1')!.ask(spec('echo'), { q: 2 });
+      // The clock passes the second check's 800 ms; no timer has run. Then the first answer is read.
+      vi.setSystemTime(Date.now() + 900);
+      answer();
+      expect(await first).toEqual({ ok: true, value: { ok: 1 } });
+      await microtasks();
+      // The second question never reached the process.
+      expect(received).toEqual([{ q: 0 }, { q: 1 }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await second).toEqual({ ok: false, cause: 'the checker did not answer within 800 ms of the check' });
+      const closing = checkers.closeAll();
+      await vi.advanceTimersByTimeAsync(2000);
+      await closing;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives a check one budget for all its questions (a child's two)", async () => {
     vi.useFakeTimers();
     try {

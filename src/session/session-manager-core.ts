@@ -1529,8 +1529,15 @@ export abstract class SessionManagerCore extends EventEmitter {
     // and a wait on an ancestor's tree sees one descendant fewer (issue #1081).
     this.notifySessionStateListeners(sessionId);
     this.sessionStateListeners.delete(sessionId);
+    const treeRootId = session.parentSessionId ? this.rootOf(session).id : undefined;
     this.notifySubtreeListeners(session);
     this.subtreeListeners.delete(sessionId);
+    if (treeRootId !== undefined) {
+      // The last live descendant of a root that has ended ends the tree's run
+      // with this removal (the notification above): its checker stops before
+      // this close answers, as a root's close waits for its own (issue #1334).
+      await this.logMessageCheckers.settled(treeRootId);
+    }
     if (session.parentSessionId) {
       // A child's view reports the shared worker's pid, which legitimately
       // lives on (issue #1081); the leak probe is the root's. Its end may

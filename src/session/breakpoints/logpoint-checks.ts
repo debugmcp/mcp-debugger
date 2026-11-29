@@ -84,6 +84,14 @@ export async function checkLogpoints(
   const logpoints = records.filter((bp): bp is Breakpoint & { logMessage: string } => bp.logMessage !== undefined);
   const verdicts = await Promise.all(logpoints.map((bp) => verdictFor(policy, bp.logMessage, bp.condition, checker)));
   if (!isCurrent()) {
+    // The run ended while it checked: its verdicts are not kept, and a record
+    // the check had cleared says so rather than nothing. One that holds a
+    // verdict already got it from a newer run's check, which stands.
+    for (const bp of logpoints) {
+      if (isStored(bp) && bp.logMessageVerdict === undefined) {
+        applyLogMessageVerdict(bp, RUN_CHANGED_VERDICT);
+      }
+    }
     return;
   }
   logpoints.forEach((bp, index) => {

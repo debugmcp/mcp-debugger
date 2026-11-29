@@ -133,3 +133,33 @@ def generate(count, seed, conv, all=False):
             continue
         found.append(msg)
     return found
+
+
+# Groups of every kind the check treats differently, and %-texts, for messages of two and three
+# groups (the second review of stage 1: the sets above are one group each, and a rewrite's
+# validation is about how groups and the template line up). Kinds: runs as is, fails alone and
+# has an f-string form, holds two elements, starred, assigns, a display, a comment, a nested
+# f-string, its own %.
+MIXED_GROUPS = ["{x}", "{x!r}", "{total:.2f}", "{1, 2}", "{n, x}", "{*items}", "{x=}", "{y:=7}",
+                "{(y := 7)}", "{d['a:b']}", "{ {a, b} }", "{f'{x}'}", "{x # c\n}", "{lambda v: v}",
+                "{[i * 2 for i in items]}", "{'%s' % x}"]
+MIXED_TEXTS = ["", " ", "%d ", "%s ", "%% ", "100% ", "%r ", "%5d ", "%(k)s ", "%*s "]
+
+
+def mixed():
+    """Every ordered pair of distinct groups after each text and between them, and every ordered
+    triple of the first ten after the first four texts: 7,680 messages."""
+    out = []
+    for t in MIXED_TEXTS:
+        for g1 in MIXED_GROUPS:
+            for g2 in MIXED_GROUPS:
+                if g1 != g2:
+                    out += [t + g1 + " " + g2, g1 + " " + t + g2]
+    head = MIXED_GROUPS[:10]
+    for t in MIXED_TEXTS[:4]:
+        for g1 in head:
+            for g2 in head:
+                for g3 in head:
+                    if len({g1, g2, g3}) == 3:
+                        out.append(t + g1 + g2 + g3)
+    return out

@@ -2459,39 +2459,16 @@
    "id": "gm-9",
    "src": "Gemini CE9 / C2",
    "msg": "DEEP3000",
+   "linesDependOn": "how deep the compiler can go at the hit. On 3.12 and 3.13 the budget is the C stack's (Py_C_RECURSION_LIMIT, set per platform and build, less the depth already in use): Linux compiles the 3,000 nested additions and logs 3000, Windows raises RecursionError. On 3.11 it is sys.getrecursionlimit() less the frames in use, a setting of the program. None of it is the text's or the minor version's: the row's verdict (not checked: longer than the message bound) is pinned, its lines are not, and the properties hold it as any row",
    "expect": {
     "3.11": {
-     "status": "unchecked",
-     "envs": {
-      "A": {
-       "asWritten": "maximum recursion depth exceeded during compilation"
-      },
-      "B": {
-       "asWritten": "maximum recursion depth exceeded during compilation"
-      }
-     }
+     "status": "unchecked"
     },
     "3.12": {
-     "status": "unchecked",
-     "envs": {
-      "A": {
-       "asWritten": "maximum recursion depth exceeded during compilation"
-      },
-      "B": {
-       "asWritten": "maximum recursion depth exceeded during compilation"
-      }
-     }
+     "status": "unchecked"
     },
     "3.13": {
-     "status": "unchecked",
-     "envs": {
-      "A": {
-       "asWritten": "maximum recursion depth exceeded during compilation"
-      },
-      "B": {
-       "asWritten": "maximum recursion depth exceeded during compilation"
-      }
-     }
+     "status": "unchecked"
     }
    }
   },

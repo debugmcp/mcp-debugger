@@ -60,7 +60,8 @@ failure is declined ("unchecked"), never a verdict. (Read in the 3.11, 3.12 and 
                          compiler or tokenizer emits becomes a SyntaxError (Python/compile.c
                          compiler_warn; Parser/tokenizer.c, 3.13 Parser/tokenizer/helpers.c
                          parser_warn and the invalid-escape warning; Parser/string_parser.c).
-                         Ignored around every compile, parse and tokenize (_permissive).
+                         Ignored from the start, before any import, and again around every
+                         compile, parse and tokenize (_permissive).
   recursion limit        3.11 compiles to sys.getrecursionlimit() * 3 less the caller's depth
                          (Python/symtable.c, Python/ast_opt.c), 3.12+ to the C recursion budget
                          left: a RecursionError, never a verdict (Decline). The parser's own
@@ -77,6 +78,8 @@ failure is declined ("unchecked"), never a verdict. (Read in the 3.11, 3.12 and 
                          at a hit (pydevd.py, no __future__ import) inherits none either.
   optimization level     -O only folds __debug__ (Python/ast_opt.c); no compile fails by it.
   memory                 MemoryError, never a verdict (Decline).
+  PYTHONIOENCODING       overrides -X utf8 for the standard streams: the questions and answers
+                         go through their bytes, ASCII either way (serve).
 
 The other way round stays advisory: a program that lowered the digit limit, turned warnings
 into errors, has another recursion depth or hooks, or a child started with other interpreter
@@ -96,6 +99,9 @@ try:
     import re
     import tokenize
     import warnings
+    # This process acts on no warning: one an import below raises under PYTHONWARNINGS=error would
+    # otherwise stop it before a message is read. (Every compile also runs under _permissive.)
+    warnings.simplefilter("ignore")
     try:
         import unicodedata  # noqa: F401  the compiler's: \N{...} escapes, non-ASCII names
         compile(r'"\N{BULLET}"', "<string>", "eval", dont_inherit=True)  # loads the name table once
@@ -443,7 +449,9 @@ def same_interpreter(pid):
 
 
 def serve():
-    for line in sys.stdin:
+    # The bytes of the pipes, not their text: PYTHONIOENCODING takes precedence over -X utf8 for
+    # sys.stdin and sys.stdout, and the protocol is ASCII either way.
+    for line in sys.stdin.buffer:
         try:
             req = json.loads(line)
             op = req.get("op")
@@ -456,8 +464,8 @@ def serve():
                 res = {"error": "unknown op"}
         except BaseException as e:  # noqa: BLE001
             res = {"error": "%s: %s" % (type(e).__name__, str(e)[:200])}
-        sys.stdout.write(json.dumps(res, ensure_ascii=True) + "\n")
-        sys.stdout.flush()
+        sys.stdout.buffer.write((json.dumps(res, ensure_ascii=True) + "\n").encode("ascii"))
+        sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":

@@ -214,6 +214,11 @@ describe.skipIf(interpreters.length === 0)('Python logpoints: a process setting 
         { status: 'runs' },
         expect.objectContaining({ status: 'rewritten', wire: "{f'{x!r}'} {1 is 1}" })
       ]);
+      // A stream encoding in the checker's environment: PYTHONIOENCODING outranks -X utf8 for the
+      // standard streams, and the protocol is ASCII bytes whatever it says.
+      expect(await askChecker(interpreter.command, ['{x!r}'], { env: { PYTHONIOENCODING: 'utf-16' } })).toEqual([
+        expect.objectContaining({ status: 'rewritten', wire: "{f'{x!r}'}" })
+      ]);
       // A unicodedata.py in the working directory (the program's), which would make a named escape a
       // SyntaxError and a non-ASCII name an ImportError if the compiler imported it.
       scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-logpoint-settings-'));
@@ -244,6 +249,25 @@ describe.skipIf(interpreters.length === 0)('Python logpoints: a process setting 
       fs.writeFileSync(path.join(blocked, 'sitecustomize.py'), 'import sys\nsys.modules["unicodedata"] = None\n', 'utf8');
       expect(await askChecker(interpreter.command, ['{x!r}'], { env: { PYTHONPATH: blocked } })).toEqual([
         { status: 'unchecked', cause: expect.stringMatching(/unicodedata|idna/) }
+      ]);
+      // A unicodedata on the path that imports (debugpy's idna codec is content) but has no name
+      // table: a named escape would be a SyntaxError of this process's making. The checker finds out
+      // at its start (it compiles one) and declines every message, rather than judging any.
+      const partial = path.join(scratch, 'partial');
+      fs.mkdirSync(partial);
+      fs.writeFileSync(path.join(partial, 'unicodedata.py'), [
+        'import importlib.machinery, importlib.util, os, sys',
+        'here = os.path.dirname(os.path.abspath(__file__))',
+        'path = [p for p in sys.path if os.path.abspath(p or ".") != here]',
+        'spec = importlib.machinery.PathFinder.find_spec("unicodedata", path) or importlib.machinery.BuiltinImporter.find_spec("unicodedata")',
+        'real = importlib.util.module_from_spec(spec)',
+        'spec.loader.exec_module(real)',
+        'globals().update({k: getattr(real, k) for k in dir(real) if not k.startswith("__") and k != "_ucnhash_CAPI"})',
+        ''
+      ].join('\n'), 'utf8');
+      expect(await askChecker(interpreter.command, ['{x!r}', `{"${BS}N{BULLET}"}`], { env: { PYTHONPATH: partial } })).toEqual([
+        { status: 'unchecked', cause: "the compiler's unicodedata module could not be loaded here (SyntaxError)" },
+        { status: 'unchecked', cause: "the compiler's unicodedata module could not be loaded here (SyntaxError)" }
       ]);
     }, 180_000);
   });

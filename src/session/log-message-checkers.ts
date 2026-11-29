@@ -166,9 +166,6 @@ export function asciiJson(value: unknown): string {
 
 const STDERR_TAIL_BYTES = 2048;
 
-/** What a question that was never sent "answers" to the queue (its asker was already answered). */
-const NOT_SENT: LogMessageCheckerReply = { ok: false, cause: 'not sent: its check ran out of time while it waited' };
-
 /** One checker process and its questions. Its listeners touch nothing but this object. */
 class CheckerProcess {
   private child: ChildProcess | undefined;
@@ -247,25 +244,28 @@ class CheckerProcess {
   /**
    * Ask one question within its check's budget, queue time included.
    * Questions run one at a time, in order; one whose budget is up when its
-   * turn comes is never sent, and one that is answered after its budget is
-   * up settles only itself (the turn moves on when the process answers or
-   * fails). Never rejects.
+   * turn comes is never sent — decided on the clock when the turn comes, not
+   * on whether the budget's timer has run yet (an answer read in the poll
+   * phase lets the next question's turn come before the timers phase) — and
+   * one that is answered after its budget is up settles only itself (the turn
+   * moves on when the process answers or fails). Never rejects.
    */
   ask(line: string, budget: CheckBudget): Promise<LogMessageCheckerReply> {
+    const late = (): LogMessageCheckerReply => ({
+      ok: false,
+      cause: budget.cold
+        ? `the checker did not start and answer within ${budget.ms} ms of the check`
+        : `the checker did not answer within ${budget.ms} ms of the check`
+    });
     let expired = false;
-    const reply = this.turn.then(() => (expired ? NOT_SENT : this.send(line)));
+    const reply = this.turn.then(() => (expired || Date.now() >= budget.at ? late() : this.send(line)));
     this.turn = reply;
-    const late = (): LogMessageCheckerReply => {
-      expired = true;
-      return {
-        ok: false,
-        cause: budget.cold
-          ? `the checker did not start and answer within ${budget.ms} ms of the check`
-          : `the checker did not answer within ${budget.ms} ms of the check`
-      };
-    };
     const left = budget.at - Date.now();
-    return left > 0 ? bounded(left, reply, late) : Promise.resolve(late());
+    const expire = (): LogMessageCheckerReply => {
+      expired = true;
+      return late();
+    };
+    return left > 0 ? bounded(left, reply, expire) : Promise.resolve(expire());
   }
 
   private send(line: string): Promise<LogMessageCheckerReply> {
@@ -493,6 +493,15 @@ export class LogMessageCheckers {
         return this.ask(rootSessionId, generation, spec, request, budget);
       }
     };
+  }
+
+  /**
+   * Every stop under way of a checker of the root's tree, whichever run, when
+   * they are all done: what closing a descendant awaits, since that close can
+   * end the tree's run (the last live child of a root that has ended).
+   */
+  async settled(rootSessionId: string): Promise<void> {
+    await Promise.all([...(this.stops.get(rootSessionId) ?? [])]);
   }
 
   /** Why the root's last run ended, while no run follows it (for the "not checked" a live session then gets). */

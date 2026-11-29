@@ -119,7 +119,9 @@ def pydevd_outcome_text(expr, frame):
     try:
         body.left.value % values
     except BaseException as e:  # noqa: BLE001
-        return "percent", str(e)
+        # With a starred group, how many values the template gets is itself a value.
+        starred = any(isinstance(elt, ast.Starred) for elt in body.right.elts)
+        return ("value" if starred else "percent"), str(e)
     return None, None
 
 
@@ -215,19 +217,53 @@ def run_table():
 
 # The guarantee, against this interpreter and its debugpy, with no recorded line: per row, the
 # verdict and the wire, and what the message as written and the wire do at pydevd's hit in each
-# of the row's value environments (pydevd_outcome). "Logs an error" is any outcome but None. A
-# group that raises on the environment's values (a name a nested scope cannot see, a None) says
-# nothing about the text, so "logs without an error" is: no environment's hit is a compile error
-# or the braces line, and not every environment's %-template rejected the values.
-#   runs       the wire is the message, and as written the hit logs without an error
-#   rewritten  as written the hit logs an error in every environment, and the wire's without one
+# of the row's value environments (pydevd_outcome). "Logs an error" is any outcome but None.
+# Whether a message can run is about the text, and the environments' values can make any group
+# or any %-directive fail (a string for %d, a name a nested scope cannot see), so "runs" is held
+# to what it says and no more: no environment's hit is a compile error or the braces line, and
+# its %-template formats when every element is 1 (formats_with_ones, the verdict's own
+# definition, computed here from the conversion's AST; a starred group's count is a value).
+#   runs       the wire is the message; as written: no compile error, no braces line, formats with 1
+#   rewritten  as written the hit logs an error in every environment; the wire: as "runs" says, and
+#              its %-template did not reject the values in every environment whose groups evaluated
+#              (the check chose this wire: after its validation the template's only directives
+#              take its groups, %s each, so a % failure everywhere is the rewrite's, not a value's)
 #   fails      the wire is the message, and as written the hit logs an error in every environment
 #   unchecked  the wire is the message
 TEXT_ERRORS = ("unbalanced", "compile")
 
 
-def _without_error(outcomes):
-    return not any(o in TEXT_ERRORS for o in outcomes.values()) and not all(o == "percent" for o in outcomes.values())
+def formats_with_ones(message):
+    """Whether debugpy's %-template for message formats with every element 1 (True when it has
+    no template, or a starred group decides how many elements there are)."""
+    expr = conv(message)
+    if UNBALANCED.match(expr):
+        return True
+    try:
+        body = ast.parse(expr, mode="eval").body
+    except BaseException:  # noqa: BLE001  a compile error, judged on its own
+        return True
+    if not (isinstance(body, ast.BinOp) and isinstance(body.op, ast.Mod) and isinstance(body.left, ast.Constant)
+            and isinstance(body.right, ast.Tuple)):
+        return True
+    if any(isinstance(elt, ast.Starred) for elt in body.right.elts):
+        return True
+    try:
+        body.left.value % ((1,) * len(body.right.elts))
+        return True
+    except BaseException:  # noqa: BLE001
+        return False
+
+
+def _can_run(message, outcomes):
+    return not any(o in TEXT_ERRORS for o in outcomes.values()) and formats_with_ones(message)
+
+
+def _percent_everywhere(outcomes):
+    """The %-template rejected the values in every environment whose groups evaluated, and there
+    was at least one (one where a group raised first never reached the %)."""
+    reached = [o for o in outcomes.values() if o != "value"]
+    return bool(reached) and all(o == "percent" for o in reached)
 
 
 def property_violations(m, verdict, envs, run_hits=True):
@@ -255,14 +291,14 @@ def property_violations(m, verdict, envs, run_hits=True):
         return found
 
     as_written = outcomes(m)
-    if status == "runs" and not _without_error(as_written):
-        out.append("runs, but as written the hit logs an error: %r" % (as_written,))
+    if status == "runs" and not _can_run(m, as_written):
+        out.append("runs, but as written it cannot run: %r, formats with 1: %r" % (as_written, formats_with_ones(m)))
     if status in ("rewritten", "fails") and any(o is None for o in as_written.values()):
         out.append("%s, but as written the hit ran in %r" % (status, [e for e, o in as_written.items() if o is None]))
     if status == "rewritten":
         sent = outcomes(wire)
-        if not _without_error(sent):
-            out.append("rewritten, but the wire's hit logs an error: %r" % (sent,))
+        if not _can_run(wire, sent) or _percent_everywhere(sent):
+            out.append("rewritten, but the wire cannot run: %r, formats with 1: %r" % (sent, formats_with_ones(wire)))
     return out
 
 
@@ -273,7 +309,7 @@ def _row_envs(row):
 
 
 def run_properties():
-    out = {"counts": {"corpus": {}, "table": {}}, "violations": {}}
+    out = {"counts": {"corpus": {}, "table": {}, "mixed": {}}, "violations": {}}
     for row in json.load(open(os.path.join(HERE, "corpus.json"), encoding="utf-8"))["rows"]:
         m = corpus_message(row)
         v = check(m)
@@ -289,6 +325,14 @@ def run_properties():
         bad = property_violations(row["msg"], v, ["T", "TB"])
         if bad:
             out["violations"]["table:" + row["key"]] = {"msg": row["msg"], "verdict": v, "violations": bad}
+    # Messages of two and three groups of every kind, with %-texts (fuzz.mixed), in environments A and B.
+    counts = out["counts"]["mixed"] = {}
+    for m in fuzz.mixed()[::1 if not QUICK else 7]:
+        v = check(m)
+        counts[v["status"]] = counts.get(v["status"], 0) + 1
+        bad = property_violations(m, v, ["A", "B"])
+        if bad:
+            out["violations"]["mixed:" + m] = {"msg": m, "verdict": v, "violations": bad}
     return out
 
 
@@ -362,7 +406,8 @@ STARRED = ["%s %s %s {*items}", "%s %s %s %s {*items}", "items %r %r %r {*items}
 
 def generated_sets():
     table = [r["msg"] for r in json.load(open(os.path.join(HERE, "table.json"), encoding="utf-8"))["rows"]]
-    sets = {"everyday": PLAUSIBLE, "percent-x-groups": percent_set(), "starred": STARRED, "table": table}
+    sets = {"everyday": PLAUSIBLE, "percent-x-groups": percent_set(), "starred": STARRED, "table": table,
+            "mixed-groups": fuzz.mixed()}
     limit = sys.getrecursionlimit()
     sys.setrecursionlimit(10000)  # as #1346's generator ran; the checks below run on the default limit
     try:
@@ -405,6 +450,12 @@ EXTRA = [
     "{x:\\'}",
     # ...and a group holding the delimiter that would end the f-string and start another is not.
     "{{' f'{x + \"}}\"}",
+    # A group of two elements beside a rewritten one: the template and the tuple no longer line up,
+    # which the arity check and the untouched-group check each catch (the second review: PM4).
+    "%d {x!r} {1, 2}",
+    # A group whose f-string form parses and does not compile (an assignment in a comprehension's
+    # iterable): no form, and the answer names the group (PM2).
+    "{[v for v in (n := items)]!r}",
 ]
 
 
@@ -413,7 +464,11 @@ def run_extra():
     for m in EXTRA:
         v = check(m)
         wire = v.get("wire", m)
-        out.append({"status": v["status"], "wire": wire if wire != m else None, "logA": hit(wire, "A")["log"]})
+        row = {"status": v["status"], "wire": wire if wire != m else None, "logA": hit(wire, "A")["log"]}
+        for field in ("group", "note"):
+            if field in v:
+                row[field] = v[field]
+        out.append(row)
     return out
 
 

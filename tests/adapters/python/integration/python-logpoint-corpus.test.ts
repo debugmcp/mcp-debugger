@@ -50,7 +50,8 @@ interface Expectation {
   envs?: Record<string, { asWritten: string | null; sent?: string | null; assignedAsWritten?: Record<string, string>; assignedSent?: Record<string, string> }>;
   line?: string | null;
 }
-interface CorpusRow { id: string; msg: string; expect: Record<string, Expectation> }
+/** linesDependOn: why the row's lines are not pinned (they depend on the platform, not the text or the minor version). */
+interface CorpusRow { id: string; msg: string; linesDependOn?: string; expect: Record<string, Expectation> }
 interface TableRow { key: string; msg: string; expect: Record<string, Expectation> }
 interface Verdict { status: string; wire?: string; assigns?: string[] }
 interface Emulated {
@@ -64,7 +65,7 @@ interface Emulated {
   resource: Array<{ len: number; verdict: Verdict }>;
   bounds: Record<string, { len: number; status: string; wireChanged: boolean; peakBytes: number; ms: number }>;
   extra: Array<{ status: string; wire: string | null; logA: string | null }>;
-  properties: { counts: { corpus: Record<string, number>; table: Record<string, number> }; violations: Record<string, unknown> };
+  properties: { counts: { corpus: Record<string, number>; table: Record<string, number>; mixed: Record<string, number> }; violations: Record<string, unknown> };
 }
 
 const corpus = (JSON.parse(fs.readFileSync(path.join(DATA, 'corpus.json'), 'utf8')) as { rows: CorpusRow[] }).rows;
@@ -121,6 +122,8 @@ describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real
       const total = (counts: Record<string, number>) => Object.values(counts).reduce((a, b) => a + b, 0);
       expect(total(result.properties.counts.corpus)).toBe(corpus.length);
       expect(total(result.properties.counts.table)).toBe(table.length);
+      // The messages of two and three groups (fuzz.mixed): 7,680.
+      expect(total(result.properties.counts.mixed)).toBe(7680);
       console.log(`[logpoint corpus] Python ${result.python}, debugpy ${result.debugpy} properties: ${JSON.stringify(result.properties.counts)}`);
     });
 
@@ -138,7 +141,7 @@ describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real
           status: got.verdict.status,
           ...(got.verdict.wire !== undefined ? { wire: got.verdict.wire } : {}),
           ...(got.verdict.assigns !== undefined ? { assigns: got.verdict.assigns } : {}),
-          envs: got.envs,
+          ...(row.linesDependOn === undefined ? { envs: got.envs } : {}),
           ...(live !== undefined ? { live } : {})
         } as Expectation });
       }));
@@ -154,7 +157,7 @@ describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real
     });
 
     describe.skipIf(skipPins !== undefined || recordingPins)(`pins of Python ${minor}${skipPins ? ` (${skipPins})` : ''}`, () => {
-    it('gives every counterexample its recorded verdict, wire and logs, row by row', () => {
+    it('gives every counterexample its recorded verdict, wire and logs, row by row (a row whose lines depend on the platform: its verdict and wire)', () => {
       const mismatches: unknown[] = [];
       corpus.forEach((row, index) => {
         const want = row.expect[minor];
@@ -166,6 +169,10 @@ describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real
         const wire = got.verdict.wire ?? undefined;
         if (got.verdict.status !== want.status || wire !== want.wire || JSON.stringify(got.verdict.assigns ?? null) !== JSON.stringify(want.assigns ?? null)) {
           mismatches.push({ id: row.id, want: { status: want.status, wire: want.wire, assigns: want.assigns }, got: got.verdict });
+        }
+        if (row.linesDependOn !== undefined) {
+          if (want.envs !== undefined) mismatches.push({ id: row.id, problem: 'lines pinned for a row whose lines depend on the platform' });
+          return;
         }
         for (const [env, expected] of Object.entries(want.envs ?? {})) {
           const observed = got.envs[env];
@@ -220,11 +227,20 @@ describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real
 
     it('takes the delimiter as the tokenizer reads it: an escaped quote in a format spec is one literal, a group that would end the f-string and start another is not', () => {
       const pep701 = Number(minor.split('.')[1]) >= 12;
-      expect(result.extra.slice(3)).toEqual([
+      expect(result.extra.slice(3, 5)).toEqual([
         // The same wire on every version: before PEP 701 too, an escaped delimiter in a format spec stays inside the literal.
         { status: 'rewritten', wire: "{f'{x:\\'}'}", logA: expect.any(String) },
         // Not f'{{' f'{x + "}}"}' (two literals joined: `{` and the field): one literal holding the group's text.
         { status: 'rewritten', wire: pep701 ? `{f"{{' f'{x + "}}"}"}` : `{f'''{{' f'{x + "}}"}'''}`, logA: "{' f'café}}" }
+      ]);
+    });
+
+    it('fails a group of two elements beside a rewritten one, and names a group whose f-string form does not compile', () => {
+      expect(result.extra.slice(5)).toEqual([
+        // '%d %s %s' % (f'{x!r}', 1, 2,) would format with every element 1 and fail at every hit (%d gets a string):
+        // the arity check and the untouched-group check each refuse it.
+        { status: 'fails', wire: null, logA: expect.any(String), note: 'validation' },
+        { status: 'fails', wire: null, logA: expect.any(String), group: '[v for v in (n := items)]!r' }
       ]);
     });
 

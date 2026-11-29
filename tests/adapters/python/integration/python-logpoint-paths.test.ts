@@ -106,12 +106,23 @@ async function checkersOf(name: string, count = 1): Promise<number[]> {
   return startedCheckers(name);
 }
 
+/**
+ * Whether the process still runs. One that exited and that nobody has reaped
+ * yet is not running: an orphan's exit waits for its new parent to reap it,
+ * and in a container whose first process reaps nothing it stays a zombie.
+ */
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
+  }
+  try {
+    // /proc/<pid>/stat: "pid (comm) state ..."; the command may hold spaces and parentheses.
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch {
+    return true;
   }
 }
 
