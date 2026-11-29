@@ -29,7 +29,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { PYTHON_LOGPOINT_CHECKER } from '@debugmcp/shared';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
 import { interpretersUnderTest, type InterpreterUnderTest } from './logpoint-interpreters.js';
@@ -111,6 +111,19 @@ async function readOutput(server: StdioClientHandle): Promise<string[]> {
 }
 
 /** One question to the checker, started the way the server starts it, in the given environment and directory. */
+/**
+ * Whether this interpreter has `unicodedata` compiled in. A built-in module is found before the
+ * path is searched, so no file of that name can stand in for it there.
+ */
+function hasBuiltInUnicodedata(command: string): boolean {
+  const run = spawnSync(command, ['-c', "import sys; print('unicodedata' in sys.builtin_module_names)"], { encoding: 'utf8', windowsHide: true });
+  const answer = (run.stdout ?? '').trim();
+  if (run.status !== 0 || (answer !== 'True' && answer !== 'False')) {
+    throw new Error(`could not ask ${command} whether unicodedata is built in (status ${run.status}): ${(run.stderr ?? '').slice(-500)}`);
+  }
+  return answer === 'True';
+}
+
 async function askChecker(command: string, messages: string[], options: { env?: Record<string, string>; cwd?: string }): Promise<Array<Record<string, unknown>>> {
   const child = spawn(command, [...PYTHON_LOGPOINT_CHECKER.args], {
     cwd: options.cwd,
@@ -252,7 +265,8 @@ describe.skipIf(interpreters.length === 0)('Python logpoints: a process setting 
       ]);
       // A unicodedata on the path that imports (debugpy's idna codec is content) but has no name
       // table: a named escape would be a SyntaxError of this process's making. The checker finds out
-      // at its start (it compiles one) and declines every message, rather than judging any.
+      // at its start (it compiles one) and declines every message, rather than judging any. That
+      // needs an interpreter that loads unicodedata from a file, which the test asks first.
       const partial = path.join(scratch, 'partial');
       fs.mkdirSync(partial);
       fs.writeFileSync(path.join(partial, 'unicodedata.py'), [
@@ -265,10 +279,21 @@ describe.skipIf(interpreters.length === 0)('Python logpoints: a process setting 
         'globals().update({k: getattr(real, k) for k in dir(real) if not k.startswith("__") and k != "_ucnhash_CAPI"})',
         ''
       ].join('\n'), 'utf8');
-      expect(await askChecker(interpreter.command, ['{x!r}', `{"${BS}N{BULLET}"}`], { env: { PYTHONPATH: partial } })).toEqual([
-        { status: 'unchecked', cause: "the compiler's unicodedata module could not be loaded here (SyntaxError)" },
-        { status: 'unchecked', cause: "the compiler's unicodedata module could not be loaded here (SyntaxError)" }
-      ]);
+      const shadowed = await askChecker(interpreter.command, ['{x!r}', `{"${BS}N{BULLET}"}`], { env: { PYTHONPATH: partial } });
+      if (hasBuiltInUnicodedata(interpreter.command)) {
+        // Compiled into this interpreter (Ubuntu's own Python): the import never searches the path,
+        // the file is not loaded, and the checker answers as it does without it.
+        console.log(`[logpoint settings] Python ${interpreter.version}: unicodedata is built in, so a file of that name on the path is not loaded`);
+        expect(shadowed).toEqual([
+          expect.objectContaining({ status: 'rewritten', wire: "{f'{x!r}'}" }),
+          { status: 'runs' }
+        ]);
+      } else {
+        expect(shadowed).toEqual([
+          { status: 'unchecked', cause: "the compiler's unicodedata module could not be loaded here (SyntaxError)" },
+          { status: 'unchecked', cause: "the compiler's unicodedata module could not be loaded here (SyntaxError)" }
+        ]);
+      }
     }, 180_000);
   });
 
