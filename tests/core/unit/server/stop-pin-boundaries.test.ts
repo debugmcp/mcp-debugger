@@ -8,6 +8,7 @@ import { createMockDependencies, overridePolicy } from '../session/session-manag
 import { type OperationsContext } from '../../../../src/session/operations-context.js';
 import { readPinnedStop } from '../../../../src/session/inspection/pinned-stop-read.js';
 import { pinStop } from '../../../../src/session/stop-record.js';
+import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 
 vi.mock('../../../../src/container/dependencies.js');
 
@@ -54,6 +55,46 @@ describe('stop pins: async boundaries', () => {
     expect((await pending).state).toBe(SessionState.RUNNING);
     return s.id;
   }
+
+  it('does not restart a stop read while a refused concurrent step is still running', async () => {
+    const s = await running(); stop('A');
+    const requests: string[] = [];
+    let step!: Promise<unknown>;
+    let sent!: () => void;
+    const stepSent = new Promise<void>(resolve => { sent = resolve; });
+    let stackReads = 0;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      requests.push(command);
+      if (command === 'stackTrace') {
+        stackReads++;
+        if (stackReads === 1) {
+          stop('B');
+          step = core.sessionManager.stepOver(s);
+          await stepSent;
+        }
+        return { success: true, body: { stackFrames: [frame('main', 11)] } };
+      }
+      if (command === 'next') {
+        sent();
+        return new Promise((_resolve, reject) => setTimeout(() => reject(new DapResponseError({
+          seq: 1, type: 'response', request_seq: 1, command: 'next', success: false, message: 'Step refused before resume'
+        })), 5));
+      }
+      return { success: true };
+    });
+    const alsoAwait = vi.fn(async () => undefined);
+    const pending = readPinnedStop(ctx(), s, 'concurrent-refusal', { snapshot: false, alsoAwait });
+    await vi.advanceTimersByTimeAsync(100);
+    const answer = await pending;
+    await step;
+    // A's landing, B's concurrent step origin, then the refused resume.
+    // A retry admitted while B was running would send a third stack request
+    // after the refusal restores B to paused without applying a new stop.
+    expect(requests).toEqual(['stackTrace', 'stackTrace', 'next']);
+    expect(alsoAwait).toHaveBeenCalledTimes(1);
+    expect(answer.status).toBe('changed');
+    expect(core.sessionManager.getSession(s)?.state).toBe(SessionState.PAUSED);
+  });
 
 
   it.each(['wait_for_stop', 'pause_execution', 'start_debugging'])('M12/M13/M15 %s keeps its pin across the helper-to-caller microtask', async tool => {

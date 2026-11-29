@@ -7,6 +7,8 @@ import { createProductionDependencies, type Dependencies } from '../../../../src
 import { createMockDependencies, overridePolicy } from '../session/session-manager-test-utils.js';
 import { type OperationsContext } from '../../../../src/session/operations-context.js';
 import { pinStop } from '../../../../src/session/stop-record.js';
+import { composeStopSnapshot } from '../../../../src/session/inspection/stop-snapshot.js';
+import { ErrorMessages } from '../../../../src/utils/error-messages.js';
 
 vi.mock('../../../../src/container/dependencies.js');
 
@@ -135,6 +137,123 @@ describe('stop pins: review regressions', () => {
     expect(a.frames).toEqual([]);
     expect(reads).toEqual([]);
     expect(deps.mockProxyManager.getCurrentThreadId()).toBe(2);
+  });
+
+  it('discards the pinned runtime stack when a sibling unwind observes a replacement stop', async () => {
+    policy({ isInternalFrame: item => item.name === 'runtime' });
+    const s = await running(); stop('A', 'pause');
+    const pin = pinStop(core.sessionManager.getSession(s)!);
+    const requests: string[] = [];
+    deps.mockProxyManager.setDapRequestHandler(async (command, args) => {
+      if (command === 'threads') {
+        requests.push('threads');
+        return { success: true, body: { threads: [{ id: 1, name: 'runtime' }, { id: 3, name: 'worker' }] } };
+      }
+      if (command === 'stackTrace') {
+        requests.push(`stackTrace:${args?.threadId}`);
+        if (args?.threadId === 3) {
+          stop('B', 'exception', 2);
+          return { success: true, body: { stackFrames: [frame('worker', 50)] } };
+        }
+        return { success: true, body: { stackFrames: [frame('runtime', 11)] } };
+      }
+      return { success: true };
+    });
+    const answer = await core.sessionManager.getStackTraceDetailed(s, undefined, false, { ensureStackReady: true, pin });
+    expect(requests).toEqual(['stackTrace:1', 'threads', 'stackTrace:3']);
+    expect(answer.frames).toEqual([]);
+    expect(answer.note).toBeUndefined();
+    expect(deps.mockProxyManager.getCurrentThreadId()).toBe(2);
+  });
+
+  it('does not poll or scan after the initial stack read loses its pin', async () => {
+    const s = await running(); stop('A', 'pause');
+    const pin = pinStop(core.sessionManager.getSession(s)!);
+    const requests: string[] = [];
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      requests.push(command);
+      if (command === 'stackTrace') {
+        stop('B', 'breakpoint', 2);
+        return { success: true, body: { stackFrames: [] } };
+      }
+      return { success: true, body: { threads: [] } };
+    });
+    const pending = core.sessionManager.getStackTraceDetailed(s, undefined, false, { ensureStackReady: true, pin });
+    await vi.advanceTimersByTimeAsync(4000);
+    const answer = await pending;
+    expect(requests).toEqual(['stackTrace']);
+    expect(answer.frames).toEqual([]);
+  });
+
+  it('returns a pending step without landing or hint when locals reading resumes the program', async () => {
+    policy({ describeStepInFilter: () => 'Run hint.' });
+    const s = await running(); stop('origin');
+    let stepped = false, resumed = false;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'stepIn') { stepped = true; process.nextTick(() => stop('A', 'step')); return { success: true }; }
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', stepped ? 11 : 1)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') {
+        resumed = true;
+        await core.sessionManager.continue(s);
+        return { success: true, body: { variables: [{ name: 'x', value: '1', variablesReference: 0 }] } };
+      }
+      return { success: true };
+    });
+    const answer = await call('step_into', { sessionId: s });
+    expect(resumed).toBe(true);
+    expect(answer.state).toBe(SessionState.RUNNING);
+    expect(answer.pending).toBe(true);
+    expect(answer.location).toBeUndefined();
+    expect(answer.snapshot).toBeUndefined();
+    expect(answer.note ?? '').not.toContain('Run hint.');
+    expect(core.sessionManager.getSession(s)!.snapshotDiffBase).toBeUndefined();
+    expect(core.sessionManager.getSession(s)!.run.deliveredStepFilterHints?.has('Run hint.')).not.toBe(true);
+  });
+
+  it('does not request variables from a second scope after the stop is replaced', async () => {
+    const s = await running(); stop('A');
+    const pin = pinStop(core.sessionManager.getSession(s)!);
+    const references: number[] = [];
+    deps.mockProxyManager.setDapRequestHandler(async (command, args) => {
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', 11)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [
+        { name: 'Locals', variablesReference: 101, expensive: false },
+        { name: 'Closure', variablesReference: 102, expensive: false }
+      ] } };
+      if (command === 'variables') {
+        references.push(args?.variablesReference as number);
+        if (args?.variablesReference === 101) stop('B', 'exception');
+        return { success: true, body: { variables: [{ name: 'x', value: '1', variablesReference: 0 }] } };
+      }
+      return { success: true };
+    });
+    const stack = await core.sessionManager.getStackTraceDetailed(s, undefined, false, { pin });
+    const snapshot = await composeStopSnapshot(ctx(), s, stack, 'scope-replacement', { pin });
+    expect(references).toEqual([101]);
+    expect(snapshot).toBeUndefined();
+  });
+
+  it('omits the last stop from a stack answer after the replacement resumes', async () => {
+    const s = await running(); stop('A');
+    const requests: string[] = [];
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      requests.push(command);
+      if (command === 'stackTrace') {
+        stop('B', 'exception');
+        await core.sessionManager.continue(s);
+        return { success: true, body: { stackFrames: [frame('B', 50)] } };
+      }
+      return { success: true };
+    });
+    const answer = await call('get_stack_trace', { sessionId: s });
+    expect(requests).toEqual(['stackTrace', 'continue']);
+    expect(core.sessionManager.getSession(s)?.lastStop?.description).toBe('B');
+    expect(core.sessionManager.getSession(s)?.state).toBe(SessionState.RUNNING);
+    expect(answer.stackFrames).toEqual([]);
+    expect(answer.lastStop).toBeUndefined();
+    expect(answer.stopReason).toBeUndefined();
+    expect(answer.note).toBe(ErrorMessages.stopChangedWhileRead());
   });
   it('F6 a discarded snapshot cannot consume the last emitted locals baseline', async () => {
     const s = await running(); let current = 'P';

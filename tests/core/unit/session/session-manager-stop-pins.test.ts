@@ -215,6 +215,49 @@ describe('Stop pins: an answer read while the stop changes describes one stop', 
       expect(answer.data?.stopReason).toBe('breakpoint');
       expect(answer.data?.message).toBe("Stepped over; stopped on 'breakpoint' rather than on the step itself (see stopReason).");
     });
+
+    it('omits the step landing when a third stop replaces the already retried snapshot', async () => {
+      const sessionId = await pausedAtA();
+      const proxy = dependencies.mockProxyManager;
+      let stepped = false, landingReads = 0, snapshotReads = 0;
+      let current: StopName = 'A';
+      proxy.setDapRequestHandler(async command => {
+        if (command === 'next') {
+          stepped = true;
+          process.nextTick(() => proxy.simulateStopped(1, 'step', { reason: 'step', threadId: 1 }));
+          return { success: true };
+        }
+        if (command === 'stackTrace') {
+          const at = current;
+          if (stepped && ++landingReads === 1) {
+            current = 'B';
+            proxy.simulateStopped(2, 'exception', { ...NEXT_STOP.B });
+          }
+          return { success: true, body: { stackFrames: [FRAMES[at]] } };
+        }
+        if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+        if (command === 'variables') {
+          snapshotReads++;
+          if (current === 'B') {
+            current = 'C';
+            proxy.simulateStopped(3, 'breakpoint', { ...NEXT_STOP.C });
+          }
+          return { success: true, body: { variables: [{ name: 'x', value: '1', variablesReference: 0 }] } };
+        }
+        return { success: true };
+      });
+      const pending = sessionManager.stepOver(sessionId);
+      await vi.advanceTimersByTimeAsync(200);
+      const answer = await pending;
+      expect(current).toBe('C');
+      expect(landingReads).toBe(2);
+      expect(snapshotReads).toBe(1);
+      expect(answer.state).toBe(SessionState.PAUSED);
+      expect(answer.data?.stopReason).toBe('breakpoint');
+      expect(answer.data?.note).toBe(ErrorMessages.stopChangedWhileRead());
+      expect(answer.data?.location).toBeUndefined();
+      expect(answer.data?.snapshot).toBeUndefined();
+    });
   });
 
   describe('pause_execution', () => {

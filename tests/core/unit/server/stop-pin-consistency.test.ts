@@ -54,6 +54,40 @@ describe('stop pins: consistency and unchanged timing', () => {
     return s.id;
   }
 
+  it('uses the paused child snapshot as the next child step diff base', async () => {
+    const root = await core.sessionManager.createSession({ language: DebugLanguage.MOCK });
+    const launch = core.sessionManager.startDebugging(root.id, 'app.py', [], { stopOnEntry: false });
+    await vi.advanceTimersByTimeAsync(20);
+    deps.mockProxyManager.simulateEvent('child-reported', { reportId: 'diff-child', targetId: '4242', name: 'Child', configuration: { type: 'python', subProcessId: 4242 } });
+    await vi.advanceTimersByTimeAsync(30);
+    const child = core.sessionManager.getAllSessions().find(item => item.parentSessionId === root.id)!;
+    const proxy = deps.mockProxyManager.childViews.get(child.id)!;
+    let stepped = false;
+    proxy.setDapRequestHandler(async command => {
+      if (command === 'next') {
+        stepped = true;
+        process.nextTick(() => proxy.simulateStopped(1, 'step', { threadId: 1, reason: 'step' }));
+        return { success: true };
+      }
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', stepped ? 12 : 11)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') return { success: true, body: { variables: [{ name: 'x', value: stepped ? '2' : '1', variablesReference: 0 }] } };
+      return { success: true };
+    });
+    proxy.simulateStopped(1, 'breakpoint', { threadId: 1, reason: 'breakpoint' });
+    await vi.runAllTimersAsync();
+    const launched = await launch;
+    expect(launched.state).toBe(SessionState.RUNNING);
+    expect(launched.data?.pausedChild?.sessionId).toBe(child.id);
+    expect(launched.data?.pausedChild?.snapshot?.locals).toEqual({ x: '1' });
+    const pending = core.sessionManager.stepOver(child.id);
+    await vi.advanceTimersByTimeAsync(100);
+    const answer = await pending;
+    expect(answer.state).toBe(SessionState.PAUSED);
+    expect(answer.data?.snapshot?.locals).toBeUndefined();
+    expect(answer.data?.snapshot?.changedVariables).toEqual({ x: { before: '1', after: '2' } });
+  });
+
 
   it.each(['get_stack_trace', 'wait_for_stop', 'pause_execution', 'step_over', 'start_debugging', 'restart', 'hot_reload'])(
     'B3 %s keeps the first stack request timeout and failure shape', async tool => {
