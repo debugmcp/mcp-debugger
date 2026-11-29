@@ -443,9 +443,13 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
         '--port', config.adapterPort.toString()
       ],
       env: {
+        // DEBUGPY_LOG_DIR is not set here. debugpy also turns its debug log on
+        // inside the debugged program when it is set: that doubled the cost of a
+        // logpoint hit and made the freeze of #1384 far more likely (#1264). An
+        // operator who wants debugpy's logs sets it in the server's environment,
+        // and it passes through with the rest of process.env.
         ...process.env,
-        PYTHONUNBUFFERED: '1',  // Ensure unbuffered output
-        DEBUGPY_LOG_DIR: config.logDir
+        PYTHONUNBUFFERED: '1'   // Ensure unbuffered output
       }
     };
   }

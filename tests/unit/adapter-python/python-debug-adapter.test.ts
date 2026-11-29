@@ -95,21 +95,57 @@ describe('PythonDebugAdapter', () => {
     expect(getPythonVersion).not.toHaveBeenCalled();
   });
 
-  it('returns adapter command with debugpy arguments', () => {
-    const adapter = new PythonDebugAdapter(createDependencies());
-    const cmd = adapter.buildAdapterCommand({
-      sessionId: 's1',
-      executablePath: '/usr/bin/python',
-      adapterHost: '127.0.0.1',
-      adapterPort: 9000,
-      logDir: '/tmp/logs',
-      scriptPath: '/app/main.py',
-      launchConfig: {}
-    });
+  it('returns adapter command with debugpy arguments and no DEBUGPY_LOG_DIR by default (issue #1264)', () => {
+    const previous = process.env.DEBUGPY_LOG_DIR;
+    delete process.env.DEBUGPY_LOG_DIR;
+    try {
+      const adapter = new PythonDebugAdapter(createDependencies());
+      const cmd = adapter.buildAdapterCommand({
+        sessionId: 's1',
+        executablePath: '/usr/bin/python',
+        adapterHost: '127.0.0.1',
+        adapterPort: 9000,
+        logDir: '/tmp/logs',
+        scriptPath: '/app/main.py',
+        launchConfig: {}
+      });
 
-    expect(cmd.command).toBe('/usr/bin/python');
-    expect(cmd.args).toEqual(['-m', 'debugpy.adapter', '--host', '127.0.0.1', '--port', '9000']);
-    expect(cmd.env?.DEBUGPY_LOG_DIR).toBe('/tmp/logs');
+      expect(cmd.command).toBe('/usr/bin/python');
+      expect(cmd.args).toEqual(['-m', 'debugpy.adapter', '--host', '127.0.0.1', '--port', '9000']);
+      expect(cmd.env?.DEBUGPY_LOG_DIR).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(cmd.env, 'DEBUGPY_LOG_DIR')).toBe(false);
+    } finally {
+      if (previous === undefined) {
+        delete process.env.DEBUGPY_LOG_DIR;
+      } else {
+        process.env.DEBUGPY_LOG_DIR = previous;
+      }
+    }
+  });
+
+  it('passes through DEBUGPY_LOG_DIR from the environment untouched (issue #1264)', () => {
+    const previous = process.env.DEBUGPY_LOG_DIR;
+    process.env.DEBUGPY_LOG_DIR = '/custom/debugpy-logs';
+    try {
+      const adapter = new PythonDebugAdapter(createDependencies());
+      const cmd = adapter.buildAdapterCommand({
+        sessionId: 's1',
+        executablePath: '/usr/bin/python',
+        adapterHost: '127.0.0.1',
+        adapterPort: 9000,
+        logDir: '/tmp/logs',
+        scriptPath: '/app/main.py',
+        launchConfig: {}
+      });
+
+      expect(cmd.env?.DEBUGPY_LOG_DIR).toBe('/custom/debugpy-logs');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.DEBUGPY_LOG_DIR;
+      } else {
+        process.env.DEBUGPY_LOG_DIR = previous;
+      }
+    }
   });
 
   it('throws on invalid exception filters', async () => {
