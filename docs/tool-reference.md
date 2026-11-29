@@ -614,7 +614,10 @@ If the stop changes, the answer re-reads it once while another stop is paused an
 remains. A second change omits the landing, frames and snapshot. The note says: "The stop
 changed while this answer was being read; its stack and snapshot were omitted. Call
 get_stack_trace again to read the current stop." Only shapes that carry a reason/lastStop
-retain those fields; attach has no reason field.
+retain those fields; attach has no reason field. If the program has resumed or ended by the
+time the answer is built, a wait, step, pause, launch, attach or hot_reload answer says that
+(running, or the end) and carries no such note; get_stack_trace keeps the note, returns an
+empty `stackFrames` list, and names a last stop only when the session is paused or has ended.
 
 First reads keep their existing request/readiness/locals bounds. Only a re-read is bounded
 by what remains of 35,000 ms from the first landing read. If none remains, the changed
