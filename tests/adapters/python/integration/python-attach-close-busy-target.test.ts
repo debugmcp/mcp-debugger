@@ -344,7 +344,11 @@ async function portServesANewAttach(target: Target): Promise<void> {
     expect(closedAgain, JSON.stringify(closedAgain)).toMatchObject({ success: true, released: true });
     expect(target.proc.exitCode, target.output()).toBeNull();
     // PROBE, never to be merged: fail on purpose so the failed-run log upload runs once.
-    expect('this probe', 'forced failure: exercises the upload of logs from a failed run').toBe('a pass');
+    // Second run: on Windows only. In the first, the Linux job failed first and the
+    // matrix cancelled the Windows job, so the Windows upload steps never ran.
+    if (process.platform === 'win32') {
+      expect('this probe', 'forced failure: exercises the upload of logs from a failed run').toBe('a pass');
+    }
   } catch (error) {
     if (error instanceof Error) {
       try {
