@@ -12,8 +12,9 @@
  * On any interpreter, with nothing recorded (the guarantee through the
  * server): what the adapter received for each row (`logMessageSent` in
  * list_breakpoints, or the message itself) is the wire the checker gives on
- * that same interpreter, asked directly; a rewrite is listed in the launch
- * answer with what was sent; a message that runs without assigning is not;
+ * that same interpreter, asked directly; every row whose check has something
+ * to say is listed in the launch answer with that checker's verdict (and what
+ * was sent, for a rewrite), and a message that runs without assigning is not;
  * and a local a corpus row's hit changed is one the check named in its
  * verdict (whether the change reaches the running function depends on the
  * interpreter and on how debugpy traces it, so that is not pinned).
@@ -88,8 +89,18 @@ interface Case {
 }
 interface Fixture { file: string; after: string; markLine: number; cases: Case[] }
 
-/** Whether a corpus row runs live on this key: as recorded for it, else where every recorded version ran it. */
+/** A corpus row's message as the corpus means it (emulate.py corpus_message: DEEP3000 is 3,000 nested additions). */
+const messageOf = (row: Row): string => (row.msg === 'DEEP3000' ? `{${Array(3000).fill('1').join('+')}}` : row.msg);
+
+/**
+ * Whether a corpus row runs live on this key: as recorded for it, else where every recorded
+ * version ran it. A row whose lines depend on the platform records no lines, so no `live`: it
+ * runs on every key, for what is sent and what the launch answer says, its lines not compared.
+ */
 function liveRow(row: Row, key: string): boolean {
+  if (row.linesDependOn !== undefined) {
+    return true;
+  }
   const recorded = Object.entries(row.expect).filter(([k]) => k !== key);
   return row.expect[key] !== undefined && !recordingPins
     ? Boolean(row.expect[key].live)
@@ -113,7 +124,7 @@ function fixturesFor(key: string, dir: string): Fixture[] {
       lines.push(`def c${cases.length}():`, r.corpus ? CORPUS_LOCALS : TABLE_LOCALS);
       if (r.corpus) {
         lines.push(`    AFTER['${r.key}'] = {${CORPUS_NAMES.map((n) => `'${n}': repr(${n})`).join(', ')}}`);
-        cases.push({ key: r.key, row: r.row, msg: r.row.msg, corpus: true, file, line: lines.length });
+        cases.push({ key: r.key, row: r.row, msg: messageOf(r.row), corpus: true, file, line: lines.length });
         lines.push('    return 0');
       } else {
         lines.push('    return 0');
@@ -147,8 +158,8 @@ interface LiveRun {
   after: Array<Record<string, string>>;
 }
 
-/** The checker's wire for each message, and the names it says the sent form assigns, on this interpreter, asked the way the server asks. */
-async function checkerWires(interpreter: InterpreterUnderTest, messages: string[]): Promise<Array<{ wire: string; assigns: string[] }>> {
+/** The checker's verdict for each message, its wire, and the names it says the sent form assigns, on this interpreter, asked the way the server asks. */
+async function checkerWires(interpreter: InterpreterUnderTest, messages: string[]): Promise<Array<{ status: string; wire: string; assigns: string[] }>> {
   const child = spawn(interpreter.command, [...PYTHON_LOGPOINT_CHECKER.args], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   let out = '';
   child.stdout.on('data', (chunk: Buffer) => { out += chunk.toString(); });
@@ -157,9 +168,9 @@ async function checkerWires(interpreter: InterpreterUnderTest, messages: string[
   for (const m of messages) child.stdin.write(JSON.stringify({ op: 'check', m }) + '\n');
   child.stdin.end();
   await closed;
-  const answers = out.split('\n').filter(Boolean).map((line) => JSON.parse(line) as { wire?: string; assigns?: string[] });
+  const answers = out.split('\n').filter(Boolean).map((line) => JSON.parse(line) as { status?: string; wire?: string; assigns?: string[] });
   expect(answers).toHaveLength(messages.length);
-  return answers.map((answer, i) => ({ wire: answer.wire ?? messages[i], assigns: answer.assigns ?? [] }));
+  return answers.map((answer, i) => ({ status: answer.status ?? '(none)', wire: answer.wire ?? messages[i], assigns: answer.assigns ?? [] }));
 }
 
 /** Every fixture launched in turn, a session each, every logpoint set before its launch as written; `dapLaunchArgs` as given. */
@@ -238,7 +249,7 @@ describe.skipIf(runnable.length === 0)('Python logpoints live through the server
     let fixtures: Fixture[];
     let cases: Case[];
     let run: LiveRun;
-    let verdicts: Array<{ wire: string; assigns: string[] }>;
+    let verdicts: Array<{ status: string; wire: string; assigns: string[] }>;
 
     beforeAll(async () => {
       scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-logpoint-live-'));
@@ -256,19 +267,25 @@ describe.skipIf(runnable.length === 0)('Python logpoints live through the server
       expect(hasPins(key), `no pins recorded for Python ${key} (${interpreter.version}); record them with MCP_LOGPOINT_RECORD=1`).toBe(true);
     });
 
-    it('sends what the checker on this interpreter says, lists every rewrite, and names every local a hit changed', () => {
+    it('sends what the checker on this interpreter says, lists exactly the checks that have something to say, and names every local a hit changed', () => {
       const mismatches: unknown[] = [];
       cases.forEach((c, index) => {
-        const { wire, assigns } = verdicts[index];
+        const { status, wire, assigns } = verdicts[index];
         if (run.sent[index] !== wire) {
           mismatches.push({ key: c.key, problem: "sent is not the checker's wire", want: wire, got: run.sent[index] });
         }
+        // The launch answer lists a logpoint if and only if its check has something to say: every
+        // verdict but a message that runs without assigning. A listed one carries the checker's
+        // verdict, and `logMessageSent` exactly when what was sent is not what was written.
         const note = run.checks[index];
-        if (wire !== c.msg && note?.logMessageSent !== wire) {
-          mismatches.push({ key: c.key, problem: 'launch answer', want: wire, got: note });
-        }
-        if (wire === c.msg && note !== undefined && note.status !== 'runs' && note.status !== 'fails' && note.status !== 'unchecked') {
-          mismatches.push({ key: c.key, problem: 'launch answer lists what was not rewritten as a rewrite', got: note });
+        const listed = !(status === 'runs' && assigns.length === 0);
+        const want = { status, logMessageSent: wire !== c.msg ? wire : undefined };
+        if (listed && note === undefined) {
+          mismatches.push({ key: c.key, problem: 'launch answer omits a check that has something to say', want });
+        } else if (!listed && note !== undefined) {
+          mismatches.push({ key: c.key, problem: 'launch answer lists a message that runs without assigning', got: note });
+        } else if (note !== undefined && (note.status !== want.status || note.logMessageSent !== want.logMessageSent)) {
+          mismatches.push({ key: c.key, problem: 'launch answer', want, got: { status: note.status, logMessageSent: note.logMessageSent } });
         }
         // Whether a hit's assignment reaches the running function is the interpreter's and debugpy's
         // (3.13 always; 3.12 with debugpy 1.8.0, not with 1.8.20): that the answer named it is the guarantee.
@@ -288,6 +305,10 @@ describe.skipIf(runnable.length === 0)('Python logpoints live through the server
         const pinned: unknown[] = [];
         cases.forEach((c, index) => {
           const want = c.row.expect[key];
+          if (want === undefined) {
+            pinned.push({ key: c.key, problem: `no pin recorded for Python ${key}` });
+            return;
+          }
           if ((want.wire ?? c.msg) !== run.sent[index]) {
             pinned.push({ key: c.key, problem: 'sent', want: want.wire ?? c.msg, got: run.sent[index] });
           }

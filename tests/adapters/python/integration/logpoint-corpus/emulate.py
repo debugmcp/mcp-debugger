@@ -472,6 +472,36 @@ def run_extra():
     return out
 
 
+# A group whose f-string form a working tokenizer reads as one literal, and some 3.12 releases'
+# tokenize module cannot read at all (3.12.13: SystemError, "Negative size passed to PyUnicode_New";
+# 3.12.3, 3.11, 3.13 and 3.14 read it): where the tokenizer fails, the check cannot finish and the
+# message is not checked, never "fails" for a message that a working tokenizer repairs (the
+# mutation pass's F9 read the failure as "not one literal"). It takes a lambda's default and a
+# dict display holding a newline. What this interpreter's tokenizer does with the form is reported
+# with the verdict: it differs between patch releases of one minor version, so no pin can hold it.
+TOKENIZER_ROW = "{(lambda q=1:q)()or{1:2" + chr(10) + "}!r}"
+
+
+def run_tokenizer_row():
+    import io
+    import tokenize
+
+    raised = set()
+    for q in ("'", '"', "'''", '"""'):
+        form = "f" + q + "{" + TOKENIZER_ROW[1:-1] + "}" + q
+        try:
+            list(tokenize.generate_tokens(io.StringIO(form).readline))
+        except (tokenize.TokenError, SyntaxError):
+            pass
+        except Exception as e:  # noqa: BLE001  what the checker declines on
+            raised.add(type(e).__name__)
+    v = check(TOKENIZER_ROW)
+    wire = v.get("wire", TOKENIZER_ROW)
+    return {"tokenizerRaises": sorted(raised), "status": v["status"],
+            "cause": v.get("cause") if v["status"] == "unchecked" else None,
+            "wire": wire if wire != TOKENIZER_ROW else None, "logA": hit(wire, "A")["log"]}
+
+
 RESOURCE = ["{y:=" + "-" * 3000 + "1}", "{" + "-" * 3500 + "1}"]
 
 
@@ -512,7 +542,7 @@ def run_bounds():
 started = time.perf_counter()
 result = {"python": sys.version.split()[0], "debugpy": str(debugpy.__version__),
           "properties": run_properties(), "corpus": run_corpus(), "table": run_table(), "resource": run_resource(),
-          "bounds": run_bounds(), "extra": run_extra()}
+          "bounds": run_bounds(), "extra": run_extra(), "tokenizer": run_tokenizer_row()}
 result["generated"] = run_generated()
 result["seconds"] = round(time.perf_counter() - started, 1)
 json.dump(result, open(out_path, "w", encoding="utf-8"), ensure_ascii=True)

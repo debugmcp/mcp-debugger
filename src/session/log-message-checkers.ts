@@ -192,10 +192,6 @@ class CheckerProcess {
     });
   }
 
-  get pid(): number | undefined {
-    return this.child?.pid;
-  }
-
   /** Why it is no longer usable, if it is not. */
   get failure(): string | undefined {
     return this.gone;
@@ -521,14 +517,6 @@ export class LogMessageCheckers {
     const cold = !(process !== undefined && process.failure === undefined && process.started);
     const ms = cold ? this.bounds.startMs : this.bounds.requestMs;
     return { at: Date.now() + ms, ms, cold };
-  }
-
-  /** The pids of the session's live checker processes (diagnostics and tests). */
-  checkerPids(rootSessionId: string): number[] {
-    const run = this.runs.get(rootSessionId);
-    return run
-      ? [...run.processes.values()].filter((p) => p.failure === undefined).map((p) => p.pid).filter((pid): pid is number => pid !== undefined)
-      : [];
   }
 
   private async ask(

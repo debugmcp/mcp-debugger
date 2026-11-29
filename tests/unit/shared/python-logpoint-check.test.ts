@@ -103,6 +103,18 @@ describe('checkPythonLogMessage: whose interpreter, established or not', () => {
     expect(nopid.asked).toEqual([]);
   });
 
+  it("takes a child's interpreter question that got no answer for \"not checked\", with its cause, and asks nothing more", async () => {
+    const child = { targetId: '4242', configuration: { subProcessId: 4242 } };
+    const late = checker({
+      sameInterpreter: { ok: false, cause: 'the checker did not start and answer within 5000 ms of the check' },
+      check: check({ status: 'runs' })
+    }, { child });
+    expect(await checkPythonLogMessage('{x!r}', late)).toEqual({
+      status: 'unchecked', note: 'Not checked (the checker did not start and answer within 5000 ms of the check); sent as written.'
+    });
+    expect(late.asked).toEqual([{ op: 'sameInterpreter', pid: 4242 }]);
+  });
+
   it('takes a checker that could not answer for "not checked", with its cause: never for a verdict', async () => {
     const down = checker({ check: { ok: false, cause: 'the checker did not answer within 2000 ms' } });
     expect(await checkPythonLogMessage('{x!r}', down)).toEqual({

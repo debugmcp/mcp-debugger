@@ -15,6 +15,9 @@
  * - three rows stated here: a rewritten group's own % is not doubled, a
  *   starred group's element count is left to the hit, a message past the
  *   length bound is not checked;
+ * - a message whose group's f-string form this interpreter's tokenizer cannot
+ *   read (some 3.12 releases) is not checked, never failed; where the
+ *   tokenizer reads it, it is rewritten;
  * - a failure of the checker itself (its recursion limit) is never a verdict:
  *   the message goes as written;
  * - the bounds: the worst message the digit and width bounds allow peaks under
@@ -65,6 +68,7 @@ interface Emulated {
   resource: Array<{ len: number; verdict: Verdict }>;
   bounds: Record<string, { len: number; status: string; wireChanged: boolean; peakBytes: number; ms: number }>;
   extra: Array<{ status: string; wire: string | null; logA: string | null }>;
+  tokenizer: { tokenizerRaises: string[]; status: string; cause: string | null; wire: string | null; logA: string | null };
   properties: { counts: { corpus: Record<string, number>; table: Record<string, number>; mixed: Record<string, number> }; violations: Record<string, unknown> };
 }
 
@@ -248,6 +252,31 @@ describe.skipIf(runnable.length === 0)('Python logpoint corpus, emulated on real
       for (const { verdict } of result.resource) {
         expect(['runs', 'unchecked']).toContain(verdict.status);
         expect(verdict.wire).toBeUndefined();
+      }
+    });
+
+    it("does not check a message whose group's f-string form this tokenizer cannot read, and rewrites it where the tokenizer can", () => {
+      // emulate.py TOKENIZER_ROW: 3.12.13's tokenize raises on its form, 3.12.3's does not, so the
+      // row is held by what this interpreter's tokenizer does, which emulate.py reports.
+      const row = result.tokenizer;
+      if (row.tokenizerRaises.length > 0) {
+        console.log(`[logpoint corpus] Python ${result.python}: the tokenizer raises ${row.tokenizerRaises.join(', ')} on the tokenizer row's f-string form`);
+        expect(row).toEqual({
+          tokenizerRaises: row.tokenizerRaises,
+          status: 'unchecked',
+          cause: `the tokenizer failed here (${row.tokenizerRaises[0]})`,
+          wire: null,
+          logA: expect.any(String)
+        });
+      } else {
+        const q = Number(minor.split('.')[1]) >= 12 ? "'" : "'''";
+        expect(row).toEqual({
+          tokenizerRaises: [],
+          status: 'rewritten',
+          cause: null,
+          wire: `{f${q}{(lambda q=1:q)()or{1:2\n}!r}${q}}`,
+          logA: '1'
+        });
       }
     });
 

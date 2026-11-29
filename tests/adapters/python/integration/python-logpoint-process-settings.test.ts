@@ -18,9 +18,10 @@
  *   program lowering its limit and turning warnings into errors (the message
  *   still "runs": the check is advisory that way);
  * - the checker on its own, started as the server starts it, against each
- *   setting a process can change: the digit limit, warnings as errors, a file
- *   in the working directory named like a module the compiler imports, an
- *   audit hook that raises on compile.
+ *   setting a process can change: the digit limit, warnings as errors (with a
+ *   module the checker imports that warns as it loads, too), a file in the
+ *   working directory named like a module the compiler imports, an audit hook
+ *   that raises on compile.
  *
  * And once, live: five set_breakpoint calls at once against a checker made to
  * take 1.6 s an answer each answer within the 2 s a check has.
@@ -110,7 +111,6 @@ async function readOutput(server: StdioClientHandle): Promise<string[]> {
   return entries.filter((e) => e.category === 'stdout').map((e) => e.output).join('').split(/\r?\n/).filter(Boolean);
 }
 
-/** One question to the checker, started the way the server starts it, in the given environment and directory. */
 /**
  * Whether this interpreter has `unicodedata` compiled in. A built-in module is found before the
  * path is searched, so no file of that name can stand in for it there.
@@ -124,6 +124,7 @@ function hasBuiltInUnicodedata(command: string): boolean {
   return answer === 'True';
 }
 
+/** One question to the checker, started the way the server starts it, in the given environment and directory. */
 async function askChecker(command: string, messages: string[], options: { env?: Record<string, string>; cwd?: string }): Promise<Array<Record<string, unknown>>> {
   const child = spawn(command, [...PYTHON_LOGPOINT_CHECKER.args], {
     cwd: options.cwd,
@@ -280,7 +281,8 @@ describe.skipIf(interpreters.length === 0)('Python logpoints: a process setting 
         ''
       ].join('\n'), 'utf8');
       const shadowed = await askChecker(interpreter.command, ['{x!r}', `{"${BS}N{BULLET}"}`], { env: { PYTHONPATH: partial } });
-      if (hasBuiltInUnicodedata(interpreter.command)) {
+      const builtIn = hasBuiltInUnicodedata(interpreter.command);
+      if (builtIn) {
         // Compiled into this interpreter (Ubuntu's own Python): the import never searches the path,
         // the file is not loaded, and the checker answers as it does without it.
         console.log(`[logpoint settings] Python ${interpreter.version}: unicodedata is built in, so a file of that name on the path is not loaded`);
@@ -294,6 +296,31 @@ describe.skipIf(interpreters.length === 0)('Python logpoints: a process setting 
           { status: 'unchecked', cause: "the compiler's unicodedata module could not be loaded here (SyntaxError)" }
         ]);
       }
+      // Warnings as errors and a module the checker imports after it starts that warns as it loads
+      // (here a unicodedata on the path that warns, then gives the real one): the checker ignores
+      // warnings before those imports, so it starts and answers as usual. Where unicodedata is built
+      // in, the file is never loaded and this asks nothing more than the case without it.
+      const warns = path.join(scratch, 'warns');
+      fs.mkdirSync(warns);
+      fs.writeFileSync(path.join(warns, 'unicodedata.py'), [
+        'import importlib.machinery, importlib.util, os, sys, warnings',
+        'warnings.warn("a module that warns as it loads", DeprecationWarning)',
+        'here = os.path.dirname(os.path.abspath(__file__))',
+        'path = [p for p in sys.path if os.path.abspath(p or ".") != here]',
+        'spec = importlib.machinery.PathFinder.find_spec("unicodedata", path)',
+        'real = importlib.util.module_from_spec(spec)',
+        'spec.loader.exec_module(real)',
+        'sys.modules[__name__] = real',
+        ''
+      ].join('\n'), 'utf8');
+      const warned = await askChecker(interpreter.command, ['{x!r}', `{"${BS}N{BULLET}"}`], { env: { PYTHONPATH: warns, PYTHONWARNINGS: 'error' } });
+      if (builtIn) {
+        console.log(`[logpoint settings] Python ${interpreter.version}: unicodedata is built in, so a module of that name that warns as it loads is not loaded`);
+      }
+      expect(warned).toEqual([
+        expect.objectContaining({ status: 'rewritten', wire: "{f'{x!r}'}" }),
+        { status: 'runs' }
+      ]);
     }, 180_000);
   });
 

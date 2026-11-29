@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { LogMessageCheckerSpec } from '@debugmcp/shared';
@@ -33,6 +34,10 @@ const SCRIPTS = {
   exitOnSecond: `let n = 0; require('readline').createInterface({ input: process.stdin }).on('line', () => { if (n++ === 0) process.stdout.write('{"ok":1}\\n'); else process.exit(3); });`,
   ignoresEof: `require('readline').createInterface({ input: process.stdin }).on('line', () => process.stdout.write('{"ok":1}\\n')); process.stdin.on('end', () => {}); setInterval(() => {}, 1000);`,
   unsolicited: `require('readline').createInterface({ input: process.stdin }).on('line', () => process.stdout.write('{"ok":1}\\n{"extra":1}\\n')); setInterval(() => {}, 1000);`,
+  /** An interpreter that cannot run the checker: a traceback on stderr, exit 1, before any answer. */
+  brokenStart: `process.stderr.write('Traceback (most recent call last):\\n  File "<string>", line 1, in <module>\\nSyntaxError: invalid syntax\\n'); process.exit(1);`,
+  /** Where it runs: its working directory, one variable of its environment, its pid. */
+  whereAmI: `require('readline').createInterface({ input: process.stdin }).on('line', () => process.stdout.write(JSON.stringify({ cwd: process.cwd(), probe: process.env.CHECKER_PROBE ?? null, pid: process.pid }) + '\\n'));`,
 } as const;
 
 type ScriptName = keyof typeof SCRIPTS;
@@ -373,6 +378,147 @@ describe('LogMessageCheckers', () => {
       cause: 'the question is longer than 100 bytes'
     });
     expect(spawned).toHaveLength(0);
+  });
+
+  it('answers a question it cannot write with why, and starts nothing: a policy gets a reply, never a rejection', async () => {
+    const { checkers, spawned } = makeHarness();
+    checkers.beginRun('s1', { runtime: NODE });
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    expect(await checkers.checkerFor('s1')!.ask(spec('echo'), { n: 1n })).toEqual({
+      ok: false,
+      cause: 'the question could not be written: Do not know how to serialize a BigInt'
+    });
+    const second = await checkers.checkerFor('s1')!.ask(spec('echo'), circular);
+    expect(second.ok === false && second.cause).toMatch(/^the question could not be written: Converting circular structure to JSON/);
+    expect(spawned).toHaveLength(0);
+    // Nothing of the run is spoiled: the next question is asked and answered.
+    expect(await checkers.checkerFor('s1')!.ask(spec('echo'), { n: 2 })).toEqual({ ok: true, value: { echo: { n: 2 } } });
+  });
+
+  it('starts the checker with its own spawn in the runtime\'s working directory and environment, over pipes, and leaves nothing running', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'checker-cwd-'));
+    const checkers = new LogMessageCheckers({ logger: createMockLogger(), watch: () => () => undefined, runEnded: () => false, bounds: FAST });
+    try {
+      checkers.beginRun('s1', { runtime: { command: process.execPath, cwd: dir, env: { ...process.env, CHECKER_PROBE: 'the adapter environment' } } });
+      const reply = await checkers.checkerFor('s1')!.ask(spec('whereAmI'), {});
+      expect(reply.ok).toBe(true);
+      const where = (reply as { value: { cwd: string; probe: string | null; pid: number } }).value;
+      // The long, real form of both (a Windows temp directory can be a short 8.3 path).
+      const real = (p: string) => (process.platform === 'win32' ? fs.realpathSync.native(p).toLowerCase() : fs.realpathSync.native(p));
+      expect(real(where.cwd)).toBe(real(dir));
+      expect(where.probe).toBe('the adapter environment');
+      await checkers.closeSession('s1');
+      expect(alive(where.pid)).toBe(false);
+    } finally {
+      await checkers.closeAll();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('answers a spawn that throws with why, does not try again in the run, and closes at once: there is no process to stop', async () => {
+    const logger = createMockLogger();
+    const attempts: string[] = [];
+    const checkers = new LogMessageCheckers({
+      logger, watch: () => () => undefined, runEnded: () => false, bounds: FAST,
+      // Node's own spawn, which throws before any process exists for a command it refuses: a NUL
+      // byte here, on every platform (on Windows a .bat or .cmd without a shell is another, EINVAL).
+      spawn: (command, args, options) => {
+        attempts.push(command);
+        return spawn(command, [...args], { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      }
+    });
+    checkers.beginRun('s1', { runtime: { command: `${process.execPath}\0` } });
+    const first = await checkers.checkerFor('s1')!.ask(spec('echo'), {});
+    expect(first.ok === false && first.cause).toMatch(/^the checker could not be started: The argument 'file' must be a string without null bytes/);
+    expect(await checkers.checkerFor('s1')!.ask(spec('echo'), {})).toEqual(first);
+    expect(attempts).toHaveLength(1);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/Checker echo for session s1 \(run \d+\): the checker could not be started: /));
+    const closing = Date.now();
+    await checkers.closeSession('s1');
+    expect(Date.now() - closing).toBeLessThan(FAST.stopGraceMs!);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it("names the last line the checker wrote to stderr when it exits before answering: what the interpreter said", async () => {
+    const { checkers, spawned } = makeHarness();
+    checkers.beginRun('s1', { runtime: NODE });
+    const reply = await checkers.checkerFor('s1')!.ask(spec('brokenStart'), {});
+    expect(reply).toEqual({ ok: false, cause: 'the checker exited (code 1): SyntaxError: invalid syntax' });
+    // It never answered: the run's later checks give the same reason, and nothing is started again.
+    expect(await checkers.checkerFor('s1')!.ask(spec('brokenStart'), {})).toEqual(reply);
+    expect(spawned).toHaveLength(1);
+  });
+
+  it('leaves a run unchecked once its checker cannot be had: every later check is answered at once with the recorded cause and starts nothing; the next run starts afresh', async () => {
+    const bounds = { ...FAST, startMs: 300, requestMs: 200 };
+    const { checkers, spawned } = makeHarness(bounds);
+    // One spec key, as a policy has: what its process does changes between runs, not the key.
+    const as = (name: ScriptName): LogMessageCheckerSpec => ({ key: 'python', args: ['-e', SCRIPTS[name]] });
+    const askNew = (name: ScriptName, n: number) => checkers.checkerFor('s1')!.ask(as(name), { n });
+    // At once: it waits for no start and no answer (a check that did would take a bound at least).
+    const answeredAtOnce = async (name: ScriptName, n: number) => {
+      const asked = Date.now();
+      const reply = await askNew(name, n);
+      expect(Date.now() - asked, `check ${n}`).toBeLessThan(bounds.requestMs);
+      return reply;
+    };
+
+    // A process that never answers: the run is unchecked from its first failure on.
+    checkers.beginRun('s1', { runtime: NODE });
+    expect(await askNew('neverAnswers', 1)).toEqual({ ok: false, cause: 'the checker did not start and answer within 300 ms of the check' });
+    expect(await until(() => !alive(spawned[0].pid))).toBe(true);
+    const neverStarted = { ok: false, cause: 'the checker did not start and answer within 300 ms' };
+    for (const n of [2, 3, 4]) {
+      expect(await answeredAtOnce('neverAnswers', n)).toEqual(neverStarted);
+    }
+    expect(spawned).toHaveLength(1);
+
+    // The next run asks again, and its process answers.
+    checkers.beginRun('s1', { runtime: NODE });
+    expect(await askNew('echo', 5)).toEqual({ ok: true, value: { echo: { n: 5 } } });
+    expect(spawned).toHaveLength(2);
+
+    // A process that answered, then failed, and whose one replacement failed too.
+    checkers.beginRun('s1', { runtime: NODE });
+    expect(await askNew('slowSecond', 6)).toEqual({ ok: true, value: { ok: 1 } });
+    expect((await askNew('slowSecond', 7)).ok).toBe(false);
+    expect(await until(() => !alive(spawned[2].pid))).toBe(true);
+    expect(await askNew('slowSecond', 8)).toEqual({ ok: true, value: { ok: 1 } });
+    expect((await askNew('slowSecond', 9)).ok).toBe(false);
+    expect(await until(() => !alive(spawned[3].pid))).toBe(true);
+    const failedAgain = { ok: false, cause: 'the checker failed again in this run (the checker did not answer within 200 ms)' };
+    for (const n of [10, 11, 12]) {
+      expect(await answeredAtOnce('slowSecond', n)).toEqual(failedAgain);
+    }
+    expect(spawned).toHaveLength(4);
+  });
+
+  it('bounds a close even when the checker survives its kill, and says so in the log', async () => {
+    const logger = createMockLogger();
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    // A process the system does not end on SIGKILL (one in uninterruptible sleep): no exit ever comes.
+    const stuck = Object.assign(new EventEmitter(), {
+      pid: 515151, exitCode: null, signalCode: null, stdin, stdout, stderr: new PassThrough(), kill: vi.fn(() => true)
+    });
+    stdin.on('data', () => stdout.write('{"ok":1}\n'));
+    const checkers = new LogMessageCheckers({
+      logger, watch: () => () => undefined, runEnded: () => false,
+      bounds: { ...FAST, stopGraceMs: 100 }, spawn: () => stuck as unknown as ChildProcess
+    });
+    checkers.beginRun('s1', { runtime: NODE });
+    expect(await checkers.checkerFor('s1')!.ask(spec('echo'), {})).toEqual({ ok: true, value: { ok: 1 } });
+    const closing = Date.now();
+    await checkers.closeSession('s1');
+    const took = Date.now() - closing;
+    // Its input closed and a grace, then the kill and a grace again: then the close returns.
+    expect(took).toBeGreaterThanOrEqual(180);
+    expect(took).toBeLessThan(1000);
+    expect(stuck.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringMatching(/^\[LogMessageCheckers\] Checker echo for session s1 \(run \d+\) \(pid 515151\) did not exit after it was killed$/)
+    );
   });
 
   it('bounds a check from its first question, queue time included: a queued question past its budget is never sent, and a late answer reaches no other question', async () => {
