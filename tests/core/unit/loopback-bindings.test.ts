@@ -5,9 +5,11 @@
  * Walk the requested source roots directly so new, untracked files count too.
  *
  * This is not an AST or a network audit: comments and strings count; variable
- * values, aliases, computed calls, multiline arguments and non-Node listeners
- * cannot be resolved. A listen line without a literal loopback host is reviewed,
- * including calls with a host variable or arguments continued on the next line.
+ * values, aliases, computed calls and multiline arguments cannot be resolved. A
+ * listen line without a literal loopback host is reviewed, including calls with
+ * a host variable or arguments continued on the next line. Of the listeners that
+ * are not Node's, only the Java bridge's `new ServerSocket(` is recognised; what
+ * a spawned debug adapter binds by its own default is outside this scan.
  */
 import { describe, expect, it } from 'vitest';
 import fs from 'fs';
@@ -31,11 +33,6 @@ const ALLOWED: AllowedOccurrence[] = [
     "file": "packages/adapter-dart/src/bridge/dap-stdio-bridge-core.ts",
     "line": "    server.listen(options.port, host, () => {",
     "reason": "Dart bridge receives the session adapterHost, 127.0.0.1; standalone use defaults to loopback."
-  },
-  {
-    "file": "packages/adapter-java/java/JdiDapServer.java",
-    "line": "        cmdList.add(\"-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:\" + jdwpPort);",
-    "reason": "Existing child-JVM launch wildcard, outside the attach-guidance fix; retained for a separate fix, not endorsed as safe."
   },
   {
     "file": "packages/adapter-mock/src/mock-adapter-process.ts",
@@ -140,7 +137,11 @@ function suspicious(line: string): boolean {
   // Stop at the first closing parenthesis: unrelated text later on the line
   // must not supply a host, and a second listen call needs its own host.
   const listens = [...line.matchAll(/\.listen\s*\(([^)]*)/g)];
-  return line.includes('address=*') || line.includes('0.0.0.0') ||
+  // The Java bridge: a ServerSocket constructed without a bind address listens
+  // on every interface (the free-port probe did, until #1387).
+  const javaListener = /new\s+ServerSocket\s*\(/.test(line) &&
+    !/getLoopbackAddress\s*\(\s*\)|"(?:127\.0\.0\.1|localhost|::1)"/.test(line);
+  return line.includes('address=*') || line.includes('0.0.0.0') || javaListener ||
     listens.some(listen => !/['"](?:127\.0\.0\.1|localhost|::1)['"]/.test(listen[1]));
 }
 
@@ -182,7 +183,10 @@ describe('loopback bindings and guidance', () => {
     ['a.listen(0, "127.0.0.1"); b.listen(0);', true],
     ['server.listen(0, "127.0.0.1", callback);', false],
     ["server.listen({ port, host: '127.0.0.1' }, callback);", false],
-    ['address=127.0.0.1:<port>', false]
+    ['address=127.0.0.1:<port>', false],
+    ['try (ServerSocket ss = new ServerSocket(0)) {', true],
+    ['try (ServerSocket ss = new ServerSocket(port)) {', true],
+    ['try (ServerSocket ss = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {', false]
   ])('classifies %s', (line, expected) => {
     expect(suspicious(line)).toBe(expected);
   });
