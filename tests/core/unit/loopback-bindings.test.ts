@@ -14,11 +14,17 @@
  * An address written as text: an IPv4 wildcard address, [::], a --listen value
  * that starts with a colon, address=* anywhere and, on a line that names JDWP,
  * address= without a loopback host.
- * A listening socket: every `.listen(` call and every Java ServerSocket or
- * InetSocketAddress constructor. The check does not judge what such a line
- * binds. A line scan cannot do that soundly (a literal may sit in a callback, a
- * fallback, a nested call), so every one is recorded with what it binds and why,
- * and a new one fails until someone has looked at it and written that down.
+ * A listener by its spelling: every `.listen(` call, `inspector.open(` and
+ * `dgram.createSocket(`, and in Java every ServerSocket or InetSocketAddress
+ * constructor, `ServerSocketChannel.open(`, `createServerSocket(` and
+ * `startListening(`. Some of these are not sockets, and an
+ * InetSocketAddress may be for an outgoing connection: the recorded reason says
+ * so. The check does not judge what such a line binds. A line scan cannot do
+ * that soundly (a literal may sit in a callback, a fallback, a nested call), so
+ * every one is recorded with what it binds and why, and a new one fails until
+ * someone has looked at it and written that down. Two things it does not see:
+ * the line elsewhere that sets a recorded listener's host, and a host handed to
+ * a spawned debug adapter on its command line.
  * Comments and strings count as text. Another listener API or another spelling
  * of "every interface" needs a new rule: only these shapes are covered, and what
  * a spawned debug adapter binds by its own default is outside this scan.
@@ -195,6 +201,7 @@ const LISTENER_RULES = ['listener', 'java-socket'];
 function rulesFor(line: string): string[] {
   const rules: string[] = [];
   if (/(?<![\d.])0\.0\.0\.0(?!\d|\.\d)/.test(line)) rules.push('ipv4-wildcard');
+  // A quoted `::` is not a rule: pytest node ids and scope paths are written with it.
   if (/\[::\]/.test(line)) rules.push('ipv6-wildcard');
   if (/--listen(?:=|\s+)\s*:/.test(line)) rules.push('wildcard-listen-option');
   // `address=*` is a wildcard wherever it is written. Any other value is judged
@@ -207,14 +214,16 @@ function rulesFor(line: string): string[] {
     rules.push('jdwp-address');
   }
   // A listening socket, whatever it binds: recorded, not judged.
-  if (/\.listen\s*\(/.test(line)) rules.push('listener');
-  if (/\bnew\s+(?:java\.net\.)?(?:ServerSocket|InetSocketAddress)\s*\(/.test(line)) rules.push('java-socket');
+  if (/\.listen\s*\(|\b(?:inspector\.open|dgram\.createSocket)\s*\(/.test(line)) rules.push('listener');
+  if (/\bnew\s+(?:java\.net\.)?(?:ServerSocket|InetSocketAddress)\s*\(|\b(?:ServerSocketChannel\.open|createServerSocket|startListening)\s*\(/.test(line)) {
+    rules.push('java-socket');
+  }
   return rules;
 }
 
 function advice(rules: string[]): string {
   return rules.some(rule => LISTENER_RULES.includes(rule))
-    ? 'A listening socket. Add this exact line to ALLOWED with what it binds and why; bind 127.0.0.1 unless an operator chooses the address.'
+    ? 'A .listen( call or a Java socket constructor. Add this exact line to ALLOWED with what it binds and why, or why it opens no socket; bind 127.0.0.1 unless an operator chooses the address.'
     : 'Write a loopback address, or add this exact line to ALLOWED with a one-line reason.';
 }
 
@@ -265,6 +274,7 @@ describe('loopback bindings and guidance', () => {
     ['// 0.0.0.0.1', []],
     ['[::]:5005', ['ipv6-wildcard']],
     ['[::1]:5005', []],
+    ["nodeId.split('::')", []],
     ['dlv dap --listen=:port', ['wildcard-listen-option']],
     ['dlv dap --listen :port', ['wildcard-listen-option']],
     ['dlv dap --listen=127.0.0.1:5005', []],
@@ -296,6 +306,10 @@ describe('loopback bindings and guidance', () => {
     ['tree.listen(outside);', ['listener']],
     ['emitter.listening(port);', []],
     ['const listen = 1;', []],
+    ['inspector.open(0);', ['listener']],
+    ["inspector.open(9229, '::');", ['listener']],
+    ["dgram.createSocket('udp4');", ['listener']],
+    ['handler.bind(this);', []],
     ['new ServerSocket(0)', ['java-socket']],
     ['new ServerSocket(0, 1, InetAddress.getLoopbackAddress())', ['java-socket']],
     ['new java.net.ServerSocket(port)', ['java-socket']],
@@ -303,20 +317,24 @@ describe('loopback bindings and guidance', () => {
     ['ServerSocket serverSocket;', []],
     ['new InetSocketAddress(port)', ['java-socket']],
     ['new java.net.InetSocketAddress("127.0.0.1", port)', ['java-socket']],
-    ['InetSocketAddress remote;', []]
+    ['InetSocketAddress remote;', []],
+    ['ServerSocketChannel.open().bind(null);', ['java-socket']],
+    ['factory.createServerSocket(port)', ['java-socket']],
+    ['connector.startListening(args)', ['java-socket']]
   ] satisfies Array<[string, string[]]>)('classifies %s', (line, expected) => {
     expect(rulesFor(line)).toEqual(expected);
   });
 
   it('requires exact text and counts repeated occurrences separately', () => {
     const allowed = { file: 'src/example.ts', line: 'server.listen(port);', reason: 'Example reviewed for this test.' };
-    const occurrence = { ...allowed, number: 3, rules: ['listen-host'] };
+    const occurrence = { ...allowed, number: 3, rules: ['listener'] };
     expect(differences([occurrence], [allowed])).toEqual([]);
     expect(differences([], [allowed]).join()).toContain('Stale allowance');
     expect(differences([occurrence, occurrence], [allowed]).join()).toContain('New occurrence');
     const changed = { ...occurrence, line: ` ${allowed.line}` };
     const message = differences([changed], [allowed]).join('\n');
-    expect(message).toContain('src/example.ts:3 [listen-host]');
+    expect(message).toContain('src/example.ts:3 [listener]');
+    expect(message).toContain('A .listen( call or a Java socket constructor.');
     expect(message).toMatch(/New occurrence[\s\S]*Stale allowance/);
     expect(message).toContain('If you edited a recorded line, update its text in ALLOWED.');
     expect(differences([occurrence], []).join()).not.toContain('If you edited');
