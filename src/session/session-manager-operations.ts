@@ -205,7 +205,9 @@ export abstract class SessionManagerOperations extends SessionManagerData {
         this.extractLocalsFromResolved(sessionId, stackResult, opts),
       redactionEnabled: () => this.redactionEnabled(),
       snapshotEnabled: () => this.snapshotEnabled(),
-      variableAccessMode: () => this.variableAccessMode()
+      variableAccessMode: () => this.variableAccessMode(),
+      get logMessageCheckers() { return facade().logMessageCheckers; },
+      logpointChecker: (session) => this.logpointCheckerOf(session)
     };
   }
 

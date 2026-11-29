@@ -5,6 +5,7 @@
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { ContentAddressingNotSupportedError } from '../../errors/debug-errors.js';
 import { buildAttachBreakpointScopeWarning } from '../../session/breakpoints/launch-warnings.js';
+import { publicBreakpoint } from '../../session/breakpoints/logpoint-checks.js';
 import { Breakpoint, FunctionBreakpoint, SessionState } from '@debugmcp/shared';
 import {
   BP_ADDRESSING_ENV_KEY,
@@ -228,6 +229,7 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
       : undefined;
 
     const recordMessage = messageBesideWarning(breakpoint);
+    const shown = publicBreakpoint(breakpoint);
     // The stale-build sentence follows a snap on purpose: a move onto an
     // unlikely line is the symptom, the old build its likely cause.
     const warnings = [
@@ -246,6 +248,11 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
       content: context?.lineContent,
       verified: breakpoint.verified,
       logMessage: breakpoint.logMessage,
+      // What the run's logpoint check found (issue #1334): the message the
+      // adapter received when it is not the one written, and the check's
+      // sentence when it has one. A message that runs as written adds nothing.
+      logMessageSent: shown.logMessageSent,
+      logMessageCheck: shown.logMessageCheck,
       message: snapWarning || breakpoint.message || `${breakpoint.logMessage !== undefined ? 'Logpoint' : 'Breakpoint'} set at ${breakpoint.file}:${breakpoint.line}`,
       // Warn on adapter validation messages, sync failures, snaps,
       // and unknown logpoint support
@@ -313,7 +320,9 @@ export const listBreakpointsTool: ToolHandler = async (ctx, args) => {
     const why = [debuggerOffNote(ctx, args.sessionId, !anyUnverified), scopeWarning].filter(Boolean).join(' ');
     return jsonResult({
       success: true,
-      breakpoints,
+      // The caller's logMessage, with logMessageSent beside it when the
+      // adapter received another (issue #1334); never the record's bookkeeping.
+      breakpoints: breakpoints.map(publicBreakpoint),
       count: breakpoints.length,
       ...(args.file === undefined
         ? { functionBreakpoints, functionCount: functionBreakpoints.length }
@@ -377,7 +386,7 @@ export const removeBreakpointTool: ToolHandler = async (ctx, args) => {
     }
     return jsonResult({
       success: true,
-      removed,
+      removed: removed.map((record) => ('functionName' in record ? record : publicBreakpoint(record))),
       message: `Removed ${removed.length} breakpoint(s)`,
       ...(functionDisclosure ?? {}),
       warning

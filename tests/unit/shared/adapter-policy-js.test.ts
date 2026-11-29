@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import * as path from 'path';
 import { JsDebugAdapterPolicy, JS_PAUSE_WAKE_DELAY_MS } from '../../../packages/shared/src/interfaces/adapter-policy-js.js';
-import type { StopReasonContext } from '../../../packages/shared/src/interfaces/adapter-policy.js';
+import type { AdapterPolicy, StopReasonContext } from '../../../packages/shared/src/interfaces/adapter-policy.js';
 
 describe('JsDebugAdapterPolicy', () => {
   it('normalizes a requested attach pause while preserving real unrequested steps (#597)', () => {
@@ -745,10 +745,18 @@ describe('JsDebugAdapterPolicy', () => {
         .toEqual({ line: 3, logMessage: 'n={n +}' });
     });
 
-    it('validates a logMessage and condition up front (issue #853)', () => {
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n > 1')).toBeUndefined();
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n +}')).toMatch(/Unexpected token/);
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n >=')).toMatch(/condition/);
+    it('validates a logMessage and condition up front (issue #853), in the verdict shape (issue #1334)', () => {
+      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n > 1')).toEqual({ status: 'runs' });
+      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n +}')).toEqual({ status: 'refused', reason: expect.stringMatching(/Unexpected token/) });
+      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n >=')).toEqual({ status: 'refused', reason: expect.stringMatching(/condition/) });
+    });
+
+    it('answers synchronously and never asks a checker: its compile is its own (issue #1334)', () => {
+      const ask = vi.fn();
+      const policy: AdapterPolicy = JsDebugAdapterPolicy;
+      const verdict = policy.validateLogMessage!('n={n +}', undefined, { ask });
+      expect(verdict).not.toBeInstanceOf(Promise);
+      expect(ask).not.toHaveBeenCalled();
     });
 
     it('does not miss an initialized event emitted before the initialize response settles (issue #242)', async () => {

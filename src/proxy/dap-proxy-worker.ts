@@ -5,6 +5,7 @@
 
 import { ChildProcess } from 'child_process';
 import { launchConfigIsAttach } from './proxy-config.js';
+import { adapterSpawnCwd } from './adapter-cwd.js';
 import { dapSourcePath } from '../utils/dap-source.js';
 import { existsSync } from 'fs';
 import path from 'path';
@@ -663,12 +664,10 @@ export class DapProxyWorker {
       // directory actually exists: in a kubectl-debug ephemeral container
       // nothing mounts /workspace, and spawning with a nonexistent cwd fails
       // with an opaque ENOENT (issue #332).
-      if (
-        process.env.MCP_WORKSPACE_ROOT &&
-        !spawnConfig.cwd &&
-        existsSync(process.env.MCP_WORKSPACE_ROOT)
-      ) {
-        spawnConfig.cwd = process.env.MCP_WORKSPACE_ROOT;
+      // The same decision the logpoint checker reads (adapter-cwd.ts).
+      const adapterCwd = adapterSpawnCwd(spawnConfig.cwd, process.env, existsSync);
+      if (adapterCwd !== undefined) {
+        spawnConfig.cwd = adapterCwd;
       }
 
       const spawnResult = await this.processManager!.spawn({

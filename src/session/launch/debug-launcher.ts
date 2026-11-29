@@ -39,6 +39,7 @@ import { completeStopAnswer, describedStop, readPinnedStop } from '../inspection
 import { describeReleasedChildren, describeTreeAnswer, selectSettledInTree, withReleasedChildren } from '../execution/tree-settle.js';
 import type { BreakpointController, ResyncOutcome } from '../breakpoints/breakpoint-controller.js';
 import { reresolveAnchors, type AnchorResolution } from '../breakpoints/anchor-resolution.js';
+import { logpointChecksField } from '../breakpoints/logpoint-checks.js';
 import {
   buildLogpointDowngradeLaunchWarning,
   buildNoDebugFailureNote,
@@ -930,6 +931,8 @@ export class DebugLauncher {
           ...describeTreeAnswer(finalSession, this.ctx.descendantsOf(sessionId)),
           ...(pausedChild ? { pausedChild } : {}),
           ...(childrenClosed > 0 ? { childrenClosed } : {}),
+          // What this run's logpoint check found, when it found something to say (issue #1334).
+          ...logpointChecksField(finalSession.breakpoints.values()),
         },
       }, () => finalSession.state);
     } catch (error) {

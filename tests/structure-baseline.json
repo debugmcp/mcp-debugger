@@ -106,7 +106,7 @@
     "accepted": []
   },
   "oneAdapterMembers": {
-    "count": 47,
+    "count": 46,
     "items": [
       "annotateOutputEvent [rust]",
       "debuggeeExitCodeFromOutput [go]",
@@ -153,8 +153,7 @@
       "suppressesAdapterEntryStop [dart]",
       "terminateBeforeDisconnect [dart]",
       "toWireBreakpoint [js-debug]",
-      "updateStateOnResponse [js-debug]",
-      "validateLogMessage [js-debug]"
+      "updateStateOnResponse [js-debug]"
     ],
     "accepted": []
   }

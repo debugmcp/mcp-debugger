@@ -125,8 +125,13 @@ function findOffenders(file: string, text: string): Offender[] {
   return offenders;
 }
 
+/**
+ * Tracked files and new ones not yet added (ignored files left out, as
+ * check-all-personal-paths.cjs lists them): a spawn in a file that is not
+ * committed yet is caught on the machine that wrote it, not first in CI.
+ */
 function inScopeFiles(): string[] {
-  const listed = execFileSync('git', ['ls-files', '--', ...IN_SCOPE], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+  const listed = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '--', ...IN_SCOPE], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
   return [...new Set(listed.split('\n').map((f) => f.trim()).filter((f) => f && !OUT_OF_SCOPE.test(f)))];
 }
 

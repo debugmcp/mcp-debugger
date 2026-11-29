@@ -324,6 +324,11 @@ export interface ManagedSession extends DebugSessionInfo {
   // Function breakpoints (issue #271 phase 3): session-global, name-addressed,
   // synced via DAP setFunctionBreakpoints (replace-all per request).
   functionBreakpoints: Map<string, FunctionBreakpoint>;
+  /**
+   * An adopted child's report as the adapter made it (issue #1081): the
+   * policy's logpoint check reads which process the child is (issue #1334).
+   */
+  childReport?: { targetId: string; configuration: Record<string, unknown> };
   // New state model fields
   sessionLifecycle: SessionLifecycleState;
   executionState?: ExecutionState;

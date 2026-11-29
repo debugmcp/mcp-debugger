@@ -4,8 +4,9 @@
  * Encodes debugpy specific behaviors and variable handling logic.
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariableExtraction, StepInFilterContext, UnboundBreakpointContext } from './adapter-policy.js';
+import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariableExtraction, LogMessageChecker, LogMessageVerdict, StepInFilterContext, UnboundBreakpointContext } from './adapter-policy.js';
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
+import { checkPythonLogMessage } from './python-logpoint-check.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import type { ChildAdoptionContract, ChildReport } from './child-adoption.js';
@@ -111,6 +112,14 @@ export const PythonAdapterPolicy = {
   // correctly, sends no `initialized`: the worker does not wait for one (#746).
   honoursNoDebug: true,
   supportsLogPoints: true,
+  // debugpy evaluates each `{...}` group of a logMessage as a plain Python
+  // expression at every hit, so an f-string-style field (`{x!r}`) or a
+  // literal `%` in the text can log an error at every hit (issues #1334,
+  // #1349). The program's own interpreter checks the message; nothing is
+  // refused, a message that runs goes as written, and before any run there
+  // is no verdict: the launch checks it.
+  validateLogMessage: (logMessage: string, _condition?: string, checker?: LogMessageChecker): Promise<LogMessageVerdict> | undefined =>
+    checker ? checkPythonLogMessage(logMessage, checker) : undefined,
   supportsFunctionBreakpoints: true,
   supportsReverseStartDebugging: false,
   // debugpy runs exactly one of these (`debugpy/adapter/clients.py`: '"program",
