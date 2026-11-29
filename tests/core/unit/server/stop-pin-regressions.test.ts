@@ -289,6 +289,130 @@ describe('stop pins: review regressions', () => {
     expect(core.sessionManager.getSession(s)!.snapshotDiffBase).toBeUndefined();
   });
 
+  it('reports the program ended when the first step snapshot outlives it', async () => {
+    const s = await running(); stop('origin');
+    let stepped = false, localsReads = 0;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'stepIn') { stepped = true; process.nextTick(() => stop('A', 'step')); return { success: true }; }
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', stepped ? 11 : 1)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') {
+        localsReads++;
+        deps.mockProxyManager.simulateExited(17);
+        return { success: true, body: { variables: [{ name: 'x', value: '1', variablesReference: 0 }] } };
+      }
+      return { success: true };
+    });
+    const answer = await call('step_into', { sessionId: s });
+    expect(stepped).toBe(true);
+    expect(localsReads).toBe(1);
+    expect(answer.state).toBe(SessionState.STOPPED);
+    expect(answer.message).toContain('the session ended before the stack could be read');
+    expect(answer.exitCode).toBe(17);
+    expect(answer.pending).toBeUndefined();
+    expect(answer.location).toBeUndefined();
+    expect(answer.snapshot).toBeUndefined();
+    expect(core.sessionManager.getSession(s)!.snapshotDiffBase).toBeUndefined();
+  });
+
+  it('reports the program ended when the step snapshot re-read outlives it', async () => {
+    const s = await running(); stop('origin');
+    let stepped = false, localsReads = 0;
+    const landings: number[] = [];
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'stepIn') { stepped = true; process.nextTick(() => stop('A', 'step')); return { success: true }; }
+      if (command === 'stackTrace') {
+        const line = !stepped ? 1 : localsReads === 0 ? 11 : 50;
+        if (stepped) landings.push(line);
+        return { success: true, body: { stackFrames: [frame('main', line)] } };
+      }
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') {
+        if (++localsReads === 1) stop('B', 'step');
+        else deps.mockProxyManager.simulateExited(23);
+        return { success: true, body: { variables: [{ name: 'x', value: '1', variablesReference: 0 }] } };
+      }
+      return { success: true };
+    });
+    const answer = await call('step_into', { sessionId: s });
+    expect(landings).toEqual([11, 50]);
+    expect(localsReads).toBe(2);
+    expect(answer.state).toBe(SessionState.STOPPED);
+    expect(answer.message).toContain('the session ended before the stack could be read');
+    expect(answer.exitCode).toBe(23);
+    expect(answer.pending).toBeUndefined();
+    expect(answer.location).toBeUndefined();
+    expect(answer.snapshot).toBeUndefined();
+    expect(core.sessionManager.getSession(s)!.snapshotDiffBase).toBeUndefined();
+  });
+
+  it('reports the program ended when a retried landing snapshot exhausts the window after exit', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const s = await running(); stop('origin');
+    let stepped = false, landingReads = 0, exitedAt = 0, firstReadAt = 0;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'next') { stepped = true; process.nextTick(() => stop('A', 'step')); return { success: true }; }
+      if (command === 'stackTrace') {
+        if (!stepped) return { success: true, body: { stackFrames: [frame('main', 1)] } };
+        const read = ++landingReads;
+        if (read === 1) firstReadAt = performance.now();
+        await new Promise<void>(resolve => setTimeout(resolve, read === 1 ? 29_500 : 4_900));
+        if (read === 1) stop('B', 'step');
+        return { success: true, body: { stackFrames: [frame('main', read === 1 ? 11 : 50)] } };
+      }
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') {
+        deps.mockProxyManager.simulateExited(29);
+        exitedAt = performance.now();
+        // Keep the real locals request pending until the re-read expires:
+        // ended must win over both resumed and budget-expiry wording.
+        return new Promise(() => {});
+      }
+      return { success: true };
+    });
+    let answer: Payload | undefined;
+    const pending = call('step_over', { sessionId: s }).then(value => { answer = value; });
+    await vi.advanceTimersByTimeAsync(34_800);
+    expect(landingReads).toBe(2);
+    expect(exitedAt - firstReadAt).toBeGreaterThanOrEqual(34_400);
+    expect(exitedAt - firstReadAt).toBeLessThan(35_000);
+    expect(core.sessionManager.getSession(s)!.state).toBe(SessionState.STOPPED);
+    expect(answer).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(600);
+    await pending;
+    expect(answer?.state).toBe(SessionState.STOPPED);
+    expect(answer?.message).toContain('the session ended before the stack could be read');
+    expect(answer?.exitCode).toBe(29);
+    expect(answer?.pending).toBeUndefined();
+    expect(answer?.location).toBeUndefined();
+    expect(answer?.snapshot).toBeUndefined();
+    expect(answer?.note).toBeUndefined();
+    expect(core.sessionManager.getSession(s)!.snapshotDiffBase).toBeUndefined();
+  });
+
+  it('discards a timed out snapshot after its stop is replaced', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    const s = await running(); stop('A', 'exception');
+    const pin = pinStop(core.sessionManager.getSession(s)!);
+    let localsReads = 0;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('A', 11)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') {
+        localsReads++;
+        stop('B', 'breakpoint', 2);
+        return new Promise(() => {});
+      }
+      return { success: true };
+    });
+    const stack = await core.sessionManager.getStackTraceDetailed(s, undefined, false, { pin });
+    const pending = composeStopSnapshot(ctx(), s, stack, 'snapshot-timeout-replacement', { pin });
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(localsReads).toBe(1);
+    expect(core.sessionManager.getSession(s)!.lastStop?.description).toBe('B');
+    expect(await pending).toBeUndefined();
+  });
+
   it('does not request scopes from a caller frame after the stop is replaced', async () => {
     const s = await running(); stop('A');
     const pin = pinStop(core.sessionManager.getSession(s)!);

@@ -159,6 +159,104 @@ describe('stop pins: consistency and unchanged timing', () => {
     await vi.runAllTimersAsync();
   });
 
+  it('uses the hot restart snapshot as the next step diff base', async () => {
+    policy({ restartViaDapRequest: true });
+    const s = await running(); stop('origin');
+    const proxy = deps.mockProxyManager;
+    proxy.emit('adapter-capabilities', { supportsRestartRequest: true });
+    let restarted = false, stepped = false;
+    proxy.setDapRequestHandler(async command => {
+      if (command === 'restart') {
+        restarted = true;
+        process.nextTick(() => stop('restarted'));
+        return { success: true };
+      }
+      if (command === 'next') {
+        stepped = true;
+        process.nextTick(() => stop('stepped', 'step'));
+        return { success: true };
+      }
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', stepped ? 12 : 11)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') return { success: true, body: { variables: [{ name: 'x', value: stepped ? '2' : '1', variablesReference: 0 }] } };
+      return { success: true };
+    });
+    const restarting = core.sessionManager.restartDebugging(s);
+    await vi.advanceTimersByTimeAsync(100);
+    const restartedAnswer = await restarting;
+    expect(restarted).toBe(true);
+    expect(restartedAnswer).toMatchObject({ success: true, state: SessionState.PAUSED, data: { hotRestart: true } });
+    expect(restartedAnswer.data?.snapshot?.locals).toEqual({ x: '1' });
+    const pending = core.sessionManager.stepOver(s);
+    await vi.advanceTimersByTimeAsync(100);
+    const answer = await pending;
+    expect(answer.state).toBe(SessionState.PAUSED);
+    expect(answer.data?.snapshot?.locals).toBeUndefined();
+    expect(answer.data?.snapshot?.changedVariables).toEqual({ x: { before: '1', after: '2' } });
+  });
+
+  it('uses the root launch snapshot as the next step diff base', async () => {
+    const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK });
+    let stepped = false;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'next') {
+        stepped = true;
+        process.nextTick(() => stop('stepped', 'step'));
+        return { success: true };
+      }
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', stepped ? 12 : 11)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') return { success: true, body: { variables: [{ name: 'x', value: stepped ? '2' : '1', variablesReference: 0 }] } };
+      return { success: true };
+    });
+    const launching = core.sessionManager.startDebugging(session.id, 'app.py', [], { stopOnEntry: false });
+    await vi.advanceTimersByTimeAsync(50); stop('launched');
+    await vi.advanceTimersByTimeAsync(100);
+    const launched = await launching;
+    expect(launched).toMatchObject({ success: true, state: SessionState.PAUSED });
+    expect(launched.data?.pausedChild).toBeUndefined();
+    expect(launched.data?.snapshot?.locals).toEqual({ x: '1' });
+    const pending = core.sessionManager.stepOver(session.id);
+    await vi.advanceTimersByTimeAsync(100);
+    const answer = await pending;
+    expect(answer.state).toBe(SessionState.PAUSED);
+    expect(answer.data?.snapshot?.locals).toBeUndefined();
+    expect(answer.data?.snapshot?.changedVariables).toEqual({ x: { before: '1', after: '2' } });
+  });
+
+  it('uses the pause snapshot as the next step diff base', async () => {
+    const s = await running();
+    let paused = false, stepped = false;
+    deps.mockProxyManager.setDapRequestHandler(async command => {
+      if (command === 'pause') {
+        paused = true;
+        process.nextTick(() => stop('paused', 'pause'));
+        return { success: true };
+      }
+      if (command === 'next') {
+        stepped = true;
+        process.nextTick(() => stop('stepped', 'step'));
+        return { success: true };
+      }
+      if (command === 'stackTrace') return { success: true, body: { stackFrames: [frame('main', stepped ? 12 : 11)] } };
+      if (command === 'scopes') return { success: true, body: { scopes: [{ name: 'Locals', variablesReference: 101, expensive: false }] } };
+      if (command === 'variables') return { success: true, body: { variables: [{ name: 'x', value: stepped ? '2' : '1', variablesReference: 0 }] } };
+      return { success: true };
+    });
+    const pausing = core.sessionManager.pause(s);
+    await vi.advanceTimersByTimeAsync(100);
+    const pausedAnswer = await pausing;
+    expect(paused).toBe(true);
+    expect(pausedAnswer).toMatchObject({ success: true, state: SessionState.PAUSED });
+    expect(pausedAnswer.data?.snapshot?.locals).toEqual({ x: '1' });
+    const pending = core.sessionManager.stepOver(s);
+    await vi.advanceTimersByTimeAsync(100);
+    const answer = await pending;
+    expect(answer.state).toBe(SessionState.PAUSED);
+    expect(answer.data?.snapshot?.locals).toBeUndefined();
+    expect(answer.data?.snapshot?.changedVariables).toEqual({ x: { before: '1', after: '2' } });
+  });
+
   it.each(['get_stack_trace', 'wait_for_stop', 'pause_execution', 'step_over', 'start_debugging', 'restart', 'hot_reload'])(
     'B3 %s keeps the first stack request timeout and failure shape', async tool => {
       if (tool === 'restart') policy({ restartViaDapRequest: true });
