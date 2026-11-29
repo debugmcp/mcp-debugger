@@ -95,21 +95,69 @@ describe('PythonDebugAdapter', () => {
     expect(getPythonVersion).not.toHaveBeenCalled();
   });
 
-  it('returns adapter command with debugpy arguments', () => {
-    const adapter = new PythonDebugAdapter(createDependencies());
-    const cmd = adapter.buildAdapterCommand({
-      sessionId: 's1',
-      executablePath: '/usr/bin/python',
-      adapterHost: '127.0.0.1',
-      adapterPort: 9000,
-      logDir: '/tmp/logs',
-      scriptPath: '/app/main.py',
-      launchConfig: {}
-    });
+  /**
+   * The variable as the spawned process would read it. Windows reads names
+   * without regard to case, and a host that already holds it under another
+   * case keeps that spelling when the test sets it.
+   */
+  const debugpyLogDirOf = (env: Record<string, string | undefined> | undefined): string | undefined => {
+    const key = Object.keys(env ?? {}).find(name => name.toUpperCase() === 'DEBUGPY_LOG_DIR');
+    return key === undefined ? undefined : env?.[key];
+  };
 
-    expect(cmd.command).toBe('/usr/bin/python');
-    expect(cmd.args).toEqual(['-m', 'debugpy.adapter', '--host', '127.0.0.1', '--port', '9000']);
-    expect(cmd.env?.DEBUGPY_LOG_DIR).toBe('/tmp/logs');
+  it('returns adapter command with debugpy arguments and no DEBUGPY_LOG_DIR by default (issue #1264)', () => {
+    const previous = process.env.DEBUGPY_LOG_DIR;
+    delete process.env.DEBUGPY_LOG_DIR;
+    try {
+      const adapter = new PythonDebugAdapter(createDependencies());
+      const cmd = adapter.buildAdapterCommand({
+        sessionId: 's1',
+        executablePath: '/usr/bin/python',
+        adapterHost: '127.0.0.1',
+        adapterPort: 9000,
+        logDir: '/tmp/logs',
+        scriptPath: '/app/main.py',
+        launchConfig: {}
+      });
+
+      expect(cmd.command).toBe('/usr/bin/python');
+      expect(cmd.args).toEqual(['-m', 'debugpy.adapter', '--host', '127.0.0.1', '--port', '9000']);
+      expect(debugpyLogDirOf(cmd.env)).toBeUndefined();
+      // Nothing else is added either (PYDEVD_DEBUG, DEBUGPY_LOG_STDERR, ...): the
+      // spawn environment is the server's own plus the one variable below.
+      expect(cmd.env).toEqual({ ...process.env, PYTHONUNBUFFERED: '1' });
+    } finally {
+      if (previous === undefined) {
+        delete process.env.DEBUGPY_LOG_DIR;
+      } else {
+        process.env.DEBUGPY_LOG_DIR = previous;
+      }
+    }
+  });
+
+  it('passes through DEBUGPY_LOG_DIR from the environment untouched (issue #1264)', () => {
+    const previous = process.env.DEBUGPY_LOG_DIR;
+    process.env.DEBUGPY_LOG_DIR = '/custom/debugpy-logs';
+    try {
+      const adapter = new PythonDebugAdapter(createDependencies());
+      const cmd = adapter.buildAdapterCommand({
+        sessionId: 's1',
+        executablePath: '/usr/bin/python',
+        adapterHost: '127.0.0.1',
+        adapterPort: 9000,
+        logDir: '/tmp/logs',
+        scriptPath: '/app/main.py',
+        launchConfig: {}
+      });
+
+      expect(debugpyLogDirOf(cmd.env)).toBe('/custom/debugpy-logs');
+    } finally {
+      if (previous === undefined) {
+        delete process.env.DEBUGPY_LOG_DIR;
+      } else {
+        process.env.DEBUGPY_LOG_DIR = previous;
+      }
+    }
   });
 
   it('throws on invalid exception filters', async () => {

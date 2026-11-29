@@ -207,16 +207,19 @@ describe('PythonAdapterPolicy', () => {
       ).toThrow(/debugpy --listen/);
     });
 
-    it('still spawns debugpy.adapter for launch', () => {
+    it('still spawns debugpy.adapter for launch without --log-dir (issue #1264)', () => {
       const config = PythonAdapterPolicy.getAdapterSpawnConfig!({
         ...basePayload,
         launchConfig: { request: 'launch' }
       });
 
-      expect(config.mode).toBe('spawn');
-      expect(config).toMatchObject({
+      expect(config).toEqual({
+        mode: 'spawn',
         command: 'python',
-        args: expect.arrayContaining(['-m', 'debugpy.adapter'])
+        args: ['-m', 'debugpy.adapter', '--host', '127.0.0.1', '--port', '40000'],
+        host: '127.0.0.1',
+        port: 40000,
+        logDir: '/logs'
       });
     });
 
