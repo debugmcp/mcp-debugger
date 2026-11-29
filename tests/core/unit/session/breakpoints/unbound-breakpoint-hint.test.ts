@@ -17,6 +17,7 @@ import { DapResponseError } from '../../../../../src/proxy/dap-response-error.js
 import type { IProxyManager } from '../../../../../src/proxy/proxy-manager.js';
 import { markChildMirrorUnanswered } from '../../../../../src/utils/child-origin-events.js';
 import { createMockDependencies } from '../session-manager-test-utils.js';
+import { setSessionStateForTest } from '../../../../test-utils/helpers/session-state.js';
 
 vi.mock('../../../../../src/container/dependencies.js');
 
@@ -78,7 +79,7 @@ describe('Ruby attach unbound-path answers stay character-for-character identica
   async function createPausedSession(language: DebugLanguage, attachMode: boolean): Promise<string> {
     const info = await core.sessionManager.createSession({ language });
     const session = core.sessionManager.getSession(info.id)!;
-    session.state = SessionState.PAUSED;
+    setSessionStateForTest(session, SessionState.PAUSED);
     session.run.attachMode = attachMode;
     if (attachMode) {
       session.run.attachLocality = 'remote';
@@ -237,7 +238,7 @@ describe('Python attach unbound-file hint and cross-engine non-matching (#1320)'
   async function createPausedSession(language: DebugLanguage, attachMode: boolean): Promise<string> {
     const info = await core.sessionManager.createSession({ language });
     const session = core.sessionManager.getSession(info.id)!;
-    session.state = SessionState.PAUSED;
+    setSessionStateForTest(session, SessionState.PAUSED);
     session.run.attachMode = attachMode;
     if (attachMode) {
       session.run.attachLocality = 'remote';

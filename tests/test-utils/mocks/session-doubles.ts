@@ -15,6 +15,7 @@ import { vi, type Mock } from 'vitest';
 import type { SessionState } from '@debugmcp/shared';
 import type { IProxyManager } from '../../../src/proxy/proxy-manager.js';
 import type { ManagedSession, SessionStore } from '../../../src/session/session-store.js';
+import { setSessionStateForTest } from '../helpers/session-state.js';
 
 /** The store members the operations suites drive. The rest of SessionStore is never reached. */
 export type PartialSessionStore = Pick<
@@ -38,7 +39,7 @@ export function createPartialSessionStore(session: ManagedSession): PartialSessi
     update: vi.fn<PartialSessionStore['update']>(),
     updateState: vi.fn<PartialSessionStore['updateState']>().mockImplementation(
       (_sessionId: string, newState: SessionState) => {
-        session.state = newState;
+        setSessionStateForTest(session, newState);
       }
     ),
     remove: vi.fn<PartialSessionStore['remove']>().mockReturnValue(true),

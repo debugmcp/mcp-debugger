@@ -23,6 +23,7 @@ import { ErrorMessages } from '../../../../src/utils/error-messages.js';
 import { FakeDebugAdapter } from '../../../test-utils/fakes/fake-debug-adapter.js';
 import { attachLocalityOf } from '../../../../src/session/attach/attach-addressing.js';
 import { launchConfigIsAttach } from '../../../../src/proxy/proxy-config.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 describe('SessionManager - the fate of a borrowed program (issue #1148)', () => {
   let sessionManager: SessionManager;
@@ -489,7 +490,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
     it('leaves the release to the worker while the attach handshake is not done (initializing)', async () => {
       const sessionId = await borrowedSession();
-      sessionManager.getSession(sessionId)!.state = SessionState.INITIALIZING;
+      setSessionStateForTest(sessionManager.getSession(sessionId)!, SessionState.INITIALIZING);
 
       const outcome = await close(sessionId);
 
@@ -499,7 +500,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
     it('sends the release for a paused session as for a running one', async () => {
       const sessionId = await borrowedSession();
-      sessionManager.getSession(sessionId)!.state = SessionState.PAUSED;
+      setSessionStateForTest(sessionManager.getSession(sessionId)!, SessionState.PAUSED);
 
       const outcome = await close(sessionId);
 

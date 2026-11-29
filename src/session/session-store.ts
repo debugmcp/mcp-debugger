@@ -278,6 +278,24 @@ export interface Run {
 
 export interface ManagedSession extends DebugSessionInfo {
   /**
+   * In shipped code, written only by this module: callers go through the
+   * state gate, and one of them through the rollback function below, which
+   * writes around it (#1362). Tests set it through one helper.
+   * What `readonly` buys is pinned in tests/typecheck/managed-session-state.ts:
+   * an assignment whose target is `state`, read off an expression typed
+   * ManagedSession (or the public DebugSessionInfo), does not compile. It is
+   * not runtime immutability, and kinds of write are known that still
+   * compile (examples, not a complete list): a cast, `any` or a suppression
+   * comment; a write by key through a runtime API or a generic helper
+   * (Object.assign, Reflect.set, Object.defineProperty, a function that
+   * assigns `o[k]` for a `K extends keyof T`); an update object handed to a
+   * function that applies it; a call of the store's setter; and, with
+   * nothing to search for, a write through a reference whose own type
+   * declares `state` mutable (a hand-written `{ state: SessionState }`),
+   * because TypeScript assigns a read-only object to such a type silently.
+   */
+  readonly state: SessionState;
+  /**
    * How this session's tree was started: one record per run, the root's,
    * which every child of the tree references. A session nothing was started
    * on has an empty one.
@@ -405,6 +423,16 @@ export interface ManagedSession extends DebugSessionInfo {
 }
 
 /**
+ * Restores PAUSED after a refused step with no recorded stop, where the gate's
+ * lastStop invariant would reject it. ExecutionController.executeStep is the
+ * only caller. This preserves the old plain write, including no timestamp or
+ * listener updates; tracking issue #1362 removes this exception.
+ */
+export function rollbackRefusedStepWithoutStop(session: ManagedSession): void {
+  (session as { state: SessionState }).state = SessionState.PAUSED;
+}
+
+/**
  * SessionStore manages the lifecycle and state of debug sessions
  * without any external dependencies, making it highly testable.
  */
@@ -510,7 +538,7 @@ export class SessionStore {
   updateState(sessionId: string, newState: SessionState): void {
     const session = this.getOrThrow(sessionId);
     if (session.state !== newState) {
-      session.state = newState;
+      (session as { state: SessionState }).state = newState;
       session.updatedAt = new Date();
     }
   }

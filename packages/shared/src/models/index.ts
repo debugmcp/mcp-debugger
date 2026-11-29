@@ -473,7 +473,11 @@ export interface DebugSessionInfo {
   id: string;
   language: DebugLanguage;
   name: string;
-  state: SessionState;
+  /**
+   * Read-only in the type: a snapshot is read. The server writes a live
+   * session's state in its session store (#1362).
+   */
+  readonly state: SessionState;
   createdAt: Date;
   updatedAt?: Date; // Optional, as it might not always be present or needed for list views
   /**

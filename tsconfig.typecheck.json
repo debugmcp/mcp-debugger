@@ -30,6 +30,9 @@
       "@debugmcp/*": ["./packages/*/src/index.ts"]
     }
   },
-  "include": ["src/**/*", "packages/*/src/**/*"],
+  // `tests/typecheck` holds compile-only contracts: `@ts-expect-error` pins of what must not
+  // compile. They are checked here, where there is no baseline for an error to be recorded in
+  // (the tests' own type check compiles them too).
+  "include": ["src/**/*", "packages/*/src/**/*", "tests/typecheck/**/*"],
   "exclude": ["node_modules", "**/dist/**", "**/*.test.ts", "**/*.spec.ts"]
 }
