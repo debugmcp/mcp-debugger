@@ -343,6 +343,8 @@ async function portServesANewAttach(target: Target): Promise<void> {
     const closedAgain = await call('close_debug_session', { sessionId: again });
     expect(closedAgain, JSON.stringify(closedAgain)).toMatchObject({ success: true, released: true });
     expect(target.proc.exitCode, target.output()).toBeNull();
+    // PROBE, never to be merged: fail on purpose so the failed-run log upload runs once.
+    expect('this probe', 'forced failure: exercises the upload of logs from a failed run').toBe('a pass');
   } catch (error) {
     if (error instanceof Error) {
       try {
