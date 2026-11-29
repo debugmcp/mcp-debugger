@@ -15,6 +15,73 @@ The code is in [`src/session/machine/`](../../src/session/machine/):
 guards and the map of sites, and [`shadow.ts`](../../src/session/machine/shadow.ts) holds the
 check.
 
+## Read-only state
+
+`state` is `readonly` on `ManagedSession`, on the public `DebugSessionInfo` it
+extends, and on the two slices of a session that shipped code declares
+(`DebuggerOffView`, `SettleCandidate`).
+
+What that buys is what the compile-only contract in
+[`tests/typecheck/managed-session-state.ts`](../../tests/typecheck/managed-session-state.ts)
+pins with `@ts-expect-error`, one directive per form. On a managed session: a
+plain assignment, a string-index write, a write through a constant key, a
+non-null assignment target, a destructuring target, a logical assignment
+(`||=`) and a `for … of` target. On the public type and on each of the two
+slices: the plain assignment. Removing a `readonly` makes its directives
+unused. The file is compiled by `npm run typecheck`, which has no baseline, so
+that fails outright.
+
+It is not runtime immutability, and kinds of write are known that still
+compile. These are examples, not a complete list:
+
+- the type set aside in the source: an `as` assertion, `any`, a suppression
+  comment above the write;
+- a write by key through a runtime API or a generic helper: `Object.assign`,
+  `Reflect.set`, `Object.defineProperty`, a function that assigns `o[k]` for a
+  `K extends keyof T`;
+- an update object handed to a function that applies it;
+- a call of the store's setter;
+- a mutable alias, which needs no cast and so leaves nothing to search for:
+  TypeScript assigns a read-only object to any type that declares the same
+  property mutable, so a session handed to a parameter or a variable typed
+  `{ state: SessionState }` can be written through it. Measured when this was
+  written: the only types in shipped code that declare `state` mutable and that
+  a session fits without a cast were the store's own two cast literals, so the
+  route needs a new type. The compile-only file holds this case as code that
+  must keep compiling, so the day the compiler closes it, the type check says
+  so.
+
+None of these is closed in this stage. What can still see such a write is the
+source scan described below, which reads names and not types. Inside
+`src/session`, the store's own module aside, it fails on a plain `=` assignment
+to `.state` on any receiver but `this`, whatever the receiver's type, and on an
+update literal with a `state` key handed to the store. It does not see a
+compound or destructuring assignment, a non-null or `for … of` target or a
+computed member access (`x['state'] = …`): on a managed session those do not
+compile, but through a mutable alias or `any` they do. Nor does it see a write
+by key, an update literal whose `state` key is quoted or computed, an update
+object built elsewhere, a call made through a bracket access (`store['updateState']`
+in place of `store.updateState`), or anything outside `src/session`.
+
+The two writes in shipped code are in
+[`session-store.ts`](../../src/session/session-store.ts), each through a cast
+local to that module. `SessionStore.updateState` performs the gate's write. Its exported
+`rollbackRefusedStepWithoutStop` preserves the existing plain write for a refused
+step with no recorded stop, where the gate's `lastStop` invariant would reject it.
+`ExecutionController.executeStep` is its only caller; its shadow `note` stays beside
+the call. Issue #1362 removes this exception. The source scan counts 29 gate calls
+and this one rollback call, and fails on a second call of that name, bare or
+through a namespace's dot access, anywhere in `src/` and `packages/*/src`. It
+does not see the function imported under another name, passed as a value or
+called through a bracket access, and nothing checks that the store exports no
+second writer: that the store is the one
+module that writes the state is a rule for review, not a test. Tests set a
+managed session's state through one helper,
+[`setSessionStateForTest`](../../tests/test-utils/helpers/session-state.ts),
+which holds the test-only cast and runs no gate, shadow, timestamp update or
+listeners; a fake with a type of its own is a plain object and is written
+directly.
+
 ## The table
 
 A **phase** is a public state one to one (`created`, `starting`, `running`, `paused`,
@@ -77,7 +144,7 @@ Each write gets one verdict:
 Where today's code writes no state but the table has a row, the site calls `note` instead of
 the gate. The notes are a hot restart of a running program, a `continued` that arrives while
 paused, a run being replaced by a new launch or attach, the worker's exit after the session
-already ended, and the one place that assigns the state directly (a refused step with no stop
+already ended, and the one place that calls the store's rollback function (a refused step with no stop
 recorded). A note is judged the same way and records where the table takes the session; when
 the public state does not follow (a replaced run is `ended` in the table while its state is
 still `running`), the next write is judged from where the table put it.
@@ -137,7 +204,7 @@ own observation.
   its events to `EVENT_OF_SITE`. Add it to the expected list in
   `tests/unit/session/machine/shadow-sites.test.ts`, which reads every write in `src/session`
   with the TypeScript parser and fails on a write that names no site, a site it does not
-  expect, or a second direct assignment of `.state`. Pass a guard's facts from the site (a
+  expect, a direct assignment of `.state`, or a second rollback caller. Pass a guard's facts from the site (a
   resume's token from `stateShadow.token(session)`, taken before its request goes out).
 - **An event**: add it to `SESSION_EVENTS`, then the rows it needs; an event with no row at
   all is always `no-row`, which is how a transition that must be reported is expressed.

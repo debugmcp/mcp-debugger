@@ -38,6 +38,7 @@ import type {
   LanguageSpecificAttachConfig,
   LanguageSpecificLaunchConfig
 } from '@debugmcp/shared';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 class TestableSessionManagerOperations extends SessionManagerOperations {
   protected attachVerifyIntervalMs = 5;
@@ -419,7 +420,7 @@ describe('SessionManagerOperations attach modes', () => {
       (mockProxyManager as unknown as { setCurrentThreadId: typeof setCurrentThreadId }).setCurrentThreadId = setCurrentThreadId;
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: unknown) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 37436, timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 5128, name: 'thread #1' }, { id: 37436, name: 'thread #2' }] } };
         }
@@ -466,7 +467,7 @@ describe('SessionManagerOperations attach modes', () => {
       };
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: unknown) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 6660, description: 'Exception 0x80000003 encountered at address 0x7ffb59163ab0', timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 5128, name: 'thread #1' }, { id: 6660, name: 'thread #3' }, { id: 9, name: 'main' }] } };
         }
@@ -499,7 +500,7 @@ describe('SessionManagerOperations attach modes', () => {
       (mockProxyManager as unknown as { setCurrentThreadId: typeof setCurrentThreadId }).setCurrentThreadId = setCurrentThreadId;
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 6660, timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 5128, name: 'thread #1' }, { id: 6660, name: 'thread #3' }] } };
         }
@@ -533,7 +534,7 @@ describe('SessionManagerOperations attach modes', () => {
       };
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: unknown) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 6660, timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 6660, name: 'thread #3' }, { id: 5128, name: 'thread #1' }] } };
         }
@@ -559,7 +560,7 @@ describe('SessionManagerOperations attach modes', () => {
       mockProxyManager.getCurrentThreadId.mockReturnValue(6660);
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 6660, timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 6660, name: 'thread #3' }] } };
         }
@@ -900,7 +901,7 @@ describe('SessionManagerOperations attach modes', () => {
       expect(first.data?.warning).toContain('port: attaching to');
 
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectAdapter((cfg) => cfg));
 
       const second = await operations.attachToProcess('test-session', { host: '127.0.0.1', port: 12345, stopOnEntry: false });
@@ -921,7 +922,7 @@ describe('SessionManagerOperations attach modes', () => {
 
       // Simulate detach + re-attach with a clean adapterConfig
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       const identity = makeDirectConnectAdapter((cfg) => cfg);
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(identity);
 
@@ -991,7 +992,7 @@ describe('SessionManagerOperations attach modes', () => {
       mockSession.breakpoints.set('bp', { id: 'bp', file: '/app.js', line: 1, verified: false });
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (command === stopDuring) {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'breakpoint', threadId: 7, timestamp: Date.now() };
         }
         return { body: { threads: [{ id: 1, name: 'main' }], breakpoints: [] } };
@@ -1007,10 +1008,10 @@ describe('SessionManagerOperations attach modes', () => {
       mockSession.breakpoints.set('bp', { id: 'bp', file: '/app.js', line: 1, verified: false });
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (endDuring === 'stackTrace' && command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: Date.now() };
         }
-        if (command === endDuring) mockSession.state = SessionState.STOPPED;
+        if (command === endDuring) setSessionStateForTest(mockSession, SessionState.STOPPED);
         return { body: { threads: [{ id: 1, name: 'main' }], breakpoints: [] } };
       });
       const result = await operations.attachToProcess('test-session', { port: 12345, stopOnEntry: false });

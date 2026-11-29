@@ -29,6 +29,7 @@ import type { ManagedSession } from '../../../../../src/session/session-store.js
 import { ErrorMessages } from '../../../../../src/utils/error-messages.js';
 import { markChildMirrorUnanswered } from '../../../../../src/utils/child-origin-events.js';
 import { createMockLogger } from '../../../../test-utils/helpers/test-dependencies.js';
+import { setSessionStateForTest } from '../../../../test-utils/helpers/session-state.js';
 
 const FILE = '/app/server.js';
 const OTHER = '/app/routes.js';
@@ -74,7 +75,7 @@ function harness(policy: unknown = HOLDS) {
   const land = async () => {
     session.pauseIntent = undefined;
     session.lastStop = { reason: 'pause' } as ManagedSession['lastStop'];
-    session.state = SessionState.PAUSED;
+    setSessionStateForTest(session, SessionState.PAUSED);
     await notify();
   };
   const sent = () => sendDapRequest.mock.calls.map(([command, args]) => {
@@ -183,7 +184,7 @@ describe('breakpoint requests wait for an armed pause (issue #1146)', () => {
     await controller.setBreakpoint('sess-1', { file: FILE, line: 29 });
 
     session.pauseIntent = undefined;
-    session.state = SessionState.STOPPED;
+    setSessionStateForTest(session, SessionState.STOPPED);
     await notify();
 
     expect(sent()).toEqual([]);
@@ -344,7 +345,7 @@ describe('a resume does not outrun what was held (issue #1146)', () => {
     // The stop has been recorded, the listener's turn has not come yet.
     session.pauseIntent = undefined;
     session.lastStop = { reason: 'pause' } as ManagedSession['lastStop'];
-    session.state = SessionState.PAUSED;
+    setSessionStateForTest(session, SessionState.PAUSED);
 
     await controller.heldInFlight('sess-1');
 
@@ -489,7 +490,7 @@ describe('held requests go out in turn, and nothing else waits (issue #1146)', (
 
     const flush = controller.heldInFlight('sess-1');
     await proxy.turn();
-    session.state = SessionState.STOPPED;
+    setSessionStateForTest(session, SessionState.STOPPED);
     await proxy.answerNext();
     await flush;
 

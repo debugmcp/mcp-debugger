@@ -31,6 +31,7 @@ import {
   PROXY_STEP_WALK_ENDED_EVENT,
   PROXY_STEP_WALK_STARTED_EVENT
 } from '../../../../src/proxy/dap-proxy-interfaces.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 /**
  * A `breakpoint` event body as the proxy delivers it for a CHILD session event.
@@ -3010,7 +3011,7 @@ describe('SessionManager - DAP Operations', () => {
         const managed = sessionManager.getSession(session.id)!;
         managed.outputBuffer!.push('stderr', 'died during stack read\n');
         managed.exitCode = 7;
-        managed.state = SessionState.STOPPED;
+        setSessionStateForTest(managed, SessionState.STOPPED);
         releaseStack!({ success: true, body: { stackFrames: [] } });
         await vi.runAllTimersAsync();
 
