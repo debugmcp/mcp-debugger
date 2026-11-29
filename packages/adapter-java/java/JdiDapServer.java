@@ -379,7 +379,7 @@ public class JdiDapServer {
 
         // Find a free port for JDWP
         int jdwpPort;
-        try (ServerSocket ss = new ServerSocket(0)) {
+        try (ServerSocket ss = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             jdwpPort = ss.getLocalPort();
         }
 
@@ -387,7 +387,7 @@ public class JdiDapServer {
         String javaCmd = strOr(args, "javaPath", findJava());
         List<String> cmdList = new ArrayList<>();
         cmdList.add(javaCmd);
-        cmdList.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=*:" + jdwpPort);
+        cmdList.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + jdwpPort);
 
         // Add VM args if provided
         String vmArgs = str(args, "vmArgs");
@@ -496,7 +496,7 @@ public class JdiDapServer {
         // Attach via JDI
         AttachingConnector connector = findAttachConnector();
         Map<String, Connector.Argument> connArgs = connector.defaultArguments();
-        connArgs.get("hostname").setValue("localhost");
+        connArgs.get("hostname").setValue("127.0.0.1");
         connArgs.get("port").setValue(String.valueOf(jdwpPort));
 
         // Retry attach for up to 10 seconds
