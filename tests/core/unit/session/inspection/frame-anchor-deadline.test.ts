@@ -32,6 +32,7 @@ import {
   type StackTraceResult
 } from '../../../../../src/session/inspection/frame-anchor-resolver.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
+import { setSessionStateForTest } from '../../../../test-utils/helpers/session-state.js';
 
 const WINDOW_MS = 3000;
 const INTERVAL_MS = 250;
@@ -335,7 +336,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
     answer = (cmd) => (cmd.dapCommand === 'threads'
       ? { body: { threads: [{ id: 1, name: 'main' }] } }
       : { body: { stackFrames: [] } });
-    setTimeout(() => { session.state = SessionState.RUNNING; }, WINDOW_MS - 1);
+    setTimeout(() => { setSessionStateForTest(session, SessionState.RUNNING); }, WINDOW_MS - 1);
 
     const { at, result } = await read();
 
