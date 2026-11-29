@@ -186,14 +186,35 @@ const gates: Array<{ server: net.Server; socket?: net.Socket }> = [];
 
 const PORT_IN_USE_PATTERN = /Address already in use|EADDRINUSE|10048/i;
 
+/** Stop only this target's process handle, with bounded waits and no leftover listeners. */
+async function stopTarget(target: Target): Promise<void> {
+  const proc = target.proc;
+  if (proc.pid === undefined) return;
+  for (const [signal, timeoutMs] of [['SIGTERM', 3000], ['SIGKILL', 2000]] as const) {
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      const onExit = () => {
+        clearTimeout(timer);
+        proc.off('exit', onExit);
+        resolve();
+      };
+      const timer = setTimeout(onExit, timeoutMs);
+      proc.once('exit', onExit);
+      try {
+        proc.kill(signal);
+      } catch { /* best effort; the bounded wait also covers a failed signal */ }
+    });
+  }
+}
+
 /**
  * Start busy_target.py under debugpy and wait for its READY line. No TCP
  * probe: a session-less connect makes this adapter exit too
  * (docs/python/spike-notes-subprocess.md).
  */
 async function startTargetOnce(): Promise<Target> {
-  const port = await getFreePort();
   const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'debug-mcp-busy-target-'));
+  const port = await getFreePort();
   const proc = spawn(PYTHON, ['-m', 'debugpy', '--log-to', logDir, '--listen', `127.0.0.1:${port}`, busyTarget], {
     cwd: fixturesDir,
     windowsHide: true,
@@ -324,7 +345,9 @@ async function portServesANewAttach(target: Target): Promise<void> {
     expect(target.proc.exitCode, target.output()).toBeNull();
   } catch (error) {
     if (error instanceof Error) {
-      error.message += attachFailureLogs(target, diagnostics);
+      try {
+        error.message += attachFailureLogs(target, diagnostics);
+      } catch { /* preserve the original failure if diagnostics or the message setter throw */ }
       throw error;
     }
     throw new Error(`${String(error)}${attachFailureLogs(target, diagnostics)}`);
@@ -344,20 +367,19 @@ describe('ending a session on a busy attached Python target (issue #1325) @requi
   });
 
   afterEach(async ({ task }) => {
+    const toStop = targets.splice(0);
     for (const gate of gates.splice(0)) {
       gate.socket?.destroy();
       gate.server.close();
     }
-    for (const target of targets) {
-      if (target.proc.exitCode === null && target.proc.signalCode === null) {
-        await new Promise<void>((resolve) => {
-          target.proc.once('exit', () => resolve());
-          target.proc.kill();
-        });
+    for (const target of toStop) {
+      await stopTarget(target);
+      if (task.result?.state !== 'fail') {
+        try {
+          fs.rmSync(target.logDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        } catch { /* leave locked logs behind instead of failing a passing test */ }
       }
-      if (task.result?.state !== 'fail') fs.rmSync(target.logDir, { recursive: true, force: true });
     }
-    targets = [];
   });
 
   it("keeps the target's debug port when the session is closed while the target holds the interpreter", async () => {

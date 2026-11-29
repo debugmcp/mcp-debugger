@@ -138,7 +138,7 @@ jobs:
         # Hard-fail on process-listener leaks (issues #159/#183)
         LEAK_GUARD_STRICT: '1'
     
-    - name: Upload failed session logs
+    - name: Upload failed workspace session logs
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       with:
@@ -149,6 +149,16 @@ jobs:
           ${{ runner.temp }}/sessions/**/*.log
           ${{ runner.temp }}/debug-mcp-server/sessions/**/*.log
           ${{ runner.temp }}/rust-integration-test-sessions/**/*.log
+          ${{ runner.temp }}/debug-mcp-busy-target-*/*.log
+        retention-days: 7
+        if-no-files-found: ignore
+
+    - name: Upload failed home temp session logs
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: temp-session-logs-${{ matrix.os }}
+        path: |
           /tmp/sessions/**/*.log
           /tmp/debug-mcp-server/sessions/**/*.log
           /tmp/rust-integration-test-sessions/**/*.log
