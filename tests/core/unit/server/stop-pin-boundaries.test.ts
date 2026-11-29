@@ -162,7 +162,7 @@ describe('stop pins: async boundaries', () => {
   });
 
   it('M20 a replacement during the settle cannot borrow the pinned pause thread disclosure', async () => {
-    const s = await running(); stop('A', 'pause');
+    const s = await running(); stop('A', 'pause', 3);
     vi.spyOn(ctx(), 'getStackTraceDetailed').mockImplementation(async () => {
       deps.mockProxyManager.simulateExited(0);
       return { frames: [{ id: 1, name: 'B', file: '/w/app.py', line: 50, column: 0 }], threadId: 3, totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false };

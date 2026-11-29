@@ -37,7 +37,6 @@ export interface PinnedStopReadOptions {
   readonly startedAt?: number;
   readonly pin?: StopPin;
   readonly snapshot?: Omit<ComposeSnapshotOptions, 'pin'> | false;
-  readonly skipSnapshotWhenEnded?: boolean;
   readonly alsoAwait?: () => Promise<void>;
   readonly rereads?: 0 | 1;
 }

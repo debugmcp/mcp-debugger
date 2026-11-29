@@ -1008,7 +1008,7 @@ export class ExecutionController {
       // (issue #982): same resolver result, bounded locals. Both under a pin
       // of the stop taken before the read's first await (tracking issue
       // #1362): a stop that changes under them is read again, once.
-      const read = await readPinnedStop(this.ctx, sessionId, 'pause', { skipSnapshotWhenEnded: true });
+      const read = await readPinnedStop(this.ctx, sessionId, 'pause');
 
       // The reads are real waits: a debuggee that ended under them gets the
       // ended wording (#574's rule 2), with the stop recorded for this pause.

@@ -809,7 +809,7 @@ export class FrameAnchorResolver {
         ? await within.request((remainingMs) => proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>(
           'threads',
           {},
-          { timeoutMs: remainingMs, deadline: within }
+          { timeoutMs: Math.min(30_000, remainingMs), deadline: within }
         ))
         : await proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
       const threads = response?.body?.threads;
