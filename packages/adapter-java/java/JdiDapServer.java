@@ -1886,7 +1886,6 @@ public class JdiDapServer {
                             }
 
                             log("Breakpoint hit: " + bpe.location());
-                            boolean allStopped = bpr == null || bpr.suspendPolicy() == EventRequest.SUSPEND_ALL;
                             // Function breakpoints report their own DAP stop reason
                             boolean isFnBp = bpr != null && bpr.getProperty("jdi-fnbp-name") != null;
                             // One suspension can contain both step and breakpoint events,
@@ -1895,7 +1894,6 @@ public class JdiDapServer {
                                 stoppedBody = new HashMap<>();
                                 stoppedBody.put("reason", isFnBp ? "function breakpoint" : "breakpoint");
                                 stoppedBody.put("threadId", bpe.thread().uniqueID());
-                                stoppedBody.put("allThreadsStopped", allStopped);
                             }
                             resume = false;
                             stopped = true;
@@ -1909,7 +1907,6 @@ public class JdiDapServer {
                                 stoppedBody = new HashMap<>();
                                 stoppedBody.put("reason", "step");
                                 stoppedBody.put("threadId", se.thread().uniqueID());
-                                stoppedBody.put("allThreadsStopped", true);
                             }
                             resume = false;
                             stopped = true;
@@ -1965,7 +1962,6 @@ public class JdiDapServer {
                             body.put("threadId", ee.thread().uniqueID());
                             body.put("text", fqcn);
                             body.put("description", message != null ? fqcn + ": " + message : fqcn);
-                            body.put("allThreadsStopped", true);
                             stoppedBody = body;
                             resume = false;
                             stopped = true;
@@ -1973,7 +1969,9 @@ public class JdiDapServer {
                     }
 
                     if (stoppedBody != null) {
-                        lastStopAllThreads = Boolean.TRUE.equals(stoppedBody.get("allThreadsStopped"));
+                        boolean allStopped = eventSet.suspendPolicy() == EventRequest.SUSPEND_ALL;
+                        stoppedBody.put("allThreadsStopped", allStopped);
+                        lastStopAllThreads = allStopped;
                         sendEvent("stopped", stoppedBody);
                     }
                     if (resume) {
