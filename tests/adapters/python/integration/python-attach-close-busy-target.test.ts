@@ -49,6 +49,7 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import path from 'path';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'url';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -144,12 +145,67 @@ function track(answer: Promise<any>) {
   return tracked;
 }
 
-interface Target { proc: ChildProcess; port: number; output: () => string }
+interface Target { proc: ChildProcess; port: number; logDir: string; output: () => string }
+
+interface AttachDiagnostics { sessionId?: string; proxyLogPath?: string }
+
+/** Diagnostics must never replace the assertion that failed, even if a log is missing. */
+function logTail(logPath: string): string {
+  try {
+    return `${logPath}\n${fs.readFileSync(logPath, 'utf8').slice(-16000).split(/\r?\n/).slice(-80).join('\n')}`;
+  } catch (error) {
+    return `${logPath}\n[log unavailable: ${String(error)}]`;
+  }
+}
+
+function attachFailureLogs(target: Target, diagnostics: AttachDiagnostics): string {
+  let adapterTail: string;
+  try {
+    const files = fs.readdirSync(target.logDir).filter((name) => /^debugpy\.adapter-.*\.log$/.test(name));
+    adapterTail = files.length ? files.map((name) => logTail(path.join(target.logDir, name))).join('\n')
+      : `[no debugpy adapter log in ${target.logDir}]`;
+  } catch (error) {
+    adapterTail = `[debugpy adapter log unavailable in ${target.logDir}: ${String(error)}]`;
+  }
+  let proxyTail: string;
+  try {
+    // A refused attach supplies the authoritative path. For assertions after a
+    // successful attach, find that session's run beside this server's log file.
+    const sessionDir = path.join(path.dirname(serverLogPath), 'sessions', diagnostics.sessionId ?? 'unknown');
+    const proxyPaths = diagnostics.proxyLogPath ? [diagnostics.proxyLogPath]
+      : fs.readdirSync(sessionDir).map((run) => path.join(sessionDir, run, `proxy-${diagnostics.sessionId}.log`));
+    proxyTail = proxyPaths.length ? proxyPaths.map(logTail).join('\n') : `[no proxy log in ${sessionDir}]`;
+  } catch (error) {
+    proxyTail = `[session proxy log unavailable: ${String(error)}]`;
+  }
+  return `\n\n--- debugpy adapter log tail ---\n${adapterTail}\n\n--- session proxy log tail ---\n${proxyTail}`;
+}
 
 let targets: Target[] = [];
 const gates: Array<{ server: net.Server; socket?: net.Socket }> = [];
 
 const PORT_IN_USE_PATTERN = /Address already in use|EADDRINUSE|10048/i;
+
+/** Stop only this target's process handle, with bounded waits and no leftover listeners. */
+async function stopTarget(target: Target): Promise<void> {
+  const proc = target.proc;
+  if (proc.pid === undefined) return;
+  for (const [signal, timeoutMs] of [['SIGTERM', 3000], ['SIGKILL', 2000]] as const) {
+    if (proc.exitCode !== null || proc.signalCode !== null) return;
+    await new Promise<void>((resolve) => {
+      const onExit = () => {
+        clearTimeout(timer);
+        proc.off('exit', onExit);
+        resolve();
+      };
+      const timer = setTimeout(onExit, timeoutMs);
+      proc.once('exit', onExit);
+      try {
+        proc.kill(signal);
+      } catch { /* best effort; the bounded wait also covers a failed signal */ }
+    });
+  }
+}
 
 /**
  * Start busy_target.py under debugpy and wait for its READY line. No TCP
@@ -157,14 +213,15 @@ const PORT_IN_USE_PATTERN = /Address already in use|EADDRINUSE|10048/i;
  * (docs/python/spike-notes-subprocess.md).
  */
 async function startTargetOnce(): Promise<Target> {
+  const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'debug-mcp-busy-target-'));
   const port = await getFreePort();
-  const proc = spawn(PYTHON, ['-m', 'debugpy', '--listen', `127.0.0.1:${port}`, busyTarget], {
+  const proc = spawn(PYTHON, ['-m', 'debugpy', '--log-to', logDir, '--listen', `127.0.0.1:${port}`, busyTarget], {
     cwd: fixturesDir,
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe']
   });
   let buffer = '';
-  const target: Target = { proc, port, output: () => buffer };
+  const target: Target = { proc, port, logDir, output: () => buffer };
   targets.push(target);
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`debugpy target not ready: ${buffer}`)), 20000);
@@ -189,7 +246,7 @@ async function startTarget(): Promise<Target> {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (attempt < maxAttempts && PORT_IN_USE_PATTERN.test(message)) {
-        const failed = targets.pop();
+        const failed = targets.at(-1);
         if (failed && failed.proc.exitCode === null) failed.proc.kill();
         continue;
       }
@@ -200,11 +257,13 @@ async function startTarget(): Promise<Target> {
 }
 
 /** Attach a new session to the target and leave it running. */
-async function attachRunning(name: string, port: number): Promise<string> {
+async function attachRunning(name: string, port: number, diagnostics?: AttachDiagnostics): Promise<string> {
   const created = await call('create_debug_session', { language: 'python', name });
   expect(created.success).toBe(true);
   const sessionId = created.sessionId as string;
+  if (diagnostics) diagnostics.sessionId = sessionId;
   const attached = await call('attach_to_process', { sessionId, host: '127.0.0.1', port });
+  if (diagnostics) diagnostics.proxyLogPath = attached.data?.proxyLogPath;
   expect(attached.success, JSON.stringify(attached)).toBe(true);
   if (attached.state === 'paused') {
     const resumed = await call('continue_execution', { sessionId });
@@ -277,11 +336,22 @@ async function hold(target: Target): Promise<{ letGo: () => void; ended: () => P
 
 /** The port the ending must not have closed: the target runs, and a new session attaches and releases it. */
 async function portServesANewAttach(target: Target): Promise<void> {
-  expect(target.proc.exitCode, target.output()).toBeNull();
-  const again = await attachRunning('busy-target-again', target.port);
-  const closedAgain = await call('close_debug_session', { sessionId: again });
-  expect(closedAgain, JSON.stringify(closedAgain)).toMatchObject({ success: true, released: true });
-  expect(target.proc.exitCode, target.output()).toBeNull();
+  const diagnostics: AttachDiagnostics = {};
+  try {
+    expect(target.proc.exitCode, target.output()).toBeNull();
+    const again = await attachRunning('busy-target-again', target.port, diagnostics);
+    const closedAgain = await call('close_debug_session', { sessionId: again });
+    expect(closedAgain, JSON.stringify(closedAgain)).toMatchObject({ success: true, released: true });
+    expect(target.proc.exitCode, target.output()).toBeNull();
+  } catch (error) {
+    if (error instanceof Error) {
+      try {
+        error.message += attachFailureLogs(target, diagnostics);
+      } catch { /* preserve the original failure if diagnostics or the message setter throw */ }
+      throw error;
+    }
+    throw new Error(`${String(error)}${attachFailureLogs(target, diagnostics)}`);
+  }
 }
 
 describe('ending a session on a busy attached Python target (issue #1325) @requires-python', () => {
@@ -296,15 +366,20 @@ describe('ending a session on a busy attached Python target (issue #1325) @requi
     client = null;
   });
 
-  afterEach(() => {
+  afterEach(async ({ task }) => {
+    const toStop = targets.splice(0);
     for (const gate of gates.splice(0)) {
       gate.socket?.destroy();
       gate.server.close();
     }
-    for (const target of targets) {
-      if (target.proc.exitCode === null) target.proc.kill();
+    for (const target of toStop) {
+      await stopTarget(target);
+      if (task.result?.state !== 'fail') {
+        try {
+          fs.rmSync(target.logDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        } catch { /* leave locked logs behind instead of failing a passing test */ }
+      }
     }
-    targets = [];
   });
 
   it("keeps the target's debug port when the session is closed while the target holds the interpreter", async () => {
