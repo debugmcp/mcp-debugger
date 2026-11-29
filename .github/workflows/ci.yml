@@ -138,6 +138,28 @@ jobs:
         # Hard-fail on process-listener leaks (issues #159/#183)
         LEAK_GUARD_STRICT: '1'
     
+    - name: Upload failed session logs
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: session-logs-${{ matrix.os }}
+        path: |
+          tests/**/sessions/**/*.log
+          logs/tests/**/sessions/**/*.log
+          ${{ runner.temp }}/sessions/**/*.log
+          ${{ runner.temp }}/debug-mcp-server/sessions/**/*.log
+          ${{ runner.temp }}/rust-integration-test-sessions/**/*.log
+          /tmp/sessions/**/*.log
+          /tmp/debug-mcp-server/sessions/**/*.log
+          /tmp/rust-integration-test-sessions/**/*.log
+          ~/AppData/Local/Temp/sessions/**/*.log
+          ~/AppData/Local/Temp/debug-mcp-server/sessions/**/*.log
+          ~/AppData/Local/Temp/rust-integration-test-sessions/**/*.log
+          /tmp/debug-mcp-busy-target-*/*.log
+          ~/AppData/Local/Temp/debug-mcp-busy-target-*/*.log
+        retention-days: 7
+        if-no-files-found: ignore
+
     - name: Upload Windows test diagnostics
       if: failure() && matrix.os == 'windows-latest'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
