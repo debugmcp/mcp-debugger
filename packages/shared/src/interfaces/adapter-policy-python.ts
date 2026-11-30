@@ -506,7 +506,7 @@ export const PythonAdapterPolicy = {
       };
     }
 
-    // Otherwise, build the debugpy command (no --log-dir: issues #1264, #1384)
+    // Otherwise, build the debugpy command (no --log-dir: issue #1264)
     const pythonPath = payload.executablePath || (process.platform === 'win32' ? 'python' : 'python3');
     
     return {
