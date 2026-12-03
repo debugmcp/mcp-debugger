@@ -3,6 +3,8 @@
  * agent skill in-band (prompts/list + prompts/get).
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { readFileSync } from 'fs';
+import { buildToolDefinitions } from '../../../../src/server/tool-schemas.js';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { Server, ProtocolError } from '@modelcontextprotocol/server';
 import type { PromptMessage } from '@modelcontextprotocol/server';
@@ -99,5 +101,31 @@ describe('Server Prompts Tests', () => {
     // python's pathMappings lever (#450), and the docs pointer.
     expect(text).toContain('docs/kubernetes.md');
     expect(text).toContain('pathMappings');
+  });
+});
+
+describe('Java attach guidance (#1389)', () => {
+  it('keeps the workflow prompt and the agent skill on loopback, and the attach tool names no wildcard address', () => {
+    const skill = readFileSync(new URL('../../../../skills/debugging/SKILL.md', import.meta.url), 'utf8');
+    const tools = buildToolDefinitions({
+      supportedLanguages: ['java'],
+      environment: {
+        get: () => undefined,
+        getAll: () => ({}),
+        getCurrentWorkingDirectory: () => process.cwd()
+      }
+    });
+    const attach = tools.find(tool => tool.name === 'attach_to_process')?.description ?? '';
+    for (const text of [DEBUGGING_WORKFLOW_PROMPT, skill]) {
+      expect(text).toContain('-agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:');
+      expect(text).toContain('in a Docker container reached through a published port');
+      expect(text).toMatch(/-p 127\.0\.0\.1:(?:<port>|PORT):(?:<port>|PORT)/);
+      expect(text).not.toMatch(/address=\*:/);
+    }
+    expect(skill).toContain('JDWP has no authentication');
+    // On the 0.27.x branch the attach description carries no Java recipe (main gained one
+    // after v0.27.0), so the pin for it is that it never names a wildcard JDWP address.
+    expect(attach.length).toBeGreaterThan(0);
+    expect(attach).not.toMatch(/address=\*/);
   });
 });

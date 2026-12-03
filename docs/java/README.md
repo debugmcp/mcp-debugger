@@ -86,7 +86,7 @@ Connect to a running JVM that was started with JDWP agent.
 
 Start your JVM with JDWP enabled:
 ```bash
-java -agentlib:jdwp=transport=dt_socket,server=y,address=5005,suspend=y \
+java -agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:5005,suspend=y \
      -cp . MyProgram
 ```
 
@@ -244,7 +244,7 @@ javac -g Calculator.java
 ```bash
 # Terminal 1: Start JVM with JDWP
 javac -g MyServer.java
-java -agentlib:jdwp=transport=dt_socket,server=y,address=5005,suspend=y \
+java -agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:5005,suspend=y \
      -cp . MyServer
 # Output: "Listening for transport dt_socket at address: 5005"
 ```

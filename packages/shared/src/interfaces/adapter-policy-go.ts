@@ -2,7 +2,7 @@
  * GoAdapterPolicy - policy for Go Debug Adapter (Delve/dlv)
  *
  * Encodes Delve-specific behaviors and variable handling logic.
- * Delve operates in DAP mode via `dlv dap --listen=:port`
+ * Delve operates in DAP mode via `dlv dap --listen=127.0.0.1:<port>`
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
