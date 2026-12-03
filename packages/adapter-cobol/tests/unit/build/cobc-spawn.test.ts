@@ -45,7 +45,7 @@ describe('compiler command spawning', () => {
   });
 
   it.skipIf(process.platform !== 'win32').each(['cmd', 'bat'])('discovers and builds through a real .%s wrapper with spaces and metacharacters', async extension => {
-    dir = mkdtempSync(path.join(os.tmpdir(), 'cobc wrapper & test '));
+    dir = mkdtempSync(path.join(os.tmpdir(), 'cobc wrapper & (x86) test '));
     const cli = path.join(dir, 'compiler.cjs');
     const log = path.join(dir, 'argv.json');
     const fixtures = fileURLToPath(new URL('../../fixtures/cobc/3.2-linux/hello-dw4/', import.meta.url));
@@ -81,7 +81,8 @@ describe('compiler command spawning', () => {
       '-DTRAILING=C:\\dir with space\\',
       '-DPERCENT=%PATH%',
       '-DBANG=!PATH!',
-      '-DOPERATORS=^&|<>'
+      '-DOPERATORS=^&|<>',
+      ''
     ];
     const builder = new GnuCobolBuilder({ cobc: cobc!, env });
     const result = await builder.build({ program: source, mode: 'executable', cobcFlags: flags, copybookDirs: [sourceDir] });
