@@ -26,7 +26,7 @@
     "@debugmcp/codelldb-common": "workspace:*",
     "@debugmcp/shared": "workspace:*",
     "@vscode/debugprotocol": "^1.68.0",
-    "cross-spawn": "^7.0.6"
+    "cross-spawn": "^7.1.2"
   },
   "devDependencies": {
     "@types/cross-spawn": "^6.0.6",

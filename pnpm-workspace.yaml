@@ -24,3 +24,7 @@ overrides:
   # GHSA-mrhx-c7xc-m3w5: zod <4.6.6 memory exhaustion; no patched 3.x line.
   # In-range for every consumer: the v2 MCP SDK declares `^4.2.0`.
   zod: ^4.6.7
+  # GHSA-ghv9-86vm-4v8m and GHSA-w3gc-668g-rf8f: cross-spawn <7.1.1, command injection
+  # through batch files on Windows. 7.1.2 also repairs 7.1.0's `%~dp0` regression for
+  # batch files found on PATH. Direct in the COBOL adapter, transitive elsewhere.
+  cross-spawn: ^7.1.2
