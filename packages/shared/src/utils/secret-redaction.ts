@@ -357,9 +357,8 @@ function redactDeep(value: unknown, ancestors: WeakSet<object>, totals: Map<stri
 
 /**
  * Deep redacted copy of a stop record for emission in tool answers
- * (issue #982). The stored record is never mutated: stop-identity guards
- * (the exceptionInfo merge, `lastStop !== before` checks) depend on the
- * session's own object staying stable.
+ * (issue #982). The stored record is never mutated: the server's stop record
+ * holds the session's own object, and the exceptionInfo merge writes into it.
  */
 export function redactStopInfo(stop: SessionStopInfo): SessionStopInfo {
   return redactSecretsDeep(stop).value;

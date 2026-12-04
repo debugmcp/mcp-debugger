@@ -18,7 +18,7 @@ import {
   getPolicyForLanguage,
   isSettledSessionState
 } from '@debugmcp/shared';
-import type { AttachFootprint, AttachLocality, ExceptionBreakMode, ProgramEndExplanation, SessionStopInfo } from '@debugmcp/shared';
+import type { AttachFootprint, AttachLocality, ExceptionBreakMode, ProgramEndExplanation } from '@debugmcp/shared';
 import { SessionNotFoundError } from '../errors/debug-errors.js';
 import type { NoUncaughtStop } from '../utils/error-messages.js';
 
@@ -44,6 +44,7 @@ import { IProxyManager } from '../proxy/proxy-manager.js';
 import { OutputRingBuffer } from './output-buffer.js';
 import { isDebuggerOff } from './debugger-off.js';
 import type { PauseIntent } from './execution/pause-intent.js';
+import type { OperationId, StopId, StopRecord } from './stop-record.js';
 import type { StepFlavor, StepOrigin } from './execution/step-provenance.js';
 import type { ProxyFailureDiagnostics } from './launch/proxy-failure-diagnostics.js';
 import { isSessionHidden } from './session-scope.js';
@@ -123,6 +124,8 @@ export type ChildReleaseCause = 'adoption-off' | 'cap' | 'unsupported' | 'adopti
  * origin stack it started from (issues #1180, #1183).
  */
 export interface InFlightStep {
+  /** The step's identity (tracking issue #1362): the `cause` a stop it ends names. */
+  id: OperationId;
   kind: 'step_over' | 'step_into' | 'step_out';
   flavor: StepFlavor;
   command: 'next' | 'stepIn' | 'stepOut';
@@ -132,12 +135,12 @@ export interface InFlightStep {
 }
 
 /**
- * Provenance paired with the `SessionStopInfo` produced when an `InFlightStep`
- * stops (issues #1180, #1183): compared by `stopRef` identity so stale steps
- * never leak onto later stops.
+ * Provenance paired with the stop produced when an `InFlightStep` stops
+ * (issues #1180, #1183): keyed by the stop record's id so stale steps never
+ * leak onto later stops.
  */
 export interface StepStopProvenance {
-  stopRef: SessionStopInfo;
+  stopId: StopId;
   flavor: StepFlavor;
   origin?: StepOrigin;
 }
@@ -342,15 +345,23 @@ export interface ManagedSession extends DebugSessionInfo {
   // emits 'pause' from its post-attach forced pause).
   firstStopHandled?: boolean;
   /**
+   * The record behind `lastStop` (tracking issue #1362, stage "stop record"):
+   * written with it, only by src/session/stop-record.ts. Read through
+   * `stopRecordOf`, which answers none when `lastStop` was written around it.
+   */
+  stopRecord?: StopRecord;
+  /** The last stop shown in this run (stop-record.ts); reset when a run starts. */
+  lastShownStop?: StopRecord;
+  /**
    * The last snapshot's rendered locals, for changedVariables diffs (issue
    * #983): a later stop in the same frame (frameKey = anchor name|file|
-   * visible depth) reports only what changed. `stopRef` is the lastStop the
-   * base was read at, compared by identity so the same stop answered twice
-   * never diffs against itself. Cleared at the launch/attach boundaries;
-   * survives ordinary resumes on purpose.
+   * visible depth) reports only what changed. `stopId` is the id of the stop
+   * record the base was read at, so the same stop answered twice never diffs
+   * against itself. Cleared at the launch/attach boundaries; survives
+   * ordinary resumes on purpose.
    */
   snapshotDiffBase?: {
-    stopRef: SessionStopInfo;
+    stopId: StopId;
     frameKey: string;
     rendered: Record<string, string>;
     /**

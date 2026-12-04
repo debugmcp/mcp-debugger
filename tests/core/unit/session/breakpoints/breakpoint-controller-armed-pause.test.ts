@@ -72,7 +72,7 @@ function harness(policy: unknown = HOLDS) {
     for (const listener of [...listeners]) listener();
     await new Promise((resolve) => setImmediate(resolve));
   };
-  const arm = () => { session.pauseIntent = { generation: 3, source: 'user', armedAt: Date.now() }; };
+  const arm = () => { session.pauseIntent = { id: 9001, generation: 3, source: 'user', armedAt: Date.now() }; };
   const land = async () => {
     session.pauseIntent = undefined;
     session.lastStop = { reason: 'pause' } as ManagedSession['lastStop'];
@@ -283,13 +283,13 @@ describe('breakpoint requests wait for an armed pause (issue #1146)', () => {
   it.each([
     ['no pause is armed', HOLDS, (session: ManagedSession) => { session.pauseIntent = undefined; }],
     ['the armed pause belongs to an earlier proxy generation', HOLDS, (session: ManagedSession) => {
-      session.pauseIntent = { generation: 2, source: 'user', armedAt: 1 };
+      session.pauseIntent = { id: 9002, generation: 2, source: 'user', armedAt: 1 };
     }],
     ['the policy does not declare the hold', {}, (session: ManagedSession) => {
-      session.pauseIntent = { generation: 3, source: 'user', armedAt: 1 };
+      session.pauseIntent = { id: 9003, generation: 3, source: 'user', armedAt: 1 };
     }],
     ['the policy cannot be selected', undefined, (session: ManagedSession) => {
-      session.pauseIntent = { generation: 3, source: 'user', armedAt: 1 };
+      session.pauseIntent = { id: 9003, generation: 3, source: 'user', armedAt: 1 };
     }]
   ] as const)('sends at once when %s', async (_name, policy, prepare) => {
     const { controller, session, ctx, sent } = harness(policy);

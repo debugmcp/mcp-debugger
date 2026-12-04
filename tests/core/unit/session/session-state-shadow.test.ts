@@ -14,6 +14,7 @@ import type { ManagedSession } from '../../../../src/session/session-store.js';
 import { createMockDependencies } from './session-manager-test-utils.js';
 import { internals } from '../../../test-utils/helpers/operations-internals.js';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
+import { setStopForTest } from '../../../test-utils/helpers/stop-record.js';
 
 const CONFIG: SessionManagerConfig = { logDirBase: '/tmp/test-sessions', defaultDapLaunchArgs: { stopOnEntry: false, justMyCode: true } };
 
@@ -430,14 +431,13 @@ describe('the transition table shadow, through the session manager', () => {
         (sessionManager as unknown as { _updateSessionState: (s: ManagedSession, next: SessionState, write: StateWrite) => void })
           ._updateSessionState(s, next, write);
       gate(SessionState.INITIALIZING, { site: 'launch', event: 'start' });
-      const shown = { reason: 'breakpoint', threadId: 1, timestamp: 1 };
-      s.lastStop = shown;
+      setStopForTest(s, { reason: 'breakpoint', threadId: 1, timestamp: 1 });
       gate(SessionState.PAUSED, { site: 'settleStop.shown', event: 'stop-shown' });
       const token = shadowOf(sessionManager).token(s);
       gate(SessionState.RUNNING, { site: 'executeStep.sent', event: 'resume' });
       // When the refusal writes PAUSED, a listener moves the record to another stop.
       internals(sessionManager).opsContext.onStateChange(s.id, () => {
-        if (s.state === SessionState.PAUSED) s.lastStop = { reason: 'exception', threadId: 2, timestamp: 2 };
+        if (s.state === SessionState.PAUSED) setStopForTest(s, { reason: 'exception', threadId: 2, timestamp: 2 });
       });
       const added = await delta(shadowOf(sessionManager), () =>
         gate(SessionState.PAUSED, { site: 'executeStep.refused', event: 'resume-refused', facts: { since: token } }));

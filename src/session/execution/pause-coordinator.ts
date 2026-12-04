@@ -158,7 +158,7 @@ export class PauseCoordinator {
           });
         }
       }
-      intent = armPauseIntent(session, source);
+      intent = armPauseIntent(session, source, threadId);
 
       const request = proxyManager
         .sendDapRequest('pause', { threadId })

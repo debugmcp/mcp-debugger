@@ -1,3 +1,5 @@
+import type { Deadline } from '@debugmcp/shared';
+import type { StopPin } from '../session/stop-record.js';
 /**
  * The contract every tool handler in src/server/handlers/ programs against.
  *
@@ -112,7 +114,7 @@ export interface ToolContext {
     variables: Variable[];
     truncation?: VariableTruncationSummary;
   }>;
-  getStackTrace(sessionId: string, includeInternals?: boolean, threadId?: number): Promise<StackTraceResult>;
+  getStackTrace(sessionId: string, includeInternals?: boolean, threadId?: number, opts?: { pin?: StopPin; deadline?: Deadline }): Promise<StackTraceResult>;
   getScopes(sessionId: string, frameId: number): Promise<DebugProtocol.Scope[]>;
   getLocalVariables(sessionId: string, includeSpecial?: boolean, names?: string[]): Promise<LocalVariablesResult>;
   continueExecution(sessionId: string): Promise<DebugResult>;

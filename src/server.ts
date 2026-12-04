@@ -1,3 +1,5 @@
+import { pinBroken, pinStop, type StopPin } from './session/stop-record.js';
+import type { Deadline } from '@debugmcp/shared';
 /**
  * Debug MCP Server - Main Server Implementation
  *
@@ -629,13 +631,18 @@ export class DebugMcpServer implements ToolContext {
   public async getStackTrace(
     sessionId: string,
     includeInternals: boolean = false,
-    threadId?: number
+    threadId?: number,
+    readOptions?: { pin?: StopPin; deadline?: Deadline }
   ): Promise<StackTraceResult> {
     this.validateSession(sessionId);
     const session = this.sessionManager.getSession(sessionId);
     if (!session || !session.proxyManager) {
         throw new ProxyNotRunningError(sessionId || 'unknown', 'get stack trace');
     }
+    const pin = readOptions?.pin ?? pinStop(session);
+    const options = { ...readOptions, pin };
+    const changed = (): StackTraceResult => ({ frames: [], totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false });
+    if (pinBroken(session, pin)) return changed();
     // An explicit threadId (issue #465) targets that thread AND adopts it as
     // current when it reports frames, so follow-up scopes/locals/evaluate
     // anchor to it — this is the escape hatch when the session anchored to a
@@ -646,9 +653,9 @@ export class DebugMcpServer implements ToolContext {
       // at sibling threads to *suggest* an alternative in `note` (issue
       // #553), but never silently re-anchors to one.
       const result = await this.sessionManager.getStackTraceDetailed(
-        sessionId, threadId, includeInternals
+        sessionId, threadId, includeInternals, options
       );
-      if (result.frames.length > 0) {
+      if (result.frames.length > 0 && !pinBroken(session, pin) && session.state === SessionState.PAUSED) {
         session.proxyManager.setCurrentThreadId(threadId);
       }
       return result;
@@ -661,14 +668,17 @@ export class DebugMcpServer implements ToolContext {
     // is not available") — a wasted round trip at best, the DAP timeout on
     // a wedged adapter at worst.
     if (session.state !== SessionState.PAUSED) {
-      return this.sessionManager.getStackTraceDetailed(sessionId, undefined, includeInternals);
+      return this.sessionManager.getStackTraceDetailed(sessionId, undefined, includeInternals, options);
     }
     let currentThreadId = session.proxyManager.getCurrentThreadId();
     // If no thread ID is known (e.g. adapter omitted threadId from stopped event),
     // try to discover one via a 'threads' DAP request.
     if (typeof currentThreadId !== 'number') {
       try {
-        const threadsResp = await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
+        const threadsResp = readOptions?.deadline
+          ? await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {}, { deadline: readOptions.deadline, timeoutMs: 30_000 })
+          : await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
+        if (pinBroken(session, pin)) return changed();
         const threads = threadsResp?.body?.threads;
         if (Array.isArray(threads) && threads.length > 0 && typeof threads[0]?.id === 'number') {
           currentThreadId = threads[0].id;
@@ -681,13 +691,13 @@ export class DebugMcpServer implements ToolContext {
       // Paused, no thread known, and the adapter named none: the proxy is
       // alive, so "no active proxy" would be false. The session layer says
       // what is true — no stopped thread is known for this session.
-      return this.sessionManager.getStackTraceDetailed(sessionId, undefined, includeInternals);
+      return this.sessionManager.getStackTraceDetailed(sessionId, undefined, includeInternals, options);
     }
     // ensureStackReady: the thread above was resolved implicitly (the MCP tool
     // has no threadId argument), so a paused session answering with zero
     // frames gets the bounded readiness retry + thread scan instead of a
     // confusing empty success.
-    return this.sessionManager.getStackTraceDetailed(sessionId, currentThreadId, includeInternals, { ensureStackReady: true });
+    return this.sessionManager.getStackTraceDetailed(sessionId, currentThreadId, includeInternals, { ...options, ensureStackReady: true });
   }
 
   public async getScopes(sessionId: string, frameId: number): Promise<DebugProtocol.Scope[]> {
