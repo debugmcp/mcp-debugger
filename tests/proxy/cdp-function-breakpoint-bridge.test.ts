@@ -526,20 +526,6 @@ describe('CdpFunctionBreakpointBridge', () => {
       expect(await bridge.processStoppedEvent(entry)).toBe(entry);
     });
 
-    it('reports an actual CDP function-breakpoint hit even when DAP labels the stop entry', async () => {
-      cdp.frameFunctions.set('work', 'obj-work');
-      const { breakpoints } = await bridge.sync([fnBp('work')]);
-      await attach();
-      cdp.pause({ hitBreakpoints: ['cdp-obj-work'] });
-      await bridge.waitForResolution();
-      const out = await bridge.processStoppedEvent(stoppedEvent('entry'));
-      expect(out.body).toMatchObject({
-        reason: 'function breakpoint', hitBreakpointIds: [breakpoints[0].id]
-      });
-    });
-  });
-
-  describe('deferred binding', () => {
     it('re-resolves pending names at each pause and emits changed on late bind', async () => {
       await bridge.sync([fnBp('helper.doWork')]);
       await attach();

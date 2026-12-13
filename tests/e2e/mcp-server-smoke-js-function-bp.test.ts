@@ -235,7 +235,7 @@ describe('MCP Server JavaScript Function Breakpoints', () => {
     // The early-DAP-stop/late-CDP-replay binding path remains covered with
     // the real bridge in child-session-manager.test.ts for pending function
     // breakpoint binding. A top-level entry must not claim to be late.
-    const sid = await createSession('js-late-entry');
+    const sid = await createSession('js-entry-first-statement');
     const startResponse = parseSdkToolResult(await mcpClient!.callTool({
       name: 'start_debugging',
       arguments: { sessionId: sid, scriptPath: FUNCTION_FIRST, dapLaunchArgs: { stopOnEntry: true } }
