@@ -51,7 +51,7 @@
     "esbuild": "^0.28.2",
     "rimraf": "^6.1.4",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=22.0.0"

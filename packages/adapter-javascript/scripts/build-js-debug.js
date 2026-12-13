@@ -33,7 +33,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { extract as tarExtract } from 'tar';
-import extractZip from 'extract-zip';
+import yauzl from 'yauzl';
+import { createZipExtractor } from '../../../scripts/lib/extract-zip.mjs';
 import { ensureDir, copy as fsxCopy } from 'fs-extra';
 import {
   selectBestAsset,
@@ -43,6 +44,8 @@ import {
   pinnedDerivedDigest
 } from './lib/js-debug-helpers.js';
 import { determineVendoringPlan } from './lib/vendor-strategy.js';
+
+const extractZip = createZipExtractor(yauzl);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
@@ -238,7 +241,9 @@ async function extractArchive(archiveFile, type, outDir) {
   if (type === 'tgz') {
     await tarExtract({
       file: archiveFile,
-      cwd: outDir,
+      cwd: path.resolve(outDir),
+      // tar 8 keeps the promise-based file API; never enable preservePaths.
+      preservePaths: false,
       // Keep structure; do not strip
       strict: true
     });
