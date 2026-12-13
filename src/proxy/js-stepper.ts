@@ -428,6 +428,8 @@ export class JsStepper {
       // An explicit pause wins over a step in flight: wherever V8 stops next
       // is the caller's pause, in skipped code too. V8 reports a pause taken
       // while a step is in flight as the step, so only this tells them apart.
+      // Upstream #2413 interrupts js-debug's own walk; this CDP walk is ours,
+      // so it still needs its own pauseRequested/pauseTaken bookkeeping.
       this.chain.pauseRequested = true;
     }
   }

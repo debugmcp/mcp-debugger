@@ -39,6 +39,23 @@ updates:
       semver-minor-days: 3
       semver-patch-days: 3
 
+  # Lockfile-pinned global tools installed with `npm ci`: npm for the release
+  # job's trusted publishing (must stay >= 11.5.1) and corepack for the Dockerfile.
+  - package-ecosystem: npm
+    directories:
+      - /ci/pinned/npm
+      - /ci/pinned/corepack
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "deps"
+    cooldown:
+      default-days: 3
+      semver-major-days: 7
+      semver-minor-days: 3
+      semver-patch-days: 3
+
   - package-ecosystem: pip
     directory: /mcp_debugger_launcher
     schedule:
@@ -54,7 +71,9 @@ updates:
   # installed with --require-hashes by CI and the release workflow. Without this
   # entry they receive no update PRs and drift silently.
   - package-ecosystem: pip
-    directory: /requirements
+    directories:
+      - /requirements
+      - /examples/sick-pod
     schedule:
       interval: weekly
       day: monday
@@ -69,6 +88,8 @@ updates:
       - /
       - /docker
       - /examples/ruby/remote-attach
+      - /examples/sick-pod
+      - /examples/sick-pod-cpp
     schedule:
       interval: weekly
       day: monday
