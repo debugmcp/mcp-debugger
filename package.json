@@ -155,6 +155,10 @@
   },
   "dependencies": {
     "@debugmcp/shared": "workspace:*",
+    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/core": "^2.4.0",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
     "@types/which": "^3.0.4",
     "@vscode/debugprotocol": "^1.68.0",
     "commander": "^15.1.0",
@@ -164,16 +168,12 @@
     "lru-cache": "^11.5.4",
     "uuid": "^14.0.3",
     "which": "^7.0.0",
-    "winston": "^3.19.0",
-    "@modelcontextprotocol/client": "^2.4.0",
-    "@modelcontextprotocol/server": "^2.4.0",
-    "@modelcontextprotocol/node": "^2.1.2",
-    "@modelcontextprotocol/core": "^2.4.0"
+    "winston": "^3.19.0"
   },
   "optionalDependencies": {
     "@debugmcp/adapter-cobol": "workspace:*",
-    "@debugmcp/adapter-dart": "workspace:*",
     "@debugmcp/adapter-cpp": "workspace:*",
+    "@debugmcp/adapter-dart": "workspace:*",
     "@debugmcp/adapter-dotnet": "workspace:*",
     "@debugmcp/adapter-go": "workspace:*",
     "@debugmcp/adapter-java": "workspace:*",
@@ -189,8 +189,8 @@
     "@types/express": "^5.0.6",
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^26.6.11",
-    "@vitest/coverage-istanbul": "^4.1.11",
-    "@vitest/coverage-v8": "^4.1.11",
+    "@vitest/coverage-istanbul": "^4.1.12",
+    "@vitest/coverage-v8": "^4.1.12",
     "c8": "^12.0.0",
     "cross-env": "^10.1.0",
     "esbuild": "^0.28.2",
@@ -204,6 +204,7 @@
     "tsup": "^9.0.0",
     "typescript": "^6.0.2",
     "typescript-eslint": "^8.74.0",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12",
+    "yazl": "^3.3.1"
   }
 }

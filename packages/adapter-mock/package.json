@@ -22,7 +22,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=22.0.0"

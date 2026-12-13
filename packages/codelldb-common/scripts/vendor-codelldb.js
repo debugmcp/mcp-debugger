@@ -20,11 +20,14 @@ import path from 'path';
 import { Readable, Transform } from 'stream';
 import { pipeline } from 'stream/promises';
 import { createWriteStream, createReadStream, readFileSync, realpathSync } from 'fs';
-import extractZip from 'extract-zip';
+import yauzl from 'yauzl';
+import { createZipExtractor } from '../../../scripts/lib/extract-zip.mjs';
 import ProgressBar from 'progress';
 import { fileURLToPath } from 'url';
 import os from 'os';
 import { createHash } from 'crypto';
+
+const extractZip = createZipExtractor(yauzl);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
