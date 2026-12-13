@@ -374,34 +374,9 @@ function readVendoredManifest() {
   }
 }
 
-// Package-manager shims (npm.cmd, yarn.cmd, ...) are batch files on Windows,
-// which Node spawns only through a shell. The shell sees one command line, so
-// every argument passed that way must be a fixed word with no metacharacter.
-const SHELL_SAFE_ARG = /^[A-Za-z0-9._=-]+$/;
-
-/**
- * Spawn a command, returning stdout on success. No shell is used, except for a
- * Windows `.cmd` shim, whose arguments must all match SHELL_SAFE_ARG.
- */
-function execCmd(cmd, args, opts = {}) {
-  const viaShell = process.platform === 'win32' && /\.cmd$/i.test(cmd);
-  if (viaShell) {
-    const unsafe = (args || []).find(a => !SHELL_SAFE_ARG.test(a));
-    if (unsafe !== undefined) {
-      return Promise.reject(new Error(`refusing to pass ${JSON.stringify(unsafe)} to ${cmd} through a shell`));
-    }
-  }
+/** Collect a spawned child's output; resolve on exit code 0. */
+function settleChild(child, label) {
   return new Promise((resolve, reject) => {
-    // Through a shell, Node only concatenates the arguments (DEP0190), so the
-    // checked words are joined here instead.
-    const child = spawn(viaShell ? [cmd, ...(args || [])].join(' ') : cmd, viaShell ? [] : args, {
-      windowsHide: true,
-      cwd: opts.cwd || PKG_ROOT,
-      stdio: opts.stdio || 'pipe',
-      shell: viaShell,
-      ...(opts.env ? { env: opts.env } : {})
-    });
-
     let stdout = '';
     let stderr = '';
     if (child.stdout) child.stdout.on('data', d => (stdout += d.toString()));
@@ -410,14 +385,54 @@ function execCmd(cmd, args, opts = {}) {
     child.on('error', reject);
     child.on('close', (code) => {
       if (code === 0) resolve({ stdout, stderr });
-      else reject(new Error(`${cmd} ${args?.join(' ') || ''} failed with code ${code}\n${stderr}`));
+      else reject(new Error(`${label} failed with code ${code}\n${stderr}`));
     });
   });
 }
 
-async function isCmdAvailable(cmd) {
+/** Spawn a command without a shell, returning stdout on success. */
+function execCmd(cmd, args, opts = {}) {
+  const child = spawn(cmd, args, {
+    windowsHide: true,
+    cwd: opts.cwd || PKG_ROOT,
+    stdio: opts.stdio || 'pipe',
+    shell: false,
+    ...(opts.env ? { env: opts.env } : {})
+  });
+  return settleChild(child, `${cmd} ${args.join(' ')}`);
+}
+
+// The package managers a source build runs. On Windows each is a batch shim
+// (npm.cmd, ...), which Node spawns only through a shell, so a tool's arguments
+// are fixed words: every caller passes literals, and they are checked again here.
+const PACKAGE_TOOLS = new Set(['npm', 'npx', 'yarn', 'pnpm']);
+const TOOL_ARG = /^[A-Za-z0-9._=-]+$/;
+
+/** Run a package manager with fixed arguments, returning stdout on success. */
+function execTool(tool, args, opts = {}) {
+  if (!PACKAGE_TOOLS.has(tool)) {
+    return Promise.reject(new Error(`unknown package tool ${JSON.stringify(tool)}`));
+  }
+  if (process.platform !== 'win32') return execCmd(tool, args, opts);
+  const unsafe = args.find(a => !TOOL_ARG.test(a));
+  if (unsafe !== undefined) {
+    return Promise.reject(new Error(`refusing to pass ${JSON.stringify(unsafe)} to ${tool} through a shell`));
+  }
+  // Through a shell Node only concatenates the arguments (DEP0190), so the
+  // checked words are joined here.
+  const child = spawn([`${tool}.cmd`, ...args].join(' '), [], {
+    windowsHide: true,
+    cwd: opts.cwd || PKG_ROOT,
+    stdio: opts.stdio || 'pipe',
+    shell: true,
+    ...(opts.env ? { env: opts.env } : {})
+  });
+  return settleChild(child, `${tool} ${args.join(' ')}`);
+}
+
+async function isToolAvailable(tool) {
   try {
-    await execCmd(cmd, ['--version']);
+    await execTool(tool, ['--version']);
     return true;
   } catch {
     return false;
@@ -427,12 +442,12 @@ async function isCmdAvailable(cmd) {
 async function detectRepoPackageManager(repoDir) {
   // Prefer yarn if yarn.lock present and yarn is available
   const hasYarnLock = fs.existsSync(path.join(repoDir, 'yarn.lock'));
-  const yarnOk = await isCmdAvailable(process.platform === 'win32' ? 'yarn.cmd' : 'yarn');
+  const yarnOk = await isToolAvailable('yarn');
   if (hasYarnLock && yarnOk) return 'yarn';
 
   // Next prefer pnpm if pnpm-lock.yaml present and pnpm is available
   const hasPnpmLock = fs.existsSync(path.join(repoDir, 'pnpm-lock.yaml'));
-  const pnpmOk = await isCmdAvailable(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
+  const pnpmOk = await isToolAvailable('pnpm');
   if (hasPnpmLock && pnpmOk) return 'pnpm';
  
   // Otherwise fall back to npm
@@ -455,20 +470,20 @@ async function buildFromSource(version) {
     logInfo(`Using package manager: ${pm}`);
 
     if (pm === 'yarn') {
-      await execCmd(process.platform === 'win32' ? 'yarn.cmd' : 'yarn', ['install', '--frozen-lockfile'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
+      await execTool('yarn', ['install', '--frozen-lockfile'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
     } else if (pm === 'pnpm') {
-      await execCmd(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['install'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
+      await execTool('pnpm', ['install'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
     } else {
       // Use npm ci if lockfile present; else npm install
       const useCi = fs.existsSync(path.join(tmp, 'package-lock.json'));
-      await execCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', [useCi ? 'ci' : 'install', '--legacy-peer-deps'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
+      await execTool('npm', [useCi ? 'ci' : 'install', '--legacy-peer-deps'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
     }
  
     // Build bundle
     if (pm === 'yarn') {
-      await execCmd(process.platform === 'win32' ? 'yarn.cmd' : 'yarn', ['gulp', 'vsDebugServerBundle'], { cwd: tmp, stdio: 'inherit' });
+      await execTool('yarn', ['gulp', 'vsDebugServerBundle'], { cwd: tmp, stdio: 'inherit' });
     } else {
-      await execCmd(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['gulp', 'vsDebugServerBundle'], { cwd: tmp, stdio: 'inherit' });
+      await execTool('npx', ['gulp', 'vsDebugServerBundle'], { cwd: tmp, stdio: 'inherit' });
     }
 
     // Locate built server entry and normalize
