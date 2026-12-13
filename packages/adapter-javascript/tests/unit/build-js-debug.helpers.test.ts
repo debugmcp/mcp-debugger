@@ -140,7 +140,7 @@ describe('js-debug helpers: vendoredArtifactIsCurrent (issue #1049)', () => {
   // The vendor script used to skip whenever vsDebugServer.js and its sidecars existed, so a
   // bumped pin was invisible on every checkout that had vendored once. The verdict reads
   // the manifest the script writes beside the artifact.
-  const pin = 'v1.140.0';
+  const pin = 'v1.151.0';
 
   it('is not current without a vendored manifest (every success path writes one)', () => {
     const verdict = vendoredArtifactIsCurrent(null, pin, {});
@@ -149,14 +149,14 @@ describe('js-debug helpers: vendoredArtifactIsCurrent (issue #1049)', () => {
   });
 
   it('is current when the vendored version is the requested one', () => {
-    expect(vendoredArtifactIsCurrent({ source: 'prebuilt', version: 'v1.140.0' }, pin, {}).current).toBe(true);
+    expect(vendoredArtifactIsCurrent({ source: 'prebuilt', version: 'v1.151.0' }, pin, {}).current).toBe(true);
   });
 
   it('is not current when the pin moved past the vendored version, and says both', () => {
-    const verdict = vendoredArtifactIsCurrent({ source: 'prebuilt', version: 'v1.112.0' }, pin, {});
+    const verdict = vendoredArtifactIsCurrent({ source: 'prebuilt', version: 'v1.140.0' }, pin, {});
     expect(verdict.current).toBe(false);
-    expect(verdict.reason).toContain('v1.112.0');
     expect(verdict.reason).toContain('v1.140.0');
+    expect(verdict.reason).toContain('v1.151.0');
   });
 
   it('keeps whatever is vendored when "latest" is requested (unknowable without the API)', () => {
@@ -176,9 +176,9 @@ describe('js-debug helpers: pinnedDerivedDigest (issue #1049)', () => {
   // vendor-manifest.json records the digest of the extracted server file; until now nothing
   // read it. It binds the archive digest to WHICH file findServerEntry picked.
   const pin = {
-    version: 'v1.140.0',
+    version: 'v1.151.0',
     upstream: 'https://github.com/microsoft/vscode-js-debug',
-    assets: { 'js-debug-dap-v1.140.0.tar.gz': 'a'.repeat(64) },
+    assets: { 'js-debug-dap-v1.151.0.tar.gz': 'a'.repeat(64) },
     derived: { 'vsDebugServer.js': 'b'.repeat(64) }
   };
 

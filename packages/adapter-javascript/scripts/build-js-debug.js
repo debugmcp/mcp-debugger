@@ -33,7 +33,8 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { extract as tarExtract } from 'tar';
-import extractZip from 'extract-zip';
+import yauzl from 'yauzl';
+import { createZipExtractor } from '../../../scripts/lib/extract-zip.mjs';
 import { ensureDir, copy as fsxCopy } from 'fs-extra';
 import {
   selectBestAsset,
@@ -43,6 +44,8 @@ import {
   pinnedDerivedDigest
 } from './lib/js-debug-helpers.js';
 import { determineVendoringPlan } from './lib/vendor-strategy.js';
+
+const extractZip = createZipExtractor(yauzl);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = path.resolve(__dirname, '..');
@@ -238,7 +241,9 @@ async function extractArchive(archiveFile, type, outDir) {
   if (type === 'tgz') {
     await tarExtract({
       file: archiveFile,
-      cwd: outDir,
+      cwd: path.resolve(outDir),
+      // tar 8 keeps the promise-based file API; never enable preservePaths.
+      preservePaths: false,
       // Keep structure; do not strip
       strict: true
     });
@@ -374,47 +379,65 @@ function readVendoredManifest() {
   }
 }
 
-/**
- * Spawn a command cross-platform, returning stdout on success.
- * Falls back to shell=true on Windows when necessary and logs a short summary.
- */
-function execCmd(cmd, args, opts = {}) {
-  const useShellFallback = process.platform === 'win32' && opts.shellFallback;
+/** Collect a spawned child's output; resolve on exit code 0. */
+function settleChild(child, label) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      windowsHide: true,
-      cwd: opts.cwd || PKG_ROOT,
-      stdio: opts.stdio || 'pipe',
-      shell: useShellFallback || false,
-      ...(opts.env ? { env: opts.env } : {})
-    });
-
     let stdout = '';
     let stderr = '';
     if (child.stdout) child.stdout.on('data', d => (stdout += d.toString()));
     if (child.stderr) child.stderr.on('data', d => (stderr += d.toString()));
 
-    child.on('error', (err) => {
-      if (useShellFallback) {
-        reject(err);
-      } else if (process.platform === 'win32') {
-        // Try shell fallback automatically once on Windows
-        execCmd(cmd + ' ' + (args || []).map(a => JSON.stringify(a)).join(' '), [], { ...opts, shellFallback: true })
-          .then(resolve, reject);
-      } else {
-        reject(err);
-      }
-    });
+    child.on('error', reject);
     child.on('close', (code) => {
       if (code === 0) resolve({ stdout, stderr });
-      else reject(new Error(`${cmd} ${args?.join(' ') || ''} failed with code ${code}\n${stderr}`));
+      else reject(new Error(`${label} failed with code ${code}\n${stderr}`));
     });
   });
 }
 
-async function isCmdAvailable(cmd) {
+/** Spawn a command without a shell, returning stdout on success. */
+function execCmd(cmd, args, opts = {}) {
+  const child = spawn(cmd, args, {
+    windowsHide: true,
+    cwd: opts.cwd || PKG_ROOT,
+    stdio: opts.stdio || 'pipe',
+    shell: false,
+    ...(opts.env ? { env: opts.env } : {})
+  });
+  return settleChild(child, `${cmd} ${args.join(' ')}`);
+}
+
+// The package managers a source build runs. On Windows each is a batch shim
+// (npm.cmd, ...), which Node spawns only through a shell, so a tool's arguments
+// are fixed words: every caller passes literals, and they are checked again here.
+const PACKAGE_TOOLS = new Set(['npm', 'npx', 'yarn', 'pnpm']);
+const TOOL_ARG = /^[A-Za-z0-9._=-]+$/;
+
+/** Run a package manager with fixed arguments, returning stdout on success. */
+function execTool(tool, args, opts = {}) {
+  if (!PACKAGE_TOOLS.has(tool)) {
+    return Promise.reject(new Error(`unknown package tool ${JSON.stringify(tool)}`));
+  }
+  if (process.platform !== 'win32') return execCmd(tool, args, opts);
+  const unsafe = args.find(a => !TOOL_ARG.test(a));
+  if (unsafe !== undefined) {
+    return Promise.reject(new Error(`refusing to pass ${JSON.stringify(unsafe)} to ${tool} through a shell`));
+  }
+  // Through a shell Node only concatenates the arguments (DEP0190), so the
+  // checked words are joined here.
+  const child = spawn([`${tool}.cmd`, ...args].join(' '), [], {
+    windowsHide: true,
+    cwd: opts.cwd || PKG_ROOT,
+    stdio: opts.stdio || 'pipe',
+    shell: true,
+    ...(opts.env ? { env: opts.env } : {})
+  });
+  return settleChild(child, `${tool} ${args.join(' ')}`);
+}
+
+async function isToolAvailable(tool) {
   try {
-    await execCmd(cmd, ['--version']);
+    await execTool(tool, ['--version']);
     return true;
   } catch {
     return false;
@@ -424,12 +447,12 @@ async function isCmdAvailable(cmd) {
 async function detectRepoPackageManager(repoDir) {
   // Prefer yarn if yarn.lock present and yarn is available
   const hasYarnLock = fs.existsSync(path.join(repoDir, 'yarn.lock'));
-  const yarnOk = await isCmdAvailable(process.platform === 'win32' ? 'yarn.cmd' : 'yarn');
+  const yarnOk = await isToolAvailable('yarn');
   if (hasYarnLock && yarnOk) return 'yarn';
 
   // Next prefer pnpm if pnpm-lock.yaml present and pnpm is available
   const hasPnpmLock = fs.existsSync(path.join(repoDir, 'pnpm-lock.yaml'));
-  const pnpmOk = await isCmdAvailable(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm');
+  const pnpmOk = await isToolAvailable('pnpm');
   if (hasPnpmLock && pnpmOk) return 'pnpm';
  
   // Otherwise fall back to npm
@@ -452,20 +475,20 @@ async function buildFromSource(version) {
     logInfo(`Using package manager: ${pm}`);
 
     if (pm === 'yarn') {
-      await execCmd(process.platform === 'win32' ? 'yarn.cmd' : 'yarn', ['install', '--frozen-lockfile'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
+      await execTool('yarn', ['install', '--frozen-lockfile'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
     } else if (pm === 'pnpm') {
-      await execCmd(process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm', ['install'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
+      await execTool('pnpm', ['install'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
     } else {
       // Use npm ci if lockfile present; else npm install
       const useCi = fs.existsSync(path.join(tmp, 'package-lock.json'));
-      await execCmd(process.platform === 'win32' ? 'npm.cmd' : 'npm', [useCi ? 'ci' : 'install', '--legacy-peer-deps'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
+      await execTool('npm', [useCi ? 'ci' : 'install', '--legacy-peer-deps'], { cwd: tmp, stdio: 'inherit', env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } });
     }
  
     // Build bundle
     if (pm === 'yarn') {
-      await execCmd(process.platform === 'win32' ? 'yarn.cmd' : 'yarn', ['gulp', 'vsDebugServerBundle'], { cwd: tmp, stdio: 'inherit' });
+      await execTool('yarn', ['gulp', 'vsDebugServerBundle'], { cwd: tmp, stdio: 'inherit' });
     } else {
-      await execCmd(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['gulp', 'vsDebugServerBundle'], { cwd: tmp, stdio: 'inherit' });
+      await execTool('npx', ['gulp', 'vsDebugServerBundle'], { cwd: tmp, stdio: 'inherit' });
     }
 
     // Locate built server entry and normalize

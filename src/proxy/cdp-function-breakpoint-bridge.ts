@@ -53,13 +53,6 @@ export interface CdpFunctionBreakpointBridgeOptions {
   stopEventHoldMs?: number;
 }
 
-/** A V8 source position: [[FunctionLocation]] of a function, or a frame's functionLocation. */
-interface CdpLocation {
-  scriptId: string;
-  lineNumber: number;
-  columnNumber: number;
-}
-
 interface FnBpEntry {
   name: string;
   condition?: string;
@@ -71,42 +64,14 @@ interface FnBpEntry {
   message?: string;
   boundLine?: number;
   boundFile?: string;
-  /** [[FunctionLocation]] of the armed function — identifies it by position, not name (issue #858) */
-  boundLocation?: CdpLocation;
 }
 
 interface PauseRecord {
   hitBreakpoints: string[];
   topCallFrameId?: string;
   topScriptId?: string;
-  /** '' for a module's top-level frame (CJS wrapper and ESM alike) */
-  topFunctionName?: string;
-  topFunctionLocation?: CdpLocation;
   /** consumed by a stop rewrite; resolution may still use the call frame */
   consumed: boolean;
-}
-
-function sameLocation(a: CdpLocation | undefined, b: CdpLocation | undefined): boolean {
-  return a !== undefined && b !== undefined &&
-    a.scriptId === b.scriptId && a.lineNumber === b.lineNumber && a.columnNumber === b.columnNumber;
-}
-
-/**
- * Why a js-debug "entry" stop can land inside a function (issue #858):
- * js-debug sets its stopOnEntry breakpoint at line 1 column 1 of the program
- * and V8 resolves that to the nearest breakable position in SOURCE order,
- * which for a file whose first declaration is a function is that function's
- * body — so the stop fires at its first call, after everything before it ran,
- * and again at every later call. Reported, not hidden: the top frame is the
- * only evidence the caller has.
- */
-function lateEntryNote(functionName: string): string {
-  return `entry stop landed inside ${functionName}() at its first call, not at the program's first statement — ` +
-    'js-debug sets its entry breakpoint at line 1, column 1 and V8 resolves it to the first breakable position in ' +
-    'source order, which is inside the first function declared above the first statement; the top-level code before ' +
-    `that call has already run, and every later call of ${functionName}() stops as "entry" again. ` +
-    'To stop at the first statement, move the first statement above the function declaration, or set a line ' +
-    'breakpoint on it instead of stopOnEntry (vscode-js-debug#2430).';
 }
 
 interface CdpRemoteObject {
@@ -575,13 +540,15 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
   /**
    * Transform a child 'stopped' event: when the current CDP pause hit one of
    * our breakpoints, relabel the stop as a function breakpoint and surface our
-   * adapter ids. js-debug reports these stops as plain 'breakpoint' (or even
-   * 'entry' when its stopOnEntry breakpoint shares the function's location)
-   * with empty hitBreakpointIds, which the SessionManager could otherwise
-   * auto-continue.
+   * adapter ids. js-debug reports CDP-delivered hits without our DAP ids;
+   * correlate by the CDP breakpoint ids, never by the paused function's
+   * name or location.
    */
   async processStoppedEvent(evt: DebugProtocol.Event): Promise<DebugProtocol.Event> {
     if (evt.event !== 'stopped') {
+      return evt;
+    }
+    if (!this.hasArmedOrPending()) {
       return evt;
     }
     // An entry stop can arrive while attachToChild is still connecting the
@@ -592,15 +559,12 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
       await this.attachInFlight.catch(() => undefined);
     }
     await this.waitForResolution().catch(() => undefined);
-
-    const body = (evt.body ?? {}) as DebugProtocol.StoppedEvent['body'];
-    const anyArmed = this.desired.some((e) => e.valid);
-    // An entry stop is read even with nothing armed: its top frame tells
-    // whether js-debug's entry breakpoint landed inside a function (#858).
-    if (!anyArmed && body.reason !== 'entry') {
+    // The desired set may have been cleared while attach or binding ran.
+    if (!this.hasArmedOrPending()) {
       return evt;
     }
 
+    const body = (evt.body ?? {}) as DebugProtocol.StoppedEvent['body'];
     let record = this.pauseRecord && !this.pauseRecord.consumed ? this.pauseRecord : null;
     if (!record && ['breakpoint', 'pause', 'entry'].includes(body.reason)) {
       logger.info(`[CdpFnBpBridge] holding '${body.reason}' stop up to ${this.stopEventHoldMs}ms for its CDP pause record`);
@@ -619,24 +583,7 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
     const matched = this.desired.filter(
       (e) => e.cdpBreakpointId && record.hitBreakpoints.includes(e.cdpBreakpointId)
     );
-    if (matched.length === 0 && body.reason === 'entry') {
-      // js-debug's entry breakpoint resolved into the body of the function
-      // we just armed: this stop IS that function's first call, which
-      // Debugger.setBreakpointOnFunctionCall missed only because it was armed
-      // from inside it. Matched by [[FunctionLocation]], never by name.
-      const entered = this.desired.find(
-        (e) => e.valid && e.cdpBreakpointId && sameLocation(e.boundLocation, record.topFunctionLocation)
-      );
-      if (entered) {
-        logger.info(`[CdpFnBpBridge] entry stop is the first call of '${entered.name}' (armed at this stop); reporting it as the function breakpoint (issue #858)`);
-        matched.push(entered);
-      }
-    }
     if (matched.length === 0) {
-      if (body.reason === 'entry' && record.topFunctionName) {
-        logger.info(`[CdpFnBpBridge] entry stop landed inside '${record.topFunctionName}' (issue #858)`);
-        return { ...evt, body: { ...body, text: lateEntryNote(record.topFunctionName) } };
-      }
       return evt;
     }
 
@@ -699,8 +646,6 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
       const callFrames = (params.callFrames as Array<{
         callFrameId?: string;
         url?: string;
-        functionName?: string;
-        functionLocation?: Partial<CdpLocation>;
         location?: { scriptId?: string };
       }> | undefined) ?? [];
       for (const frame of callFrames) {
@@ -708,15 +653,10 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
           this.rememberScriptUrl(frame.location.scriptId, frame.url);
         }
       }
-      const topLocation = callFrames[0]?.functionLocation;
       const record: PauseRecord = {
         hitBreakpoints: (params.hitBreakpoints as string[] | undefined) ?? [],
         topCallFrameId: callFrames[0]?.callFrameId,
         topScriptId: callFrames[0]?.location?.scriptId,
-        topFunctionName: callFrames[0]?.functionName,
-        ...(topLocation && typeof topLocation.scriptId === 'string' && typeof topLocation.lineNumber === 'number'
-          ? { topFunctionLocation: { scriptId: topLocation.scriptId, lineNumber: topLocation.lineNumber, columnNumber: topLocation.columnNumber ?? 0 } }
-          : {}),
         consumed: false
       };
       this.pauseRecord = record;
@@ -913,11 +853,9 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
     // fields) or as a remote object needing a second getProperties.
     let scriptId: string | undefined;
     let lineNumber: number | undefined;
-    let columnNumber: number | undefined;
     if (locValue?.value && typeof locValue.value === 'object') {
       scriptId = locValue.value.scriptId;
       lineNumber = locValue.value.lineNumber;
-      columnNumber = (locValue.value as { columnNumber?: number }).columnNumber;
     } else if (locValue?.objectId) {
       const locationProps = await client.send<{
         result?: Array<{ name: string; value?: { value?: unknown } }>;
@@ -925,16 +863,12 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
       const locationFields = new Map((locationProps.result ?? []).map((p) => [p.name, p.value?.value]));
       scriptId = locationFields.get('scriptId') as string | undefined;
       lineNumber = locationFields.get('lineNumber') as number | undefined;
-      columnNumber = locationFields.get('columnNumber') as number | undefined;
     } else {
       return;
     }
 
     if (typeof lineNumber === 'number') {
       entry.boundLine = lineNumber + 1; // CDP lines are 0-based
-    }
-    if (scriptId && typeof lineNumber === 'number') {
-      entry.boundLocation = { scriptId, lineNumber, columnNumber: columnNumber ?? 0 };
     }
     if (!scriptId) {
       return;

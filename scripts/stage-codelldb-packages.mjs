@@ -125,7 +125,7 @@ async function verifyPlatform(platformDir) {
 
   // Exec-bit verification for POSIX payloads: the codelldb binary plus every
   // helper under lldb/bin (debugserver, lldb-server, lldb-argdumper rely on
-  // extract-zip preserving zip unix attrs). NTFS does not track exec bits,
+  // the extractor preserving zip unix attrs). NTFS does not track exec bits,
   // so a win32 staging host cannot verify - warn loudly rather than pass
   // silently (the release runner is Linux, where the check is real).
   if (platformDir !== 'win32-x64') {
