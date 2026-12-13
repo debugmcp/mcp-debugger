@@ -783,9 +783,8 @@ export const ErrorMessages = {
    * The pending-pause message for a session whose launch runs with the
    * debugger off (issue #749): the pause was sent and accepted, no stop came
    * within the grace window, and — unlike `pausePending` — no stop is
-   * promised, since none is expected. The policy's own explanation (#678:
-   * js-debug's smart-stepper, which can also keep a pause from landing
-   * under the flag) rides along when there is one.
+   * promised, since none is expected. An adapter policy's explanation
+   * rides along when there is one.
    * Used in: src/session/execution/execution-controller.ts
    * @param graceSeconds - The grace window duration in seconds
    * @param policyHint - The adapter policy's explanation, when it has one

@@ -212,11 +212,10 @@ export function mirrorsBreakpointsToChild(
 
 /**
  * The record an adapter id names: the one record that holds it, or nothing
- * when none or more than one does (issue #1220). An adapter can give two live
- * breakpoints one id: js-debug numbers the breakpoints of a pending target
- * from one counter before its attach and from another after it, both starting
- * low (measured on a fork's connection). An id two records hold does not say
- * which of them an event or a hit is about, so it addresses neither.
+ * when none or more than one does (issue #1220). Older js-debug engines could
+ * reuse a pending target's pre-attach ids after attach (fixed in v1.151.0,
+ * #2474/#2494). Keep this adapter-independent ambiguity guard for custom
+ * engines and other adapters: an id two records hold addresses neither.
  */
 export function soleHolderOf<T extends { adapterId?: number }>(records: readonly T[], adapterId: number): T | undefined {
   const holders = records.filter((record) => record.adapterId === adapterId);

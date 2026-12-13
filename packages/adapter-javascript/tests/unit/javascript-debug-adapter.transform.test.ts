@@ -365,11 +365,9 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
     expect(cfg.skipFiles).toEqual(['<node_internals>/**']);
   });
 
-  it('justMyCode false also turns off smartStep, so a pause lands instead of being stepped past (issue #678)', async () => {
-    // Node internals stay blackboxed on every launch, and on an HTTP server the
-    // request path enters user code by calls, never by returns — so with the
-    // smart-stepper on, a pause that lands in internals is stepped out of
-    // forever (the #513 mechanism). Off, the pause lands truthfully.
+  it('justMyCode false turns off skipped-code stepping (issue #678)', async () => {
+    // Keep ordinary steps in dependencies when the caller asks to see them.
+    // Explicit pauses no longer depend on smartStep (upstream #2413).
     const program = path.resolve('/proj/app.js');
     const cfg = await adapter.transformLaunchConfig({ program, justMyCode: false } as any);
     expect(cfg.smartStep).toBe(false);
@@ -836,9 +834,8 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
         port: 9229
       } as any) as Record<string, unknown>;
 
-      // js-debug's smart-stepper converts a user pause landing on a
-      // blackboxed/unmapped frame into an endless auto-step on an idle
-      // server, so the 'stopped' event never fires
+      // Attach retains opt-in skipped-code stepping. The original pause
+      // defect is fixed upstream (#2413, already in v1.140.0).
       expect(cfg.smartStep).toBe(false);
     });
 
