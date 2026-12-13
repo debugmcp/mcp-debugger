@@ -3,6 +3,6 @@
   "private": true,
   "description": "Lockfile-pinned npm for a global-tool install that `npm ci` verifies by integrity hash (OpenSSF Scorecard Pinned-Dependencies).",
   "dependencies": {
-    "npm": "12.0.2"
+    "npm": "12.2.3"
   }
 }

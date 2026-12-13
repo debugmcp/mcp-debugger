@@ -648,14 +648,11 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       args,
       stopOnEntry,
       justMyCode,
-      // js-debug's smart-stepper keeps stepping while a pause or step is in a
-      // skipped frame. Node internals are skipped on every launch, and on a
-      // server the request path enters user code by calls, never by returns,
-      // so with the stepper on a pause on an idle server never lands (issue
-      // #678; the #513 mechanism on attach). justMyCode: false means "let me
-      // see everything": turn the stepper off too, so the pause lands
-      // truthfully even in an internal frame. An explicit caller value wins;
-      // the shared helper is what the policy's hints read too.
+      // The proxy's stepper uses this choice to walk through skipped code
+      // (issue #1130). justMyCode: false disables that walk so steps can land
+      // in dependencies too; an explicit caller value wins. js-debug's own
+      // stepper stays off on the wire. Explicit pauses are independent of
+      // this choice (upstream #2413, already present in v1.140.0).
       smartStep: resolveJsLaunchSmartStep(u),
       skipFiles,
       console: 'internalConsole',
@@ -790,12 +787,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       }
     }
 
-    // Append any user-provided args last and normalize/dedupe. Node inspector
-    // flags pass through as given: js-debug itself strips an --inspect-brk out
-    // of runtimeArgs into stopOnEntry (its resolveParams), so the
-    // --inspect-brk=9229 this transform used to append for stopOnEntry was
-    // inert, and promoting a user's bare --inspect to --inspect-brk forced an
-    // entry stop nobody asked for (issue #858).
+    // Append user-provided args last and normalize/dedupe. Inspector flags
+    // pass through as given; js-debug owns stopOnEntry and normalizes its
+    // runtimeArgs. Do not promote a caller's --inspect into --inspect-brk.
     const finalArgs = this.normalizeAndDedupeArgs([...computedArgs, ...userRuntimeArgs]);
 
     result.runtimeExecutable = runtimeExecutableSync;
@@ -1059,15 +1053,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       // Do not inject the bootloader for future children unless explicitly enabled.
       // An explicit caller boolean always wins.
       autoAttachChildProcesses,
-      // js-debug's smart-stepper turns a user pause that lands on a
-      // blackboxed/unmapped frame into an auto-step — and on a mostly-idle
-      // server every frame the pause can land on is a node-internal one, so
-      // it steps forever and the 'stopped' event never fires (issue #513;
-      // its >256-step failsafe switches to step-out, which never escapes an
-      // idle event loop either). Breakpoint/exception/entry stops are exempt
-      // in js-debug itself, so those keep their normal behavior. Default it
-      // off for attach — pausing an attached process must land truthfully,
-      // even in an internal frame; an explicit caller value wins.
+      // Preserve attach's opt-in to the proxy's skipped-code stepper (#1130).
+      // This default originated as the #513 pause workaround; upstream #2413
+      // fixes that, but the setting now controls ordinary stepping too.
       smartStep: typeof rest.smartStep === 'boolean' ? rest.smartStep : false,
       // Source-map resolution on attach (issue #655). js-debug's pwa-node
       // attach defaults resolveSourceMapLocations to ['**','!**/node_modules/**'],
@@ -1077,10 +1065,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       // .js.map files without their sources then surface as phantom
       // '../src/*.ts' frames. Pass launch's exclusion explicitly; an explicit
       // caller value — including null — wins ('in' check, not Array.isArray).
-      // skipFiles is deliberately NOT defaulted: '**/node_modules/**' would
-      // V8-blackbox dependency scripts and turn a pause landing in framework
-      // glue on an idle server into the #513 step-chase; the policy hides
-      // those frames from get_stack_trace instead. (Launch does blackbox
+      // skipFiles is deliberately NOT defaulted: preserve attach's existing
+      // stepping configuration; the policy hides dependency frames from
+      // get_stack_trace instead. (Launch does blackbox
       // node_modules while justMyCode is true — see resolveJsLaunchSkipFiles.)
       resolveSourceMapLocations: 'resolveSourceMapLocations' in rest
         ? this.resolveSourceMapLocationsOrDefault(rest.resolveSourceMapLocations)
