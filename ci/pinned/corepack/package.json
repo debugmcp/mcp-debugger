@@ -1,0 +1,8 @@
+{
+  "name": "pinned-corepack",
+  "private": true,
+  "description": "Lockfile-pinned corepack for a global-tool install that `npm ci` verifies by integrity hash (OpenSSF Scorecard Pinned-Dependencies).",
+  "dependencies": {
+    "corepack": "0.35.0"
+  }
+}
