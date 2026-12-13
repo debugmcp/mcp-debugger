@@ -10,10 +10,10 @@ ENV DEBUG_MCP_DISABLE_LANGUAGES=${DISABLE_LANGUAGES}
 # Install pnpm via corepack (version 12, matching the packageManager pin in
 # package.json).
 # node:26-slim no longer bundles corepack, so install it explicitly before
-# enabling: `npm ci` from tools/pinned/corepack verifies it against the
+# enabling: `npm ci` from ci/pinned/corepack verifies it against the
 # lockfile's integrity hash; the activated pnpm version is still
 # integrity-checked against the spec.
-COPY tools/pinned/corepack/ /opt/corepack/
+COPY ci/pinned/corepack/package.json ci/pinned/corepack/package-lock.json /opt/corepack/
 RUN npm ci --prefix /opt/corepack --ignore-scripts --no-audit --no-fund \
  && ln -s /opt/corepack/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
  && corepack enable && corepack prepare pnpm@12.4.1 --activate

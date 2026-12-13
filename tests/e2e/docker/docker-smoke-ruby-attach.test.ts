@@ -16,7 +16,10 @@ import { buildDockerImage, createDockerMcpClient, getDockerLogs } from './docker
 import { parseSdkToolResult, type ParsedToolResult } from '../smoke-test-utils.js';
 import type { Client } from '@modelcontextprotocol/client';
 
-const execFileAsync = promisify(execFile);
+const execFileP = promisify(execFile);
+// No shell, and no console window on Windows.
+const execFileAsync = (file: string, args: string[], options: { maxBuffer?: number } = {}) =>
+  execFileP(file, args, { windowsHide: true, ...options });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

@@ -317,12 +317,12 @@ jobs:
         cache: 'pnpm'
 
     # npm >= 11.5.1 is required for OIDC trusted publishing; Node 22 bundles npm 10.
-    # `npm ci` installs the version pinned in tools/pinned/npm, verified against
+    # `npm ci` installs the version pinned in ci/pinned/npm, verified against
     # the lockfile's integrity hash, and its bin directory goes first on PATH.
     - name: Upgrade npm for trusted publishing
       run: |
         mkdir -p "$RUNNER_TEMP/pinned-npm"
-        cp tools/pinned/npm/package.json tools/pinned/npm/package-lock.json "$RUNNER_TEMP/pinned-npm/"
+        cp ci/pinned/npm/package.json ci/pinned/npm/package-lock.json "$RUNNER_TEMP/pinned-npm/"
         npm ci --prefix "$RUNNER_TEMP/pinned-npm" --ignore-scripts --no-audit --no-fund
         echo "$RUNNER_TEMP/pinned-npm/node_modules/.bin" >> "$GITHUB_PATH"
     

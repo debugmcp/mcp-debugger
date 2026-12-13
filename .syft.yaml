@@ -1,0 +1,7 @@
+# Syft configuration, read by anchore/sbom-action in release.yml (it scans the
+# checkout, path: .). The release SBOM describes what is shipped: leave out the
+# lockfile-pinned CI tools, the release job's own Python tools, and the examples.
+exclude:
+  - ./ci/**
+  - ./requirements/release-tools.txt
+  - ./examples/**

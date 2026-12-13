@@ -106,9 +106,13 @@ jobs:
               Darwin-arm64)  t=aarch64-apple-darwin;      sum=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f ;;
               *) echo "::error::no pinned rustup-init for $(uname -s)-$(uname -m)"; exit 1 ;;
             esac
-            curl --proto '=https' --tlsv1.2 -sSfo "$RUNNER_TEMP/rustup-init" \
+            curl --proto '=https' --tlsv1.2 -sSf --retry 3 -o "$RUNNER_TEMP/rustup-init" \
               "https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/$t/rustup-init"
-            echo "$sum  $RUNNER_TEMP/rustup-init" | shasum -a 256 -c -
+            if command -v sha256sum >/dev/null 2>&1; then
+              echo "$sum  $RUNNER_TEMP/rustup-init" | sha256sum -c -
+            else
+              echo "$sum  $RUNNER_TEMP/rustup-init" | shasum -a 256 -c -
+            fi
             chmod +x "$RUNNER_TEMP/rustup-init"
             "$RUNNER_TEMP/rustup-init" -y --profile minimal --default-toolchain stable
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
