@@ -80,7 +80,7 @@ describe('shared ZIP extractor', () => {
     expect(await fs.readdir(dir)).toEqual([]);
   });
 
-  it.skipIf(process.platform === 'win32')('does not create directories through an existing outside symlink', async () => {
+  it('does not create directories through an existing outside symlink', async () => {
     const { root, archive, dir } = await fixture('link/nested/tool');
     const outside = path.join(root, 'outside');
     await fs.mkdir(outside);

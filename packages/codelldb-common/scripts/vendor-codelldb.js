@@ -429,7 +429,7 @@ async function downloadFile(url, destPath, maxRetries = 3) {
 /**
  * Extract a VSIX with a watchdog timer (issue #389).
  *
- * extract-zip's promise settles only on yauzl 'close'/'error'; a stalled entry
+ * The extractor's promise settles only when yauzl finishes or fails; a stalled entry
  * pump leaves it forever pending with nothing else on the event loop, so Node
  * drains and exits 0 before any failure path runs. The pending watchdog timer
  * keeps the event loop alive for the whole extraction window, and converts a

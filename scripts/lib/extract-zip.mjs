@@ -17,6 +17,12 @@ export function createZipExtractor(yauzl) {
       }
     };
     const zip = await promisify(yauzl.open)(archive, { lazyEntries: true, strictFileNames: true });
+    // yauzl emits 'end' before its descriptor is closed; wait for 'close' so a
+    // caller can delete the archive or its directory as soon as this returns.
+    const closed = new Promise(resolve => {
+      zip.once('close', resolve);
+      zip.on('error', resolve);
+    });
     try {
       await new Promise((resolve, reject) => {
         zip.on('error', reject);
@@ -35,13 +41,17 @@ export function createZipExtractor(yauzl) {
             inside(target);
             const isDir = (mode & 0o170000) === 0o040000 || name.endsWith('/') ||
               (entry.versionMadeBy >>> 8 === 0 && entry.externalFileAttributes === 16);
-            const permissions = (mode || (isDir ? 0o755 : 0o644)) & 0o777;
+            if (!isDir && target === root) {
+              throw new Error(`ZIP entry resolves to the extraction directory: ${JSON.stringify(name)}`);
+            }
+            const permissions = (mode & 0o777) || (isDir ? 0o755 : 0o644);
             const parent = isDir ? target : path.dirname(target);
             let current = root;
             for (const part of path.relative(root, parent).split(path.sep).filter(Boolean)) {
               current = path.join(current, part);
               try {
-                await fs.mkdir(current, { mode: isDir && current === target ? permissions : 0o777 });
+                // A directory keeps owner rwx so later entries can be written into it.
+                await fs.mkdir(current, { mode: isDir && current === target ? permissions | 0o700 : 0o755 });
               } catch (error) {
                 if (error.code !== 'EEXIST') throw error;
               }
@@ -62,6 +72,7 @@ export function createZipExtractor(yauzl) {
       });
     } finally {
       zip.close();
+      await closed;
     }
   };
 }
