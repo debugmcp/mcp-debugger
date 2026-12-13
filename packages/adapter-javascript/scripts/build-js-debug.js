@@ -374,18 +374,31 @@ function readVendoredManifest() {
   }
 }
 
+// Package-manager shims (npm.cmd, yarn.cmd, ...) are batch files on Windows,
+// which Node spawns only through a shell. The shell sees one command line, so
+// every argument passed that way must be a fixed word with no metacharacter.
+const SHELL_SAFE_ARG = /^[A-Za-z0-9._=-]+$/;
+
 /**
- * Spawn a command cross-platform, returning stdout on success.
- * Falls back to shell=true on Windows when necessary and logs a short summary.
+ * Spawn a command, returning stdout on success. No shell is used, except for a
+ * Windows `.cmd` shim, whose arguments must all match SHELL_SAFE_ARG.
  */
 function execCmd(cmd, args, opts = {}) {
-  const useShellFallback = process.platform === 'win32' && opts.shellFallback;
+  const viaShell = process.platform === 'win32' && /\.cmd$/i.test(cmd);
+  if (viaShell) {
+    const unsafe = (args || []).find(a => !SHELL_SAFE_ARG.test(a));
+    if (unsafe !== undefined) {
+      return Promise.reject(new Error(`refusing to pass ${JSON.stringify(unsafe)} to ${cmd} through a shell`));
+    }
+  }
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
+    // Through a shell, Node only concatenates the arguments (DEP0190), so the
+    // checked words are joined here instead.
+    const child = spawn(viaShell ? [cmd, ...(args || [])].join(' ') : cmd, viaShell ? [] : args, {
       windowsHide: true,
       cwd: opts.cwd || PKG_ROOT,
       stdio: opts.stdio || 'pipe',
-      shell: useShellFallback || false,
+      shell: viaShell,
       ...(opts.env ? { env: opts.env } : {})
     });
 
@@ -394,17 +407,7 @@ function execCmd(cmd, args, opts = {}) {
     if (child.stdout) child.stdout.on('data', d => (stdout += d.toString()));
     if (child.stderr) child.stderr.on('data', d => (stderr += d.toString()));
 
-    child.on('error', (err) => {
-      if (useShellFallback) {
-        reject(err);
-      } else if (process.platform === 'win32') {
-        // Try shell fallback automatically once on Windows
-        execCmd(cmd + ' ' + (args || []).map(a => JSON.stringify(a)).join(' '), [], { ...opts, shellFallback: true })
-          .then(resolve, reject);
-      } else {
-        reject(err);
-      }
-    });
+    child.on('error', reject);
     child.on('close', (code) => {
       if (code === 0) resolve({ stdout, stderr });
       else reject(new Error(`${cmd} ${args?.join(' ') || ''} failed with code ${code}\n${stderr}`));
