@@ -1546,7 +1546,7 @@ describe('ChildSessionManager', () => {
       expect((forwarded[0].body as { reason: string }).reason).toBe('step');
     });
 
-    it('routes entry stops through the bridge even with nothing armed, so a late entry can be annotated (issue #858)', async () => {
+    it('bypasses the bridge for entry and step stops when nothing is armed', async () => {
       const mgr = makeManager(JsDebugAdapterPolicy);
       const child = await adopt(mgr);
       bridge.armed = false;
@@ -1560,7 +1560,7 @@ describe('ChildSessionManager', () => {
       (child as unknown as EventEmitter).emit('event', { event: 'stopped', body: { reason: 'entry' } });
       (child as unknown as EventEmitter).emit('event', { event: 'stopped', body: { reason: 'step' } });
       await new Promise((r) => setTimeout(r, 10));
-      expect(seen).toEqual(['entry']);
+      expect(seen).toEqual([]);
       expect(forwarded.map((e) => (e.body as { reason: string }).reason)).toEqual(['entry', 'step']);
     });
 
@@ -1783,6 +1783,83 @@ describe('ChildSessionManager', () => {
       MockMinimalDapClient.cdpProxyResponse = { body: { host: '127.0.0.1', port: 9333, path: '/cdp-of-the-target' } };
       // js-debug's frame for a pause, unmarked: program code.
       MockMinimalDapClient.stackTraceResponse = { success: true, body: { stackFrames: [{ id: 1, name: 'f', line: 3, column: 1 }] } };
+    });
+
+    it('binds a pending function before forwarding an entry stop that precedes CDP attachment', async () => {
+      // js-debug 1.151 can report the entry stop while requestCDPProxy is
+      // connecting. Replay the CDP pause only when Debugger.enable runs,
+      // after the DAP stop has already reached the child-session listener.
+      MockMinimalDapClient.emitStoppedAfterAttach = true;
+      MockMinimalDapClient.emitInitializedSyncOn.add('attach');
+      let finishConnect!: () => void;
+      const connecting = new Promise<void>((resolve) => { finishConnect = resolve; });
+      const cdp = new FakeCdpClient();
+      cdp.answers = {
+        'Debugger.evaluateOnCallFrame': { result: { type: 'function', objectId: 'work-object' } },
+        'Debugger.setBreakpointOnFunctionCall': { breakpointId: 'fn:work' }
+      };
+      const connect = cdp.connect.bind(cdp);
+      vi.spyOn(cdp, 'connect').mockImplementation(async () => {
+        await connecting;
+        await connect();
+      });
+      const send = cdp.send.bind(cdp);
+      vi.spyOn(cdp, 'send').mockImplementation(async (method) => {
+        if (method === 'Debugger.enable') {
+          cdp.emit('cdp-event', 'Debugger.paused', {
+            reason: 'other',
+            hitBreakpoints: ['entry-breakpoint'],
+            callFrames: [{
+              callFrameId: 'entry-frame',
+              functionName: '',
+              location: { scriptId: '1', lineNumber: 9, columnNumber: 0 }
+            }]
+          });
+        }
+        return send(method);
+      });
+      const mgr = new ChildSessionManager({
+        policy: JsDebugAdapterPolicy, host: '127.0.0.1', port: 9229,
+        cdpClientFactory: () => cdp as unknown as CdpProxyClient,
+        getParentStart: () => ({ request: 'launch', stopOnEntry: true })
+      });
+      const forwarded: DebugProtocol.Event[] = [];
+      mgr.on('childEvent', (evt: DebugProtocol.Event) => forwarded.push(evt));
+      const pending = await mgr.syncFunctionBreakpoints([{ name: 'work' }]);
+      expect(pending.breakpoints[0].verified).toBe(false);
+      vi.useFakeTimers();
+      try {
+        const adoption = mgr.createChildSession({
+          pendingId: 'early-entry', host: '127.0.0.1', port: 9229,
+          parentConfig: { type: 'pwa-node' }
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        expect(cdp.connect).toHaveBeenCalledOnce();
+        expect(forwarded.filter((evt) => evt.event === 'stopped')).toEqual([]);
+
+        finishConnect();
+        await vi.advanceTimersByTimeAsync(100);
+        await adoption;
+        await mgr.flushEvents();
+        const stops = forwarded.filter((evt) => evt.event === 'stopped');
+        expect(stops).toHaveLength(1);
+        const body = stops[0].body as DebugProtocol.StoppedEvent['body'];
+        expect(body.reason).toBe('entry');
+        expect(body.text).toBeUndefined();
+        expect(cdp.sent).toContain('Debugger.setBreakpointOnFunctionCall');
+        const boundIndex = forwarded.findIndex((evt) => evt.event === 'breakpoint' && evt.body?.breakpoint?.verified);
+        expect(boundIndex).toBeGreaterThanOrEqual(0);
+        expect(boundIndex).toBeLessThan(forwarded.indexOf(stops[0]));
+        const commands = MockMinimalDapClient.lastInstance!.requests.map((request) => request.command);
+        expect(commands).not.toContain('pause');
+        expect(commands).not.toContain('continue');
+        expect(cdp.sent).not.toContain('Debugger.resume');
+        expect(cdp.sent.some((method) => method.startsWith('Debugger.step'))).toBe(false);
+      } finally {
+        finishConnect();
+        await mgr.shutdown();
+        vi.useRealTimers();
+      }
     });
 
     it("serves the target's steps over the CDP socket the bridge opens, once the session chose to step through skipped code", async () => {

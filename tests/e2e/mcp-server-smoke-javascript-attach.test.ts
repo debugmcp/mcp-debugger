@@ -597,9 +597,8 @@ describe('MCP Server JavaScript Attach-Mode Smoke Tests', () => {
 
   it('pause_execution lands on an attached IDLE server without waiting for a request (issues #513, #1146)', async () => {
     // The #513 repro: attach (stopOnEntry:false) to a server whose event loop
-    // is completely idle and request a pause. Pre-#513, js-debug's
-    // smart-stepper turned the pause into an endless auto-step through
-    // internal frames and the stop never landed. Until #1146 the pause then
+    // is completely idle and request a pause. js-debug's explicit-pause
+    // auto-step defect is fixed upstream (#2413, already in v1.140.0). Until #1146 it
     // stayed pending until the server next ran JavaScript; now the server
     // gives it a timer to land on, so it lands by itself.
     const target = await spawnTarget(IDLE_TARGET_SCRIPT);

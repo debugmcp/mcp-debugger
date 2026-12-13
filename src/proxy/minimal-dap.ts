@@ -645,9 +645,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         // Commands the parent session is known to no-op (issue #513): only a
         // FULLY adopted child may carry them. This gate runs even when an
         // activeChild reference already exists — during adoption the child is
-        // connected but not yet bound to its target, and a request written in
-        // that window (observed with 'pause' between the child's initialize
-        // and attach) is swallowed by js-debug without a response.
+        // connected but not yet bound to its target. js-debug v1.151.0
+        // rejects a request without a handler (#2472), but that still cannot
+        // pause the program. Wait for readiness rather than sending too soon.
         const childInitTimeout = this.dapBehavior.childInitTimeout ?? 12000;
         let state = manager.getChildTargetState();
         if (state === 'adopting' || (state === 'active' && !this.activeChild)) {
