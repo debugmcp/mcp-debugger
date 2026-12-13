@@ -102,6 +102,9 @@ code a step does not stop in (Node internals always, `node_modules` while `justM
 whether steps step through skipped code at all. `justMyCode: false` takes `node_modules` off the list and turns
 that stepping off.
 
+The vendored engine is js-debug **v1.151.0**. The explicit-pause fix (`vscode-js-debug#2413`, already in v1.140.0) does not replace
+the server stepper: the async-step and per-statement performance problems below are separate.
+
 **The server steps through skipped code itself** (issue #1130). js-debug's own smart stepper did it before, and is
 now off for every session whatever `smartStep` says: it re-stepped with a flag that moves the step to a later task
 and loses it (a `step_into` on the first `console.log` of a process ended the session), and it took one engine step
@@ -244,18 +247,10 @@ against the launcher's working directory before selecting this default. Other pr
 to the directory containing `scriptPath`, even when `dapLaunchArgs.program` names a different
 file; an explicit `cwd` always wins and produces no default-directory notice.
 
-**Where the entry stop lands** (issue #858): js-debug implements `stopOnEntry` with a breakpoint at line 1,
-column 1 of the program, and V8 resolves that to the first breakable position in *source* order. For a file
-whose first declaration is a function that the program calls later, that position is inside the function —
-so the "entry" stop fires at the function's first call, after the top-level code before it has run (output
-included), and fires again at every later call. mcp-debugger cannot move the stop, but it says so: the
-stop's `lastStop.text` (in `wait_for_stop`, `get_stack_trace` and `list_debug_sessions`) explains
-where it landed and why. To stop at the first statement, put a statement above the function or set a line
-breakpoint on it. A function breakpoint on that first-declared function is not affected: the stop that
-binds it *is* the function's first call, and it is reported as the function breakpoint. Reported upstream as
-[vscode-js-debug#2430](https://github.com/microsoft/vscode-js-debug/issues/2430). Node's `--inspect-brk` is not an alternative: js-debug strips it from `runtimeArgs`
-into `stopOnEntry`, so a bare `--inspect` or `--inspect-brk` in `adapterLaunchConfig.runtimeArgs` is
-forwarded as given and changes nothing about the entry stop.
+**Where the entry stop lands:** the vendored js-debug v1.151.0 stops at the program's first
+executable statement, even when a function is declared above it. Use `dapLaunchArgs.stopOnEntry: true`
+to inspect the program before that statement runs. A function breakpoint still catches that
+function's first call.
 
 Use `envFile` to load dotenv values relative to the effective `cwd`, then override individual values
 with `env`. A `null` value removes an inherited or file-defined variable:

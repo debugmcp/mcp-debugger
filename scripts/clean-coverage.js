@@ -8,7 +8,7 @@
  * with root ownership.
  */
 
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { existsSync, statSync } from 'fs';
 import { rm } from 'fs/promises';
 import path from 'path';
@@ -56,9 +56,12 @@ async function cleanCoverage() {
     if (process.platform === 'win32') {
       const dockerMountPath = ROOT.replace(/\\/g, '/');
       console.log('[Clean Coverage] Attempting to remove via Docker helper container...');
-      const dockerCommand = `docker run --rm -v "${dockerMountPath}:/workspace" --entrypoint sh alpine:3.19 -c "chmod -R +w /workspace/coverage 2>/dev/null || true && rm -rf /workspace/coverage"`;
       try {
-        execSync(dockerCommand, { windowsHide: true, stdio: 'inherit' });
+        execFileSync('docker', [
+          'run', '--rm', '-v', `${dockerMountPath}:/workspace`,
+          '--entrypoint', 'sh', 'alpine:3.19', '-c',
+          'chmod -R +w /workspace/coverage 2>/dev/null || true && rm -rf /workspace/coverage'
+        ], { windowsHide: true, stdio: 'inherit' });
         console.log('[Clean Coverage] Successfully removed coverage directory via Docker');
         return;
       } catch (dockerError) {
@@ -70,7 +73,7 @@ async function cleanCoverage() {
 
     console.log('[Clean Coverage] Coverage directory owned by root, attempting sudo removal...');
     try {
-      execSync(`sudo rm -rf "${COVERAGE_DIR}"`, { windowsHide: true, stdio: 'inherit' });
+      execFileSync('sudo', ['rm', '-rf', COVERAGE_DIR], { windowsHide: true, stdio: 'inherit' });
       console.log('[Clean Coverage] Successfully removed root-owned coverage directory');
     } catch (sudoError) {
       console.error('[Clean Coverage] Failed to remove root-owned coverage directory with sudo.');

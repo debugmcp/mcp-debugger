@@ -32,7 +32,7 @@ generate its file with `pip-compile --generate-hashes` instead — with
 `--require-hashes`, pip refuses to install anything whose transitive
 closure is not fully hashed.
 
-`pytest.txt` is such a file (issue #985: the pytest-preset integration test
+`pytest.txt` and `release-tools.txt` (the release job's build and upload tools, compiled on Python 3.11 from `release-tools.in`, which pins the 3.11-only `backports-tarfile` for the same reason as `colorama` below) are such files. `pytest.txt` (issue #985: the pytest-preset integration test
 runs a real pytest under debugpy). Regenerate it with
 
 ```bash

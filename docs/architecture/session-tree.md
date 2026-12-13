@@ -484,10 +484,10 @@ A child is a session of its own, and what is read about it is read where it is t
   layers to the one reader, and `tests/unit/proxy/child-safe-policy.test.ts` pins that the
   derivative changes nothing else those layers read. One site reads the root's behaviour for
   a child on purpose: the first-stop rule (`pauseAfterChildAttach`), commented where it is.
-- **An adapter id names a record only while one record holds it.** js-debug numbers a pending
-  target's breakpoints from one counter before its attach and from another after it, so a
-  breakpoint added to a child later can come back with the id an earlier one still holds
-  (issue #1220, measured). An id two records share addresses neither: an event carrying it
+- **An adapter id names a record only while one record holds it.** Older js-debug engines
+  reused pre-attach ids after attach (issue #1220, measured). The vendored v1.151.0 fixes
+  that counter and reserves early ids before replay (`vscode-js-debug#2474`, `vscode-js-debug#2494`). The ambiguity guard
+  remains for custom older engines and other adapters. An id two records share addresses neither: an event carrying it
   goes by its location, and no hit is credited by it (`soleHolderOf`,
   `src/session/breakpoints/hit-verification.ts`). The `setBreakpoints` answer is positional,
   so each record still gets its own state and line.

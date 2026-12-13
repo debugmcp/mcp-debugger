@@ -1,8 +1,8 @@
 // A file whose first declaration is a function the program calls later. For
-// such a file js-debug's stopOnEntry breakpoint (line 1, column 1) is resolved
-// by V8 to the first breakable position in SOURCE order — inside work() — so
-// the "entry" stop is really work's first call (issue #858). Drives the
-// function-breakpoint and stopOnEntry e2e cases for that issue.
+// such a file old js-debug's stopOnEntry breakpoint (line 1, column 1) landed
+// inside work() at its first call (issue #858). js-debug v1.151 resolves entry
+// to the first executable top-level statement instead. Drives both the
+// function-breakpoint and stopOnEntry e2e cases; keep their line numbers stable.
 function work(base) {
   const total = base + 1; // WORK_ENTRY_LINE
   return total;

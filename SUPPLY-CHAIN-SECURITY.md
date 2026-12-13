@@ -36,7 +36,7 @@ Dependabot automatically proposes SHA updates for GitHub Actions on a weekly sch
 - **Dependabot**: Configured for the npm, pip (both the PyPI launcher and the hash-pinned CI requirements in `requirements/`), GitHub Actions, and Docker (digest-pinned base images) ecosystems, all on weekly schedules.
 - **Cooldown windows**: Every Dependabot ecosystem uses an n-day cooldown (3 days by default, 7 for npm majors) so a compromised or broken upstream release has a public-exposure window before a PR is even opened here.
 - **Dependency audit**: `pnpm audit --prod --audit-level=high` is a hard gate in CI **and** in the release workflow's build job — a tag cannot publish past a known high-severity advisory.
-- **Hash-pinned CI installs**: Python tooling used by CI and the release workflow is installed with `pip --require-hashes` from committed hash manifests (`requirements/pip.txt`, `requirements/debugpy.txt`).
+- **Hash-pinned CI installs**: Python tooling used by CI and the release workflow is installed with `pip --require-hashes` from committed hash manifests (`requirements/pip.txt`, `requirements/debugpy.txt`, and `requirements/release-tools.txt` for the release job's build and upload tools). Global npm tools are installed with `npm ci` from committed lockfiles under `ci/pinned/` (npm for trusted publishing, corepack for the Dockerfile), and the canary's rustup installer is checked against its published SHA-256 before it runs. `.syft.yaml` keeps these CI-only manifests and the examples out of the release SBOM.
 
 ### Embedded Third-Party Components
 

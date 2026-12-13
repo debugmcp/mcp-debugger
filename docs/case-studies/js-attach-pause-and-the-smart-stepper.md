@@ -1,5 +1,9 @@
 # Case study: the pause that always succeeded — js-debug's smart-stepper vs an idle server
 
+Historical investigation: the vendored js-debug v1.151.0 contains the explicit-pause fix (`vscode-js-debug#2413`,
+already present in v1.140.0) and now answers requests without handlers (`vscode-js-debug#2472`). The adoption-readiness gate
+still prevents premature requests; attach retains its established ordinary-step defaults.
+
 *How `pause_execution` on a js attach session could return success forever without ever pausing anything ([#513](https://github.com/debugmcp/mcp-debugger/issues/513)), why the "obvious" root cause from code reading was real but wasn't the one in the field, and how the fix's own e2e test caught a third bug that interactive repro timing had masked. Continues the self-attach dogfooding line of [the fork-release/ack-window case study](self-attach-fork-release-and-the-500ms-ack-window.md), which filed #513 as its open side finding.*
 
 ## The incident
