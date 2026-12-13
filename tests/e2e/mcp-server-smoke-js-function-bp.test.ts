@@ -36,6 +36,7 @@ const ATTACH_TARGET = path.resolve(ROOT, 'examples', 'javascript', 'function_bp_
 // A function declared above the first statement and called 1.5 s in (issue #858)
 const FUNCTION_FIRST = path.resolve(ROOT, 'examples', 'javascript', 'function_first.js');
 const WORK_ENTRY_LINE = 7;
+const FIRST_STATEMENT_LINE = 10;
 
 const COMPUTE_DECL_LINE = 9;
 const COMPUTE_ENTRY_LINE = 10;
@@ -201,9 +202,8 @@ describe('MCP Server JavaScript Function Breakpoints', () => {
   }, 60000);
 
   it('catches the first call of a function declared above the first statement (issue #858)', async () => {
-    // js-debug's entry breakpoint resolves into work's body, so the forced
-    // entry stop that binds the function breakpoint IS work's first call —
-    // before this fix that stop was auto-continued and the only call was lost.
+    // Bind at the hidden top-level entry stop, then auto-continue. The first
+    // call of work must hit the CDP function breakpoint before its body runs.
     const sid = await createSession('js-fnbp-function-first');
     const bpRes = await callToolSafely(mcpClient!, 'set_breakpoint', { sessionId: sid, function: 'work' });
     expect(bpRes.success).toBe(true);
@@ -228,7 +228,13 @@ describe('MCP Server JavaScript Function Breakpoints', () => {
     await callToolSafely(mcpClient!, 'continue_execution', { sessionId: sid });
   }, 60000);
 
-  it('says so when a stopOnEntry launch stops inside a function instead of at the first statement (issue #858)', async () => {
+  it('stops at the first statement when a function is declared before it (upstream stopOnEntry fix, issue #858)', async () => {
+    // v1.140 stopped at work's first call, 1.5 s into this program, and the
+    // bridge annotated that late entry. v1.151 resolves stopOnEntry to the
+    // first executable top-level statement instead (vscode-js-debug#2430).
+    // The early-DAP-stop/late-CDP-replay binding path remains covered with
+    // the real bridge in child-session-manager.test.ts for pending function
+    // breakpoint binding. A top-level entry must not claim to be late.
     const sid = await createSession('js-late-entry');
     const startResponse = parseSdkToolResult(await mcpClient!.callTool({
       name: 'start_debugging',
@@ -239,9 +245,13 @@ describe('MCP Server JavaScript Function Breakpoints', () => {
 
     const snapshot = await getSessionSnapshot(sid) as { lastStop?: { reason?: string; text?: string } } | undefined;
     expect(snapshot?.lastStop?.reason).toBe('entry');
-    expect(snapshot?.lastStop?.text).toMatch(/entry stop landed inside work\(\) at its first call/);
+    expect(snapshot?.lastStop?.text).toBeUndefined();
     const stack = await waitForPausedState(sid);
-    expect(stack!.stackFrames![0].name).toContain('work');
+    expect(stack, 'the entry stop must expose a real frame').not.toBeNull();
+    const top = stack!.stackFrames![0];
+    expect(top.file).toMatch(/[\\/]examples[\\/]javascript[\\/]function_first\.js$/);
+    expect(top.line).toBe(FIRST_STATEMENT_LINE);
+    expect(top.name).not.toContain('work');
   }, 60000);
 
   it('defers a lazily-loaded module function until a pause after the require, then binds and stops', async () => {

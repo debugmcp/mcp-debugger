@@ -445,14 +445,12 @@ describe('JavaScript Debugging - Simple Smoke Tests', () => {
   }, 60000);
 
   it('lands pause_execution on an idle launched server when justMyCode is false (issue #678)', async () => {
-    // Node internals stay skipped on every launch, so with js-debug's
-    // smart-stepper on, a pause that lands in them is stepped out of forever
-    // (the #513 mechanism). justMyCode: false turns the stepper off too.
+    // A pause must land in internals too. Upstream #2413 fixes the pause/step
+    // interaction (already in v1.140.0); preserve this public regression.
     const port = await launchIdleExpress({ justMyCode: false }, { breakpoint: false });
 
-    // Nothing runs on a truly idle server, so the pause is pending until the
-    // next JavaScript executes; a request supplies that, and the stepper being
-    // off is what lets the resulting stop land instead of being stepped past.
+    // The server schedules a no-op timer for an idle pause (#1146). A request
+    // also supplies JavaScript if the pause has not landed by the first answer.
     const pause = parseSdkToolResult(await mcpClient!.callTool({ name: 'pause_execution', arguments: { sessionId } }));
     expect(pause.success, JSON.stringify(pause)).toBe(true);
     const http = await import('node:http');

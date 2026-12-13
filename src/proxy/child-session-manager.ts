@@ -299,9 +299,9 @@ export class ChildSessionManager extends EventEmitter {
    *               its pending target (its attach handshake finished)
    * - 'adopting': adoption is underway. The activeChild reference may already
    *               be set in this state, but the child is not yet bound to the
-   *               target: a request dispatched to it now can be swallowed by
-   *               js-debug without a response (observed with 'pause' sent
-   *               between the child's initialize and attach)
+   *               target: a request dispatched now cannot operate on the
+   *               program. js-debug v1.151.0 rejects requests without a
+   *               handler (#2472); older engines could leave them unanswered.
    * - 'ended':    an adopted child closed and nothing replaced it — routed
    *               commands can only reach the parent from here on
    * - 'none':     no adoption has happened (yet)
@@ -1051,10 +1051,9 @@ export class ChildSessionManager extends EventEmitter {
       await this.bridgeAttachSettled;
       let out = evt;
       if (evt.event === 'stopped') {
-        // An entry stop always goes through the bridge: with nothing armed
-        // it can still be a late entry inside a function (issue #858).
-        const reason = (evt.body as { reason?: string } | undefined)?.reason;
-        if (bridge.hasArmedOrPending() || reason === 'entry') {
+        // Only function-breakpoint binding or hit correlation needs the
+        // bridge. Ordinary entry stops have no bridge-specific rewrite.
+        if (bridge.hasArmedOrPending()) {
           try {
             out = await bridge.processStoppedEvent(evt);
           } catch (err) {
