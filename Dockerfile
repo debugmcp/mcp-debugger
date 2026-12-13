@@ -9,10 +9,14 @@ ENV DEBUG_MCP_DISABLE_LANGUAGES=${DISABLE_LANGUAGES}
 
 # Install pnpm via corepack (version 12, matching the packageManager pin in
 # package.json).
-# node:26-slim no longer bundles corepack, so install it explicitly (pinned,
-# matching the rest of this Dockerfile's exact-version pins) before enabling;
-# the activated pnpm version is still integrity-checked against the spec.
-RUN npm install -g corepack@0.35.0 && corepack enable && corepack prepare pnpm@12.4.1 --activate
+# node:26-slim no longer bundles corepack, so install it explicitly before
+# enabling: `npm ci` from tools/pinned/corepack verifies it against the
+# lockfile's integrity hash; the activated pnpm version is still
+# integrity-checked against the spec.
+COPY tools/pinned/corepack/ /opt/corepack/
+RUN npm ci --prefix /opt/corepack --ignore-scripts --no-audit --no-fund \
+ && ln -s /opt/corepack/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
+ && corepack enable && corepack prepare pnpm@12.4.1 --activate
 
 # Set application directory
 WORKDIR /app
