@@ -1,0 +1,11 @@
+# Python build and upload tools for release.yml (ubuntu-latest, Python 3.11).
+# Compiled on Linux (python:3.11-slim) into release-tools.txt with
+#   pip-compile --generate-hashes --no-header --no-annotate --strip-extras -o release-tools.txt release-tools.in
+build==1.2.2
+twine==6.1.0
+tomlkit==0.13.2
+# backports-tarfile is a Python < 3.12 dependency (jaraco-context, via keyring).
+# release.yml runs Python 3.11, but a compile on 3.12+ (Dependabot's included)
+# drops it, and --require-hashes then refuses the unpinned transitive at
+# release time. Pinning it here keeps it in every compile.
+backports-tarfile==1.2.0
