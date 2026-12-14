@@ -40,7 +40,7 @@
     "@debugmcp/shared": "0.27.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^10.16.0",
     "fs-extra": "^11.4.1",
