@@ -31,12 +31,13 @@
 
 ## Picking Up an Issue
 
-Claim an issue before starting work so contributors and agents can work in parallel without duplicating effort.
+Claim an issue before starting work so contributors and agents can work in parallel without duplicating effort. Run the `gh` commands against `debugmcp/mcp-debugger`. Add `-R debugmcp/mcp-debugger` if your default repository is a fork.
 
-- **Choose an open issue.** Run `gh issue list --state open --search "-label:in-progress -label:blocked"` to find candidates. Check `gh issue view <number> --comments` for an active claim and `gh pr list --state open` for a PR that already covers the issue. Skip issues with either.
+- **Choose an open issue.** Run `gh issue list --state open --search "-label:in-progress -label:blocked"` to find candidates. Check `gh issue view <number> --comments` for an active claim.
+- **Check for an existing PR.** Use `gh issue view <number> --json closedByPullRequestsReferences` to find linked PRs and `gh pr list --state open --search "#<number> in:title,body"` to find other mentions. Skip issues with an active claim or an open PR that covers the work.
 - **Check for overlapping work.** Review issues labeled `in-progress` and check related issues for claims in the comments. Avoid work on the same code. If any issue with the same `cluster:*` label is claimed, treat the whole cluster as taken.
 - **Claim every issue you take.** Run `gh issue edit <number> --add-label in-progress` for each one. If you cannot edit labels, leave a comment on each issue explicitly claiming it. Recheck for competing claims before starting work.
-- **Start from the latest `main`.** Run `git fetch origin main`, then `git switch -c fix/<number>-<slug> --no-track origin/main`. The `--no-track` flag keeps the new branch from tracking `main`. Run `pnpm install` and `pnpm build` in that checkout to refresh dependencies and build output.
+- **Start from the latest `main`.** Use the remote that points to `debugmcp/mcp-debugger` for `<remote>`. This is `upstream` in the [fork setup](CONTRIBUTING.md#initial-setup) and normally `origin` in a direct clone. Run `git fetch <remote> main`, then `git switch -c fix/<number>-<slug> --no-track <remote>/main`. The `--no-track` flag keeps the new branch from tracking `main`. Run `pnpm install` and `pnpm build` in that checkout to refresh dependencies and build output.
 - **Test your own build.** The dev proxy serves the checkout named by `DEV_PROXY_ROOT` (see `tools/dev-proxy/README.md`). When you work in a second checkout or a git worktree, call `dev_server_status` and confirm that `projectRoot` is the checkout you are editing before you trust a live test.
 - **One pull request per claim.** Put `Closes #<number>` in its description for every issue the claim covers.
 - **Release what you drop.** If you stop without opening a pull request, remove any `in-progress` label you added with `gh issue edit <number> --remove-label in-progress`. On each issue, including ones claimed only by comment, say that you are releasing the claim, what you found and why you stopped.
