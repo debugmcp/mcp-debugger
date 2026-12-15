@@ -4,10 +4,11 @@
  * This simulates what CI will see and catches issues like missing files
  */
 
-const { execSync } = require('child_process');
-const fs = require('fs-extra');
-const path = require('path');
-const os = require('os');
+import { execSync } from 'node:child_process';
+import fs from 'fs-extra';
+import path from 'node:path';
+import os from 'node:os';
+import { isMain } from './lib/is-main.mjs';
 
 const colors = {
   reset: '\x1b[0m',
@@ -47,7 +48,7 @@ function execWithOutput(command, cwd = process.cwd()) {
   }
 }
 
-async function validatePush(options = {}) {
+export async function validatePush(options = {}) {
   const startTime = Date.now();
   const originalCwd = process.cwd();
   const tempDir = path.join(os.tmpdir(), `mcp-debugger-validate-${Date.now()}`);
@@ -260,8 +261,6 @@ Examples:
 }
 
 // Run if called directly
-if (require.main === module) {
+if (isMain(import.meta.url)) {
   main();
 }
-
-module.exports = { validatePush };
