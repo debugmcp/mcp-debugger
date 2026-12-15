@@ -1,4 +1,4 @@
-FROM gcc:13@sha256:923dc680fad02d5dd652b722bd0db26a616aa017d6674389bcaa6141c2e0e872 AS build
+FROM gcc:15@sha256:153dc8ba4da632a9f113a39462b37232aeae478ec5d47e0b6d909bece4a65511 AS build
 WORKDIR /src
 COPY app.cpp .
 # DWARF stays in the binary (no strip) — the ephemeral debug container's
