@@ -1720,7 +1720,7 @@ Gets source code context around a specific line in a file.
 **Notes:**
 - Useful for AI agents to understand code structure without reading entire files
 - Returns the requested line content and surrounding context
-- Handles file boundaries gracefully (won't return lines before 1 or after EOF)
+- Clamps surrounding context to the file boundaries. Requests past the end of the file return an error with the requested `line` and the file's `lineCount`.
 - Uses efficient line reading with LRU caching for performance
 
 ---

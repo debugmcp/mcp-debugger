@@ -16,6 +16,8 @@ export interface LineContext {
   }>;
 }
 
+type LineContextResult = LineContext | { lineCount: number } | null;
+
 /**
  * Options for line reading
  */
@@ -109,13 +111,11 @@ export class LineReader {
         return null;
       }
 
-      // Split into lines, preserving empty lines
+      // A final newline terminates the last line. It does not start another.
+      // Popping only the final empty segment preserves actual blank lines.
       const lines = content.split(/\r?\n/);
-
-      // Handle empty file case
-      if (lines.length === 1 && lines[0] === '') {
-        this.logger?.debug(`[LineReader] Empty file: ${filePath}`);
-        return null;
+      if (lines.at(-1) === '') {
+        lines.pop();
       }
 
       // Cache the result
@@ -134,7 +134,8 @@ export class LineReader {
    * binary, oversized, empty, or unreadable files.
    */
   async getFileLines(filePath: string, options: LineReaderOptions = {}): Promise<string[] | null> {
-    return this.readFileLines(filePath, options);
+    const lines = await this.readFileLines(filePath, options);
+    return lines?.length ? lines : null;
   }
 
   /**
@@ -145,6 +146,19 @@ export class LineReader {
     lineNumber: number, 
     options: LineReaderOptions = {}
   ): Promise<LineContext | null> {
+    const result = await this.getLineContextResult(filePath, lineNumber, options);
+    return result && 'lineContent' in result ? result : null;
+  }
+
+  /**
+   * Include the file's line count when the requested line is out of range.
+   * Returns null if the file cannot be read as source text.
+   */
+  async getLineContextResult(
+    filePath: string,
+    lineNumber: number,
+    options: LineReaderOptions = {}
+  ): Promise<LineContextResult> {
     const contextLines = options.contextLines ?? 2;
     
     // Read file lines
@@ -156,7 +170,7 @@ export class LineReader {
     // Validate line number (1-based)
     if (lineNumber < 1 || lineNumber > lines.length) {
       this.logger?.debug(`[LineReader] Line ${lineNumber} out of range for ${filePath} (1-${lines.length})`);
-      return null;
+      return { lineCount: lines.length };
     }
 
     // Get the target line content (convert to 0-based index)
