@@ -166,9 +166,10 @@ describe('inspection tool handlers', () => {
     });
 
     it.each([
-      ['a terminated text file', 'first\nsecond\n', 3, 2],
-      ['an empty file', '', 1, 0],
-    ])('reports a line past the end of %s', async (_label, content, line, lineCount) => {
+      ['a terminated text file', 'first\nsecond\n', 3, 2, '2 lines'],
+      ['a one-line file', 'only\n', 2, 1, '1 line'],
+      ['an empty file', '', 1, 0, '0 lines'],
+    ])('reports a line past the end of %s', async (_label, content, line, lineCount, size) => {
       ctx.fileChecker = {
         checkExists: vi.fn().mockResolvedValue({ exists: true, effectivePath: '/app/main.py' })
       };
@@ -182,7 +183,7 @@ describe('inspection tool handlers', () => {
 
       expect(payload).toMatchObject({ success: false, line, lineCount });
       expect(payload.error).toContain(`Line ${line}`);
-      expect(payload.error).toContain(`${lineCount} lines`);
+      expect(payload.error).toContain(`The file has ${size}.`);
     });
 
     it('returns source context on success', async () => {
