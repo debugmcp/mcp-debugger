@@ -93,6 +93,20 @@ export function resetBinding(record: Breakpoint | FunctionBreakpoint): void {
 }
 
 /**
+ * Record on the tree's shared `Run` that a breakpoint bound in at least one
+ * session of this run (issue #1150), so a root's end summary and unbound-exit
+ * warning reflect bindings in adopted child sessions even after they close.
+ */
+export function recordTreeVerifiedBreakpoint(
+  session: Partial<Pick<ManagedSession, 'run'>> | undefined,
+  record: Pick<Breakpoint | FunctionBreakpoint, 'id' | 'verified'>
+): void {
+  if (record.verified && session?.run) {
+    (session.run.treeVerifiedBreakpointIds ??= new Set()).add(record.id);
+  }
+}
+
+/**
  * The hit-proven rule (issue #673): a stop already proved this record bound,
  * so an adapter answer of "unbound" for it is not evidence it stopped firing
  * — js-debug answers that on every replace-all for a location it cannot map
@@ -198,11 +212,10 @@ export function mirrorsBreakpointsToChild(
 
 /**
  * The record an adapter id names: the one record that holds it, or nothing
- * when none or more than one does (issue #1220). An adapter can give two live
- * breakpoints one id: js-debug numbers the breakpoints of a pending target
- * from one counter before its attach and from another after it, both starting
- * low (measured on a fork's connection). An id two records hold does not say
- * which of them an event or a hit is about, so it addresses neither.
+ * when none or more than one does (issue #1220). Older js-debug engines could
+ * reuse a pending target's pre-attach ids after attach (fixed in v1.151.0,
+ * #2474/#2494). Keep this adapter-independent ambiguity guard for custom
+ * engines and other adapters: an id two records hold addresses neither.
  */
 export function soleHolderOf<T extends { adapterId?: number }>(records: readonly T[], adapterId: number): T | undefined {
   const holders = records.filter((record) => record.adapterId === adapterId);
@@ -252,7 +265,7 @@ export interface HitUpgrade {
  * which of the records).
  */
 export function applyHitBreakpointIds(
-  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints'>,
+  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints'> & Partial<Pick<ManagedSession, 'run'>>,
   hitBreakpointIds: readonly unknown[]
 ): HitUpgrade[] {
   const upgraded: HitUpgrade[] = [];
@@ -274,14 +287,18 @@ export function applyHitBreakpointIds(
         settleStoredMessage(line);
         upgraded.push({ kind: 'line', breakpoint: line, adapterId: id });
       }
+      recordTreeVerifiedBreakpoint(session, line);
       continue;
     }
     const fn = soleHolderOf(functionBreakpoints, id);
-    if (fn && !fn.verified) {
-      fn.verified = true;
-      fn.verifiedBy = 'hit';
-      settleStoredMessage(fn);
-      upgraded.push({ kind: 'function', breakpoint: fn, adapterId: id });
+    if (fn) {
+      if (!fn.verified) {
+        fn.verified = true;
+        fn.verifiedBy = 'hit';
+        settleStoredMessage(fn);
+        upgraded.push({ kind: 'function', breakpoint: fn, adapterId: id });
+      }
+      recordTreeVerifiedBreakpoint(session, fn);
     }
   }
   return upgraded;

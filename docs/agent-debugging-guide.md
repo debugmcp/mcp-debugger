@@ -254,7 +254,7 @@ get_local_variables(sessionId=session_id)
 - Compile target code with `javac -g` for full variable inspection
 - For breakpoints, you can use a fully-qualified class name (e.g., `"com.example.MyClass"`) instead of a file path
 - `mainClass` is **derived, not passed**: the adapter reads the launch config's `program` (which defaults to `scriptPath`) and turns a `.java` path into its base name, so `/path/to/Main.java` yields `Main`. Any other `program` value is used verbatim -- pass `adapterLaunchConfig: {"program": "com.example.Main"}` when the class name does not match the file name. A `mainClass` key you pass yourself is overwritten by this derivation
-- `classpath` goes through `dapLaunchArgs` (or `adapterLaunchConfig`) and becomes the JVM's `-cp`; absolute is safest -- since #642 the JVM runs in the launch config's `cwd` (which the session layer defaults to the script's directory when you pass none), so a relative classpath resolves against that, not against the server's install directory. The program's `args` come from `start_debugging`'s top-level `args`. The launch keys the JDI bridge actually reads are `mainClass`, `classpath`, `stopOnEntry`, `javaPath`, `vmArgs`, `args`, `cwd` (applied as the JVM's working directory; a non-directory fails the launch loudly), and `env` (merged into the JVM's environment; a JSON `null` value removes the variable) -- `sourcePath` is forwarded to the bridge but never read
+- `classpath` goes through `dapLaunchArgs` (or `adapterLaunchConfig`) and becomes the JVM's `-cp`; absolute is safest -- since #642 the JVM runs in the launch config's `cwd` (which the session layer defaults to the script's directory when you pass none), so a relative classpath resolves against that, not against the server's install directory. The program's `args` come from `start_debugging`'s top-level `args`. The launch keys the JDI bridge actually reads are `mainClass`, `classpath`, `stopOnEntry`, `javaPath`, `vmArgs`, `args`, `cwd` (applied as the JVM's working directory; a non-directory fails the launch loudly), `env` (merged into the JVM's environment; a JSON `null` value removes the variable), `sourceRoots` and `defaultPackageRoots`. The adapter derives those source roots from the launch configuration, including `adapterLaunchConfig.sourcePath` (a path list split on the platform's separator, with relative entries resolved against the launch `cwd`), to locate a stop's source file -- see [Java source lookup](java/README.md#where-a-stops-source-file-is-found).
 
 **Testing sequence:**
 ```python
@@ -353,15 +353,19 @@ set_breakpoint {"sessionId": "...", "file": "/abs/app.py", "line": 51,
   the text appears on several lines the error lists every match; add `nearLine` to pick
   one. Pass `statement` **or** `line`, not both.
 - **`function`** sets a DAP function breakpoint on entry to a symbol -- no file, no line.
-  Supported by the Python, Go, Rust, C/C++, .NET, Java, and JavaScript adapters. It
+  Supported by the Python, Go, Rust, C/C++, .NET, Java, JavaScript, and COBOL adapters. It
   composes with `condition` only.
 - **`expectedContent`** is an assertion, not addressing: if the target line does not
   contain the text, the breakpoint is **not** set and the error shows what is actually on
   that line and its neighbors -- the cheapest way to catch a stale line number.
-- **`logMessage`** turns a breakpoint into a logpoint: it never pauses, and
-  `{curly brace}` expressions are interpolated into `get_output` while the program runs at
-  full speed. Supported by the Python, JavaScript, Go, Rust, C/C++, and mock adapters;
-  **not** by Java, .NET, Ruby, or COBOL.
+- **`logMessage`** turns a breakpoint into a logpoint: it logs interpolated
+  `{curly brace}` expressions into `get_output` without pausing. Each hit costs the
+  program time depending on the engine (suitable for lines hit up to hundreds or
+  thousands of times a second, not tight loops; in Python, JavaScript, and to a lesser
+  degree Dart, a logpoint anywhere in a function also slows that whole function) -- see
+  [Logpoints](tool-reference.md#logpoints) for measured per-engine costs. Supported by
+  the Python, JavaScript/TypeScript, Go, Rust, C/C++, COBOL, Dart/Flutter, and mock
+  adapters; **not** by Java, .NET, or Ruby.
 
 Three tools manage breakpoints after they are set. All take effect immediately while the
 program is running or paused:

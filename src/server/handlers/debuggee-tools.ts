@@ -4,7 +4,7 @@
  */
 import type { ToolHandler } from '../tool-context.js';
 import type { HotReloadArgs } from '@debugmcp/shared';
-import { attachRequestFromArgs, childSessionRefusal, hoistStopLanding, hoistTreeFields, successWarning } from './shared.js';
+import { attachRequestFromArgs, childSessionRefusal, hoistAttachFootprint, hoistPausedChild, hoistProgramEnd, hoistStopLanding, hoistTreeFields, successWarning } from './shared.js';
 import {
   assertPlainObjectArg,
   foldTestRunnerPreset,
@@ -67,9 +67,11 @@ export const startDebuggingTool: ToolHandler = async (ctx, args) => {
     // than the source (issue #950). Nothing for a launch that answered
     // running or that ended: the session layer gave those no location.
     await hoistStopLanding(ctx, responsePayload, debugResult.data, sessionId, 'launch result');
+    hoistProgramEnd(responsePayload, debugResult.data);
     // The session tree (issue #1081): children adopted during the hold, what
     // a relaunch closed, what ran undebugged.
     hoistTreeFields(responsePayload, debugResult.data);
+    await hoistPausedChild(ctx, responsePayload, debugResult.data, 'launch child result');
     return jsonResult(responsePayload);
   } catch (error) {
     return sessionErrorResultOrThrow(error, { state: 'stopped' });
@@ -111,7 +113,9 @@ export const restartDebuggingTool: ToolHandler = async (ctx, args) => {
       }
       // And the same landing when it stopped (issue #951).
       await hoistStopLanding(ctx, responsePayload, debugResult.data, args.sessionId, 'restart result');
+      hoistProgramEnd(responsePayload, debugResult.data);
       hoistTreeFields(responsePayload, debugResult.data);
+      await hoistPausedChild(ctx, responsePayload, debugResult.data, 'restart child result');
     }
     return jsonResult(responsePayload);
   } catch (error) {
@@ -169,6 +173,8 @@ export const attachToProcessTool: ToolHandler = async (ctx, args) => {
     // location, threadId, note, snapshot, the source line and the
     // stale-build sentence — not just the note (issue #900's shape).
     await hoistStopLanding(ctx, responsePayload, attachResult.data, args.sessionId!, 'attach result');
+    // What the attach left in the target (issue #1261), on success and failure.
+    await hoistAttachFootprint(responsePayload, attachResult.data?.attachFootprint, 'attach');
 
     return jsonResult(responsePayload);
   } catch (error) {
@@ -208,11 +214,15 @@ export const detachFromProcessTool: ToolHandler = async (ctx, args) => {
       responsePayload.data = detachResult.data;
       // The children a detach released, or a terminating detach closed (issue #1081).
       hoistTreeFields(responsePayload, detachResult.data);
+      // Policy explanation of target changes that outlive the detach (#1288).
+      if (detachResult.data.note) responsePayload.note = detachResult.data.note;
       // What became of the process, as observed (issue #1148), beside the
       // message the way close_debug_session carries it.
       if (detachResult.data.released) responsePayload.released = true;
       if (detachResult.data.processEnded) responsePayload.processEnded = true;
       if (detachResult.data.warning !== undefined) responsePayload.warning = detachResult.data.warning;
+      // What the attach left in the target, as seen now (issue #1261).
+      await hoistAttachFootprint(responsePayload, detachResult.data.attachFootprint, 'end');
     }
 
     return jsonResult(responsePayload);

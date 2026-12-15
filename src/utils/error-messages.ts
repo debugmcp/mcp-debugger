@@ -75,10 +75,15 @@ const IN_FLIGHT = {
   launch: 'A launch is already in progress for this session (start_debugging has not returned yet)',
   restart: 'A restart is already in progress for this session (restart_debugging has not returned yet)',
   attach: 'An attach is already in progress for this session (attach_to_process has not returned yet)',
-  detach: 'A detach is already in progress for this session (detach_from_process has not returned yet)'
+  detach: 'A detach is already in progress for this session (detach_from_process has not returned yet)',
+  close: 'This session is being closed (close_debug_session has not returned yet)'
 } as const;
 
-/** The launch-shaped operations one session may hold a claim for (issue #711). */
+/**
+ * The operations one session may hold a claim for: the launch-shaped ones
+ * (issue #711), and close_debug_session, which takes it while it releases an
+ * attached target (issue #1325).
+ */
 export type InFlightOperation = keyof typeof IN_FLIGHT;
 
 /**
@@ -101,6 +106,40 @@ const loggingClause = (loggingSummary: string): string =>
 /** The attach addressing forms a factory declares — `AttachAddressing` in @debugmcp/shared, re-spelled here on purpose: this module imports nothing (issue #903). */
 type AttachForm = 'processId' | 'port' | 'adapterConfig';
 
+/** Attach locality values (`AttachLocality` in @debugmcp/shared), re-spelled here so this module imports nothing. */
+type AttachTargetLocality = 'pid' | 'loopback' | 'remote' | 'unknown' | undefined;
+
+type ContentUncheckableSource =
+  | { reason: 'attach'; locality: AttachTargetLocality; file: string; detail?: string }
+  | { reason: 'non-file-identifier'; file: string };
+
+function describeUncheckedExpectedContentReason(source: ContentUncheckableSource): string {
+  if (source.reason === 'non-file-identifier') {
+    return `"${source.file}" is a source identifier, not a file this server can read`;
+  }
+  if (source.locality === 'remote') {
+    return `this is a remote attach, and the file on this host may differ from the target's source`;
+  }
+  if (source.locality === 'pid' || source.locality === 'loopback') {
+    return `this attach's path is not usable on this host${source.detail ? ` (${source.detail})` : ''}`;
+  }
+  return `the attach target's host is not known`;
+}
+
+function describeAttachContentUncheckableTarget(
+  locality: AttachTargetLocality,
+  file: string,
+  detail?: string
+): string {
+  if (locality === 'remote') {
+    return `a remote attach session (the debuggee's loaded source may differ from the file on the mcp-debugger host)`;
+  }
+  if (locality === 'pid' || locality === 'loopback') {
+    return `this attach session ("${file}" is not usable on the mcp-debugger host${detail ? `: ${detail}` : ''}, so its content cannot be checked)`;
+  }
+  return `an attach session whose target host is not known (the debuggee's loaded source may differ from the file on the mcp-debugger host)`;
+}
+
 const ATTACH_FORM_WORDS: Record<AttachForm, string> = {
   processId: 'processId (the PID of a process on this host)',
   port: 'port (with host for a remote endpoint)',
@@ -110,6 +149,15 @@ const ATTACH_FORM_WORDS: Record<AttachForm, string> = {
 /** "processId (…) or port (…)" — the forms a language accepts, for a refusal. */
 const describeAttachForms = (accepted: readonly AttachForm[]): string =>
   accepted.map((form) => ATTACH_FORM_WORDS[form]).join(' or ');
+
+/**
+ * What an unconfirmed release can have done, after the connection to the
+ * adapter was closed (issue #1325): an adapter that belongs to the target can
+ * end itself when its client leaves before it has replied.
+ */
+const RELEASE_UNCONFIRMED_CONSEQUENCE =
+  'if the adapter belongs to the target (it was listening before this session attached), the target\'s debug port ' +
+  'may have closed with it. Whether the process is still running is not known';
 
 export const ErrorMessages = {
   /**
@@ -132,6 +180,21 @@ export const ErrorMessages = {
     `To go on, start the program again: restart_debugging if this session was started with start_debugging, ` +
     `attach_to_process if it was attached (restart_debugging refuses an attach session); ` +
     `a child session comes back with its parent. ` +
+    `If the problem persists, check the debug adapter logs.`,
+
+  /**
+   * Error message for a DAP request sent under a Deadline that had
+   * no answer at the deadline's backstop
+   * Occurs when: The worker answered neither within the deadline nor within the grace after it
+   * Used in: src/proxy/proxy-manager.ts
+   * @param command - The DAP command (e.g., 'stackTrace', 'threads')
+   * @param budgetMs - The deadline the request was sent under, in ms
+   * @param graceMs - The grace after it (PARENT_GRACE_MS)
+   */
+  dapRequestNoAnswerWithin: (command: string, budgetMs: number, graceMs: number) =>
+    `Debug adapter did not respond to '${command}' request within ${Math.round(budgetMs)} ms ` +
+    `(the deadline it was sent under, and a ${graceMs} ms grace after it). ` +
+    `This typically means the debug adapter is busy, has crashed or lost connection. ` +
     `If the problem persists, check the debug adapter logs.`,
 
   /**
@@ -474,13 +537,14 @@ export const ErrorMessages = {
    * @param frameCount - How many frames the thread reported
    * @param top - The frame shown
    * @param opts.framesUnseen - The thread has frames this answer did not show
+   * @param opts.hasBreakpoints - A pausing line/logpoint or function breakpoint is set
    * @param opts.sourceless - Some frame is not internal by the policy's rules; it has no source
    */
   stopWithoutProgramFrame: (
     threadId: number | undefined,
     frameCount: number,
     top: { name: string; file: string; line: number },
-    opts?: { framesUnseen?: boolean; sourceless?: boolean }
+    opts?: { framesUnseen?: boolean; sourceless?: boolean; hasBreakpoints?: boolean }
   ) => {
     const where = `No program frame is active${typeof threadId === 'number' ? ` on thread ${threadId}` : ''}: `;
     const shown = `(top: '${top.name}' ${top.file}:${top.line}).`;
@@ -490,14 +554,14 @@ export const ErrorMessages = {
         where +
         `${frameCount === 1 ? 'the only frame has no source' : `all ${frameCount} frames are internal/runtime or have no source`} ` +
         `${shown} Code without source is a runtime's or a library's, or your own built without debug information. ` +
-        `continue_execution and trigger activity, or set a breakpoint in a source file${pointer}`
+        `continue_execution and trigger activity${opts?.hasBreakpoints ? '' : ', or set a breakpoint in a source file'}${pointer}`
       );
     }
     return (
       where +
       `${frameCount === 1 ? 'the only frame is' : `all ${frameCount} frames are`} internal/runtime ` +
       `${shown} The stop landed outside your code: ` +
-      `continue_execution and trigger activity, or set a breakpoint${pointer}`
+      `continue_execution and trigger activity${opts?.hasBreakpoints ? '' : ', or set a breakpoint'}${pointer}`
     );
   },
 
@@ -534,6 +598,7 @@ export const ErrorMessages = {
    * @param seconds - The wait that ran out, in seconds
    * @param state - The live state the session is still in
    * @param why.armedSummary - What is armed ("2 breakpoint(s)"); absent when nothing is
+   * @param why.attachBreakpointClause - Conditional child-process scope advice from the run facts
    * @param why.debuggerOffWhy - The debugger-off sentence, when it applies
    */
   waitForStopPending: (
@@ -541,6 +606,7 @@ export const ErrorMessages = {
     state: 'running' | 'initializing',
     why: {
       armedSummary?: string;
+      attachBreakpointClause?: string;
       debuggerOffWhy?: string;
       loggingSummary?: string;
       noUncaughtStop?: NoUncaughtStop;
@@ -568,7 +634,8 @@ export const ErrorMessages = {
         : `when the program gets there`;
       return `The program is still running after ${seconds}s without reaching ${why.armedSummary}${logging}${stepClause}. ` +
         `Nothing was cancelled: what is armed stays armed, and the session becomes 'paused' ${pauseCondition}. ` +
-        `Call wait_for_stop again to keep waiting, or pause_execution to interrupt it.`;
+        `Call wait_for_stop again to keep waiting, or pause_execution to interrupt it.` +
+        (why.attachBreakpointClause ? ` ${why.attachBreakpointClause}` : '');
     }
     const stepFallback = why.inFlightStep
       ? `unless that ${why.inFlightStep.kind} (or a pause) lands — some debug engines can drop a step (see docs/KNOWN_ISSUES.md) —`
@@ -655,6 +722,39 @@ export const ErrorMessages = {
       `either, read get_output, or set breakpoints — they take effect on the running program.`;
   },
 
+  /**
+   * A launch answered while the launched root is still running AND an adopted
+   * child session is already paused (issue #1150): never say "has not reached
+   * N breakpoint(s) yet", name the paused child session directly, and point at
+   * `pausedChild` so the caller saves a `wait_for_stop` turn.
+   */
+  launchRunningWithPausedChild: (
+    childName: string,
+    childSessionId: string,
+    reason: string,
+    location?: { file: string; line: number },
+    hasSnapshot = false
+  ) => {
+    const where = location ? ` at ${location.file}:${location.line}` : '';
+    const snapshotHint = hasSnapshot ? ' (pausedChild carries its stop snapshot)' : '';
+    return (
+      `The launched process is running, and child session '${childName}' (${childSessionId}) is already paused (${reason})${where}. ` +
+      `Inspect, step, or continue session ${childSessionId} directly${snapshotHint}.`
+    );
+  },
+
+  /**
+   * A launch answered while the launched root is still running AND an adopted
+   * child session has already ended in an error state (issue #1150).
+   */
+  launchRunningWithErroredChild: (
+    childName: string,
+    childSessionId: string,
+    detail?: string
+  ) =>
+    `The launched process is running, while child session '${childName}' (${childSessionId}) ended in an error state${detail ? `: ${detail}` : ''}. ` +
+    `Close session ${childSessionId} with close_debug_session to wait past it on the root.`,
+
 
   /**
    * The why a session whose current launch runs with the debugger off appends
@@ -683,9 +783,8 @@ export const ErrorMessages = {
    * The pending-pause message for a session whose launch runs with the
    * debugger off (issue #749): the pause was sent and accepted, no stop came
    * within the grace window, and — unlike `pausePending` — no stop is
-   * promised, since none is expected. The policy's own explanation (#678:
-   * js-debug's smart-stepper, which can also keep a pause from landing
-   * under the flag) rides along when there is one.
+   * promised, since none is expected. An adapter policy's explanation
+   * rides along when there is one.
    * Used in: src/session/execution/execution-controller.ts
    * @param graceSeconds - The grace window duration in seconds
    * @param policyHint - The adapter policy's explanation, when it has one
@@ -945,6 +1044,35 @@ export const ErrorMessages = {
     `Use the parent's id, or close_debug_session on the child.`,
 
   /**
+   * Warning when `set_breakpoint` receives `line` + `expectedContent` on a
+   * session or source identifier whose content is not checked on this host
+   * (issue #1326): states only what was requested and why `expectedContent` was
+   * skipped, leaving binding outcomes (queued, refused, unverified, moved,
+   * cross-file `boundFile`/`boundLine`, verified) to the response fields that
+   * carry them.
+   */
+  expectedContentNotCheckedWarning: (
+    source: ContentUncheckableSource & { requestedLine: number }
+  ) =>
+    `expectedContent was not checked: ${describeUncheckedExpectedContentReason(source)}. ` +
+    `The breakpoint was requested at ${source.file}:${source.requestedLine} by line addressing; ` +
+    `verified, line, boundFile, boundLine and message say whether and where it is bound.`,
+
+  /**
+   * State-dependent refusal when `set_breakpoint` receives `statement` (with no
+   * fallback `line`) where the server cannot read the authoritative source
+   * (issues #497, #903, #1326). Returned as `{success: false, error, state}`.
+   */
+  statementAddressingNotSupported: (source: ContentUncheckableSource & { hasNearLine?: boolean }) => {
+    const omitWhat = source.hasNearLine ? 'without statement or nearLine' : 'without statement';
+    return source.reason === 'attach'
+      ? `statement addressing is not supported for ${describeAttachContentUncheckableTarget(source.locality, source.file, source.detail)}; ` +
+        `use line addressing (file and line, ${omitWhat}) instead.`
+      : `statement addressing requires a source file readable by the mcp-debugger server; ` +
+        `"${source.file}" is a class name or remote path — use line addressing (file and line, ${omitWhat}) instead.`;
+  },
+
+  /**
    * A function breakpoint on a child session of an adapter that arms them
    * through a channel only the session's own program has (js-debug: the CDP
    * bridge of the launched or attached process, issue #295). The child's
@@ -975,24 +1103,70 @@ export const ErrorMessages = {
   /**
    * The detach answer when nothing acknowledged the detach (issue #1148)
    * Occurs when: the detaching disconnect was neither answered nor followed
-   * by `terminated` within its bound, or the worker reported nothing. The
-   * adapter is stopped all the same; what that did to the target is not
-   * something the server saw. It used to answer "process still running".
+   * by `terminated` within its bound (`no answer within 10000 ms`), or the
+   * worker reported nothing. The worker is stopped all the same, which
+   * closes its connection to the adapter; what that did to the target is
+   * not something the server saw. An adapter that belongs to the target can
+   * end itself when its client leaves before it has replied, taking the
+   * target's debug port with it (issue #1325), so the answer says that may
+   * have happened. It used to answer "process still running".
    * Used in: src/session/attach/attach-controller.ts
    * @param reason - Why there is no acknowledgement
    * @param look - What a look at the target's pid showed, for a pid attach
    */
   detachUnconfirmed: (reason: string, look?: string) =>
-    `Detached, but the debug adapter did not confirm it (${reason}). The debugger was stopped anyway; ` +
-    `whether the process is still running is not known${look ? `: ${look}` : ''}`,
+    `Detached, but the debug adapter did not confirm the release (${reason}). The debugger was stopped anyway, ` +
+    `and its connection to the adapter was closed: ${RELEASE_UNCONFIRMED_CONSEQUENCE}${look ? `: ${look}` : ''}`,
 
   /**
    * The close answer's warning when the detach of a borrowed program was not acknowledged (issue #1148)
-   * Used in: src/server/handlers/session-tools.ts
+   * Occurs when: as detachUnconfirmed, for close_debug_session on an attach
+   * session (its release is the same request under the same bound, issue
+   * #1325), or for the worker's own close-time detach where that one ran.
+   * The connection is said to be closed only when stopping the worker
+   * succeeded; when that failed too, the answer says so, with why (issue
+   * #1325): the close removes the session either way.
+   * Used in: src/server/handlers/session-tools.ts, src/session/attach/attach-controller.ts
    * @param reason - Why there is no acknowledgement
+   * @param stopFailed - Why stopping the session's worker failed, when it did
    */
-  closeReleaseUnconfirmed: (reason: string) =>
-    `The debug adapter did not confirm that it released the process (${reason}); whether the process is still running is not known`,
+  closeReleaseUnconfirmed: (reason: string, stopFailed?: string) =>
+    `The debug adapter did not confirm that it released the process (${reason}). ` +
+    (stopFailed === undefined
+      ? `The connection to the adapter was closed: ${RELEASE_UNCONFIRMED_CONSEQUENCE}`
+      : `Stopping the debugger then failed (${stopFailed}), so whether its connection to the adapter was closed, ` +
+        `and with it a debug port that belongs to the target, is not known. Whether the process is still running is not known`),
+
+  /**
+   * The close answer's warning when stopping the session's worker failed and
+   * no unconfirmed release already says so (issue #1325)
+   * Occurs when: a close_debug_session that joined a detach whose own stop
+   * failed after its confirmed release, and whose own stop of the worker
+   * failed too, or any close whose release was confirmed and whose stop
+   * failed: the release is what the adapter answered; the stop is the
+   * worker, which the close did not see end. Also any other close whose stop
+   * failed, a child's among them, whose answer then claims neither
+   * processEnded nor released. The session is removed either way.
+   * Used in: src/server/handlers/session-tools.ts
+   * @param stopFailed - Why stopping the session's worker failed
+   */
+  closeStopFailed: (stopFailed: string) =>
+    `Stopping the debugger failed (${stopFailed}): the session was removed all the same, and whether its ` +
+    `connection to the adapter was closed is not known`,
+
+  /**
+   * The detach answer when the release it would have sent was already in
+   * flight from a close_debug_session (issue #1325)
+   * Occurs when: detach_from_process arrives while a close of the same
+   * session is releasing its target. The detach sends nothing of its own: a
+   * second `disconnect` on the same connection is what destroyed the
+   * target's debug port. It answers from that close's release, and says
+   * whose release it was and that the close removed the session.
+   * Used in: src/session/attach/attach-controller.ts
+   * @param fate - The detach sentence for what the close's release observed
+   */
+  detachJoinedClose: (fate: string) =>
+    `${fate}. The release was the one the close_debug_session already in progress sent; that close also removed the session`,
 
   /**
    * Refusal of a plain detach on a session that launched its program (issue #1151)
@@ -1099,6 +1273,11 @@ export const ErrorMessages = {
     if (held === 'attach' && requestedTool === 'restart_debugging') {
       return `${inFlight}, and restart_debugging is never available for an attach session: ` +
         `there is no launch configuration to replay. Detach and re-attach instead.`;
+    }
+    // Waiting cannot help either (issue #1325): the close removes the session.
+    if (held === 'close') {
+      return `${inFlight}, so ${requestedTool} has no session to act on once it returns. ` +
+        `Create a new session instead.`;
     }
     return `${inFlight}; wait for it to complete before calling ${requestedTool}.`;
   },

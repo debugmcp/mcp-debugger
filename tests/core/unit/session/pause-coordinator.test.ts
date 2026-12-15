@@ -5,6 +5,7 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { IProxyManager } from '../../../../src/proxy/proxy-manager.js';
 import { PauseCoordinator } from '../../../../src/session/execution/pause-coordinator.js';
 import type { ManagedSession } from '../../../../src/session/session-store.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 function fixture(policy: { pauseWakeExpression?: string; holdsBreakpointsWhilePauseArmed?: boolean } = {}) {
   const proxy = new EventEmitter() as EventEmitter & {
@@ -193,7 +194,7 @@ describe('PauseCoordinator', () => {
       proxy.sendDapRequest.mockImplementation(() => {
         // A breakpoint hit while the wake was in flight: the core has paused the session.
         session.lastStop = { reason: 'breakpoint' } as ManagedSession['lastStop'];
-        session.state = SessionState.PAUSED;
+        setSessionStateForTest(session, SessionState.PAUSED);
         proxy.emit('stopped', { reason: 'breakpoint', threadId: 1 });
         return Promise.resolve({ success: true });
       });
@@ -406,7 +407,7 @@ describe('PauseCoordinator', () => {
       const result = coordinator.requestPause(request(session, proxy, 25));
       await vi.advanceTimersByTimeAsync(10);
       session.lastStop = { reason: 'breakpoint' } as ManagedSession['lastStop'];
-      session.state = SessionState.PAUSED;
+      setSessionStateForTest(session, SessionState.PAUSED);
       await vi.advanceTimersByTimeAsync(15);
 
       await expect(result).resolves.toEqual({ status: 'observed' });

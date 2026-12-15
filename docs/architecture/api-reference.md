@@ -150,10 +150,12 @@ Command to install the debug adapter.
 
 ### Debug Configuration Methods
 
-#### `transformLaunchConfig(config: GenericLaunchConfig): Promise<LanguageSpecificLaunchConfig>`
+#### `transformLaunchConfig(config: GenericLaunchConfig, context?: LaunchTransformContext): Promise<LanguageSpecificLaunchConfig>`
 Converts generic config to language-specific format (async to permit build/compilation steps before launch).
 
-**Parameters**: Generic launch configuration
+**Parameters**: Generic launch configuration and optional launcher provenance. `context.cwdProvided`
+distinguishes a caller/configured working directory from the launcher's derived default. The
+context is a separate argument and never enters the DAP configuration; adapters may ignore it.
 **Returns**: Promise resolving to language-specific configuration with additional fields
 
 ### Attach Support Methods (Optional)
@@ -178,6 +180,11 @@ Transforms generic attach config to language-specific format. Only called if `su
 Whether attach connects directly to an already-listening DAP server (e.g. `rdbg` started with `--open`) instead of spawning an adapter process. When `true`, no adapter command is built for attach sessions; the adapter policy returns a `'connect'` spawn config from the attach host/port.
 
 **Returns**: `true` if attach uses direct connection
+
+#### `consumeAttachFootprint?(): AttachFootprint | undefined`
+Drains what the last attach transform left in its target, which this server does not undo (issue #1261). The session layer drains it right after `transformAttachConfig`, keeps it on the run, and the attach, detach and close answers report it in one field. Nothing is given back.
+
+**Returns**: an `AttachFootprint` — `field` (the answer field, e.g. `inspector`), `atAttach` (what the attach did, for the attach answer, a failed one included) and `atEnd()` (what is seen of it now, for the detach and close answers; at most one brief look at the target; never rejects) — or `undefined`. The JavaScript adapter's says what an attach by processId observed of an inspector (one answering its first probe, or one answering after the signal), never whose it is; this server does not close it
 
 ### Launch Barrier (Optional)
 

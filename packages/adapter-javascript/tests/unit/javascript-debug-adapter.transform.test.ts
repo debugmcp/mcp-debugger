@@ -2,10 +2,6 @@ import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vite
 import * as path from 'path';
 import type { ILogger } from '@debugmcp/shared';
 
-vi.mock('../../src/utils/child-attach-locality.js', () => ({
-  canAutoAttachChildren: vi.fn().mockResolvedValue(true)
-}));
-
 // Mocks for helper modules used by transformLaunchConfig
 vi.mock('../../src/utils/config-transformer.js', async () => {
   const actual = await vi.importActual<typeof import('../../src/utils/config-transformer.js')>(
@@ -37,7 +33,7 @@ import {
 
 import { detectBinary } from '../../src/utils/typescript-detector.js';
 import { JavascriptDebugAdapter } from '../../src/index.js';
-import { canAutoAttachChildren } from '../../src/utils/child-attach-locality.js';
+import { activateInspector, type InspectorActivationOptions, type InspectorProbe } from '../../src/utils/inspector-activation.js';
 import { scrubInheritedExitCodeShim } from '../../src/javascript-debug-adapter.js';
 
 // Minimal AdapterDependencies stub for constructor
@@ -61,7 +57,6 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
   beforeEach(() => {
     adapter = new JavascriptDebugAdapter(deps);
     vi.clearAllMocks();
-    vi.mocked(canAutoAttachChildren).mockResolvedValue(true);
     envBefore = { ...process.env };
   });
 
@@ -74,6 +69,84 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
       (process.env as Record<string, string | undefined>)[k] = v;
     }
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['plain runner', ['node_modules', 'vitest', 'vitest.mjs'], undefined, true],
+    ['pnpm runner', ['node_modules', '.pnpm', 'vitest@1', 'node_modules', 'vitest', 'vitest.mjs'], undefined, true],
+    ['explicit cwd', ['node_modules', 'jest', 'bin', 'jest.js'], 'custom', false],
+    ['explicit project cwd', ['node_modules', 'mocha', 'bin', 'mocha.js'], '.', false],
+    ['ordinary program', ['src', 'app.js'], undefined, false],
+    ['segment lookalike', ['node_modules_helper', 'app.js'], undefined, false]
+  ] as const)('uses the expected cwd and notice for %s', async (_name, segments, explicit, defaulted) => {
+    const root = path.resolve('/project');
+    const program = path.join(root, ...segments);
+    const config = { program, ...(explicit ? { cwd: path.join(root, explicit) } : {}) };
+    const transformed = await adapter.transformLaunchConfig(config);
+
+    expect(transformed.cwd).toBe(explicit ? config.cwd : defaulted ? root : path.dirname(program));
+    const diagnostics = adapter.consumeLaunchConfigDiagnostics();
+    expect(diagnostics.filter(diagnostic => diagnostic.key === 'runner-cwd')).toEqual(defaulted ? [
+      {
+        key: 'runner-cwd',
+        scope: 'launch',
+        message: `Working directory defaulted to ${root}, the folder containing the outermost node_modules directory. Set dapLaunchArgs.cwd to use a different working directory; if adapterLaunchConfig.cwd is present, change or remove it because it takes precedence.`
+      }
+    ] : []);
+  });
+
+  it.each([
+    ['node_modules', 'vitest', 'vitest.mjs'],
+    ['node_modules', '.pnpm', 'vitest@1', 'node_modules', 'vitest', 'vitest.mjs']
+  ])('replaces only a launcher-derived cwd for an installed runner: %j', async (...segments) => {
+    const root = path.resolve('/project');
+    const program = path.join(root, ...segments);
+    const config = { program, cwd: path.dirname(program) };
+    const transformed = await adapter.transformLaunchConfig(config, { cwdProvided: false });
+    expect(transformed.cwd).toBe(root);
+    expect(adapter.consumeLaunchConfigDiagnostics().filter(d => d.key === 'runner-cwd')).toEqual([
+      {
+        key: 'runner-cwd',
+        scope: 'launch',
+        message: `Working directory defaulted to ${root}, the folder containing the outermost node_modules directory. Set dapLaunchArgs.cwd to use a different working directory; if adapterLaunchConfig.cwd is present, change or remove it because it takes precedence.`
+      }
+    ]);
+
+    const explicit = await adapter.transformLaunchConfig(config, { cwdProvided: true });
+    expect(explicit.cwd).toBe(config.cwd);
+    expect(adapter.consumeLaunchConfigDiagnostics().filter(d => d.key === 'runner-cwd')).toEqual([]);
+  });
+
+  it('keeps the launcher cwd when an ordinary program has no different default', async () => {
+    const config = { program: path.resolve('/project/src/app.js'), cwd: path.resolve('/project') };
+    const transformed = await adapter.transformLaunchConfig(config, { cwdProvided: false });
+    expect(transformed.cwd).toBe(config.cwd);
+    expect(adapter.consumeLaunchConfigDiagnostics().filter(d => d.key === 'runner-cwd')).toEqual([]);
+  });
+
+  it.each([
+    ['node_modules', 'pkg', 'run.js'],
+    ['..', 'node_modules', 'pkg', 'run.js']
+  ])('anchors a relative runner before changing the launcher cwd: %j', async (...segments) => {
+    const cwd = path.resolve('/project/scripts');
+    const program = path.join(...segments);
+    const absoluteProgram = path.resolve(cwd, program);
+    const expectedRoot = segments[0] === '..' ? path.dirname(cwd) : cwd;
+    const transformed = await adapter.transformLaunchConfig({ program, cwd }, { cwdProvided: false });
+    expect(transformed.cwd).toBe(expectedRoot);
+    expect(path.isAbsolute(transformed.cwd as string)).toBe(true);
+    expect(transformed.program).toBe(absoluteProgram);
+    const notices = adapter.consumeLaunchConfigDiagnostics().filter(d => d.scope === 'launch' && d.message.includes('Working directory defaulted'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0].message).toContain(`defaulted to ${expectedRoot},`);
+  });
+
+  it('defaults an empty cwd without a transform context and records one launch notice', async () => {
+    const root = path.resolve('/project');
+    const transformed = await adapter.transformLaunchConfig({ program: path.join(root, 'node_modules', 'pkg', 'run.js'), cwd: '' });
+    expect(transformed.cwd).toBe(root);
+    const notices = adapter.consumeLaunchConfigDiagnostics().filter(d => d.scope === 'launch' && d.message.includes('Working directory defaulted'));
+    expect(notices).toHaveLength(1);
   });
 
   it('should transform JS config with defaults', async () => {
@@ -292,11 +365,9 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
     expect(cfg.skipFiles).toEqual(['<node_internals>/**']);
   });
 
-  it('justMyCode false also turns off smartStep, so a pause lands instead of being stepped past (issue #678)', async () => {
-    // Node internals stay blackboxed on every launch, and on an HTTP server the
-    // request path enters user code by calls, never by returns — so with the
-    // smart-stepper on, a pause that lands in internals is stepped out of
-    // forever (the #513 mechanism). Off, the pause lands truthfully.
+  it('justMyCode false turns off skipped-code stepping (issue #678)', async () => {
+    // Keep ordinary steps in dependencies when the caller asks to see them.
+    // Explicit pauses no longer depend on smartStep (upstream #2413).
     const program = path.resolve('/proj/app.js');
     const cfg = await adapter.transformLaunchConfig({ program, justMyCode: false } as any);
     expect(cfg.smartStep).toBe(false);
@@ -693,37 +764,30 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
       expect(cfg.continueOnAttach).toBe(true);
     });
 
-    it('defaults autoAttachChildProcesses to true on attach (issues #501, #1082)', async () => {
+    it('defaults autoAttachChildProcesses to false on attach (issue #1286)', async () => {
+      const adapter = new JavascriptDebugAdapter(deps);
+      const cfg = await adapter.transformAttachConfig({ request: 'attach', port: 9229 } as any);
+      expect(cfg.autoAttachChildProcesses).toBe(false);
+      expect(adapter.consumeLaunchConfigDiagnostics()).toEqual([]);
+    });
+
+    it.each([
+      { value: 'true', type: 'string' },
+      { value: null, type: 'null' }
+    ])('treats attach autoAttachChildProcesses $type as absent and diagnoses its type', async ({ value, type }) => {
       const adapter = new JavascriptDebugAdapter(deps);
       const cfg = await adapter.transformAttachConfig({
-        request: 'attach',
-        port: 9229
-      } as any) as Record<string, unknown>;
-
-      // Every fork the target starts after the attach is reported by js-debug
-      // and adopted as a child session (the session tree, issue #1082), so the
-      // #501 park that made the attach default this off cannot happen.
-      expect(cfg.autoAttachChildProcesses).toBe(true);
-      expect(canAutoAttachChildren).toHaveBeenCalledWith(expect.objectContaining({ host: '127.0.0.1', port: 9229 }));
-      expect(adapter.consumeLaunchConfigDiagnostics()).toEqual([]);
-    });
-
-    it('keeps forwarded targets safe when the inspector cannot prove shared bootloader and temporary files', async () => {
-      vi.mocked(canAutoAttachChildren).mockResolvedValue(false);
-      const adapter = new JavascriptDebugAdapter(deps);
-      const cfg = await adapter.transformAttachConfig({ request: 'attach', host: '127.0.0.1', port: 9229 } as any);
+        request: 'attach', port: 9229, autoAttachChildProcesses: value
+      } as any);
       expect(cfg.autoAttachChildProcesses).toBe(false);
-      expect(adapter.consumeLaunchConfigDiagnostics()).toEqual([
-        expect.objectContaining({ key: 'autoAttachChildProcesses', scope: 'launch', message: expect.stringContaining('port-forwarded container') })
+      const diagnostics = adapter.consumeLaunchConfigDiagnostics();
+      expect(diagnostics[0]).not.toHaveProperty('scope');
+      expect(diagnostics).toEqual([
+        {
+          key: 'autoAttachChildProcesses',
+          message: `expected a boolean, received ${type}; treated as absent, so the attach default (off) applies`
+        }
       ]);
-      expect(adapter.consumeLaunchConfigDiagnostics()).toEqual([]);
-    });
-
-    it('probes the inspector URL when supplied, including beside a port', async () => {
-      const adapter = new JavascriptDebugAdapter(deps);
-      const websocketAddress = 'ws://127.0.0.1:9230/target';
-      await adapter.transformAttachConfig({ request: 'attach', port: 9229, websocketAddress } as any);
-      expect(canAutoAttachChildren).toHaveBeenCalledWith(expect.objectContaining({ websocketAddress }));
     });
 
     it('respects a caller-supplied autoAttachChildProcesses (issue #501)', async () => {
@@ -741,8 +805,19 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
         autoAttachChildProcesses: false
       } as any) as Record<string, unknown>;
       expect(optOut.autoAttachChildProcesses).toBe(false);
-      expect(canAutoAttachChildren).not.toHaveBeenCalled();
       expect(adapter.consumeLaunchConfigDiagnostics()).toEqual([]);
+    });
+
+    it.each([true, false, null, 'true', undefined])('diagnoses caller attachExistingChildren %s without an operation scope', async (attachExistingChildren) => {
+      const adapter = new JavascriptDebugAdapter(deps);
+      await adapter.transformAttachConfig({ request: 'attach', port: 9229, attachExistingChildren } as any);
+      expect(adapter.supportedAttachKeys).toContain('attachExistingChildren');
+      const diagnostics = adapter.consumeLaunchConfigDiagnostics();
+      expect(diagnostics).toEqual([{
+        key: 'attachExistingChildren',
+        message: "ignored: an attach never scans for children that are already running (the scan can take the parent for one of its children); attach to a child's own inspector port instead"
+      }]);
+      expect(diagnostics[0]).not.toHaveProperty('scope');
     });
 
     it('lists autoAttachChildProcesses as a supported attach key (issue #501)', () => {
@@ -759,9 +834,8 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
         port: 9229
       } as any) as Record<string, unknown>;
 
-      // js-debug's smart-stepper converts a user pause landing on a
-      // blackboxed/unmapped frame into an endless auto-step on an idle
-      // server, so the 'stopped' event never fires
+      // Attach retains opt-in skipped-code stepping. The original pause
+      // defect is fixed upstream (#2413, already in v1.140.0).
       expect(cfg.smartStep).toBe(false);
     });
 
@@ -834,6 +908,81 @@ describe('JavascriptDebugAdapter.transformAttachConfig by processId (issue #871)
     });
     await expect(adapter.transformAttachConfig({ request: 'attach', processId: 4242 } as any))
       .rejects.toThrow(/PID 4242 is not a Node\.js process/);
+  });
+
+  describe('what the attach leaves in the target (issue #1261)', () => {
+    it('an inspector that answered after the signal is handed over once, with its address and the PID', async () => {
+      const { adapter } = adapterWithActivation();
+      await adapter.transformAttachConfig({ request: 'attach', processId: '4242', port: 5935 } as any);
+      const footprint = adapter.consumeAttachFootprint();
+      expect(footprint?.field).toBe('inspector');
+      expect(footprint?.atAttach).toMatch(/^signalled: 127\.0\.0\.1:5935 refused this attach's first probe, this attach then signalled PID 4242, /);
+      expect(adapter.consumeAttachFootprint()).toBeUndefined();
+    });
+
+    it('an inspector that was already open is handed over as left as it was', async () => {
+      const { adapter } = adapterWithActivation(async (o) => ({ host: '127.0.0.1', port: o.port ?? 9229, alreadyActive: true, title: 'x' }));
+      await adapter.transformAttachConfig({ request: 'attach', processId: 4242 } as any);
+      expect(adapter.consumeAttachFootprint()?.atAttach).toMatch(/^already open: an inspector answered this attach's first probe on 127\.0\.0\.1:9229/);
+    });
+
+    /** The real activation, with its process and network replaced: `probes` answer in order, the last one repeats. */
+    function adapterWithScriptedActivation(probes: InspectorProbe[], extra: Partial<InspectorActivationOptions> = {}) {
+      const adapter = new JavascriptDebugAdapter(deps);
+      const signal = vi.fn();
+      const listTargets = vi.fn(async () => (probes.length > 1 ? probes.shift()! : probes[0]));
+      (adapter as unknown as { activateInspector: typeof activateInspector }).activateInspector = (options) => activateInspector({
+        ...options,
+        platform: 'linux', container: false, selfPid: 1,
+        processExists: () => true, isNodeProcess: async () => true, inspectorSignalDisabled: async () => false,
+        signal, listTargets, pidOf: async () => undefined,
+        // One probe after the signal: the scripted inspector answers the first poll.
+        deadlineMs: 1000, pollMs: 0,
+        ...extra
+      });
+      return { adapter, signal };
+    }
+    const nodeTarget = (id: string) => ({ id, title: 'server.js', type: 'node', webSocketDebuggerUrl: `ws://127.0.0.1:9229/${id}` });
+
+    // The review's construction: something else opens the inspector between this attach's first probe and its signal.
+    it('an inspector that another debugger opened between the first probe and the signal is not claimed as this attach\'s doing', async () => {
+      const { adapter, signal } = adapterWithScriptedActivation([{ status: 'closed' }, { status: 'inspector', targets: [nodeTarget('other-debugger')] }]);
+      await adapter.transformAttachConfig({ request: 'attach', processId: 4242 } as any);
+      expect(signal).toHaveBeenCalledTimes(1);
+      const footprint = adapter.consumeAttachFootprint()!;
+      // Only the observed order: refused, signalled, answers now.
+      expect(footprint.atAttach).toBe(
+        "signalled: 127.0.0.1:9229 refused this attach's first probe, this attach then signalled PID 4242, " +
+          'and an inspector answered there after the signal, unauthenticated; this server does not close it'
+      );
+      expect(footprint.atAttach).not.toMatch(/opened by|until|restart/);
+    });
+
+    // The review's construction: the target opens elsewhere, another process's inspector takes the expected port.
+    it('a failure after the signal still hands over a footprint that says the PID was signalled', async () => {
+      const { adapter } = adapterWithScriptedActivation(
+        [{ status: 'closed' }, { status: 'inspector', targets: [nodeTarget('b')] }],
+        { pidOf: async () => 31337 }
+      );
+      await expect(adapter.transformAttachConfig({ request: 'attach', processId: 4242, port: 5915 } as any))
+        .rejects.toThrow(/^JavaScript attach: PID 4242 was signalled to open its inspector, but 127\.0\.0\.1:5915 is already held by a Node inspector for a different process \(PID 31337/);
+      expect(adapter.consumeAttachFootprint()?.atAttach).toBe(
+        'signalled: this attach signalled PID 4242, and no inspector of it was identified on 127.0.0.1:5915; ' +
+          'one may now be open on another port, and this server does not close it'
+      );
+    });
+
+    it('an attach by port, or one whose activation failed, leaves none; nor does an earlier attach\'s outlive the next transform', async () => {
+      const { adapter, activate } = adapterWithActivation();
+      await adapter.transformAttachConfig({ request: 'attach', processId: 4242 } as any);
+      await adapter.transformAttachConfig({ request: 'attach', host: '127.0.0.1', port: 9229 } as any);
+      expect(adapter.consumeAttachFootprint()).toBeUndefined();
+
+      await adapter.transformAttachConfig({ request: 'attach', processId: 4242 } as any);
+      activate.mockRejectedValueOnce(new Error('JavaScript attach: PID 4242 is not a Node.js process'));
+      await expect(adapter.transformAttachConfig({ request: 'attach', processId: 4242 } as any)).rejects.toThrow(/not a Node\.js process/);
+      expect(adapter.consumeAttachFootprint()).toBeUndefined();
+    });
   });
 
   it('refuses an attach with neither port nor processId instead of letting js-debug dial localhost:9229', async () => {

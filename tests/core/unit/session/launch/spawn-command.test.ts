@@ -4,9 +4,10 @@
  * used to log it before it exited (issue #812). Pinned here because the string
  * is the one thing a dry run exists to report.
  */
-import { describe, it, expect } from 'vitest';
-import { MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
-import { describeSpawnCommand } from '../../../../../src/session/launch/spawn-command.js';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import os from 'node:os';
+import { MockAdapterPolicy, PythonAdapterPolicy, RubyAdapterPolicy, type AdapterCommand, type AdapterPolicy } from '@debugmcp/shared';
+import { describeAdapterRuntime, describeSpawnCommand } from '../../../../../src/session/launch/spawn-command.js';
 
 const base = {
   executablePath: '/usr/bin/python',
@@ -45,5 +46,28 @@ describe('describeSpawnCommand', () => {
     expect(() =>
       describeSpawnCommand(bare, { ...base, adapterCommand: { command: 'x', args: [] } })
     ).toThrow(/\(policy: bare\)/);
+  });
+});
+
+/** Where a launch's logpoint checker runs: where its adapter runs (issue #1334). */
+describe('describeAdapterRuntime', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("runs where the adapter runs: a policy's own working directory wins over the container's workspace root", () => {
+    vi.stubEnv('MCP_WORKSPACE_ROOT', os.tmpdir());
+    // Ruby's adapter runs in the launch's cwd, which the debuggee inherits (issue #320): the adapter's
+    // buildAdapterCommand gives it, and the proxy configuration carries that object as it is.
+    const rdbg: AdapterCommand = { command: '/usr/bin/ruby', args: ['rdbg', '-c', '--', 'app.rb'], cwd: '/work/project' };
+    expect(describeAdapterRuntime(RubyAdapterPolicy, { ...base, adapterCommand: rdbg })).toEqual({ command: '/usr/bin/ruby', cwd: '/work/project' });
+    // A policy that names none: the workspace root, as the worker gives the adapter.
+    expect(describeAdapterRuntime(PythonAdapterPolicy, base)).toEqual({ command: '/usr/bin/python', cwd: os.tmpdir() });
+  });
+
+  it('gives no runtime, rather than throwing, for a policy that cannot describe its adapter for this launch: the launch fails or not on its own', () => {
+    // Ruby's launch needs the adapter command its adapter builds; without it the policy throws.
+    expect(() => RubyAdapterPolicy.getAdapterSpawnConfig!({ ...base, executablePath: base.executablePath })).toThrow(/requires an adapter command/);
+    expect(describeAdapterRuntime(RubyAdapterPolicy, base)).toBeUndefined();
   });
 });

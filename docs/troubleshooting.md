@@ -310,10 +310,18 @@ On success it replays the last launch and re-applies every breakpoint, reporting
   (#711) — each of them tears down whatever proxy the session holds and brings up (or
   takes down) another, and the session state alone cannot tell "a launch is being
   awaited" from "the program is running". The message names both the operation holding
-  the session and the tool that was refused.
+  the session and the tool that was refused. A plain `detach_from_process` is not refused
+  while another plain detach or a `close_debug_session` is in flight: it waits for it and
+  answers from it (issue #1325); a `terminateProcess: true` detach is refused then.
+- *"This session is being closed (close_debug_session has not returned yet), so … has no
+  session to act on once it returns. Create a new session instead."*: a close is releasing
+  the session's target (issue #1325), and the session will be gone when it returns. It is
+  the answer for as long as the close is in flight, also when an `attach_to_process` that
+  was in flight when the close came holds the session or has answered meanwhile.
 
-**What to do**: wait for the call in flight to return, then retry. Nothing else about the
-session changed — the refused call never touched it — and other sessions are unaffected.
+**What to do**: wait for the call in flight to return, then retry; after a close, create a
+new session. Nothing else about the session changed — the refused call never touched it —
+and other sessions are unaffected.
 
 The one refusal not worth waiting out is `restart_debugging` while an
 `attach_to_process` is in flight: an attach session has no launch configuration to
@@ -346,7 +354,7 @@ default, or a `sessions/` directory beside your `--log-file` when you set one:
   dap-trace-<sessionId>.ndjson   # only with DAP_TRACE=1
 ```
 
-Some debug engines drop their own logs into that same run directory.
+Some debug engines drop their own logs into that same run directory. Python's debugpy does not write its `debugpy.*.log` files by default: to turn them on for launched sessions, set `DEBUGPY_LOG_DIR` to a directory in the server's environment. Setting `DEBUGPY_LOG_DIR` also turns pydevd's debug log on inside the debugged program, which slows the program and should be left off unless you are diagnosing debugpy itself (issue #1264).
 
 The proxy log follows the server's `--log-level` / `DEBUG_MCP_LOG_LEVEL`, so raise it to
 `debug` before reproducing. The server logs the resolved base directory at startup

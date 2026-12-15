@@ -18,7 +18,8 @@ import { ErrorMessages } from '../utils/error-messages.js';
  * satisfied the type and read as "on".
  */
 export interface DebuggerOffView {
-  state: SessionState;
+  /** Read, never written: a managed session is passed here as it is (#1362). */
+  readonly state: SessionState;
   run: { launchDebuggerOff?: boolean };
   breakpoints?: ReadonlyMap<string, { verified: boolean }>;
   functionBreakpoints?: ReadonlyMap<string, { verified: boolean }>;

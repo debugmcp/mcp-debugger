@@ -11,7 +11,7 @@ import type { SessionManagerDependencies } from '../../../../src/session/session
 import { SessionStore, type ManagedSession } from '../../../../src/session/session-store.js';
 import { MockProxyManagerFactory } from '../../../../src/factories/proxy-manager-factory.js';
 import type { IProxyManager } from '../../../../src/proxy/proxy-manager.js';
-import { DebugLanguage, SessionLifecycleState, SessionState } from '@debugmcp/shared';
+import { DebugLanguage, SessionLifecycleState, SessionState, type AttachFootprint } from '@debugmcp/shared';
 import { DebugSessionCreationError } from '../../../../src/errors/debug-errors.js';
 import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import {
@@ -38,6 +38,7 @@ import type {
   LanguageSpecificAttachConfig,
   LanguageSpecificLaunchConfig
 } from '@debugmcp/shared';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 class TestableSessionManagerOperations extends SessionManagerOperations {
   protected attachVerifyIntervalMs = 5;
@@ -419,7 +420,7 @@ describe('SessionManagerOperations attach modes', () => {
       (mockProxyManager as unknown as { setCurrentThreadId: typeof setCurrentThreadId }).setCurrentThreadId = setCurrentThreadId;
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: unknown) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 37436, timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 5128, name: 'thread #1' }, { id: 37436, name: 'thread #2' }] } };
         }
@@ -466,7 +467,7 @@ describe('SessionManagerOperations attach modes', () => {
       };
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: unknown) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 6660, description: 'Exception 0x80000003 encountered at address 0x7ffb59163ab0', timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 5128, name: 'thread #1' }, { id: 6660, name: 'thread #3' }, { id: 9, name: 'main' }] } };
         }
@@ -499,7 +500,7 @@ describe('SessionManagerOperations attach modes', () => {
       (mockProxyManager as unknown as { setCurrentThreadId: typeof setCurrentThreadId }).setCurrentThreadId = setCurrentThreadId;
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 6660, timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 5128, name: 'thread #1' }, { id: 6660, name: 'thread #3' }] } };
         }
@@ -533,7 +534,7 @@ describe('SessionManagerOperations attach modes', () => {
       };
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string, args?: unknown) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 6660, timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 6660, name: 'thread #3' }, { id: 5128, name: 'thread #1' }] } };
         }
@@ -559,7 +560,7 @@ describe('SessionManagerOperations attach modes', () => {
       mockProxyManager.getCurrentThreadId.mockReturnValue(6660);
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'exception', threadId: 6660, timestamp: Date.now() };
           return { success: true, body: { threads: [{ id: 6660, name: 'thread #3' }] } };
         }
@@ -900,7 +901,7 @@ describe('SessionManagerOperations attach modes', () => {
       expect(first.data?.warning).toContain('port: attaching to');
 
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectAdapter((cfg) => cfg));
 
       const second = await operations.attachToProcess('test-session', { host: '127.0.0.1', port: 12345, stopOnEntry: false });
@@ -921,7 +922,7 @@ describe('SessionManagerOperations attach modes', () => {
 
       // Simulate detach + re-attach with a clean adapterConfig
       mockSession.proxyManager = undefined;
-      mockSession.state = SessionState.CREATED;
+      setSessionStateForTest(mockSession, SessionState.CREATED);
       const identity = makeDirectConnectAdapter((cfg) => cfg);
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(identity);
 
@@ -991,7 +992,7 @@ describe('SessionManagerOperations attach modes', () => {
       mockSession.breakpoints.set('bp', { id: 'bp', file: '/app.js', line: 1, verified: false });
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (command === stopDuring) {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'breakpoint', threadId: 7, timestamp: Date.now() };
         }
         return { body: { threads: [{ id: 1, name: 'main' }], breakpoints: [] } };
@@ -1007,10 +1008,10 @@ describe('SessionManagerOperations attach modes', () => {
       mockSession.breakpoints.set('bp', { id: 'bp', file: '/app.js', line: 1, verified: false });
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
         if (endDuring === 'stackTrace' && command === 'threads') {
-          mockSession.state = SessionState.PAUSED;
+          setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: Date.now() };
         }
-        if (command === endDuring) mockSession.state = SessionState.STOPPED;
+        if (command === endDuring) setSessionStateForTest(mockSession, SessionState.STOPPED);
         return { body: { threads: [{ id: 1, name: 'main' }], breakpoints: [] } };
       });
       const result = await operations.attachToProcess('test-session', { port: 12345, stopOnEntry: false });
@@ -1164,5 +1165,76 @@ describe('SessionManagerOperations attach modes', () => {
 
     expect(failure).toBeInstanceOf(DebugSessionCreationError);
     expect((failure as Error).message).not.toContain('attach_to_process');
+  });
+
+  describe('what the attach left in its target (issue #1261)', () => {
+    function adapterLeaving() {
+      const footprint: AttachFootprint = {
+        field: 'inspector',
+        atAttach: 'signalled: an inspector answers on 127.0.0.1:9229 now; this server leaves it open when this session ends',
+        atEnd: vi.fn(async () => 'listening')
+      };
+      const adapter = Object.assign(makeDirectConnectRubyAdapter(), { consumeAttachFootprint: vi.fn(() => footprint) });
+      return { adapter, footprint };
+    }
+
+    it('the attach answer carries it, and the session layer observes nothing', async () => {
+      const { adapter, footprint } = adapterLeaving();
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapter);
+
+      const result = await operations.attachToProcess('test-session', { port: 12345, stopOnEntry: false });
+
+      expect(result.success).toBe(true);
+      expect(result.data?.attachFootprint).toBe(footprint);
+      expect(footprint.atEnd).not.toHaveBeenCalled();
+    });
+
+    it('a failed attach carries what it left before it failed', async () => {
+      const { adapter, footprint } = adapterLeaving();
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapter);
+      mockProxyManager.sendDapRequest.mockResolvedValue({ body: { threads: [] } });
+
+      const result = await operations.attachToProcess('test-session', { port: 12345, stopOnEntry: false, verifyTimeout: 30 });
+
+      expect(result).toMatchObject({ success: false, state: SessionState.ERROR });
+      expect(result.data?.attachFootprint).toBe(footprint);
+    });
+
+    // The review's construction, through the launcher: an activation that signalled and then failed throws from the
+    // attach transform, and the footprint the adapter left must still reach the failed answer.
+    it('a transform that fails after it left a footprint still hands it to the failed attach answer', async () => {
+      const { adapter, footprint } = adapterLeaving();
+      Object.assign(adapter, {
+        transformAttachConfig: vi.fn(async () => { throw new Error('JavaScript attach: PID 4242 was signalled to open its inspector, but none appeared'); })
+      });
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapter);
+
+      const result = await operations.attachToProcess('test-session', { processId: 4242, stopOnEntry: false });
+
+      expect(result).toMatchObject({ success: false });
+      expect(result.error).toMatch(/was signalled to open its inspector/);
+      expect(adapter.consumeAttachFootprint).toHaveBeenCalledTimes(1);
+      expect(result.data?.attachFootprint).toBe(footprint);
+    });
+
+    it.each([false, true])('a detach (terminateProcess %s) carries it for the answer to word', async (terminateProcess) => {
+      const { adapter, footprint } = adapterLeaving();
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapter);
+      expect((await operations.attachToProcess('test-session', { port: 12345, stopOnEntry: false })).success).toBe(true);
+
+      const detached = await operations.detachFromProcess('test-session', terminateProcess);
+
+      expect(detached.success).toBe(true);
+      expect(detached.data?.attachFootprint).toBe(footprint);
+      expect(footprint.atEnd).not.toHaveBeenCalled();
+    });
+
+    it('an attach that left nothing carries nothing', async () => {
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter());
+      const result = await operations.attachToProcess('test-session', { port: 12345, stopOnEntry: false });
+      expect(result.success).toBe(true);
+      expect(result.data).not.toHaveProperty('attachFootprint');
+      expect((await operations.detachFromProcess('test-session')).data).not.toHaveProperty('attachFootprint');
+    });
   });
 });

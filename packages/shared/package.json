@@ -1,6 +1,6 @@
 {
   "name": "@debugmcp/shared",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "Shared interfaces, types, and utilities for MCP Debugger",
   "homepage": "https://github.com/debugmcp/mcp-debugger/tree/main/packages/shared",
   "repository": {
@@ -54,12 +54,12 @@
     "@vscode/debugprotocol": "^1.68.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "@vitest/coverage-istanbul": "^4.1.11",
-    "fast-check": "^4.10.3",
+    "@types/node": "^26.6.11",
+    "@vitest/coverage-istanbul": "^4.1.12",
+    "fast-check": "^4.11.0",
     "rimraf": "^6.1.4",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "files": [
     "dist",

@@ -147,6 +147,13 @@ describe('ErrorMessages', () => {
       expect(message).toContain('A detach is already in progress');
       expect(message).toContain('detach_from_process has not returned yet');
     });
+
+    it('does not tell a call to wait out a close: the close removes the session (issue #1325)', () => {
+      expect(ErrorMessages.operationInFlight('close', 'attach_to_process')).toBe(
+        'This session is being closed (close_debug_session has not returned yet), so attach_to_process has no ' +
+        'session to act on once it returns. Create a new session instead.'
+      );
+    });
   });
 
   it('builds adapter ready timeout message', () => {
@@ -538,5 +545,16 @@ describe('stopWithoutProgramFrame offers the frames only when some are unseen (i
 
   it('names no thread when none is known', () => {
     expect(ErrorMessages.stopWithoutProgramFrame(undefined, 1, top)).toMatch(/^No program frame is active: the only frame is/);
+  });
+});
+
+
+describe('no-program-frame advice with existing breakpoints (#1288)', () => {
+  it.each([false, true])('only suggests a breakpoint when none exists (sourceless=%s)', sourceless => {
+    const top = { name: 'processTimers', file: '<internal>', line: 1 };
+    expect(ErrorMessages.stopWithoutProgramFrame(0, 1, top, { sourceless })).toContain('or set a breakpoint');
+    const note = ErrorMessages.stopWithoutProgramFrame(0, 1, top, { sourceless, hasBreakpoints: true });
+    expect(note).not.toContain('set a breakpoint');
+    expect(note).toContain('continue_execution and trigger activity.');
   });
 });

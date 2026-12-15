@@ -9,9 +9,12 @@ import {
   SessionState, SessionLifecycleState, DebugLanguage, DebugSessionInfo, mapLegacyState,
   isTerminalSessionState, AdapterPolicy, SessionOutputEntry, redactSecretsInString
 } from '@debugmcp/shared';
-import type { Breakpoint, DapClientBehavior, FunctionBreakpoint, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
-import { USER_BREAK_REASONS } from '@debugmcp/shared';
+import type { AttachFootprint, Breakpoint, DapClientBehavior, FunctionBreakpoint, LogMessageChecker, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
+import { toInitialBreakpoint } from '@debugmcp/shared';
+import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
+import { StateShadow } from './machine/shadow.js';
+import type { StateWrite, TestSetupWrite } from './machine/transition-table.js';
 import { isRedactionEnabled } from '../utils/redaction-mode.js';
 import { isSnapshotEnabled } from '../utils/snapshot-mode.js';
 import { getVariableAccessMode, type VariableAccessMode } from '../utils/variable-access.js';
@@ -42,6 +45,7 @@ import { isChildProxyView } from '../proxy/child-proxy-view.js';
 import { maxChildSessions, MAX_CHILD_SESSIONS_ENV } from './child-session-cap.js';
 import { connectionBehaviorOf } from './connection-behavior.js';
 import { rootOfTree, runFactsOf } from './run-facts.js';
+import { releaseAttachedTarget, type TargetRelease } from './attach/target-release.js';
 import { IProxyManagerFactory } from '../factories/proxy-manager-factory.js';
 import type { BreakpointSyncResult, FunctionBreakpointSyncResult } from '../proxy/dap-proxy-interfaces.js';
 import { CHILD_RELEASE_COMMAND } from '../proxy/dap-proxy-interfaces.js';
@@ -56,11 +60,14 @@ import {
   quotesAdapterStderrLine
 } from './launch/proxy-failure-diagnostics.js';
 import type { AnchorResolution } from './breakpoints/anchor-resolution.js';
+import { LogMessageCheckers, unavailableChecker } from './log-message-checkers.js';
+import { checkLogpoints, clearLogMessageCheck, type LogpointCheckNote } from './breakpoints/logpoint-checks.js';
 import {
   applyBoundLocation,
   applyHitBreakpointIds,
   keepHitProven,
   mirrorsBreakpointsToChild,
+  recordTreeVerifiedBreakpoint,
   resetBinding,
   samePath,
   setAdapterMessage,
@@ -111,6 +118,8 @@ export interface DebugResultData extends ProxyFailureDiagnostics {
    */
   exitCode?: number;
   unhitBreakpoints?: UnhitBreakpointSummary[];
+  /** Last non-empty output lines captured on this session for a non-zero exit (issues #1254, #1136). */
+  outputTail?: string[];
   /** Restart result fields. */
   breakpointsReapplied?: number;
   outputReset?: boolean;
@@ -124,6 +133,8 @@ export interface DebugResultData extends ProxyFailureDiagnostics {
    * asks for no resume or the target was not paused.
    */
   resumedBeforeDetach?: boolean;
+  /** The logpoints whose check has something to say (issues #1334, #1349): launch, restart and attach answers. */
+  logMessageChecks?: LogpointCheckNote[];
 }
 
 /**
@@ -273,6 +284,24 @@ export interface ChildSessionSummary {
 }
 
 /**
+ * When a launch or restart answers `state: 'running'` on the root while an
+ * adopted child session is already genuinely `paused`, its stop landing and
+ * bounded snapshot ride here (issue #1150) so the caller can inspect, step,
+ * or continue `sessionId` immediately without spending an extra wait_for_stop
+ * turn. Never set for a child that is running, stopped, or in error.
+ */
+export interface PausedChildSummary extends StopAnswerFields {
+  sessionId: string;
+  name: string;
+  state: SessionState.PAUSED;
+  reason: string;
+  context?: {
+    lineContent: string;
+    surrounding: Array<{ line: number; content: string }>;
+  };
+}
+
+/**
  * What an answer on a session with a tree carries
  * (docs/architecture/session-tree.md, "wait_for_stop is tree-aware").
  */
@@ -280,9 +309,10 @@ export interface TreeAnswerFields {
   /** Every descendant with its state; absent when the session has none. */
   children?: ChildSessionSummary[];
   /**
-   * Reports released to run undebugged on this session's connection during
-   * this run (beyond the cap, or an adoption that failed): a running total,
-   * never consumed, so concurrent waiters read the same number.
+   * Reports released to run undebugged in this session's subtree during
+   * this run (beyond the cap, or a failed adoption whose release the adapter
+   * confirmed): a running total, never consumed, so concurrent waiters read
+   * the same number.
    */
   childrenReleased?: number;
   /** Descendants this operation closed (a relaunch, a close) — when any. */
@@ -316,7 +346,10 @@ export type WaitForStopResultData = DebugResultData & StopAnswerFields & TreeAns
  * so the answer names the frame the program is paused in and the handler can
  * read the line and the build behind it.
  */
-export type LaunchResultData = DebugResultData & StopAnswerFields & TreeAnswerFields;
+export type LaunchResultData = DebugResultData & StopAnswerFields & TreeAnswerFields & {
+  /** Present on launch/restart running answers when an adopted child is already paused (#1150). */
+  pausedChild?: PausedChildSummary;
+};
 
 /**
  * What a detach returns on top of the common fields (the session tree, issue
@@ -324,6 +357,10 @@ export type LaunchResultData = DebugResultData & StopAnswerFields & TreeAnswerFi
  * terminating detach closed.
  */
 export type DetachResultData = DebugResultData & Pick<TreeAnswerFields, 'childrenReleased' | 'childrenClosed'> & {
+  /** Attach side effects that survive this detach (#1288). */
+  note?: string;
+  /** What the run's attach left in its target (issue #1261); the server words it. */
+  attachFootprint?: AttachFootprint;
   /** The adapter acknowledged the detach and reported no exit: the process was left running (issue #1148). */
   released?: true;
   /** The adapter reported that the program exited (issue #1148). */
@@ -344,11 +381,12 @@ export interface CloseSessionOutcome {
   releasedSessionIds?: string[];
   /** Descendants closed with the named session, when any. */
   childrenClosed?: number;
-  /** The named session is a child whose process this close ended (the policy's `closeChild: 'terminate'`). */
+  /** The named session is a launched tree's child whose process this close ended (the policy's `closeChild: 'terminate'`). */
   processEnded?: true;
   /**
    * The named session's target runs on: a borrowed program whose adapter
-   * acknowledged the detach (issue #1148), or a child under `closeChild: 'release'`.
+   * acknowledged the detach (issue #1148), a child of an attached tree
+   * (issue #1343), or a child under `closeChild: 'release'`.
    */
   released?: true;
   /**
@@ -356,6 +394,33 @@ export interface CloseSessionOutcome {
    * detach (issue #1148): why. Neither `released` nor `processEnded` is set.
    */
   releaseUnconfirmed?: string;
+  /**
+   * Stopping the named session's worker failed, and why (issue #1325). The
+   * row is removed all the same, so whether the worker's connection to the
+   * adapter was closed is not something the close saw.
+   */
+  stopFailed?: string;
+  /** What the closed root's attach left in its target (issue #1261); the server words it. */
+  attachFootprint?: AttachFootprint;
+}
+
+/** What a close did to the program its session borrowed, as the close answer states it. */
+interface BorrowedProgramFate {
+  released: boolean;
+  processEnded: boolean;
+  unconfirmed?: string;
+}
+
+/** The close answer's reading of the release it sent (issue #1325). */
+function fateOfRelease(release: TargetRelease): BorrowedProgramFate {
+  switch (release.fate) {
+    case 'released':
+      return { released: true, processEnded: false };
+    case 'program-ended':
+      return { released: false, processEnded: true };
+    case 'unconfirmed':
+      return { released: false, processEnded: false, unconfirmed: release.reason };
+  }
 }
 
 /**
@@ -364,7 +429,10 @@ export interface CloseSessionOutcome {
  * location/threadId/note/snapshot; before that only the `note` survived,
  * issue #900).
  */
-export type AttachResultData = DebugResultData & StopAnswerFields;
+export type AttachResultData = DebugResultData & StopAnswerFields & {
+  /** What the attach left in its target (issue #1261), on success and failure; the server words it. */
+  attachFootprint?: AttachFootprint;
+};
 
 export interface DebugResult<TData extends DebugResultData = DebugResultData> {
   success: boolean;
@@ -469,6 +537,20 @@ export abstract class SessionManagerCore extends EventEmitter {
   private readonly idleExpired = new Map<string, IdleExpiryRecord>();
 
   /**
+   * The processes that check logpoint messages on a run's own runtime (issues
+   * #1334, #1349), keyed by root session. A run's checkers end with the run
+   * (its root's state goes terminal, or the root is removed), with the
+   * session's close (awaited below) and with closeAllSessions.
+   */
+  protected readonly logMessageCheckers: LogMessageCheckers;
+  /**
+   * The transition table's shadow check (src/session/machine/shadow.ts):
+   * every gate call and every note is judged against the table and recorded.
+   * It observes only; nothing it records changes a state or an answer.
+   */
+  protected readonly stateShadow: StateShadow;
+
+  /**
    * Constructor with full dependency injection
    */
   constructor(
@@ -491,7 +573,22 @@ export abstract class SessionManagerCore extends EventEmitter {
       justMyCode: true
     };
 
+    this.stateShadow = new StateShadow({
+      logger: () => this.logger,
+      rootOf: (session) => this.rootOf(session as ManagedSession),
+      descendantsOf: (session) => this.descendantsDeepestFirst(session.id).length
+    });
+
     this.fileSystem.ensureDirSync(this.logDirBase);
+    this.logMessageCheckers = new LogMessageCheckers({
+      logger: this.logger,
+      // The run is the tree's: it lasts while the root or any descendant is being debugged.
+      watch: (sessionId, listener) => this.onSubtreeStateChange(sessionId, listener),
+      runEnded: (sessionId) => {
+        const session = this.sessionStore.get(sessionId);
+        return !session || [session, ...this.descendantsDeepestFirst(sessionId)].every((s) => isTerminalSessionState(s.state));
+      }
+    });
     this.logger.info(`[SessionManager] Initialized. Session logs will be stored in: ${this.logDirBase}`);
   }
 
@@ -740,6 +837,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       return report.released || report.releasedSessionIds?.includes(sessionId) ? 'released' : 'ended';
     };
     for (const sessionId of report.closedSessionIds) {
+      const outcome = outcomeOf(sessionId);
       this.recordIdleExpiry({
         sessionId,
         rootId: root.id,
@@ -747,7 +845,9 @@ export abstract class SessionManagerCore extends EventEmitter {
         closedAt: now,
         idleMs,
         windowMs,
-        outcome: outcomeOf(sessionId)
+        outcome,
+        // The connection is said to be closed only when the stop succeeded (issue #1325).
+        ...(outcome === 'unconfirmed' && report.stopFailed !== undefined ? { stopFailed: report.stopFailed } : {})
       });
     }
     const others = report.closedSessionIds.length - 1;
@@ -820,7 +920,23 @@ export abstract class SessionManagerCore extends EventEmitter {
     return this.sessionStore.getOrThrow(sessionId);
   }
 
-  protected _updateSessionState(session: ManagedSession, newState: SessionState): void {
+  /**
+   * The one gate for a session's public state. `write` names the site and the
+   * event of the transition (src/session/machine/transition-table.ts). The
+   * gate writes as it always has. The shadow takes the facts its guards read
+   * just before the write (the listeners the write runs may change the
+   * session), and judges after all of it; it observes and refuses nothing
+   * (src/session/machine/shadow.ts). A write the gate itself refuses (its
+   * PAUSED-needs-a-stop invariant) is never judged.
+   */
+  protected _updateSessionState(session: ManagedSession, newState: SessionState, write: StateWrite | TestSetupWrite): void {
+    const from = session.state;
+    const boundary = this.stateShadow.begin(session, write);
+    this.writeSessionState(session, newState);
+    this.stateShadow.check(session, from, newState, write, boundary);
+  }
+
+  private writeSessionState(session: ManagedSession, newState: SessionState): void {
     if (newState === SessionState.PAUSED && !session.lastStop) {
       throw new Error(
         `Invariant violation: session ${session.id} cannot enter PAUSED without lastStop`
@@ -875,6 +991,87 @@ export abstract class SessionManagerCore extends EventEmitter {
       seen.add(current.id);
       current.descendantStops = (current.descendantStops ?? 0) + 1;
       current = current.parentSessionId ? this.sessionStore.get(current.parentSessionId) : undefined;
+    }
+  }
+
+  /**
+   * Record a confirmed or unconfirmed child-release outcome on `parent` and
+   * every ancestor (issues #1150, #1221): a root's `childrenReleased` and
+   * unconfirmed-release disclosure speak for its whole subtree, grandchildren
+   * included, while a child session's own answer speaks for its subtree.
+   */
+  private recordChildReleaseOnLineage(
+    parent: ManagedSession,
+    cause: ChildReleaseCause,
+    cap: number | undefined,
+    confirmed: boolean
+  ): void {
+    const seen = new Set<string>();
+    let current: ManagedSession | undefined = parent;
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (confirmed) {
+        current.releasedChildReports = (current.releasedChildReports ?? 0) + 1;
+        current.releasedChildCauses = {
+          ...current.releasedChildCauses,
+          [cause]: (current.releasedChildCauses?.[cause] ?? 0) + 1
+        };
+        if (cap !== undefined && cap > 0) {
+          current.releasedChildCap = cap;
+        }
+      } else {
+        current.unconfirmedChildReleases = (current.unconfirmedChildReleases ?? 0) + 1;
+      }
+      current = current.parentSessionId ? this.sessionStore.get(current.parentSessionId) : undefined;
+    }
+  }
+
+  /**
+   * Wait for any in-flight CHILD_RELEASE_COMMAND round-trips on `sessionId`'s
+   * run (issue #1221), bounded to at most 1,500 ms, never past the caller's
+   * remaining deadline, and cancelled immediately when `options.signal` aborts.
+   */
+  protected async settleInFlightChildReleases(
+    sessionId: string,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<void> {
+    const CHILD_RELEASE_SETTLE_MAX_MS = 1_500;
+    const session = this.sessionStore.get(sessionId);
+    const inFlight = session?.run.inFlightChildReleases;
+    if (!inFlight || inFlight.size === 0 || options?.signal?.aborted) {
+      return;
+    }
+    const budgetMs = options?.timeoutMs !== undefined
+      ? Math.min(CHILD_RELEASE_SETTLE_MAX_MS, Math.max(0, options.timeoutMs))
+      : CHILD_RELEASE_SETTLE_MAX_MS;
+    if (budgetMs <= 0) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const signal = options?.signal;
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled([...inFlight]),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, budgetMs);
+          if (signal) {
+            if (signal.aborted) {
+              resolve();
+              return;
+            }
+            onAbort = () => resolve();
+            signal.addEventListener('abort', onAbort, { once: true });
+          }
+        })
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
     }
   }
 
@@ -972,13 +1169,33 @@ export abstract class SessionManagerCore extends EventEmitter {
   }
 
   /**
+   * An attach root's close outcome (issue #1325): the release this close
+   * sent, when it sent one; but an unconfirmed release whose worker then
+   * detached by itself (the request never reached it, or it was already
+   * shutting down) answers from that detach, when it was acknowledged or
+   * reported the program's exit.
+   */
+  private fateOfClose(release: TargetRelease | undefined, proxy: IProxyManager | undefined): BorrowedProgramFate {
+    if (!release) {
+      return this.borrowedProgramFate(proxy);
+    }
+    if (release.fate === 'unconfirmed') {
+      const own = this.borrowedProgramFate(proxy);
+      if (own.released || own.processEnded) {
+        return own;
+      }
+    }
+    return fateOfRelease(release);
+  }
+
+  /**
    * What became of a borrowed program when its session closed (issue
    * #1148), from the worker's report of the detaching disconnect: released
    * when the adapter acknowledged it, ended when the adapter reported the
    * program's exit, otherwise not confirmed, with why. No proxy means the
    * program was already gone from this session: nothing is claimed.
    */
-  private borrowedProgramFate(proxy: IProxyManager | undefined): { released: boolean; processEnded: boolean; unconfirmed?: string } {
+  private borrowedProgramFate(proxy: IProxyManager | undefined): BorrowedProgramFate {
     if (!proxy) {
       return { released: false, processEnded: false };
     }
@@ -1002,25 +1219,46 @@ export abstract class SessionManagerCore extends EventEmitter {
   /**
    * Close a session and its subtree, and say what the close did (issue
    * #1081): the descendants it took with it, deepest first; for a child,
-   * whether its process was ended (the policy's `closeChild` pin: debugpy
-   * terminates it) or released; for an attach root, that every descendant was
+   * whether its process was ended (a launched tree's child, by the policy's
+   * `closeChild` pin: debugpy terminates it) or released (a child of an
+   * attached tree, whatever its adapter, issue #1343, or one whose adapter
+   * can only release it); for an attach root, that every descendant was
    * detached with its target kept running, as the root's own target is.
+   *
+   * `releaseBeforeStop` (close_debug_session, issue #1325): an attach root's
+   * target is released with the request and bound detach_from_process uses
+   * before the worker is stopped. Without it (the server's exit, the idle
+   * policy) the worker's own close-time detach releases it, under its 1 s cap.
+   * `releaseSent` (issue #1325): the confirmed release a detach this close
+   * joined already sent, and what it observed (AttachController hands on no
+   * unconfirmed one). Nothing is sent; the outcome is read from it as from a
+   * release of this close's own, whether or not the detach's cleanup
+   * succeeded, and the worker the detach left, if any, is stopped.
+   * close_debug_session comes through AttachController.closeSession, which
+   * makes it the session's one ending in flight; this method itself does not
+   * serialize overlapping closes.
    */
-  async closeSessionReporting(sessionId: string, options: { terminateDebuggee?: boolean } = {}): Promise<CloseSessionOutcome> {
+  async closeSessionReporting(
+    sessionId: string,
+    options: { terminateDebuggee?: boolean; releaseBeforeStop?: boolean; releaseSent?: TargetRelease } = {}
+  ): Promise<CloseSessionOutcome> {
     const session = this.sessionStore.get(sessionId);
     if (!session) {
       this.logger.warn(`[SESSION_CLOSE_FAIL] Session not found: ${sessionId}`);
       return { closed: false, closedSessionIds: [] };
     }
-    // An attach root's close preserves its external targets, descendants
-    // included: their connections are closed without ending them.
-    const releaseDescendants = !options.terminateDebuggee && !session.parentSessionId && borrowsProgram(session);
+    // A close of any session of an attached tree preserves its external
+    // targets, descendants included: their connections are closed without
+    // ending them. How the tree was started is its run record's, which a
+    // child shares with its root (issue #1343): a child of an attached tree
+    // is a process this server did not start either.
+    const preserveTargets = !options.terminateDebuggee && borrowsProgram(session);
     const closedSessionIds: string[] = [];
     const releasedSessionIds: string[] = [];
     const finishClose = this.beginSubtreeClose(sessionId);
     try {
       for (const descendant of this.descendantsDeepestFirst(sessionId)) {
-        const releaseChild = this.shouldReleaseDescendant(descendant, releaseDescendants);
+        const releaseChild = this.shouldReleaseDescendant(descendant, preserveTargets);
         // Capture each outcome at its own close, not before the cascade: a
         // later child can end naturally while an earlier close is awaited.
         const released = releaseChild || descendant.programEndExplanation?.data?.released === true;
@@ -1035,9 +1273,15 @@ export abstract class SessionManagerCore extends EventEmitter {
       // Read the named session's outcome after its descendants close, but
       // before a terminating disconnect can clear its connection. A retained
       // released child still runs on when only its row is being removed.
-      const childEnd = session.parentSessionId && session.proxyManager ? this.childCloseSemantics(session) : undefined;
+      // A child of an attached tree is released whatever its adapter can do
+      // to it (issue #1343); a launched tree's child gets its adapter's
+      // close semantics. `released` is a child's: a root's outcome is read
+      // from its release below.
+      const childEnd = session.parentSessionId && session.proxyManager
+        ? preserveTargets ? 'release' : this.childCloseSemantics(session)
+        : undefined;
       const alreadyReleased = session.parentSessionId && session.programEndExplanation?.data?.released === true;
-      const released = childEnd === 'release' || releaseDescendants || alreadyReleased;
+      const released = childEnd === 'release' || alreadyReleased;
       // An explicit terminating detach ends every child before the root's
       // disconnect can tear down their shared adapter/worker connection.
       if (options.terminateDebuggee && session.proxyManager) {
@@ -1048,15 +1292,38 @@ export abstract class SessionManagerCore extends EventEmitter {
         }
       }
       // A borrowed program (issue #1148): what this close did to it is what
-      // the worker saw the adapter do with the detaching disconnect, read
-      // once the worker has gone. A root with no live program has nothing
-      // for this close to release; a child answers from its own semantics.
+      // the worker saw the adapter do with the detaching disconnect. A root
+      // with no live program has nothing for this close to release; a child
+      // answers from its own semantics.
       const borrowedRoot =
-        !session.parentSessionId && releaseDescendants && session.proxyManager?.isRunning() ? session.proxyManager : undefined;
-      const closed = await this.closeSingleSession(sessionId, { releaseChild: childEnd === 'release' });
-      const fate = session.parentSessionId
-        ? { released: released === true, processEnded: childEnd === 'terminate' }
-        : this.borrowedProgramFate(borrowedRoot);
+        !session.parentSessionId && preserveTargets && session.proxyManager?.isRunning() ? session.proxyManager : undefined;
+      // close_debug_session releases an attached target the way
+      // detach_from_process does, with the same request and bound, before
+      // the worker is stopped (issue #1325): the worker's own close-time
+      // detach gives the adapter 1 s and then closes the connection, and an
+      // adapter that belongs to the target and answers only once the target
+      // is free ends itself when its client leaves first. From the moment
+      // the attach has put the session in RUNNING or PAUSED: that can be
+      // before attach_to_process returns (it may still be verifying threads
+      // or re-sending breakpoints, and can answer before this close does,
+      // successfully or not), and the release goes out all the same, because
+      // what the port depends on is the live connection, not the call. Before
+      // that (INITIALIZING: the handshake is not done) the worker's own detach
+      // runs. A close that joined a detach whose release was confirmed sends
+      // none: that detach's release is this close's.
+      const release = options.releaseSent ?? (options.releaseBeforeStop && borrowedRoot &&
+        (session.state === SessionState.RUNNING || session.state === SessionState.PAUSED)
+        ? await releaseAttachedTarget(borrowedRoot, this.logger)
+        : undefined);
+      const { closed, stopFailed } = await this.closeSingleSessionReporting(sessionId, { releaseChild: childEnd === 'release' });
+      // A child's fate is its adapter's close semantics only when its stop
+      // succeeded (issue #1325): a stop that failed may have forwarded
+      // nothing, and the answer carries that failure alone.
+      const fate: BorrowedProgramFate = session.parentSessionId
+        ? stopFailed === undefined
+          ? { released: released === true, processEnded: childEnd === 'terminate' }
+          : { released: false, processEnded: false }
+        : this.fateOfClose(release, borrowedRoot);
       if (closed) {
         closedSessionIds.push(sessionId);
         if (fate.released) {
@@ -1070,7 +1337,11 @@ export abstract class SessionManagerCore extends EventEmitter {
         ...(childrenClosed > 0 ? { childrenClosed } : {}),
         ...(closed && fate.processEnded ? { processEnded: true as const } : {}),
         ...(closed && fate.released ? { released: true as const } : {}),
-        ...(closed && fate.unconfirmed !== undefined ? { releaseUnconfirmed: fate.unconfirmed } : {})
+        ...(closed && fate.unconfirmed !== undefined ? { releaseUnconfirmed: fate.unconfirmed } : {}),
+        ...(closed && stopFailed !== undefined ? { stopFailed } : {}),
+        // A child shares its root's run: only the root reports its attach's footprint.
+        ...(!session.parentSessionId && session.run.attachFootprint
+          ? { attachFootprint: session.run.attachFootprint } : {})
       };
     } finally {
       finishClose();
@@ -1111,8 +1382,9 @@ export abstract class SessionManagerCore extends EventEmitter {
         note: 'Released: detached with its parent; the process runs on undebugged.',
         data: { released: true }
       };
-      this._updateSessionState(descendant, SessionState.STOPPED);
+      this._updateSessionState(descendant, SessionState.STOPPED, { site: 'releaseDescendants', event: 'release' });
       this.sessionStore.update(descendant.id, { sessionLifecycle: SessionLifecycleState.TERMINATED });
+      this.stateShadow.lifecycle(descendant, SessionLifecycleState.TERMINATED, 'releaseDescendants');
       released += 1;
     }
     return released;
@@ -1171,14 +1443,28 @@ export abstract class SessionManagerCore extends EventEmitter {
    * waiters.
    */
   protected async closeSingleSession(sessionId: string, options: { releaseChild?: boolean } = {}): Promise<boolean> {
+    return (await this.closeSingleSessionReporting(sessionId, options)).closed;
+  }
+
+  /**
+   * closeSingleSession, with whether stopping the session's proxy failed and
+   * why (issue #1325): the row is removed either way, and a close answer
+   * that says the connection to the adapter was closed may say so only when
+   * the stop succeeded.
+   */
+  private async closeSingleSessionReporting(
+    sessionId: string,
+    options: { releaseChild?: boolean } = {}
+  ): Promise<{ closed: boolean; stopFailed?: string }> {
     const session = this.sessionStore.get(sessionId);
     if (!session) {
       this.logger.warn(`[SESSION_CLOSE_FAIL] Session not found: ${sessionId}`);
-      return false;
+      return { closed: false };
     }
     this.logger.info(`Closing debug session: ${sessionId}. Active proxy: ${session.proxyManager ? 'yes' : 'no'}`);
     clearPauseIntent(session);
-    
+    let stopFailed: string | undefined;
+
     if (session.proxyManager) {
       session.lastProxyPid = session.proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       // Always cleanup listeners first
@@ -1195,6 +1481,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         await (options.releaseChild && isChildProxyView(proxy) ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
+        stopFailed = message;
         this.logger.error(`[SessionManager] Error stopping proxy for session ${sessionId}:`, message);
       } finally {
         session.proxyManager = undefined;
@@ -1222,12 +1509,16 @@ export abstract class SessionManagerCore extends EventEmitter {
       session.pendingProxyStop = undefined;
     }
 
-    this._updateSessionState(session, SessionState.STOPPED);
+    // The run's logpoint checkers end before the close answers (issue #1334).
+    await this.logMessageCheckers.closeSession(sessionId);
+
+    this._updateSessionState(session, SessionState.STOPPED, { site: 'closeSingleSession', event: 'close' });
 
     // Also update session lifecycle to TERMINATED
     this.sessionStore.update(sessionId, {
       sessionLifecycle: SessionLifecycleState.TERMINATED
     });
+    this.stateShadow.lifecycle(session, SessionLifecycleState.TERMINATED, 'closeSingleSession');
 
     this.logger.info(`Session ${sessionId} marked as STOPPED/TERMINATED.`);
     this.sessionStore.remove(sessionId);
@@ -1238,8 +1529,15 @@ export abstract class SessionManagerCore extends EventEmitter {
     // and a wait on an ancestor's tree sees one descendant fewer (issue #1081).
     this.notifySessionStateListeners(sessionId);
     this.sessionStateListeners.delete(sessionId);
+    const treeRootId = session.parentSessionId ? this.rootOf(session).id : undefined;
     this.notifySubtreeListeners(session);
     this.subtreeListeners.delete(sessionId);
+    if (treeRootId !== undefined) {
+      // The last live descendant of a root that has ended ends the tree's run
+      // with this removal (the notification above): its checker stops before
+      // this close answers, as a root's close waits for its own (issue #1334).
+      await this.logMessageCheckers.settled(treeRootId);
+    }
     if (session.parentSessionId) {
       // A child's view reports the shared worker's pid, which legitimately
       // lives on (issue #1081); the leak probe is the root's. Its end may
@@ -1248,7 +1546,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     } else {
       this.verifyProxyReaped(sessionId, session.lastProxyPid);
     }
-    return true;
+    return stopFailed === undefined ? { closed: true } : { closed: true, stopFailed };
   }
 
   /**
@@ -1347,6 +1645,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
       await this.closeSession(session.id);
     }
+    // Any logpoint checker still stopping (a run that ended just now) is awaited too (issue #1334).
+    await this.logMessageCheckers.closeAll();
     this.logger.info('All debug sessions closed');
   }
 
@@ -1480,6 +1780,37 @@ export abstract class SessionManagerCore extends EventEmitter {
   }
 
   /**
+   * The logpoint checker for `session`'s current run (issue #1334): its
+   * root's, with the child's report for an adopted child, and whether that
+   * run still lasts. Undefined only for a root that has no run because it has
+   * not started or its run is over: its next launch checks its logpoints and
+   * says so in its answer. Every other session gets a handle — one with no
+   * checker behind it when there is none to ask, which answers why, so the
+   * policy's verdict is "not checked" with the reason and never nothing.
+   */
+  protected logpointCheckerOf(session: ManagedSession): { checker: LogMessageChecker; isCurrent: () => boolean } | undefined {
+    const root = this.rootOf(session);
+    const isChild = session.parentSessionId !== undefined;
+    const checkers = this.logMessageCheckers;
+    const generation = checkers.currentGeneration(root.id);
+    if (generation === undefined) {
+      if (!isChild && (session.state === SessionState.CREATED || isTerminalSessionState(session.state))) {
+        return undefined;
+      }
+      return {
+        checker: unavailableChecker(checkers.endedBecause(root.id) ?? 'no run of this session is under way to check it on'),
+        isCurrent: () => checkers.currentGeneration(root.id) === undefined
+      };
+    }
+    const isCurrent = (): boolean => checkers.currentGeneration(root.id) === generation;
+    if (isChild && session.childReport === undefined) {
+      return { checker: unavailableChecker("the child's report was not kept, so the interpreter it runs on is not known"), isCurrent };
+    }
+    const checker = checkers.checkerFor(root.id, isChild ? session.childReport : undefined);
+    return { checker: checker ?? unavailableChecker('the run ended while it was being checked'), isCurrent };
+  }
+
+  /**
    * A child the worker reported on `parent`'s connection. Under the per-tree
    * cap it becomes a session of its own: the parent's language and
    * breakpoints, a proxy view over the same worker, wired like a root. The
@@ -1493,30 +1824,38 @@ export abstract class SessionManagerCore extends EventEmitter {
     parentProxy: IProxyManager,
     reported: ChildReportedEvent
   ): Promise<void> {
-    const release = (reason: string, cause: ChildReleaseCause | undefined): void => {
-      if (cause) {
-        // The run's count of children that run undebugged (issue #1081): the
-        // parent's next answers carry it as `childrenReleased`, with the cause
-        // beside it so they can say what the number means (issue #1137). A
-        // release with no cause is one nobody is told about: the tree was
-        // being closed anyway.
-        parent.releasedChildReports = (parent.releasedChildReports ?? 0) + 1;
-        parent.releasedChildCauses = {
-          ...parent.releasedChildCauses,
-          [cause]: (parent.releasedChildCauses?.[cause] ?? 0) + 1
-        };
-      }
-      parentProxy
-        .sendDapRequest(CHILD_RELEASE_COMMAND, { reportId: reported.reportId, reason }, { timeoutMs: 5000 })
+    let releaseCap: number | undefined;
+    const release = (reason: string, cause: ChildReleaseCause | undefined): Promise<void> => {
+      const inFlightSet = (parent.run.inFlightChildReleases ??= new Set());
+      const op = parentProxy
+        .sendDapRequest<DebugProtocol.Response & { body?: { released?: boolean; closed?: boolean } }>(
+          CHILD_RELEASE_COMMAND,
+          { reportId: reported.reportId, reason },
+          { timeoutMs: 5000 }
+        )
+        .then((resp) => {
+          if (!cause || resp?.body?.closed === true || this.isSubtreeClosing(parent)) {
+            return;
+          }
+          const confirmed = resp?.body?.released !== false;
+          this.recordChildReleaseOnLineage(parent, cause, releaseCap, confirmed);
+        })
         .catch((err) => {
           this.logger.warn(
             `[SessionManager] Releasing reported child ${reported.name} of session ${parent.id} failed: ${err instanceof Error ? err.message : String(err)}`
           );
+          if (cause && !this.isSubtreeClosing(parent)) {
+            this.recordChildReleaseOnLineage(parent, cause, releaseCap, false);
+          }
         });
+      inFlightSet.add(op);
+      return op.finally(() => {
+        inFlightSet.delete(op);
+      });
     };
 
     if (this.sessionStore.get(parent.id) !== parent || parent.proxyManager !== parentProxy || this.isSubtreeClosing(parent)) {
-      release('the parent session is closing or its connection has ended', undefined);
+      await release('the parent session is closing or its connection has ended', undefined);
       return;
     }
 
@@ -1529,13 +1868,13 @@ export abstract class SessionManagerCore extends EventEmitter {
         : `the tree of session ${root.id} is at its child-session cap (${cap})`;
       this.logger.info(`[SessionManager] Releasing reported child ${reported.name} of session ${parent.id}: ${reason}`);
       if (cap > 0) {
-        parent.releasedChildCap = cap;
+        releaseCap = cap;
       }
-      release(reason, cap === 0 ? 'adoption-off' : 'cap');
+      await release(reason, cap === 0 ? 'adoption-off' : 'cap');
       return;
     }
     if (!parentProxy.createChildView) {
-      release('this session cannot host child sessions', 'unsupported');
+      await release('this session cannot host child sessions', 'unsupported');
       return;
     }
 
@@ -1558,12 +1897,15 @@ export abstract class SessionManagerCore extends EventEmitter {
       // attach), where two of those facts used to be copied at this point
       // and the rest were left empty.
       child.run = parent.run;
+      child.childReport = { targetId: reported.targetId, configuration: reported.configuration };
       // The parent's current breakpoint set, re-sent to the child before it
       // runs (the hold before configurationDone is where they bind); from then
-      // on each session's set is its own.
+      // on each session's set is its own. The parent's logpoint check does
+      // not travel with it: the child's own, below, decides (issue #1334).
       for (const bp of parent.breakpoints.values()) {
         const copy = { ...bp };
         resetBinding(copy);
+        clearLogMessageCheck(copy);
         child.breakpoints.set(copy.id, copy);
       }
       for (const bp of parent.functionBreakpoints?.values() ?? []) {
@@ -1575,22 +1917,38 @@ export abstract class SessionManagerCore extends EventEmitter {
       const view = parentProxy.createChildView(child.id);
       child.proxyManager = view;
       this.setupProxyEventHandlers(child, view, { stopOnEntry: false });
-      this._updateSessionState(child, SessionState.RUNNING);
+      this._updateSessionState(child, SessionState.RUNNING, { site: 'adoptReportedChild', event: 'adopt' });
       this.logger.info(
         `[SessionManager] Adopting child ${reported.name} (${reported.targetId}) of session ${parent.id} as session ${child.id}`
       );
 
+      // The child's logpoints, checked for its own process before it runs
+      // (issue #1334): a check that cannot establish the child's interpreter
+      // leaves each message as written, and no failure of it fails the adoption.
+      const adopted = child;
+      const childLogpoints = [...adopted.breakpoints.values()].filter((bp) => bp.logMessage !== undefined);
+      let childPolicy: AdapterPolicy | undefined;
+      try {
+        childPolicy = childLogpoints.length > 0 ? this.sessionStore.selectPolicy(adopted.language) : undefined;
+      } catch {
+        childPolicy = undefined;
+      }
+      // A child always gets a handle (logpointCheckerOf): with no checker to ask, it answers why.
+      const checking = childPolicy?.validateLogMessage ? this.logpointCheckerOf(adopted) : undefined;
+      if (checking) {
+        await checkLogpoints(
+          childPolicy,
+          childLogpoints,
+          checking.checker,
+          checking.isCurrent,
+          (bp) => adopted.breakpoints.get(bp.id) === bp
+        ).catch(() => undefined);
+      }
+
       await view.adopt(
         {
           reportId: reported.reportId,
-          breakpoints: Array.from(child.breakpoints.values()).map((bp) => ({
-            id: bp.id,
-            file: bp.file,
-            line: bp.line,
-            condition: bp.condition,
-            logMessage: bp.logMessage,
-            suspendPolicy: bp.suspendPolicy
-          })),
+          breakpoints: Array.from(child.breakpoints.values()).map(toInitialBreakpoint),
           functionBreakpoints: Array.from(child.functionBreakpoints.values()).map((bp) => ({
             name: bp.functionName,
             condition: bp.condition
@@ -1606,13 +1964,15 @@ export abstract class SessionManagerCore extends EventEmitter {
       this.logger.warn(
         `[SessionManager] Adopting child ${reported.name} of session ${parent.id} failed: ${message}`
       );
-      release(`adoption failed: ${message}`, this.isSubtreeClosing(parent) ? undefined : 'adoption-failed');
+      const closing = this.isSubtreeClosing(parent) || (child ? this.isSubtreeClosing(child) : false);
+      const releasePromise = release(`adoption failed: ${message}`, closing ? undefined : 'adoption-failed');
       if (child && this.sessionStore.get(child.id) === child && !this.isSubtreeClosing(child)) {
         // Use the normal subtree teardown: a grandchild may already have
         // been reported, and removing the last child must reap a root whose
         // worker stop was deferred while this adoption was pending.
         await this.closeSession(child.id);
       }
+      await releasePromise;
     }
   }
 
@@ -1771,6 +2131,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     session.liveUpdateState = undefined;
     session.programEndExplanation = undefined;
     session.releasedChildReports = undefined;
+    session.unconfirmedChildReleases = undefined;
     session.releasedChildCauses = undefined;
     session.releasedChildCap = undefined;
     session.descendantStops = undefined;
@@ -1801,7 +2162,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         'console',
         `[mcp-debugger] Warning: ${note}\n`,
         undefined,
-        redacted ? { redacted: true } : undefined
+        { ...(redacted ? { redacted: true } : {}), categoryOmitted: true }
       );
       if (noteEntry) {
         this.emit('output-captured', sessionId, noteEntry);
@@ -1978,6 +2339,9 @@ export abstract class SessionManagerCore extends EventEmitter {
           `[SessionManager ${sessionId}] Stop-reason normalization failed; keeping raw reason '${rawReason}': ${err instanceof Error ? err.message : String(err)}`
         );
       }
+      if (BREAKPOINT_STOP_REASONS.has(reason)) {
+        session.run.breakpointStopOccurred = true;
+      }
       clearPauseIntent(session);
       this.logger.debug(`[SessionManager] handleStopped: session=${sessionId} currentState=${session.state} reason=${reason} threadId=${threadId}`);
       this.logger.info(`[ProxyManager ${sessionId}] Stopped event: thread=${threadId}, reason=${reason}`);
@@ -2029,7 +2393,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           ...(body?.text ? { text: body.text } : {})
         };
         session.lastStop = autoContinuedStop;
-        this._updateSessionState(session, SessionState.PAUSED);
+        this._updateSessionState(session, SessionState.PAUSED, { site: 'settleStop.hidden', event: 'stop-hidden' });
         // Erase the transient stop however the continue settles. The identity
         // check is what keeps it safe: a newer user-visible stop that raced
         // the continue replaced the record and must survive, and a continue
@@ -2100,7 +2464,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           session.inFlightStep = undefined;
         }
         this.countStopOnAncestors(session);
-        this._updateSessionState(session, SessionState.PAUSED);
+        this._updateSessionState(session, SessionState.PAUSED, { site: 'settleStop.shown', event: 'stop-shown' });
 
         // Best-effort exceptionInfo enrichment (issue #243): fire-and-forget
         // after the synchronous PAUSED transition (step/continue barriers rely
@@ -2219,6 +2583,8 @@ export abstract class SessionManagerCore extends EventEmitter {
         this.logger.debug(
           `[SessionManager] Ignoring continued event for session ${sessionId} because state is already PAUSED`
         );
+        // No state is written; the table's stale-continued row is recorded.
+        this.stateShadow.note(session, { site: 'handleContinued', event: 'continued' });
         return;
       }
 
@@ -2227,7 +2593,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       // one for every resume, its own source-map pauses during module
       // loading included, and clearing the intent on those let the real
       // pause stop be auto-continued as an entry stop.
-      this._updateSessionState(session, SessionState.RUNNING);
+      this._updateSessionState(session, SessionState.RUNNING, { site: 'handleContinued', event: 'continued' });
     };
     proxyManager.on('continued', handleContinued);
     handlers.set('continued', handleContinued);
@@ -2266,6 +2632,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           }
           fnTarget.verified = eventBp.verified;
           fnTarget.verifiedBy = fnTarget.verified ? 'adapter' : undefined;
+          recordTreeVerifiedBreakpoint(session, fnTarget);
           if (fnTarget.verified) {
             if (typeof eventBp.line === 'number') {
               fnTarget.boundLine = eventBp.line;
@@ -2363,6 +2730,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
       target.verified = eventBp.verified;
       target.verifiedBy = target.verified ? 'adapter' : undefined;
+      recordTreeVerifiedBreakpoint(session, target);
       // Where it bound: the request stays the request; a different file is
       // reported as boundFile/boundLine, a same-file move lands in `line`.
       applyBoundLocation(target, eventBp.source?.path, eventBp.line);
@@ -2417,7 +2785,7 @@ export abstract class SessionManagerCore extends EventEmitter {
 
       this.noteUnboundFunctionBreakpoints(session, outputBuffer);
       this.recordProgramEndExplanation(session, outputBuffer);
-      this._updateSessionState(session, SessionState.STOPPED);
+      this._updateSessionState(session, SessionState.STOPPED, { site: 'handleTerminated', event: 'terminated' });
 
       // Clean up listeners since proxy is gone
       this.cleanupProxyEventHandlers(session, proxyManager);
@@ -2448,7 +2816,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
       this.noteUnboundFunctionBreakpoints(session, outputBuffer);
       this.recordProgramEndExplanation(session, outputBuffer);
-      this._updateSessionState(session, SessionState.STOPPED);
+      this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExited', event: 'exited' });
 
       // Clean up listeners since proxy is gone
       this.cleanupProxyEventHandlers(session, proxyManager);
@@ -2471,7 +2839,11 @@ export abstract class SessionManagerCore extends EventEmitter {
       // status. Preserve that observed pause; only project RUNNING when no
       // stop has already established the stronger state.
       if (!effectiveLaunchArgs.stopOnEntry && session.state !== SessionState.PAUSED) {
-        this._updateSessionState(session, SessionState.RUNNING);
+        this._updateSessionState(session, SessionState.RUNNING, {
+          site: 'handleAdapterConfigured',
+          event: 'adapter-configured',
+          facts: { stopOnEntry: Boolean(effectiveLaunchArgs.stopOnEntry) }
+        });
       }
     };
     proxyManager.on('adapter-configured', handleAdapterConfigured);
@@ -2599,6 +2971,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         }
         target.verified = result.verified;
         target.verifiedBy = target.verified ? 'adapter' : undefined;
+        recordTreeVerifiedBreakpoint(session, target);
         if (typeof result.id === 'number') {
           target.adapterId = result.id;
         }
@@ -2650,11 +3023,13 @@ export abstract class SessionManagerCore extends EventEmitter {
         }
         if (mirrorsToChild) {
           target.verified = target.verified || result.verified;
+          recordTreeVerifiedBreakpoint(session, target);
           settleStoredMessage(target);
           continue;
         }
         target.verified = result.verified;
         target.verifiedBy = target.verified ? 'adapter' : undefined;
+        recordTreeVerifiedBreakpoint(session, target);
         if (typeof result.adapterId === 'number') {
           target.adapterId = result.adapterId;
         }
@@ -2706,7 +3081,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       session.lastProxyError = stderrLine && !quotesAdapterStderrLine(error.message, stderrLine)
         ? `${error.message}; adapter stderr: "${stderrLine}"`
         : error.message;
-      this._updateSessionState(session, SessionState.ERROR);
+      this._updateSessionState(session, SessionState.ERROR, { site: 'handleError', event: 'error' });
       this.recordProxyFailure(session, error);
 
       // Clean up listeners since proxy is in error state
@@ -2731,6 +3106,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const stderrLine = lastAdapterStderrLine(proxyManager.getAdapterStderrTail?.());
       session.lastProxyExit = { code, signal, expected, ...(stderrLine ? { stderrLine } : {}) };
       const stateBeforeExit = session.state;
+      const exitFacts = { exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
       if (!isTerminalSessionState(session.state)) {
         if (expected === true) {
           // Orderly debuggee termination (issue #258): the worker saw a
@@ -2740,23 +3116,28 @@ export abstract class SessionManagerCore extends EventEmitter {
           if (typeof code === 'number' && session.exitCode === undefined) {
             session.exitCode = code;
           }
-          this._updateSessionState(session, SessionState.STOPPED);
+          this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExit.expected', event: 'worker-exit', facts: exitFacts });
         } else if (expected === false) {
           // The adapter died or dropped the socket with no preceding
           // terminal DAP event. Only a clean code 0 counts as normal.
           this._updateSessionState(
             session,
-            code === 0 ? SessionState.STOPPED : SessionState.ERROR
+            code === 0 ? SessionState.STOPPED : SessionState.ERROR,
+            { site: 'handleExit.unexpected', event: 'worker-exit', facts: exitFacts }
           );
         } else {
           // Legacy path (real proxy-process exit): clean exit is code 0 or
           // null with no signal; anything else is an infrastructure error.
           if (code === 0 || (code === null && !signal)) {
-            this._updateSessionState(session, SessionState.STOPPED);
+            this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExit.clean', event: 'worker-exit', facts: exitFacts });
           } else {
-            this._updateSessionState(session, SessionState.ERROR);
+            this._updateSessionState(session, SessionState.ERROR, { site: 'handleExit.crashed', event: 'worker-exit', facts: exitFacts });
           }
         }
+      } else {
+        // Already ended or failed: no state is written, and the exit is
+        // evidence for the ending the table records.
+        this.stateShadow.note(session, { site: 'handleExit.ended', event: 'worker-exit', facts: exitFacts });
       }
 
       if (stateBeforeExit !== SessionState.ERROR && session.state === SessionState.ERROR) {
@@ -2833,7 +3214,10 @@ export abstract class SessionManagerCore extends EventEmitter {
         category,
         text,
         undefined,
-        redacted ? { redacted: true } : undefined
+        {
+          ...(redacted ? { redacted: true } : {}),
+          ...(body.category === undefined ? { categoryOmitted: true } : {})
+        }
       );
       if (entry) {
         this.emit('output-captured', sessionId, entry);
@@ -2943,7 +3327,9 @@ export abstract class SessionManagerCore extends EventEmitter {
       // restart may already have installed a fresh session.outputBuffer.
       const entry = (outputBuffer ?? session.outputBuffer)?.push(
         'console',
-        `[mcp-debugger] Warning: function breakpoint(s) never bound during this run: ${names}. The program never stopped there — check the symbol name(s).\n`
+        `[mcp-debugger] Warning: function breakpoint(s) never bound during this run: ${names}. The program never stopped there — check the symbol name(s).\n`,
+        undefined,
+        { categoryOmitted: true }
       );
       if (entry) {
         this.emit('output-captured', session.id, entry);

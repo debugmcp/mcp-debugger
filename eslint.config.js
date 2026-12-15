@@ -1,6 +1,31 @@
 import js from "@eslint/js";
 import globals from "globals";
 import tseslint from "typescript-eslint";
+import { fileURLToPath } from "url";
+import structure from "./scripts/eslint-plugin-structure.mjs";
+
+const repoRoot = fileURLToPath(new URL(".", import.meta.url));
+
+// The files the language-branch rule does not cover, listed one by one: the adapter policies,
+// the registry, and the module the LLDB policies share. Engine differences belong there. A file
+// becomes exempt only by being listed here, never by its name; `npm run structure:check` reads
+// this list (it is the one copy) and fails on any other source file of the TypeScript program
+// under src/ or packages/shared/src/ that lint does not cover with the rule.
+export const languageBranchExempt = [
+  "packages/shared/src/interfaces/adapter-policy-cobol.ts",
+  "packages/shared/src/interfaces/adapter-policy-cpp.ts",
+  "packages/shared/src/interfaces/adapter-policy-dart.ts",
+  "packages/shared/src/interfaces/adapter-policy-dotnet.ts",
+  "packages/shared/src/interfaces/adapter-policy-go.ts",
+  "packages/shared/src/interfaces/adapter-policy-java.ts",
+  "packages/shared/src/interfaces/adapter-policy-js.ts",
+  "packages/shared/src/interfaces/adapter-policy-map.ts",
+  "packages/shared/src/interfaces/adapter-policy-mock.ts",
+  "packages/shared/src/interfaces/adapter-policy-python.ts",
+  "packages/shared/src/interfaces/adapter-policy-ruby.ts",
+  "packages/shared/src/interfaces/adapter-policy-rust.ts",
+  "packages/shared/src/interfaces/lldb-policy-shared.ts"
+];
 
 export default [
   // Global ignores - exclude build artifacts and non-essential files
@@ -69,6 +94,36 @@ export default [
       },
       
     },
+  },
+
+  // Language branches outside the policy files listed above (scripts/eslint-plugin-structure.mjs
+  // says exactly what is reported). The rule reads types, so these files are parsed with the
+  // program `npm run typecheck` checks. A branch that stays carries, on the line directly above it,
+  //   // eslint-disable-next-line structure/language-branch -- <reason>
+  // A stale one is an error here. A comment can switch this rule off, so `npm run
+  // structure:check` runs it again with inline configuration ignored, and fails on any branch
+  // without exactly that comment above it, and on any source file of the TypeScript program
+  // under src/ or packages/shared/src/ (the listed files apart) this block does not cover. Both
+  // `npm run lint` and the check name this file explicitly, so no nested eslint.config.* is read.
+  {
+    files: ["src/**/*.ts", "packages/shared/src/**/*.ts"],
+    ignores: languageBranchExempt,
+    languageOptions: {
+      parserOptions: {
+        project: "./tsconfig.typecheck.json",
+        tsconfigRootDir: repoRoot
+      }
+    },
+    linterOptions: {
+      reportUnusedDisableDirectives: "error"
+    },
+    plugins: { structure },
+    rules: {
+      "structure/language-branch": ["error", {
+        enumFile: fileURLToPath(new URL("./packages/shared/src/models/index.ts", import.meta.url)),
+        enumName: "DebugLanguage"
+      }]
+    }
   },
 
   // More lenient rules for test files

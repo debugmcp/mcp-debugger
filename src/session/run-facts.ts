@@ -19,6 +19,7 @@
  * belong to the root's row and not to the record: the root's id and the run
  * directory the tree's one worker logs into.
  */
+import type { DebugLanguage } from '@debugmcp/shared';
 import { proxyLogPathFor } from '../proxy/session-log-layout.js';
 import type { ManagedSession, Run } from './session-store.js';
 
@@ -30,6 +31,9 @@ export interface RunFacts {
   rootSessionId: string;
   /** True when the root attached to a program it did not start. */
   attached: boolean;
+  /** The run's recorded reason child debugging was off, not inferred from language. */
+  childDebuggingOptedOut?: Run['childDebuggingOptedOut'];
+  breakpointStopOccurred?: boolean;
   /** Where an attach's target lives; undefined for a launch. */
   targetLocality: Run['attachLocality'];
   /**
@@ -77,6 +81,39 @@ export function rootOfTree<T extends TreeNode>(session: T, get: (sessionId: stri
   return current;
 }
 
+/**
+ * Detect whether child-process adoption was turned off on an adapter that
+ * otherwise supports it (issue #1150): either explicitly by the caller
+ * (`subProcess: false` on Python launch, `autoAttachChildProcesses: false` on
+ * JavaScript launch/attach) or by the JavaScript adapter's own default-off on
+ * an attach (`'adapter-default'`). Python attach is excluded because
+ * debugpy's subprocess tracing on attach is governed by how the target process
+ * invoked `debugpy.listen`, not reliably by the attach request alone.
+ */
+export function detectChildDebuggingOptOut(
+  language: `${DebugLanguage}`,
+  isAttach: boolean,
+  transformedConfig: Readonly<Record<string, unknown>> | undefined,
+  callerConfig?: Readonly<Record<string, unknown>>
+): Run['childDebuggingOptedOut'] {
+  // eslint-disable-next-line structure/language-branch -- debugpy's opt-out key is subProcess; an opt-out key on the policy's childAdoption contract would remove it
+  if (language === 'python' && !isAttach) {
+    if (callerConfig?.subProcess === false || transformedConfig?.subProcess === false) {
+      return 'subProcess: false';
+    }
+  }
+  // eslint-disable-next-line structure/language-branch -- js-debug's opt-out key is autoAttachChildProcesses, off by default on attach; the same childAdoption opt-out key would remove it
+  if (language === 'javascript') {
+    if (callerConfig?.autoAttachChildProcesses === false) {
+      return 'autoAttachChildProcesses: false';
+    }
+    if (transformedConfig?.autoAttachChildProcesses === false) {
+      return isAttach ? 'adapter-default' : 'autoAttachChildProcesses: false';
+    }
+  }
+  return undefined;
+}
+
 /** The facts of the run `session` belongs to, read off its tree's root. */
 export function runFactsOf(session: RunFactsSource, get: (sessionId: string) => RunFactsSource | undefined): RunFacts {
   const root = rootOfTree(session, get);
@@ -93,6 +130,8 @@ export function runFactsOf(session: RunFactsSource, get: (sessionId: string) => 
   return {
     rootSessionId: root.id,
     attached,
+    ...(run.childDebuggingOptedOut ? { childDebuggingOptedOut: run.childDebuggingOptedOut } : {}),
+    ...(run.breakpointStopOccurred ? { breakpointStopOccurred: true } : {}),
     targetLocality: run.attachLocality,
     launch: attached ? undefined : run.transformedLaunch,
     request: attached ? undefined : run.lastLaunch,

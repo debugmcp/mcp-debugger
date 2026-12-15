@@ -14,16 +14,51 @@ export interface BreakpointFields {
   line: number;
   condition?: string;
   logMessage?: string;
+  /**
+   * The checked repair the adapter receives in place of `logMessage` (issues
+   * #1334, #1349). The session store keeps the caller's text in `logMessage`;
+   * a record that leaves the store for the worker carries the wire there
+   * instead (`toInitialBreakpoint`), so the worker never sees this field.
+   */
+  wireLogMessage?: string;
   /** Java/JDI-only suspend policy, passed through as a non-standard field */
   suspendPolicy?: 'all' | 'thread';
 }
 
 export function toSourceBreakpoint(bp: BreakpointFields): DebugProtocol.SourceBreakpoint {
+  const logMessage = bp.wireLogMessage ?? bp.logMessage;
   return {
     line: bp.line,
     ...(bp.condition !== undefined ? { condition: bp.condition } : {}),
-    ...(bp.logMessage !== undefined ? { logMessage: bp.logMessage } : {}),
+    ...(logMessage !== undefined ? { logMessage } : {}),
     ...(bp.suspendPolicy !== undefined ? { suspendPolicy: bp.suspendPolicy } : {}),
+  };
+}
+
+/** A stored breakpoint as it leaves the session store for the worker: the fields the worker's own mapping reads. */
+export interface InitialBreakpoint {
+  id?: string;
+  file: string;
+  line: number;
+  condition?: string;
+  logMessage?: string;
+  suspendPolicy?: 'all' | 'thread';
+}
+
+/**
+ * The one place a stored breakpoint is copied for the proxy worker — a
+ * launch's initial set, a child's adoption (issues #1334, #1349): the wire,
+ * when the run's check produced one, goes in `logMessage`, which is the field
+ * the worker and the IPC parser carry to the adapter unchanged.
+ */
+export function toInitialBreakpoint(bp: BreakpointFields & { id?: string; file: string }): InitialBreakpoint {
+  return {
+    id: bp.id,
+    file: bp.file,
+    line: bp.line,
+    condition: bp.condition,
+    logMessage: bp.wireLogMessage ?? bp.logMessage,
+    suspendPolicy: bp.suspendPolicy,
   };
 }
 

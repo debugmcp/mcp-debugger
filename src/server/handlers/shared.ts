@@ -12,6 +12,7 @@ import {
   REDACTION_NOTICE,
   SessionState,
   Variable,
+  type AttachFootprint,
   type SessionStopInfo
 } from '@debugmcp/shared';
 import { isRedactionEnabled } from '../../utils/redaction-mode.js';
@@ -21,7 +22,7 @@ import type { ToolContext } from '../tool-context.js';
 import type { ToolArguments } from '../tool-arguments.js';
 import { validateBreakOnExceptions } from '../tool-validation.js';
 import { debuggerOffWhy } from '../../session/debugger-off.js';
-import type { DebugResult, StopAnswerFields, TreeAnswerFields } from '../../session/session-manager-core.js';
+import type { DebugResult, DebugResultData, LaunchResultData, StopAnswerFields, TreeAnswerFields } from '../../session/session-manager-core.js';
 import type { AttachRequest } from '../../session/attach/attach-controller.js';
 import { runFactsOf, type RunFacts } from '../../session/run-facts.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
@@ -237,6 +238,113 @@ export function hoistTreeFields(response: Record<string, unknown>, data: TreeAns
   }
   if (typeof data.childrenReleased === 'number') {
     response.childrenReleased = data.childrenReleased;
+  }
+}
+
+/** A field name an adapter may give its attach footprint: a lowerCamelCase word. */
+const ATTACH_FOOTPRINT_FIELD = /^[a-z][A-Za-z0-9]*$/;
+
+/**
+ * Say what the run's attach left in its target (issue #1261) in one
+ * top-level field named by the adapter — `inspector` for JavaScript: on an
+ * attach answer what the attach did, on a detach or close answer what is seen
+ * of it now. The carrier is taken out of an embedded `data`. A name that is
+ * not a plain word, or that the answer already uses, falls back to
+ * `attachFootprint`.
+ */
+export async function hoistAttachFootprint(
+  response: Record<string, unknown>,
+  footprint: AttachFootprint | undefined,
+  moment: 'attach' | 'end'
+): Promise<void> {
+  const embedded = response.data;
+  if (embedded && typeof embedded === 'object' && 'attachFootprint' in embedded) {
+    const { attachFootprint: _carrier, ...rest } = embedded as Record<string, unknown>;
+    if (Object.keys(rest).length > 0) {
+      response.data = rest;
+    } else {
+      delete response.data;
+    }
+  }
+  if (!footprint) {
+    return;
+  }
+  const field = ATTACH_FOOTPRINT_FIELD.test(footprint.field) && !(footprint.field in response) ? footprint.field : 'attachFootprint';
+  response[field] = moment === 'attach' ? footprint.atAttach : await footprint.atEnd();
+}
+
+export type ProgramEndAnswerFields = Pick<DebugResultData, 'exitCode' | 'unhitBreakpoints' | 'outputTail'>;
+
+/**
+ * Hoist the program-end fields (`exitCode`, non-empty `unhitBreakpoints`, and
+ * non-empty `outputTail`) to the top level of a tool answer (issues #701,
+ * #1033, #1177, #1254). Shared by `start_debugging`, `restart_debugging`,
+ * `wait_for_stop` and the step tools; an empty `unhitBreakpoints` list stays in
+ * `data` where present and is omitted from the top level, while `outputTail` is
+ * stripped from `response.data` like `snapshot` so the lines never ship twice.
+ */
+export function hoistProgramEnd(
+  response: Record<string, unknown>,
+  data: ProgramEndAnswerFields | undefined
+): void {
+  if (!data) {
+    return;
+  }
+  if (typeof data.exitCode === 'number') {
+    response.exitCode = data.exitCode;
+  }
+  if (Array.isArray(data.unhitBreakpoints) && data.unhitBreakpoints.length > 0) {
+    response.unhitBreakpoints = data.unhitBreakpoints;
+  }
+  if (Array.isArray(data.outputTail) && data.outputTail.length > 0) {
+    response.outputTail = data.outputTail;
+    const embedded = response.data;
+    if (embedded && typeof embedded === 'object' && 'outputTail' in embedded) {
+      const { outputTail: _omitted, ...rest } = embedded as Record<string, unknown>;
+      response.data = rest;
+    }
+  }
+}
+
+/**
+ * Hoist and enrich `pausedChild` on `start_debugging` / `restart_debugging`
+ * when an adopted child session is already paused while the launched root is
+ * running (issue #1150). Adds source `context` and stale-build `note` for the
+ * child's location, and strips the duplicate `snapshot` from `response.data`
+ * just like `hoistStopLanding` does for a root stop.
+ */
+export async function hoistPausedChild(
+  ctx: ToolContext,
+  response: Record<string, unknown>,
+  data: Pick<LaunchResultData, 'pausedChild'> | undefined,
+  logLabel: string
+): Promise<void> {
+  if (!data?.pausedChild) {
+    return;
+  }
+  const pausedChild: Record<string, unknown> = { ...data.pausedChild };
+  const location = data.pausedChild.location;
+  if (location && !location.unresolvedSource && hasOpenableSourcePath(location.file)) {
+    const [context, staleBuild] = await Promise.all([
+      readLineContext(ctx, location.file, location.line, logLabel),
+      describeStaleBuild(ctx, data.pausedChild.sessionId, location.file, logLabel)
+    ]);
+    if (context) {
+      pausedChild.context = context;
+    }
+    appendNote(pausedChild, staleBuild);
+  }
+  response.pausedChild = pausedChild;
+  if (data.pausedChild.snapshot) {
+    const embedded = response.data;
+    if (embedded && typeof embedded === 'object' && 'pausedChild' in embedded) {
+      const embeddedRecord = embedded as Record<string, unknown>;
+      const inner = embeddedRecord.pausedChild;
+      if (inner && typeof inner === 'object' && 'snapshot' in inner) {
+        const { snapshot: _omitted, ...restChild } = inner as Record<string, unknown>;
+        response.data = { ...embeddedRecord, pausedChild: restChild };
+      }
+    }
   }
 }
 

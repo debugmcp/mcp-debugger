@@ -7,9 +7,223 @@
  * (their tests called them off the prototype with a bare receiver to prove
  * it); as free functions the purity is the signature rather than a convention.
  */
-import type { AdapterPolicy, ExceptionBreakMode } from '@debugmcp/shared';
+import {
+  getPolicyForLanguage,
+  type AdapterPolicy,
+  type DebugLanguage,
+  type ExceptionBreakMode,
+  type ProgramOutputContract
+} from '@debugmcp/shared';
 import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
+import type { BufferedOutputEntry, OutputRingBuffer } from '../output-buffer.js';
+import { hasPausingBreakpoint, type LaunchArming } from '../launch/launch-arming.js';
+import type { RunFacts } from '../run-facts.js';
 import type { ManagedSession } from '../session-store.js';
+
+const DEFAULT_ATTACH_CHILD_DEBUGGING_NOTE = "on an attach, processes the target starts afterwards are not debugged unless requested, so a breakpoint in code only such a process runs is never hit; adapterConfig: { autoAttachChildProcesses: true } on the attach requests it for a target reached through a local endpoint, but it changes the target: each process it starts from then on is made to load a file from this server (through NODE_OPTIONS) and to wait at startup for the debugger, so it can fail to start if the target cannot load this server's file, starts late when the target forks fast, and can be left waiting if it is forked during a detach (#1286)";
+
+/** A conditional explanation, never a claim about which process runs the code (#1288). */
+export function buildPendingAttachBreakpointClause(
+  arming: Pick<LaunchArming, 'lineBreakpoints' | 'logpointsThatPause' | 'functionBreakpoints'>,
+  run: Pick<RunFacts, 'attached' | 'childDebuggingOptedOut' | 'breakpointStopOccurred'>
+): string | undefined {
+  if (!run.attached || run.childDebuggingOptedOut === undefined ||
+      run.breakpointStopOccurred || !hasPausingBreakpoint(arming)) {
+    return undefined;
+  }
+  return "If a breakpoint's code runs only in a process the target starts (a fork or a worker process), this attach does not debug that process: " +
+    'see adapterConfig.autoAttachChildProcesses in the attach_to_process description for what turning that on costs.';
+}
+
+/** Verification describes binding in this process, not a promise about future children. */
+export function buildAttachBreakpointScopeWarning(run: Pick<RunFacts, 'attached' | 'childDebuggingOptedOut'> | undefined): string | undefined {
+  return run?.attached && run.childDebuggingOptedOut !== undefined
+    ? 'Verified says the breakpoint is bound in the attached process, not that a process the target starts will stop on it; see adapterConfig.autoAttachChildProcesses in the attach_to_process description.'
+    : undefined;
+}
+
+export const OUTPUT_TAIL_LINES = 8;
+export const OUTPUT_TAIL_LINE_CHARS = 300;
+export const OUTPUT_TAIL_STDERR_HEAD_LINES = 4;
+export const OUTPUT_TAIL_STDERR_TAIL_LINES = OUTPUT_TAIL_LINES - OUTPUT_TAIL_STDERR_HEAD_LINES - 1;
+
+export function formatOutputTailGapMarker(omittedLines: number): string {
+  return `... (${omittedLines} lines omitted)`;
+}
+
+interface CategoryRun {
+  category: string;
+  categoryOmitted: boolean;
+  text: string;
+  closedByTruncation: boolean;
+}
+
+interface ProgramLine {
+  category: 'stdout' | 'stderr' | 'console';
+  text: string;
+}
+
+/**
+ * Join consecutive buffer entries of the same category (and same explicit vs
+ * omitted category origin) before splitting on `\n` (issues #1036, #1277):
+ * - consecutive stream chunks (including `\r` and `\n` split across two chunks
+ *   on a pty) join into one line;
+ * - an entry of another category between two chunks (such as Delve's `console`
+ *   line between its newline-less `Building <pkg>` `stdout` chunk and the Go
+ *   program's first `stdout` line) keeps the two runs separate;
+ * - an entry the ring buffer cut at 8,192 characters (`truncated: true`) ends
+ *   its run so the next chunk is never glued onto it.
+ */
+function joinConsecutiveRuns(
+  entries: readonly Pick<BufferedOutputEntry, 'category' | 'output' | 'truncated' | 'categoryOmitted'>[]
+): CategoryRun[] {
+  const runs: CategoryRun[] = [];
+  for (const entry of entries) {
+    const omitted = entry.categoryOmitted === true;
+    const truncated = entry.truncated === true;
+    const last = runs[runs.length - 1];
+    if (last && !last.closedByTruncation && last.category === entry.category && last.categoryOmitted === omitted) {
+      last.text += entry.output;
+      last.closedByTruncation = truncated;
+    } else {
+      runs.push({
+        category: entry.category,
+        categoryOmitted: omitted,
+        text: entry.output,
+        closedByTruncation: truncated
+      });
+    }
+  }
+  return runs;
+}
+
+function splitTrimmedNonEmptyLines(text: string): string[] {
+  return text
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line.length > 0);
+}
+
+function boundOutputTailLine(line: string): string {
+  return line.length > OUTPUT_TAIL_LINE_CHARS ? `${line.slice(0, OUTPUT_TAIL_LINE_CHARS)}…` : line;
+}
+
+function safePredicate(fn: () => boolean): boolean {
+  try {
+    return fn();
+  } catch {
+    return false;
+  }
+}
+
+function findTrailingLongStderrBlockStart(lines: readonly ProgramLine[]): number | undefined {
+  let start = lines.length;
+  while (start > 0 && lines[start - 1].category === 'stderr') {
+    start--;
+  }
+  return lines.length - start > OUTPUT_TAIL_LINES ? start : undefined;
+}
+
+function findLastFatalErrorIndex(
+  lines: readonly ProgramLine[],
+  isFatalErrorLine: ProgramOutputContract['isFatalErrorLine']
+): number {
+  if (!isFatalErrorLine) {
+    return -1;
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (safePredicate(() => isFatalErrorLine(lines[i].text))) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * The last non-empty lines captured on `buffer` across all categories, for a
+ * failed launch's adapter-output quote (issue #1036): consecutive chunks of
+ * the same category joined (ending after a truncated chunk), trimmed, up to 8
+ * lines of 300 characters each. Undefined when nothing was captured.
+ */
+export function readOutputTailLines(
+  buffer: Pick<OutputRingBuffer, 'readBuffered'> | undefined
+): string[] | undefined {
+  const lines = joinConsecutiveRuns(buffer?.readBuffered() ?? [])
+    .flatMap(run => splitTrimmedNonEmptyLines(run.text))
+    .slice(-OUTPUT_TAIL_LINES)
+    .map(boundOutputTailLine);
+  return lines.length > 0 ? lines : undefined;
+}
+
+/**
+ * The tail is the last 8 non-empty lines of the program's own output (up to 300
+ * characters plus `"…"` each) in arrival order across streams — except when the
+ * runtime does not put its cause last (`causeLast !== true`) and either the
+ * last policy-recognised runtime fatal-error line sits above the last 8 or
+ * (with no fatal-error line recognised) all 8 fall inside one `stderr` block
+ * longer than 8 lines, in which case it quotes that head line and the 3 after
+ * it, `"... (N lines omitted)"`, and the last 3 lines (issues #1254, #1136,
+ * #1277). Reads only `session`'s own buffer and never walks the session tree;
+ * undefined when `exitCode` is 0, unreported, or no program output was captured.
+ */
+export function exitOutputTail(
+  session: Pick<ManagedSession, 'exitCode'> & Partial<Pick<ManagedSession, 'outputBuffer' | 'language'>>
+): string[] | undefined {
+  if (typeof session.exitCode !== 'number' || session.exitCode === 0) {
+    return undefined;
+  }
+  const contract = session.language ? getPolicyForLanguage(session.language).programOutput : undefined;
+  const runs = joinConsecutiveRuns(session.outputBuffer?.readBuffered() ?? []);
+  const programLines: ProgramLine[] = [];
+
+  for (const run of runs) {
+    if (run.category === 'stdout' || run.category === 'stderr') {
+      const category = run.category;
+      for (const line of splitTrimmedNonEmptyLines(run.text)) {
+        if (!safePredicate(() => contract?.isAdapterLine?.(category, line) === true)) {
+          programLines.push({ category, text: line });
+        }
+      }
+    } else if (run.category === 'console' && contract?.explicitConsoleIsProgram === true && !run.categoryOmitted) {
+      for (const line of splitTrimmedNonEmptyLines(run.text)) {
+        programLines.push({ category: 'console', text: line });
+      }
+    }
+  }
+
+  if (programLines.length === 0) {
+    return undefined;
+  }
+
+  let quoteStart: number | undefined;
+  if (contract?.causeLast !== true) {
+    const fatalIdx = findLastFatalErrorIndex(programLines, contract?.isFatalErrorLine);
+    if (fatalIdx >= 0) {
+      quoteStart = fatalIdx < programLines.length - OUTPUT_TAIL_LINES ? fatalIdx : undefined;
+    } else {
+      quoteStart = findTrailingLongStderrBlockStart(programLines);
+    }
+  }
+
+  if (quoteStart !== undefined) {
+    const omitted = programLines.length - quoteStart - (OUTPUT_TAIL_STDERR_HEAD_LINES + OUTPUT_TAIL_STDERR_TAIL_LINES);
+    return [
+      ...programLines.slice(quoteStart, quoteStart + OUTPUT_TAIL_STDERR_HEAD_LINES).map(line => boundOutputTailLine(line.text)),
+      formatOutputTailGapMarker(omitted),
+      ...programLines.slice(-OUTPUT_TAIL_STDERR_TAIL_LINES).map(line => boundOutputTailLine(line.text))
+    ];
+  }
+
+  return programLines.slice(-OUTPUT_TAIL_LINES).map(line => boundOutputTailLine(line.text));
+}
+
+/** Appends a short `get_output` pointer clause when an end answer carries `outputTail` (issue #1254). */
+export function withOutputTailClause(message: string, outputTail: readonly string[] | undefined): string {
+  if (!outputTail || outputTail.length === 0) {
+    return message;
+  }
+  return `${message}${/[.!?]$/.test(message) ? '' : '.'} See outputTail (get_output has the full output).`;
+}
 
 /**
  * The file's last path segment, whichever separator the record's path uses —
@@ -32,17 +246,36 @@ export interface UnhitBreakpointSummary {
 }
 
 /**
+ * Whether a breakpoint bound anywhere in this run's session tree (issue #1150):
+ * either on `session` itself, or recorded in `session.run.treeVerifiedBreakpointIds`
+ * when an adopted child verified or hit its copy.
+ */
+function isVerifiedInTree(
+  session: Partial<Pick<ManagedSession, 'run'>>,
+  bp: { id: string; verified: boolean }
+): boolean {
+  return bp.verified || session.run?.treeVerifiedBreakpointIds?.has(bp.id) === true;
+}
+
+/**
  * Ran-to-completion unbound-breakpoint warning (issue #467). Built only
  * when the launch ends in STOPPED: at that point an unverified breakpoint
  * never bound and never will, for bind-late adapters too — so this is a
  * zero-false-positive moment to surface the per-breakpoint diagnostics the
  * store already holds (e.g. the path-remap suggestion CodeLLDB puts in
  * `message`).
+ *
+ * Tree-aware (issue #1150): breakpoints verified in an adopted child session
+ * bound during this run and are never reported as unbound; when child
+ * processes ran undebugged (released, unconfirmed, or opted out), the tail
+ * explains that child-only code could not bind instead of blaming only the
+ * file path and line.
  */
 export function buildUnboundBreakpointExitWarning(
-  session: Pick<ManagedSession, 'breakpoints'>
+  session: Pick<ManagedSession, 'breakpoints'> &
+    Partial<Pick<ManagedSession, 'run' | 'releasedChildReports' | 'unconfirmedChildReleases'>>
 ): string | undefined {
-  const unbound = Array.from(session.breakpoints.values()).filter(bp => !bp.verified);
+  const unbound = Array.from(session.breakpoints.values()).filter(bp => !isVerifiedInTree(session, bp));
   if (unbound.length === 0) {
     return undefined;
   }
@@ -52,6 +285,23 @@ export function buildUnboundBreakpointExitWarning(
     const message = normalizeBreakpointMessage(bp.message, bp.verified);
     return `${fileLabel(bp.file)}:${bp.line}${message ? ` (${message})` : ''}`;
   });
+  const optedOut = session.run?.childDebuggingOptedOut;
+  const released = session.releasedChildReports ?? 0;
+  const unconfirmed = session.unconfirmedChildReleases ?? 0;
+  if (optedOut !== undefined || released > 0 || unconfirmed > 0) {
+    const childClause = optedOut !== undefined
+      ? optedOut === 'adapter-default'
+        ? DEFAULT_ATTACH_CHILD_DEBUGGING_NOTE
+        : `child-process debugging was off (${optedOut}), so breakpoints in code only a child process loads could not bind`
+      : released > 0
+        ? `${released} child process${released === 1 ? ' ran' : 'es ran'} undebugged, so breakpoints in code only ${released === 1 ? 'it loads' : 'they load'} could not bind`
+        : `${unconfirmed} child process${unconfirmed === 1 ? ' could' : 'es could'} not be adopted, so breakpoints in code only ${unconfirmed === 1 ? 'it loads' : 'they load'} could not bind`;
+    return (
+      `${unbound.length} breakpoint(s) never bound in the debugged process during this run: ${parts.join('; ')}. ` +
+      `The program ran to completion without stopping there — ${childClause}; ` +
+      `otherwise check the file path and line, or list_breakpoints for the full per-breakpoint state`
+    );
+  }
   return (
     `${unbound.length} breakpoint(s) never bound during this run: ${parts.join('; ')}. ` +
     `The program ran to completion without stopping there — check the file path and line, ` +
@@ -144,8 +394,9 @@ export function buildNoDebugLaunchWarning(
  * Go's exec, which on Windows wants the .exe extension, so go gets that
  * sentence and no one else does.
  */
-export function buildNoDebugFailureNote(language: string): string {
+export function buildNoDebugFailureNote(language: `${DebugLanguage}`): string {
   const quirk =
+    // eslint-disable-next-line structure/language-branch -- Delve's noDebug launch needs .exe on Windows; a policy member for the noDebug failure note would remove it
     language === 'go'
       ? ' (Delve launches the binary through Go\'s exec, which on Windows needs the .exe extension)'
       : '';
@@ -163,6 +414,7 @@ export interface RunToCompletionSummary {
   data: {
     exitCode?: number;
     unhitBreakpoints?: UnhitBreakpointSummary[];
+    outputTail?: string[];
   };
 }
 
@@ -198,7 +450,8 @@ export function describeProgramEnd(exitCode: number | undefined): string {
  * did pause, so it counts.
  */
 export function buildRunToCompletionSummary(
-  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation'>
+  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation'> &
+    Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
 ): RunToCompletionSummary {
   const base = summarizeProgramEnd(session);
   // What the adapter read into the end (issue #877: the devices a Flutter launch found when
@@ -215,15 +468,23 @@ export function buildRunToCompletionSummary(
 }
 
 function summarizeProgramEnd(
-  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities'>
+  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities'> &
+    Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
 ): RunToCompletionSummary {
   const exitCode = session.exitCode;
   const ended = describeProgramEnd(exitCode);
-  const data: RunToCompletionSummary['data'] = typeof exitCode === 'number' ? { exitCode } : {};
+  const outputTail = exitOutputTail(session);
+  const data: RunToCompletionSummary['data'] = {
+    ...(typeof exitCode === 'number' ? { exitCode } : {}),
+    ...(outputTail ? { outputTail } : {})
+  };
 
   if (session.lastStop) {
     return {
-      summary: `${ended} after a stop the launch could not report (last stop: ${session.lastStop.reason}).`,
+      summary: withOutputTailClause(
+        `${ended} after a stop the launch could not report (last stop: ${session.lastStop.reason}).`,
+        outputTail
+      ),
       data
     };
   }
@@ -235,7 +496,10 @@ function summarizeProgramEnd(
   const treeStops = session.descendantStops ?? 0;
   if (treeStops > 0) {
     return {
-      summary: `${ended}. Its child sessions stopped ${treeStops} time${treeStops === 1 ? '' : 's'} during this run.`,
+      summary: withOutputTailClause(
+        `${ended}. Its child sessions stopped ${treeStops} time${treeStops === 1 ? '' : 's'} during this run.`,
+        outputTail
+      ),
       data
     };
   }
@@ -250,23 +514,33 @@ function summarizeProgramEnd(
       file: bp.file,
       line: bp.line,
       ...(typeof bp.requestedLine === 'number' && bp.requestedLine !== bp.line ? { requestedLine: bp.requestedLine } : {}),
-      verified: bp.verified
+      verified: isVerifiedInTree(session, bp)
     });
   }
   const unhitFunctions = Array.from(session.functionBreakpoints?.values() ?? []);
   data.unhitBreakpoints = unhitBreakpoints;
 
   if (unhitBreakpoints.length === 0 && unhitFunctions.length === 0) {
-    return { summary: `${ended}.`, data };
+    return { summary: withOutputTailClause(`${ended}.`, outputTail), data };
   }
   const verifiedNames = [
     ...unhitBreakpoints.filter(bp => bp.verified).map(bp => `${fileLabel(bp.file)}:${bp.line}`),
-    ...unhitFunctions.filter(bp => bp.verified).map(bp => `function '${bp.functionName}'`)
+    ...unhitFunctions.filter(bp => isVerifiedInTree(session, bp)).map(bp => `function '${bp.functionName}'`)
   ];
+  const optedOut = session.run?.childDebuggingOptedOut;
+  const processScope = session.run?.attachMode ? 'the attached process' : 'the launched process';
+  const optOutClause = optedOut === 'adapter-default'
+    ? ` in ${processScope} (${DEFAULT_ATTACH_CHILD_DEBUGGING_NOTE})`
+    : optedOut !== undefined
+      ? ` in ${processScope} (child-process debugging was off via ${optedOut}, so any child processes would not be debugged)`
+      : '';
   const verifiedClause = verifiedNames.length > 0
-    ? ` Verified but never hit: ${verifiedNames.join(', ')}.`
+    ? ` Verified${optedOut !== undefined ? ` in ${processScope}` : ''} but never hit: ${verifiedNames.join(', ')}.`
     : '';
-  return { summary: `${ended} without hitting any breakpoint.${verifiedClause}`, data };
+  return {
+    summary: withOutputTailClause(`${ended}${exitCode === undefined ? '; no breakpoint was hit' : ' without hitting any breakpoint'}${optOutClause}.${verifiedClause}`, outputTail),
+    data
+  };
 }
 
 /**

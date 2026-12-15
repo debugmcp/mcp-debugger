@@ -6,14 +6,16 @@
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
-import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariableExtraction, QueuedDapCommand, StopReasonContext, PendingStopContext, UnresolvedSourceContext, GeneratedFileCandidate, GeneratedFileContext } from './adapter-policy.js';
+import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariableExtraction, LogMessageVerdict, QueuedDapCommand, StopReasonContext, PendingStopContext, StepInFilterContext, UnresolvedSourceContext, GeneratedFileCandidate, GeneratedFileContext } from './adapter-policy.js';
 import { generatedFileCandidatesFrom } from './adapter-policy.js';
 import {
   jsLaunchBlackboxesNodeModules,
   jsLaunchSkipsNodeInternals,
+  resolveJsLaunchSkipFiles,
   resolveJsLaunchSmartStep,
   resolveJsLaunchWorkspaceFolder,
-  resolveJsPauseForSourceMap
+  resolveJsPauseForSourceMap,
+  jsRunnerProjectRoot
 } from './js-launch-defaults.js';
 import { emptyLocalVariableExtraction, extractionFromScope, resolveExceptionFilters } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
@@ -246,6 +248,7 @@ const jsDebugChildAdoption: ChildAdoptionContract = {
   childOutput: 'launch-session',
   // `disconnect` on a fork, with either flag, leaves it running (measured).
   closeChild: 'release',
+  attachLeavesTargetChanged: "Child debugging changed the target for the rest of its life: processes it starts later still load a file from this server's install through NODE_OPTIONS after detach; see the attach_to_process description.",
   readChildReport: readJsDebugChildReport,
   // The measured second-connection attach; an attach root's forwardable
   // extras (localRoot/remoteRoot, sourceMaps, skipFiles, #466) ride along.
@@ -266,8 +269,38 @@ const JS_PAUSE_WAKE_EXPRESSION =
 /** The names Vite's SSR module transform binds in a module's scope (issue #1215). */
 const VITE_SSR_BINDING_PREFIX = '__vite_ssr_';
 
+/**
+ * Lines Node's inspector and js-debug write to the target's stderr stream
+ * rather than `console` (issue #1277): V8's `inspector_io` attach/wait/listen
+ * banners (printed to the target's stderr fd via the bootloader's
+ * `NODE_OPTIONS`, so `outputCapture: 'std'` forwards them as `stderr`, anchored
+ * at both ends) and js-debug's own breakpoint-condition syntax error line (#853,
+ * matched by `Syntax error setting breakpoint with condition ... on line N: ...`
+ * prefix/shape because the trailing V8 syntax message varies).
+ */
+const JS_INSPECTOR_STDERR_LINE =
+  /^(?:Debugger attached\.|Waiting for the debugger to disconnect\.\.\.|Debugger (?:listening|ending) on ws:\/\/\S+|For help, see: https:\/\/nodejs\.org\/en\/docs\/inspector)$/;
+const JS_BP_SYNTAX_ERROR_PREFIX = 'Syntax error setting breakpoint with condition ';
+const JS_BP_SYNTAX_ERROR_INFIX = ' on line ';
+
+function isJsBreakpointSyntaxErrorLine(line: string): boolean {
+  if (!line.startsWith(JS_BP_SYNTAX_ERROR_PREFIX)) {
+    return false;
+  }
+  const rest = line.slice(JS_BP_SYNTAX_ERROR_PREFIX.length);
+  const marker = rest.lastIndexOf(JS_BP_SYNTAX_ERROR_INFIX);
+  if (marker <= 0) {
+    return false;
+  }
+  return /^\d+: \S[\s\S]*$/.test(rest.slice(marker + JS_BP_SYNTAX_ERROR_INFIX.length));
+}
+
 export const JsDebugAdapterPolicy = {
   name: 'js-debug',
+  programOutput: {
+    isAdapterLine: (category: 'stdout' | 'stderr', line: string): boolean =>
+      category === 'stderr' && (JS_INSPECTOR_STDERR_LINE.test(line) || isJsBreakpointSyntaxErrorLine(line)),
+  },
   supportsLogPoints: true,
   // js-debug delivers a logpoint through the debuggee's console.log — lost
   // in a program that replaced console (mcp-debugger's own stdio server) —
@@ -291,8 +324,12 @@ export const JsDebugAdapterPolicy = {
       condition: compiled.condition
     };
   },
-  validateLogMessage: (logMessage: string, condition?: string): string | undefined =>
-    validateJsLogpoint(logMessage, condition),
+  // A message that does not compile is refused up front (issue #853); the
+  // checker argument is never used: the compile is this policy's own.
+  validateLogMessage: (logMessage: string, condition?: string): LogMessageVerdict => {
+    const problem = validateJsLogpoint(logMessage, condition);
+    return problem === undefined ? { status: 'runs' } : { status: 'refused', reason: problem };
+  },
   // js-debug implements no DAP setFunctionBreakpoints (upstream out of scope,
   // vscode-js-debug#952), so ours are delivered out of band (issue #295): the
   // proxy's CdpFunctionBreakpointBridge resolves names over the child
@@ -526,6 +563,64 @@ export const JsDebugAdapterPolicy = {
       : 'relaunch with adapterLaunchConfig.sourceMaps: false to see the generated .js paths instead.'),
 
   /**
+   * On launch, `justMyCode: true` (the default) populates `skipFiles` for
+   * `<node_internals>` and `node_modules` and sets `smartStep: true`,
+   * enabling the server's stepper through skipped code (`justMyCode: false`
+   * drops `node_modules` from `skipFiles` and sets `smartStep: false`,
+   * unless `skipFiles` or `smartStep` was overridden explicitly; issue #1328).
+   * Attach defaults `smartStep` to `false` and sets no `skipFiles` (#513).
+   */
+  describeStepInFilter: ({ attachMode, launch }: StepInFilterContext): string | undefined => {
+    if (attachMode) {
+      return undefined;
+    }
+    const adapterConfig = launch?.adapterLaunchConfig;
+    const merged = { ...(launch?.dapLaunchArgs ?? {}), ...(adapterConfig ?? {}) };
+    const skipFiles = resolveJsLaunchSkipFiles(merged);
+    const smartStep = resolveJsLaunchSmartStep(merged);
+    if (!smartStep || skipFiles.length === 0) {
+      return undefined;
+    }
+    const skipsInternals = jsLaunchSkipsNodeInternals(merged);
+    const skipsNodeModules = jsLaunchBlackboxesNodeModules(merged);
+    const skippedWhat =
+      skipsInternals && skipsNodeModules
+        ? 'Node internals or node_modules'
+        : skipsInternals
+          ? 'Node internals'
+          : skipsNodeModules
+            ? 'node_modules'
+            : 'files matching skipFiles';
+    const hasExplicitSkipFiles = Array.isArray(merged.skipFiles);
+    const hasExplicitSmartStep = merged.smartStep === true;
+    const justMyCodeBag =
+      adapterConfig !== undefined && Object.hasOwn(adapterConfig, 'justMyCode')
+        ? 'adapterLaunchConfig'
+        : 'dapLaunchArgs';
+    const skipFilesRef =
+      adapterConfig !== undefined && Array.isArray(adapterConfig.skipFiles)
+        ? 'adapterLaunchConfig.skipFiles'
+        : 'skipFiles';
+    const smartStepFromAdapter =
+      adapterConfig !== undefined && Object.hasOwn(adapterConfig, 'smartStep');
+    const smartStepBag = smartStepFromAdapter ? 'adapterLaunchConfig' : 'dapLaunchArgs';
+    const smartStepRef = smartStepFromAdapter ? 'adapterLaunchConfig.smartStep' : 'smartStep';
+    const remedy = hasExplicitSkipFiles && hasExplicitSmartStep
+      ? `remove the pattern from ${skipFilesRef} and set ${smartStepRef}: false`
+      : hasExplicitSkipFiles
+        ? `pass ${justMyCodeBag}: { justMyCode: false } (and remove the pattern from ${skipFilesRef})`
+        : hasExplicitSmartStep
+          ? smartStepBag === justMyCodeBag
+            ? `pass ${smartStepBag}: { smartStep: false, justMyCode: false }`
+            : `pass ${smartStepBag}: { smartStep: false } (with ${justMyCodeBag}: { justMyCode: false })`
+          : `pass ${justMyCodeBag}: { justMyCode: false }`;
+    return (
+      `If the line called into ${skippedWhat}, the debugger ran through that skipped code without stopping; ` +
+      `${remedy} to step into it.`
+    );
+  },
+
+  /**
    * Where tsc would have emitted the file a TypeScript source binds through
    * (issue #938), most specific first: the tsconfig's `outDir` (relative to
    * `rootDir` when set; then with a leading `src/` stripped, which is what
@@ -552,7 +647,7 @@ export const JsDebugAdapterPolicy = {
     const program = info.program;
     if (
       program !== undefined &&
-      (TS_GENERATED_EXTENSION[path.extname(program).toLowerCase()] !== undefined || NODE_MODULES_SEGMENT.test(program))
+      (TS_GENERATED_EXTENSION[path.extname(program).toLowerCase()] !== undefined || jsRunnerProjectRoot(program) !== undefined)
     ) {
       return undefined;
     }
@@ -714,8 +809,17 @@ export const JsDebugAdapterPolicy = {
       collectedRefs.push(scope.variablesReference);
     };
 
+    const firstLocalIndex = frameScopes.findIndex(isLocalScope);
     const localScopes = frameScopes.filter(isLocalScope);
-    for (const scope of frameScopes.filter(isLocalLikeScope)) {
+    // V8 lists inner lexical Block scopes ahead of Local, and enclosing outer
+    // lexical Block scopes — such as Vite SSR's module wrapper — after Local
+    // (issue #1252). When Local exists on the frame, only Block scopes inside
+    // the function (index < firstLocalIndex) belong to the primary merge; outer
+    // Block scopes join the empty-Local fallback below alongside Closure.
+    const innerLocalLikeScopes = firstLocalIndex === -1
+      ? frameScopes.filter(isLocalLikeScope)
+      : frameScopes.filter((scope, index) => isLocalScope(scope) || (index < firstLocalIndex && isBlockScope(scope)));
+    for (const scope of innerLocalLikeScopes) {
       collect(scope);
     }
     // ESM top-level: js-debug gives a `for (let i...)` or `catch (e)` at module
@@ -754,7 +858,7 @@ export const JsDebugAdapterPolicy = {
     // the same frame; try those in usefulness order before the session layer
     // walks down to a caller.
     const fallbackGroups: Array<(scope: DebugProtocol.Scope) => boolean> = [
-      isClosureScope,
+      (scope) => isClosureScope(scope) || isBlockScope(scope),
       isModuleScope
     ];
     for (const matches of fallbackGroups) {
@@ -1040,7 +1144,10 @@ export const JsDebugAdapterPolicy = {
         request: 'attach',
         ...(hasPort ? { address: attachHost, port: attachPort } : {}),
         continueOnAttach: true,
-        attachExistingChildren: true
+        // The scan uses inspector ports in child arguments; an inherited --inspect
+        // flag carries the parent's port, yielding a second connection to the parent
+        // under the child's name (measured 2026-11-26, issue #1286).
+        attachExistingChildren: false
       };
       if (!hasPort) {
         // js-debug dials websocketAddress directly; the transform's
@@ -1060,10 +1167,9 @@ export const JsDebugAdapterPolicy = {
       if (typeof stopOnEntryValue === 'boolean') {
         attachArgs.stopOnEntry = stopOnEntryValue;
       }
-      // The adapter transform enables children after proving the attach is
-      // local. An embedder bypassing that transform has no locality proof:
-      // stay off rather than injecting a host-only bootloader into a remote
-      // target. A transformed or caller-supplied boolean is respected.
+      // Attach leaves the target's children untouched unless explicitly enabled.
+      // Match the adapter transform, including for embedders that bypass it;
+      // a transformed or caller-supplied boolean is respected.
       if (typeof attachArgs.autoAttachChildProcesses !== 'boolean') {
         attachArgs.autoAttachChildProcesses =
           typeof a.autoAttachChildProcesses === 'boolean'

@@ -301,6 +301,7 @@ After creating the package, wire it into the monorepo. A language touches far mo
 
 - `DebugLanguage` enum in `packages/shared/src/models/index.ts`
 - The adapter policy (`packages/shared/src/interfaces/adapter-policy-<language>.ts`), exported from `packages/shared/src/index.ts` and wired into `getPolicyForLanguage()` in `adapter-policy-map.ts` — see [Adapter Policy](#adapter-policy)
+- The policy file's path added to `languageBranchExempt` in the root `eslint.config.js`. That list names, one by one, the files the `structure/language-branch` rule does not cover, because engine differences belong in a policy. A file is exempt only by being listed, never by its name: until it is, `npm run lint` reports each of its language branches and `npm run structure:check` fails on them
 
 ### 2. Server wiring
 
@@ -482,6 +483,7 @@ The loader:
 - [ ] Adapter policy created in `packages/shared/src/interfaces/adapter-policy-<language>.ts`
 - [ ] Policy exported from `packages/shared/src/index.ts`
 - [ ] Policy `case` added to `getPolicyForLanguage()` in `packages/shared/src/interfaces/adapter-policy-map.ts`
+- [ ] Policy file's path added to `languageBranchExempt` in the root `eslint.config.js` (`npm run structure:check` passes)
 - [ ] Registered in root `package.json` optionalDependencies, with a `changelog.d/<issue>.added.md` fragment (`optionalDependencies` is a shipping-surface key for the changelog gate)
 - [ ] Added to known adapters list in `src/adapters/adapter-loader.ts`; container preload in `src/container/dependencies.ts`; language-discovery metadata in `src/server/language-discovery.ts`; skill content in `src/skill-content.ts`
 - [ ] Bundled: `packages/mcp-debugger/package.json` devDependencies and `batteries-included.ts` (plus a `bundle-cli.js` copy step if the adapter spawns a helper process); `scripts/build-packages.cjs`; `scripts/prepare-pack.js`; the Dockerfile COPY/runtime blocks

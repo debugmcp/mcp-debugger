@@ -2,7 +2,7 @@
  * Simple Java program for testing attach-mode debugging.
  *
  * Launch with JDWP agent to allow debugger attach:
- *   java -agentlib:jdwp=transport=dt_socket,server=y,address=<port>,suspend=y \
+ *   java -agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:<port>,suspend=y \
  *        -cp . InfiniteWait
  *
  * With suspend=y the JVM pauses at startup, so the program just needs

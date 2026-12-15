@@ -102,6 +102,9 @@ code a step does not stop in (Node internals always, `node_modules` while `justM
 whether steps step through skipped code at all. `justMyCode: false` takes `node_modules` off the list and turns
 that stepping off.
 
+The vendored engine is js-debug **v1.151.0**. The explicit-pause fix (`vscode-js-debug#2413`, already in v1.140.0) does not replace
+the server stepper: the async-step and per-statement performance problems below are separate.
+
 **The server steps through skipped code itself** (issue #1130). js-debug's own smart stepper did it before, and is
 now off for every session whatever `smartStep` says: it re-stepped with a flag that moves the step to a later task
 and loses it (a `step_into` on the first `console.log` of a process ended the session), and it took one engine step
@@ -234,18 +237,20 @@ Both `dapLaunchArgs` and `adapterLaunchConfig` accept launch settings. When the 
 in both, `adapterLaunchConfig` wins, including `stopOnEntry`. Setting it to `true` keeps the target
 paused at entry; `restart_debugging` replays that intent. An honoured `noDebug` disables the entry pause.
 
-**Where the entry stop lands** (issue #858): js-debug implements `stopOnEntry` with a breakpoint at line 1,
-column 1 of the program, and V8 resolves that to the first breakable position in *source* order. For a file
-whose first declaration is a function that the program calls later, that position is inside the function —
-so the "entry" stop fires at the function's first call, after the top-level code before it has run (output
-included), and fires again at every later call. mcp-debugger cannot move the stop, but it says so: the
-stop's `lastStop.text` (in `wait_for_stop`, `get_stack_trace` and `list_debug_sessions`) explains
-where it landed and why. To stop at the first statement, put a statement above the function or set a line
-breakpoint on it. A function breakpoint on that first-declared function is not affected: the stop that
-binds it *is* the function's first call, and it is reported as the function breakpoint. Reported upstream as
-[vscode-js-debug#2430](https://github.com/microsoft/vscode-js-debug/issues/2430). Node's `--inspect-brk` is not an alternative: js-debug strips it from `runtimeArgs`
-into `stopOnEntry`, so a bare `--inspect` or `--inspect-brk` in `adapterLaunchConfig.runtimeArgs` is
-forwarded as given and changes nothing about the entry stop.
+Without an explicit `cwd`, a program under `node_modules` runs from the folder containing its
+outermost `node_modules`. Both `/project/node_modules/vitest/vitest.mjs` and
+`/project/node_modules/.pnpm/vitest@1/node_modules/vitest/vitest.mjs` therefore run from `/project`,
+so Vitest, Jest and Mocha can find the project's tests. The launch response's `warning` names the
+directory used and explains the `dapLaunchArgs.cwd` override. If `adapterLaunchConfig.cwd` is
+present, change or remove it because it takes precedence. Relative runner programs are resolved
+against the launcher's working directory before selecting this default. Other programs default
+to the directory containing `scriptPath`, even when `dapLaunchArgs.program` names a different
+file; an explicit `cwd` always wins and produces no default-directory notice.
+
+**Where the entry stop lands:** the vendored js-debug v1.151.0 stops at the program's first
+executable statement, even when a function is declared above it. Use `dapLaunchArgs.stopOnEntry: true`
+to inspect the program before that statement runs. A function breakpoint still catches that
+function's first call.
 
 Use `envFile` to load dotenv values relative to the effective `cwd`, then override individual values
 with `env`. A `null` value removes an inherited or file-defined variable:
@@ -282,30 +287,19 @@ to inspect these decisions inside a running mcp-debugger server.
 
 ### Child Process Debugging
 
-Child-process debugging is on by default for a Node launch and a verified-local attach (`autoAttachChildProcesses: true`). With it enabled, every Node process the program starts — a `fork()`, a `spawn(process.execPath, …)`, a `cluster` worker, a grandchild — becomes a child debug session of its own (the [session tree](../architecture/session-tree.md), issue [#1082](https://github.com/debugmcp/mcp-debugger/issues/1082), from the facts measured in [spike-notes-forks.md](spike-notes-forks.md)): listed by `list_debug_sessions` with `parentSessionId`, stopping on the breakpoints set on the parent before launch (re-sent to each child before it runs), reported by the parent's `wait_for_stop` with its `sessionId`. A child's first stop that js-debug reports as a "debugger statement" pause on a line without one — its own module-entry break leaking under load ([#1097](https://github.com/debugmcp/mcp-debugger/issues/1097)) — is verified against the source line and resumed before anything is answered; a real `debugger;` there is still reported as a breakpoint. Three things js-debug does differently from debugpy, all answered rather than hidden: what the tree writes to inherited stdio arrives on the launch session's buffer (`outputOn: <launch session id>` on the child's `get_output`), while piped stdio goes to the parent process and the child's own buffer carries its logpoint lines and notices; `close_debug_session` on a child releases it to run on (`released: true`) because js-debug cannot end a target it adopted; and a child the server does not adopt (beyond `DEBUG_MCP_MAX_CHILD_SESSIONS`, default 32, `0` off) is released by a throwaway attach-then-detach ([#501](https://github.com/debugmcp/mcp-debugger/issues/501)'s lever), since refusing js-debug's report would park it forever. Function breakpoints do not carry into a child (they are armed over CDP on the program's own target): the child's `list_breakpoints` shows each one unverified with "Function breakpoints are not armed in a child session", and a `set_breakpoint {function}` on a child's id is answered the same way, at once. js-debug has no request for them, so none is sent to a child's connection (issue [#1219](https://github.com/debugmcp/mcp-debugger/issues/1219)). Logpoints do carry, delivering their lines to the child's own session without writing to its stdout (issue [#1212](https://github.com/debugmcp/mcp-debugger/issues/1212)). The program's exit ends every process under it, a child paused on a breakpoint included (measured): the launch owns the tree, so keep the parent alive while you inspect a child.
+Child-process debugging is on by default for a Node launch; a JavaScript attach injects no bootloader into the target for processes it starts afterwards by default, preserving 0.26.0's off default. The opt-in and its startup and detach costs are described below (#1286). With it enabled, every Node process the program starts — a `fork()`, a `spawn(process.execPath, …)`, a `cluster` worker, a grandchild — becomes a child debug session of its own (the [session tree](../architecture/session-tree.md), issue [#1082](https://github.com/debugmcp/mcp-debugger/issues/1082), from the facts measured in [spike-notes-forks.md](spike-notes-forks.md)): listed by `list_debug_sessions` with `parentSessionId`, stopping on the breakpoints set on the parent before launch (re-sent to each child before it runs), reported by the parent's `wait_for_stop` with its `sessionId`. A child's first stop that js-debug reports as a "debugger statement" pause on a line without one — its own module-entry break leaking under load ([#1097](https://github.com/debugmcp/mcp-debugger/issues/1097)) — is verified against the source line and resumed before anything is answered; a real `debugger;` there is still reported as a breakpoint. Three things js-debug does differently from debugpy, all answered rather than hidden: what the tree writes to inherited stdio arrives on the launch session's buffer (`outputOn: <launch session id>` on the child's `get_output`), while piped stdio goes to the parent process and the child's own buffer carries its logpoint lines and notices; `close_debug_session` on a child releases it to run on (`released: true`) because js-debug cannot end a target it adopted; and a child the server does not adopt (beyond `DEBUG_MCP_MAX_CHILD_SESSIONS`, default 32, `0` off) is released by a throwaway attach-then-detach ([#501](https://github.com/debugmcp/mcp-debugger/issues/501)'s lever), since refusing js-debug's report would park it forever. Function breakpoints do not carry into a child (they are armed over CDP on the program's own target): the child's `list_breakpoints` shows each one unverified with "Function breakpoints are not armed in a child session", and a `set_breakpoint {function}` on a child's id is answered the same way, at once. js-debug has no request for them, so none is sent to a child's connection (issue [#1219](https://github.com/debugmcp/mcp-debugger/issues/1219)). Logpoints do carry, delivering their lines to the child's own session without writing to its stdout (issue [#1212](https://github.com/debugmcp/mcp-debugger/issues/1212)). The program's exit ends every process under it, a child paused on a breakpoint included (measured): the launch owns the tree, so keep the parent alive while you inspect a child.
 
-To choose the default, every attach form, including `processId`, verifies that the inspector
-target can read both a temporary probe file created by the server and the installed js-debug bootloader files
-(`bootloader.js` and `watchdog.js`). A loopback address or shared PID namespace alone is not
-enough: `localhost` can be an SSH or `kubectl` port forward, and a sidecar can share PIDs without
-sharing files. When that access cannot be verified, including a failed probe, child auto-attach
-defaults to `false` and the attach response warns. This keeps
-js-debug from injecting a server-local bootloader path into a remote or container target, which
-can make later forks fail to start. An explicit `adapterConfig: { autoAttachChildProcesses: true }`
-still enables it; use that override only when the target and its children can load the server's
-js-debug bootloader and reach its debugger endpoint.
+An attach never scans for children that are already running (js-debug's `attachExistingChildren` is pinned off). That scan identifies a child by an inspector port in its arguments, and a child that inherited its parent's `--inspect` flag carries the parent's port, so the session it produced was a second connection to the parent under the child's name (measured 2026-11-26: pausing it paused the parent). To debug a process that has an inspector port of its own, attach to that port in a session of its own.
+
+Opt in with `adapterConfig: { autoAttachChildProcesses: true }` on the attach for a target reached through a local endpoint: each Node process the target starts afterwards loads js-debug's preload through `NODE_OPTIONS` and waits at startup until the debugger attaches. The injected `NODE_OPTIONS` contain `--require …/bootloader.js` and `--max-old-space-size=4096`, which stay there for children started after a detach too; a child can fail to start if the target cannot load this server's preload (for example, through a localhost port forward), starts late when forks outpace debugger attaches (on a 2-vCPU Linux host forking four times a second, only 640 of 1,396 children completed their handshake within 5 s), and can be left waiting if forked during detach (#1286).
 
 For an `attach_to_process` root, the default console capture delivers each child's console
 output to that child's own buffer and resource; it does not return an `outputOn` pointer to the
 root. A launch child's `get_output` and resource carry what the debugger itself produced for
 that process (the lines of the logpoints it hit, notices) beside the pointer to the launch
 session, where what it writes to inherited stdio is. What a child writes to a pipe (`fork` with
-`silent: true`) is read by its parent process only and shows on no session; the note says so. One hazard of an attached target started with
-`node --inspect`: a child it `fork()`s inherits that flag through `execArgv` by default, fights
-the parent for the inspector port, and js-debug's process-tree scan then attaches it as a
-nameless `Child Process [<pid>]` target whose breakpoints never bind, racing the bootloader's own
-report (seen on a slow CI runner). Fork with `execArgv: []` in a program that is attached to this
-way; the bootloader reaches the child through `NODE_OPTIONS` regardless. And the bootloader is in
+`silent: true`) is read by its parent process only and shows on no session; the note says so.
+The bootloader is in
 the attached process only a moment *after* the attach answers: js-debug sets `NODE_OPTIONS` and
 `VSCODE_INSPECTOR_OPTIONS` in its environment over the inspector, with retries, so a child forked
 inside that window runs unreported (measured on a slow CI runner). A program that forks on a
@@ -352,11 +346,34 @@ The program's own process gains from the same change: a logpoint on its first st
 go out through its `console.log` (measured on an ES module: the line arrived as `stdout` in 12
 of 12 runs, the binding not yet in), and is now delivered on the debugger's channel.
 
-Opt out per launch with `dapLaunchArgs: { autoAttachChildProcesses: false }`, per attach with
-`adapterConfig: { autoAttachChildProcesses: false }`, or server-wide with
-`DEBUG_MCP_MAX_CHILD_SESSIONS=0` (the program's own target is still adopted; every fork is released
-to run undebugged). Opted out, the children run as they did before the session tree: untouched by the
-debugger, their output on the parent's buffer where the parent's pipes carry it.
+A release detaches the debugger from a child so it can run undebugged; a child beyond
+`DEBUG_MCP_MAX_CHILD_SESSIONS` is released by a throwaway attach followed immediately by a detach.
+`close_debug_session` on a child session detaches its existing connection so the child can run on.
+On an attached root, `detach_from_process` without `terminateProcess: true` releases the tree's
+children, deepest first, before detaching the root. It is refused on child sessions and, without
+`terminateProcess: true`, on a launched root with an active proxy. With `terminateProcess: true`,
+it closes the tree with termination requested instead of releasing it to run on.
+Closing an attached root with `close_debug_session` also releases its children.
+On Node without [nodejs/node#64209](https://github.com/nodejs/node/pull/64209), a released child can
+die with an access violation when the debugger detaches while the child's inspector is writing.
+The fix is in Node 24 from 24.19.0, Node 26 from 26.5.0, and Node 27 and later; no Node 22 release
+carries it (22.23.5 is the newest), and Node 25 ended without it. Measured through the server on
+one Windows machine with issue #1119's child: 44 of 259 releases on Node 24.14.1 crashed, and
+13 of 256 on Node 22.23.5. A paused child that was closed met the same crash in one of three
+runs of its test on Node 24.14.1.
+
+On any Node version, releasing a child that is starting worker threads at detach can leave a
+worker waiting for a debugger and never running: measured at engine level, a worker parked by
+the inspector stays parked after the debugger disconnects (#1119).
+
+Avoid cap-overflow releases by raising `DEBUG_MCP_MAX_CHILD_SESSIONS` to cover the children, or pass
+`dapLaunchArgs: { autoAttachChildProcesses: false }` on a launch to stop following child processes
+at all. Raising the cap does not prevent releases from closing a child or detaching/closing an
+attached root. For an attach, child following is off by default; its setting is
+`adapterConfig: { autoAttachChildProcesses: false }`.
+Setting `DEBUG_MCP_MAX_CHILD_SESSIONS=0` still adopts the program's own target and releases every
+fork; it does not avoid these detach limits. With child following off, their output is on the
+parent's buffer where the parent's pipes carry it.
 
 ```javascript
 // parent.js
@@ -383,7 +400,7 @@ const child = fork('child.js');
 
 ### Log Points
 
-A `logMessage` turns the breakpoint into a logpoint: execution does not pause — the interpolated message (expressions in `{curly braces}`) arrives in the session output, readable via `get_output` as a `console` entry.
+A `logMessage` turns the breakpoint into a logpoint: execution does not pause — the interpolated message (expressions in `{curly braces}`) arrives in the session output, readable via `get_output` as a `console` entry. Each hit costs about 215 µs (22% of a core at 1,000 hits/s, up to about 4,600 hits/s doing nothing else), and placing a logpoint anywhere in a function slows that whole function (by 2.57× on the measured loop, about 8× on a tighter one), so keep logpoints off tight loops; see [Logpoints](../tool-reference.md#logpoints) for measurement conditions and what was not measured.
 
 mcp-debugger compiles JavaScript logpoints itself rather than handing the `logMessage` to js-debug (issues #850, #861, #853): js-debug would print through the debuggee's `console.log`, which a program that owns its stdout may have replaced, and would turn a logpoint with a `condition` into a pausing breakpoint. The compiled form delivers the rendered message over js-debug's CDP proxy — strings raw, other values through `util.inspect`, a throwing expression as `<ReferenceError: …>` — logs only when the `condition` holds, and never pauses. While the delivery binding is not in the process (the first milliseconds of a forked process, or a process whose CDP socket could not be opened) the message is kept in the process and delivered when the binding arrives; it is never printed through the program's `console.log` (issue #1212). A `logMessage` whose `{expression}` does not compile is refused by `set_breakpoint` with V8's syntax error; a `condition` js-debug rejects shows js-debug's message on the breakpoint in `list_breakpoints`. A logpoint set before launch makes js-debug stop on entry so the delivery binding is in place before the first hit; that stop is auto-continued and never reported.
 
@@ -483,8 +500,39 @@ Three ways in:
   its inspector on `127.0.0.1:9229`, confirms through the inspector's `/json/list` that the
   port now belongs to that PID, and attaches there. A target started with
   `--inspect-port=<n>` (or `NODE_OPTIONS=--inspect-port=<n>`) opens on that port instead:
-  pass it as `port` alongside `processId`. The inspector **stays open after detach**, so a
-  later attach — by PID or by `port: 9229` — reuses it without a second signal.
+  pass it as `port` alongside `processId`. **This server closes no inspector**: the one the
+  attach reaches is left listening after detach and close
+  ([#1261](https://github.com/debugmcp/mcp-debugger/issues/1261) records why), and the
+  answers say what the attach saw (below).
+  A later attach — by PID or by `port: 9229` — reuses it without a second signal, and so can
+  anything else on the host: the inspector has no authentication, so any local process can
+  connect to it and run code in the target, and while it holds 9229 an attach by PID to a
+  different Node process is refused. One tested way to close it is to evaluate
+  `process._debugEnd()` in the target while it is paused: the inspector closes and the
+  process runs on, but the call is answered `Unable to evaluate` and the session then
+  reports the program as ended ([#1262](https://github.com/debugmcp/mcp-debugger/issues/1262)).
+  An inspector belongs to its process: it goes when that process exits.
+
+  Each attach by PID, and the detach and close of its session, says what the attach saw in
+  one field, `inspector` — only what it observed, in order, and what this server does; never
+  what opened the inspector or how long it will listen. After an attach that signalled, the
+  detach and close look once (one `/json/list` probe of the address, 1 s at most; an answer
+  counts as an inspector only when it lists a Node target with a WebSocket address) and say
+  what they saw; after one that found an inspector open, they do not look. An attach by
+  port or by inspector URL says nothing about it.
+
+  | When | `inspector` |
+  |---|---|
+  | attach that signalled, and an inspector answered (a failed attach too) | `signalled: 127.0.0.1:9229 refused this attach's first probe, this attach then signalled PID <pid>, and an inspector answered there after the signal, unauthenticated; this server does not close it` |
+  | attach whose first probe an inspector answered | `already open: an inspector answered this attach's first probe on 127.0.0.1:9229, so no signal was sent; this server does not close it` |
+  | attach that signalled and then failed to identify one | `signalled: this attach signalled PID <pid>, and no inspector of it was identified on 127.0.0.1:9229; one may now be open on another port, and this server does not close it` (the same on its close) |
+  | detach or close, an inspector answers | `listening: an inspector answers on 127.0.0.1:9229, unauthenticated (one answered there after this attach signalled PID <pid>); this server does not close it` |
+  | detach or close, the port refuses | `not listening: 127.0.0.1:9229 no longer accepts connections (one answered there after this attach signalled PID <pid>)` |
+  | detach or close, no answer or something else | `not checked: 127.0.0.1:9229 did not answer as an inspector (<what was seen>); one answered there after this attach signalled PID <pid>, and this server does not close it` |
+  | detach or close, it had been found open | `left as it was: an inspector answered this attach's first probe on 127.0.0.1:9229, so no signal was sent; this server does not close it` |
+
+  A session whose connection ended by itself says nothing until its close, which carries
+  the field as above.
 - **By inspector URL** (issue #896) — `attach_to_process { adapterConfig: { websocketAddress:
   "ws://127.0.0.1:9229/<uuid>" } }`, the `webSocketDebuggerUrl` that `http://host:port/json/list`
   reports. js-debug dials it directly; no `port` is needed, and a `host`/`port` beside it is
@@ -510,11 +558,32 @@ and, in the Docker image, a host PID — the container only reaches its own PID 
 Two side effects to expect in the target's own logs: the ownership check opens one short
 inspector session, so the target prints `Debugger attached.` / `Debugger ending on …` once
 before js-debug connects; and an inspector that was opened for an attach that then failed stays
-open on its port (Node never closes it by itself) — a later attach by PID or by port reuses it.
+open on its port (Node never closes it by itself) — a later attach by PID or by port reuses it,
+and it stays exposed in the way described above.
+
+For a JavaScript attach with child debugging off, a pending `wait_for_stop` while
+`running`, with a pausing breakpoint armed and no breakpoint-family stop recorded
+in this run, appends this clause to `message` (#1288):
+
+> If a breakpoint's code runs only in a process the target starts (a fork or a worker process), this attach does not debug that process: see adapterConfig.autoAttachChildProcesses in the attach_to_process description for what turning that on costs.
+
+After a local JavaScript attach (PID or loopback) with child debugging enabled,
+`detach_from_process` adds this `note` unless termination was requested or an exit
+was observed (#1288):
+
+> Child debugging changed the target for the rest of its life: processes it starts later still load a file from this server's install through NODE_OPTIONS after detach; see the attach_to_process description.
 
 ## Known Limitations
 
 - Browser/Chrome debugging not yet supported (Node.js via `pwa-node` only)
+- Attach by PID leaves the target's inspector open after detach and close, unauthenticated:
+  this server does not close it, and the answers say so in `inspector`
+  ([#1261](https://github.com/debugmcp/mcp-debugger/issues/1261) records why no close is safe
+  today); see [Attaching to a running Node.js process](#attaching-to-a-running-nodejs-process)
+- A target started with `--inspect-port=<n>` and attached by PID without `port: <n>` fails:
+  the signal opens its inspector on `<n>`, the attach looks at 9229, and the failure says that
+  the PID was signalled and that this server does not close what may now be open elsewhere
+  ([#1310](https://github.com/debugmcp/mcp-debugger/issues/1310)). Pass the port to attach
 - Attach by PID activates the inspector on Node's default port unless the target set
   `--inspect-port`; two PID attaches to two different plain `node` processes on one host
   therefore need the second target started with `--inspect-port=<n>` and `port: <n>` passed
@@ -525,7 +594,10 @@ open on its port (Node never closes it by itself) — a later attach by PID or b
   `process.processTimers`, with `note` saying no program frame is active (issue
   #900). `get_local_variables` returns that frame's own variables with
   `noProgramFrame: true` and a `note` saying they belong to it, not to your program
-  (issue #1135). Continue and send a request, or set a breakpoint first.
+  (issue #1135). This is the form shown when no pausing breakpoint is set; with one
+  already set the note only advises continuing and triggering activity. Supported
+  logpoints do not pause and leave the breakpoint suggestion in place. Continue
+  and send a request, or set a breakpoint first.
   `pause_execution` lands the same way, on attached and launched programs. On a
   loaded machine the pause can land first inside an evaluation js-debug makes on
   its own account just after attaching: the frame is then a sourceless

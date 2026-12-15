@@ -9,13 +9,18 @@ allowBuilds:
 
 # Security overrides — mirrored into pnpm-lock.yaml's `overrides` block. Keep the
 # two in sync: a frozen install fails on any mismatch.
+minimumReleaseAgeExclude:
+  - hono@4.13.26
+  - minimatch@11.0.13
+  - tar@8.1.8
+
 overrides:
-  vite: 7.3.6
+  vite: 7.3.8
   path-to-regexp: '>=8.4.0'
-  brace-expansion: '>=5.0.6'
-  hono: ^4.12.25
+  brace-expansion: ^5.1.4
+  hono: ^4.13.26
   fast-uri: ^3.1.6
-  qs: ^6.15.2
+  qs: ^6.17.2
   ip-address: ^10.1.1
   esbuild: ^0.28.2
   # GHSA-27r3-jxmh-p828: body-parser 2.x DoS via trailing bytes; patched 2.4.0.
@@ -24,3 +29,17 @@ overrides:
   # GHSA-mrhx-c7xc-m3w5: zod <4.6.6 memory exhaustion; no patched 3.x line.
   # In-range for every consumer: the v2 MCP SDK declares `^4.2.0`.
   zod: ^4.6.7
+  # cross-spawn <7.1.1: command injection through cmd.exe on Windows, for batch files
+  # (GHSA-ghv9-86vm-4v8m) and for a command it failed to see as one (GHSA-w3gc-668g-rf8f);
+  # <7.1.0 could also split an argument at backslashes before a quote (GHSA-m6qr-m48x-3xhh).
+  # 7.1.2 repairs 7.1.0's `%~dp0` regression for batch files found on PATH.
+  # Direct in the COBOL adapter, transitive elsewhere.
+  cross-spawn: ^7.1.2
+  # glob <=14.0.5 and minimatch <=11.0.7 (GHSA-c6wh-w8c3-cv3g, GHSA-qxr8-q827-836c,
+  # GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75, GHSA-g3hv-75wg-m249).
+  # Dev only: c8's test-exclude declares glob ^13 and minimatch ^10, so these lift it
+  # one major; coverage runs on them in CI.
+  glob: ^14.0.9
+  minimatch: ^11.0.13
+  # GHSA-68fv-2mgg-jv7q: source-map-js <1.2.2, via @vitest/coverage-istanbul → magicast.
+  source-map-js: ^1.3.0

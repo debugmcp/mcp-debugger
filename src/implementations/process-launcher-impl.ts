@@ -25,6 +25,16 @@ import { OWNER_PID_ARG_PREFIX, SESSION_ID_ARG_PREFIX } from '../utils/proxy-orph
 export const IPC_DRAIN_CAP_MS = 1000;
 
 /**
+ * The directory the proxy worker runs in — and so the directory an adapter
+ * the worker spawns without a cwd of its own inherits. One computation for
+ * both readers: the launcher below, and the logpoint checker, which runs on
+ * the adapter's interpreter from the adapter's directory (issue #1334).
+ */
+export function proxyWorkerCwd(): string {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+}
+
+/**
  * Proxy process adapter that adds proxy-specific functionality
  * Does NOT extend ProcessAdapter to avoid double message handling
  */
@@ -564,7 +574,7 @@ export class ProxyProcessLauncherImpl implements IProxyProcessLauncher {
 
     // Ensure the proxy runs from the project root directory, not VS Code's directory
     // This is critical for IPC and path resolution to work correctly
-    const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const projectRoot = proxyWorkerCwd();
     
     // Log critical environment variables being passed to proxy worker
     console.log('[ProxyProcessLauncher] Environment check for proxy worker:', {

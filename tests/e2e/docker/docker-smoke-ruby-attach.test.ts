@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -16,7 +16,10 @@ import { buildDockerImage, createDockerMcpClient, getDockerLogs } from './docker
 import { parseSdkToolResult, type ParsedToolResult } from '../smoke-test-utils.js';
 import type { Client } from '@modelcontextprotocol/client';
 
-const execAsync = promisify(exec);
+const execFileP = promisify(execFile);
+// No shell, and no console window on Windows.
+const execFileAsync = (file: string, args: string[], options: { maxBuffer?: number } = {}) =>
+  execFileP(file, args, { windowsHide: true, ...options });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,17 +52,16 @@ describe.skipIf(SKIP_DOCKER)('Docker: Ruby attach-only debugging', () => {
     await buildDockerImage({ imageName: 'mcp-debugger:test' });
 
     console.log(`[Docker Ruby Attach] Creating network ${networkName}...`);
-    await execAsync(`docker network create ${networkName}`);
+    await execFileAsync('docker', ['network', 'create', networkName]);
 
     console.log('[Docker Ruby Attach] Starting rdbg target container...');
     const fixtureDir = path.resolve(ROOT, 'examples', 'ruby', 'remote-attach');
-    await execAsync(
-      `docker run -d --rm --network ${networkName} --name ${targetName} ` +
-      `-v "${fixtureDir}:/workspace/ruby/remote-attach:ro" ` +
-      `-w /workspace/ruby/remote-attach ${RUBY_IMAGE} ` +
-      `rdbg --open --host 0.0.0.0 --port ${RDBG_PORT} --nonstop app.rb`,
-      { maxBuffer: 16 * 1024 * 1024 }
-    );
+    await execFileAsync('docker', [
+      'run', '-d', '--rm', '--network', networkName, '--name', targetName,
+      '-v', `${fixtureDir}:/workspace/ruby/remote-attach:ro`,
+      '-w', '/workspace/ruby/remote-attach', RUBY_IMAGE,
+      'rdbg', '--open', '--host', '0.0.0.0', '--port', String(RDBG_PORT), '--nonstop', 'app.rb'
+    ], { maxBuffer: 16 * 1024 * 1024 });
 
     // Wait until rdbg is listening (it logs the DEBUGGER banner on startup)
     const deadline = Date.now() + 60_000;
@@ -110,12 +112,12 @@ describe.skipIf(SKIP_DOCKER)('Docker: Ruby attach-only debugging', () => {
     }
 
     try {
-      await execAsync(`docker rm -f ${targetName}`);
+      await execFileAsync('docker', ['rm', '-f', targetName]);
     } catch {
       // Already gone (--rm)
     }
     try {
-      await execAsync(`docker network rm ${networkName}`);
+      await execFileAsync('docker', ['network', 'rm', networkName]);
     } catch {
       // Network may already be removed
     }
@@ -229,9 +231,9 @@ describe.skipIf(SKIP_DOCKER)('Docker: Ruby attach-only debugging', () => {
 
     // Step 6: The target must still be alive after detach
     await new Promise(resolve => setTimeout(resolve, 2000));
-    const { stdout } = await execAsync(
-      `docker ps --filter name=${targetName} --format "{{.Names}}"`
-    );
+    const { stdout } = await execFileAsync('docker', [
+      'ps', '--filter', `name=${targetName}`, '--format', '{{.Names}}'
+    ]);
     expect(stdout).toContain(targetName);
     console.log('[Docker Ruby Attach] ✓ Target still running after detach');
 

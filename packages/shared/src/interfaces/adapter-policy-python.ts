@@ -4,8 +4,9 @@
  * Encodes debugpy specific behaviors and variable handling logic.
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariableExtraction } from './adapter-policy.js';
+import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariableExtraction, LogMessageChecker, LogMessageVerdict, StepInFilterContext, UnboundBreakpointContext } from './adapter-policy.js';
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
+import { checkPythonLogMessage } from './python-logpoint-check.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import type { ChildAdoptionContract, ChildReport } from './child-adoption.js';
@@ -69,8 +70,27 @@ const PYDEVD_PAUSED_AT_NOTE = '(note: full exception trace is shown but executio
  */
 const PYDEVD_CURRENT_FRAME_MARK = ' (Current frame)';
 
+/** debugpy's unverified-breakpoint sentence when `pydevd_file_utils.exists` finds no file on the target (issue #1320). */
+const DEBUGPY_MISSING_FILE_MESSAGE = 'Breakpoint in file that does not exist.';
+
+const PYTHON_ATTACH_UNBOUND_FILE_HINT =
+  "debugpy looked for this path, after any adapterConfig.pathMappings, on the target's file system. " +
+  'If the target runs in a container or on another machine, attach with a pathMappings entry whose ' +
+  'localRoot contains this file and whose remoteRoot is the same directory on the target, or set the ' +
+  "breakpoint by the target's own path when no pathMappings entry rewrites it.";
+
 export const PythonAdapterPolicy = {
   name: 'python',
+  describeUnboundBreakpoint: ({ outcome, message, attachMode }: UnboundBreakpointContext): string | undefined =>
+    attachMode && outcome === 'unverified' && message === DEBUGPY_MISSING_FILE_MESSAGE
+      ? PYTHON_ATTACH_UNBOUND_FILE_HINT
+      : undefined,
+  // Python prints `Traceback (most recent call last):` and debugpy/runpy launcher
+  // frames first and the user's innermost frame + `<Exception>: <message>` last
+  // (issue #1277), so the plain last 8 lines carry both the user frame and the cause.
+  programOutput: {
+    causeLast: true,
+  },
   // A frame's name is the function's name (issue #1143). pydevd's marker
   // comes off, and what it said becomes data: the frames above the marked
   // one have been left by the exception (`unwound: true`), so the first
@@ -92,6 +112,14 @@ export const PythonAdapterPolicy = {
   // correctly, sends no `initialized`: the worker does not wait for one (#746).
   honoursNoDebug: true,
   supportsLogPoints: true,
+  // debugpy evaluates each `{...}` group of a logMessage as a plain Python
+  // expression at every hit, so an f-string-style field (`{x!r}`) or a
+  // literal `%` in the text can log an error at every hit (issues #1334,
+  // #1349). The program's own interpreter checks the message; nothing is
+  // refused, a message that runs goes as written, and before any run there
+  // is no verdict: the launch checks it.
+  validateLogMessage: (logMessage: string, _condition?: string, checker?: LogMessageChecker): Promise<LogMessageVerdict> | undefined =>
+    checker ? checkPythonLogMessage(logMessage, checker) : undefined,
   supportsFunctionBreakpoints: true,
   supportsReverseStartDebugging: false,
   // debugpy runs exactly one of these (`debugpy/adapter/clients.py`: '"program",
@@ -108,6 +136,32 @@ export const PythonAdapterPolicy = {
   },
   isChildReadyEvent: (evt: DebugProtocol.Event): boolean => {
     return evt?.event === 'initialized';
+  },
+
+  /**
+   * debugpy defaults `justMyCode` to `true` on launch, running calls into
+   * Python library or dependency code without stopping on `stepIn` unless
+   * `justMyCode: false` is passed (issue #1328). Attach sessions do not carry
+   * their `justMyCode` argument on `StepInFilterContext`, and `dapLaunchArgs`
+   * is launch-only, so attach returns `undefined`.
+   */
+  describeStepInFilter: ({ attachMode, launch }: StepInFilterContext): string | undefined => {
+    if (attachMode) {
+      return undefined;
+    }
+    const adapterConfig = launch?.adapterLaunchConfig;
+    const merged = { ...(launch?.dapLaunchArgs ?? {}), ...(adapterConfig ?? {}) };
+    if (merged.justMyCode === false) {
+      return undefined;
+    }
+    const configBag =
+      adapterConfig !== undefined && Object.hasOwn(adapterConfig, 'justMyCode')
+        ? 'adapterLaunchConfig'
+        : 'dapLaunchArgs';
+    return (
+      'If the line called into Python library or dependency code, debugpy ran through it without stopping ' +
+      `(justMyCode is true by default); pass ${configBag}: { justMyCode: false } to step into it.`
+    );
   },
   
   /**
@@ -452,7 +506,7 @@ export const PythonAdapterPolicy = {
       };
     }
 
-    // Otherwise, build the debugpy command
+    // Otherwise, build the debugpy command (no --log-dir: issue #1264)
     const pythonPath = payload.executablePath || (process.platform === 'win32' ? 'python' : 'python3');
     
     return {
@@ -461,8 +515,7 @@ export const PythonAdapterPolicy = {
       args: [
         '-m', 'debugpy.adapter',
         '--host', payload.adapterHost,
-        '--port', String(payload.adapterPort),
-        '--log-dir', payload.logDir
+        '--port', String(payload.adapterPort)
       ],
       host: payload.adapterHost,
       port: payload.adapterPort,

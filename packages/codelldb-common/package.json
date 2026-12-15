@@ -1,6 +1,6 @@
 {
   "name": "@debugmcp/codelldb-common",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "private": true,
   "description": "Shared CodeLLDB vendoring, resolution, and spawn glue for CodeLLDB-backed MCP Debugger adapters",
   "type": "module",
@@ -26,12 +26,12 @@
     "test:watch": "vitest watch"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "extract-zip": "^2.0.1",
+    "@types/node": "^26.6.11",
     "progress": "^2.0.3",
     "rimraf": "^6.1.4",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12",
+    "yauzl": "^3.4.0"
   },
   "engines": {
     "node": ">=22.0.0"

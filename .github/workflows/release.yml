@@ -9,7 +9,7 @@ on:
       ref:
         description: 'Git ref (tag or branch) to release from'
         required: true
-        default: 'refs/tags/v0.26.0'
+        default: 'refs/tags/v0.27.0'
 
 permissions: {}
 
@@ -59,7 +59,7 @@ jobs:
       # version comes from package.json "packageManager" (issue #478)
 
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -97,7 +97,7 @@ jobs:
         java-version: '21'
 
     - name: Setup Ruby
-      uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18  # v1.343.0
+      uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973  # v1.349.0
       with:
         ruby-version: '3.3'
 
@@ -231,8 +231,8 @@ jobs:
     
     - name: Install Python build dependencies
       run: |
-        python -m pip install "pip==25.0.1"
-        pip install "build==1.2.2" "twine==6.1.0" "tomlkit==0.13.2"
+        python -m pip install --require-hashes -r requirements/pip.txt
+        python -m pip install --require-hashes -r requirements/release-tools.txt
     
     - name: Resolve release ref
       run: |
@@ -311,14 +311,20 @@ jobs:
     # placeholder into .npmrc, which breaks token-less OIDC publishes when the
     # env var is unset. Publishing is token-free throughout (OIDC).
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
 
     # npm >= 11.5.1 is required for OIDC trusted publishing; Node 22 bundles npm 10.
+    # `npm ci` installs the version pinned in ci/pinned/npm, verified against
+    # the lockfile's integrity hash, and its bin directory goes first on PATH.
     - name: Upgrade npm for trusted publishing
-      run: npm install -g npm@12.0.2
+      run: |
+        mkdir -p "$RUNNER_TEMP/pinned-npm"
+        cp ci/pinned/npm/package.json ci/pinned/npm/package-lock.json "$RUNNER_TEMP/pinned-npm/"
+        npm ci --prefix "$RUNNER_TEMP/pinned-npm" --ignore-scripts --no-audit --no-fund
+        echo "$RUNNER_TEMP/pinned-npm/node_modules/.bin" >> "$GITHUB_PATH"
     
     - name: Setup Java 21
       uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
@@ -327,7 +333,7 @@ jobs:
         java-version: '21'
 
     - name: Setup Ruby
-      uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18  # v1.343.0
+      uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973  # v1.349.0
       with:
         ruby-version: '3.3'
 
@@ -597,7 +603,7 @@ jobs:
         persist-credentials: false
 
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: '22.x'
 
@@ -657,7 +663,7 @@ jobs:
     # Pinned rather than relying on the runner image's Node: this job runs after every publish,
     # so it must not depend on anything that can drift underneath it.
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: '22.x'
 
@@ -695,7 +701,7 @@ jobs:
     # attached to the GitHub release — required by many corporate/government
     # procurement processes (EO 14028) and useful for downstream scanners.
     - name: Generate SBOM (SPDX)
-      uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
+      uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
       with:
         path: .
         format: spdx-json
@@ -704,7 +710,7 @@ jobs:
         upload-release-assets: false
 
     - name: Generate SBOM (CycloneDX)
-      uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
+      uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
       with:
         path: .
         format: cyclonedx-json

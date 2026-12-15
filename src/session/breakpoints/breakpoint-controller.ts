@@ -25,7 +25,8 @@ import {
   toFunctionBreakpoint,
   toWireSourceBreakpoint,
   type AdapterPolicy,
-  type DebugLanguage
+  type DebugLanguage,
+  type UnboundBreakpointContext
 } from '@debugmcp/shared';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { consumeChildMirrorUnanswered, consumeChildSourced } from '../../utils/child-origin-events.js';
@@ -36,11 +37,13 @@ import type { BreakpointContext } from '../operations-context.js';
 import { runFactsOf } from '../run-facts.js';
 import { getCurrentPauseIntent } from '../execution/pause-intent.js';
 import { buildFunctionBreakpointLaunchWarning, fileLabel } from './launch-warnings.js';
+import { applyLogMessageVerdict, RUN_CHANGED_VERDICT, verdictFor } from './logpoint-checks.js';
 import {
   applyBoundLocation,
   keepHitProven,
   keepPendingAnswer,
   mirrorsBreakpointsToChild,
+  recordTreeVerifiedBreakpoint,
   setAdapterMessage,
   stampRefusalMessage
 } from './hit-verification.js';
@@ -204,6 +207,22 @@ export class BreakpointController {
       newBreakpoint.anchor = bp.anchor;
     }
 
+    // A logpoint set while a run is under way is checked by that run's
+    // checker before it is stored and sent (issue #1334); one set before the
+    // session's first run, or after its run is over, is checked by the next
+    // launch. A verdict from a run that ended while it was asked is not kept:
+    // the record says it was not checked, and why, rather than nothing.
+    if (bp.logMessage !== undefined) {
+      const checking = this.ctx.logpointChecker(session);
+      if (checking) {
+        const verdict = await verdictFor(this.wirePolicy(session), bp.logMessage, bp.condition, checking.checker);
+        applyLogMessageVerdict(
+          newBreakpoint,
+          checking.isCurrent() || verdict === undefined || verdict.status === 'refused' ? verdict : RUN_CHANGED_VERDICT
+        );
+      }
+    }
+
     if (!session.breakpoints) session.breakpoints = new Map();
     session.breakpoints.set(bpId, newBreakpoint);
     this.ctx.logger.info(
@@ -211,9 +230,14 @@ export class BreakpointController {
     );
 
     const sync = await this.syncBreakpointsForFile(session, bp.file);
+    const warning =
+      sync.warning ??
+      (!newBreakpoint.verified && newBreakpoint.message !== undefined
+        ? this.unboundBreakpointHint(session, 'unverified', newBreakpoint.message) || undefined
+        : undefined);
     // A refused re-send has marked the new record (messageOrigin 'refusal');
     // the handler reads that to say the adapter's words once.
-    return { breakpoint: newBreakpoint, warning: sync.warning };
+    return { breakpoint: newBreakpoint, warning };
   }
 
   /**
@@ -364,6 +388,7 @@ export class BreakpointController {
             setAdapterMessage(allBpsForFile[i], bpInfo.message, allBpsForFile[i].verified);
           }
           // Enhance "no symbols" message for .NET with PDB format guidance
+          // eslint-disable-next-line structure/language-branch -- netcoredbg's "no symbols" gets the Portable PDB hint; dotnet's describeUnboundBreakpoint could carry it
           if (bpInfo.message && session.language === 'dotnet' &&
               bpInfo.message.toLowerCase().includes('no symbols')) {
             allBpsForFile[i].message += ' (Hint: netcoredbg requires Portable PDB format. Compile with /debug:portable or convert with Pdb2Pdb.)';
@@ -376,6 +401,7 @@ export class BreakpointController {
 
           // Log breakpoint verification with structured logging
           if (allBpsForFile[i].verified) {
+            recordTreeVerifiedBreakpoint(session, allBpsForFile[i]);
             this.ctx.logger.info('debug:breakpoint', {
               event: 'verified',
               sessionId: sessionId,
@@ -650,18 +676,25 @@ export class BreakpointController {
   }
 
   /**
-   * Topology guidance for a ruby attach session whose refusal is rdbg's
-   * "<path> is not available" (issue #357): the path was rejected on the
-   * debug TARGET's filesystem (e.g. container server + host rdbg, or vice
-   * versa) — expected behavior, not a debugger fault. Appended to the live
-   * warning and the resync report alike.
+   * Policy guidance for an unbound breakpoint (`unverified`) or a failed
+   * breakpoint sync (`syncFailed`) whose adapter message is about the target's
+   * filesystem (issues #357, #1320). Never throws.
    */
-  private liveSyncHint(session: ManagedSession, message: string): string {
-    const attached = runFactsOf(session, (sessionId) => this.ctx.getSession(sessionId)).attached;
-    if (attached && session.language === 'ruby' && /is not available/.test(message)) {
-      return "Hint: attach sessions send breakpoint paths to the remote debugger verbatim; the path must be valid on the debug target's filesystem. Use target-side paths, or pass localfsMap in the attach config to map local paths to remote ones.";
+  private unboundBreakpointHint(
+    session: ManagedSession,
+    outcome: UnboundBreakpointContext['outcome'],
+    message: string
+  ): string {
+    try {
+      const policy = this.ctx.selectPolicy(session.language);
+      if (!policy.describeUnboundBreakpoint) {
+        return '';
+      }
+      const attachMode = runFactsOf(session, (sessionId) => this.ctx.getSession(sessionId)).attached;
+      return policy.describeUnboundBreakpoint({ outcome, message, attachMode }) ?? '';
+    } catch {
+      return '';
     }
-    return '';
   }
 
   /**
@@ -669,7 +702,7 @@ export class BreakpointController {
    * netcoredbg no-symbols guidance above.
    */
   private buildLiveSyncWarning(session: ManagedSession, message: string): string {
-    const hint = this.liveSyncHint(session, message);
+    const hint = this.unboundBreakpointHint(session, 'syncFailed', message);
     return `Breakpoint state updated, but live sync failed: ${message}${hint ? ` (${hint})` : ''}`;
   }
 
@@ -798,7 +831,7 @@ export class BreakpointController {
         const entry = lineFailures.get(key(outcome.failure)) ?? { failure: outcome.failure, files: [] };
         entry.files.push(file);
         lineFailures.set(key(outcome.failure), entry);
-        hint ||= this.liveSyncHint(session, outcome.failure.message);
+        hint ||= this.unboundBreakpointHint(session, 'syncFailed', outcome.failure.message);
       }
     }
     const warnings = [...lineFailures.values()].map(({ failure, files }) =>
@@ -813,7 +846,7 @@ export class BreakpointController {
       held ||= outcome.held === true;
       if (outcome.failure !== undefined) {
         functionBreakpointsFailed = true;
-        hint ||= this.liveSyncHint(session, outcome.failure.message);
+        hint ||= this.unboundBreakpointHint(session, 'syncFailed', outcome.failure.message);
         // The curated notes the records carry (capability drift, say) used to
         // reach the launch result through the symptom warning this failure
         // now withholds; they ride along with the cause instead.
@@ -929,6 +962,7 @@ export class BreakpointController {
             record.boundLine = undefined;
           }
           if (allFnBps[i].verified) {
+            recordTreeVerifiedBreakpoint(session, allFnBps[i]);
             this.ctx.logger.info('debug:breakpoint', {
               event: 'verified',
               sessionId,

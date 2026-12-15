@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import * as path from 'path';
 import { JsDebugAdapterPolicy, JS_PAUSE_WAKE_DELAY_MS } from '../../../packages/shared/src/interfaces/adapter-policy-js.js';
-import type { StopReasonContext } from '../../../packages/shared/src/interfaces/adapter-policy.js';
+import type { AdapterPolicy, StopReasonContext } from '../../../packages/shared/src/interfaces/adapter-policy.js';
 
 describe('JsDebugAdapterPolicy', () => {
   it('normalizes a requested attach pause while preserving real unrequested steps (#597)', () => {
@@ -365,8 +365,8 @@ describe('JsDebugAdapterPolicy', () => {
     const frames = [{ id: 1 }];
     const scopes = {
       1: [
-        { name: 'Local', variablesReference: 1 },
         { name: 'Block', variablesReference: 2 },
+        { name: 'Local', variablesReference: 1 },
         { name: 'Global', variablesReference: 3 }
       ]
     };
@@ -381,7 +381,7 @@ describe('JsDebugAdapterPolicy', () => {
         // A program's own name that merely looks alike stays.
         { name: '__vite_config', value: '{}' }
       ],
-      // A scope that holds nothing but the transform's bindings supplies nothing.
+      // An inner block scope that holds nothing but the transform's bindings supplies nothing.
       2: [{ name: '__vite_ssr_import_3__', value: 'Module {ErrorMessages: <accessor>}' }]
     };
 
@@ -395,6 +395,38 @@ describe('JsDebugAdapterPolicy', () => {
     expect(withSpecial.variables.map((variable) => variable.name)).toEqual(
       expect.arrayContaining(['__vite_ssr_import_0__', '__vite_ssr_exports__', '__vite_ssr_import_3__'])
     );
+  });
+
+  it('omits outer Block scopes listed after Local when Local has bindings, while falling back when Local is empty (issue #1252)', () => {
+    const frames = [{ id: 1 }];
+    const scopes = {
+      1: [
+        { name: 'Local', variablesReference: 1 },
+        { name: 'Block', variablesReference: 2 },
+        { name: 'Global', variablesReference: 3 }
+      ]
+    };
+    const nonEmptyLocal = JsDebugAdapterPolicy.extractLocalVariables(
+      frames as any,
+      scopes as any,
+      {
+        1: [{ name: 'sessionId', value: "'s1'" }],
+        2: [{ name: 'DEFAULT_HOLD_MS', value: '2000' }, { name: 'DebugLauncher', value: 'class DebugLauncher' }]
+      } as any
+    );
+    expect(nonEmptyLocal.variables.map((variable) => variable.name)).toEqual(['sessionId']);
+    expect(nonEmptyLocal.scopeRefs).toEqual([1]);
+
+    const emptyLocal = JsDebugAdapterPolicy.extractLocalVariables(
+      frames as any,
+      scopes as any,
+      {
+        1: [{ name: 'this', value: 'undefined' }],
+        2: [{ name: 'capturedConfig', value: '{ port: 3000 }' }]
+      } as any
+    );
+    expect(emptyLocal.variables.map((variable) => variable.name)).toEqual(['capturedConfig']);
+    expect(emptyLocal.scopeRefs).toEqual([2]);
   });
 
   it('does not relabel Global as locals when no Local or block scope exists (#595)', () => {
@@ -612,12 +644,27 @@ describe('JsDebugAdapterPolicy', () => {
           request: 'attach',
           websocketAddress: 'ws://127.0.0.1:9229/abc-def',
           continueOnAttach: true,
-          attachExistingChildren: true
+          attachExistingChildren: false
         }));
         expect(attach![1]).not.toHaveProperty('port');
         expect(attach![1]).not.toHaveProperty('address');
         expect(attach![1]).not.toHaveProperty('program');
         expect(sendDapRequest.mock.calls.some(([cmd]) => cmd === 'launch')).toBe(false);
+      });
+
+      it.each([
+        { port: 9229 },
+        { websocketAddress: 'ws://127.0.0.1:9229/abc-def' }
+      ].flatMap(target => [false, true].flatMap(autoAttachChildProcesses =>
+        [false, true].map(transformed => ({ target, autoAttachChildProcesses, transformed }))
+      )))('pins the existing-child scan off with $target, auto-attach $autoAttachChildProcesses, transformed $transformed', async ({ target, autoAttachChildProcesses, transformed }) => {
+        const args = { request: 'attach', type: 'pwa-node', ...target, autoAttachChildProcesses, attachExistingChildren: true };
+        const { result, sendDapRequest } = await runHandshake(args, transformed ? args : undefined);
+        expect(result).toBe('resolved');
+        expect(sendDapRequest).toHaveBeenCalledWith('attach', expect.objectContaining({
+          attachExistingChildren: false,
+          autoAttachChildProcesses
+        }));
       });
 
       it('refuses a port-less attach without a websocketAddress instead of launching', async () => {
@@ -698,10 +745,18 @@ describe('JsDebugAdapterPolicy', () => {
         .toEqual({ line: 3, logMessage: 'n={n +}' });
     });
 
-    it('validates a logMessage and condition up front (issue #853)', () => {
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n > 1')).toBeUndefined();
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n +}')).toMatch(/Unexpected token/);
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n >=')).toMatch(/condition/);
+    it('validates a logMessage and condition up front (issue #853), in the verdict shape (issue #1334)', () => {
+      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n > 1')).toEqual({ status: 'runs' });
+      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n +}')).toEqual({ status: 'refused', reason: expect.stringMatching(/Unexpected token/) });
+      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n >=')).toEqual({ status: 'refused', reason: expect.stringMatching(/condition/) });
+    });
+
+    it('answers synchronously and never asks a checker: its compile is its own (issue #1334)', () => {
+      const ask = vi.fn();
+      const policy: AdapterPolicy = JsDebugAdapterPolicy;
+      const verdict = policy.validateLogMessage!('n={n +}', undefined, { ask });
+      expect(verdict).not.toBeInstanceOf(Promise);
+      expect(ask).not.toHaveBeenCalled();
     });
 
     it('does not miss an initialized event emitted before the initialize response settles (issue #242)', async () => {
@@ -813,7 +868,7 @@ describe('JsDebugAdapterPolicy', () => {
       expect(sendDapRequest.mock.calls.some(([cmd]) => cmd === 'launch')).toBe(false);
     });
 
-    it('keeps an untransformed attach conservative and preserves transformed or explicit child-attach intent', async () => {
+    it('defaults an untransformed attach to no bootloader for future children and preserves explicit intent', async () => {
       const runAttachHandshake = async (dapLaunchArgs: Record<string, unknown>, launchConfig?: Record<string, unknown>) => {
         vi.useFakeTimers();
         try {
@@ -850,8 +905,8 @@ describe('JsDebugAdapterPolicy', () => {
       const defaulted = await runAttachHandshake({
         request: 'attach', attachSimplePort: 9229, type: 'pwa-node'
       });
-      // Embedders bypassing the transform have no locality proof. Injecting
-      // a host-only bootloader into a port-forwarded process breaks forks.
+      // Embedders bypassing the transform use the same default as the adapter:
+      // do not inject a bootloader for future children unless explicitly enabled.
       expect(defaulted.autoAttachChildProcesses).toBe(false);
 
       const transformed = await runAttachHandshake({ request: 'attach', port: 9229 }, {
@@ -1169,5 +1224,83 @@ describe('JsDebugAdapterPolicy and the session tree (issue #1082)', () => {
     const resent = await behavior.handleReverseRequest!(report(3, { ...configuration, __pendingTargetId: 'the-program' }), first);
     expect(resent).toEqual({ handled: true });
     expect(first.sendResponse).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('JsDebugAdapterPolicy.describeStepInFilter (issue #1328)', () => {
+  const hook = JsDebugAdapterPolicy.describeStepInFilter;
+  const launch = (dapLaunchArgs?: Record<string, unknown>, adapterLaunchConfig?: Record<string, unknown>) => ({
+    dapLaunchArgs,
+    adapterLaunchConfig
+  });
+
+  it('conditionally explains Node internals and node_modules skipping on the default launch', () => {
+    const text = hook({ attachMode: false });
+    expect(text).toBe(
+      'If the line called into Node internals or node_modules, the debugger ran through that skipped code without stopping; ' +
+        'pass dapLaunchArgs: { justMyCode: false } to step into it.'
+    );
+    expect(hook({ attachMode: false, launch: launch({ justMyCode: true }) })).toBe(text);
+  });
+
+  it('returns undefined when stepping through skipped code is off or skipFiles is empty, and on attach', () => {
+    expect(hook({ attachMode: false, launch: launch({ justMyCode: false }) })).toBeUndefined();
+    expect(hook({ attachMode: false, launch: launch({ justMyCode: true }, { smartStep: false }) })).toBeUndefined();
+    expect(hook({ attachMode: false, launch: launch({ skipFiles: [] }) })).toBeUndefined();
+    expect(hook({ attachMode: true })).toBeUndefined();
+    expect(hook({ attachMode: true, launch: launch({ justMyCode: true }) })).toBeUndefined();
+  });
+
+  it('names adapterLaunchConfig in the remedy when adapterLaunchConfig decides justMyCode', () => {
+    const fromAdapter = hook({
+      attachMode: false,
+      launch: launch({ justMyCode: false }, { justMyCode: true })
+    });
+    expect(fromAdapter).toBe(
+      'If the line called into Node internals or node_modules, the debugger ran through that skipped code without stopping; ' +
+        'pass adapterLaunchConfig: { justMyCode: false } to step into it.'
+    );
+    expect(hook({ attachMode: false, launch: launch(undefined, { justMyCode: true }) })).toBe(fromAdapter);
+    expect(hook({ attachMode: false, launch: launch({ justMyCode: true }, { sourceMaps: true }) })).toContain(
+      'pass dapLaunchArgs: { justMyCode: false }'
+    );
+  });
+
+  it('tailors the skipped target and remedy when smartStep or skipFiles was overridden explicitly', () => {
+    const forcedSmartStep = hook({ attachMode: false, launch: launch({ justMyCode: false }, { smartStep: true }) });
+    expect(forcedSmartStep).toContain('Node internals');
+    expect(forcedSmartStep).not.toContain('node_modules');
+    expect(forcedSmartStep).toContain('pass adapterLaunchConfig: { smartStep: false } (with dapLaunchArgs: { justMyCode: false })');
+
+    const bothFromAdapter = hook({ attachMode: false, launch: launch({ justMyCode: false }, { justMyCode: true, smartStep: true }) });
+    expect(bothFromAdapter).toContain('pass adapterLaunchConfig: { smartStep: false, justMyCode: false }');
+
+    const bothFromDap = hook({ attachMode: false, launch: launch({ smartStep: true }) });
+    expect(bothFromDap).toContain('pass dapLaunchArgs: { smartStep: false, justMyCode: false }');
+
+    const onlyNodeModules = hook({ attachMode: false, launch: launch({ skipFiles: ['**/node_modules/**'] }) });
+    expect(onlyNodeModules).toContain('node_modules');
+    expect(onlyNodeModules).not.toContain('Node internals');
+    expect(onlyNodeModules).toContain('pass dapLaunchArgs: { justMyCode: false } (and remove the pattern from skipFiles)');
+
+    const skipFilesFromAdapter = hook({
+      attachMode: false,
+      launch: launch({ justMyCode: false }, { justMyCode: true, skipFiles: ['**/node_modules/**'] })
+    });
+    expect(skipFilesFromAdapter).toContain(
+      'pass adapterLaunchConfig: { justMyCode: false } (and remove the pattern from adapterLaunchConfig.skipFiles)'
+    );
+
+    const customGlobs = hook({ attachMode: false, launch: launch({ skipFiles: ['**/vendor/**'], smartStep: true }) });
+    expect(customGlobs).toContain('files matching skipFiles');
+    expect(customGlobs).toContain('remove the pattern from skipFiles and set smartStep: false');
+
+    const customGlobsFromAdapter = hook({
+      attachMode: false,
+      launch: launch(undefined, { skipFiles: ['**/vendor/**'], smartStep: true })
+    });
+    expect(customGlobsFromAdapter).toContain(
+      'remove the pattern from adapterLaunchConfig.skipFiles and set adapterLaunchConfig.smartStep: false'
+    );
   });
 });

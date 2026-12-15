@@ -21,6 +21,7 @@
 import path from 'path';
 import {
   AdapterConfig,
+  type AttachFootprint,
   type ExceptionBreakMode,
   type IDebugAdapter,
   type GenericLaunchConfig,
@@ -28,9 +29,12 @@ import {
   type LanguageSpecificLaunchConfig,
   launchTargetKeysOf,
   namesLaunchTarget,
-  redactSecretsInString
+  redactSecretsInString,
+  toInitialBreakpoint
 } from '@debugmcp/shared';
 import { TEST_RUNNER_KEY } from './test-runner-gate.js';
+import { describeAdapterRuntime } from './spawn-command.js';
+import { checkLogpoints, clearLogMessageCheck } from '../breakpoints/logpoint-checks.js';
 import { AdapterLease } from '../../adapters/adapter-lease.js';
 import { DebugSessionCreationError, PythonNotFoundError } from '../../errors/debug-errors.js';
 import { ProxyConfig, launchConfigIsAttach } from '../../proxy/proxy-config.js';
@@ -40,8 +44,14 @@ import { ErrorMessages } from '../../utils/error-messages.js';
 import type { CustomLaunchRequestArguments } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from '../session-store.js';
 import type { ProxyLaunchContext } from '../operations-context.js';
+import { detectChildDebuggingOptOut } from '../run-facts.js';
 import { callerLaunchInputs, collectLaunchConfigNotices, type CallerLaunchInput, collectAttachTransformNotices } from './launch-config-diagnostics.js';
 
+
+/** Why an attach's logpoints are not checked (issue #1334): the policy words the rest. */
+const ATTACH_NOT_CHECKED = 'the program runs in a process this server did not start';
+/** Why a launch that connects to its adapter is not checked: there is no runtime of this server's to ask. */
+const CONNECTED_LAUNCH_NOT_CHECKED = "this launch's adapter is not a process this server started";
 
 /**
  * Everything `start()` needs about the launch, as one object.
@@ -106,6 +116,8 @@ export interface LaunchPreparationRecord {
   toolchainValidation?: ToolchainValidationState;
   /** The artefact the launch runs (issue #950); launch mode, success only. */
   transformedLaunch?: TransformedLaunch;
+  /** What the attach transform left in the target (issue #1261); attach mode. */
+  attachFootprint?: AttachFootprint;
 }
 
 /**
@@ -145,6 +157,8 @@ export class ProxyLauncher {
     session: ManagedSession,
     request: ProxyLaunchRequest
   ): Promise<LanguageSpecificLaunchConfig> {
+    // What a previous run's attach left in its target is not this run's (issue #1261).
+    session.run.attachFootprint = undefined;
     // A verdict belongs to exactly one proxy-launch attempt. Clear the stored
     // projection before any fallible setup so an adapter-acquire, filesystem,
     // or transform failure cannot inherit an earlier MSVC classification.
@@ -154,6 +168,17 @@ export class ProxyLauncher {
     session.run.launchConfigNotices = [];
     session.run.attachTransformNotices = undefined;
     session.run.transformedLaunch = undefined;
+    session.run.treeVerifiedBreakpointIds = undefined;
+    session.run.childDebuggingOptedOut = undefined;
+    session.run.breakpointStopOccurred = undefined;
+    session.run.inFlightChildReleases = undefined;
+    session.run.deliveredStepFilterHints = undefined;
+    // A logpoint check belongs to one run (issue #1334): no previous run's
+    // wire is sent before this run's own check, and its checkers stop.
+    for (const bp of session.breakpoints.values()) {
+      clearLogMessageCheck(bp);
+    }
+    void this.ctx.logMessageCheckers.endRun(session.id, 'a new run of this session is starting; its launch checks the logpoints it has');
 
     // Log entrance for Windows CI debugging
     this.ctx.logger.info(
@@ -191,6 +216,10 @@ export class ProxyLauncher {
     // and the store throws once a close has removed the session.
     const { lease, plan } = outcome;
     try {
+      // The run's logpoint check, once the launch has fixed the interpreter
+      // and before anything reaches the adapter (issue #1334). Ahead of the
+      // commit, whose store write throws when a close landed meanwhile.
+      await this.checkRunLogpoints(session, inputs, plan);
       this.commitPreparation(session, outcome.record);
 
       // Create and start ProxyManager with the adapter. Ownership moves here:
@@ -202,7 +231,14 @@ export class ProxyLauncher {
       // program (issue #1151), read the same way from the same config: the
       // transformed one. The arguments as given are not it: an adapter with
       // no attach transform turns attach-shaped arguments into a launch.
-      session.run.programOwnership = launchConfigIsAttach(plan.launchConfig) ? 'borrowed' : 'owned';
+      const isBorrowed = launchConfigIsAttach(plan.launchConfig);
+      session.run.programOwnership = isBorrowed ? 'borrowed' : 'owned';
+      session.run.childDebuggingOptedOut = detectChildDebuggingOptOut(
+        session.language,
+        isBorrowed,
+        plan.launchConfig as Record<string, unknown>,
+        inputs.genericLaunchConfig
+      );
 
       // Set up event handlers
       // The core must see the same entry-stop intent the worker sees (#791).
@@ -213,6 +249,11 @@ export class ProxyLauncher {
       };
       this.ctx.setupProxyEventHandlers(session, proxyManager, effectiveLaunchArgs);
 
+      // The worker's initial set, read from the store after the check with no
+      // await in between: each logpoint goes as this run's check left it
+      // (issue #1334). A breakpoint set meanwhile is in it too.
+      plan.proxyConfig.initialBreakpoints = Array.from(session.breakpoints.values()).map(toInitialBreakpoint);
+
       // Start the proxy
       await proxyManager.start(plan.proxyConfig);
 
@@ -220,6 +261,43 @@ export class ProxyLauncher {
     } finally {
       await lease.release();
     }
+  }
+
+  /**
+   * Bind the run's logpoint checker and check every stored logpoint through
+   * the policy (issues #1334, #1349). A launch's messages are evaluated by the
+   * adapter's own runtime — the executable, environment and working directory
+   * the worker will spawn it with — and the transformed configuration the
+   * adapter receives says whether the program runs on that runtime. An attach
+   * debugs a process this server did not start: there is nothing to ask, and
+   * the policy says so. No check starts a process unless a policy asks.
+   */
+  private async checkRunLogpoints(
+    session: ManagedSession,
+    inputs: LaunchInputs,
+    plan: AdapterLaunchPlan
+  ): Promise<void> {
+    const policy = this.ctx.selectPolicy(session.language);
+    const runtime = inputs.isAttachMode ? undefined : describeAdapterRuntime(policy, plan.proxyConfig);
+    const checkers = this.ctx.logMessageCheckers;
+    const generation = checkers.beginRun(
+      session.id,
+      runtime
+        ? { runtime, launchConfig: plan.launchConfig as Record<string, unknown> }
+        : { noRuntimeCause: inputs.isAttachMode ? ATTACH_NOT_CHECKED : CONNECTED_LAUNCH_NOT_CHECKED }
+    );
+    const records = Array.from(session.breakpoints.values());
+    // No run: the session closed while the launch was being prepared (the commit below then fails).
+    if (generation === undefined || !records.some((bp) => bp.logMessage !== undefined)) {
+      return;
+    }
+    await checkLogpoints(
+      policy,
+      records,
+      checkers.checkerFor(session.id),
+      () => checkers.currentGeneration(session.id) === generation,
+      (bp) => session.breakpoints.get(bp.id) === bp
+    );
   }
 
   /**
@@ -250,21 +328,14 @@ export class ProxyLauncher {
     // Get free port for adapter
     const adapterPort = await this.ctx.findFreePort();
 
-    const initialBreakpoints = Array.from(session.breakpoints.values()).map((bp) => {
-      // Breakpoint file path has been validated by server.ts before reaching here.
-      // Carry every per-breakpoint field (condition, logMessage, suspendPolicy) —
-      // dropping one here silently loses it for the whole launch (#235).
-      // The store id is echoed back by the worker's breakpoints_synced
-      // status for exact store matching (issue #439).
-      return {
-        id: bp.id,
-        file: bp.file, // Use the validated path
-        line: bp.line,
-        condition: bp.condition,
-        logMessage: bp.logMessage,
-        suspendPolicy: bp.suspendPolicy,
-      };
-    });
+    // Breakpoint file path has been validated by server.ts before reaching here.
+    // Every per-breakpoint field (condition, logMessage, suspendPolicy) is
+    // carried — dropping one here silently loses it for the whole launch
+    // (#235) — and the store id, which the worker's breakpoints_synced status
+    // echoes for exact store matching (issue #439). A real launch reads the
+    // set again after its logpoint check (`start`, issue #1334); this one is
+    // the dry run's.
+    const initialBreakpoints = Array.from(session.breakpoints.values()).map(toInitialBreakpoint);
 
     const initialFunctionBreakpoints = Array.from(session.functionBreakpoints?.values() ?? []).map((bp) => ({
       name: bp.functionName,
@@ -432,6 +503,8 @@ export class ProxyLauncher {
    * verdict attached to the thrown sentinel.
    */
   private commitPreparation(session: ManagedSession, record: LaunchPreparationRecord): void {
+    // First, before the store write below can throw: a failed attach still says what it left (issue #1261).
+    session.run.attachFootprint = record.attachFootprint;
     session.run.launchConfigNotices = record.launchConfigNotices;
     session.run.attachTransformNotices = record.attachTransformNotices;
     if (record.attachKeyDiff) {
@@ -479,6 +552,8 @@ export class ProxyLauncher {
           : notices;
         for (const notice of record.launchConfigNotices) this.ctx.logger.warn(`[SessionManager] ${notice}`);
       } else {
+        // What the attach left in the target (issue #1261), drained here or lost with the adapter.
+        record.attachFootprint = adapter.consumeAttachFootprint?.();
         // The adapter's own attach notes (issue #908): drained here or lost —
         // each attempt acquires a fresh adapter. On a thrown transform they
         // are recorded and logged only; the attach error is the adapter's own.
@@ -531,7 +606,12 @@ export class ProxyLauncher {
         return transformedAttachConfig;
       }
       // Call transformLaunchConfig for launch operations
-      return await adapter.transformLaunchConfig(genericLaunchConfig as GenericLaunchConfig);
+      const providedCwd = inputs.callerLaunchInputs.cwd
+        ? inputs.callerLaunchInputs.cwd.value
+        : (this.ctx.defaultDapLaunchArgs as Record<string, unknown>).cwd;
+      return await adapter.transformLaunchConfig(genericLaunchConfig as GenericLaunchConfig, {
+        cwdProvided: typeof providedCwd === 'string' && providedCwd.length > 0
+      });
     } catch (error) {
       this.ctx.logger.warn(
         `[SessionManager] transform${isAttachMode ? 'Attach' : 'Launch'}Config failed for ${session.language}: ${
@@ -640,6 +720,7 @@ export class ProxyLauncher {
       );
 
       // Convert to appropriate error type based on language
+      // eslint-disable-next-line structure/language-branch -- Python's resolver failure becomes PythonNotFoundError; a typed error from resolveExecutablePath would remove it
       if (session.language === 'python' && msg.includes('not found')) {
         throw new PythonNotFoundError(session.executablePath || 'python');
       }

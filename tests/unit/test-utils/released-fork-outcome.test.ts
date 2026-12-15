@@ -1,0 +1,106 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { releasedForkRanOrEngineCrashed } from '../../test-utils/helpers/released-fork-outcome.js';
+
+type Observation = Parameters<typeof releasedForkRanOrEngineCrashed>[0];
+interface Case {
+  name: string;
+  observation: Observation;
+  outcome: 'ran' | 'engine-crash' | 'reject';
+}
+
+const clean = 'child done 3\nparent child exit 0 (123)\n';
+const unsignedCrash = 'parent child exit 3221225477 (123)\n';
+const signedCrash = 'parent child exit -1073741819 (123)\n';
+const observation = (output: string, exitCode: number | null | undefined,
+  extra: Partial<Observation> = {}): Observation => ({
+  output, exitCode, platform: 'win32', nodeVersion: 'v24.14.1', ...extra
+});
+
+const cases: Case[] = [
+  { name: 'clean end on affected Node', observation: observation(clean, 0), outcome: 'ran' },
+  { name: 'clean end on fixed Node', observation: observation(clean, 0, { nodeVersion: 'v24.19.0' }), outcome: 'ran' },
+  { name: 'attach fixture has no PID', observation: observation('child done 3\nparent child exit 0\n', 0), outcome: 'ran' },
+  { name: 'unsigned Windows crash', observation: observation(unsignedCrash, 3221225477), outcome: 'engine-crash' },
+  { name: 'signed Windows crash', observation: observation(signedCrash, -1073741819), outcome: 'engine-crash' },
+  { name: 'unsigned child code and signed launch code', observation: observation(unsignedCrash, -1073741819), outcome: 'engine-crash' },
+  { name: 'signed child code and unsigned launch code', observation: observation(signedCrash, 3221225477), outcome: 'engine-crash' },
+  { name: 'Windows crash on fixed Node', observation: observation(unsignedCrash, -1073741819, { nodeVersion: 'v26.5.0' }), outcome: 'reject' },
+  { name: 'clean output but crash exit code', observation: observation(clean, -1073741819), outcome: 'reject' },
+  { name: 'crash output but clean exit code', observation: observation(unsignedCrash, 0), outcome: 'reject' },
+  { name: 'missing exit code', observation: observation(clean, undefined), outcome: 'reject' },
+  { name: 'parent killed by signal', observation: observation(unsignedCrash, null), outcome: 'reject' },
+  { name: 'unrelated parent exit code', observation: observation(unsignedCrash, 2), outcome: 'reject' },
+  { name: 'ordinary child error', observation: observation('parent child exit 1 (123)\n', 1), outcome: 'reject' },
+  { name: 'missing completion evidence', observation: observation('parent child exit 0 (123)\n', 0), outcome: 'reject' },
+  { name: 'missing exit line', observation: observation('child done 3\n', 0), outcome: 'reject' },
+  { name: 'duplicate exit lines', observation: observation(clean + unsignedCrash, 0), outcome: 'reject' },
+  { name: 'signal without its full name', observation: observation('parent child exit null signal SIGSEGVE\n', 1, { platform: 'linux' }), outcome: 'reject' },
+  { name: 'POSIX crash code without signal', observation: observation('parent child exit null\n', 1, { platform: 'linux' }), outcome: 'reject' },
+  { name: 'POSIX crash output but clean exit code', observation: observation('parent child exit null signal SIGSEGV\n', 0, { platform: 'linux' }), outcome: 'reject' },
+  { name: 'Windows code on POSIX', observation: observation(unsignedCrash, -1073741819, { platform: 'linux' }), outcome: 'reject' },
+  { name: 'POSIX signal on Windows', observation: observation('parent child exit null signal SIGSEGV\n', 1), outcome: 'reject' },
+  {
+    name: 'two clean forks with a selected PID',
+    observation: observation(clean + 'child done 3\nparent child exit 0 (456)\nparent done 0\n', 0,
+      { childPid: 123, parentExitMode: 'maximum' }), outcome: 'ran'
+  },
+  {
+    name: 'selected fork crashes and sibling exits cleanly',
+    observation: observation(unsignedCrash + 'child done 3\nparent child exit 0 (456)\nparent done 3221225477\n', -1073741819,
+      { childPid: 123, parentExitMode: 'maximum' }), outcome: 'engine-crash'
+  },
+  {
+    name: 'Math.max preserves 0 for a signed negative child status',
+    observation: observation(signedCrash + 'child done 3\nparent child exit 0 (456)\nparent done 0\n', 0,
+      { childPid: 123, parentExitMode: 'maximum' }), outcome: 'engine-crash'
+  },
+  {
+    name: 'aggregate parent done line disagrees',
+    observation: observation(unsignedCrash + 'parent done 0\n', -1073741819,
+      { childPid: 123, parentExitMode: 'maximum' }), outcome: 'reject'
+  },
+  {
+    name: 'two forks with a POSIX crash',
+    observation: observation('parent child exit null (123) signal SIGSEGV\nchild done 3\nparent child exit 0 (456)\nparent done 1\n', 1,
+      { platform: 'linux', childPid: 123, parentExitMode: 'maximum' }), outcome: 'engine-crash'
+  },
+  {
+    name: 'selected PID is absent',
+    observation: observation(clean, 0, { childPid: 456 }), outcome: 'reject'
+  }
+];
+
+for (const platform of ['linux', 'darwin'] as const) {
+  for (const signal of ['SIGSEGV', 'SIGBUS', 'SIGABRT', 'SIGILL', 'SIGTRAP', 'SIGKILL', 'SIGTERM', 'SIGINT']) {
+    for (const withPid of [true, false]) {
+      cases.push({
+        name: `${platform} ${signal}, PID ${withPid ? 'present' : 'absent'}`,
+        observation: observation(`parent child exit null${withPid ? ' (123)' : ''} signal ${signal}\n`, 1, { platform }),
+        outcome: ['SIGKILL', 'SIGTERM', 'SIGINT'].includes(signal) ? 'reject' : 'engine-crash'
+      });
+    }
+  }
+  cases.push({
+    name: `${platform} signal rejected on fixed Node`,
+    observation: observation('parent child exit null signal SIGTRAP\n', 1, { platform, nodeVersion: 'v27.0.0' }),
+    outcome: 'reject'
+  });
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('releasedForkRanOrEngineCrashed (issue #1119)', () => {
+  it.each(cases)('$name', ({ observation: observed, outcome }) => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    if (outcome === 'reject') {
+      expect(() => releasedForkRanOrEngineCrashed(observed)).toThrow();
+      expect(warning).not.toHaveBeenCalled();
+    } else {
+      expect(releasedForkRanOrEngineCrashed(observed)).toBe(outcome);
+      expect(warning).toHaveBeenCalledTimes(outcome === 'engine-crash' ? 1 : 0);
+      if (outcome === 'engine-crash') {
+        expect(warning).toHaveBeenCalledWith(expect.stringContaining('native crash status after detach'));
+      }
+    }
+  });
+});

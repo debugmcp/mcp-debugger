@@ -21,17 +21,22 @@ import type {
   IAdapterRegistry,
   IFileSystem,
   ILogger,
+  LogMessageChecker,
   SessionState,
   StackFrame
 } from '@debugmcp/shared';
 import type { ManagedSession } from './session-store.js';
+import type { LogMessageCheckers } from './log-message-checkers.js';
 import type { StackTraceResult } from './inspection/frame-anchor-resolver.js';
 import type { LocalVariablesResult } from './session-manager-data.js';
 import type { CloseSessionOutcome, CustomLaunchRequestArguments } from './session-manager-core.js';
+import type { TargetRelease } from './attach/target-release.js';
 import type { VariableAccessMode } from '../utils/variable-access.js';
 import type { IProxyManager } from '../proxy/proxy-manager.js';
 import type { IProxyManagerFactory } from '../factories/proxy-manager-factory.js';
 import type { ValidationResultCache } from '../utils/language-availability.js';
+import type { StateShadowPort } from './machine/shadow.js';
+import type { StateWrite, TestSetupWrite } from './machine/transition-table.js';
 
 /**
  * The timing windows debug operations wait on. Held on the facade as protected
@@ -73,8 +78,19 @@ export interface OperationsContext {
   getSession(sessionId: string): ManagedSession;
   /** `sessionStore.update` — patch stored session fields. */
   updateSession(sessionId: string, updates: Partial<ManagedSession>): void;
-  /** `_updateSessionState` — legacy state plus the derived dual-state overlay. */
-  updateState(session: ManagedSession, newState: SessionState): void;
+  /**
+   * `_updateSessionState` — legacy state plus the derived dual-state overlay.
+   * `write` names the call's site and the event of its transition, which the
+   * transition table's shadow check records (src/session/machine).
+   */
+  updateState(session: ManagedSession, newState: SessionState, write: StateWrite | TestSetupWrite): void;
+  /**
+   * The transition table's shadow (src/session/machine/shadow.ts), for the
+   * places that write no state but have a row in the table, the resume
+   * tokens a refusal's guard is judged from, and the lifecycle assertions.
+   * It observes only.
+   */
+  readonly stateShadow: StateShadowPort;
   /**
    * Be told whenever the session's state changes — every `_updateSessionState`
    * transition, and the session's removal. The listener gets no arguments and
@@ -136,9 +152,17 @@ export interface OperationsContext {
   stopProxyPreservingSession(session: ManagedSession): Promise<number>;
   closeSession(sessionId: string): Promise<boolean>;
   /** `closeSession` with its outcome (issue #1081): the rows removed, and what the close did to the processes. */
-  closeSessionReporting(sessionId: string, options?: { terminateDebuggee?: boolean }): Promise<CloseSessionOutcome>;
+  closeSessionReporting(
+    sessionId: string,
+    options?: { terminateDebuggee?: boolean; releaseBeforeStop?: boolean; releaseSent?: TargetRelease }
+  ): Promise<CloseSessionOutcome>;
   /** Block new child adoptions during a complete teardown; returns the release function. */
   beginSubtreeClose(sessionId: string): () => void;
+  /** Wait for any in-flight CHILD_RELEASE_COMMAND round-trips on this session's run (issue #1221). */
+  settleInFlightChildReleases(
+    sessionId: string,
+    options?: { timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<void>;
   /** The detach cascade (issue #1081): release every descendant, deepest first; resolves with how many. */
   releaseDescendants(session: ManagedSession): Promise<number>;
   getStackTrace(
@@ -167,6 +191,16 @@ export interface OperationsContext {
   snapshotEnabled(): boolean;
   /** Least-privilege mode (issue #237): 'explicit' withholds snapshot locals. */
   variableAccessMode(): VariableAccessMode;
+  /** The processes that check logpoint messages on a run's own runtime (issues #1334, #1349). */
+  readonly logMessageCheckers: LogMessageCheckers;
+  /**
+   * The checker a logpoint of `session` is checked through now — its root's
+   * run, with the child's report when `session` is an adopted child — and a
+   * test that the run is still the one the check was asked in. Undefined
+   * before any run, between runs and once the run ended: the next launch
+   * checks the message.
+   */
+  logpointChecker(session: ManagedSession): { checker: LogMessageChecker; isCurrent: () => boolean } | undefined;
 }
 
 /**
@@ -186,6 +220,7 @@ export type ProxyLaunchContext = Pick<
   | 'findFreePort'
   | 'setupProxyEventHandlers'
   | 'redactionEnabled'
+  | 'logMessageCheckers'
 >;
 
 /**
@@ -206,11 +241,14 @@ export type LaunchContext = Pick<
   | 'getSession'
   | 'updateSession'
   | 'updateState'
+  | 'stateShadow'
   | 'onStateChange'
+  | 'onSubtreeChange'
   | 'selectPolicy'
   | 'getStackTraceDetailed'
   | 'stopProxyPreservingSession'
   | 'descendantsOf'
+  | 'settleInFlightChildReleases'
   | 'extractLocalsFromResolved'
   | 'redactionEnabled'
   | 'snapshotEnabled'
@@ -232,6 +270,7 @@ export type AttachContext = Pick<
   | 'getSession'
   | 'updateSession'
   | 'updateState'
+  | 'stateShadow'
   | 'selectPolicy'
   | 'getStackTraceDetailed'
   | 'stopProxyPreservingSession'
@@ -247,10 +286,10 @@ export type AttachContext = Pick<
   | 'variableAccessMode'
 >;
 
-/** Breakpoint tooling: the store, the wire, and both policy sources. */
+/** Breakpoint tooling: the store, the wire, both policy sources, and the run's logpoint checker. */
 export type BreakpointContext = Pick<
   OperationsContext,
-  'logger' | 'getSession' | 'selectPolicy' | 'selectStorePolicy' | 'clientBehaviorOf' | 'onStateChange'
+  'logger' | 'getSession' | 'selectPolicy' | 'selectStorePolicy' | 'clientBehaviorOf' | 'onStateChange' | 'logpointChecker'
 >;
 
 /**
@@ -265,9 +304,11 @@ export type ExecutionContext = Pick<
   | 'logger'
   | 'getSession'
   | 'updateState'
+  | 'stateShadow'
   | 'onStateChange'
   | 'onSubtreeChange'
   | 'descendantsOf'
+  | 'settleInFlightChildReleases'
   | 'getStackTraceDetailed'
   | 'selectPolicy'
   | 'tunables'

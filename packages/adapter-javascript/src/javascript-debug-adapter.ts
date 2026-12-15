@@ -21,6 +21,7 @@ import {
   type AdapterCommand,
   type AdapterConfig,
   type GenericLaunchConfig,
+  type LaunchTransformContext,
   type LaunchConfigDiagnostic,
   type LanguageSpecificLaunchConfig,
   type GenericAttachConfig,
@@ -34,10 +35,11 @@ import {
   resolveJsLaunchSmartStep,
   resolveJsLaunchWorkspaceFolder,
   resolveJsPauseForSourceMap,
-  isJsTranspiledProgram
+  isJsTranspiledProgram,
+  jsRunnerProjectRoot
 } from '@debugmcp/shared';
 import { DebugLanguage } from '@debugmcp/shared';
-import type { AdapterDependencies } from '@debugmcp/shared';
+import type { AdapterDependencies, AttachFootprint } from '@debugmcp/shared';
 import { findNode } from './utils/executable-resolver.js';
 import { detectBinary } from './utils/typescript-detector.js';
 import { determineOutFiles, isESMProject, hasTsConfigPaths } from './utils/config-transformer.js';
@@ -45,12 +47,13 @@ import { JsDebugLaunchBarrier } from './utils/js-debug-launch-barrier.js';
 import { jsDebugCandidatePaths } from './utils/js-debug-resolver.js';
 import { JS_LAUNCH_CONSUMED_KEYS, JS_SUPPORTED_LAUNCH_KEYS, normalizeJsLaunchInputs } from './utils/launch-config.js';
 import { resolveLaunchEnvironment } from './utils/launch-environment.js';
-import { canAutoAttachChildren } from './utils/child-attach-locality.js';
 import {
   activateInspector,
   type InspectorActivationOptions,
-  type InspectorActivationResult
+  type InspectorActivationResult,
+  SignalledActivationError
 } from './utils/inspector-activation.js';
+import { inspectorFootprint, signalledFootprint } from './utils/inspector-footprint.js';
 
 /**
  * Base path js-debug uses to resolve source-map `sources` on attach (issue
@@ -63,6 +66,13 @@ function defaultAttachCwd(): string {
     return process.env.MCP_WORKSPACE_ROOT || '/workspace';
   }
   return process.cwd();
+}
+
+/** The launch-scoped notice when an installed runner defaults to its project root (#1253). */
+function jsRunnerDefaultCwd(cwd: string): string {
+  return `Working directory defaulted to ${cwd}, the folder containing the outermost node_modules directory. ` +
+    'Set dapLaunchArgs.cwd to use a different working directory; if adapterLaunchConfig.cwd is present, ' +
+    'change or remove it because it takes precedence.';
 }
 
 /**
@@ -195,6 +205,15 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
     const diagnostics = this.launchConfigDiagnostics;
     this.launchConfigDiagnostics = [];
     return diagnostics;
+  }
+
+  /** What the last attach by processId observed of the inspector, signalled or found (issue #1261), until the session layer drains it. */
+  private attachFootprint: AttachFootprint | undefined;
+
+  consumeAttachFootprint(): AttachFootprint | undefined {
+    const footprint = this.attachFootprint;
+    this.attachFootprint = undefined;
+    return footprint;
   }
 
   // js-debug pwa-node attach options https://github.com/microsoft/vscode-js-debug/blob/main/package.json
@@ -541,18 +560,30 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
 
   // ===== Debug Configuration =====
 
-  async transformLaunchConfig(config: GenericLaunchConfig): Promise<LanguageSpecificLaunchConfig> {
+  async transformLaunchConfig(config: GenericLaunchConfig, context?: LaunchTransformContext): Promise<LanguageSpecificLaunchConfig> {
     // Base fields and defaults - paths already resolved by server
     this.launchConfigDiagnostics = [];
     const u = normalizeJsLaunchInputs((config || {}) as Record<string, unknown>, this.launchConfigDiagnostics);
     for (const { key, message } of this.launchConfigDiagnostics) {
       this.dependencies.logger?.warn?.(`[JavascriptDebugAdapter] launch ${key}: ${message}`);
     }
-    const program = typeof u.program === 'string' ? u.program : '';
+    let program = typeof u.program === 'string' ? u.program : '';
     
-    // Use cwd as provided (already resolved by server) or derive from program
+    // The launcher may already have derived a cwd. Only this transform decides
+    // whether an installed runner needs a different default; a supplied cwd wins.
+    const hasCwd = typeof u.cwd === 'string' && u.cwd.length > 0;
+    const runnerProgram = program && !path.isAbsolute(program)
+      ? path.resolve(hasCwd ? u.cwd as string : defaultAttachCwd(), program)
+      : program;
+    const runnerRoot = !hasCwd || context?.cwdProvided === false ? jsRunnerProjectRoot(runnerProgram) : undefined;
     let cwd: string;
-    if (typeof u.cwd === 'string' && u.cwd) {
+    if (runnerRoot !== undefined) {
+      cwd = runnerRoot;
+      // Keep a relative target anchored to its original directory when cwd
+      // changes, both on the wire and in the recorded transformed launch.
+      program = runnerProgram;
+      this.launchConfigDiagnostics.push({ key: 'runner-cwd', scope: 'launch', message: jsRunnerDefaultCwd(cwd) });
+    } else if (hasCwd) {
       cwd = u.cwd as string;
     } else {
       // In container mode, use MCP_WORKSPACE_ROOT as the working directory
@@ -617,14 +648,11 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       args,
       stopOnEntry,
       justMyCode,
-      // js-debug's smart-stepper keeps stepping while a pause or step is in a
-      // skipped frame. Node internals are skipped on every launch, and on a
-      // server the request path enters user code by calls, never by returns,
-      // so with the stepper on a pause on an idle server never lands (issue
-      // #678; the #513 mechanism on attach). justMyCode: false means "let me
-      // see everything": turn the stepper off too, so the pause lands
-      // truthfully even in an internal frame. An explicit caller value wins;
-      // the shared helper is what the policy's hints read too.
+      // The proxy's stepper uses this choice to walk through skipped code
+      // (issue #1130). justMyCode: false disables that walk so steps can land
+      // in dependencies too; an explicit caller value wins. js-debug's own
+      // stepper stays off on the wire. Explicit pauses are independent of
+      // this choice (upstream #2413, already present in v1.140.0).
       smartStep: resolveJsLaunchSmartStep(u),
       skipFiles,
       console: 'internalConsole',
@@ -759,12 +787,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       }
     }
 
-    // Append any user-provided args last and normalize/dedupe. Node inspector
-    // flags pass through as given: js-debug itself strips an --inspect-brk out
-    // of runtimeArgs into stopOnEntry (its resolveParams), so the
-    // --inspect-brk=9229 this transform used to append for stopOnEntry was
-    // inert, and promoting a user's bare --inspect to --inspect-brk forced an
-    // entry stop nobody asked for (issue #858).
+    // Append user-provided args last and normalize/dedupe. Inspector flags
+    // pass through as given; js-debug owns stopOnEntry and normalizes its
+    // runtimeArgs. Do not promote a caller's --inspect into --inspect-brk.
     const finalArgs = this.normalizeAndDedupeArgs([...computedArgs, ...userRuntimeArgs]);
 
     result.runtimeExecutable = runtimeExecutableSync;
@@ -946,6 +971,7 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
    */
   async transformAttachConfig(config: GenericAttachConfig): Promise<LanguageSpecificAttachConfig> {
     this.launchConfigDiagnostics = [];
+    this.attachFootprint = undefined;
     const {
       request: _request,
       __attachMode: _attachMode,
@@ -966,16 +992,27 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
 
     const byPid = processId !== undefined && processId !== null && processId !== '';
     if (byPid) {
-      const activated = await this.activateInspector({
-        pid: processId as number | string,
-        host: attachHost,
-        port: attachPort
-      });
+      let activated: InspectorActivationResult;
+      try {
+        activated = await this.activateInspector({
+          pid: processId as number | string,
+          host: attachHost,
+          port: attachPort
+        });
+      } catch (error) {
+        // A failure after the signal still says the process was signalled (issue #1261).
+        if (error instanceof SignalledActivationError) {
+          this.attachFootprint = signalledFootprint(error);
+        }
+        throw error;
+      }
       attachHost = activated.host;
       attachPort = activated.port;
+      // What the attach observed of the inspector, which this server does not close (issue #1261).
+      this.attachFootprint = inspectorFootprint({ ...activated, pid: Number(String(processId).trim()) });
       this.dependencies.logger.info(
-        `[JavascriptDebugAdapter] ${activated.alreadyActive ? 'Found' : 'Activated'} the inspector of PID ${processId} ` +
-          `on ${attachHost}:${attachPort} (${activated.title})`
+        `[JavascriptDebugAdapter] Attach by PID ${processId}: an inspector answered ` +
+          `${activated.alreadyActive ? 'the first probe' : 'after the signal'} on ${attachHost}:${attachPort} (${activated.title})`
       );
     } else if (!(attachPort !== undefined && attachPort > 0) && !(typeof rest.websocketAddress === 'string' && rest.websocketAddress.length > 0)) {
       throw new AdapterError(
@@ -986,23 +1023,21 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       );
     }
 
-    const adapterPath = jsDebugCandidatePaths(path.dirname(fileURLToPath(import.meta.url)))
-      .find(candidate => this.dependencies.fileSystem?.existsSync(candidate));
-    const autoAttachChildProcesses = typeof rest.autoAttachChildProcesses === 'boolean'
-      ? rest.autoAttachChildProcesses
-      : await canAutoAttachChildren({
-        host: attachHost,
-        port: attachPort,
-        websocketAddress: typeof rest.websocketAddress === 'string' ? rest.websocketAddress : undefined,
-        adapterDirectory: adapterPath ? path.dirname(adapterPath) : undefined
-      });
-    if (typeof rest.autoAttachChildProcesses !== 'boolean' && !autoAttachChildProcesses) {
+    if (Object.hasOwn(rest, 'attachExistingChildren')) {
       this.launchConfigDiagnostics.push({
-        key: 'autoAttachChildProcesses',
-        message: 'Child-process debugging is off for this attach because the target could not be confirmed to share the debugger host\'s temporary filesystem and bootloader files (for example, a port-forwarded container or an unavailable inspector). This avoids injecting a local bootloader path that can prevent children from starting. Set adapterConfig.autoAttachChildProcesses: true only when the target can load the debugger host\'s bootloader and reach its local debugger endpoint.',
-        scope: 'launch'
+        key: 'attachExistingChildren',
+        message: "ignored: an attach never scans for children that are already running (the scan can take the parent for one of its children); attach to a child's own inspector port instead"
       });
     }
+    if (rest.autoAttachChildProcesses !== undefined && typeof rest.autoAttachChildProcesses !== 'boolean') {
+      this.launchConfigDiagnostics.push({
+        key: 'autoAttachChildProcesses',
+        message: `expected a boolean, received ${rest.autoAttachChildProcesses === null ? 'null' : typeof rest.autoAttachChildProcesses}; treated as absent, so the attach default (off) applies`
+      });
+    }
+    const autoAttachChildProcesses = typeof rest.autoAttachChildProcesses === 'boolean'
+      ? rest.autoAttachChildProcesses
+      : false;
 
     // Advanced passthrough (localRoot/remoteRoot, sourceMaps, skipFiles, …)
     // with the normalized pwa-node attach shape on top (issues #450/#466).
@@ -1015,19 +1050,12 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       name: 'Attach to Node.js process',
       host: attachHost,
       port: attachPort,
-      // Default on only after proving this is local: a loopback endpoint
-      // alone can be a tunnel to a filesystem without js-debug's bootloader.
+      // Do not inject the bootloader for future children unless explicitly enabled.
       // An explicit caller boolean always wins.
       autoAttachChildProcesses,
-      // js-debug's smart-stepper turns a user pause that lands on a
-      // blackboxed/unmapped frame into an auto-step — and on a mostly-idle
-      // server every frame the pause can land on is a node-internal one, so
-      // it steps forever and the 'stopped' event never fires (issue #513;
-      // its >256-step failsafe switches to step-out, which never escapes an
-      // idle event loop either). Breakpoint/exception/entry stops are exempt
-      // in js-debug itself, so those keep their normal behavior. Default it
-      // off for attach — pausing an attached process must land truthfully,
-      // even in an internal frame; an explicit caller value wins.
+      // Preserve attach's opt-in to the proxy's skipped-code stepper (#1130).
+      // This default originated as the #513 pause workaround; upstream #2413
+      // fixes that, but the setting now controls ordinary stepping too.
       smartStep: typeof rest.smartStep === 'boolean' ? rest.smartStep : false,
       // Source-map resolution on attach (issue #655). js-debug's pwa-node
       // attach defaults resolveSourceMapLocations to ['**','!**/node_modules/**'],
@@ -1037,10 +1065,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       // .js.map files without their sources then surface as phantom
       // '../src/*.ts' frames. Pass launch's exclusion explicitly; an explicit
       // caller value — including null — wins ('in' check, not Array.isArray).
-      // skipFiles is deliberately NOT defaulted: '**/node_modules/**' would
-      // V8-blackbox dependency scripts and turn a pause landing in framework
-      // glue on an idle server into the #513 step-chase; the policy hides
-      // those frames from get_stack_trace instead. (Launch does blackbox
+      // skipFiles is deliberately NOT defaulted: preserve attach's existing
+      // stepping configuration; the policy hides dependency frames from
+      // get_stack_trace instead. (Launch does blackbox
       // node_modules while justMyCode is true — see resolveJsLaunchSkipFiles.)
       resolveSourceMapLocations: 'resolveSourceMapLocations' in rest
         ? this.resolveSourceMapLocationsOrDefault(rest.resolveSourceMapLocations)

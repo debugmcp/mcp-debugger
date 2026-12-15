@@ -1,0 +1,5218 @@
+{
+ "about": "The 99 counterexamples of the logpoint design's reviews: per row the message as written (DEEP3000: 3,000 additions in one group, built by the test), the value environment its hit runs in (env, frame), and per interpreter the verdict of the reviewed rule, the logs of the message as written and as sent in each environment (pydevd's own hit on a real frame), and the lines of the live run (live). Recorded with debugpy 1.8.20 on CPython 3.11.15, 3.12.13 and 3.13.12. The lines are pins for those minor versions (see logpoint-pins.ts); assignedAsWritten and assignedSent say what that debugpy did and are not compared.",
+ "rows": [
+  {
+   "id": "cx-c1-1",
+   "src": "Codex Critical 1",
+   "msg": "%d {1,2}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1 2"
+      },
+      "B": {
+       "asWritten": "1 2"
+      }
+     },
+     "live": {
+      "asWritten": "1 2"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1 2"
+      },
+      "B": {
+       "asWritten": "1 2"
+      }
+     },
+     "live": {
+      "asWritten": "1 2"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1 2"
+      },
+      "B": {
+       "asWritten": "1 2"
+      }
+     },
+     "live": {
+      "asWritten": "1 2"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-c1-2",
+   "src": "Codex Critical 1",
+   "msg": "%c {65,2}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "A 2"
+      },
+      "B": {
+       "asWritten": "A 2"
+      }
+     },
+     "live": {
+      "asWritten": "A 2"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "A 2"
+      },
+      "B": {
+       "asWritten": "A 2"
+      }
+     },
+     "live": {
+      "asWritten": "A 2"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "A 2"
+      },
+      "B": {
+       "asWritten": "A 2"
+      }
+     },
+     "live": {
+      "asWritten": "A 2"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-c1-3",
+   "src": "Codex Critical 1",
+   "msg": "%*s {3,4,5}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "  4 5"
+      },
+      "B": {
+       "asWritten": "  4 5"
+      }
+     },
+     "live": {
+      "asWritten": "  4 5"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "  4 5"
+      },
+      "B": {
+       "asWritten": "  4 5"
+      }
+     },
+     "live": {
+      "asWritten": "  4 5"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "  4 5"
+      },
+      "B": {
+       "asWritten": "  4 5"
+      }
+     },
+     "live": {
+      "asWritten": "  4 5"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-c1-4",
+   "src": "Codex Critical 1",
+   "msg": "%f {1.5,2}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1.500000 2"
+      },
+      "B": {
+       "asWritten": "1.500000 2"
+      }
+     },
+     "live": {
+      "asWritten": "1.500000 2"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1.500000 2"
+      },
+      "B": {
+       "asWritten": "1.500000 2"
+      }
+     },
+     "live": {
+      "asWritten": "1.500000 2"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1.500000 2"
+      },
+      "B": {
+       "asWritten": "1.500000 2"
+      }
+     },
+     "live": {
+      "asWritten": "1.500000 2"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-c1-5",
+   "src": "Codex Critical 1",
+   "msg": "%d {y:=1,2}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "1 2"
+      },
+      "B": {
+       "asWritten": "1 2"
+      }
+     },
+     "live": {
+      "asWritten": "1 2"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "1 2"
+      },
+      "B": {
+       "asWritten": "1 2"
+      }
+     },
+     "live": {
+      "asWritten": "1 2"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "1 2",
+       "assignedAsWritten": {
+        "y": "1"
+       }
+      },
+      "B": {
+       "asWritten": "1 2",
+       "assignedAsWritten": {
+        "y": "1"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "1 2",
+      "assignedAsWritten": {
+       "y": "1"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-1",
+   "src": "Codex probe",
+   "msg": "%% {1,2}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "not all arguments converted during string formatting"
+      },
+      "B": {
+       "asWritten": "not all arguments converted during string formatting"
+      }
+     },
+     "live": {
+      "asWritten": "not all arguments converted during string formatting"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "not all arguments converted during string formatting"
+      },
+      "B": {
+       "asWritten": "not all arguments converted during string formatting"
+      }
+     },
+     "live": {
+      "asWritten": "not all arguments converted during string formatting"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "not all arguments converted during string formatting"
+      },
+      "B": {
+       "asWritten": "not all arguments converted during string formatting"
+      }
+     },
+     "live": {
+      "asWritten": "not all arguments converted during string formatting"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-2",
+   "src": "Codex probe",
+   "msg": "%s {1,2}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1 2"
+      },
+      "B": {
+       "asWritten": "1 2"
+      }
+     },
+     "live": {
+      "asWritten": "1 2"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1 2"
+      },
+      "B": {
+       "asWritten": "1 2"
+      }
+     },
+     "live": {
+      "asWritten": "1 2"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "1 2"
+      },
+      "B": {
+       "asWritten": "1 2"
+      }
+     },
+     "live": {
+      "asWritten": "1 2"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-3",
+   "src": "Codex probe",
+   "msg": "% {1,2}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 2"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 2"
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x\u2026) at index 2"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 2"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 2"
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x25) at index 2"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 2"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 2"
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x\u2026) at index 2"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-4",
+   "src": "Codex probe",
+   "msg": "100% no group",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "100% no group"
+      },
+      "B": {
+       "asWritten": "100% no group"
+      }
+     },
+     "live": {
+      "asWritten": "100% no group"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "100% no group"
+      },
+      "B": {
+       "asWritten": "100% no group"
+      }
+     },
+     "live": {
+      "asWritten": "100% no group"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "100% no group"
+      },
+      "B": {
+       "asWritten": "100% no group"
+      }
+     },
+     "live": {
+      "asWritten": "100% no group"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-5",
+   "src": "Codex probe",
+   "msg": "100% {}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "100% "
+      },
+      "B": {
+       "asWritten": "100% "
+      }
+     },
+     "live": {
+      "asWritten": "100% "
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "100% "
+      },
+      "B": {
+       "asWritten": "100% "
+      }
+     },
+     "live": {
+      "asWritten": "100% "
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "100% "
+      },
+      "B": {
+       "asWritten": "100% "
+      }
+     },
+     "live": {
+      "asWritten": "100% "
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-6",
+   "src": "Codex probe",
+   "msg": "{x} %%",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "caf\u00e9 %"
+      },
+      "B": {
+       "asWritten": "None %"
+      }
+     },
+     "live": {
+      "asWritten": "caf\u00e9 %"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "caf\u00e9 %"
+      },
+      "B": {
+       "asWritten": "None %"
+      }
+     },
+     "live": {
+      "asWritten": "caf\u00e9 %"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "caf\u00e9 %"
+      },
+      "B": {
+       "asWritten": "None %"
+      }
+     },
+     "live": {
+      "asWritten": "caf\u00e9 %"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-7",
+   "src": "Codex probe",
+   "msg": "{x} %d",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{x} %%d",
+     "envs": {
+      "A": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "caf\u00e9 %d"
+      },
+      "B": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "None %d"
+      }
+     },
+     "live": {
+      "asWritten": "not enough arguments for format string",
+      "sent": "caf\u00e9 %d"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{x} %%d",
+     "envs": {
+      "A": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "caf\u00e9 %d"
+      },
+      "B": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "None %d"
+      }
+     },
+     "live": {
+      "asWritten": "not enough arguments for format string",
+      "sent": "caf\u00e9 %d"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{x} %%d",
+     "envs": {
+      "A": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "caf\u00e9 %d"
+      },
+      "B": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "None %d"
+      }
+     },
+     "live": {
+      "asWritten": "not enough arguments for format string",
+      "sent": "caf\u00e9 %d"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-8",
+   "src": "Codex probe",
+   "msg": "{{x}}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "{'caf\u00e9'}"
+      },
+      "B": {
+       "asWritten": "{None}"
+      }
+     },
+     "live": {
+      "asWritten": "{'caf\u00e9'}"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "{'caf\u00e9'}"
+      },
+      "B": {
+       "asWritten": "{None}"
+      }
+     },
+     "live": {
+      "asWritten": "{'caf\u00e9'}"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "{'caf\u00e9'}"
+      },
+      "B": {
+       "asWritten": "{None}"
+      }
+     },
+     "live": {
+      "asWritten": "{'caf\u00e9'}"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-9",
+   "src": "Codex probe",
+   "msg": "{y:=10}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "10"
+      },
+      "B": {
+       "asWritten": "10"
+      }
+     },
+     "live": {
+      "asWritten": "10"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "10"
+      },
+      "B": {
+       "asWritten": "10"
+      }
+     },
+     "live": {
+      "asWritten": "10"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "10",
+       "assignedAsWritten": {
+        "y": "10"
+       }
+      },
+      "B": {
+       "asWritten": "10",
+       "assignedAsWritten": {
+        "y": "10"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "10",
+      "assignedAsWritten": {
+       "y": "10"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-10",
+   "src": "Codex probe",
+   "msg": "{lambda x: x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "<function <lambda> at 0x\u2026>"
+      },
+      "B": {
+       "asWritten": "<function <lambda> at 0x\u2026>"
+      }
+     },
+     "live": {
+      "asWritten": "<function <lambda> at 0x\u2026>"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "<function <lambda> at 0x\u2026>"
+      },
+      "B": {
+       "asWritten": "<function <lambda> at 0x\u2026>"
+      }
+     },
+     "live": {
+      "asWritten": "<function <lambda> at 0x0000016FC1CC1A80>"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "<function <lambda> at 0x\u2026>"
+      },
+      "B": {
+       "asWritten": "<function <lambda> at 0x\u2026>"
+      }
+     },
+     "live": {
+      "asWritten": "<function <lambda> at 0x\u2026>"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-11",
+   "src": "Codex probe",
+   "msg": "{1}{2}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "12"
+      },
+      "B": {
+       "asWritten": "12"
+      }
+     },
+     "live": {
+      "asWritten": "12"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "12"
+      },
+      "B": {
+       "asWritten": "12"
+      }
+     },
+     "live": {
+      "asWritten": "12"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "12"
+      },
+      "B": {
+       "asWritten": "12"
+      }
+     },
+     "live": {
+      "asWritten": "12"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-12",
+   "src": "Codex probe",
+   "msg": "{[y for i in items]!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{[y for i in items]!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[]"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "name 'y' is not defined"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{[y for i in items]!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[7, 7, 7, 7]"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[]"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "[7, 7, 7, 7]"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{[y for i in items]!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[7, 7, 7, 7]"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[]"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "[7, 7, 7, 7]"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-13",
+   "src": "Codex probe",
+   "msg": "{list(y for i in items)!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{list(y for i in items)!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[]"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "name 'y' is not defined"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{list(y for i in items)!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[]"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "name 'y' is not defined"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{list(y for i in items)!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[]"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "name 'y' is not defined"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-14",
+   "src": "Codex probe",
+   "msg": "{(lambda: y)()!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda: y)()!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "name 'y' is not defined"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda: y)()!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "name 'y' is not defined"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda: y)()!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "name 'y' is not defined"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "name 'y' is not defined"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-15",
+   "src": "Codex probe / Minor 7",
+   "msg": "{x!r}\rTEXT",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\rTEXT",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\rTEXT"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\rTEXT"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\rTEXT"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\rTEXT",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\rTEXT"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\rTEXT"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\rTEXT"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\rTEXT",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\rTEXT"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\rTEXT"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\rTEXT"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-16",
+   "src": "Codex probe / Minor 7",
+   "msg": "{x!r}\r\nTEXT",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\r\nTEXT",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\r\nTEXT"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\r\nTEXT"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\nTEXT"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\r\nTEXT",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\r\nTEXT"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\r\nTEXT"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\nTEXT"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\r\nTEXT",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\r\nTEXT"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\r\nTEXT"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\nTEXT"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-17",
+   "src": "Codex probe",
+   "msg": "{x!r}\u0000",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u0000",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u0000"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u0000"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u0000"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u0000",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u0000"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u0000"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u0000"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u0000",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u0000"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u0000"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u0000"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-18",
+   "src": "Codex probe",
+   "msg": "{x!r}\ud800",
+   "live": false,
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\ud800",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\ud800"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\ud800"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\ud800",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\ud800"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\ud800"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\ud800",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\ud800"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\ud800"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\ud800"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-19",
+   "src": "Codex probe",
+   "msg": "{x!r}\u00e9\ud83d\ude00",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u00e9\ud83d\ude00",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u00e9\ud83d\ude00"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u00e9\ud83d\ude00"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u00e9\ud83d\ude00"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u00e9\ud83d\ude00",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u00e9\ud83d\ude00"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u00e9\ud83d\ude00"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u00e9\ud83d\ude00"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u00e9\ud83d\ude00",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u00e9\ud83d\ude00"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u00e9\ud83d\ude00"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u00e9\ud83d\ude00"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-20",
+   "src": "Codex probe",
+   "msg": "{x!r}\\",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\\",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\\"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\\"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\\"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\\",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\\"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\\"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\\"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\\",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\\"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\\"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\\"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-21",
+   "src": "Codex probe",
+   "msg": "{x!r}\u0001\u007f",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u0001\u007f",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u0001\u007f"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u0001\u007f"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u0001\u007f"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u0001\u007f",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u0001\u007f"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u0001\u007f"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u0001\u007f"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u0001\u007f",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u0001\u007f"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u0001\u007f"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u0001\u007f"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-22",
+   "src": "Codex probe",
+   "msg": "{x!r}\u2028",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u2028",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u2028"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u2028"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u2028"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u2028",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u2028"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u2028"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u2028"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}\u2028",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'\u2028"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None\u2028"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9'\u2028"
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-p-23",
+   "src": "Codex probe",
+   "msg": "{x!r}'''\"\"\"",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}'''\"\"\"",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9''''\"\"\""
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None'''\"\"\""
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9''''\"\"\""
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}'''\"\"\"",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9''''\"\"\""
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None'''\"\"\""
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9''''\"\"\""
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}'''\"\"\"",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9''''\"\"\""
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None'''\"\"\""
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9''''\"\"\""
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sh-1",
+   "src": "Codex Important 5 (replaced __import__)",
+   "msg": "{x!r}",
+   "env": "shadowImport",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowImport": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowImport": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowImport": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sh-2",
+   "src": "Codex Important 5 (fake eval, builtins=None)",
+   "msg": "{x!r}",
+   "env": "shadowEval",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowEval": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowEval": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowEval": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sh-3",
+   "src": "Codex Important 5 (__import__ returns fake module)",
+   "msg": "{x!r}",
+   "env": "shadowImportModule",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowImportModule": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowImportModule": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "shadowImportModule": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sh-4",
+   "src": "Codex probe (global y)",
+   "msg": "{[y for i in items]!r}",
+   "env": "globalY",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{[y for i in items]!r}'}",
+     "envs": {
+      "globalY": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[99, 99, 99, 99]"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{[y for i in items]!r}'}",
+     "envs": {
+      "globalY": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[99, 99, 99, 99]"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{[y for i in items]!r}'}",
+     "envs": {
+      "globalY": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "[99, 99, 99, 99]"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sc-1",
+   "src": "Codex scoping",
+   "msg": "{local} {free}",
+   "frame": "scopes",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: closure-local closure | class: class-local class-free"
+      }
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: closure-local closure | class: class-local class-free"
+      }
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: closure-local closure | class: class-local class-free"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sc-2",
+   "src": "Codex scoping",
+   "msg": "{local!r} {free!r}",
+   "frame": "scopes",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{local!r}'} {f'{free!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: 'closure-local' 'closure' | class: 'class-local' 'class-free'"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{local!r}'} {f'{free!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: 'closure-local' 'closure' | class: 'class-local' 'class-free'"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{local!r}'} {f'{free!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: 'closure-local' 'closure' | class: 'class-local' 'class-free'"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sc-3",
+   "src": "Codex scoping",
+   "msg": "{[free for i in (1,)]}",
+   "frame": "scopes",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: ['closure'] | class: ['class-free']"
+      }
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: ['closure'] | class: ['class-free']"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sc-4",
+   "src": "Codex scoping",
+   "msg": "{[free for i in (1,)]!r}",
+   "frame": "scopes",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{[free for i in (1,)]!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{[free for i in (1,)]!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: ['closure'] | class: ['class-free']"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{[free for i in (1,)]!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: ['closure'] | class: ['class-free']"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sc-5",
+   "src": "Codex scoping",
+   "msg": "{list(free for i in (1,))}",
+   "frame": "scopes",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sc-6",
+   "src": "Codex scoping",
+   "msg": "{list(free for i in (1,))!r}",
+   "frame": "scopes",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{list(free for i in (1,))!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{list(free for i in (1,))!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{list(free for i in (1,))!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "cx-sc-7",
+   "src": "Codex scoping",
+   "msg": "{(lambda: free)()!r}",
+   "frame": "scopes",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda: free)()!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda: free)()!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{(lambda: free)()!r}'}",
+     "envs": {
+      "scopes": {
+       "asWritten": "function: invalid syntax (<string>, line 1) | class: invalid syntax (<string>, line 1)",
+       "sent": "function: name 'free' is not defined | class: name 'free' is not defined"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-1",
+   "src": "Gemini CE1 / C1",
+   "msg": "item %d: {i, x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "item 3: caf\u00e9"
+      },
+      "B": {
+       "asWritten": "%d format: a real number is required, not str"
+      }
+     },
+     "live": {
+      "asWritten": "item 3: caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "item 3: caf\u00e9"
+      },
+      "B": {
+       "asWritten": "%d format: a real number is required, not str"
+      }
+     },
+     "live": {
+      "asWritten": "item 3: caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "item 3: caf\u00e9"
+      },
+      "B": {
+       "asWritten": "%d format: a real number is required, not str"
+      }
+     },
+     "live": {
+      "asWritten": "item 3: caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-2",
+   "src": "Gemini CE2",
+   "msg": "hex=%04x {n, x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "hex=00ff caf\u00e9"
+      },
+      "B": {
+       "asWritten": "%x format: an integer is required, not NoneType"
+      }
+     },
+     "live": {
+      "asWritten": "hex=00ff caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "hex=00ff caf\u00e9"
+      },
+      "B": {
+       "asWritten": "%x format: an integer is required, not NoneType"
+      }
+     },
+     "live": {
+      "asWritten": "hex=00ff caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "hex=00ff caf\u00e9"
+      },
+      "B": {
+       "asWritten": "%x format: an integer is required, not NoneType"
+      }
+     },
+     "live": {
+      "asWritten": "hex=00ff caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-3",
+   "src": "Gemini CE3",
+   "msg": "pct=%.1f {total, x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "pct=3.5 caf\u00e9"
+      },
+      "B": {
+       "asWritten": "must be real number, not str"
+      }
+     },
+     "live": {
+      "asWritten": "pct=3.5 caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "pct=3.5 caf\u00e9"
+      },
+      "B": {
+       "asWritten": "must be real number, not str"
+      }
+     },
+     "live": {
+      "asWritten": "pct=3.5 caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "pct=3.5 caf\u00e9"
+      },
+      "B": {
+       "asWritten": "must be real number, not str"
+      }
+     },
+     "live": {
+      "asWritten": "pct=3.5 caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-4",
+   "src": "Gemini CE4",
+   "msg": "ch=%c {ch, x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "ch=A caf\u00e9"
+      },
+      "B": {
+       "asWritten": "ch=A None"
+      }
+     },
+     "live": {
+      "asWritten": "ch=A caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "ch=A caf\u00e9"
+      },
+      "B": {
+       "asWritten": "ch=A None"
+      }
+     },
+     "live": {
+      "asWritten": "ch=A caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "ch=A caf\u00e9"
+      },
+      "B": {
+       "asWritten": "ch=A None"
+      }
+     },
+     "live": {
+      "asWritten": "ch=A caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-5",
+   "src": "Gemini CE5",
+   "msg": "%*s{w, x, ''}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "    caf\u00e9"
+      },
+      "B": {
+       "asWritten": "* wants int"
+      }
+     },
+     "live": {
+      "asWritten": "    caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "    caf\u00e9"
+      },
+      "B": {
+       "asWritten": "* wants int"
+      }
+     },
+     "live": {
+      "asWritten": "    caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "    caf\u00e9"
+      },
+      "B": {
+       "asWritten": "* wants int"
+      }
+     },
+     "live": {
+      "asWritten": "    caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-6",
+   "src": "Gemini CE6 (3.13 checker, 3.11 target)",
+   "msg": "item %d: {i, \"\\n\".join(map(str, items))}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "item 3: 10\n20\n30\n40"
+      },
+      "B": {
+       "asWritten": "%d format: a real number is required, not str"
+      }
+     },
+     "live": {
+      "asWritten": "item 3: 10\n20\n30\n40"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "item 3: 10\n20\n30\n40"
+      },
+      "B": {
+       "asWritten": "%d format: a real number is required, not str"
+      }
+     },
+     "live": {
+      "asWritten": "item 3: 10\n20\n30\n40"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "item 3: 10\n20\n30\n40"
+      },
+      "B": {
+       "asWritten": "%d format: a real number is required, not str"
+      }
+     },
+     "live": {
+      "asWritten": "item 3: 10\n20\n30\n40"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-7",
+   "src": "Gemini CE7 / C2",
+   "msg": "{entr\u00e9e!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{entr\u00e9e!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-7b",
+   "src": "Gemini CE7 / C2",
+   "msg": "{entr\u00e9e}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "\u00e9"
+      },
+      "B": {
+       "asWritten": "None"
+      }
+     },
+     "live": {
+      "asWritten": "\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "\u00e9"
+      },
+      "B": {
+       "asWritten": "None"
+      }
+     },
+     "live": {
+      "asWritten": "\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "\u00e9"
+      },
+      "B": {
+       "asWritten": "None"
+      }
+     },
+     "live": {
+      "asWritten": "\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-8",
+   "src": "Gemini CE8 / C2",
+   "msg": "unclosed {\ud800",
+   "live": false,
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud800"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud800"
+      }
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud800"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud800"
+      }
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud800"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud800"
+      }
+     },
+     "live": {
+      "asWritten": "Unbalanced braces in: unclosed {\ud800"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-8b",
+   "src": "Gemini CE8 / C2",
+   "msg": "unclosed {\ud83c\udf89",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+      }
+     },
+     "live": {
+      "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+      }
+     },
+     "live": {
+      "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+      }
+     },
+     "live": {
+      "asWritten": "Unbalanced braces in: unclosed {\ud83c\udf89"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-9",
+   "src": "Gemini CE9 / C2",
+   "msg": "DEEP3000",
+   "linesDependOn": "how deep the compiler can go at the hit. On 3.12 and 3.13 the budget is the C stack's (Py_C_RECURSION_LIMIT, set per platform and build, less the depth already in use): Linux compiles the 3,000 nested additions and logs 3000, Windows raises RecursionError. On 3.11 it is sys.getrecursionlimit() less the frames in use, a setting of the program. None of it is the text's or the minor version's: the row's verdict (not checked: longer than the message bound) is pinned, its lines are not, and the properties hold it as any row",
+   "expect": {
+    "3.11": {
+     "status": "unchecked"
+    },
+    "3.12": {
+     "status": "unchecked"
+    },
+    "3.13": {
+     "status": "unchecked"
+    }
+   }
+  },
+  {
+   "id": "gm-10",
+   "src": "Gemini CE10 / C3",
+   "msg": "%2147483647s {x}",
+   "hit": false,
+   "expect": {
+    "3.11": {
+     "status": "unchecked",
+     "envs": {
+      "A": {
+       "asWritten": "(not run: the hit would allocate about 2 GB)"
+      },
+      "B": {
+       "asWritten": "(not run: the hit would allocate about 2 GB)"
+      }
+     }
+    },
+    "3.12": {
+     "status": "unchecked",
+     "envs": {
+      "A": {
+       "asWritten": "(not run: the hit would allocate about 2 GB)"
+      },
+      "B": {
+       "asWritten": "(not run: the hit would allocate about 2 GB)"
+      }
+     }
+    },
+    "3.13": {
+     "status": "unchecked",
+     "envs": {
+      "A": {
+       "asWritten": "(not run: the hit would allocate about 2 GB)"
+      },
+      "B": {
+       "asWritten": "(not run: the hit would allocate about 2 GB)"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-10b",
+   "src": "Gemini CE10, width a hit can afford",
+   "msg": "%9999s {x}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "%%9999s {x}",
+     "envs": {
+      "A": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "%9999s caf\u00e9"
+      },
+      "B": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "%9999s None"
+      }
+     },
+     "live": {
+      "asWritten": "not enough arguments for format string",
+      "sent": "%9999s caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "%%9999s {x}",
+     "envs": {
+      "A": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "%9999s caf\u00e9"
+      },
+      "B": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "%9999s None"
+      }
+     },
+     "live": {
+      "asWritten": "not enough arguments for format string",
+      "sent": "%9999s caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "%%9999s {x}",
+     "envs": {
+      "A": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "%9999s caf\u00e9"
+      },
+      "B": {
+       "asWritten": "not enough arguments for format string",
+       "sent": "%9999s None"
+      }
+     },
+     "live": {
+      "asWritten": "not enough arguments for format string",
+      "sent": "%9999s caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-11",
+   "src": "Gemini CE11 / I5",
+   "msg": "{step:=99}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "99"
+      },
+      "B": {
+       "asWritten": "99"
+      }
+     },
+     "live": {
+      "asWritten": "99"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "99"
+      },
+      "B": {
+       "asWritten": "99"
+      }
+     },
+     "live": {
+      "asWritten": "99"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "99",
+       "assignedAsWritten": {
+        "step": "99"
+       }
+      },
+      "B": {
+       "asWritten": "99",
+       "assignedAsWritten": {
+        "step": "99"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "99",
+      "assignedAsWritten": {
+       "step": "99"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-11b",
+   "src": "Gemini I5",
+   "msg": "{step:=+10}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "10"
+      },
+      "B": {
+       "asWritten": "10"
+      }
+     },
+     "live": {
+      "asWritten": "10"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "10"
+      },
+      "B": {
+       "asWritten": "10"
+      }
+     },
+     "live": {
+      "asWritten": "10"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "10",
+       "assignedAsWritten": {
+        "step": "10"
+       }
+      },
+      "B": {
+       "asWritten": "10",
+       "assignedAsWritten": {
+        "step": "10"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "10",
+      "assignedAsWritten": {
+       "step": "10"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-11c",
+   "src": "Gemini I5",
+   "msg": "{step:=-10}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "-10"
+      },
+      "B": {
+       "asWritten": "-10"
+      }
+     },
+     "live": {
+      "asWritten": "-10"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "-10"
+      },
+      "B": {
+       "asWritten": "-10"
+      }
+     },
+     "live": {
+      "asWritten": "-10"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "assigns": [
+      "step"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "-10",
+       "assignedAsWritten": {
+        "step": "-10"
+       }
+      },
+      "B": {
+       "asWritten": "-10",
+       "assignedAsWritten": {
+        "step": "-10"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "-10",
+      "assignedAsWritten": {
+       "step": "-10"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-11w",
+   "src": "v2: the named f-string reading of gm-11",
+   "msg": "{f'{step:=99}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "                                                                                                  0"
+      },
+      "B": {
+       "asWritten": "'=' alignment not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "                                                                                                  0"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "                                                                                                  0"
+      },
+      "B": {
+       "asWritten": "'=' alignment not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "                                                                                                  0"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "                                                                                                  0"
+      },
+      "B": {
+       "asWritten": "'=' alignment not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "                                                                                                  0"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-11wb",
+   "src": "v2: the named f-string reading of gm-11b",
+   "msg": "{f'{step:=+10}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "+        0"
+      },
+      "B": {
+       "asWritten": "Sign not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "+        0"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "+        0"
+      },
+      "B": {
+       "asWritten": "Sign not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "+        0"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "+        0"
+      },
+      "B": {
+       "asWritten": "Sign not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "+        0"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-11wc",
+   "src": "v2: the named f-string reading of gm-11c",
+   "msg": "{f'{step:=-10}'}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "         0"
+      },
+      "B": {
+       "asWritten": "Sign not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "         0"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "         0"
+      },
+      "B": {
+       "asWritten": "Sign not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "         0"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "         0"
+      },
+      "B": {
+       "asWritten": "Sign not allowed in string format specifier"
+      }
+     },
+     "live": {
+      "asWritten": "         0"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-12",
+   "src": "Gemini CE12 / I4",
+   "msg": "col1\r{x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "col1\r{f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "col1\r'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "col1\rNone"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "col1\r'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "col1\r{f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "col1\r'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "col1\rNone"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "col1\r'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "col1\r{f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "col1\r'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "col1\rNone"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "col1\r'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-12b",
+   "src": "Gemini I4",
+   "msg": "col1\r{x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "col1\rcaf\u00e9"
+      },
+      "B": {
+       "asWritten": "col1\rNone"
+      }
+     },
+     "live": {
+      "asWritten": "col1\rcaf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "col1\rcaf\u00e9"
+      },
+      "B": {
+       "asWritten": "col1\rNone"
+      }
+     },
+     "live": {
+      "asWritten": "col1\rcaf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "col1\rcaf\u00e9"
+      },
+      "B": {
+       "asWritten": "col1\rNone"
+      }
+     },
+     "live": {
+      "asWritten": "col1\rcaf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-13",
+   "src": "Gemini CE13 / I4",
+   "msg": "a\u0000b {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "a\u0000b {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\u0000b 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\u0000b None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "a\u0000b 'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "a\u0000b {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\u0000b 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\u0000b None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "a\u0000b 'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "a\u0000b {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\u0000b 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\u0000b None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "a\u0000b 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-13b",
+   "src": "Gemini I4",
+   "msg": "a\u0000b {x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "a\u0000b caf\u00e9"
+      },
+      "B": {
+       "asWritten": "a\u0000b None"
+      }
+     },
+     "live": {
+      "asWritten": "a\u0000b caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "a\u0000b caf\u00e9"
+      },
+      "B": {
+       "asWritten": "a\u0000b None"
+      }
+     },
+     "live": {
+      "asWritten": "a\u0000b caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "a\u0000b caf\u00e9"
+      },
+      "B": {
+       "asWritten": "a\u0000b None"
+      }
+     },
+     "live": {
+      "asWritten": "a\u0000b caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-13c",
+   "src": "Gemini CE13 / I4",
+   "msg": "a\ud800b {x!r}",
+   "live": false,
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "a\ud800b {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\ud800b 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\ud800b None"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "a\ud800b {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\ud800b 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\ud800b None"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "a\ud800b {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\ud800b 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\ud800b None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "a\ud800b 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-13d",
+   "src": "Gemini I4",
+   "msg": "a\ud800b {x}",
+   "live": false,
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "a\ud800b caf\u00e9"
+      },
+      "B": {
+       "asWritten": "a\ud800b None"
+      }
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "a\ud800b caf\u00e9"
+      },
+      "B": {
+       "asWritten": "a\ud800b None"
+      }
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "a\ud800b caf\u00e9"
+      },
+      "B": {
+       "asWritten": "a\ud800b None"
+      }
+     },
+     "live": {
+      "asWritten": "a\ud800b caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-14",
+   "src": "Gemini CE14 / I4",
+   "msg": "{x!r} '''a''' \"\"\"b\"\"\"",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} '''a''' \"\"\"b\"\"\"",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' '''a''' \"\"\"b\"\"\""
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None '''a''' \"\"\"b\"\"\""
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' '''a''' \"\"\"b\"\"\""
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} '''a''' \"\"\"b\"\"\"",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' '''a''' \"\"\"b\"\"\""
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None '''a''' \"\"\"b\"\"\""
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' '''a''' \"\"\"b\"\"\""
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} '''a''' \"\"\"b\"\"\"",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' '''a''' \"\"\"b\"\"\""
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None '''a''' \"\"\"b\"\"\""
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' '''a''' \"\"\"b\"\"\""
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-15",
+   "src": "Gemini CE15 / I4",
+   "msg": "100% {y := 7}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "100%% {y := 7}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% 7"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% 7"
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+      "sent": "100% 7"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "100%% {y := 7}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% 7"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% 7"
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x25) at index 5",
+      "sent": "100% 7"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "100%% {y := 7}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% 7"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "assignedAsWritten": {
+        "y": "7"
+       },
+       "sent": "100% 7",
+       "assignedSent": {
+        "y": "7"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+      "sent": "100% 7"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-15b",
+   "src": "Gemini CE15",
+   "msg": "99 {y := 7}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "99 7"
+      },
+      "B": {
+       "asWritten": "99 7"
+      }
+     },
+     "live": {
+      "asWritten": "99 7"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "99 7"
+      },
+      "B": {
+       "asWritten": "99 7"
+      }
+     },
+     "live": {
+      "asWritten": "99 7"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "99 7"
+      },
+      "B": {
+       "asWritten": "99 7",
+       "assignedAsWritten": {
+        "y": "7"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "99 7"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-16",
+   "src": "Gemini CE16 / I4",
+   "msg": "50%% of {total:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "50%% of {f'{total:.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "50% of 3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "50% of 3.50"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "50%% of {f'{total:.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "50% of 3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "50% of 3.50"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "50%% of {f'{total:.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "50% of 3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "50% of 3.50"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-16b",
+   "src": "Gemini CE16 / I4",
+   "msg": "seen={{a}} x={x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "seen={{a}} x={f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "seen={1} x='caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "seen={'1'} x=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "seen={1} x='caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "seen={{a}} x={f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "seen={1} x='caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "seen={'1'} x=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "seen={1} x='caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "seen={{a}} x={f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "seen={1} x='caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "seen={'1'} x=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "seen={1} x='caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-17",
+   "src": "Gemini CE17 / I6",
+   "msg": "{t'hi {x}'}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    }
+   }
+  },
+  {
+   "id": "gm-i4",
+   "src": "Gemini I4.3 (3.11)",
+   "msg": "{\"\\n\".join(map(str, items))} {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{\"\\n\".join(map(str, items))} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "10\n20\n30\n40 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "10\n20\n30\n40 'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{\"\\n\".join(map(str, items))} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "10\n20\n30\n40 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "10\n20\n30\n40 'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{\"\\n\".join(map(str, items))} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "10\n20\n30\n40 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "10\n20\n30\n40 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-1",
+   "src": "manager: top-level comma",
+   "msg": "{a, b}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "not all arguments converted during string formatting"
+      },
+      "B": {
+       "asWritten": "not all arguments converted during string formatting"
+      }
+     },
+     "live": {
+      "asWritten": "not all arguments converted during string formatting"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "not all arguments converted during string formatting"
+      },
+      "B": {
+       "asWritten": "not all arguments converted during string formatting"
+      }
+     },
+     "live": {
+      "asWritten": "not all arguments converted during string formatting"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "not all arguments converted during string formatting"
+      },
+      "B": {
+       "asWritten": "not all arguments converted during string formatting"
+      }
+     },
+     "live": {
+      "asWritten": "not all arguments converted during string formatting"
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-2",
+   "src": "manager: top-level comma",
+   "msg": "{a, b} {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-3",
+   "src": "manager: walrus",
+   "msg": "{y := 7}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "7"
+      },
+      "B": {
+       "asWritten": "7"
+      }
+     },
+     "live": {
+      "asWritten": "7"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "7"
+      },
+      "B": {
+       "asWritten": "7"
+      }
+     },
+     "live": {
+      "asWritten": "7"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "7"
+      },
+      "B": {
+       "asWritten": "7",
+       "assignedAsWritten": {
+        "y": "7"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "7"
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-4",
+   "src": "manager: walrus",
+   "msg": "{(y := 7)} {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{(y := 7)} {f'{x!r}'}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "7 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "7 None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "7 'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{(y := 7)} {f'{x!r}'}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "7 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "7 None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "7 'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{(y := 7)} {f'{x!r}'}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "7 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "7 None",
+       "assignedSent": {
+        "y": "7"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "7 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-5",
+   "src": "manager: %%",
+   "msg": "50%% {x}",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "50% caf\u00e9"
+      },
+      "B": {
+       "asWritten": "50% None"
+      }
+     },
+     "live": {
+      "asWritten": "50% caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "50% caf\u00e9"
+      },
+      "B": {
+       "asWritten": "50% None"
+      }
+     },
+     "live": {
+      "asWritten": "50% caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "A": {
+       "asWritten": "50% caf\u00e9"
+      },
+      "B": {
+       "asWritten": "50% None"
+      }
+     },
+     "live": {
+      "asWritten": "50% caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-6",
+   "src": "manager: {{",
+   "msg": "{{x}} {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{{x}} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "{'caf\u00e9'} 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "{None} None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "{'caf\u00e9'} 'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{{x}} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "{'caf\u00e9'} 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "{None} None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "{'caf\u00e9'} 'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{{x}} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "{'caf\u00e9'} 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "{None} None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "{'caf\u00e9'} 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-7",
+   "src": "manager: CR",
+   "msg": "a\rb {x!r} c\r\nd",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "a\rb {f'{x!r}'} c\r\nd",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\rb 'caf\u00e9' c\r\nd"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\rb None c\r\nd"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "a\rb 'caf\u00e9' c\nd"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "a\rb {f'{x!r}'} c\r\nd",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\rb 'caf\u00e9' c\r\nd"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\rb None c\r\nd"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "a\rb 'caf\u00e9' c\nd"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "a\rb {f'{x!r}'} c\r\nd",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\rb 'caf\u00e9' c\r\nd"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "a\rb None c\r\nd"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "a\rb 'caf\u00e9' c\nd"
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-8",
+   "src": "manager: replaced name (locals repr/format/str)",
+   "msg": "{x!r} {total:.2f}",
+   "env": "shadowBuiltinsNames",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} {f'{total:.2f}'}",
+     "envs": {
+      "shadowBuiltinsNames": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "'caf\u00e9' 3.50"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} {f'{total:.2f}'}",
+     "envs": {
+      "shadowBuiltinsNames": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "'caf\u00e9' 3.50"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} {f'{total:.2f}'}",
+     "envs": {
+      "shadowBuiltinsNames": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "'caf\u00e9' 3.50"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-9",
+   "src": "manager: replaced name (the working form)",
+   "msg": "{repr(x)} {format(total, '.2f')}",
+   "env": "shadowBuiltinsNames",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "shadowBuiltinsNames": {
+       "asWritten": "WRONG WRONG"
+      }
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "shadowBuiltinsNames": {
+       "asWritten": "WRONG WRONG"
+      }
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "shadowBuiltinsNames": {
+       "asWritten": "WRONG WRONG"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-10",
+   "src": "manager: replaced name (builtins.repr patched)",
+   "msg": "{x!r}",
+   "env": "patchedBuiltinRepr",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "patchedBuiltinRepr": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "patchedBuiltinRepr": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'}",
+     "envs": {
+      "patchedBuiltinRepr": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9'"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "mg-11",
+   "src": "manager: replaced name (builtins.repr patched)",
+   "msg": "{repr(x)}",
+   "env": "patchedBuiltinRepr",
+   "expect": {
+    "3.11": {
+     "status": "runs",
+     "envs": {
+      "patchedBuiltinRepr": {
+       "asWritten": "WRONG"
+      }
+     }
+    },
+    "3.12": {
+     "status": "runs",
+     "envs": {
+      "patchedBuiltinRepr": {
+       "asWritten": "WRONG"
+      }
+     }
+    },
+    "3.13": {
+     "status": "runs",
+     "envs": {
+      "patchedBuiltinRepr": {
+       "asWritten": "WRONG"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-1",
+   "src": "#1334",
+   "msg": "stale={entry!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "stale='old'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "stale=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "stale='old'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "stale='old'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "stale=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "stale='old'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "stale={f'{entry!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "stale='old'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "stale=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "stale='old'"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-2",
+   "src": "#1334",
+   "msg": "{total:.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "3.50"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{total:.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "3.50"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total:.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "3.50"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-3",
+   "src": "#1334",
+   "msg": "{x=}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "x='caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "x=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "x='caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "x='caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "x=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "x='caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x=}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "x='caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "x=None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "x='caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-4",
+   "src": "#1334",
+   "msg": "{ x = }",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{ x = }'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " x = 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " x = None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": " x = 'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{ x = }'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " x = 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " x = None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": " x = 'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{ x = }'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " x = 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": " x = None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": " x = 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-5",
+   "src": "#1334",
+   "msg": "{x!r:>10}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>10}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "    'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "      None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "    'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>10}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "    'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "      None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "    'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r:>10}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "    'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "      None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "    'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-6",
+   "src": "#1349",
+   "msg": "100% {x}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "100%% {x}",
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% caf\u00e9"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% None"
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+      "sent": "100% caf\u00e9"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "100%% {x}",
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% caf\u00e9"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% None"
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x25) at index 5",
+      "sent": "100% caf\u00e9"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "100%% {x}",
+     "envs": {
+      "A": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% caf\u00e9"
+      },
+      "B": {
+       "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+       "sent": "100% None"
+      }
+     },
+     "live": {
+      "asWritten": "unsupported format character '%' (0x\u2026) at index 5",
+      "sent": "100% caf\u00e9"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-7",
+   "src": "v1 table",
+   "msg": "{d[\"}\"]}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "unterminated string literal (detected at line 1) (<string>, line 1)"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-8",
+   "src": "v1 table",
+   "msg": "{'{'}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: {'{'}"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: {'{'}"
+      }
+     },
+     "live": {
+      "asWritten": "Unbalanced braces in: {'{'}"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: {'{'}"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: {'{'}"
+      }
+     },
+     "live": {
+      "asWritten": "Unbalanced braces in: {'{'}"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "Unbalanced braces in: {'{'}"
+      },
+      "B": {
+       "asWritten": "Unbalanced braces in: {'{'}"
+      }
+     },
+     "live": {
+      "asWritten": "Unbalanced braces in: {'{'}"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-9",
+   "src": "v1 table",
+   "msg": "{x!z}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    }
+   }
+  },
+  {
+   "id": "v1-10",
+   "src": "v1 table",
+   "msg": "{total:{w}.2f}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{total:{w}.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "    3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "    3.50"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{total:{w}.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "    3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "    3.50"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{total:{w}.2f}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "    3.50"
+      },
+      "B": {
+       "asWritten": "invalid decimal literal (<string>, line 1)",
+       "sent": "Unknown format code 'f' for object of type 'str'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid decimal literal (<string>, line 1)",
+      "sent": "    3.50"
+     }
+    }
+   }
+  },
+  {
+   "id": "d-1",
+   "src": "design probe",
+   "msg": "%d {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "%%d {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "%d 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "%d None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "%d 'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "%%d {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "%d 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "%d None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "%d 'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "%%d {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "%d 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "%d None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "%d 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "d-2",
+   "src": "design probe",
+   "msg": "{x!r} %",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} %%",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' %"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None %"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' %"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} %%",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' %"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None %"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' %"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} %%",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' %"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None %"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' %"
+     }
+    }
+   }
+  },
+  {
+   "id": "d-3",
+   "src": "design probe",
+   "msg": "order 123456 {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "order 123456 {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "order 123456 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "order 123456 None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "order 123456 'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "order 123456 {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "order 123456 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "order 123456 None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "order 123456 'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "order 123456 {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "order 123456 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "order 123456 None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "order 123456 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "d-4",
+   "src": "design probe (independent groups)",
+   "msg": "{lambda v: v} {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{lambda v: v} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "<function <lambda> at 0x\u2026> 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "<function <lambda> at 0x\u2026> None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "<function <lambda> at 0x\u2026> 'caf\u00e9'"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{lambda v: v} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "<function <lambda> at 0x\u2026> 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "<function <lambda> at 0x\u2026> None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "<function <lambda> at 0x0000016FC3795B20> 'caf\u00e9'"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{lambda v: v} {f'{x!r}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "<function <lambda> at 0x\u2026> 'caf\u00e9'"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "<function <lambda> at 0x\u2026> None"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "<function <lambda> at 0x\u2026> 'caf\u00e9'"
+     }
+    }
+   }
+  },
+  {
+   "id": "d-5",
+   "src": "design probe (joined groups)",
+   "msg": "{x, lambda a}{b: a} {x!r}",
+   "expect": {
+    "3.11": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    },
+    "3.12": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    },
+    "3.13": {
+     "status": "fails",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)"
+     }
+    }
+   }
+  },
+  {
+   "id": "d-6",
+   "src": "design probe",
+   "msg": "{x!r} {y := 7}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} {y := 7}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' 7"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None 7"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' 7"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} {y := 7}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' 7"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None 7"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' 7"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{x!r}'} {y := 7}",
+     "assigns": [
+      "y"
+     ],
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'caf\u00e9' 7"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "None 7",
+       "assignedSent": {
+        "y": "7"
+       }
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'caf\u00e9' 7"
+     }
+    }
+   }
+  },
+  {
+   "id": "d-7",
+   "src": "design probe",
+   "msg": "{d['a:b']!r} {d[\"k\"]:>4}",
+   "expect": {
+    "3.11": {
+     "status": "rewritten",
+     "wire": "{f\"{d['a:b']!r}\"} {f'{d[\"k\"]:>4}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'colon-key'    1"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'a:b'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'colon-key'    1"
+     }
+    },
+    "3.12": {
+     "status": "rewritten",
+     "wire": "{f'{d['a:b']!r}'} {f'{d[\"k\"]:>4}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'colon-key'    1"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'a:b'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'colon-key'    1"
+     }
+    },
+    "3.13": {
+     "status": "rewritten",
+     "wire": "{f'{d['a:b']!r}'} {f'{d[\"k\"]:>4}'}",
+     "envs": {
+      "A": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'colon-key'    1"
+      },
+      "B": {
+       "asWritten": "invalid syntax (<string>, line 1)",
+       "sent": "'a:b'"
+      }
+     },
+     "live": {
+      "asWritten": "invalid syntax (<string>, line 1)",
+      "sent": "'colon-key'    1"
+     }
+    }
+   }
+  }
+ ]
+}

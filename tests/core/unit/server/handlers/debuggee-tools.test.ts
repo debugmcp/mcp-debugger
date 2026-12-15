@@ -131,6 +131,59 @@ describe('debuggee lifecycle tool handlers', () => {
         expect(payload).not.toHaveProperty('children');
         expect(payload).not.toHaveProperty('childrenClosed');
         expect(payload).not.toHaveProperty('childrenReleased');
+        expect(payload).not.toHaveProperty('pausedChild');
+      });
+
+      it(`${tool} hoists pausedChild with context and stale-build note while stripping duplicate snapshot from data.pausedChild (issue #1150)`, async () => {
+        ctx.buildStaleness = { check: vi.fn().mockResolvedValue(evidence) };
+        const snapshot = { frames: [{ name: 'Main', file: '/app/Program.cs', line: 8 }], locals: { a: '1' } };
+        const pausedChild = {
+          sessionId: 'child-1',
+          name: 'Subprocess 4242',
+          state: 'paused' as const,
+          reason: 'breakpoint',
+          location,
+          note: 'anchored',
+          snapshot
+        };
+
+        const payload = JSON.parse(
+          (await answer({ message: 'child paused', pending: true, children, pausedChild }, 'running')).content[0].text
+        );
+
+        expect(payload.pausedChild).toMatchObject({
+          sessionId: 'child-1',
+          name: 'Subprocess 4242',
+          state: 'paused',
+          reason: 'breakpoint',
+          location,
+          context,
+          snapshot
+        });
+        expect(payload.pausedChild.note).toMatch(/^anchored The compiled file .* may be stale/);
+        expect(payload.data.pausedChild).not.toHaveProperty('snapshot');
+        expect(payload.data.pausedChild).toMatchObject({ sessionId: 'child-1', state: 'paused', reason: 'breakpoint' });
+        // Original session-layer pausedChild object is not mutated.
+        expect(pausedChild.snapshot).toEqual(snapshot);
+      });
+
+      it(`${tool} skips context and staleness reads when pausedChild location is unresolvedSource`, async () => {
+        const pausedChild = {
+          sessionId: 'child-1',
+          name: 'Subprocess 4242',
+          state: 'paused' as const,
+          reason: 'breakpoint',
+          location: { ...location, unresolvedSource: true }
+        };
+
+        const payload = JSON.parse(
+          (await answer({ message: 'child paused', pending: true, children, pausedChild }, 'running')).content[0].text
+        );
+
+        expect(payload.pausedChild).toMatchObject({ sessionId: 'child-1', state: 'paused' });
+        expect(payload.pausedChild).not.toHaveProperty('context');
+        expect(ctx.lineReader.getLineContext).not.toHaveBeenCalled();
+        expect(ctx.buildStaleness.check).not.toHaveBeenCalled();
       });
     }
   });
@@ -148,6 +201,60 @@ describe('debuggee lifecycle tool handlers', () => {
       expect(unconfirmed).toMatchObject({ success: true, message: 'not confirmed', warning: 'not confirmed' });
       expect(unconfirmed).not.toHaveProperty('released');
       expect(unconfirmed).not.toHaveProperty('processEnded');
+    });
+  });
+
+  describe('what the attach left in the target, on the attach and detach answers (issue #1261)', () => {
+    const footprint = (field = 'inspector') => ({
+      field,
+      atAttach: 'signalled: an inspector answers on 127.0.0.1:9229 now; this server leaves it open when this session ends',
+      atEnd: vi.fn(async () => 'listening: an inspector answers on 127.0.0.1:9229')
+    });
+
+    it('attach says what the attach did, in one top-level field named for it, and a failed attach the same', async () => {
+      const left = footprint();
+      ctx.sessionManager.attachToProcess.mockResolvedValueOnce({
+        success: true,
+        state: 'running',
+        data: { message: 'Attached to process PID 4242', attachFootprint: left }
+      });
+      let payload = JSON.parse((await attachToProcessTool(ctx, { sessionId: 'test-session', processId: 4242 }, 'attach_to_process')).content[0].text);
+      expect(payload).toMatchObject({ success: true, inspector: left.atAttach });
+      expect(payload.data).toEqual({ message: 'Attached to process PID 4242' });
+      expect(left.atEnd).not.toHaveBeenCalled();
+
+      ctx.sessionManager.attachToProcess.mockResolvedValueOnce({
+        success: false,
+        state: 'error',
+        error: 'Failed to attach: no threads',
+        data: { attachFootprint: left }
+      });
+      payload = JSON.parse((await attachToProcessTool(ctx, { sessionId: 'test-session', processId: 4242 }, 'attach_to_process')).content[0].text);
+      expect(payload).toEqual({ success: false, state: 'error', message: 'Failed to attach: no threads', inspector: left.atAttach });
+    });
+
+    it('detach says what one look at it sees now', async () => {
+      const left = footprint();
+      ctx.sessionManager.detachFromProcess.mockResolvedValueOnce({
+        success: true,
+        state: 'stopped',
+        data: { message: 'released', released: true, attachFootprint: left }
+      });
+      const payload = JSON.parse((await detachFromProcessTool(ctx, { sessionId: 'test-session' }, 'detach_from_process')).content[0].text);
+
+      expect(payload).toMatchObject({ success: true, released: true, inspector: 'listening: an inspector answers on 127.0.0.1:9229' });
+      expect(payload.data).not.toHaveProperty('attachFootprint');
+      expect(left.atEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it('a field name that is not a plain word, or that the answer already uses, falls back to attachFootprint', async () => {
+      for (const field of ['message', 'not a word']) {
+        ctx.sessionManager.detachFromProcess.mockResolvedValueOnce({
+          success: true, state: 'stopped', data: { message: 'released', attachFootprint: footprint(field) }
+        });
+        const payload = JSON.parse((await detachFromProcessTool(ctx, { sessionId: 'test-session' }, 'detach_from_process')).content[0].text);
+        expect(payload).toMatchObject({ message: 'released', attachFootprint: 'listening: an inspector answers on 127.0.0.1:9229' });
+      }
     });
   });
 
@@ -308,6 +415,57 @@ describe('debuggee lifecycle tool handlers', () => {
       expect(payload.data).not.toHaveProperty('snapshot');
       expect(ctx.lineReader.getLineContext).toHaveBeenCalledWith('/app/Program.cs', 8, { contextLines: 2 });
     });
+  });
+
+  describe('program-end fields hoisted on start_debugging and restart_debugging (issue #1254)', () => {
+    const unhitBreakpoints = [{ file: '/app/Program.cs', line: 12, verified: true }];
+    const outputTail = ['Unhandled fatal configuration error', 'exiting with code 1'];
+
+    for (const [tool, answer] of answers) {
+      it(`${tool} hoists exitCode, unhitBreakpoints and outputTail to the top level and strips duplicate outputTail from data`, async () => {
+        const data = {
+          message: 'Debugging started for /app/Program.cs. Current state: stopped. The program exited with code 1.',
+          exitCode: 1,
+          unhitBreakpoints,
+          outputTail,
+          stopOnEntrySuccessful: false
+        };
+
+        const payload = JSON.parse((await answer(data, 'stopped')).content[0].text);
+
+        expect(payload).toMatchObject({
+          success: true,
+          state: 'stopped',
+          exitCode: 1,
+          unhitBreakpoints,
+          outputTail,
+          data: {
+            message: data.message,
+            exitCode: 1,
+            unhitBreakpoints,
+            stopOnEntrySuccessful: false
+          }
+        });
+        expect(payload.data).not.toHaveProperty('outputTail');
+        // Session-layer data object is not mutated.
+        expect(data.outputTail).toEqual(outputTail);
+      });
+
+      it(`${tool} hoists exitCode 0 and omits an empty unhitBreakpoints list at the top level while keeping data.unhitBreakpoints`, async () => {
+        const data = {
+          message: 'Debugging started for /app/Program.cs. Current state: stopped. The program ran to completion (exit code 0).',
+          exitCode: 0,
+          unhitBreakpoints: []
+        };
+
+        const payload = JSON.parse((await answer(data, 'stopped')).content[0].text);
+
+        expect(payload.exitCode).toBe(0);
+        expect(payload).not.toHaveProperty('unhitBreakpoints');
+        expect(payload).not.toHaveProperty('outputTail');
+        expect(payload.data.unhitBreakpoints).toEqual([]);
+      });
+    }
   });
 });
 

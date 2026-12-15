@@ -61,6 +61,7 @@ import {
   PROXY_STEP_WALK_STARTED_EVENT
 } from '../../proxy/dap-proxy-interfaces.js';
 import type { InFlightStep, ManagedSession } from '../session-store.js';
+import { rollbackRefusedStepWithoutStop } from '../session-store.js';
 import {
   captureStepOrigin,
   compareStepOriginAndLanding,
@@ -85,7 +86,13 @@ import type { PauseCoordinator } from './pause-coordinator.js';
 import { waitForSubtreeSettle } from './session-state-wait.js';
 import { describeReleasedChildren, describeTreeAnswer, withReleasedChildren } from './tree-settle.js';
 import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
-import { buildRunToCompletionSummary, describeProgramEnd } from '../breakpoints/launch-warnings.js';
+import {
+  buildRunToCompletionSummary,
+  buildPendingAttachBreakpointClause,
+  describeProgramEnd,
+  exitOutputTail,
+  withOutputTailClause
+} from '../breakpoints/launch-warnings.js';
 import { describeLaunchArming } from '../launch/launch-arming.js';
 
 /** What distinguishes the three step flavours: everything else is shared. */
@@ -297,6 +304,9 @@ export class ExecutionController {
 
     this.ctx.logger.info(`[SM ${logTag} ${sessionId}] Sending DAP '${command}' for threadId ${threadId}`);
 
+    // Set once the step (and any same-line repeats) has landed: a failure
+    // after that is in reading the answer, not in the resume.
+    let landed = false;
     try {
       // The last landing read, whatever attempt made it (issue #983): the
       // snapshot is composed once per ANSWER, after any same-line repeats.
@@ -318,6 +328,7 @@ export class ExecutionController {
       const result = repeatsOnSameLine && origin?.rawTop
         ? await this.repeatWhileOnOriginLine(session, sessionId, stepOptions, origin, first)
         : first;
+      landed = true;
       if (
         result.success &&
         result.data !== undefined &&
@@ -336,7 +347,11 @@ export class ExecutionController {
       const errorMessage = getErrorMessage(error);
       this.ctx.logger.error(`[SM ${logTag} ${sessionId}] Error during step:`, error);
       if (!(error instanceof DapResponseError) && !isTerminalSessionState(session.state)) {
-        this.ctx.updateState(session, SessionState.ERROR);
+        this.ctx.updateState(
+          session,
+          SessionState.ERROR,
+          landed ? { site: 'step.failed', event: 'answer-failed' } : { site: 'step.failed', event: 'resume-failed' }
+        );
       }
       return { success: false, error: errorMessage, state: session.state };
     }
@@ -435,7 +450,7 @@ export class ExecutionController {
       const success = (
         message: string,
         landing?: StopLanding,
-        extra?: Pick<StepResultData, 'stopReason' | 'rawStopReason' | 'exitCode'>
+        extra?: Pick<StepResultData, 'stopReason' | 'rawStopReason' | 'exitCode' | 'outputTail'>
       ) => {
         this.ctx.logger.info(`[SM ${options.logTag} ${sessionId}] ${message} Current state: ${session.state}`);
         const data: StepResultData = { message, ...extra, ...(landing ? landingFields(landing) : {}) };
@@ -446,15 +461,20 @@ export class ExecutionController {
         });
       };
 
+      const endedFields = (): Pick<StepResultData, 'exitCode' | 'outputTail'> => {
+        const outputTail = exitOutputTail(session);
+        return {
+          ...(typeof session.exitCode === 'number' ? { exitCode: session.exitCode } : {}),
+          ...(outputTail ? { outputTail } : {})
+        };
+      };
+
       const settleEnded = (overrideMessage?: string) => {
+        const extra = endedFields();
         const message = stopSeen
           ? endedDuringReadMessage
           : overrideMessage ?? ErrorMessages.stepSessionEnded(session.exitCode);
-        success(
-          message,
-          undefined,
-          typeof session.exitCode === 'number' ? { exitCode: session.exitCode } : undefined
-        );
+        success(withOutputTailClause(message, extra.outputTail), undefined, extra);
       };
 
       /** Rule 2: has the session reached a terminal state by settle time? */
@@ -473,11 +493,8 @@ export class ExecutionController {
         // settled with its own wording; this covers the endings that did not
         // (handlers torn down by the core, an exit mapped straight to ERROR).
         if (sessionEnded()) {
-          success(
-            endedDuringReadMessage,
-            undefined,
-            typeof session.exitCode === 'number' ? { exitCode: session.exitCode } : undefined
-          );
+          const extra = endedFields();
+          success(withOutputTailClause(endedDuringReadMessage, extra.outputTail), undefined, extra);
           return;
         }
         // A stop recorded for THIS step whose reason is not the step: name it,
@@ -519,16 +536,20 @@ export class ExecutionController {
           const rawDescription =
             this.ctx.redactionEnabled() ? redactStopInfo(ownStop).description : ownStop.description;
           const adapterDescription = meaningfulStepStopDescription(rawDescription);
+          const candidateHint = this.undeliveredStepFilterHint(session, options.stepFilterHint);
           const provenanceNote = compareStepOriginAndLanding(
             flavor,
             stoppedOnRequestedThread && landedOnRequestedThread ? options.stepOrigin : undefined,
             landing.stackResult?.frames ?? [],
             {
-              stepFilterHint: options.stepFilterHint,
+              stepFilterHint: candidateHint,
               hasStepperWalkNote: stepNote !== undefined,
               noProgramFrame: landing.noProgramFrame === true
             }
           );
+          if (!settled) {
+            this.recordDeliveredStepFilterHint(session, candidateHint, provenanceNote);
+          }
           const mergedNotes = [adapterDescription, landing.note, provenanceNote].filter(
             (part): part is string => typeof part === 'string' && part.length > 0
           );
@@ -590,7 +611,9 @@ export class ExecutionController {
       proxyManager.on('dap-event', onDapEvent);
 
       session.inFlightStep = inFlightRecord;
-      this.ctx.updateState(session, SessionState.RUNNING);
+      // Where the step started, for the shadow's judgement of a refusal.
+      const resumeToken = this.ctx.stateShadow.token(session);
+      this.ctx.updateState(session, SessionState.RUNNING, { site: 'executeStep.sent', event: 'resume' });
 
       proxyManager
         .sendDapRequest(options.command, { threadId: options.threadId })
@@ -626,9 +649,19 @@ export class ExecutionController {
               `[SM ${options.logTag} ${sessionId}] Adapter refused '${options.command}'; reverting session to PAUSED: ${errorMessage}`
             );
             if (session.lastStop) {
-              this.ctx.updateState(session, SessionState.PAUSED);
+              this.ctx.updateState(session, SessionState.PAUSED, {
+                site: 'executeStep.refused',
+                event: 'resume-refused',
+                facts: { since: resumeToken }
+              });
             } else {
-              session.state = SessionState.PAUSED;
+              const unrecordedFrom = session.state;
+              rollbackRefusedStepWithoutStop(session);
+              this.ctx.stateShadow.note(
+                session,
+                { site: 'executeStep.refused-unrecorded', event: 'resume-refused', facts: { since: resumeToken } },
+                { from: unrecordedFrom }
+              );
             }
             let hint: string | undefined;
             try {
@@ -652,7 +685,7 @@ export class ExecutionController {
             error
           );
           if (!isTerminalSessionState(session.state)) {
-            this.ctx.updateState(session, SessionState.ERROR);
+            this.ctx.updateState(session, SessionState.ERROR, { site: 'executeStep.failed', event: 'resume-failed' });
           }
           settle({ success: false, error: errorMessage, state: session.state });
         })
@@ -660,7 +693,13 @@ export class ExecutionController {
     });
   }
 
-  async continue(sessionId: string): Promise<DebugResult> {
+  /**
+   * Resume a paused session. `unseen` marks the core's own resume of a stop
+   * no caller was shown (an entry stop with `stopOnEntry` off); it runs the
+   * same path and only names its transition differently.
+   */
+  async continue(sessionId: string, options: { unseen?: boolean } = {}): Promise<DebugResult> {
+    const unseen = options.unseen === true;
     const session = this.ctx.getSession(sessionId);
 
     // Check if session is terminated
@@ -689,6 +728,8 @@ export class ExecutionController {
       return { success: false, error: 'No current thread ID', state: session.state };
     }
 
+    // Where the resume started, for the shadow's judgement of a refusal.
+    const resumeToken = this.ctx.stateShadow.token(session);
     try {
       this.ctx.logger.info(
         `[SessionManager continue] Sending DAP 'continue' for session ${sessionId}, threadId ${threadId}.`
@@ -698,7 +739,11 @@ export class ExecutionController {
       // If a breakpoint fires during the await, the handleStopped callback
       // will set state back to PAUSED before the await resolves.
       session.inFlightStep = undefined;
-      this.ctx.updateState(session, SessionState.RUNNING);
+      this.ctx.updateState(
+        session,
+        SessionState.RUNNING,
+        unseen ? { site: 'continue.sent', event: 'resume-unseen' } : { site: 'continue.sent', event: 'resume' }
+      );
       await session.proxyManager.sendDapRequest('continue', { threadId });
 
       this.ctx.logger.info(
@@ -719,7 +764,18 @@ export class ExecutionController {
       // other state reachable here is PAUSED itself — a breakpoint that fired
       // during the await — where the revert is a no-op.
       if (!isTerminalSessionState(session.state)) {
-        this.ctx.updateState(session, SessionState.PAUSED);
+        // What the catch knows: the adapter refused the request (it answered
+        // with a failure), or the request got no answer (a timeout, a
+        // cancellation at shutdown), when the program may have resumed.
+        this.ctx.updateState(
+          session,
+          SessionState.PAUSED,
+          unseen
+            ? { site: 'continue.rejected', event: 'resume-unseen-failed', facts: { since: resumeToken } }
+            : error instanceof DapResponseError
+              ? { site: 'continue.rejected', event: 'resume-refused', facts: { since: resumeToken } }
+              : { site: 'continue.rejected', event: 'resume-unanswered', facts: { since: resumeToken } }
+        );
       }
       const errorMessage = getErrorMessage(error);
       this.ctx.logger.error(
@@ -1040,6 +1096,15 @@ export class ExecutionController {
         this.ctx, target.id, landing.stackResult, 'waitForStop', { omitException: true }
       );
 
+      // Settle any in-flight child releases (bounded to min(1.5 s, remaining
+      // deadline) and cancelled on abort) BEFORE the loop's final re-check so
+      // a child that resumed or closed during the wait never returns a stale
+      // landing (issue #1221).
+      await this.ctx.settleInFlightChildReleases(sessionId, {
+        timeoutMs: Math.max(0, deadline - Date.now()),
+        signal
+      });
+
       try {
         this.ctx.getSession(sessionId);
       } catch {
@@ -1091,17 +1156,22 @@ export class ExecutionController {
         const prov = target.lastStepProvenance;
         const landedOnOriginThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === prov.origin?.threadId;
+        const candidateHint =
+          prov.flavor === 'stepInto'
+            ? this.undeliveredStepFilterHint(target, this.describeStepInFilter(target, target.id))
+            : undefined;
         const provenanceNote = compareStepOriginAndLanding(
           prov.flavor,
           landedOnOriginThread ? prov.origin : undefined,
           landing.stackResult?.frames ?? [],
           {
-            stepFilterHint: prov.flavor === 'stepInto' ? this.describeStepInFilter(target, target.id) : undefined,
+            stepFilterHint: candidateHint,
             hasStepperWalkNote: stopAtLanding.text !== undefined,
             noProgramFrame: landing.noProgramFrame === true
           }
         );
         if (provenanceNote) {
+          this.recordDeliveredStepFilterHint(target, candidateHint, provenanceNote);
           waitLanding = {
             ...landing,
             note: landing.note ? `${landing.note} ${provenanceNote}` : provenanceNote
@@ -1140,6 +1210,7 @@ export class ExecutionController {
       // adapter's reading of the end (issue #877). A program resumed past a
       // stop keeps the plain message: its breakpoints were not all missed.
       const ranPast = target.lastStop ? undefined : buildRunToCompletionSummary(target);
+      const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
       return {
         success: true,
         state,
@@ -1147,8 +1218,9 @@ export class ExecutionController {
           sessionId: target.id,
           message: explained(ranPast
             ? ranPast.summary
-            : `${describeProgramEnd(target.exitCode)}.${target.programEndExplanation?.note ? ` ${target.programEndExplanation.note}` : ''}`),
+            : `${withOutputTailClause(`${describeProgramEnd(target.exitCode)}.`, outputTail)}${target.programEndExplanation?.note ? ` ${target.programEndExplanation.note}` : ''}`),
           ...(typeof target.exitCode === 'number' ? { exitCode: target.exitCode } : {}),
+          ...(outputTail ? { outputTail } : {}),
           ...(ranPast?.data ?? {}),
           ...(target.programEndExplanation ? { programEnd: target.programEndExplanation } : {}),
           ...stopDuringWait,
@@ -1163,6 +1235,9 @@ export class ExecutionController {
     // armed; with nothing, no pause is promised. An entry stop is not part of
     // it — that belongs to the launch, which is behind a running program.
     const arming = describeLaunchArming(session, false);
+    const pendingClause = state === SessionState.RUNNING
+      ? buildPendingAttachBreakpointClause(arming, this.runOf(session))
+      : undefined;
     const inFlightStep =
       state === SessionState.RUNNING && session.inFlightStep
         ? {
@@ -1183,6 +1258,7 @@ export class ExecutionController {
             ...(arming.loggingSummary ? { loggingSummary: arming.loggingSummary } : {}),
             ...(debuggerOffWhy(session) ? { debuggerOffWhy: debuggerOffWhy(session) } : {}),
             ...(inFlightStep ? { inFlightStep } : {}),
+            attachBreakpointClause: pendingClause,
             noUncaughtStop: arming.noUncaughtStop
           }
         )),
@@ -1349,7 +1425,9 @@ export class ExecutionController {
 
   /**
    * The adapter policy's explanation for an engine step filter that skips
-   * callees during `step_into` (issue #1184), or `undefined`.
+   * callees during `step_into` (issues #1184, #1328), or `undefined`. Calling
+   * this helper never marks the hint delivered: delivery is recorded on
+   * `session.run` only when a returned stop answer actually carries the hint.
    */
   private describeStepInFilter(session: ManagedSession, sessionId: string): string | undefined {
     const policy = this.ctx.selectPolicy(session.language);
@@ -1371,6 +1449,31 @@ export class ExecutionController {
     } catch (error) {
       this.ctx.logger.debug(`[SM stepInto ${sessionId}] Step-in filter explanation failed:`, error);
       return undefined;
+    }
+  }
+
+  /**
+   * Withhold a `describeStepInFilter` hint once it has already been delivered
+   * in this run (`session.run.deliveredStepFilterHints`, issue #1328).
+   */
+  private undeliveredStepFilterHint(
+    session: Pick<ManagedSession, 'run'>,
+    hint: string | undefined
+  ): string | undefined {
+    return hint && !session.run.deliveredStepFilterHints?.has(hint) ? hint : undefined;
+  }
+
+  /**
+   * Mark `hint` delivered on the tree's shared `Run` record only when the
+   * computed `provenanceNote` for the returned stop answer actually includes it.
+   */
+  private recordDeliveredStepFilterHint(
+    session: Pick<ManagedSession, 'run'>,
+    hint: string | undefined,
+    provenanceNote: string | undefined
+  ): void {
+    if (hint && provenanceNote?.endsWith(hint)) {
+      (session.run.deliveredStepFilterHints ??= new Set()).add(hint);
     }
   }
 

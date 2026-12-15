@@ -1,6 +1,6 @@
 {
   "name": "@debugmcp/adapter-cobol",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "private": true,
   "description": "COBOL debug adapter for MCP Debugger using GnuCOBOL and CodeLLDB",
   "type": "module",
@@ -26,15 +26,15 @@
     "@debugmcp/codelldb-common": "workspace:*",
     "@debugmcp/shared": "workspace:*",
     "@vscode/debugprotocol": "^1.68.0",
-    "cross-spawn": "^7.0.6"
+    "cross-spawn": "^7.1.2"
   },
   "devDependencies": {
     "@types/cross-spawn": "^6.0.6",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "rimraf": "^6.1.4",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=22.0.0"

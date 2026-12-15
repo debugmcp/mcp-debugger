@@ -28,7 +28,9 @@ export type {
   
   // Launch configurations
   GenericLaunchConfig,
+  LaunchTransformContext,
   LaunchConfigDiagnostic,
+  AttachFootprint,
   LanguageSpecificLaunchConfig,
 
   // Features
@@ -188,11 +190,16 @@ export { AdapterFactory } from './factories/adapter-factory.js';
 // Adapter Policy interfaces and implementations
 export type {
   AdapterPolicy,
+  ProgramOutputContract,
   HotReloadArgs,
   LiveUpdatePolicy,
   LiveUpdateRequest,
   ProgramEndContext,
   ProgramEndExplanation,
+  LogMessageVerdict,
+  LogMessageChecker,
+  LogMessageCheckerSpec,
+  LogMessageCheckerReply,
   ChildSessionStrategy,
   AdapterSpecificState,
   CommandHandling,
@@ -204,6 +211,7 @@ export type {
   QueuedDapCommand,
   PendingStopContext,
   StepInFilterContext,
+  UnboundBreakpointContext,
   StopTopFrameLine,
   GeneratedFileContext,
   GeneratedFileCandidate
@@ -227,10 +235,17 @@ export {
   resolveJsLaunchSmartStep,
   resolveJsLaunchWorkspaceFolder,
   resolveJsPauseForSourceMap,
-  isJsTranspiledProgram
+  isJsTranspiledProgram,
+  jsRunnerProjectRoot
 } from './interfaces/js-launch-defaults.js';
 export type { JsLaunchSkipInputs, JsLaunchSourceMapInputs, JsLaunchWorkspaceOptions } from './interfaces/js-launch-defaults.js';
 export { PythonAdapterPolicy } from './interfaces/adapter-policy-python.js';
+export {
+  PYTHON_LOGPOINT_CHECKER,
+  PYTHON_LOGPOINT_CHECKER_SOURCE,
+  checkPythonLogMessage,
+  verdictFromCheckerAnswer
+} from './interfaces/python-logpoint-check.js';
 export { RubyAdapterPolicy } from './interfaces/adapter-policy-ruby.js';
 export { RustAdapterPolicy } from './interfaces/adapter-policy-rust.js';
 export { CppAdapterPolicy } from './interfaces/adapter-policy-cpp.js';
@@ -295,6 +310,8 @@ export {
 } from './utils/secret-redaction.js';
 export type { SecretRule, RedactionHit, RedactionResult } from './utils/secret-redaction.js';
 export { LineBuffer } from './utils/line-buffer.js';
+export { deadline, DeadlineExpired, invalidDeadlineBudget, PARENT_GRACE_MS, systemClock } from './utils/deadline.js';
+export type { Deadline, DeadlineEnd, DeadlineOptions, DeadlineSend, MonotonicClock } from './utils/deadline.js';
 export { isLoopbackHost } from './utils/loopback-host.js';
 // Doctor-row helpers for IAdapterFactory.describeToolchain (issue #435).
 export { toolchainComponent, normalizeToolchainDescription, probeWithinBudget } from './utils/toolchain-description.js';
@@ -306,7 +323,7 @@ export {
   type VersionProbeOptions,
   type VersionProbeResult
 } from './utils/version-probe.js';
-export { toSourceBreakpoint, toWireSourceBreakpoint, type BreakpointFields, toFunctionBreakpoint, type FunctionBreakpointFields } from './utils/to-source-breakpoint.js';
+export { toSourceBreakpoint, toWireSourceBreakpoint, type BreakpointFields, toFunctionBreakpoint, type FunctionBreakpointFields, toInitialBreakpoint, type InitialBreakpoint } from './utils/to-source-breakpoint.js';
 export {
   JS_LOGPOINT_BINDING,
   JS_LOGPOINT_CLEAR,

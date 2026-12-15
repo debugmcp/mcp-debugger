@@ -1,6 +1,6 @@
 {
   "name": "@debugmcp/adapter-dart",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "Dart and Flutter debug adapter for MCP Debugger using the SDK's own DAP servers (dart debug_adapter / flutter debug-adapter)",
   "type": "module",
   "main": "./dist/index.js",
@@ -38,7 +38,7 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@debugmcp/shared": "0.26.0"
+    "@debugmcp/shared": "0.27.0"
   },
   "dependencies": {
     "@debugmcp/shared": "workspace:*",
@@ -46,12 +46,12 @@
     "which": "^7.0.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/which": "^3.0.4",
     "esbuild": "^0.28.2",
     "rimraf": "^6.1.4",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=22.0.0"

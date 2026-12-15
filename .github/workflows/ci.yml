@@ -27,6 +27,12 @@ jobs:
         python-version: ['3.11']
     
     steps:
+    # Hosted runners already have Node; native path.join avoids mixed Windows
+    # separators under the default PowerShell shell (Bash on Ubuntu).
+    - name: Set the CodeLLDB cache directory
+      run: |
+        node -e "require('node:fs').appendFileSync(process.env.GITHUB_ENV, 'CODELLDB_CACHE_DIR=' + require('node:path').join(process.env.RUNNER_TEMP, 'codelldb-cache') + '\n')"
+
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
     
@@ -35,7 +41,7 @@ jobs:
       # version comes from package.json "packageManager" (issue #478)
     
     - name: Setup Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: ${{ matrix.node-version }}
         cache: 'pnpm'
@@ -66,7 +72,7 @@ jobs:
         java-version: '21'
 
     - name: Setup Ruby
-      uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18  # v1.343.0
+      uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973  # v1.349.0
       with:
         ruby-version: '3.3'
 
@@ -81,11 +87,34 @@ jobs:
     - name: Audit dependencies
       run: pnpm audit --prod --audit-level=high
 
+    - name: Read pinned CodeLLDB version
+      id: codelldb-version
+      run: |
+        node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + require('./packages/codelldb-common/vendor-manifest.json').codelldb.version + '\n')"
+
+    # Key: pinned version + manifest hash + runner OS/architecture.
+    # Script cache-layout changes are not hashed; bump v1 when the layout changes.
+    - name: Restore CodeLLDB release artifacts
+      id: codelldb-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ env.CODELLDB_CACHE_DIR }}
+        key: codelldb-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.codelldb-version.outputs.version }}-${{ hashFiles('packages/codelldb-common/vendor-manifest.json') }}
+
+    # Exercise host vendoring on both systems and resolve a real CodeLLDB payload.
     - name: Vendor adapter binaries
+      id: vendor
       run: pnpm run vendor:adapters
-      continue-on-error: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    # Save immediately so later build/test failures do not discard a good download.
+    - name: Save CodeLLDB release artifacts
+      if: steps.vendor.outcome == 'success' && steps.codelldb-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ env.CODELLDB_CACHE_DIR }}
+        key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
 
     - name: Build project
       run: pnpm run build:ci
@@ -104,9 +133,54 @@ jobs:
       run: pnpm run test:ci-coverage
       env:
         CI: true
+        # test:ci-coverage invokes build -> prebuild -> vendor:adapters again.
+        SKIP_ADAPTER_VENDOR: 'true'
         # Hard-fail on process-listener leaks (issues #159/#183)
         LEAK_GUARD_STRICT: '1'
     
+    - name: Upload failed workspace session logs
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: session-logs-${{ matrix.os }}
+        path: |
+          tests/**/sessions/**/*.log
+          logs/tests/**/sessions/**/*.log
+          ${{ runner.temp }}/sessions/**/*.log
+          ${{ runner.temp }}/debug-mcp-server/sessions/**/*.log
+          ${{ runner.temp }}/rust-integration-test-sessions/**/*.log
+          ${{ runner.temp }}/debug-mcp-busy-target-*/*.log
+        retention-days: 7
+        if-no-files-found: ignore
+
+    # One upload needs one root: /tmp on Linux, the home temp on Windows
+    # (where /tmp would resolve onto the workspace drive).
+    - name: Upload failed temp session logs (Linux)
+      if: failure() && matrix.os != 'windows-latest'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: temp-session-logs-${{ matrix.os }}
+        path: |
+          /tmp/sessions/**/*.log
+          /tmp/debug-mcp-server/sessions/**/*.log
+          /tmp/rust-integration-test-sessions/**/*.log
+          /tmp/debug-mcp-busy-target-*/*.log
+        retention-days: 7
+        if-no-files-found: ignore
+
+    - name: Upload failed temp session logs (Windows)
+      if: failure() && matrix.os == 'windows-latest'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      with:
+        name: temp-session-logs-${{ matrix.os }}
+        path: |
+          ~/AppData/Local/Temp/sessions/**/*.log
+          ~/AppData/Local/Temp/debug-mcp-server/sessions/**/*.log
+          ~/AppData/Local/Temp/rust-integration-test-sessions/**/*.log
+          ~/AppData/Local/Temp/debug-mcp-busy-target-*/*.log
+        retention-days: 7
+        if-no-files-found: ignore
+
     - name: Upload Windows test diagnostics
       if: failure() && matrix.os == 'windows-latest'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -149,7 +223,7 @@ jobs:
       # version comes from package.json "packageManager" (issue #478)
 
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: 22.x
         cache: 'pnpm'
@@ -218,7 +292,7 @@ jobs:
       # version comes from package.json "packageManager" (issue #478)
     
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -263,7 +337,22 @@ jobs:
       run: |
         pnpm run typecheck
         pnpm run typecheck:tests -- --allow-improvement
-    
+
+    # Structure check (~7 s, no build needed). The contract ratchet: AdapterPolicy
+    # members and the ones only one engine uses, against
+    # tests/structure-baseline.json, from the type checker's program over
+    # tsconfig.typecheck.json and the engine policies loaded from source with
+    # esbuild. Growth fails and names the new items; a reduction fails until the
+    # baseline is re-recorded in the same PR; a rename passes with a notice. And
+    # language branches: ESLint runs the rule structure/language-branch with
+    # inline configuration ignored, so no comment can hide a site, and every site
+    # must carry its own `eslint-disable-next-line ... -- <reason>` comment. Run
+    # for every author: a toolchain bump that moved a count needs a human
+    # re-record. A session's state is not guarded here in any form; tracked in
+    # #1362.
+    - name: Check structure ratchet
+      run: pnpm run structure:check
+
     - name: Check for personal information
       run: pnpm run check:all-personal-paths
 
@@ -321,6 +410,10 @@ jobs:
     runs-on: ubuntu-latest
     
     steps:
+    - name: Set the CodeLLDB cache directory
+      shell: bash
+      run: echo "CODELLDB_CACHE_DIR=${RUNNER_TEMP}/codelldb-cache" >> "$GITHUB_ENV"
+
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
     
@@ -329,7 +422,7 @@ jobs:
       # version comes from package.json "packageManager" (issue #478)
     
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -345,11 +438,36 @@ jobs:
       env:
         SKIP_ADAPTER_VENDOR: 'true'
 
+    - name: Read pinned CodeLLDB version
+      id: codelldb-version
+      run: |
+        node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + require('./packages/codelldb-common/vendor-manifest.json').codelldb.version + '\n')"
+
+    # Key: pinned version + manifest hash + runner OS/architecture.
+    # Script cache-layout changes are not hashed; bump v1 when the layout changes.
+    - name: Restore CodeLLDB release artifacts
+      id: codelldb-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ env.CODELLDB_CACHE_DIR }}
+        key: codelldb-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.codelldb-version.outputs.version }}-${{ hashFiles('packages/codelldb-common/vendor-manifest.json') }}
+
+    # Both runtimes are copied into the Docker context. A refused cold-cache
+    # download now fails this step; previously Docker could fetch CodeLLDB
+    # itself as a fallback.
     - name: Vendor adapter binaries
+      id: vendor
       run: pnpm run vendor:adapters
-      continue-on-error: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    # Save immediately so later build/test failures do not discard a good download.
+    - name: Save CodeLLDB release artifacts
+      if: steps.vendor.outcome == 'success' && steps.codelldb-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ env.CODELLDB_CACHE_DIR }}
+        key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
 
     - name: Run linting
       run: pnpm run lint
@@ -432,13 +550,19 @@ jobs:
     name: COBOL Host (GnuCOBOL 3.1.2)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      SKIP_ADAPTER_VENDOR: 'true'
     steps:
+    - name: Set the CodeLLDB cache directory
+      shell: bash
+      run: echo "CODELLDB_CACHE_DIR=${RUNNER_TEMP}/codelldb-cache" >> "$GITHUB_ENV"
+
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Setup pnpm
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -450,12 +574,36 @@ jobs:
         head -1 /tmp/cobc-version.txt | grep -E '^cobc \(GnuCOBOL\) 3\.1\.2([. ]|$)'
     - name: Install dependencies
       run: pnpm install --frozen-lockfile
-      # This job vendors in postinstall (it needs CodeLLDB and js-debug for
-      # the smoke); the pinned js-debug asset downloads without the API, but
-      # the token keeps a 'latest'/override build off the unauthenticated
-      # quota like the other jobs' vendor step (issue #813).
+
+    - name: Read pinned CodeLLDB version
+      id: codelldb-version
+      run: |
+        node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + require('./packages/codelldb-common/vendor-manifest.json').codelldb.version + '\n')"
+
+    # Key: pinned version + manifest hash + runner OS/architecture.
+    # Script cache-layout changes are not hashed; bump v1 when the layout changes.
+    - name: Restore CodeLLDB release artifacts
+      id: codelldb-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ env.CODELLDB_CACHE_DIR }}
+        key: codelldb-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.codelldb-version.outputs.version }}-${{ hashFiles('packages/codelldb-common/vendor-manifest.json') }}
+
+    # The title filter runs only COBOL logpoints, so js-debug is unnecessary.
+    - name: Vendor CodeLLDB
+      id: vendor
+      run: pnpm --filter @debugmcp/codelldb-common run build:adapter
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        SKIP_ADAPTER_VENDOR: 'false'
+
+    # Save immediately so later build/test failures do not discard a good download.
+    - name: Save CodeLLDB release artifacts
+      if: steps.vendor.outcome == 'success' && steps.codelldb-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ env.CODELLDB_CACHE_DIR }}
+        key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
+
     - name: Build project
       run: pnpm build
     - name: Run COBOL host smoke and logpoints
@@ -476,13 +624,16 @@ jobs:
     name: Dart Host (stable SDK)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      # Covers postinstall, prebuild and the JavaScript package's postbuild.
+      SKIP_ADAPTER_VENDOR: 'true'
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Setup pnpm
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -496,10 +647,6 @@ jobs:
         dart --version 2>&1 | tee artifacts/dart/dart-version.txt
     - name: Install dependencies
       run: pnpm install --frozen-lockfile
-      # Vendors CodeLLDB/js-debug in postinstall like the other jobs; the token
-      # keeps a 'latest'/override build off the unauthenticated quota (issue #813).
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     - name: Build project
       run: pnpm build
     - name: Run Dart host smoke, attach and logpoints
@@ -516,6 +663,120 @@ jobs:
         path: artifacts/dart/
         if-no-files-found: warn
 
+  java-host:
+    name: Java Host (JDK 21)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SKIP_ADAPTER_VENDOR: 'true'
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Setup pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '22.x'
+        cache: 'pnpm'
+    - name: Setup Java 21
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: 'temurin'
+        java-version: '21'
+    - name: Record Java versions
+      # Many Java cases return early as passed without a JDK; the checker cannot detect that.
+      # These commands must fail under pipefail to prove both java and javac are available.
+      run: |
+        mkdir -p artifacts/java
+        java -version 2>&1 | tee artifacts/java/java-version.txt
+        javac -version 2>&1 | tee artifacts/java/javac-version.txt
+    - name: Install dependencies
+      run: pnpm install --frozen-lockfile
+
+    # The shared skip switch also suppresses local JDI compilation. Restore
+    # that work explicitly without invoking either download script.
+    - name: Compile Java bridge
+      run: pnpm --filter @debugmcp/adapter-java run build:adapter
+      env:
+        SKIP_ADAPTER_VENDOR: 'false'
+    - name: Build project
+      run: pnpm build
+    - name: Run all eight Java host smokes
+      run: |
+        pnpm exec vitest run --project e2e tests/e2e/mcp-server-smoke-java-attach.test.ts tests/e2e/mcp-server-smoke-java-evaluate.test.ts tests/e2e/mcp-server-smoke-java-event-race.test.ts tests/e2e/mcp-server-smoke-java-function-bp.test.ts tests/e2e/mcp-server-smoke-java-inner-class.test.ts tests/e2e/mcp-server-smoke-java-pause.test.ts tests/e2e/mcp-server-smoke-java-redefine.test.ts tests/e2e/mcp-server-smoke-java.test.ts --reporter=default --reporter=json --outputFile=artifacts/java/host-tests.json
+        node scripts/check-host-e2e-report.mjs artifacts/java/host-tests.json java
+    - name: Upload Java validation evidence
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: java-host-21
+        path: artifacts/java/
+        if-no-files-found: warn
+
+  dotnet-host:
+    name: .NET Host (SDK 8 + netcoredbg)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      SKIP_ADAPTER_VENDOR: 'true'
+      NETCOREDBG_VERSION: '3.2.0-1092'
+      # GitHub release asset 457716187 digest (Samsung/netcoredbg, Linux amd64).
+      # https://github.com/Samsung/netcoredbg/releases/tag/3.2.0-1092
+      # To update: take the new release's asset digest and check it against a download.
+      NETCOREDBG_SHA256: '080eb3b2d2152465f599d3b33d1ee6e747794e11cc0a3773ec689f5e5f2c5afa'
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Setup pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '22.x'
+        cache: 'pnpm'
+    - name: Setup .NET SDK 8
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: '8.0.x'
+    - name: Install verified netcoredbg
+      run: |
+        mkdir -p artifacts/dotnet "$RUNNER_TEMP/netcoredbg"
+        curl --fail --location --retry 3 "https://github.com/Samsung/netcoredbg/releases/download/${NETCOREDBG_VERSION}/netcoredbg-linux-amd64.tar.gz" -o "$RUNNER_TEMP/netcoredbg.tar.gz"
+        echo "$NETCOREDBG_SHA256  $RUNNER_TEMP/netcoredbg.tar.gz" | sha256sum --check | tee artifacts/dotnet/netcoredbg-checksum.txt
+        tar -xzf "$RUNNER_TEMP/netcoredbg.tar.gz" -C "$RUNNER_TEMP/netcoredbg"
+        echo "NETCOREDBG_PATH=$RUNNER_TEMP/netcoredbg/netcoredbg/netcoredbg" >> "$GITHUB_ENV"
+    - name: Record .NET toolchain versions
+      run: |
+        dotnet --info 2>&1 | tee artifacts/dotnet/dotnet-info.txt
+        "$NETCOREDBG_PATH" --version 2>&1 | tee artifacts/dotnet/netcoredbg-version.txt
+    - name: Install dependencies
+      run: pnpm install --frozen-lockfile
+    - name: Build project
+      run: pnpm build
+    - name: Build .NET smoke fixtures
+      # Keep cold restore and compilation outside the smoke tests' timeout budgets.
+      run: |
+        dotnet build examples/dotnet -c Debug
+        dotnet build examples/dotnet/pause_test -c Debug
+    - name: Run .NET host launch and attach smokes
+      run: |
+        pnpm exec vitest run --project e2e tests/e2e/mcp-server-smoke-dotnet.test.ts tests/e2e/mcp-server-smoke-dotnet-attach.test.ts --reporter=default --reporter=json --outputFile=artifacts/dotnet/host-tests.json
+        node scripts/check-host-e2e-report.mjs artifacts/dotnet/host-tests.json dotnet
+    - name: Upload .NET validation evidence
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: dotnet-host-8
+        path: artifacts/dotnet/
+        if-no-files-found: warn
+
   flutter-host:
     # The Flutter SDK's own debug adapter (`flutter debug-adapter --test`) behind the stdio
     # bridge (issue #790, M2): the widget-test cases of the Flutter smoke. The desktop cases
@@ -524,13 +785,15 @@ jobs:
     name: Flutter Host (stable SDK, widget tests + web)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      SKIP_ADAPTER_VENDOR: 'true'
     steps:
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Setup pnpm
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -545,8 +808,6 @@ jobs:
         flutter --version 2>&1 | tee artifacts/flutter/flutter-version.txt
     - name: Install dependencies
       run: pnpm install --frozen-lockfile
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     - name: Build project
       run: pnpm build
     - name: Run Flutter host smoke (widget tests)
@@ -590,7 +851,7 @@ jobs:
     - name: Setup pnpm
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -633,7 +894,7 @@ jobs:
     - name: Setup pnpm
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -664,7 +925,7 @@ jobs:
     - name: Setup pnpm
       uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - name: Setup Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22.x'
         cache: 'pnpm'
@@ -679,7 +940,7 @@ jobs:
 
   test-summary:
     name: Test Summary
-    needs: [build-and-test, windows-python-integration, lint, container-tests, cobol-host, dart-host, flutter-host, go-current, mcp-conformance, mcp-conformance-2026]
+    needs: [build-and-test, windows-python-integration, lint, container-tests, cobol-host, dart-host, java-host, dotnet-host, flutter-host, go-current, mcp-conformance, mcp-conformance-2026]
     runs-on: ubuntu-latest
     if: always()
 
@@ -692,6 +953,8 @@ jobs:
         echo "container-tests: ${{ needs.container-tests.result }}"
         echo "cobol-host: ${{ needs.cobol-host.result }}"
         echo "dart-host: ${{ needs.dart-host.result }}"
+        echo "java-host: ${{ needs.java-host.result }}"
+        echo "dotnet-host: ${{ needs.dotnet-host.result }}"
         echo "flutter-host: ${{ needs.flutter-host.result }}"
         echo "go-current: ${{ needs.go-current.result }}"
         echo "mcp-conformance: ${{ needs.mcp-conformance.result }}"
@@ -702,6 +965,8 @@ jobs:
           || [ "${{ needs.container-tests.result }}" != "success" ] \
           || [ "${{ needs.cobol-host.result }}" != "success" ] \
           || [ "${{ needs.dart-host.result }}" != "success" ] \
+          || [ "${{ needs.java-host.result }}" != "success" ] \
+          || [ "${{ needs.dotnet-host.result }}" != "success" ] \
           || [ "${{ needs.flutter-host.result }}" != "success" ] \
           || [ "${{ needs.go-current.result }}" != "success" ] \
           || [ "${{ needs.mcp-conformance.result }}" != "success" ] \

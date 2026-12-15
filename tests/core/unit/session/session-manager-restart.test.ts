@@ -11,6 +11,7 @@ import { SessionManager, SessionManagerConfig } from '../../../../src/session/se
 import { DebugLanguage, MockAdapterPolicy, SessionState, type AdapterPolicy } from '@debugmcp/shared';
 import { createMockDependencies } from './session-manager-test-utils.js';
 import { internals } from '../../../test-utils/helpers/operations-internals.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 describe('SessionManager - restart and relaunch', () => {
   let sessionManager: SessionManager;
@@ -276,7 +277,7 @@ describe('SessionManager - restart and relaunch', () => {
       // matters is whether a start is in flight, and none is; the in-flight
       // refusal itself is pinned in session-manager-in-flight-guard.test.ts.
       const session = await createLaunchedSession();
-      sessionManager.getSession(session.id)!.state = SessionState.INITIALIZING;
+      setSessionStateForTest(sessionManager.getSession(session.id)!, SessionState.INITIALIZING);
 
       const result = await sessionManager.restartDebugging(session.id);
       await vi.runAllTimersAsync();

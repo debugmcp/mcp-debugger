@@ -2,6 +2,7 @@
  * Session-related data models
  */
 import { DebugProtocol } from '@vscode/debugprotocol';
+import type { LogMessageVerdict } from '../interfaces/adapter-policy.js';
 
 /**
  * Custom launch arguments interface extending DebugProtocol.LaunchRequestArguments
@@ -259,8 +260,18 @@ export interface Breakpoint {
   line: number;
   /** Conditional expression (if any) */
   condition?: string;
-  /** Logpoint: log this interpolated message instead of pausing (DAP logMessage) */
+  /** Logpoint: log this interpolated message instead of pausing (DAP logMessage), as the caller wrote it */
   logMessage?: string;
+  /**
+   * What goes to the adapter in place of `logMessage` (issues #1334, #1349):
+   * set only while the run whose check produced it lasts — the policy's
+   * checked repair of a message that cannot run as written. Cleared by the
+   * next launch, restart or attach before anything is sent. Never shown as
+   * such: answers project it as `logMessageSent`.
+   */
+  wireLogMessage?: string;
+  /** The policy's check of `logMessage` for the current run (issues #1334, #1349); absent when nothing checked it. */
+  logMessageVerdict?: LogMessageVerdict;
   /** Suspend policy: 'all' suspends all threads (default), 'thread' only suspends the event thread */
   suspendPolicy?: 'all' | 'thread';
   /** Whether the breakpoint is verified */
@@ -462,7 +473,11 @@ export interface DebugSessionInfo {
   id: string;
   language: DebugLanguage;
   name: string;
-  state: SessionState;
+  /**
+   * Read-only in the type: a snapshot is read. The server writes a live
+   * session's state in its session store (#1362).
+   */
+  readonly state: SessionState;
   createdAt: Date;
   updatedAt?: Date; // Optional, as it might not always be present or needed for list views
   /**

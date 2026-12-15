@@ -45,7 +45,7 @@ describe('compiler command spawning', () => {
   });
 
   it.skipIf(process.platform !== 'win32').each(['cmd', 'bat'])('discovers and builds through a real .%s wrapper with spaces and metacharacters', async extension => {
-    dir = mkdtempSync(path.join(os.tmpdir(), 'cobc wrapper & test '));
+    dir = mkdtempSync(path.join(os.tmpdir(), 'cobc wrapper & (x86) test '));
     const cli = path.join(dir, 'compiler.cjs');
     const log = path.join(dir, 'argv.json');
     const fixtures = fileURLToPath(new URL('../../fixtures/cobc/3.2-linux/hello-dw4/', import.meta.url));
@@ -70,7 +70,20 @@ describe('compiler command spawning', () => {
     mkdirSync(sourceDir);
     const source = path.join(sourceDir, 'hello.cob');
     writeFileSync(source, '       PROGRAM-ID. HELLO.\n');
-    const flags = ['-DVALUE=hello & (world)', '-DQUOTED="quoted value"'];
+    // What cmd.exe would act on if the quoting let it through: a quote that could close the
+    // argument, a backslash before a quote and at the end, %VAR%, !VAR!, and the operators.
+    const flags = [
+      '-DVALUE=hello & (world)',
+      '-DQUOTED="quoted value"',
+      '-DBREAKOUT=" & echo injected & "',
+      '-DESCAPED=a\\"b',
+      '-DDOUBLED=a\\\\"b\\\\',
+      '-DTRAILING=C:\\dir with space\\',
+      '-DPERCENT=%PATH%',
+      '-DBANG=!PATH!',
+      '-DOPERATORS=^&|<>',
+      ''
+    ];
     const builder = new GnuCobolBuilder({ cobc: cobc!, env });
     const result = await builder.build({ program: source, mode: 'executable', cobcFlags: flags, copybookDirs: [sourceDir] });
     expect(result.success, result.error).toBe(true);
@@ -81,6 +94,11 @@ describe('compiler command spawning', () => {
     const failed = await builder.build({ program: source, mode: 'executable', cobcFlags: ['--fail'] });
     expect(failed.success).toBe(false);
     expect(failed.error).toMatch(/code 7.*wrapper compile failed/s);
+    // cmd.exe cannot carry a line break inside an argument, so cross-spawn refuses to start
+    // the wrapper. The build answers with that reason instead of throwing.
+    const lineBreak = await builder.build({ program: source, mode: 'executable', cobcFlags: ['-DLINES=one\ntwo'] });
+    expect(lineBreak.success).toBe(false);
+    expect(lineBreak.error).toMatch(/Failed to start cobc.*line breaks/s);
     writeFileSync(wrapper, '@exit /b 9\r\n');
     expect(await probeCobcVersion(wrapper)).toBeNull();
   });

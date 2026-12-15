@@ -11,13 +11,14 @@
  * releases it.
  *
  * Every case names the key explicitly for the record; it is on by default
- * since M2's second PR, which the attach and cascade suites rely on.
+ * for launches since M2's second PR; the cascade suite checks that default.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
+import { releasedForkRanOrEngineCrashed } from '../../../test-utils/helpers/released-fork-outcome.js';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const treeDir = path.join(root, 'tests/fixtures/javascript/subprocess-tree');
@@ -47,12 +48,22 @@ interface Stop extends ToolAnswer {
   sessionId?: string;
   pending?: boolean;
   exitCode?: number;
-  unhitBreakpoints?: unknown[];
+  unhitBreakpoints?: Array<{ file: string; line: number; verified: boolean }>;
+  data?: { unhitBreakpoints?: Array<{ file: string; line: number; verified: boolean }> };
   location?: { file: string; line: number };
   lastStop?: { line?: number };
   children?: ChildSummary[];
   childrenClosed?: number;
   childrenReleased?: number;
+  pausedChild?: {
+    sessionId: string;
+    name: string;
+    state: string;
+    reason: string;
+    location?: { file: string; line: number };
+    context?: { lineContent: string };
+    snapshot?: { locals?: Record<string, string> };
+  };
 }
 interface Closed extends ToolAnswer { childrenClosed?: number; processEnded?: boolean; released?: boolean }
 interface Output extends ToolAnswer {
@@ -82,6 +93,17 @@ async function pollUntil<T>(read: () => Promise<T>, accept: (value: T) => boolea
     last = await read();
   }
   return last;
+}
+
+/**
+ * Which Node runs the debuggee: these .js launches name no runtime, so the
+ * adapter uses the Node that runs the server (startStdioClient starts it with
+ * process.execPath), and parent.js's fork inherits it. process.version is the
+ * debuggee's version.
+ */
+async function checkReleasedFork(rootId: string, exitCode: number | undefined): Promise<void> {
+  const output = await pollUntil(() => outputText(rootId), (text) => /^parent child exit [^\n]*\n/m.test(text), 5000);
+  releasedForkRanOrEngineCrashed({ output, exitCode });
 }
 
 async function launch(scriptPath: string, extra: Record<string, unknown> = {}): Promise<Stop> {
@@ -138,6 +160,24 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     expect(childBp.success, JSON.stringify(childBp)).toBe(true);
     const started = await launch(parentFixture);
     expect(started.state, JSON.stringify(started)).toBe('running');
+    // child.js hits its first breakpoint on a 200 ms setInterval tick after
+    // Node fork startup + js-debug bootloader + child attach handshake, which
+    // can exceed the fixed 1,000 ms launch hold on a loaded runner. Assert
+    // both branches strictly so neither outcome goes unchecked.
+    if (started.pausedChild) {
+      expect(started.message, JSON.stringify(started)).not.toContain('has not reached');
+      expect(started.message, JSON.stringify(started)).toContain('(pausedChild carries its stop snapshot)');
+      expect(started.pausedChild, JSON.stringify(started)).toMatchObject({
+        state: 'paused',
+        reason: 'breakpoint',
+        location: expect.objectContaining({ line: CHILD_BREAKPOINT_LINE }),
+        context: expect.objectContaining({ lineContent: expect.stringContaining('total += i') }),
+        snapshot: expect.objectContaining({ locals: expect.objectContaining({ i: '0' }) })
+      });
+    } else {
+      expect(started.pending, JSON.stringify(started)).toBe(true);
+      expect(started.message, JSON.stringify(started)).toContain('has not reached');
+    }
 
     let childId: string | undefined;
     for (let iteration = 0; iteration < 3; iteration += 1) {
@@ -247,7 +287,9 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     expect(closed.childrenClosed).toBeUndefined();
     expect((await rows()).some((row) => row.id === childId)).toBe(false);
 
-    // The released fork finishes undebugged; the parent sees exit 0 and ends.
+    // The released fork finishes undebugged and the parent sees exit 0 and ends;
+    // or, on a Node without the fix, the engine crashes the fork at the detach
+    // (issue #1119: measured on this test too) and the parent ends with that.
     const ended = await call<Stop>('wait_for_stop', { sessionId: rootId, timeout: 30000 });
     expect(ended.state, JSON.stringify(ended)).toBe('stopped');
     expect(ended.sessionId).toBe(rootId);
@@ -256,8 +298,7 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     expect(ended.message, JSON.stringify(ended)).toContain('Its child sessions stopped 1 time during this run.');
     expect(ended.message).not.toContain('without hitting any breakpoint');
     expect(ended.unhitBreakpoints).toBeUndefined();
-    const output = await pollUntil(() => outputText(rootId), (text) => text.includes('parent child exit 0'), 5000);
-    expect(output).toContain('child done 3');
+    await checkReleasedFork(rootId, ended.exitCode);
   }, 120_000);
 
   it("restarting the parent closes the previous run's fork, and closing the parent takes the fork with it", async () => {
@@ -307,8 +348,8 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     expect((await call('set_breakpoint', { file: childFixture, line: CHILD_BREAKPOINT_LINE })).success).toBe(true);
     const started = await launch(parentFixture);
 
-    // No child session, no stop: the fork runs undebugged to its end and the
-    // parent ends with it — inside the launch hold on a fast box, so the
+    // No child session, no stop: the parent ends when the released fork exits
+    // (normally or in the engine crash below) — inside the launch hold on a fast box, so the
     // launch answer itself may be the end.
     const ended = started.state === 'stopped' ? started : await call<Stop>('wait_for_stop', { sessionId: rootId, timeout: 30000 });
     expect(ended.state, JSON.stringify(ended)).toBe('stopped');
@@ -316,15 +357,17 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
       expect(ended.sessionId).toBe(rootId);
     }
     // A launch answer carries the exit code under `data`; a wait answer hoists it.
-    expect(ended.exitCode ?? (ended as { data?: { exitCode?: number } }).data?.exitCode, JSON.stringify(ended)).toBe(0);
+    const exitCode = ended.exitCode ?? (ended as { data?: { exitCode?: number } }).data?.exitCode;
     expect(ended.childrenReleased, JSON.stringify(ended)).toBe(1);
     expect(ended.children).toBeUndefined();
     // The count is explained where it appears (issue #1137): what it means,
-    // that the fork ran undebugged, and which setting decided it — so "without
+    // that the fork was released, and which setting decided it — so "without
     // hitting any breakpoint" no longer reads as a wrong breakpoint.
     const RELEASED =
       '1 child process was released to run undebugged (child sessions are off: DEBUG_MCP_MAX_CHILD_SESSIONS=0): ' +
       'a breakpoint only it reaches will not hit.';
+    // "to run undebugged" describes the release's intent, not proof the child
+    // survived the engine's detach. Keep checking the server's exact wording.
     expect(JSON.stringify(ended)).toContain(RELEASED);
     // A launch that answered while the program was still running promised a
     // pause at the breakpoint; once the fork has been released, the same answer
@@ -333,8 +376,8 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
       expect(JSON.stringify(started)).toContain(RELEASED);
     }
     expect((await rows()).filter((row) => row.parentSessionId === rootId)).toEqual([]);
-    const output = await pollUntil(() => outputText(rootId), (text) => text.includes('parent child exit 0'), 5000);
-    expect(output).toContain('child done 3');
+    // The launch's exit code and what parent.js saw agree: 0 with a fork that ran, the crash code with one that crashed.
+    await checkReleasedFork(rootId, exitCode);
   }, 120_000);
 
   /**
@@ -539,5 +582,49 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     // This fork's stdout is a pipe: no session shows it, and the note does not claim the launch session does.
     expect(rootText).not.toContain('{"n":1}');
     expect(childOutput.note).toMatch(/what it writes to a pipe is read by its parent process only/);
+  }, 120_000);
+
+  it('marks a fork-bound unhit breakpoint verified: true with no false unbound warning when the fork never executes that branch (issue #1150)', async () => {
+    const rootId = await server.createSession('javascript', 'js-tree-fork-verified-unhit');
+    // Conditional false so the breakpoint binds in child.js (never loaded by parent.js) without pausing.
+    const bp = await call('set_breakpoint', {
+      file: childFixture,
+      line: CHILD_BREAKPOINT_LINE,
+      condition: 'i === 999'
+    });
+    expect(bp.success, JSON.stringify(bp)).toBe(true);
+    const started = await launch(parentFixture);
+    const ended = started.state === 'stopped'
+      ? started
+      : await call<Stop>('wait_for_stop', { sessionId: rootId, timeout: 30000 });
+    expect(ended.state, JSON.stringify(ended)).toBe('stopped');
+    expect(ended.warning, JSON.stringify(ended)).toBeUndefined();
+    const unhit = ended.unhitBreakpoints ?? ended.data?.unhitBreakpoints;
+    expect(unhit, JSON.stringify(ended)).toEqual([
+      expect.objectContaining({ line: CHILD_BREAKPOINT_LINE, verified: true })
+    ]);
+    expect(ended.message, JSON.stringify(ended)).toContain(`Verified but never hit: child.js:${CHILD_BREAKPOINT_LINE}.`);
+  }, 120_000);
+
+  it('qualifies the end summary and unbound warning when autoAttachChildProcesses: false turns fork debugging off (issue #1150)', async () => {
+    const rootId = await server.createSession('javascript', 'js-tree-opt-out');
+    const bp = await call('set_breakpoint', { file: childFixture, line: CHILD_BREAKPOINT_LINE });
+    expect(bp.success, JSON.stringify(bp)).toBe(true);
+    const started = await call<Stop>('start_debugging', {
+      scriptPath: parentFixture,
+      breakOnExceptions: 'none',
+      dapLaunchArgs: { stopOnEntry: false, autoAttachChildProcesses: false }
+    });
+    expect(started.success, JSON.stringify(started)).toBe(true);
+    const ended = started.state === 'stopped'
+      ? started
+      : await call<Stop>('wait_for_stop', { sessionId: rootId, timeout: 30000 });
+    expect(ended.state, JSON.stringify(ended)).toBe('stopped');
+    expect(ended.message, JSON.stringify(ended)).toContain(
+      'without hitting any breakpoint in the launched process (child-process debugging was off via autoAttachChildProcesses: false, so any child processes would not be debugged).'
+    );
+    if (ended.warning) {
+      expect(ended.warning).toContain('autoAttachChildProcesses: false');
+    }
   }, 120_000);
 });

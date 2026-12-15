@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import path from 'path';
+import { JavascriptDebugAdapter } from '@debugmcp/adapter-javascript';
 import {
   ProxyLauncher,
   type LaunchInputs,
@@ -18,12 +19,14 @@ import type { ProxyLaunchContext } from '../../../../../src/session/operations-c
 import type { CustomLaunchRequestArguments } from '../../../../../src/session/session-manager-core.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
 import { MockProxyManagerFactory } from '../../../../../src/factories/proxy-manager-factory.js';
+import { LogMessageCheckers } from '../../../../../src/session/log-message-checkers.js';
 import type { IProxyManager } from '../../../../../src/proxy/proxy-manager.js';
 import {
   DebugLanguage,
   SessionLifecycleState,
   SessionState,
   type AdapterPolicy,
+  type AttachFootprint,
   type Breakpoint,
   type ExceptionBreakMode,
   type FunctionBreakpoint,
@@ -34,7 +37,8 @@ import { FakeDebugAdapter } from '../../../../test-utils/fakes/fake-debug-adapte
 import { MockProxyManager } from '../../../../test-utils/mocks/mock-proxy-manager.js';
 import {
   createMockFileSystem,
-  createMockLogger
+  createMockLogger,
+  createMockEnvironment
 } from '../../../../test-utils/helpers/test-dependencies.js';
 import { createMockAdapterRegistry } from '../../../../test-utils/mocks/mock-adapter-registry.js';
 
@@ -103,9 +107,23 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     selectPolicy: () => policy as unknown as AdapterPolicy,
     findFreePort: vi.fn(async () => 5678),
     setupProxyEventHandlers: vi.fn(),
-    redactionEnabled: vi.fn(() => true)
+    redactionEnabled: vi.fn(() => true),
+    // No policy here asks a checker: a spawn would be a defect (issue #1334).
+    logMessageCheckers: new LogMessageCheckers({
+      logger,
+      watch: () => () => undefined,
+      runEnded: () => false,
+      spawn: () => {
+        throw new Error('no logpoint checker may start in these tests');
+      }
+    })
   };
   return { launcher: new ProxyLauncher(ctx), ctx, policy };
+}
+
+/** What an adapter hands over after an attach transform that left something in its target (issue #1261). */
+function fakeFootprint(): AttachFootprint {
+  return { field: 'inspector', atAttach: 'signalled', atEnd: vi.fn(async () => 'listening') };
 }
 
 describe('ProxyLauncher.prepareLaunchInputs', () => {
@@ -469,6 +487,101 @@ describe('ProxyLauncher.buildAdapterLaunchPlan', () => {
 describe('ProxyLauncher.prepareAdapter', () => {
   const VERDICT = { compatible: false, toolchain: 'msvc', behavior: 'error', message: 'MSVC PDB detected' };
 
+  it('passes cwd provenance outside the config and preserves the default for an adapter with no opinion', async () => {
+    const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE });
+    const h = makeHarness({ adapter });
+    const session = makeSession();
+    const suppliedCwd = path.resolve('/custom');
+    const configuredCwd = path.resolve('/configured');
+    const cases: { request: ProxyLaunchRequest; cwdProvided: boolean; cwd: string; configured?: string }[] = [
+      { request: { scriptPath: SCRIPT }, cwdProvided: false, cwd: path.dirname(SCRIPT) },
+      { request: { scriptPath: SCRIPT, dapLaunchArgs: launchArgs({ cwd: '' }) }, cwdProvided: false, cwd: path.dirname(SCRIPT) },
+      { request: { scriptPath: SCRIPT, dapLaunchArgs: launchArgs({ cwd: null }) }, cwdProvided: false, cwd: path.dirname(SCRIPT) },
+      { request: { scriptPath: SCRIPT, dapLaunchArgs: launchArgs({ cwd: suppliedCwd }) }, cwdProvided: true, cwd: suppliedCwd },
+      { request: { scriptPath: SCRIPT, adapterLaunchConfig: { cwd: suppliedCwd } }, cwdProvided: true, cwd: suppliedCwd },
+      { request: { scriptPath: SCRIPT }, cwdProvided: true, cwd: configuredCwd, configured: configuredCwd }
+    ];
+    for (const { request, cwdProvided, cwd, configured } of cases) {
+      Object.assign(h.ctx.defaultDapLaunchArgs, launchArgs({ cwd: configured }));
+      const inputs = await h.launcher.prepareLaunchInputs(session, request);
+      const outcome = await h.launcher.prepareAdapter(session, inputs, request);
+      expect(adapter.transformLaunchConfig).toHaveBeenLastCalledWith(inputs.genericLaunchConfig, { cwdProvided });
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) throw outcome.error;
+      try {
+        expect(outcome.plan.launchConfig.cwd).toBe(cwd);
+        expect(outcome.plan.launchConfig).toEqual(inputs.genericLaunchConfig);
+        expect(outcome.plan.launchConfig).not.toHaveProperty('cwdProvided');
+        expect(inputs.adapterConfig.launchConfig).not.toHaveProperty('cwdProvided');
+      } finally {
+        await outcome.lease.release();
+      }
+    }
+  });
+
+  it.each([
+    ['omitted', 'dapLaunchArgs', undefined],
+    ['empty', 'dapLaunchArgs', ''],
+    ['null', 'dapLaunchArgs', null],
+    ['number', 'dapLaunchArgs', 42],
+    ['empty', 'adapterLaunchConfig', ''],
+    ['null', 'adapterLaunchConfig', null],
+    ['number', 'adapterLaunchConfig', 42]
+  ] as const)('the real JavaScript transform produces one runner notice for %s %s.cwd', async (_name, source, cwd) => {
+    const fileSystem = createMockFileSystem();
+    vi.mocked(fileSystem.existsSync).mockReturnValue(true);
+    const adapter = new JavascriptDebugAdapter({ fileSystem, logger: createMockLogger(), environment: createMockEnvironment() });
+    const h = makeHarness({ adapter });
+    const root = path.resolve('/project');
+    const program = path.join(root, 'node_modules', 'pkg', 'run.js');
+    const request: ProxyLaunchRequest = {
+      scriptPath: path.join(root, 'root.js'),
+      [source]: { program, ...(cwd === undefined ? {} : { cwd }) }
+    };
+    const session = makeSession({ language: DebugLanguage.JAVASCRIPT });
+    const inputs = await h.launcher.prepareLaunchInputs(session, request);
+    const outcome = await h.launcher.prepareAdapter(session, inputs, request);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw outcome.error;
+    try {
+      expect(outcome.plan.launchConfig.cwd).toBe(root);
+      const notices = outcome.record.launchConfigNotices.filter(n => n.includes('Working directory defaulted'));
+      expect(notices).toHaveLength(1);
+      const keyNotices = outcome.record.launchConfigNotices.filter(n => !n.includes('Working directory defaulted'));
+      expect(keyNotices).toEqual(source === 'adapterLaunchConfig' && (cwd === null || typeof cwd === 'number')
+        ? [`${source}.cwd: expected a string; using the default`]
+        : []);
+      expect(notices[0]).toContain(`Working directory defaulted to ${root},`);
+      expect(notices[0]).toContain('adapterLaunchConfig.cwd');
+      expect(notices[0]).toContain('dapLaunchArgs.cwd');
+    } finally {
+      await outcome.lease.release();
+    }
+  });
+
+  it.each(['node_modules/pkg/run.js', '../node_modules/pkg/run.js'])('records the original target of a relative JavaScript runner: %s', async program => {
+    const fileSystem = createMockFileSystem();
+    vi.mocked(fileSystem.existsSync).mockReturnValue(true);
+    const adapter = new JavascriptDebugAdapter({ fileSystem, logger: createMockLogger(), environment: createMockEnvironment() });
+    const h = makeHarness({ adapter });
+    const scriptDir = path.resolve('/project/scripts');
+    const session = makeSession({ language: DebugLanguage.JAVASCRIPT });
+    const request: ProxyLaunchRequest = { scriptPath: path.join(scriptDir, 'root.js'), dapLaunchArgs: launchArgs({ program }) };
+    const inputs = await h.launcher.prepareLaunchInputs(session, request);
+    const outcome = await h.launcher.prepareAdapter(session, inputs, request);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) throw outcome.error;
+    try {
+      const absoluteProgram = path.resolve(scriptDir, program);
+      expect(outcome.plan.launchConfig.program).toBe(absoluteProgram);
+      expect(outcome.record.transformedLaunch?.program).toBe(absoluteProgram);
+      expect(outcome.record.transformedLaunch?.launchConfig.program).toBe(absoluteProgram);
+      expect(path.isAbsolute(outcome.plan.launchConfig.cwd as string)).toBe(true);
+    } finally {
+      await outcome.lease.release();
+    }
+  });
+
   it('prepares the adapter side without writing to the session, and hands back the lease still held (#812)', async () => {
     const adapter = Object.assign(new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE }), {
       supportedLaunchKeys: ['program']
@@ -735,6 +848,80 @@ describe('ProxyLauncher.start', () => {
     expect(session.run.launchConfigNotices).toEqual([`adapterLaunchConfig.${token}: forwarded to the adapter but unrecognized`]);
   });
 
+  describe('what an attach left in its target (issue #1261)', () => {
+    function adapterWith(footprint: AttachFootprint | undefined): FakeDebugAdapter & { consumeAttachFootprint: Mock } {
+      const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE });
+      adapter.withAttachSupport();
+      return Object.assign(adapter, { consumeAttachFootprint: vi.fn(() => footprint) });
+    }
+    const attachRequest = { scriptPath: 'attach://pid', dapLaunchArgs: launchArgs({ request: 'attach', __attachMode: true }) };
+
+    it('drains it from the adapter right after the transform and keeps it on the run, observing nothing', async () => {
+      const footprint = fakeFootprint();
+      const adapter = adapterWith(footprint);
+      const h = makeHarness({ adapter, proxyManager: new MockProxyManager() });
+      const session = makeSession();
+
+      await h.launcher.start(session, attachRequest);
+
+      expect(adapter.consumeAttachFootprint).toHaveBeenCalledTimes(1);
+      expect(session.run.attachFootprint).toBe(footprint);
+      expect(footprint.atEnd).not.toHaveBeenCalled();
+    });
+
+    it('keeps it on the run when a step after the transform fails, so the failed attach still says it', async () => {
+      const footprint = fakeFootprint();
+      const adapter = adapterWith(footprint);
+      vi.mocked(adapter.resolveExecutablePath).mockRejectedValueOnce(new Error('js-debug is missing from this install'));
+      const h = makeHarness({ adapter, proxyManager: new MockProxyManager() });
+      const session = makeSession();
+
+      await expect(h.launcher.start(session, attachRequest)).rejects.toThrow('js-debug is missing from this install');
+
+      expect(session.run.attachFootprint).toBe(footprint);
+    });
+
+    it('writes it to the run before the store write that throws once a close removed the session mid-prepare', async () => {
+      const footprint = fakeFootprint();
+      const h = makeHarness({ adapter: adapterWith(footprint), proxyManager: new MockProxyManager() });
+      let touches = 0;
+      vi.mocked(h.ctx.updateSession).mockImplementation((_id, patch) => {
+        if (Object.keys(patch).length === 0 && ++touches === 2) {
+          throw new Error('Session not found: sess-1');
+        }
+      });
+      const session = makeSession();
+
+      await expect(h.launcher.start(session, attachRequest)).rejects.toThrow('Session not found');
+
+      expect(session.run.attachFootprint).toBe(footprint);
+    });
+
+    it('an earlier run\'s is not this run\'s: a launch, or an attach that left nothing, clears it', async () => {
+      const launch = makeSession({ run: { attachFootprint: fakeFootprint() } } as Partial<ManagedSession>);
+      const launchAdapter = Object.assign(new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE }), {
+        consumeAttachFootprint: vi.fn(() => fakeFootprint())
+      });
+      await makeHarness({ adapter: launchAdapter, proxyManager: new MockProxyManager() }).launcher.start(launch, { scriptPath: SCRIPT });
+      expect(launchAdapter.consumeAttachFootprint).not.toHaveBeenCalled();
+      expect(launch.run.attachFootprint).toBeUndefined();
+
+      const attach = makeSession({ run: { attachFootprint: fakeFootprint() } } as Partial<ManagedSession>);
+      await makeHarness({ adapter: adapterWith(undefined), proxyManager: new MockProxyManager() }).launcher.start(attach, attachRequest);
+      expect(attach.run.attachFootprint).toBeUndefined();
+    });
+
+    it('a start that fails before the adapter is reached leaves no earlier footprint behind', async () => {
+      const session = makeSession({ run: { attachFootprint: fakeFootprint() } } as Partial<ManagedSession>);
+      const h = makeHarness({ adapter: adapterWith(fakeFootprint()), proxyManager: new MockProxyManager() });
+      vi.mocked(h.ctx.updateSession).mockImplementationOnce(() => { throw new Error('Session not found: sess-1'); });
+
+      await expect(h.launcher.start(session, attachRequest)).rejects.toThrow('Session not found');
+
+      expect(session.run.attachFootprint).toBeUndefined();
+    });
+  });
+
   it('awaits an async transformAttachConfig and forwards its result as the attach config', async () => {
     const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE }).withAttachSupport({
       transform: async (config) => ({ ...config, regenerated: true })
@@ -856,5 +1043,158 @@ describe('ProxyLauncher.start', () => {
     expect(launchConfig).toMatchObject({ program: SCRIPT, args: ['--flag'], cwd: path.dirname(SCRIPT) });
     // Ownership moved to the ProxyManager: the lease's release is a no-op.
     expect(adapter.dispose).not.toHaveBeenCalled();
+  });
+});
+
+describe("ProxyLauncher.start: the run's logpoint check (issue #1334)", () => {
+  const REWRITE = { status: 'rewritten' as const, wire: "{f'{x!r}'}", groups: ['x!r'], percentDoubled: false, note: 'rewritten' };
+
+  function logpoint(id: string, line: number, extra: Partial<Breakpoint> = {}): Breakpoint {
+    return { id, file: SCRIPT, line, logMessage: '{x!r}', verified: false, ...extra };
+  }
+
+  /** The harness with a policy that spawns its adapter and checks logpoints the way `check` says. */
+  function checkingHarness(check: NonNullable<AdapterPolicy['validateLogMessage']>) {
+    const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE }).withAttachSupport();
+    const proxyManager = new MockProxyManager();
+    const h = makeHarness({ adapter, proxyManager });
+    const policy = {
+      getInitializationBehavior: () => ({}),
+      getAdapterSpawnConfig: (payload: { adapterCommand?: { command: string; args: string[] } }) => ({
+        mode: 'spawn', command: payload.adapterCommand?.command ?? FAKE_EXE, args: [], host: '127.0.0.1', port: 5678, logDir: LOG_DIR_BASE
+      }),
+      validateLogMessage: vi.fn(check)
+    };
+    h.ctx.selectPolicy = () => policy as unknown as AdapterPolicy;
+    return { h, proxyManager, policy };
+  }
+
+  it("clears the previous run's wire first, checks once the interpreter is resolved, and hands the worker the set the check left", async () => {
+    const stale = logpoint('bp-1', 4, { wireLogMessage: 'STALE', logMessageVerdict: { ...REWRITE, wire: 'STALE' } });
+    const plain = { id: 'bp-2', file: SCRIPT, line: 5, verified: false } as Breakpoint;
+    const session = makeSession({ breakpoints: new Map([[stale.id, stale], [plain.id, plain]]) });
+    const seen: Array<{ wireAtCall: string | undefined; launchConfig: unknown }> = [];
+    const { h, proxyManager, policy } = checkingHarness(async (_message, _condition, checker) => {
+      seen.push({ wireAtCall: stale.wireLogMessage, launchConfig: checker?.launchConfig });
+      return REWRITE;
+    });
+
+    await h.launcher.start(session, { scriptPath: SCRIPT });
+
+    expect(policy.validateLogMessage).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([{ wireAtCall: undefined, launchConfig: expect.objectContaining({ program: SCRIPT }) }]);
+    // The worker's set carries the wire in logMessage; the store keeps the caller's text.
+    expect(proxyManager.startCalls[0].initialBreakpoints).toEqual([
+      expect.objectContaining({ id: 'bp-1', line: 4, logMessage: "{f'{x!r}'}" }),
+      expect.objectContaining({ id: 'bp-2', line: 5, logMessage: undefined })
+    ]);
+    expect(stale.logMessage).toBe('{x!r}');
+    expect(stale.wireLogMessage).toBe("{f'{x!r}'}");
+    expect(h.ctx.logMessageCheckers.currentGeneration(session.id)).toBeDefined();
+  });
+
+  it('puts a breakpoint stored while the check ran into the worker set: the set is read after the check', async () => {
+    const first = logpoint('bp-1', 4);
+    const session = makeSession({ breakpoints: new Map([[first.id, first]]) });
+    const { h, proxyManager } = checkingHarness(async () => {
+      session.breakpoints.set('bp-late', { id: 'bp-late', file: SCRIPT, line: 9, verified: false });
+      return { status: 'runs' };
+    });
+
+    await h.launcher.start(session, { scriptPath: SCRIPT });
+
+    expect(proxyManager.startCalls[0].initialBreakpoints?.map((bp) => bp.id)).toEqual(['bp-1', 'bp-late']);
+  });
+
+  it('gives an attach no runtime to ask: the policy hears why, and the message goes as written', async () => {
+    const bp = logpoint('bp-1', 4, { wireLogMessage: 'STALE' });
+    const session = makeSession({ breakpoints: new Map([[bp.id, bp]]) });
+    const replies: unknown[] = [];
+    const { h, proxyManager } = checkingHarness(async (_message, _condition, checker) => {
+      const reply = await checker!.ask({ key: 'k', args: [] }, {});
+      replies.push(reply);
+      return { status: 'unchecked', note: `Not checked (${reply.ok ? '' : reply.cause}); sent as written.` };
+    });
+
+    await h.launcher.start(session, { scriptPath: 'attach://pid', dapLaunchArgs: launchArgs({ request: 'attach', __attachMode: true, pid: 4242 }) });
+
+    expect(replies).toEqual([{ ok: false, cause: 'the program runs in a process this server did not start' }]);
+    expect(proxyManager.startCalls[0].initialBreakpoints?.[0].logMessage).toBe('{x!r}');
+    expect(bp.wireLogMessage).toBeUndefined();
+    expect(bp.logMessageVerdict).toEqual({ status: 'unchecked', note: 'Not checked (the program runs in a process this server did not start); sent as written.' });
+  });
+
+  it('a policy that throws or rejects leaves the message as written, unchecked, and the launch goes on', async () => {
+    const bp = logpoint('bp-1', 4);
+    const session = makeSession({ breakpoints: new Map([[bp.id, bp]]) });
+    const { h, proxyManager } = checkingHarness(async () => {
+      throw new Error('checker exploded');
+    });
+
+    await h.launcher.start(session, { scriptPath: SCRIPT });
+
+    expect(proxyManager.startCalls[0].initialBreakpoints?.[0].logMessage).toBe('{x!r}');
+    expect(bp.logMessageVerdict).toEqual({ status: 'unchecked', note: 'Not checked (the check failed: checker exploded); sent as written.' });
+  });
+
+  it('begins no run when the session was closed while the launch was prepared: nothing starts, nothing is left', async () => {
+    const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    adapter.transformLaunchConfig.mockImplementation(async (config) => {
+      await gate;
+      return config as LanguageSpecificLaunchConfig;
+    });
+    const h = makeHarness({ adapter, proxyManager: new MockProxyManager() });
+    let gone = false;
+    const spawnChecker = vi.fn(() => {
+      throw new Error('no checker may start for a closed session');
+    });
+    const checkers = new LogMessageCheckers({ logger: h.ctx.logger, watch: () => () => undefined, runEnded: () => gone, spawn: spawnChecker });
+    Object.assign(h.ctx, { logMessageCheckers: checkers });
+    const checkersSeen: unknown[] = [];
+    h.ctx.selectPolicy = () => ({
+      getInitializationBehavior: () => ({}),
+      getAdapterSpawnConfig: () => ({ mode: 'spawn', command: FAKE_EXE, args: [], host: '127.0.0.1', port: 5678, logDir: LOG_DIR_BASE }),
+      validateLogMessage: async (_message: string, _condition?: string, checker?: { ask: (...a: unknown[]) => Promise<unknown> }) => {
+        checkersSeen.push(checker);
+        if (checker) await checker.ask({ key: 'k', args: [] }, {});
+        return undefined;
+      }
+    }) as unknown as AdapterPolicy;
+    // The commit's store write throws once the close has removed the session.
+    let touches = 0;
+    vi.mocked(h.ctx.updateSession).mockImplementation((_id, patch) => {
+      if (Object.keys(patch).length === 0 && ++touches === 2) {
+        throw new Error('Session not found: sess-1');
+      }
+    });
+    const bp = logpoint('bp-1', 4);
+    const session = makeSession({ breakpoints: new Map([[bp.id, bp]]) });
+
+    const starting = h.launcher.start(session, { scriptPath: SCRIPT });
+    await vi.waitFor(() => expect(adapter.transformLaunchConfig).toHaveBeenCalled());
+    gone = true;
+    await checkers.closeSession(session.id);
+    release();
+
+    await expect(starting).rejects.toThrow('Session not found');
+    expect(spawnChecker).not.toHaveBeenCalled();
+    expect(checkersSeen).toEqual([]);
+    expect(checkers.currentGeneration(session.id)).toBeUndefined();
+  });
+
+  it("starts no run from a dry run's preparation", async () => {
+    const bp = logpoint('bp-1', 4);
+    const session = makeSession({ breakpoints: new Map([[bp.id, bp]]) });
+    const { h, policy } = checkingHarness(async () => REWRITE);
+    const request: ProxyLaunchRequest = { scriptPath: SCRIPT };
+
+    const inputs = await h.launcher.prepareLaunchInputs(session, request);
+    const outcome = await h.launcher.prepareAdapter(session, inputs, request);
+    if (outcome.ok) await outcome.lease.release();
+
+    expect(policy.validateLogMessage).not.toHaveBeenCalled();
+    expect(h.ctx.logMessageCheckers.currentGeneration(session.id)).toBeUndefined();
   });
 });

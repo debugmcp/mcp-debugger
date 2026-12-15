@@ -117,10 +117,11 @@ export interface IDebugAdapter extends EventEmitter {
   /**
    * Transform generic launch config to language-specific format
    *
+   * @param context Optional launcher provenance; separate from the configuration sent to DAP
    * @returns Promise resolving to language-specific launch configuration
    * @since 2.1.0 - Made async to support build operations (e.g., Rust compilation)
    */
-  transformLaunchConfig(config: GenericLaunchConfig): Promise<LanguageSpecificLaunchConfig>;
+  transformLaunchConfig(config: GenericLaunchConfig, context?: LaunchTransformContext): Promise<LanguageSpecificLaunchConfig>;
 
   /**
    * Check if this adapter supports attaching to running processes
@@ -181,6 +182,14 @@ export interface IDebugAdapter extends EventEmitter {
    * inputs (#709); on an attach it renders each as `key: message` (#908).
    */
   consumeLaunchConfigDiagnostics?(): readonly LaunchConfigDiagnostic[];
+
+  /**
+   * Drain what the last attach transform left in its target, if anything
+   * (issue #1261). The session layer drains it right after the transform,
+   * keeps it on the run, and reports it on that run's attach, detach and
+   * close answers.
+   */
+  consumeAttachFootprint?(): AttachFootprint | undefined;
 
   /**
    * Transform generic attach config to language-specific format
@@ -384,6 +393,31 @@ export interface GenericLaunchConfig {
   cwd?: string;
   args?: string[];
   // Common debug configuration options
+}
+
+/** Launcher provenance, passed separately from the DAP configuration and never sent on the wire. */
+export interface LaunchTransformContext {
+  /** A non-empty cwd was supplied by the caller or configured defaults, rather than derived by the launcher. */
+  cwdProvided: boolean;
+}
+
+/**
+ * What an attach left in its target, which this server does not undo (issue
+ * #1261), in the adapter's words. The session layer only carries it: nothing
+ * is given back. Example: the JavaScript adapter's attach by processId reports
+ * an inspector that answered its first probe, or one that answered after it
+ * signalled; never whose inspector it is.
+ */
+export interface AttachFootprint {
+  /** The answer field it is reported under, a lowerCamelCase noun (JavaScript: `inspector`). */
+  readonly field: string;
+  /** What the attach did, for the attach answer (a failed one included). */
+  readonly atAttach: string;
+  /**
+   * What is seen of it now, for the detach and close answers. May observe
+   * the target once, briefly; never rejects.
+   */
+  atEnd(): Promise<string>;
 }
 
 /** An adapter's explanation of how it handled one launch or attach input. */

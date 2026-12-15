@@ -41,6 +41,7 @@ import { AttachController, type AttachRequest } from './attach/attach-controller
 import { InFlightGuard } from './in-flight-guard.js';
 import {
   AttachResultData,
+  CloseSessionOutcome,
   DetachResultData,
   CustomLaunchRequestArguments,
   DebugResult,
@@ -177,7 +178,8 @@ export abstract class SessionManagerOperations extends SessionManagerData {
       },
       getSession: (sessionId) => this._getSessionById(sessionId),
       updateSession: (sessionId, updates) => this.sessionStore.update(sessionId, updates),
-      updateState: (session, newState) => this._updateSessionState(session, newState),
+      updateState: (session, newState, write) => this._updateSessionState(session, newState, write),
+      get stateShadow() { return facade().stateShadow; },
       onStateChange: (sessionId, listener) => this.onSessionStateChange(sessionId, listener),
       onSubtreeChange: (sessionId, listener) => this.onSubtreeStateChange(sessionId, listener),
       descendantsOf: (sessionId) => this.descendantsDepthFirst(sessionId),
@@ -194,6 +196,7 @@ export abstract class SessionManagerOperations extends SessionManagerData {
       closeSessionReporting: (sessionId, options) => this.closeSessionReporting(sessionId, options),
       releaseDescendants: (session) => this.releaseDescendants(session),
       beginSubtreeClose: (sessionId) => this.beginSubtreeClose(sessionId),
+      settleInFlightChildReleases: (sessionId, options) => this.settleInFlightChildReleases(sessionId, options),
       getStackTrace: (sessionId, threadId, includeInternals) =>
         this.getStackTrace(sessionId, threadId, includeInternals),
       getStackTraceDetailed: (sessionId, threadId, includeInternals, opts) =>
@@ -202,7 +205,9 @@ export abstract class SessionManagerOperations extends SessionManagerData {
         this.extractLocalsFromResolved(sessionId, stackResult, opts),
       redactionEnabled: () => this.redactionEnabled(),
       snapshotEnabled: () => this.snapshotEnabled(),
-      variableAccessMode: () => this.variableAccessMode()
+      variableAccessMode: () => this.variableAccessMode(),
+      get logMessageCheckers() { return facade().logMessageCheckers; },
+      logpointChecker: (session) => this.logpointCheckerOf(session)
     };
   }
 
@@ -221,7 +226,9 @@ export abstract class SessionManagerOperations extends SessionManagerData {
    * attach still being awaited refuses any other launch-shaped call on the
    * session, and `restartDebugging` replays the launch under its own claim
    * (through the launcher's private launch sequence, not this facade's
-   * `startDebugging`).
+   * `startDebugging`). The guard also holds the session's ending in flight,
+   * a close or a detach, which an overlapping close or detach joins (issue
+   * #1325).
    */
   protected readonly opsContext: OperationsContext = this.buildOperationsContext();
   protected readonly inFlight = new InFlightGuard();
@@ -405,7 +412,7 @@ export abstract class SessionManagerOperations extends SessionManagerData {
    * as they would for any running program.
    */
   protected resumeUnseenStop(sessionId: string): Promise<DebugResult> {
-    return this.execution.continue(sessionId);
+    return this.execution.continue(sessionId, { unseen: true });
   }
 
   /**
@@ -472,6 +479,16 @@ export abstract class SessionManagerOperations extends SessionManagerData {
     terminateProcess: boolean = false
   ): Promise<DebugResult<DetachResultData>> {
     return this.attach.detachFromProcess(sessionId, terminateProcess);
+  }
+
+  /**
+   * close_debug_session (issue #1325): the close, as one ending of the
+   * session that an overlapping close or detach joins. Delegates to the
+   * attach controller, which owns both endings. The server's exit and the
+   * idle policy close through closeSessionReporting directly.
+   */
+  async closeDebugSession(sessionId: string): Promise<CloseSessionOutcome> {
+    return this.attach.closeSession(sessionId);
   }
 
   /**

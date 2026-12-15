@@ -71,7 +71,8 @@ describe('NetworkManagerImpl', () => {
       const freePort = 12345;
       
       // Setup mock behavior
-      mockServer.listen.mockImplementation(((port: number, callback?: Function) => {
+      mockServer.listen.mockImplementation(((...args: unknown[]) => {
+        const callback = args.find((arg): arg is () => void => typeof arg === 'function');
         if (callback) {
           process.nextTick(() => callback());
         }
@@ -92,7 +93,7 @@ describe('NetworkManagerImpl', () => {
       expect(result).toBe(freePort);
       expect((net as any).createServer).toHaveBeenCalled();
       expect(mockServer.unref).toHaveBeenCalled();
-      expect(mockServer.listen).toHaveBeenCalledWith(0, expect.any(Function));
+      expect(mockServer.listen).toHaveBeenCalledWith(0, '127.0.0.1', expect.any(Function));
       expect(mockServer.close).toHaveBeenCalled();
     });
 
@@ -113,7 +114,8 @@ describe('NetworkManagerImpl', () => {
 
     it('should handle invalid address format', async () => {
       
-      mockServer.listen.mockImplementation(((port: number, callback?: Function) => {
+      mockServer.listen.mockImplementation(((...args: unknown[]) => {
+        const callback = args.find((arg): arg is () => void => typeof arg === 'function');
         if (callback) {
           process.nextTick(() => callback());
         }
@@ -135,7 +137,8 @@ describe('NetworkManagerImpl', () => {
 
     it('should handle null address', async () => {
       
-      mockServer.listen.mockImplementation(((port: number, callback?: Function) => {
+      mockServer.listen.mockImplementation(((...args: unknown[]) => {
+        const callback = args.find((arg): arg is () => void => typeof arg === 'function');
         if (callback) {
           process.nextTick(() => callback());
         }
@@ -158,14 +161,15 @@ describe('NetworkManagerImpl', () => {
     it('should clean up server resources on success', async () => {
       const freePort = 54321;
       
-      mockServer.listen.mockImplementation(((port: number, callback?: Function) => {
+      mockServer.listen.mockImplementation(((...args: unknown[]) => {
+        const callback = args.find((arg): arg is () => void => typeof arg === 'function');
         if (callback) {
           process.nextTick(() => callback());
         }
         return mockServer;
       }) as any);
       
-      mockServer.address.mockReturnValue({ port: freePort, family: 'IPv4', address: '0.0.0.0' });
+      mockServer.address.mockReturnValue({ port: freePort, family: 'IPv4', address: '127.0.0.1' });
       
       let closeCallbackCalled = false;
       mockServer.close.mockImplementation(((callback?: Function) => {

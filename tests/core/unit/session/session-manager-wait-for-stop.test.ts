@@ -5,11 +5,13 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { DebugLanguage, SessionState } from '@debugmcp/shared';
-import { createMockDependencies } from './session-manager-test-utils.js';
+import { DebugLanguage, SessionState, JsDebugAdapterPolicy } from '@debugmcp/shared';
+import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
+import { ErrorMessages } from '../../../../src/utils/error-messages.js';
 import { SessionNotFoundError } from '../../../../src/errors/debug-errors.js';
 import type { DebugResult, WaitForStopResultData } from '../../../../src/session/session-manager-core.js';
 import { internals } from '../../../test-utils/helpers/operations-internals.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 describe('SessionManager - waitForStop (issue #849)', () => {
   let sessionManager: SessionManager;
@@ -144,6 +146,91 @@ describe('SessionManager - waitForStop (issue #849)', () => {
     expect(wait.result()?.data?.lastStop).toBeUndefined();
   });
 
+  it('puts the child-only attach explanation in the pending message (#1288)', async () => {
+    const sessionId = await runningSession();
+    await sessionManager.setBreakpoint(sessionId, { file: 'test.py', line: 5 });
+    const session = sessionManager.getSession(sessionId)!;
+    // The transformed run fact is enough; core never selects a language.
+    session.run.attachMode = true;
+    session.run.childDebuggingOptedOut = 'adapter-default';
+    dependencies.mockProxyManager.simulateStopped(1, 'pause');
+    await afterStop();
+    await sessionManager.continue(sessionId);
+    expect(session.run.breakpointStopOccurred).toBeUndefined();
+    const wait = track(sessionManager.waitForStop(sessionId, 2_000));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(wait.result()?.data?.pending).toBe(true);
+    expect(wait.result()?.data?.message).toContain("If a breakpoint's code runs only in a process the target starts");
+    expect(wait.result()?.data?.note).toBeUndefined();
+    expect(wait.result()?.data?.message).toContain('attach_to_process description');
+  });
+
+  it('withholds the clause while initialization is pending (#1288)', async () => {
+    const sessionId = await runningSession();
+    await sessionManager.setBreakpoint(sessionId, { file: 'test.py', line: 5 });
+    const session = sessionManager.getSession(sessionId)!;
+    session.run.attachMode = true;
+    session.run.childDebuggingOptedOut = 'adapter-default';
+    setSessionStateForTest(session, SessionState.INITIALIZING);
+    const spy = vi.spyOn(ErrorMessages, 'waitForStopPending');
+    try {
+      const wait = track(sessionManager.waitForStop(sessionId, 2_000));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(wait.result()?.data?.pending).toBe(true);
+      expect(wait.result()?.data?.message).not.toContain("If a breakpoint's code");
+      expect(spy.mock.calls.at(-1)?.[2]?.attachBreakpointClause).toBeUndefined();
+    } finally { spy.mockRestore(); }
+  });
+
+  it('records a breakpoint-family stop from the normalized reason, not raw pause (#1288)', async () => {
+    const sessionId = await runningSession();
+    await sessionManager.setBreakpoint(sessionId, { file: 'test.py', line: 5 });
+    const session = sessionManager.getSession(sessionId)!;
+    session.run.attachMode = true;
+    session.run.childDebuggingOptedOut = 'adapter-default';
+    overridePolicy(sessionManager, { normalizeStopReason: JsDebugAdapterPolicy.normalizeStopReason });
+    dependencies.mockProxyManager.simulateStopped(1, 'pause', {
+      reason: 'pause', threadId: 1, description: 'debugger statement'
+    });
+    await afterStop();
+    expect(session.lastStop).toMatchObject({ reason: 'breakpoint', rawReason: 'pause' });
+    expect(session.run.breakpointStopOccurred).toBe(true);
+    await sessionManager.continue(sessionId);
+    const wait = track(sessionManager.waitForStop(sessionId, 2_000));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(wait.result()?.data?.pending).toBe(true);
+    expect(wait.result()?.data?.message).not.toContain("If a breakpoint's code");
+  });
+
+  it.each(['breakpoint', 'function breakpoint', 'data breakpoint', 'instruction breakpoint'])('remembers a %s hit after a step and resume (#1288)', async reason => {
+    const sessionId = await runningSession();
+    await sessionManager.setBreakpoint(sessionId, { file: 'test.py', line: 5 });
+    const session = sessionManager.getSession(sessionId)!;
+    session.run.attachMode = true;
+    session.run.childDebuggingOptedOut = 'adapter-default';
+    // Already verified breakpoints do not acquire verifiedBy: hit.
+    for (const bp of session.breakpoints.values()) { bp.verified = true; bp.verifiedBy = 'adapter'; }
+    dependencies.mockProxyManager.simulateStopped(1, reason);
+    await afterStop();
+    const step = sessionManager.stepOver(sessionId);
+    await afterStop();
+    dependencies.mockProxyManager.simulateStopped(1, 'step');
+    await afterStop();
+    await step;
+    expect(session.lastStop?.reason).toBe('step');
+    expect(session.run.breakpointStopOccurred).toBe(true);
+    await sessionManager.continue(sessionId);
+    const wait = track(sessionManager.waitForStop(sessionId, 2_000));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(wait.result()?.data?.pending).toBe(true);
+    expect(wait.result()?.data?.message).not.toContain("If a breakpoint's code");
+    // A new run resets hit history.
+    const restarted = sessionManager.startDebugging(sessionId, 'test.py', [], { stopOnEntry: false });
+    await vi.runAllTimersAsync();
+    await restarted;
+    expect(session.run.breakpointStopOccurred).toBeUndefined();
+  });
+
   it('names what is armed when its timeout passes with a breakpoint not yet reached', async () => {
     const sessionId = await runningSession();
     await sessionManager.setBreakpoint(sessionId, { file: 'test.py', line: 5 });
@@ -243,9 +330,86 @@ describe('SessionManager - waitForStop (issue #849)', () => {
     await afterStop();
 
     expect(wait.result()?.state).toBe(SessionState.PAUSED);
-    expect(wait.result()?.data?.note).toContain("still in 'callback' at the same call-stack depth");
+    expect(wait.result()?.data?.note).toContain(
+      "The stop is in 'callback' at the same visible call-stack depth as before step_out (the same call, or another call of 'callback')."
+    );
     expect(wait.result()?.data?.location).toMatchObject({ file: '/app/callback.py', line: 3 });
     expect(sessionManager.getSession(sessionId)?.inFlightStep).toBeUndefined();
+  });
+
+  it('delivers the step_into filter hint once when wait_for_stop collects a delayed step_into, and not when it entered a callee (#1328)', async () => {
+    const sessionId = await runningSession();
+    const policyOwner = sessionManager as unknown as { selectPolicy: (language: string) => Record<string, unknown> };
+    const baseSelect = policyOwner.selectPolicy.bind(sessionManager);
+    vi.spyOn(policyOwner, 'selectPolicy').mockImplementation((language: string) => ({
+      ...baseSelect(language),
+      isInternalFrame: (frame: { file?: string }) => (frame.file ?? '').startsWith('/internal/'),
+      filterStackFrames: (frames: Array<{ file?: string }>, includeInternals: boolean) =>
+        includeInternals ? frames : frames.filter((f) => !(f.file ?? '').startsWith('/internal/')),
+      describeStepInFilter: () => 'Delayed step filter hint.'
+    }));
+
+    let landingFrames = [
+      { id: 1, name: 'callee', source: { path: '/app/work.py' }, line: 2, column: 1 },
+      { id: 2, name: 'work', source: { path: '/app/work.py' }, line: 10, column: 1 }
+    ];
+    let originFrames = [
+      { id: 2, name: 'work', source: { path: '/app/work.py' }, line: 10, column: 1 }
+    ];
+    let useLanding = false;
+    const originalRequest = dependencies.mockProxyManager.sendDapRequest.bind(dependencies.mockProxyManager);
+    dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation((command: string, args?: unknown) => {
+      if (command === 'stepIn') return new Promise<never>(() => {});
+      if (command === 'stackTrace') {
+        const frames = useLanding ? landingFrames : originFrames;
+        return Promise.resolve({ success: true, body: { stackFrames: frames, totalFrames: frames.length } });
+      }
+      return originalRequest(command, args);
+    });
+
+    // 1. Delayed step_into that enters a callee: provenanceNote is undefined and the hint is NOT consumed.
+    dependencies.mockProxyManager.simulateStopped(1, 'breakpoint');
+    await afterStop();
+    const stepIntoCallee = sessionManager.stepInto(sessionId);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await stepIntoCallee).data?.pending).toBe(true);
+    expect(sessionManager.getSession(sessionId)?.run.deliveredStepFilterHints).toBeUndefined();
+
+    useLanding = true;
+    const waitCallee = track(sessionManager.waitForStop(sessionId, 10_000));
+    dependencies.mockProxyManager.simulateStopped(1, 'step');
+    await afterStop();
+    expect(waitCallee.result()?.data?.note).toBeUndefined();
+    expect(sessionManager.getSession(sessionId)?.run.deliveredStepFilterHints).toBeUndefined();
+
+    // 2. Delayed step_into that stops at the same visible depth (with an internal top frame kept by #672 so landing.note is also present):
+    //    first wait_for_stop appends the hint; a second wait_for_stop on the same stop gets only the positional sentence.
+    originFrames = [
+      { id: 0, name: '_internal', source: { path: '/internal/lib.py' }, line: 1, column: 1 },
+      { id: 2, name: 'work', source: { path: '/app/work.py' }, line: 11, column: 1 }
+    ];
+    landingFrames = [
+      { id: 0, name: '_internal', source: { path: '/internal/lib.py' }, line: 2, column: 1 },
+      { id: 2, name: 'work', source: { path: '/app/work.py' }, line: 11, column: 1 }
+    ];
+    useLanding = false;
+    const stepSameDepth = sessionManager.stepInto(sessionId);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await stepSameDepth).data?.pending).toBe(true);
+    expect(sessionManager.getSession(sessionId)?.run.deliveredStepFilterHints).toBeUndefined();
+
+    useLanding = true;
+    const firstWait = track(sessionManager.waitForStop(sessionId, 10_000));
+    dependencies.mockProxyManager.simulateStopped(1, 'step');
+    await afterStop();
+    expect(firstWait.result()?.data?.note).toContain('Paused inside an internal frame');
+    expect(firstWait.result()?.data?.note).toContain(
+      "The stop is in '_internal' at the same visible call-stack depth as before step_into. Delayed step filter hint."
+    );
+
+    const secondWait = await sessionManager.waitForStop(sessionId, 10_000);
+    expect(secondWait.data?.note).toContain("The stop is in '_internal' at the same visible call-stack depth as before step_into.");
+    expect(secondWait.data?.note).not.toContain('Delayed step filter hint.');
   });
 
   it('waits 30 s by default', async () => {
@@ -389,6 +553,73 @@ describe('SessionManager - waitForStop (issue #849)', () => {
 
   it('throws SessionNotFoundError for an unknown session', async () => {
     await expect(sessionManager.waitForStop('no-such-session')).rejects.toBeInstanceOf(SessionNotFoundError);
+  });
+
+  it('carries outputTail when a launch prints "No module named pytest" on stderr and ends with code 1 during wait_for_stop (issues #1136, #1254)', async () => {
+    const sessionId = await runningSession();
+    const wait = track(sessionManager.waitForStop(sessionId, 10_000));
+
+    dependencies.mockProxyManager.emit('output', {
+      category: 'stderr',
+      output: '/usr/bin/python: No module named pytest\n'
+    });
+    dependencies.mockProxyManager.simulateExited(1);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const settled = wait.result();
+    expect(settled).toMatchObject({ success: true, state: SessionState.STOPPED });
+    expect(settled?.data?.exitCode).toBe(1);
+    expect(settled?.data?.outputTail).toEqual(['/usr/bin/python: No module named pytest']);
+    expect(settled?.data?.message).toContain('The program exited with code 1.');
+    expect(settled?.data?.message).toContain('get_output');
+    expect(settled?.data?.message).not.toContain('No module named pytest');
+  });
+
+  it('carries outputTail on wait_for_stop when a program resumed past a stop exits non-zero (issue #1254)', async () => {
+    const sessionId = await runningSession();
+    dependencies.mockProxyManager.simulateStopped(1, 'breakpoint');
+    await sessionManager.continue(sessionId);
+    const wait = track(sessionManager.waitForStop(sessionId, 10_000));
+
+    dependencies.mockProxyManager.emit('output', {
+      category: 'stderr',
+      output: 'assertion failed after continue\n'
+    });
+    dependencies.mockProxyManager.simulateExited(1);
+    await afterStop();
+
+    const settled = wait.result();
+    expect(settled).toMatchObject({ success: true, state: SessionState.STOPPED });
+    expect(settled?.data?.exitCode).toBe(1);
+    expect(settled?.data?.outputTail).toEqual(['assertion failed after continue']);
+    expect(settled?.data?.message).toContain('get_output');
+    expect(settled?.data?.message).not.toContain('assertion failed after continue');
+  });
+
+  it('reads only the named child session buffer for outputTail, never walking up to the root buffer (issue #1254)', async () => {
+    const rootId = await runningSession();
+    dependencies.mockProxyManager.emit('output', { category: 'stderr', output: 'root stderr line\n' });
+
+    const rootSession = sessionManager.getSession(rootId)!;
+    const childSession = await sessionManager.createSession({ language: DebugLanguage.MOCK, name: 'Subprocess 99' });
+    const childManaged = sessionManager.getSession(childSession.id)!;
+    childManaged.parentSessionId = rootId;
+    childManaged.run = rootSession.run;
+    setSessionStateForTest(childManaged, SessionState.STOPPED);
+    childManaged.exitCode = 2;
+
+    // Child's own buffer is empty even though root's buffer has output: do not walk the tree.
+    const emptyChild = await sessionManager.waitForStop(childSession.id, 1_000);
+    expect(emptyChild.state).toBe(SessionState.STOPPED);
+    expect(emptyChild.data?.exitCode).toBe(2);
+    expect(emptyChild.data?.outputTail).toBeUndefined();
+
+    // When the child's own buffer holds output, outputTail reads that and nothing from root.
+    const { OutputRingBuffer } = await import('../../../../src/session/output-buffer.js');
+    childManaged.outputBuffer = new OutputRingBuffer();
+    childManaged.outputBuffer.push('stderr', 'child stderr line\n');
+    const withChildOutput = await sessionManager.waitForStop(childSession.id, 1_000);
+    expect(withChildOutput.data?.outputTail).toEqual(['child stderr line']);
   });
 
   it('serves several waiters on one session', async () => {

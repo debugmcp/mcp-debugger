@@ -7,12 +7,13 @@
 import { describe, it, expect } from 'vitest';
 import { SessionStore } from '../../../../src/session/session-store.js';
 import { DebugLanguage, SessionState } from '@debugmcp/shared';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 function storeWith(state: SessionState): { store: SessionStore; id: string } {
   const store = new SessionStore();
   const session = store.createSession({ language: DebugLanguage.MOCK });
   const managed = store.get(session.id)!;
-  managed.state = state;
+  setSessionStateForTest(managed, state);
   managed.lastStop = { reason: 'breakpoint', threadId: 1, timestamp: 1, description: 'Paused' };
   return { store, id: session.id };
 }
@@ -70,11 +71,11 @@ describe('SessionStore.getAll() debuggerDisabled projection (issue #749)', () =>
     // nothing running.
     store.get(id)!.run.launchDebuggerOff = true;
     for (const state of [SessionState.STOPPED, SessionState.ERROR, SessionState.CREATED]) {
-      store.get(id)!.state = state;
+      setSessionStateForTest(store.get(id)!, state);
       expect(store.getAll().find((s) => s.id === id)!, state).not.toHaveProperty('debuggerDisabled');
     }
     for (const state of [SessionState.INITIALIZING, SessionState.PAUSED]) {
-      store.get(id)!.state = state;
+      setSessionStateForTest(store.get(id)!, state);
       expect(store.getAll().find((s) => s.id === id)!.debuggerDisabled, state).toBe(true);
     }
   });

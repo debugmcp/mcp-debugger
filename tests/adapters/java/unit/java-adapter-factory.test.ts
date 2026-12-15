@@ -87,6 +87,12 @@ describe('JavaAdapterFactory', () => {
       const metadata = factory.getMetadata();
       expect(metadata.documentationUrl).toContain('github.com');
     });
+
+    it('recommends loopback for the local JDWP attach port (#1389)', () => {
+      expect(factory.getMetadata().modes?.attachHints?.processId).toContain(
+        '-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:<port>'
+      );
+    });
   });
 
   describe('validate', () => {

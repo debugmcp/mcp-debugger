@@ -18,7 +18,7 @@ import {
   getPolicyForLanguage,
   isSettledSessionState
 } from '@debugmcp/shared';
-import type { AttachLocality, ExceptionBreakMode, ProgramEndExplanation, SessionStopInfo } from '@debugmcp/shared';
+import type { AttachFootprint, AttachLocality, ExceptionBreakMode, ProgramEndExplanation, SessionStopInfo } from '@debugmcp/shared';
 import { SessionNotFoundError } from '../errors/debug-errors.js';
 import type { NoUncaughtStop } from '../utils/error-messages.js';
 
@@ -155,9 +155,12 @@ export interface StepStopProvenance {
  *
  * Written by the launch-shaped code (the launcher, the proxy launcher and
  * the attach controller, which refuse a child session), each field reset
- * where it was reset before the move, and in one place by the core: a stop
- * that proves the debugger on clears `launchDebuggerOff`, from whichever
- * session of the tree stopped. A dry run leaves the record as it was; a real
+ * where it was reset before the move, plus runtime per-run bookkeeping from
+ * whichever session of the tree observes it (the core clearing
+ * `launchDebuggerOff` or stamping `breakpointStopOccurred`, breakpoint
+ * verification recording `treeVerifiedBreakpointIds`, and `ExecutionController`
+ * recording `deliveredStepFilterHints` when a returned stop answer carries a
+ * `step_into` filter hint). A dry run leaves the record as it was; a real
  * start that fails has already reset the facts it resets at its top.
  *
  * The record is mutated in place, not replaced per run. A child row that
@@ -170,6 +173,8 @@ export interface Run {
   // run on a remote filesystem (container, pod, other machine), so host-side
   // file existence checks do not apply to their source paths.
   attachMode?: boolean;
+  /** A breakpoint-family stop occurred in this run, retained across later steps/pauses. */
+  breakpointStopOccurred?: boolean;
   // Whether this session owns its program or borrows it (issue #1151),
   // recorded where the proxy launch is committed, from the one fact the
   // worker's shutdown also reads: a launch owns the program and ends it with
@@ -234,9 +239,62 @@ export interface Run {
   // the transform (undefined when there are none), consumed by
   // attachToProcess for the response warning.
   attachTransformNotices?: string[];
+  /**
+   * Breakpoint IDs confirmed bound or hit-proven in at least one session of
+   * this run's tree (issue #1150). Shared across root and adopted children via
+   * `session.run`, surviving after short-lived child sessions close.
+   */
+  treeVerifiedBreakpointIds?: Set<string>;
+  /**
+   * Set when child-process adoption was turned off for this run on an adapter
+   * that supports it (issue #1150): either explicitly by the caller
+   * (`subProcess: false` / `autoAttachChildProcesses: false`) or by the
+   * adapter's own default (JavaScript attach, `'adapter-default'`).
+   */
+  childDebuggingOptedOut?: 'subProcess: false' | 'autoAttachChildProcesses: false' | 'adapter-default';
+  /**
+   * In-flight CHILD_RELEASE_COMMAND round-trips awaiting adapter confirmation
+   * (issue #1221), settled before launch/end/wait answers finalize.
+   */
+  inFlightChildReleases?: Set<Promise<void>>;
+  /**
+   * What this run's attach left in its target, in the adapter's words (issue
+   * #1261): drained from the adapter right after its attach transform
+   * (`IDebugAdapter.consumeAttachFootprint`) and reported on the attach,
+   * detach and close answers. Nothing is given back. Reset by each start.
+   */
+  attachFootprint?: AttachFootprint;
+  /**
+   * Engine step-in filter hints (`AdapterPolicy.describeStepInFilter`) already
+   * delivered in a returned stop answer during this run (issue #1328), keyed by
+   * the hint's text so each distinct hint is appended at most once per run
+   * across the session tree (`session.run`), while the positional sentence is
+   * reported every time. Reset in `ProxyLauncher.start` on each launch, attach,
+   * or replayed restart; a hot restart keeps the set because the same run goes
+   * on and the hint was already given in it.
+   */
+  deliveredStepFilterHints?: Set<string>;
 }
 
 export interface ManagedSession extends DebugSessionInfo {
+  /**
+   * In shipped code, written only by this module: callers go through the
+   * state gate, and one of them through the rollback function below, which
+   * writes around it (#1362). Tests set it through one helper.
+   * What `readonly` buys is pinned in tests/typecheck/managed-session-state.ts:
+   * an assignment whose target is `state`, read off an expression typed
+   * ManagedSession (or the public DebugSessionInfo), does not compile. It is
+   * not runtime immutability, and kinds of write are known that still
+   * compile (examples, not a complete list): a cast, `any` or a suppression
+   * comment; a write by key through a runtime API or a generic helper
+   * (Object.assign, Reflect.set, Object.defineProperty, a function that
+   * assigns `o[k]` for a `K extends keyof T`); an update object handed to a
+   * function that applies it; a call of the store's setter; and, with
+   * nothing to search for, a write through a reference whose own type
+   * declares `state` mutable (a hand-written `{ state: SessionState }`),
+   * because TypeScript assigns a read-only object to such a type silently.
+   */
+  readonly state: SessionState;
   /**
    * How this session's tree was started: one record per run, the root's,
    * which every child of the tree references. A session nothing was started
@@ -263,6 +321,11 @@ export interface ManagedSession extends DebugSessionInfo {
   // Function breakpoints (issue #271 phase 3): session-global, name-addressed,
   // synced via DAP setFunctionBreakpoints (replace-all per request).
   functionBreakpoints: Map<string, FunctionBreakpoint>;
+  /**
+   * An adopted child's report as the adapter made it (issue #1081): the
+   * policy's logpoint check reads which process the child is (issue #1334).
+   */
+  childReport?: { targetId: string; configuration: Record<string, unknown> };
   // New state model fields
   sessionLifecycle: SessionLifecycleState;
   executionState?: ExecutionState;
@@ -332,6 +395,12 @@ export interface ManagedSession extends DebugSessionInfo {
    */
   releasedChildReports?: number;
   /**
+   * Child reports whose adoption or release failed without adapter confirmation
+   * that the child process continues running (issue #1221); lineage-scoped and
+   * never counted in `childrenReleased`.
+   */
+  unconfirmedChildReleases?: number;
+  /**
    * Why those children were released, by cause, counted in the same call as
    * `releasedChildReports` (issue #1137): what lets an answer that carries
    * the number say what it means. Categories, never the release's free text
@@ -351,6 +420,16 @@ export interface ManagedSession extends DebugSessionInfo {
 
   // Live DAP mirror endpoint, when exposed via expose_session (issue #217).
   exposure?: SessionExposure;
+}
+
+/**
+ * Restores PAUSED after a refused step with no recorded stop, where the gate's
+ * lastStop invariant would reject it. ExecutionController.executeStep is the
+ * only caller. This preserves the old plain write, including no timestamp or
+ * listener updates; tracking issue #1362 removes this exception.
+ */
+export function rollbackRefusedStepWithoutStop(session: ManagedSession): void {
+  (session as { state: SessionState }).state = SessionState.PAUSED;
 }
 
 /**
@@ -376,6 +455,7 @@ export class SessionStore {
     const sessionName = name || `session-${sessionId.substring(0, 8)}`;
     
     // Validate language
+    // eslint-disable-next-line structure/language-branch -- validates the id against every DebugLanguage value; it singles no language out
     if (!Object.values(DebugLanguage).includes(language)) {
       throw new Error(`Language '${language}' is not supported.`);
     }
@@ -458,7 +538,7 @@ export class SessionStore {
   updateState(sessionId: string, newState: SessionState): void {
     const session = this.getOrThrow(sessionId);
     if (session.state !== newState) {
-      session.state = newState;
+      (session as { state: SessionState }).state = newState;
       session.updatedAt = new Date();
     }
   }

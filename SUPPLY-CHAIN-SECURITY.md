@@ -6,11 +6,19 @@ A companion [assurance case](docs/assurance-case.md) explains *why* these contro
 
 ## Governance Model
 
-mcp-debugger uses an **agent-first development model** where AI coding agents handle implementation while CI serves as the primary quality gate. Manual merge and release decisions remain with the project maintainers.
+mcp-debugger uses an **agent-first development model** where AI coding agents handle implementation while CI serves as the primary quality gate. Merging is delegated to a managing agent under a bar the maintainers set; release decisions remain with the project maintainers (see [GOVERNANCE.md](GOVERNANCE.md)).
 
-- Agents create pull requests but cannot merge independently
-- All PRs must pass CI status checks before merging
-- Branch protection rules enforce these constraints server-side
+Enforced server-side on `main`:
+
+- Changes reach `main` only through pull requests; force pushes to `main` and its deletion are blocked. Configured to apply to administrators as well
+- The required CI status checks (the Linux build-and-test job and lint) must pass, on a branch that is up to date with `main`, before a pull request can merge. Configured to apply to administrators as well
+- A pull request needs one approving review that covers its last push. The administrator role can bypass this one rule
+
+Policy, not enforced server-side:
+
+- The managing agent merges a pull request only when it meets the maintainers' merge bar, which includes every CI job that runs on the pull request passing (not only the two required ones) and a review by an agent other than the one that wrote the change
+- Dependabot's minor and patch updates are the exception to the bar: once approved, GitHub merges them automatically when the required checks pass (`.github/workflows/dependabot-auto-merge.yml`)
+- A release is tagged only on a maintainer's explicit word for that release
 
 ## Supply Chain Controls
 
@@ -28,7 +36,7 @@ Dependabot automatically proposes SHA updates for GitHub Actions on a weekly sch
 - **Dependabot**: Configured for the npm, pip (both the PyPI launcher and the hash-pinned CI requirements in `requirements/`), GitHub Actions, and Docker (digest-pinned base images) ecosystems, all on weekly schedules.
 - **Cooldown windows**: Every Dependabot ecosystem uses an n-day cooldown (3 days by default, 7 for npm majors) so a compromised or broken upstream release has a public-exposure window before a PR is even opened here.
 - **Dependency audit**: `pnpm audit --prod --audit-level=high` is a hard gate in CI **and** in the release workflow's build job — a tag cannot publish past a known high-severity advisory.
-- **Hash-pinned CI installs**: Python tooling used by CI and the release workflow is installed with `pip --require-hashes` from committed hash manifests (`requirements/pip.txt`, `requirements/debugpy.txt`).
+- **Hash-pinned CI installs**: Python tooling used by CI and the release workflow is installed with `pip --require-hashes` from committed hash manifests (`requirements/pip.txt`, `requirements/debugpy.txt`, and `requirements/release-tools.txt` for the release job's build and upload tools). Global npm tools are installed with `npm ci` from committed lockfiles under `ci/pinned/` (npm for trusted publishing, corepack for the Dockerfile), and the canary's rustup installer is checked against its published SHA-256 before it runs. `.syft.yaml` keeps these CI-only manifests and the examples out of the release SBOM.
 
 ### Embedded Third-Party Components
 
@@ -122,10 +130,11 @@ Each release also attaches the raw sigstore bundle as `multiple.sigstore.json` /
 
 The `main` branch is protected with the following rules:
 
-- Required status checks must pass before merging (CI jobs: Build and Test, Lint Code, Container Tests, Test Summary)
+- Required status checks must pass before merging, on a branch that is up to date with `main`: `Build and Test (ubuntu-latest, 22.x, 3.11)` and `Lint Code`. The other CI jobs (the Windows build, Container Tests, the per-language host lanes, MCP conformance) are asked for by the merge bar in [GOVERNANCE.md](GOVERNANCE.md), not by branch protection
 - Force pushes are blocked
 - Branch deletion is blocked
 - All changes must go through pull requests
+- These rules are configured to apply to administrators as well; a further rule, one approving review that covers the last push, can be bypassed by the administrator role
 
 ## Process Isolation
 

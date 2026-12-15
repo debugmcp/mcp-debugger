@@ -279,6 +279,20 @@ export interface StepInFilterContext {
   };
 }
 
+/** Context passed to AdapterPolicy.describeUnboundBreakpoint (issues #357, #1320). */
+export interface UnboundBreakpointContext {
+  /**
+   * How the adapter reported the problem: `unverified` when the breakpoint
+   * reply succeeded with `verified: false`, `syncFailed` when the breakpoint
+   * request itself was refused or failed.
+   */
+  outcome: 'unverified' | 'syncFailed';
+  /** The adapter's (or failed sync's) message. */
+  message: string;
+  /** True for attach sessions, where breakpoint paths are resolved on the target rather than launched locally. */
+  attachMode: boolean;
+}
+
 /** Context passed to AdapterPolicy.generatedFileCandidates (issues #938/#950). */
 export interface GeneratedFileContext {
   /** The source path as the breakpoint or stop names it (absolute, server-resolved). */
@@ -350,6 +364,60 @@ export function generatedFileCandidatesFrom(
   return candidates;
 }
 
+/**
+ * What an adapter knows about telling the debuggee's own output from debugger
+ * housekeeping and where its runtime prints a crash's cause (issue #1277).
+ *
+ * Defaults when absent (or when an individual member is omitted):
+ * - `stdout` and `stderr` entries are the program's own;
+ * - `console` entries are the adapter's own (housekeeping, logpoints, notices);
+ * - the runtime states its failure cause at the head of a long `stderr` trace.
+ */
+export interface ProgramOutputContract {
+  /**
+   * True when a trimmed non-empty `stdout` or `stderr` line is the debugger's
+   * or runtime inspector's own banner rather than a line the program printed
+   * (Node's V8 inspector banners and js-debug's breakpoint syntax error on
+   * `stderr`; a launched JVM's JDWP `Listening for transport dt_socket ...`
+   * banner on `stdout`; CodeLLDB's `Stop reason: ...` line on `stderr`).
+   * Fixed banners (V8 inspector lines, JDWP `Listening for transport ...`) are
+   * anchored at both ends so only an exact match is ambiguous; open-ended
+   * diagnostics (CodeLLDB's `^Stop reason: .+$` and js-debug's `Syntax error
+   * setting breakpoint with condition ... on line N: ...`) match by prefix/shape,
+   * so a program `stderr` line with that prefix is also left out.
+   */
+  isAdapterLine?(category: 'stdout' | 'stderr', line: string): boolean;
+  /**
+   * True when DAP `output` events that carried an explicit `"category": "console"`
+   * are the program's own output, while events that omitted `category` (defaulted
+   * to `'console'`) are the adapter's lifecycle and logpoint lines (Dart/Flutter
+   * SDK adapters: `dart:developer` `log()` records including indented continuation
+   * lines, `dart test` / `flutter test` `✓` / `✖` / `!` result lines, and
+   * Flutter's pre-start launch/build lines plus `Failed to Hot Reload/Restart: ...`).
+   */
+  explicitConsoleIsProgram?: boolean;
+  /**
+   * True when the runtime prints the exception type and message at the end of
+   * its traceback rather than the start (Python), so the plain last 8 program
+   * lines already hold the cause and the user's innermost frame.
+   */
+  causeLast?: boolean;
+  /**
+   * True when a trimmed non-empty program line is the runtime's own fatal-error
+   * header (GnuCOBOL `libcob: ... error: ...`, `libstdc++` `terminate called ...`,
+   * and in Rust the main thread's panic line `thread 'main' ... panicked at ...` /
+   * `has overflowed its stack`). Applies everywhere — both when streams are
+   * separate (such as `SYSERR` output ahead of `libcob:` on Windows) and on
+   * Linux/macOS where CodeLLDB merges pty streams into `stdout`. Uses the last
+   * matching line when that line is not among the last 8. Implementations must
+   * match only a line the runtime prints as it ends the process; if an earlier
+   * child process sharing the buffer printed such a line and the parent later
+   * printed >8 lines and exited non-zero without one, that earlier line will be
+   * quoted as the head.
+   */
+  isFatalErrorLine?(line: string): boolean;
+}
+
 /** Arguments of a `hot_reload` call, as the policy turns them into its adapter's request (issue #876). */
 export interface HotReloadArgs {
   /** Java: the directory of the recompiled `.class` files the JDI bridge scans. */
@@ -403,6 +471,62 @@ export interface ProgramEndExplanation {
   data?: Record<string, unknown>;
 }
 
+/**
+ * What a policy found about one logpoint message (issues #1334, #1349). The
+ * core stores it beside the breakpoint, sends `wire` in place of the message
+ * only for `rewritten`, and repeats `note` in the answers; the stored
+ * `logMessage` is always the caller's. `refused` is JavaScript's existing
+ * up-front refusal (issue #853) and no other policy's.
+ */
+export type LogMessageVerdict =
+  /** The message runs as written. `note` only when there is something to say (an assignment). */
+  | { status: 'runs'; assigns?: string[]; note?: string }
+  /** It cannot run as written, and `wire` is the policy's checked repair of the failing parts. */
+  | { status: 'rewritten'; wire: string; groups: string[]; percentDoubled: boolean; note: string; assigns?: string[] }
+  /** It cannot run as written, and no repair was found: sent as written. */
+  | { status: 'fails'; note: string; group?: string }
+  /** Not checked, and why: sent as written. */
+  | { status: 'unchecked'; note: string }
+  | { status: 'refused'; reason: string };
+
+/**
+ * How a policy's checker process is started on the run's own runtime: the
+ * arguments that follow the executable of the run's adapter command. The
+ * core starts it lazily, once per run and key, with that command's
+ * environment and the adapter's working directory, and owns its lifecycle;
+ * what the arguments mean is the policy's.
+ */
+export interface LogMessageCheckerSpec {
+  /** Names the process within a run: one per key. */
+  key: string;
+  /** The arguments to the run's runtime executable. */
+  args: readonly string[];
+}
+
+/** One answer from a checker process, or why there is none (a bound, a crash, no runtime to ask). */
+export type LogMessageCheckerReply =
+  | { ok: true; value: unknown }
+  | { ok: false; cause: string };
+
+/**
+ * What the core hands `validateLogMessage` when it can say where the message
+ * will run (issues #1334, #1349). Absent before any run: the policy then
+ * decides nothing, and the launch checks the message.
+ */
+export interface LogMessageChecker {
+  /**
+   * Ask the policy's checker on the run's runtime. Answers `ok: false` with
+   * the reason when there is no runtime of this server's to ask (an attach),
+   * when the run ended, or when the checker failed or hit a bound; never
+   * throws. The core bounds every call in time and size.
+   */
+  ask(spec: LogMessageCheckerSpec, request: unknown): Promise<LogMessageCheckerReply>;
+  /** The launch configuration the adapter receives, merged and transformed; absent for an attach. */
+  readonly launchConfig?: Readonly<Record<string, unknown>>;
+  /** Set when the message is checked for an adopted child session: the adapter's report of it. */
+  readonly child?: { readonly targetId: string; readonly configuration: Readonly<Record<string, unknown>> };
+}
+
 export interface AdapterPolicy {
   /**
    * Identifying name for diagnostics (e.g., 'default', 'js-debug')
@@ -436,13 +560,23 @@ export interface AdapterPolicy {
   toWireBreakpoint?(bp: BreakpointFields): DebugProtocol.SourceBreakpoint;
 
   /**
-   * Up-front check of a logMessage (and its optional condition) for a policy
-   * that compiles logpoints itself (issue #853): the returned text refuses
-   * set_breakpoint the way an expectedContent mismatch does, instead of the
-   * adapter reporting the syntax error only in its output stream. Undefined
-   * means the message is acceptable (or the policy does not pre-validate).
+   * The policy's check of a logMessage (and its optional condition). Called
+   * without a checker at set_breakpoint time, where only a synchronous
+   * `refused` counts: js-debug compiles logpoints itself and refuses one that
+   * does not compile, the way an expectedContent mismatch is refused, instead
+   * of the adapter reporting the error only in its output stream (issue #853).
+   * Called with a checker once the core knows where the message will run (a
+   * launch, a live set on a launched or attached run, an adopted child):
+   * debugpy evaluates each brace group as a plain expression, so the Python
+   * policy asks the program's own interpreter, sends a checked repair of a
+   * message that cannot run as written, and refuses nothing (issues #1334,
+   * #1349). Undefined means the policy has nothing to say here.
    */
-  validateLogMessage?(logMessage: string, condition?: string): string | undefined;
+  validateLogMessage?(
+    logMessage: string,
+    condition?: string,
+    checker?: LogMessageChecker
+  ): LogMessageVerdict | undefined | Promise<LogMessageVerdict | undefined>;
 
   /**
    * Static pre-launch knowledge of function-breakpoint support (issue #271
@@ -494,6 +628,19 @@ export interface AdapterPolicy {
    * never-bound-at-exit note applies regardless.
    */
   functionBreakpointsBindLate?: boolean;
+
+  /**
+   * Explain what an adapter's unbound-breakpoint message (or breakpoint-sync
+   * refusal) means when the adapter's own sentence is about the target's file
+   * system rather than the caller's host (issues #357, #1320). Read by the
+   * breakpoint controller with `outcome: 'unverified'` on `set_breakpoint`
+   * when a line breakpoint comes back unverified with a message (joined to
+   * `warning` after the adapter's own words, which stay first and unchanged),
+   * and with `outcome: 'syncFailed'` on a failed/refused breakpoint sync
+   * (`buildLiveSyncWarning` and `resyncAll`). Return `undefined` unless the
+   * outcome, message and session mode match a known case.
+   */
+  describeUnboundBreakpoint?(info: UnboundBreakpointContext): string | undefined;
 
   /**
    * True when the adapter honours DAP's `noDebug` launch flag by not enabling
@@ -664,12 +811,16 @@ export interface AdapterPolicy {
   explainRequestFailure?(command: string, message: string, context: { program?: string }): string | undefined;
 
   /**
-   * Explain an engine-side step filter that causes `step_into` to step over
-   * calls by default (issue #1184: netcoredbg's `enableStepFiltering` for
-   * properties and operators; CodeLLDB's Rust step-avoid regexp). Appended to
-   * the step landing's `note` when `step_into` completes in the starting
-   * function without entering a callee. Optional — absent or undefined adds
-   * nothing beyond the factual "No function was entered." disclosure.
+   * Conditionally explain an active step filter that causes `step_into` to run
+   * through library, dependency, or language-synthesized code without stopping
+   * (issues #1184, #1328: Python debugpy's `justMyCode`, JavaScript's
+   * `skipFiles` + `smartStep`, netcoredbg's `enableStepFiltering` for
+   * properties and operators, and CodeLLDB's Rust `std`/`core`/`alloc`
+   * step-avoid regexp). Appended at most once per run (keyed by hint text on
+   * `session.run`) to the step landing's `note` when `step_into` stops in the
+   * starting function at the same visible call-stack depth; worded conditionally
+   * so it remains true whether or not the line contained a call. Optional —
+   * absent or undefined adds nothing beyond the core positional sentence.
    */
   describeStepInFilter?(info: StepInFilterContext): string | undefined;
 
@@ -792,6 +943,15 @@ export interface AdapterPolicy {
    * @param text The event's output text (may span multiple lines)
    */
   shouldSuppressOutputEvent?(category: string, text: string): boolean;
+
+  /**
+   * Engine facts for building `outputTail` on a non-zero exit (issue #1277):
+   * stdio banners to drop (`isAdapterLine`), explicit `console` events that are
+   * the program's own (`explicitConsoleIsProgram`), end-of-trace causes
+   * (`causeLast`), and runtime fatal-error headers (`isFatalErrorLine`). Kept
+   * in `get_output` as captured; only `outputTail` selection consults this contract.
+   */
+  programOutput?: ProgramOutputContract;
 
   /**
    * Return an attributed explanation for a DAP 'output' event that signals a
