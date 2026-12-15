@@ -293,6 +293,13 @@ export async function handleGetSourceContext(ctx: ToolContext, args: { sessionId
     // Validate session
     ctx.validateSession(args.sessionId);
 
+    if (!Number.isInteger(args.line) || args.line < 1) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'line must be a positive integer');
+    }
+    if (args.linesContext !== undefined && (!Number.isInteger(args.linesContext) || args.linesContext < 0)) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'linesContext must be a non-negative integer');
+    }
+
     // Check file exists for immediate feedback
     const fileCheck = await ctx.fileChecker.checkExists(args.file);
     if (!fileCheck.exists) {

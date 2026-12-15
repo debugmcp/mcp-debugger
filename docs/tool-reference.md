@@ -1684,8 +1684,8 @@ Gets source code context around a specific line in a file.
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
 - `file` (string, required): Path to the source file — **absolute** in host mode (a relative path is rejected); in container mode, relative to the `/workspace` mount.
-- `line` (number, required): Line number to get context for (1-indexed).
-- `linesContext` (number, optional): Number of lines before and after to include (default: 5).
+- `line` is a required positive integer. The first line is 1.
+- `linesContext` is an optional non-negative integer. It defaults to 5 lines on each side. Set it to 0 for just the requested line.
 
 **Response:**
 ```json
