@@ -215,6 +215,46 @@ describe('inspection tool handlers', () => {
       expect(payload.surrounding).toHaveLength(3);
     });
 
+    it.each([
+      ['line', 0],
+      ['line', -1],
+      ['line', 1.5],
+      ['line', Number.NaN],
+      ['linesContext', -1],
+      ['linesContext', 0.5],
+      ['linesContext', Number.POSITIVE_INFINITY],
+    ] as const)('rejects %s = %s before looking up the file', async (field, value) => {
+      const checkExists = vi.fn();
+      ctx.fileChecker = { checkExists };
+
+      await expect(handleGetSourceContext(ctx, {
+        sessionId: 'test-session',
+        file: '/app/main.py',
+        line: 2,
+        [field]: value
+      })).rejects.toMatchObject({
+        code: ProtocolErrorCode.InvalidParams,
+        message: expect.stringContaining(field)
+      });
+      expect(checkExists).not.toHaveBeenCalled();
+    });
+
+    it('returns just the requested line when linesContext is zero', async () => {
+      const file = '/app/main.py';
+      const content = 'first\nsecond\nthird';
+      ctx.fileChecker = { checkExists: vi.fn().mockResolvedValue({ exists: true, effectivePath: file }) };
+      ctx.fileSystem.stat.mockResolvedValue({ size: content.length, mtimeMs: 0 });
+      ctx.fileSystem.readFile.mockResolvedValue(content);
+
+      const result = await handleGetSourceContext(ctx, { sessionId: 'test-session', file, line: 2, linesContext: 0 });
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
+        success: true,
+        lineContent: 'second',
+        contextLines: 0,
+        surrounding: [{ line: 2, content: 'second' }]
+      });
+    });
+
     it('throws McpError when file not found', async () => {
       ctx.fileChecker = {
         checkExists: vi.fn().mockResolvedValue({

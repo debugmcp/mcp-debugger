@@ -692,11 +692,13 @@
               "description": "Path to the source file. Use absolute paths or paths relative to your current working directory"
             },
             "line": {
-              "type": "number",
+              "type": "integer",
+              "minimum": 1,
               "description": "Line number to get context for"
             },
             "linesContext": {
-              "type": "number",
+              "type": "integer",
+              "minimum": 0,
               "description": "Number of lines before and after to include (default: 5)"
             }
           },
