@@ -293,6 +293,13 @@ export async function handleGetSourceContext(ctx: ToolContext, args: { sessionId
     // Validate session
     ctx.validateSession(args.sessionId);
 
+    if (!Number.isInteger(args.line) || args.line < 1) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'line must be a positive integer');
+    }
+    if (args.linesContext !== undefined && (!Number.isInteger(args.linesContext) || args.linesContext < 0)) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'linesContext must be a non-negative integer');
+    }
+
     // Check file exists for immediate feedback
     const fileCheck = await ctx.fileChecker.checkExists(args.file);
     if (!fileCheck.exists) {
@@ -303,7 +310,7 @@ export async function handleGetSourceContext(ctx: ToolContext, args: { sessionId
 
     // Get line context using the line reader
     const contextLines = args.linesContext ?? 5; // Default to 5 lines of context
-    const lineContext = await ctx.lineReader.getLineContext(
+    const lineContext = await ctx.lineReader.getLineContextResult(
       fileCheck.effectivePath,
       args.line,
       { contextLines }
@@ -315,6 +322,13 @@ export async function handleGetSourceContext(ctx: ToolContext, args: { sessionId
         file: args.file,
         line: args.line
       });
+    }
+    if ('lineCount' in lineContext) {
+      const { lineCount } = lineContext;
+      return failureResult(
+        `Line ${args.line} is out of range. The file has ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}.`,
+        { file: args.file, line: args.line, lineCount }
+      );
     }
 
     // Log source context request

@@ -48,7 +48,46 @@ describe('LineReader caching', () => {
   });
 });
 
+describe('LineReader.getLineContextResult', () => {
+  it('limits the default context to two lines on each side and stops at the last line', async () => {
+    const { fs, readFile } = makeFs({ '/a.py': { content: 'one\ntwo\nthree\nfour\n', mtimeMs: 1000 } });
+    const reader = new LineReader(fs);
+
+    expect(await reader.getLineContextResult('/a.py', 4)).toEqual({
+      lineContent: 'four',
+      surrounding: [
+        { line: 2, content: 'two' },
+        { line: 3, content: 'three' },
+        { line: 4, content: 'four' }
+      ]
+    });
+    expect(await reader.getLineContextResult('/a.py', 5)).toEqual({ lineCount: 4 });
+    expect(readFile).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('LineReader.getFileLines', () => {
+  it.each([
+    ['LF', 'one\ntwo\n', ['one', 'two']],
+    ['CRLF', 'one\r\ntwo\r\n', ['one', 'two']],
+    ['no final newline', 'one\ntwo', ['one', 'two']],
+    ['a trailing blank line', 'one\n\n', ['one', '']],
+    ['only a blank line', '\n', ['']],
+  ])('counts actual lines with %s', async (_label, content, expected) => {
+    const { fs } = makeFs({ '/a.py': { content, mtimeMs: 1000 } });
+    const reader = new LineReader(fs);
+
+    expect(await reader.getFileLines('/a.py')).toEqual(expected);
+    expect(await reader.getLineContext('/a.py', expected.length + 1)).toBeNull();
+  });
+
+  it('continues to return null for an empty file', async () => {
+    const { fs } = makeFs({ '/a.py': { content: '', mtimeMs: 1000 } });
+    const reader = new LineReader(fs);
+
+    expect(await reader.getFileLines('/a.py')).toBeNull();
+  });
+
   it('returns all lines of a text file', async () => {
     const { fs } = makeFs({
       '/a.py': { content: 'one\ntwo\nthree', mtimeMs: 1000 },

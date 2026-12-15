@@ -17,6 +17,8 @@ import {
 } from '../../../../../src/server/handlers/inspection-tools.js';
 import { SessionNotFoundError, SessionTerminatedError } from '../../../../../src/errors/debug-errors.js';
 import { ErrorMessages } from '../../../../../src/utils/error-messages.js';
+import { LineReader } from '../../../../../src/utils/line-reader.js';
+import type { IFileSystem } from '@debugmcp/shared';
 import { createMockToolContext } from '../server-test-helpers.js';
 
 // DebugMcpServer builds its dependencies in the constructor; mock the container
@@ -163,12 +165,33 @@ describe('inspection tool handlers', () => {
       });
     });
 
+    it.each([
+      ['a terminated text file', 'first\nsecond\n', 3, 2, '2 lines'],
+      ['a one-line file', 'only\n', 2, 1, '1 line'],
+      ['an empty file', '', 1, 0, '0 lines'],
+    ])('reports a line past the end of %s', async (_label, content, line, lineCount, size) => {
+      ctx.fileChecker = {
+        checkExists: vi.fn().mockResolvedValue({ exists: true, effectivePath: '/app/main.py' })
+      };
+      ctx.lineReader = new LineReader({
+        stat: vi.fn().mockResolvedValue({ size: content.length, mtimeMs: 0 }),
+        readFile: vi.fn().mockResolvedValue(content)
+      } as unknown as IFileSystem);
+
+      const result = await handleGetSourceContext(ctx, { sessionId: 'test-session', file: '/app/main.py', line });
+      const payload = JSON.parse(result.content[0].text);
+
+      expect(payload).toMatchObject({ success: false, line, lineCount });
+      expect(payload.error).toContain(`Line ${line}`);
+      expect(payload.error).toContain(`The file has ${size}.`);
+    });
+
     it('returns source context on success', async () => {
       ctx.fileChecker = {
         checkExists: vi.fn().mockResolvedValue({ exists: true, effectivePath: '/app/main.py' })
       };
       ctx.lineReader = {
-        getLineContext: vi.fn().mockResolvedValue({
+        getLineContextResult: vi.fn().mockResolvedValue({
           lineContent: 'print("hello")',
           surrounding: [
             { line: 9, content: 'def main():' },
@@ -192,6 +215,46 @@ describe('inspection tool handlers', () => {
       expect(payload.surrounding).toHaveLength(3);
     });
 
+    it.each([
+      ['line', 0],
+      ['line', -1],
+      ['line', 1.5],
+      ['line', Number.NaN],
+      ['linesContext', -1],
+      ['linesContext', 0.5],
+      ['linesContext', Number.POSITIVE_INFINITY],
+    ] as const)('rejects %s = %s before looking up the file', async (field, value) => {
+      const checkExists = vi.fn();
+      ctx.fileChecker = { checkExists };
+
+      await expect(handleGetSourceContext(ctx, {
+        sessionId: 'test-session',
+        file: '/app/main.py',
+        line: 2,
+        [field]: value
+      })).rejects.toMatchObject({
+        code: ProtocolErrorCode.InvalidParams,
+        message: expect.stringContaining(field)
+      });
+      expect(checkExists).not.toHaveBeenCalled();
+    });
+
+    it('returns just the requested line when linesContext is zero', async () => {
+      const file = '/app/main.py';
+      const content = 'first\nsecond\nthird';
+      ctx.fileChecker = { checkExists: vi.fn().mockResolvedValue({ exists: true, effectivePath: file }) };
+      ctx.fileSystem.stat.mockResolvedValue({ size: content.length, mtimeMs: 0 });
+      ctx.fileSystem.readFile.mockResolvedValue(content);
+
+      const result = await handleGetSourceContext(ctx, { sessionId: 'test-session', file, line: 2, linesContext: 0 });
+      expect(JSON.parse(result.content[0].text)).toMatchObject({
+        success: true,
+        lineContent: 'second',
+        contextLines: 0,
+        surrounding: [{ line: 2, content: 'second' }]
+      });
+    });
+
     it('throws McpError when file not found', async () => {
       ctx.fileChecker = {
         checkExists: vi.fn().mockResolvedValue({
@@ -213,7 +276,7 @@ describe('inspection tool handlers', () => {
         checkExists: vi.fn().mockResolvedValue({ exists: true, effectivePath: '/app/binary.dat' })
       };
       ctx.lineReader = {
-        getLineContext: vi.fn().mockResolvedValue(null)
+        getLineContextResult: vi.fn().mockResolvedValue(null)
       };
 
       const result = await handleGetSourceContext(ctx, {
@@ -231,11 +294,11 @@ describe('inspection tool handlers', () => {
       ctx.fileChecker = {
         checkExists: vi.fn().mockResolvedValue({ exists: true, effectivePath: '/app/test.py' })
       };
-      const getLineContext = vi.fn().mockResolvedValue({
+      const getLineContextResult = vi.fn().mockResolvedValue({
         lineContent: 'x = 1',
         surrounding: []
       });
-      ctx.lineReader = { getLineContext };
+      ctx.lineReader = { getLineContextResult };
 
       await handleGetSourceContext(ctx, {
         sessionId: 'test-session',
@@ -243,7 +306,7 @@ describe('inspection tool handlers', () => {
         line: 5
       });
 
-      expect(getLineContext).toHaveBeenCalledWith('/app/test.py', 5, { contextLines: 5 });
+      expect(getLineContextResult).toHaveBeenCalledWith('/app/test.py', 5, { contextLines: 5 });
     });
 
     it('returns source context when lineReader returns content', async () => {
@@ -262,7 +325,7 @@ describe('inspection tool handlers', () => {
       };
 
       ctx.lineReader = {
-        getLineContext: vi.fn().mockResolvedValue({
+        getLineContextResult: vi.fn().mockResolvedValue({
           lineContent: 'x = 42',
           surrounding: ['', 'x = 42', '']
         })
