@@ -678,11 +678,13 @@
               "description": "Path to the source file. Use paths relative to the project root (e.g., examples/python/script.py). The server resolves these against the workspace mount."
             },
             "line": {
-              "type": "number",
+              "type": "integer",
+              "minimum": 1,
               "description": "Line number to get context for"
             },
             "linesContext": {
-              "type": "number",
+              "type": "integer",
+              "minimum": 0,
               "description": "Number of lines before and after to include (default: 5)"
             }
           },

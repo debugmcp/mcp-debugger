@@ -1684,8 +1684,8 @@ Gets source code context around a specific line in a file.
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
 - `file` (string, required): Path to the source file — **absolute** in host mode (a relative path is rejected); in container mode, relative to the `/workspace` mount.
-- `line` (number, required): Line number to get context for (1-indexed).
-- `linesContext` (number, optional): Number of lines before and after to include (default: 5).
+- `line` is a required positive integer. The first line is 1.
+- `linesContext` is an optional non-negative integer. It defaults to 5 lines on each side. Set it to 0 for just the requested line.
 
 **Response:**
 ```json
@@ -1720,7 +1720,7 @@ Gets source code context around a specific line in a file.
 **Notes:**
 - Useful for AI agents to understand code structure without reading entire files
 - Returns the requested line content and surrounding context
-- Handles file boundaries gracefully (won't return lines before 1 or after EOF)
+- Clamps surrounding context to the file boundaries. Requests past the end of the file return an error with the requested `line` and the file's `lineCount`.
 - Uses efficient line reading with LRU caching for performance
 
 ---

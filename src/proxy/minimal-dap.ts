@@ -503,19 +503,32 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       let connected = false;
       let connectionRejected = false;
       
-      // Use net.createConnection for test compatibility
-      this.socket = net.createConnection({ host: this.host, port: this.port }, () => {
+      const socket = net.createConnection({ host: this.host, port: this.port }, () => {
+        // Before the adapter listens, TCP can assign its port to our outgoing
+        // socket. Reject a self-connection before we answer our own initialize
+        // request and wait for an initialized event that can never arrive.
+        if (socket.localPort !== undefined && socket.localPort === socket.remotePort &&
+            socket.localAddress !== undefined && socket.localAddress === socket.remoteAddress) {
+          connectionRejected = true;
+          this.socket = null;
+          reject(new Error(`DAP client connected to itself at ${this.host}:${this.port}`));
+          // A normal close can leave the adapter's port in TIME_WAIT on Linux.
+          // Reset this self-connection so the adapter can bind immediately.
+          socket.resetAndDestroy();
+          return;
+        }
         logger.info(`[MinimalDapClient] Connected to ${this.host}:${this.port}`);
         connected = true;
         resolve();
       });
+      this.socket = socket;
       
       // Set up all handlers immediately
-      this.socket.on('data', (data: Buffer) => {
+      socket.on('data', (data: Buffer) => {
         this.handleData(data);
       });
       
-      this.socket.on('error', (err) => {
+      socket.on('error', (err) => {
         logger.error('[MinimalDapClient] Socket error:', err);
 
         // After shutdown, all listeners are stripped — emitting 'error' would
@@ -532,7 +545,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         }
       });
       
-      this.socket.on('close', () => {
+      socket.on('close', () => {
+        // Closing a discarded socket must not clean up a subsequent retry.
+        if (connectionRejected && this.socket !== socket) return;
         logger.info('[MinimalDapClient] Socket closed');
         this.emit('close');
         this.cleanup();
