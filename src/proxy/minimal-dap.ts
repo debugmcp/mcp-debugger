@@ -512,7 +512,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
           connectionRejected = true;
           this.socket = null;
           reject(new Error(`DAP client connected to itself at ${this.host}:${this.port}`));
-          socket.destroy();
+          // A normal close can leave the adapter's port in TIME_WAIT on Linux.
+          // Reset this self-connection so the adapter can bind immediately.
+          socket.resetAndDestroy();
           return;
         }
         logger.info(`[MinimalDapClient] Connected to ${this.host}:${this.port}`);
