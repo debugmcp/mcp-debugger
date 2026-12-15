@@ -1,0 +1,1 @@
+**The debugger retries when a TCP connection loops back to itself** — while a debug adapter starts, the operating system can assign the adapter's port to the debugger's own socket. The debugger now rejects that connection before sending any requests and keeps waiting for the adapter (#963)
