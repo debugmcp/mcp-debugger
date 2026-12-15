@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Command } from 'commander';
 import {
   createCLI,
@@ -20,6 +20,27 @@ describe('CLI Setup', () => {
       expect(program.name()).toBe(name);
       expect(program.description()).toBe(description);
       expect(program.version()).toBe(version);
+    });
+  });
+
+  describe.each(['stdio', 'http'])('%s log level', (transport) => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each([
+      [undefined, [], 'info'],
+      ['debug', [], 'debug'],
+      ['debug', ['--log-level', 'warn'], 'warn']
+    ] as const)('resolves environment %s with flags %j', async (level, flags, expected) => {
+      vi.stubEnv('DEBUG_MCP_LOG_LEVEL', level);
+      const program = new Command();
+      const handler = vi.fn();
+      const setup = transport === 'stdio' ? setupStdioCommand : setupHttpCommand;
+      setup(program, handler);
+      await program.parseAsync([transport, ...flags], { from: 'user' });
+      expect(handler).toHaveBeenCalledWith(
+        expect.objectContaining({ logLevel: expected }),
+        expect.anything()
+      );
     });
   });
 
@@ -68,22 +89,6 @@ describe('CLI Setup', () => {
       );
     });
 
-    it('should use default log level when not specified', async () => {
-      const program = new Command();
-      const mockHandler = vi.fn().mockResolvedValue(undefined);
-      
-      setupStdioCommand(program, mockHandler);
-
-      // Execute the command without log level
-      await program.parseAsync(['node', 'test', 'stdio']);
-
-      expect(mockHandler).toHaveBeenCalledWith(
-        expect.objectContaining({
-          logLevel: 'info'
-        }),
-        expect.anything()
-      );
-    });
   });
 
   describe('setupHttpCommand', () => {

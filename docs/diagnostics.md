@@ -246,7 +246,7 @@ The runtime-affecting variables the server and its adapters read (the [developme
 | `DEBUG_MCP_DISABLE_LANGUAGES` | Comma-separated languages to disable (e.g. `go,dotnet` in the Docker image) |
 | `MCP_CONTAINER` | `true` marks container mode (set by the Docker image) |
 | `MCP_WORKSPACE_ROOT` | Path-resolution root in container mode (image default `/workspace`) |
-| `DEBUG_MCP_LOG_LEVEL` | Server log level (`error`, `warn`, `info`, `debug`) |
+| `DEBUG_MCP_LOG_LEVEL` | Server log level (`error`, `warn`, `info`, `debug`). An explicit `--log-level` takes precedence. The default is `info`. |
 | `MCP_EXIT_ON_STDIN_CLOSE` | `1`/`true`: an `http` server exits when its stdin pipe closes — a parent-death signal for supervised backends |
 | `MCP_HTTP_STALE_SESSION_MS` | Idle time before an HTTP session that never opened an SSE stream is reaped (default `1800000`; `0` disables that path) |
 | `MCP_HTTP_STREAM_LOST_SESSION_MS` | Idle time before an HTTP session whose SSE stream dropped and never returned is reaped (default `120000`; `0` falls back to the stale window; issue #658). Reaping an MCP session closes no debug session (see `MCP_DEBUG_SESSION_IDLE_MS`) |
