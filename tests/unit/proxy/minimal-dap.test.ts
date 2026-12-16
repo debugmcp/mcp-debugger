@@ -103,6 +103,7 @@ describe('MinimalDapClient', () => {
       if (callback) callback();
     });
     socket.destroy = vi.fn();
+    socket.resetAndDestroy = vi.fn();
     socket.destroyed = false;
     return socket;
   };
@@ -158,6 +159,33 @@ describe('MinimalDapClient', () => {
         { host: 'localhost', port: 5678 },
         expect.any(Function)
       );
+    });
+
+    it.each(['127.0.0.1', '::1'])('rejects a TCP connection to itself on %s and allows a retry', async address => {
+      const first = mockSocket;
+      Object.assign(first, { localAddress: address, remoteAddress: address, localPort: 5678, remotePort: 5678 });
+      await expect(client.connect()).rejects.toThrow('connected to itself');
+      expect(first.resetAndDestroy).toHaveBeenCalledOnce();
+      expect(first.destroy).not.toHaveBeenCalled();
+      await expect(client.sendRequest('initialize')).rejects.toThrow('Socket not connected');
+      expect(first.write).not.toHaveBeenCalled();
+
+      mockSocket = createMockSocket();
+      Object.assign(mockSocket, { localAddress: address, remoteAddress: address, localPort: 5679, remotePort: 5678 });
+      await client.connect();
+      const response = client.sendRequest('initialize');
+      first.emit('close');
+      mockSocket.emit('data', createDapMessage({
+        type: 'response', seq: 1, request_seq: 1, command: 'initialize', success: true, body: {}
+      }));
+      await expect(response).resolves.toMatchObject({ success: true });
+    });
+
+    it('accepts the same port on different addresses', async () => {
+      Object.assign(mockSocket, { localAddress: '127.0.0.1', remoteAddress: '127.0.0.2', localPort: 5678, remotePort: 5678 });
+      await expect(client.connect()).resolves.toBeUndefined();
+      expect(mockSocket.resetAndDestroy).not.toHaveBeenCalled();
+      expect(mockSocket.destroy).not.toHaveBeenCalled();
     });
 
     it('should handle connection errors', async () => {

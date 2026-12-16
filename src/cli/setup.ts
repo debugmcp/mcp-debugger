@@ -71,11 +71,17 @@ export function createCLI(name: string, description: string, version: string): C
   return program;
 }
 
+function logLevelOption(): Option {
+  return new Option('-l, --log-level <level>', 'Set log level (error, warn, info, debug)')
+    .env('DEBUG_MCP_LOG_LEVEL')
+    .default('info');
+}
+
 export function setupStdioCommand(program: Command, handler: StdioHandler): void {
   program
     .command('stdio', { isDefault: true })
     .description('Start the server using stdio as transport')
-    .option('-l, --log-level <level>', 'Set log level (error, warn, info, debug)', 'info')
+    .addOption(logLevelOption())
     .option('--log-file <path>', 'Log to file instead of console')
     .action(async (options: StdioOptions, command: Command) => {
       // Explicitly mark console silencing to ensure logger avoids console output even under bundling
@@ -89,7 +95,7 @@ export function setupHttpCommand(program: Command, handler: HttpHandler): void {
     .command('http')
     .description('Start the server using Streamable HTTP transport (recommended)')
     .addOption(portOption())
-    .option('-l, --log-level <level>', 'Set log level (error, warn, info, debug)', 'info')
+    .addOption(logLevelOption())
     .option('--log-file <path>', 'Log to file instead of console')
     .addOption(allowedHostOption())
     .addOption(bindOption())
