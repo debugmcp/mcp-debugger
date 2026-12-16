@@ -73,7 +73,7 @@ describe('DartDebugAdapter launch', () => {
     const program = path.join(dir, 'lib', 'main.dart');
     const a = new DartDebugAdapter(deps(), hooks());
     const out = await a.transformLaunchConfig(launch({ program, cwd: dir, deviceId: 'windows', flutterMode: 'profile', toolArgs: ['--verbose'] }));
-    expect(out.toolArgs).toEqual(['-d', 'windows', '--profile', '--verbose']);
+    expect(out.toolArgs).toEqual(['-d', 'windows', '--profile', '--web-hostname=localhost', '--verbose']);
     expect(out.vmAdditionalArgs).toBeUndefined();
     expect(out.deviceId).toBeUndefined();
     expect(out.flutterMode).toBeUndefined();

@@ -156,7 +156,7 @@ describe('DartDebugAdapter diagnostic branches', () => {
     const { dir, program } = project(FLUTTER_PUBSPEC, 'lib/main.dart');
     const a = adapter();
     const out = await a.transformLaunchConfig({ program, cwd: dir, deviceId: 42, flutterMode: 'fast' } as unknown as GenericLaunchConfig);
-    expect(out.toolArgs).toBeUndefined();
+    expect(out.toolArgs).toEqual(['--web-hostname=localhost']);
     const notes = a.consumeLaunchConfigDiagnostics().map((d) => `${d.key}: ${d.message}`);
     expect(notes).toEqual(expect.arrayContaining([
       expect.stringMatching(/^deviceId: ignored: expected a device id string/),
