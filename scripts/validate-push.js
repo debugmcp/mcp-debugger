@@ -4,10 +4,11 @@
  * This simulates what CI will see and catches issues like missing files
  */
 
-const { execSync } = require('child_process');
-const fs = require('fs-extra');
-const path = require('path');
-const os = require('os');
+import { execFileSync, execSync } from 'node:child_process';
+import fs from 'fs-extra';
+import path from 'node:path';
+import os from 'node:os';
+import { isMain } from './lib/is-main.mjs';
 
 const colors = {
   reset: '\x1b[0m',
@@ -47,10 +48,10 @@ function execWithOutput(command, cwd = process.cwd()) {
   }
 }
 
-async function validatePush(options = {}) {
+export async function validatePush(options = {}) {
   const startTime = Date.now();
   const originalCwd = process.cwd();
-  const tempDir = path.join(os.tmpdir(), `mcp-debugger-validate-${Date.now()}`);
+  let tempDir;
   
   // Default options
   const config = {
@@ -88,26 +89,22 @@ async function validatePush(options = {}) {
 
     // 2. Create temp directory
     log('\n2️⃣  Creating temporary directory...', colors.blue);
-    await fs.ensureDir(tempDir);
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-debugger-validate-'));
     log(`   ${tempDir}`);
 
     // 3. Clone the repository (what CI would see)
     log('\n3️⃣  Cloning repository (simulating CI environment)...', colors.blue);
-    const cloneCmd = `git clone --no-local "${originalCwd}" .`;
-    
-    if (config.verbose) {
-      execWithOutput(cloneCmd, tempDir);
-    } else {
-      exec(cloneCmd, tempDir);
-      log('   ✓ Repository cloned');
-    }
-
-    // Change to the temp directory for remaining operations
-    process.chdir(tempDir);
+    // Pass the checkout path as one Git argument even if it contains shell syntax.
+    execFileSync('git', ['clone', '--no-local', '--', originalCwd, '.'], {
+      windowsHide: true,
+      cwd: tempDir,
+      stdio: config.verbose ? 'inherit' : 'pipe'
+    });
+    if (!config.verbose) log('   ✓ Repository cloned');
 
     // 4. Checkout the specific commit
     log('\n4️⃣  Checking out commit...', colors.blue);
-    exec(`git checkout ${commit}`);
+    execFileSync('git', ['checkout', commit], { windowsHide: true, cwd: tempDir, stdio: 'pipe' });
     log(`   ✓ Checked out ${commit.substring(0, 8)}`);
 
     // 5. Install dependencies
@@ -182,7 +179,7 @@ async function validatePush(options = {}) {
     log('  • Dependencies out of sync with pnpm-lock.yaml');
     log('  • Tests that only pass with local state\n');
     
-    if (!config.keepTemp) {
+    if (tempDir && !config.keepTemp) {
       log(`Temp directory will be cleaned up: ${tempDir}`, colors.cyan);
       log('Use --keep-temp to preserve it for debugging\n', colors.cyan);
     }
@@ -190,18 +187,15 @@ async function validatePush(options = {}) {
     return false;
 
   } finally {
-    // Restore original directory
-    process.chdir(originalCwd);
-    
-    // Cleanup temp directory (unless --keep-temp)
-    if (!config.keepTemp && await fs.pathExists(tempDir)) {
+    // Only remove the directory allocated by this invocation.
+    if (tempDir && !config.keepTemp) {
       try {
         await fs.remove(tempDir);
       } catch (cleanupError) {
         log(`\nWarning: Could not clean up temp directory: ${tempDir}`, colors.yellow);
         log('You may need to delete it manually.', colors.yellow);
       }
-    } else if (config.keepTemp) {
+    } else if (tempDir && config.keepTemp) {
       log(`\nTemp directory preserved at: ${tempDir}`, colors.cyan);
     }
   }
@@ -260,8 +254,6 @@ Examples:
 }
 
 // Run if called directly
-if (require.main === module) {
+if (isMain(import.meta.url)) {
   main();
 }
-
-module.exports = { validatePush };
