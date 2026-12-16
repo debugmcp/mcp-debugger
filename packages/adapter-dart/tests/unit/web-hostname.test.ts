@@ -81,6 +81,29 @@ describe('flutter run is given a loopback web host (issue #1391)', () => {
     expect(notes.find((n) => n.key === 'webHostname')?.message).toMatch(/web_dev_config\.yaml.*0\.0\.0\.0/);
   });
 
+  // `flutter run` moves to the nearest directory with a pubspec.yaml before it reads the file, and
+  // the server's default cwd is the program's own directory (lib/).
+  it('reads web_dev_config.yaml where the tool does: at the project root above cwd', async () => {
+    fs.writeFileSync(path.join(dir, 'web_dev_config.yaml'), 'server:\n  host: my.test\n');
+    expect((await launch({ deviceId: 'chrome', cwd: path.join(dir, 'lib') })).toolArgs).toEqual(['-d', 'chrome']);
+    expect((await launch({ deviceId: 'chrome', cwd: path.join(dir, 'lib'), runner: 'flutter' })).toolArgs).toEqual(['-d', 'chrome']);
+  });
+
+  it('does not take a host from a web_dev_config.yaml the tool never reads', async () => {
+    fs.writeFileSync(path.join(dir, 'lib', 'web_dev_config.yaml'), 'server:\n  host: any\n');
+    expect((await launch({ deviceId: 'chrome', cwd: path.join(dir, 'lib') })).toolArgs).toContain(LOOPBACK);
+  });
+
+  it('says so when it overrides a host that it could not read', async () => {
+    const file = path.join(dir, 'web_dev_config.yaml');
+    fs.writeFileSync(file, 'server: {host: "192.168.1.10"}\n');
+    const { toolArgs, notes } = await launch({ deviceId: 'chrome' });
+    expect(toolArgs).toContain(LOOPBACK);
+    expect(notes.find((n) => n.key === 'webHostname')?.message).toMatch(/web_dev_config\.yaml.*toolArgs/);
+    fs.writeFileSync(file, 'server:\n  # host: any\n  port: 8080\n');
+    expect((await launch({ deviceId: 'chrome' })).notes.map((n) => n.key)).not.toContain('webHostname');
+  });
+
   it('still applies when web_dev_config.yaml names no host, or cannot be read', async () => {
     const file = path.join(dir, 'web_dev_config.yaml');
     fs.writeFileSync(file, 'server:\n  port: 8080\n');
@@ -111,6 +134,9 @@ describe('configuredWebHost', () => {
     ['a null host', 'server:\n  host: null\n'],
     ['a tilde host', 'server:\n  host: ~\n'],
     ['a host nested under another key', 'server:\n  https:\n    host: a\n'],
+    ['a block scalar', 'server:\n  host: |\n    any\n'],
+    ['a tagged null', 'server:\n  host: !!null x\n'],
+    ['a line inside a quoted value', 'server:\n  base-href: "\n  host: a"\n'],
     ['a host outside server', 'other:\n  host: a\nserver:\n  port: 1\n'],
     ['a host after server ends', 'server:\n  port: 1\nother:\n  host: a\n'],
   ])('finds none in %s', (_name, text) => {

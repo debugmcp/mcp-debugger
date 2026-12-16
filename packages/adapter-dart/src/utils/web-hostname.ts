@@ -9,20 +9,25 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { findPubspec } from '../runner.js';
 
 const OPTION = '--web-hostname';
 const CONFIG_FILE = 'web_dev_config.yaml';
+/** A host name or an IP address: a value of any other shape is YAML syntax that is not read here. */
+const HOST = /^[\w.:-]+$/;
+/** A `host` key in any YAML spelling, on a line that is not a comment. */
+const HOST_KEY = /^[^#\n]*\bhost["']?[ \t]*:/m;
 
 export interface WebHostnameChoice {
   /** Tool arguments to add; empty when the user already chose a host. */
   args: string[];
-  /** Set when the project's own file names the host, so the answer can say which one is used. */
+  /** What the launch answer should say when the project's own file names a host. */
   note?: string;
 }
 
 /**
- * The `server.host` of a `web_dev_config.yaml` text. Only the plain block form is read: anything
- * else counts as no host, which keeps the loopback default. So does a null host, because the
+ * The `server.host` of a `web_dev_config.yaml` text. Only the usual block form is read: any other
+ * spelling counts as no host, which keeps the loopback default. So does a null host, because the
  * Flutter tool reads that as "every interface".
  */
 export function configuredWebHost(text: string): string | undefined {
@@ -37,7 +42,7 @@ export function configuredWebHost(text: string): string | undefined {
     const entry = stripComment(line.slice(depth));
     if (!entry.startsWith('host:')) continue;
     const host = entry.slice('host:'.length).trim().replace(/^(["'])(.*)\1$/, '$2');
-    return host === '' || host === '~' || host.toLowerCase() === 'null' ? undefined : host;
+    return HOST.test(host) && host.toLowerCase() !== 'null' ? host : undefined;
   }
   return undefined;
 }
@@ -46,16 +51,22 @@ export function configuredWebHost(text: string): string | undefined {
 export function chooseWebHostname(toolArgs: readonly string[], cwd: string | undefined): WebHostnameChoice {
   if (toolArgs.some((arg) => arg === OPTION || arg.startsWith(`${OPTION}=`))) return { args: [] };
   // The option beats the file in the Flutter tool, so a host the project chose has to be left to it.
-  const host = cwd === undefined ? undefined : configuredWebHost(readText(path.join(cwd, CONFIG_FILE)));
+  const text = projectConfig(cwd);
+  const host = configuredWebHost(text);
   if (host !== undefined) {
     return { args: [], note: `no ${OPTION} added: ${CONFIG_FILE} sets the web server host to ${host}` };
   }
-  return { args: [`${OPTION}=localhost`] };
+  const args = [`${OPTION}=localhost`];
+  if (!HOST_KEY.test(text)) return { args };
+  return { args, note: `${args[0]} added: the host in ${CONFIG_FILE} could not be read; to use another one, pass ${OPTION} in toolArgs` };
 }
 
-function readText(file: string): string {
+/** The file `flutter run` reads: the tool first moves to the nearest directory with a pubspec. */
+function projectConfig(cwd: string | undefined): string {
+  const pubspec = findPubspec(cwd ?? process.cwd());
+  if (pubspec === undefined) return '';
   try {
-    return fs.readFileSync(file, 'utf8');
+    return fs.readFileSync(path.join(path.dirname(pubspec), CONFIG_FILE), 'utf8');
   } catch {
     return '';
   }

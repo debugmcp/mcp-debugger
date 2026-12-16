@@ -258,7 +258,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
       }
       const existing = Array.isArray(out.toolArgs) ? (out.toolArgs as unknown[]).map(String) : [];
       if (detection.runner === 'flutter') {
-        const web = chooseWebHostname(existing, config.cwd ?? detection.projectRoot);
+        const web = chooseWebHostname(existing, config.cwd);
         toolArgs.push(...web.args);
         if (web.note) this.note('webHostname', web.note, 'launch');
       }
