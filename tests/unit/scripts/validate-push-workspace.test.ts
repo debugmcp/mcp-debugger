@@ -45,6 +45,21 @@ it('does not clean up any path when allocation fails', async () => {
   expect(calls.remove).not.toHaveBeenCalled();
 });
 
+it('passes only the three smoke files as positional arguments to pnpm test', async () => {
+  await expect(validatePush({ runSmoke: true })).resolves.toBe(true);
+  expect(calls.exec).toHaveBeenLastCalledWith([
+    'pnpm test',
+    'tests/unit/index.test.ts',
+    'tests/core/unit/server/server-initialization.test.ts',
+    'tests/core/unit/server/server-lifecycle.test.ts'
+  ].join(' '), expect.objectContaining({ cwd: scratch }));
+});
+
+it('keeps the full suite as the default', async () => {
+  await expect(validatePush()).resolves.toBe(true);
+  expect(calls.exec).toHaveBeenLastCalledWith('pnpm test', expect.objectContaining({ cwd: scratch }));
+});
+
 it.each([true, false])('respects keepTemp on clone failure (keepTemp=%s)', async keepTemp => {
   calls.git.mockImplementationOnce(() => { throw new Error('clone failed'); });
   await expect(validatePush({ keepTemp })).resolves.toBe(false);

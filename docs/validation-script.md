@@ -38,7 +38,7 @@ node scripts/validate-push.js [options]
 6. **Build** — runs `pnpm build` in the clone.
 7. **Run tests** — one of:
    - default: `pnpm test`, i.e. the whole Vitest run (that script builds and runs the Docker image check first, so this repeats step 6's work).
-   - `--smoke`: `pnpm test` limited to three files — `tests/unit/index.test.ts`, `tests/core/unit/server/server-initialization.test.ts`, and `tests/core/unit/server/server-lifecycle.test.ts` (process entry plus server initialization and lifecycle). It goes through `pnpm test` too, so the build and Docker check still run before the subset.
+   - `--smoke` passes `tests/unit/index.test.ts`, `tests/core/unit/server/server-initialization.test.ts` and `tests/core/unit/server/server-lifecycle.test.ts` directly to `pnpm test`. The build and Docker check still run. When reproducing the command, omit `--` before the paths because pnpm forwards it to Vitest and Vitest ignores the file filters.
    - `--no-tests`: skipped entirely.
 
 After completion (pass or fail), the temp directory is cleaned up unless `--keep-temp` is set.
