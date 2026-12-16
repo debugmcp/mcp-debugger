@@ -166,10 +166,9 @@ on the chosen device, and a breakpoint in the app code hits when the test drives
 source and its debug endpoints, and by default it does so on every network interface. The adapter
 adds `--web-hostname=localhost` to every `flutter run`, so other machines cannot reach them (the
 other devices ignore the option). To open the app from another machine, for example a phone, name a
-host yourself: `toolArgs: ["--web-hostname=any"]` listens on every interface again, with no
-authentication. A `host` under `server:` in the project's `web_dev_config.yaml` is used instead,
-and the launch answer says so. That file is read in its usual block form only; a host written any
-other way (`server: {host: …}`) is replaced by `localhost`, which the answer also says (#1391).
+host in the launch: `toolArgs: ["--web-hostname=any"]` listens on every interface again, with no
+authentication. Only the launch does that: a `host` in the project's `web_dev_config.yaml` is
+overridden, and the launch answer says so (#1391).
 
 Measured through the server on Windows (Flutter 3.47.7, `examples/dart/flutter_probe`,
 `tests/e2e/mcp-server-smoke-flutter.test.ts`): a widget-test breakpoint in ~6 s warm, a `build()`

@@ -1,7 +1,7 @@
 /**
  * A Flutter web session serves the app, its Dart source and the dwds endpoints. The Flutter tool
  * binds those to every interface unless it is given a host (issue #1391), so the adapter gives it
- * one on every `flutter run`, and leaves a host the user chose alone.
+ * one on every `flutter run`, and only a host named in the launch replaces it.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -10,7 +10,6 @@ import path from 'node:path';
 import type { GenericAttachConfig, GenericLaunchConfig } from '@debugmcp/shared';
 import { createMockAdapterDependencies } from '../../../../tests/test-utils/helpers/adapter-dependencies.js';
 import { DartDebugAdapter } from '../../src/dart-debug-adapter.js';
-import { configuredWebHost } from '../../src/utils/web-hostname.js';
 
 const LOOPBACK = '--web-hostname=localhost';
 let dir: string;
@@ -74,72 +73,45 @@ describe('flutter run is given a loopback web host (issue #1391)', () => {
     expect(out.toolArgs).toEqual(['-d', 'chrome']);
   });
 
-  it("leaves the project's own web_dev_config.yaml host alone and says which host is used", async () => {
-    fs.writeFileSync(path.join(dir, 'web_dev_config.yaml'), 'server:\n  host: "0.0.0.0"\n  port: 8080\n');
-    const { toolArgs, notes } = await launch({ deviceId: 'chrome' });
-    expect(toolArgs).toEqual(['-d', 'chrome']);
-    expect(notes.find((n) => n.key === 'webHostname')?.message).toMatch(/web_dev_config\.yaml.*0\.0\.0\.0/);
-  });
+  describe("a host in the project's web_dev_config.yaml", () => {
+    const write = (text: string, where = '.') => fs.writeFileSync(path.join(dir, where, 'web_dev_config.yaml'), text);
+    const noteOf = (notes: readonly { key: string; message: string }[]) => notes.find((n) => n.key === 'webHostname')?.message;
 
-  // `flutter run` moves to the nearest directory with a pubspec.yaml before it reads the file, and
-  // the server's default cwd is the program's own directory (lib/).
-  it('reads web_dev_config.yaml where the tool does: at the project root above cwd', async () => {
-    fs.writeFileSync(path.join(dir, 'web_dev_config.yaml'), 'server:\n  host: my.test\n');
-    expect((await launch({ deviceId: 'chrome', cwd: path.join(dir, 'lib') })).toolArgs).toEqual(['-d', 'chrome']);
-    expect((await launch({ deviceId: 'chrome', cwd: path.join(dir, 'lib'), runner: 'flutter' })).toolArgs).toEqual(['-d', 'chrome']);
-  });
+    // The option beats the file in the Flutter tool. No spelling of the file may open the servers:
+    // only the launch does that, so nothing here depends on how the YAML is read.
+    it.each([
+      ['block form', 'server:\n  host: any\n  port: 8080\n'],
+      ['flow form', 'server: {host: "0.0.0.0"}\n'],
+      ['quoted keys', '"server":\n  "host": any\n'],
+      ['a line inside a quoted value', 'server:\n  base-href: "\n  host: any\n  "\n'],
+      ['a line inside a flow list', 'server:\n  headers: [\n  host: any\n  ]\n'],
+    ])('is overridden, and the answer says so and how to use it: %s', async (_form, text) => {
+      write(text);
+      const { toolArgs, notes } = await launch({ deviceId: 'chrome' });
+      expect(toolArgs).toEqual(['-d', 'chrome', LOOPBACK]);
+      expect(noteOf(notes)).toMatch(/web_dev_config\.yaml.*toolArgs/);
+    });
 
-  it('does not take a host from a web_dev_config.yaml the tool never reads', async () => {
-    fs.writeFileSync(path.join(dir, 'lib', 'web_dev_config.yaml'), 'server:\n  host: any\n');
-    expect((await launch({ deviceId: 'chrome', cwd: path.join(dir, 'lib') })).toolArgs).toContain(LOOPBACK);
-  });
+    // `flutter run` moves to the nearest directory with a pubspec.yaml before it reads the file, and
+    // the server's default cwd is the program's own directory (lib/).
+    it('is looked for where the tool reads it: at the project root above cwd', async () => {
+      const cwd = path.join(dir, 'lib');
+      write('server:\n  host: any\n', 'lib');
+      expect(noteOf((await launch({ cwd })).notes)).toBeUndefined();
+      write('server:\n  host: any\n');
+      expect(noteOf((await launch({ cwd })).notes)).toBeDefined();
+    });
 
-  it('says so when it overrides a host that it could not read', async () => {
-    const file = path.join(dir, 'web_dev_config.yaml');
-    fs.writeFileSync(file, 'server: {host: "192.168.1.10"}\n');
-    const { toolArgs, notes } = await launch({ deviceId: 'chrome' });
-    expect(toolArgs).toContain(LOOPBACK);
-    expect(notes.find((n) => n.key === 'webHostname')?.message).toMatch(/web_dev_config\.yaml.*toolArgs/);
-    fs.writeFileSync(file, 'server:\n  # host: any\n  port: 8080\n');
-    expect((await launch({ deviceId: 'chrome' })).notes.map((n) => n.key)).not.toContain('webHostname');
-  });
+    it('is not mentioned when there is none, when it is a comment, or when the launch names one', async () => {
+      write('server:\n  # host: any\n  port: 8080\n');
+      expect(noteOf((await launch()).notes)).toBeUndefined();
+      write('server:\n  host: any\n');
+      expect(noteOf((await launch({ toolArgs: ['--web-hostname=any'] })).notes)).toBeUndefined();
+    });
 
-  it('still applies when web_dev_config.yaml names no host, or cannot be read', async () => {
-    const file = path.join(dir, 'web_dev_config.yaml');
-    fs.writeFileSync(file, 'server:\n  port: 8080\n');
-    expect((await launch({ deviceId: 'chrome' })).toolArgs).toContain(LOOPBACK);
-    fs.rmSync(file);
-    fs.mkdirSync(file);
-    expect((await launch({ deviceId: 'chrome' })).toolArgs).toContain(LOOPBACK);
-  });
-});
-
-describe('configuredWebHost', () => {
-  it.each([
-    ['plain', 'server:\n  host: any\n', 'any'],
-    ['after other keys, with comments', '# dev\nserver: # here\n  port: 80\n  # host: old\n  host: my.test # lan\n', 'my.test'],
-    ['single quotes and CRLF', "server:\r\n    host: 'my.test'\r\n", 'my.test'],
-    ['after a list at the same depth', 'server:\n  headers:\n  - name: a\n    value: b\n  host: my.test\n', 'my.test'],
-  ])('reads server.host: %s', (_name, text, host) => {
-    expect(configuredWebHost(text)).toBe(host);
-  });
-
-  // Flutter reads an absent or null host as "any", so these must not count as the user's choice.
-  it.each([
-    ['empty file', ''],
-    ['no host', 'server:\n  port: 8080\n'],
-    ['a commented host', 'server:\n  # host: any\n  port: 1\n'],
-    ['an empty host', 'server:\n  host:\n'],
-    ['an empty host with a comment', 'server:\n  host: # later\n'],
-    ['a null host', 'server:\n  host: null\n'],
-    ['a tilde host', 'server:\n  host: ~\n'],
-    ['a host nested under another key', 'server:\n  https:\n    host: a\n'],
-    ['a block scalar', 'server:\n  host: |\n    any\n'],
-    ['a tagged null', 'server:\n  host: !!null x\n'],
-    ['a line inside a quoted value', 'server:\n  base-href: "\n  host: a"\n'],
-    ['a host outside server', 'other:\n  host: a\nserver:\n  port: 1\n'],
-    ['a host after server ends', 'server:\n  port: 1\nother:\n  host: a\n'],
-  ])('finds none in %s', (_name, text) => {
-    expect(configuredWebHost(text)).toBeUndefined();
+    it('does not matter when the file cannot be read', async () => {
+      fs.mkdirSync(path.join(dir, 'web_dev_config.yaml'));
+      expect((await launch()).toolArgs).toEqual([LOOPBACK]);
+    });
   });
 });
