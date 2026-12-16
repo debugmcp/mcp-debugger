@@ -162,6 +162,14 @@ come back with `supportedByProject: false` and the note carries flutter's own re
 create .` for the missing platforms). `integration_test/` files run through `flutter test`
 on the chosen device, and a breakpoint in the app code hits when the test drives it.
 
+**Web sessions stay on this machine.** On a web device the Flutter tool serves the app, its Dart
+source and its debug endpoints, and by default it does so on every network interface. The adapter
+adds `--web-hostname=localhost` to every `flutter run`, so other machines cannot reach them (the
+other devices ignore the option). To open the app from another machine, for example a phone, name a
+host yourself: `toolArgs: ["--web-hostname=any"]` listens on every interface again, with no
+authentication. A `host` under `server:` in the project's `web_dev_config.yaml` is left as it is,
+and the launch answer says which host that is (#1391).
+
 Measured through the server on Windows (Flutter 3.47.7, `examples/dart/flutter_probe`,
 `tests/e2e/mcp-server-smoke-flutter.test.ts`): a widget-test breakpoint in ~6 s warm, a `build()`
 breakpoint under `flutter run -d windows` in ~20 s warm, an `integration_test` breakpoint on the
