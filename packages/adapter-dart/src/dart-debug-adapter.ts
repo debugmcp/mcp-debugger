@@ -49,6 +49,7 @@ import { detectRunner, isDartRunner, type DartRunner, type RunnerDetection } fro
 import { locateToolchain, realLocatorIo, type DartToolchain } from './utils/sdk-locator.js';
 import { dapCommandFor, flutterWarmCacheFiles } from './utils/flutter-invocation.js';
 import { resolveBridgePath } from './utils/bridge-path.js';
+import { chooseWebHostname } from './utils/web-hostname.js';
 
 /** Seams for tests: the machine-facing lookups and the process this adapter runs in. */
 export interface DartAdapterHooks {
@@ -256,6 +257,11 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
         }
       }
       const existing = Array.isArray(out.toolArgs) ? (out.toolArgs as unknown[]).map(String) : [];
+      if (detection.runner === 'flutter') {
+        const web = chooseWebHostname(existing, config.cwd);
+        toolArgs.push(...web.args);
+        if (web.note) this.note('webHostname', web.note, 'launch');
+      }
       if (toolArgs.length || existing.length) out.toolArgs = [...toolArgs, ...existing];
       if (out.vmAdditionalArgs !== undefined) this.note('vmAdditionalArgs', 'forwarded, but the Flutter adapter does not read it; use toolArgs for `flutter run` options');
     } else {
