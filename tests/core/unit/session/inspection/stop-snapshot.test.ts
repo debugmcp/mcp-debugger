@@ -8,10 +8,18 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SessionState, PythonAdapterPolicy } from '@debugmcp/shared';
 import type { StackTraceResult } from '../../../../../src/session/inspection/frame-anchor-resolver.js';
+import { setStopForTest } from '../../../../test-utils/helpers/stop-record.js';
 import {
-  composeStopSnapshot,
+  composeStopSnapshot as readSnapshot,
+  commitStopSnapshot,
   type StopSnapshotContext
 } from '../../../../../src/session/inspection/stop-snapshot.js';
+
+async function composeStopSnapshot(...args: Parameters<typeof readSnapshot>) {
+  const snapshot = await readSnapshot(...args);
+  commitStopSnapshot(snapshot);
+  return snapshot;
+}
 
 const FRAMES = [
   { id: 1, name: 'compute', file: '/proj/app.py', line: 44, column: 0 },
@@ -61,12 +69,14 @@ function makeCtx(opts: {
     return Promise.resolve(locals.value);
   });
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  // One stable session object: the diff cache (issue #983) lives on it and
-  // the stop-identity rule compares lastStop by reference.
+  // One stable session object: the diff cache (issue #983) lives on it, and
+  // its stop has a record the way the core applies one (tracking issue
+  // #1362), so the identity rules compare record ids.
   const session: Record<string, unknown> = {
-    state: opts.state ?? SessionState.PAUSED,
-    lastStop: opts.lastStop ?? { reason: 'breakpoint', timestamp: 1, threadId: 1 }
+    id: 'sid',
+    state: opts.state ?? SessionState.PAUSED
   };
+  setStopForTest(session as never, (opts.lastStop ?? { reason: 'breakpoint', timestamp: 1, threadId: 1 }) as never);
   const ctx = {
     logger,
     tunables: { snapshotLocalsTimeoutMs: opts.timeoutMs ?? 2000 },
@@ -82,6 +92,18 @@ function makeCtx(opts: {
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+it('E2 committing an older selected snapshot cannot move the baseline backwards', async () => {
+  const { ctx, session } = makeCtx();
+  const older = await readSnapshot(ctx, 'sid', stack(), 'older');
+  setStopForTest(session as never, { reason: 'breakpoint', threadId: 1, timestamp: 2 });
+  const newer = await readSnapshot(ctx, 'sid', stack(), 'newer');
+  commitStopSnapshot(newer);
+  const base = session.snapshotDiffBase;
+  commitStopSnapshot(older);
+  expect(base).toBeDefined();
+  expect(session.snapshotDiffBase).toBe(base);
 });
 
 describe('composeStopSnapshot gates (issue #982)', () => {
@@ -139,7 +161,7 @@ describe('composeStopSnapshot frames and locals', () => {
     ]);
     expect(snapshot?.locals).toEqual({ subtotal: '125.0', user: "'ada'" });
     expect(snapshot?.exception).toBeUndefined();
-    expect(extractLocalsFromResolved).toHaveBeenCalledWith('sid', read, { maxFrames: 3 });
+    expect(extractLocalsFromResolved).toHaveBeenCalledWith('sid', read, expect.objectContaining({ maxFrames: 3, pin: expect.any(Object) }));
   });
 
   it('keeps the first value when a name repeats, and stores exotic names safely', async () => {
@@ -497,7 +519,7 @@ describe('composeStopSnapshot diff cache (issue #983)', () => {
     scopeName: 'Locals'
   });
   const newStop = (session: Record<string, unknown>) => {
-    session.lastStop = { reason: 'breakpoint', timestamp: Date.now(), threadId: 1 };
+    setStopForTest(session as never, { reason: 'breakpoint', timestamp: Date.now(), threadId: 1 } as never);
   };
 
   it('first stop emits full locals and seeds the cache; the next stop in the same frame emits only what changed', async () => {
@@ -617,7 +639,7 @@ describe('composeStopSnapshot diff vocabulary: changed, new, gone (issue #1140)'
   const numbered = (prefix: string, count: number): Array<[string, string]> =>
     Array.from({ length: count }, (_, i): [string, string] => [`${prefix}${String(i).padStart(2, '0')}`, `${i}`]);
   const newStop = (session: Record<string, unknown>) => {
-    session.lastStop = { reason: 'step', timestamp: Date.now(), threadId: 1 };
+    setStopForTest(session as never, { reason: 'step', timestamp: Date.now(), threadId: 1 } as never);
   };
 
   /** Compose once per read, each on a fresh stop, and answer the last snapshot. */
@@ -952,10 +974,9 @@ describe('review fixes: notes and truncation honesty', () => {
     expect(first?.locals).toEqual({ x: '11' });
 
     // Second stop: a step_out from global.key landed in global.key again (#1196).
-    const stepStop = { reason: 'step', timestamp: 2, threadId: 1 };
-    session.lastStop = stepStop;
+    const stepStop = setStopForTest(session as never, { reason: 'step', timestamp: 2, threadId: 1 });
     session.lastStepProvenance = {
-      stopRef: stepStop,
+      stopId: stepStop.id,
       flavor: 'stepOut',
       origin: { rawTop: cbFrames[0], rawDepth: 2, visibleFrames: cbFrames as never, threadId: 1 }
     };
@@ -968,7 +989,7 @@ describe('review fixes: notes and truncation honesty', () => {
       cbFrames[0],
       { id: 9, name: '50000061', file: '<unknown_source>', line: 0, column: 0, unresolvedSource: true }
     ];
-    session.lastStop = { reason: 'step', timestamp: 3, threadId: 1 };
+    setStopForTest(session as never, { reason: 'step', timestamp: 3, threadId: 1 } as never);
     const afterBrokenUnwind = await composeStopSnapshot(ctx, 'sid', stack({ frames: brokenFrames as never }), 'stepOver');
     expect(afterBrokenUnwind?.locals).toEqual({ x: '99' });
     expect(afterBrokenUnwind?.changedVariables).toBeUndefined();
@@ -986,7 +1007,7 @@ describe('review fixes: notes and truncation honesty', () => {
         frame: FRAMES[0],
         scopeName: 'Local'
       });
-      session.lastStop = { reason: 'step', timestamp: index + 1, threadId: 1 };
+      setStopForTest(session as never, { reason: 'step', timestamp: index + 1, threadId: 1 } as never);
       const snapshot = await composeStopSnapshot(ctx, 'sid', stack({ frames: brokenFrames }), 'stepOver');
       expect(snapshot?.locals).toEqual({ x: value });
       expect(snapshot?.changedVariables).toBeUndefined();
@@ -1001,12 +1022,12 @@ describe('review fixes: notes and truncation honesty', () => {
       .mockResolvedValueOnce({ variables: [{ name: 'x', value: '22', variablesReference: 0 }], frame: FRAMES[0] });
     await composeStopSnapshot(ctx, 'sid', stack(resolvedThread ? { threadId: 1 } : {}), 'test');
     // A resolved inspection thread wins over the thread named by the stop.
-    session.lastStop = { reason: 'breakpoint', timestamp: 2, threadId: resolvedThread ? 1 : 2 };
+    setStopForTest(session as never, { reason: 'breakpoint', timestamp: 2, threadId: resolvedThread ? 1 : 2 } as never);
     const second = await composeStopSnapshot(ctx, 'sid', stack(resolvedThread ? { threadId: 2 } : {}), 'test');
     expect(second?.locals).toEqual({ x: '21' });
     expect(second?.changedVariables).toBeUndefined();
 
-    session.lastStop = { reason: 'step', timestamp: 3, threadId: resolvedThread ? 1 : 2 };
+    setStopForTest(session as never, { reason: 'step', timestamp: 3, threadId: resolvedThread ? 1 : 2 } as never);
     const third = await composeStopSnapshot(ctx, 'sid', stack(resolvedThread ? { threadId: 2 } : {}), 'test');
     expect(third?.changedVariables).toEqual({ x: { before: '21', after: '22' } });
   });
@@ -1082,7 +1103,7 @@ describe('review fixes: stop identity across the locals read', () => {
     const { ctx, extractLocalsFromResolved, session } = makeCtx();
     (extractLocalsFromResolved as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
       // A different stop lands while the read is in flight.
-      session.lastStop = { reason: 'breakpoint', timestamp: 2, threadId: 1 };
+      setStopForTest(session as never, { reason: 'breakpoint', timestamp: 2, threadId: 1 } as never);
       return {
         variables: [{ name: 'x', value: '1', type: 'int', variablesReference: 0 }],
         frame: null,

@@ -679,6 +679,21 @@ export const ErrorMessages = {
     `Session ${sessionId} was closed while waiting for a stop.`,
 
   /**
+   * An invalid stop read with no retry left, or no paused stop to retry.
+   * Answer shapes differ, so this makes no promise about a reason field or
+   * about unpinned locals inspection. The next stack call takes a new pin.
+   */
+  stopChangedWhileRead: () =>
+    'The stop changed while this answer was being read; its stack and snapshot were omitted. ' +
+    'Call get_stack_trace again to read the current stop.',
+
+  stopRereadBudgetExpired: (attempted: boolean) =>
+    'The stop changed while this answer was being read; ' +
+    (attempted ? 'its re-read did not complete' : 'it was not read again') +
+    ' within the 35000 ms window measured from the first read. Its stack and snapshot were omitted. ' +
+    'Call get_stack_trace again to read the current stop.',
+
+  /**
    * A launch answered while the program is still running (issues #815, #823,
    * #826): the short hold for its first stop elapsed with no stop and no
    * exit. Not an error, and nothing was cancelled — the stop, if one comes,

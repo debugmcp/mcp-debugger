@@ -15,6 +15,7 @@ This document provides a complete reference for all tools available in mcp-debug
    - [clear_breakpoints](#clear_breakpoints)
 3. [Execution Control](#execution-control)
    - [The stop snapshot](#the-stop-snapshot)
+   - [One stop per answer](#one-stop-per-answer)
    - [start_debugging](#start_debugging)
    - [restart_debugging](#restart_debugging)
    - [step_over](#step_over)
@@ -599,6 +600,41 @@ crashing state costs zero extra tool calls:
   snapshot of the current stop), `continue_execution` (answers `running`), and any stop whose
   landing read failed. Under `DEBUG_MCP_VARIABLE_ACCESS=explicit` the `locals` half is withheld
   (exception and frames stay). `DEBUG_MCP_NO_SNAPSHOT=1` turns the snapshot off entirely.
+
+### One stop per answer
+
+**An answer describes one stop, as that stop was when the answer's reads completed.**
+It may be out of date by the time it is serialized or read. The pinned paths are
+wait_for_stop, the three step tools, pause_execution, paused launch/restart and attach
+answers, pausedChild, hot_reload when it stops a running program, and get_stack_trace.
+Their identity checks work even after resume or exit. Each session-layer caller samples
+state after the read and builds the answer there; handlers do not refresh its state later.
+
+If the stop changes, the answer re-reads it once while another stop is paused and time
+remains. A second change omits the landing, frames and snapshot. The note says: "The stop
+changed while this answer was being read; its stack and snapshot were omitted. Call
+get_stack_trace again to read the current stop." Only shapes that carry a reason/lastStop
+retain those fields; attach has no reason field. If the program has resumed or ended by the
+time the answer is built, a wait, step, pause, launch, attach or hot_reload answer says that
+(running, or the end) and carries no such note; get_stack_trace keeps the note, returns an
+empty `stackFrames` list, and names a last stop only when the session is paused or has ended.
+
+First reads keep their existing request/readiness/locals bounds. Only a re-read is bounded
+by what remains of 35,000 ms from the first landing read. If none remains, the changed
+answer says the stop changed and was not read again; if the retry began but could not
+finish, it says so. A first stack-trace timeout remains a failure, not an empty success.
+The step's wait for a stop keeps its original grace. wait_for_stop's timeout bounds waiting
+only: a stop arriving inside it is read normally, so the answer can arrive after the timeout
+by the time it takes to read that stop. Cancellation is not a stop-read-budget expiry.
+
+Source context and stale-build enrichment stay in handlers and describe the answer's own
+location, whatever the session does meanwhile. get_stack_trace checks its captured top
+frame; hot_reload adds neither source context nor a stale-build note. Snapshot diff bases
+and hint delivery are committed when the session layer selects its returned answer, not
+when composing an attempt. An older stop cannot replace a newer diff base. Later handler
+failure or cancellation is accepted and does not roll back that commit.
+
+This change does not pin get_local_variables, evaluate_expression, get_scopes or get_variables, or change which thread a step resumes; those are issue #1374.
 
 ### start_debugging
 

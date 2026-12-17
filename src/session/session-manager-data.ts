@@ -1,3 +1,6 @@
+import { pinBroken, type StopPin } from './stop-record.js';
+import type { Deadline } from '@debugmcp/shared';
+import type { ResolveFrameAnchorOptions } from './inspection/frame-anchor-resolver.js';
 /**
  * Data retrieval operations for session management including variables,
  * stack traces, and scopes.
@@ -168,13 +171,14 @@ export abstract class SessionManagerData extends SessionManagerCore {
    * `truncation` reports what was cut, so the tool layer can annotate the
    * response instead of blowing a client's per-result size limit.
    */
-  async getVariablesDetailed(sessionId: string, variablesReference: number, names?: string[]): Promise<{
+  async getVariablesDetailed(sessionId: string, variablesReference: number, names?: string[], budget?: Deadline, pin?: StopPin): Promise<{
     variables: Variable[];
     truncation?: VariableTruncationSummary;
     /** Internal observation status: a failed read is not an empty scope. */
     readFailed?: true;
   }> {
     const session = this._getSessionById(sessionId);
+    if ((pin && pinBroken(session, pin)) || budget?.expired) return { variables: [], readFailed: true };
     this.logger.info(`[SM getVariables ${sessionId}] Entered. variablesReference: ${variablesReference}, Current state: ${session.state}`);
     
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
@@ -188,7 +192,10 @@ export abstract class SessionManagerData extends SessionManagerCore {
     
     try {
       this.logger.info(`[SM getVariables ${sessionId}] Sending DAP 'variables' for variablesReference ${variablesReference}.`);
-      const response = await session.proxyManager.sendDapRequest<DebugProtocol.VariablesResponse>('variables', { variablesReference });
+      const response = budget
+        ? await session.proxyManager.sendDapRequest<DebugProtocol.VariablesResponse>('variables', { variablesReference }, { deadline: budget, timeoutMs: 30_000 })
+        : await session.proxyManager.sendDapRequest<DebugProtocol.VariablesResponse>('variables', { variablesReference });
+      if (pin && pinBroken(session, pin)) return { variables: [], readFailed: true };
       // Count only — the raw body carries unredacted values (issue #237); the
       // parsed (post-redaction) values are logged below.
       this.logger.info(`[SM getVariables ${sessionId}] DAP 'variables' response received. ${response?.body?.variables?.length ?? 0} variable(s).`);
@@ -258,7 +265,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
     sessionId: string,
     threadId?: number,
     includeInternals: boolean = false,
-    opts?: { ensureStackReady?: boolean }
+    opts?: ResolveFrameAnchorOptions
   ): Promise<StackTraceResult> {
     return this.frameAnchorResolver.resolve(sessionId, threadId, includeInternals, opts);
   }
@@ -268,19 +275,22 @@ export abstract class SessionManagerData extends SessionManagerCore {
   }
 
   /** Internal frame-walk probe: an unsupported/frameless candidate is expected. */
-  private async probeScopes(sessionId: string, frameId: number): Promise<{
+  private async probeScopes(sessionId: string, frameId: number, budget?: Deadline, pin?: StopPin): Promise<{
     scopes: DebugProtocol.Scope[];
     readFailed?: true;
   }> {
-    return this.readScopes(sessionId, frameId, 'probe');
+    return this.readScopes(sessionId, frameId, 'probe', budget, pin);
   }
 
   private async readScopes(
     sessionId: string,
     frameId: number,
-    purpose: 'public' | 'probe'
+    purpose: 'public' | 'probe',
+    budget?: Deadline,
+    pin?: StopPin
   ): Promise<{ scopes: DebugProtocol.Scope[]; readFailed?: true }> {
     const session = this._getSessionById(sessionId);
+    if ((pin && pinBroken(session, pin)) || budget?.expired) return { scopes: [], readFailed: true };
     const prefix = purpose === 'public' ? 'getScopes' : 'scopeProbe';
     this.logger.info(`[SM ${prefix} ${sessionId}] Entered. frameId: ${frameId}, Current state: ${session.state}`);
     
@@ -295,7 +305,10 @@ export abstract class SessionManagerData extends SessionManagerCore {
     
     try {
       this.logger.info(`[SM ${prefix} ${sessionId}] Sending DAP 'scopes' for frameId ${frameId}.`);
-      const response = await session.proxyManager.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId });
+      const response = budget
+        ? await session.proxyManager.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId }, { deadline: budget, timeoutMs: 30_000 })
+        : await session.proxyManager.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId });
+      if (pin && pinBroken(session, pin)) return { scopes: [], readFailed: true };
       this.logger.info(`[SM ${prefix} ${sessionId}] DAP 'scopes' response received. Body:`, response?.body);
       if (response?.success === false) {
         throw new Error(response.message || `DAP 'scopes' request failed`);
@@ -371,7 +384,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
   protected async extractLocalsFromResolved(
     sessionId: string,
     stackResult: StackTraceResult,
-    opts: { includeSpecial?: boolean; names?: string[]; maxFrames?: number } = {}
+    opts: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; deadline?: Deadline; pin?: StopPin } = {}
   ): Promise<LocalVariablesResult> {
     const session = this._getSessionById(sessionId);
     const includeSpecial = opts.includeSpecial ?? false;
@@ -400,7 +413,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
       const scopesMap: Record<number, DebugProtocol.Scope[]> = {};
       const failedScopeFrames = new Set<number>();
       for (const frame of stackFrames) {
-        const scopeResult = await this.probeScopes(sessionId, frame.id);
+        const scopeResult = await this.probeScopes(sessionId, frame.id, opts.deadline, opts.pin);
         if (scopeResult.readFailed) failedScopeFrames.add(frame.id);
         const scopes = scopeResult.scopes;
         if (scopes && scopes.length > 0) {
@@ -436,7 +449,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
             scopeFetchesSkipped++;
             continue;
           }
-          const detailed = await this.getVariablesDetailed(sessionId, scope.variablesReference, names);
+          const detailed = await this.getVariablesDetailed(sessionId, scope.variablesReference, names, opts.deadline, opts.pin);
           // An empty failed scope may be absent from the policy's selected
           // refs (e.g. a JS Block beside a readable Local). Keep this status
           // independently of truncation attributed to contributing scopes.

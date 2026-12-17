@@ -82,6 +82,73 @@ which holds the test-only cast and runs no gate, shadow, timestamp update or
 listeners; a fake with a type of its own is a plain object and is written
 directly.
 
+## The stop record and the pins
+
+The first part of the `stop-record` stage (issue #1362; it closes #1348). A stop gets a record
+when the core applies it ([`stop-record.ts`](../../src/session/stop-record.ts)): an id that is
+never reused in the process, the run it arrived on (the session's proxy generation), its session,
+thread, reason, whether it is shown (`false` for the entry stop the core resumes unseen), and the
+operation in flight that it answers (`cause`: a pause armed on this run's proxy, else the step
+sent on its thread; the step in flight and the pause intent carry ids for this). The record's
+`info` is the session's `lastStop`, the object every answer projects; the record itself is never
+emitted. The field for the worker's receipt sequence number (`seq`) is in the type and empty: the
+second part stamps it in the worker and applies no observation older than one already applied.
+
+What a session has recorded, the stop it is at and the last stop it showed are readings of these
+records: `stopRecordOf` (the record behind `lastStop`, with today's lifetime: a hidden stop is
+recorded while its resume is in flight and erased after it), `currentStopOf` (that record while
+the session is paused; a reading of the state, so nothing is cleared on a resume or restored by a
+refused one), and `lastShownStop` (kept across resumes and hidden stops, reset per run; nothing
+reads it yet). Every write of `lastStop` in shipped code is one of the module's three functions,
+and every comparison of two stops is by record id, which
+[`stop-record-writes.test.ts`](../../tests/core/unit/session/stop-record-writes.test.ts) checks
+by name across `src/` and the package sources (its header says what a scan of names cannot see).
+Tests give a session a stop through
+[`setStopForTest`](../../tests/test-utils/helpers/stop-record.ts); a `lastStop` written around
+the module has no record. The shadow is handed the record ids as its stop identities.
+
+**An answer describes one stop, as that stop was when the answer's reads completed.**
+It may be out of date by the time it is serialized or read. This is consistency, not
+freshness; nothing rewrites an answer after the session layer returns it.
+
+The pinned paths are wait_for_stop (including descendant selection), the three steps,
+pause_execution, paused launch/restart and attach answers, pausedChild, a running program
+stopped by hot_reload, and get_stack_trace. Each pins before its dependent reads; launch
+pins after breakpoint re-send. The landing reads the current inspection anchor, which may
+already differ from the reported thread, and discloses that choice. It does not promise
+that every request targets the reported thread. Identity checks are independent of state:
+the landing checks after its settle and stack read, and the resolver uses the caller's
+pin to gate adoption. The session layer samples the root's and selected child's own state
+after their reads and selects a paused, running or ended answer there.
+
+First reads retain their existing bounds: the ordinary DAP timeout and proxy margin,
+readiness probes, the locals timer, the step-origin bound and the step's stop-wait grace.
+There is no new overall deadline on a first read. Only a replacement read takes a Deadline,
+with what remains of 35,000 ms measured from the first landing read. The outer retry race
+ends at that boundary and disposes its requests. If there is no time left, no retry starts.
+wait_for_stop's timeout bounds waiting and tree re-selection, not the landing/snapshot of
+a stop that arrived inside it; the answer can therefore arrive after that timeout by the
+time those reads take. Cancellation is not reported as expiry of a stop-read budget.
+
+A broken pin is re-read once if another stop is paused and time remains. If that read
+changes too, the changed answer omits the landing/frames/snapshot and says the stop changed;
+it asks the caller to call get_stack_trace again. If the retry window expires, the note
+says either that the stop was not read again or that the re-read did not complete, as
+applicable. It does not promise a reason field on attach or same-stop unpinned locals.
+
+Source/build enrichment stays in the handlers, using the accepted location. Those file
+reads do not pin a stop or renew its transaction. Snapshot diff bases and step hints are
+staged during composition and committed synchronously when the session layer selects the
+answer it returns. An older snapshot cannot move the base backwards to an older stop.
+A later handler error, serialization failure or cancellation does not undo that selection.
+There is no per-call publication scope or serialization-time state refresh.
+
+This change does not pin get_local_variables, evaluate_expression, get_scopes or get_variables, or change which thread a step resumes; those are issue #1374.
+
+Regression tests include stop-pin-regressions, stop-pin-consistency, stop-pin-boundaries,
+stop-pin-ordinary, the landing/attach tests and stop-pins-through-tools. The ordinary
+fixture also matches 51d5886c and d511ae79, excluding generated ids and timestamps.
+
 ## The table
 
 A **phase** is a public state one to one (`created`, `starting`, `running`, `paused`,
@@ -108,7 +175,7 @@ The stages a mark can name:
 
 | Stage | What it changes |
 |---|---|
-| `stop-record` | One record per stop, stamped with a sequence number where the proxy receives it, which every answer reads; an event older than one already applied changes no phase. |
+| `stop-record` | One record per stop, stamped with a sequence number where the proxy receives it, which every answer reads; an event older than one already applied changes no phase. The record and the answers' pins are in (above); the sequence number and the rule for an older event are the second part. |
 | `hidden-stop` | A stop the core resumes without showing it (an entry stop when `stopOnEntry` is off) never enters `paused`. |
 | `endings` | Every ending of a run is one record, which collects the evidence of every terminal event that reaches it (the program's exit, `terminated`, the worker's exit). |
 | `admission` | Which calls may run while another call or an ending is in flight on the session, and what a refused or unanswered request leaves behind. |

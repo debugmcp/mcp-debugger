@@ -27,8 +27,17 @@ import { OutputRingBuffer } from './output-buffer.js';
 import {
   beginProxyGeneration,
   clearPauseIntent,
-  getCurrentPauseIntent
+  getCurrentPauseIntent,
+  type PauseIntent
 } from './execution/pause-intent.js';
+import {
+  applyStop,
+  currentStopOf,
+  eraseHiddenStop,
+  resetStops,
+  stopIdOf,
+  type OperationRef
+} from './stop-record.js';
 import { describeTreeAnswer } from './execution/tree-settle.js';
 import { DebugProtocol } from '@vscode/debugprotocol'; 
 import path from 'path';
@@ -262,6 +271,36 @@ export type PauseResultData = DebugResultData & StopAnswerFields & {
  */
 /** How much of the output's tail a policy reads the program's end from (issue #877). */
 const PROGRAM_END_OUTPUT_TAIL_CHARS = 8000;
+
+/**
+ * The operation in flight when a stop is applied, for its record (tracking
+ * issue #1362, stage "stop record"): a pause armed on this run's proxy, else
+ * the step sent on the stop's thread (or any step, when the stop names no
+ * thread). What was in flight, not what caused the stop (with both in flight,
+ * the pause is named). Recorded only: no reason, visibility or state is
+ * decided on it in this stage. `pauseIntent` is the intent the stop was read
+ * under, taken before `settleStop` clears it.
+ */
+function causeOf(
+  session: Pick<ManagedSession, 'inFlightStep'>,
+  threadId: number | undefined,
+  pauseIntent: PauseIntent | undefined
+): { cause?: OperationRef } {
+  if (pauseIntent) {
+    return {
+      cause: {
+        id: pauseIntent.id,
+        kind: pauseIntent.source === 'attach' ? 'attach-pause' : 'pause',
+        ...(typeof pauseIntent.threadId === 'number' && pauseIntent.threadId !== 0 ? { threadId: pauseIntent.threadId } : {})
+      }
+    };
+  }
+  const step = session.inFlightStep;
+  if (step && (threadId === undefined || threadId === step.threadId)) {
+    return { cause: { id: step.id, kind: 'step', threadId: step.threadId } };
+  }
+  return {};
+}
 
 /**
  * Ceiling on the entire held-stop source lookup (issue #1097), including
@@ -576,7 +615,9 @@ export abstract class SessionManagerCore extends EventEmitter {
     this.stateShadow = new StateShadow({
       logger: () => this.logger,
       rootOf: (session) => this.rootOf(session as ManagedSession),
-      descendantsOf: (session) => this.descendantsDeepestFirst(session.id).length
+      descendantsOf: (session) => this.descendantsDeepestFirst(session.id).length,
+      // A stop's identity is its record's id (tracking issue #1362).
+      stopOf: (session) => stopIdOf(session as ManagedSession)
     });
 
     this.fileSystem.ensureDirSync(this.logDirBase);
@@ -2119,7 +2160,7 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Reset first-stop tracking for this launch — a session may be re-launched.
     session.firstStopHandled = false;
-    session.lastStop = undefined;
+    resetStops(session);
     // A new run's first stop shows full locals, never a diff against the old
     // run (issue #983). The transient entry-stop erase below is NOT a launch
     // boundary: the cache deliberately survives ordinary resumes.
@@ -2384,17 +2425,16 @@ export abstract class SessionManagerCore extends EventEmitter {
         this.logger.info(`[ProxyManager ${sessionId}] Auto-continuing (stopOnEntry=false) [reason=${reason}, firstStop=${isFirstStop}]`);
         // continue() requires PAUSED. Record the transient stop first so the
         // state invariant remains true even while auto-continue is in flight.
-        const autoContinuedStop = {
+        const autoContinuedStop = applyStop(session, {
           reason,
           ...(reason !== rawReason ? { rawReason } : {}),
           threadId,
           timestamp: Date.now(),
           ...(body?.description ? { description: body.description } : {}),
           ...(body?.text ? { text: body.text } : {})
-        };
-        session.lastStop = autoContinuedStop;
+        }, { shown: false, ...causeOf(session, threadId, pauseIntent) });
         this._updateSessionState(session, SessionState.PAUSED, { site: 'settleStop.hidden', event: 'stop-hidden' });
-        // Erase the transient stop however the continue settles. The identity
+        // Erase the transient stop however the continue settles. The record
         // check is what keeps it safe: a newer user-visible stop that raced
         // the continue replaced the record and must survive, and a continue
         // that failed with the session still PAUSED is genuinely at this stop.
@@ -2405,8 +2445,8 @@ export abstract class SessionManagerCore extends EventEmitter {
         const clearTransientEntryStop = () => {
           const movedOn =
             session.state === SessionState.RUNNING || isTerminalSessionState(session.state);
-          if (movedOn && session.lastStop === autoContinuedStop) {
-            session.lastStop = undefined;
+          if (movedOn) {
+            eraseHiddenStop(session, autoContinuedStop);
           }
         };
         this.handleAutoContinue(sessionId)
@@ -2443,20 +2483,20 @@ export abstract class SessionManagerCore extends EventEmitter {
         // (list_debug_sessions / get_stack_trace, issue #214). Auto-continued
         // entry stops are deliberately not recorded — the user never saw them.
         // description/text carry e.g. the exception class/message (issue #220).
-        session.lastStop = {
+        const shownStop = applyStop(session, {
           reason,
           ...(reason !== rawReason ? { rawReason } : {}),
           threadId,
           timestamp: Date.now(),
           ...(body?.description ? { description: exceptionName(body.description) } : {}),
           ...(body?.text ? { text: exceptionName(body.text) } : {})
-        };
+        }, { shown: true, ...causeOf(session, threadId, pauseIntent) });
         if (session.inFlightStep) {
           // Another thread may interrupt the step. Its stack cannot prove
           // anything about motion on the thread that received the command.
           if (threadId === undefined || threadId === session.inFlightStep.threadId) {
             session.lastStepProvenance = {
-              stopRef: session.lastStop,
+              stopId: shownStop.id,
               flavor: session.inFlightStep.flavor,
               origin: session.inFlightStep.origin
             };
@@ -2482,7 +2522,6 @@ export abstract class SessionManagerCore extends EventEmitter {
           typeof threadId === 'number' &&
           session.adapterCapabilities?.supportsExceptionInfoRequest
         ) {
-          const stopRef = session.lastStop;
           proxyManager
             .sendDapRequest<DebugProtocol.ExceptionInfoResponse>(
               'exceptionInfo',
@@ -2491,15 +2530,16 @@ export abstract class SessionManagerCore extends EventEmitter {
             )
             .then((resp) => {
               const info = resp?.body;
-              // Stale-guard: only merge while this stop is still current.
-              if (!info || session.lastStop !== stopRef || session.state !== SessionState.PAUSED) {
+              // Stale-guard: only merge while this stop is still the one the
+              // session is at, by its record's id.
+              if (!info || currentStopOf(session)?.id !== shownStop.id) {
                 return;
               }
               const details = info.details;
               // The same lens as the stop record above (issue #1047): the
               // type-name fields lose the adapter's decoration; message,
               // description and stackTrace are kept as reported.
-              stopRef.exceptionInfo = {
+              shownStop.info.exceptionInfo = {
                 exceptionId: exceptionName(info.exceptionId),
                 breakMode: info.breakMode,
                 ...(info.description ? { description: info.description } : {}),

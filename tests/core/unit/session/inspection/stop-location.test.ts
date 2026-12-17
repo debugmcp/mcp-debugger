@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { SessionState } from '@debugmcp/shared';
+import { applyStop, pinStop } from '../../../../../src/session/stop-record.js';
 import type { StackTraceResult } from '../../../../../src/session/inspection/frame-anchor-resolver.js';
 import {
   describeStopLocation,
@@ -207,4 +208,39 @@ it.each([
   const { ctx } = context({ reason: 'pause', ...opts, read: result({ frames: [IDLE], noProgramFrame: true }) });
   const landing = await describeStopLocation(ctx, 'sid', 'pause');
   expect(landing.note?.includes('or set a breakpoint')).toBe(!opts.pauses);
+});
+
+
+describe('pinned landing boundaries (#1362 review F1/F2)', () => {
+  it('rejects a replacement after the settle before requesting its stack', async () => {
+    const { ctx, getStackTraceDetailed } = context({ reason: 'pause' });
+    const session = ctx.getSession('sid');
+    applyStop(session, { reason: 'pause', threadId: 1, timestamp: 1 }, { shown: true });
+    vi.spyOn(ctx, 'getSession').mockReturnValue(session);
+    const pin = pinStop(session);
+    let settle!: () => void;
+    const timer = setTimeout(() => undefined, 60_000);
+    const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce((callback) => { settle = () => (callback as () => void)(); return timer; });
+    try {
+      const pending = describeStopLocation(ctx, 'sid', 'review', pin);
+      expect(settle).toBeDefined();
+      applyStop(session, { reason: 'exception', threadId: 2, timestamp: 2 }, { shown: true });
+      settle();
+      expect(await pending).toEqual({}); expect(getStackTraceDetailed).not.toHaveBeenCalled();
+    } finally { spy.mockRestore(); clearTimeout(timer); }
+  });
+  it.each([SessionState.RUNNING, SessionState.STOPPED])('rejects B frames under pin A even when the session is %s on return', async state => {
+    const { ctx, getStackTraceDetailed } = context({ reason: 'breakpoint' });
+    const session = ctx.getSession('sid');
+    applyStop(session, { reason: 'breakpoint', threadId: 1, timestamp: 1 }, { shown: true });
+    vi.spyOn(ctx, 'getSession').mockReturnValue(session);
+    const pin = pinStop(session);
+    getStackTraceDetailed.mockImplementation(async () => {
+      applyStop(session, { reason: 'exception', threadId: 2, timestamp: 2 }, { shown: true });
+      // This reader unit test has no transition machine; the session is a plain fixture.
+      Object.assign(session, { state });
+      return result();
+    });
+    expect(await describeStopLocation(ctx, 'sid', 'review', pin)).toEqual({});
+  });
 });

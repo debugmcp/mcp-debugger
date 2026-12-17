@@ -228,7 +228,7 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
       const result = await server.getStackTrace('test-session');
 
       expect(mockProxy.sendDapRequest).toHaveBeenCalledWith('threads', {});
-      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', 5, false, { ensureStackReady: true });
+      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', 5, false, expect.objectContaining({ ensureStackReady: true, pin: expect.any(Object) }));
       expect(result.frames).toHaveLength(1);
     });
 
@@ -259,7 +259,7 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
       await expect(server.getStackTrace('test-session')).resolves.toBe(noThread);
 
       expect(mockProxy.sendDapRequest).toHaveBeenCalledWith('threads', {});
-      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false);
+      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false, expect.objectContaining({ pin: expect.any(Object) }));
     });
 
     it('hands a paused session with no thread to the session layer when the threads response is empty', async () => {
@@ -283,7 +283,7 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
 
       await expect(server.getStackTrace('test-session')).resolves.toBe(noThread);
 
-      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false);
+      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false, expect.objectContaining({ pin: expect.any(Object) }));
     });
 
     it('answers a session that is not paused without asking the adapter for threads (issue #749)', async () => {
@@ -314,7 +314,7 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
       await expect(server.getStackTrace('test-session')).resolves.toBe(notPaused);
 
       expect(mockProxy.sendDapRequest).not.toHaveBeenCalled();
-      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false);
+      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false, expect.objectContaining({ pin: expect.any(Object) }));
     });
   });
 

@@ -23,8 +23,10 @@ import type { BreakpointController } from '../breakpoints/breakpoint-controller.
 import type { ManagedSession } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
 import { waitForSessionState } from '../execution/session-state-wait.js';
-import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
-import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
+import { commitStopSnapshot } from '../inspection/stop-snapshot.js';
+import { landingFields } from '../inspection/stop-location.js';
+import { describedStop, readPinnedStop } from '../inspection/pinned-stop-read.js';
+import type { StopSnapshot } from '../session-manager-core.js';
 
 /** What a live update touches: the adapter's answer, the anchors, the session's stop. */
 export type LiveUpdateContext = LaunchContext;
@@ -49,6 +51,7 @@ export interface HotReloadResult {
   /** Statement-anchored breakpoints re-resolved against the new source (issue #464). */
   anchorResolution?: AnchorResolution;
   warning?: string;
+  snapshot?: StopSnapshot;
   [key: string]: unknown;
 }
 
@@ -120,11 +123,13 @@ export class LiveUpdateController {
     const current = this.ctx.getSession(sessionId);
     const after = await this.afterUpdate(current, live, first.kind === 'response' ? first.response : undefined);
     const body = first.kind === 'response' ? ((first.response?.body ?? {}) as Record<string, unknown>) : {};
+    const observed = await this.describeState(current, first.kind !== 'response');
+    commitStopSnapshot(observed.snapshot);
     return {
       success: true,
       ...body,
       ...after,
-      ...(await this.describeState(current, first.kind !== 'response')),
+      ...observed,
     };
   }
 
@@ -149,7 +154,7 @@ export class LiveUpdateController {
         ...body,
         ...after,
         state: this.ctx.getSession(sessionId).state,
-        ...(reloadWhilePaused
+        ...(reloadWhilePaused && this.ctx.getSession(sessionId).state === SessionState.PAUSED
           ? { note: 'The program is paused: the reloaded code runs when it resumes (continue_execution). A breakpoint the reassemble reaches is then reported as a stop.' }
           : {}),
       };
@@ -198,15 +203,20 @@ export class LiveUpdateController {
 
   /** The session's state for the answer: the landing and snapshot of a stop, or `pending` while running. */
   private async describeState(session: ManagedSession, raced: boolean): Promise<Partial<HotReloadResult>> {
+    let described;
+    if (session.state === SessionState.PAUSED) {
+      // Under a pin of the stop taken before the read's first await (tracking
+      // issue #1362): the reason is the stop the landing was read for.
+      described = describedStop(await readPinnedStop(this.ctx, session.id, 'launch'));
+    }
     const state = session.state;
-    if (state === SessionState.PAUSED) {
-      const landing: StopLanding = await describeStopLocation(this.ctx, session.id, 'launch');
-      const snapshot = await composeStopSnapshot(this.ctx, session.id, landing.stackResult, 'launch');
+    if (state === SessionState.PAUSED && described) {
       return {
         state,
-        reason: session.lastStop?.reason ?? 'unknown',
-        ...landingFields(landing),
-        ...(snapshot ? { snapshot } : {}),
+        reason: described.stop?.reason ?? 'unknown',
+        ...landingFields(described.landing),
+        ...(described.note ? { note: described.note } : {}),
+        ...(described.snapshot ? { snapshot: described.snapshot } : {}),
       };
     }
     if (state === SessionState.RUNNING && raced) {

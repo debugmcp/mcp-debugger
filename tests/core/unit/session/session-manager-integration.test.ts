@@ -72,7 +72,7 @@ describe('SessionManager - Integration Tests', () => {
         await sessionManager.continue(session.id);
         const managed = sessionManager.getSession(session.id)!;
         expect(managed.state).toBe(SessionState.RUNNING);
-        const intent = { generation: managed.proxyGeneration ?? 0, source: 'user' as const, armedAt: Date.now() };
+        const intent = { id: 9007, generation: managed.proxyGeneration ?? 0, source: 'user' as const, armedAt: Date.now() };
         managed.pauseIntent = intent;
         const told = vi.fn();
         (sessionManager as unknown as {

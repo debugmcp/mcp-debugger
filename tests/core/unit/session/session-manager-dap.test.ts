@@ -2852,15 +2852,12 @@ describe('SessionManager - DAP Operations', () => {
         await vi.advanceTimersByTimeAsync(20);
         expect(releaseSupersededLanding).toBeDefined();
 
-        // A superseding stop completes its landing read first (entering `callee`, with no hint),
-        // settling `executeStep` before the first `onStopped` finishes its same-depth landing read.
+        // A superseding stop lands while the first stop's same-depth landing
+        // read (which would carry the hint) is still in flight. The first stop
+        // owns the answer, and its pin (tracking issue #1362) finds the newer
+        // stop: the answer is read again for it (entering `callee`, no hint).
         dependencies.mockProxyManager.simulateStopped(1, 'step');
         await vi.advanceTimersByTimeAsync(20);
-        const returned = await stepPromise;
-        expect(returned.success).toBe(true);
-        expect(returned.data?.location?.line).toBe(2);
-        expect(returned.data?.note).toBeUndefined();
-
         releaseSupersededLanding!({
           success: true,
           body: {
@@ -2869,7 +2866,12 @@ describe('SessionManager - DAP Operations', () => {
           }
         });
         await vi.runAllTimersAsync();
+        const returned = await stepPromise;
+        expect(returned.success).toBe(true);
+        expect(returned.data?.location?.line).toBe(2);
+        expect(returned.data?.note).toBeUndefined();
 
+        // The superseded landing's hint was never in an answer that was returned.
         expect(sessionManager.getSession(session.id)?.run.deliveredStepFilterHints).toBeUndefined();
       });
 
@@ -5570,6 +5572,7 @@ describe('SessionManager - DAP Operations', () => {
       const session = await createPausedRustSession();
       const managed = sessionManager.getSession(session.id)!;
       managed.pauseIntent = {
+        id: 9005,
         generation: managed.proxyGeneration ?? 0,
         source: 'user',
         armedAt: Date.now()
@@ -5590,6 +5593,7 @@ describe('SessionManager - DAP Operations', () => {
       const session = await createPausedRustSession();
       const managed = sessionManager.getSession(session.id)!;
       managed.pauseIntent = {
+        id: 9006,
         generation: managed.proxyGeneration ?? 0,
         source: 'attach',
         armedAt: Date.now()

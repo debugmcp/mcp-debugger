@@ -5,6 +5,8 @@
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { SessionState } from '@debugmcp/shared';
 import { hasPausingBreakpoint } from '../../session/launch/launch-arming.js';
+import { pinBroken, pinStop, stopRecordOf } from '../../session/stop-record.js';
+import { rereadStop, startStopRead } from '../../session/inspection/pinned-stop-read.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { enforceExplicitNames, requireSessionId } from '../tool-validation.js';
@@ -81,6 +83,13 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
 
   const failureDiagnostics = () =>
     ctx.sessionManager.getSession(args.sessionId)?.failureDiagnostics;
+  const changed = (note: string) => {
+    const after = ctx.sessionManager.getSession(args.sessionId);
+    const current = carriesLastStop(after?.state) ? stopRecordOf(after) : undefined;
+    const lastStop = current ? emittableStopInfo(ctx, current.info) : undefined;
+    return jsonResult({ success: true, stackFrames: [], count: 0, includeInternals: args.includeInternals ?? false,
+      stopReason: lastStop?.reason, lastStop, note });
+  };
 
   try {
     // Default to false for cleaner output
@@ -97,8 +106,27 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
     // exceptionInfo enrichment merges in place and an answer built during the
     // fetch should include it. The emitted copy is redacted (issue #982); the
     // stored record is never mutated.
-    const storedStop = carriesLastStop(sessionBefore?.state) ? sessionBefore?.lastStop : undefined;
-    const stackTrace = await ctx.getStackTrace(args.sessionId, includeInternals, args.threadId);
+    let storedStop = carriesLastStop(sessionBefore?.state) ? sessionBefore?.lastStop : undefined;
+    // The stop the answer describes, pinned before the fetch by its record
+    // (tracking issue #1362): a stop that changes under the fetch is read
+    // again once, and a second change answers the stop now current with no
+    // frames, and says so.
+    let pin = sessionBefore?.state === SessionState.PAUSED ? pinStop(sessionBefore) : undefined;
+    const startedAt = startStopRead();
+    let stackTrace = await ctx.getStackTrace(args.sessionId, includeInternals, args.threadId, { pin });
+    if (pin && pinBroken(ctx.sessionManager.getSession(args.sessionId), pin)) {
+      const now = ctx.sessionManager.getSession(args.sessionId);
+      if (!now || now.state !== SessionState.PAUSED) return changed(ErrorMessages.stopChangedWhileRead());
+      pin = pinStop(now);
+      storedStop = pin.stop?.info;
+      const retry = await rereadStop(startedAt, budget => ctx.getStackTrace(args.sessionId!, includeInternals, args.threadId, { pin, deadline: budget }));
+      if (retry.status === 'expired') return changed(retry.note);
+      stackTrace = retry.value;
+      const after = ctx.sessionManager.getSession(args.sessionId);
+      if (pinBroken(after, pin)) {
+        return changed(ErrorMessages.stopChangedWhileRead());
+      }
+    }
     const lastStop = storedStop ? emittableStopInfo(ctx, storedStop) : undefined;
     const payload: Record<string, unknown> = {
       success: true,

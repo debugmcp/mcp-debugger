@@ -48,6 +48,7 @@ import {
   redactStopInfo,
   SessionState,
   USER_BREAK_REASONS,
+  type Deadline,
   type SessionStopInfo,
   type StackFrame
 } from '@debugmcp/shared';
@@ -80,8 +81,19 @@ import { debuggerOffWhy, isDebuggerOff, type DebuggerOffView } from '../debugger
 import { samePath } from '../breakpoints/hit-verification.js';
 import type { ExecutionContext } from '../operations-context.js';
 import { runFactsOf, type RunFacts } from '../run-facts.js';
-import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
-import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
+import { landingFields, type StopLanding } from '../inspection/stop-location.js';
+import { commitStopSnapshot, composeStopSnapshot } from '../inspection/stop-snapshot.js';
+import { readPinnedStop, rereadStop, startStopRead, type PinnedStopRead } from '../inspection/pinned-stop-read.js';
+import {
+  nextOperationId,
+  pinBroken,
+  pinStop,
+  stopIdOf,
+  stopRecordOf,
+  type StopId,
+  type StopPin,
+  type StopRecord
+} from '../stop-record.js';
 import type { PauseCoordinator } from './pause-coordinator.js';
 import { waitForSubtreeSettle } from './session-state-wait.js';
 import { describeReleasedChildren, describeTreeAnswer, withReleasedChildren } from './tree-settle.js';
@@ -179,9 +191,35 @@ export interface StepOperationOptions {
    * Hands each landing read to the caller (issue #983). A same-line-repeating
    * step (Dart, issue #879) reads a landing per attempt; the step snapshot
    * must be composed ONCE, from the final one — so `step()` sinks them here
-   * and composes after the repeat loop, never inside it.
+   * and composes after the repeat loop, never inside it, under the pin the
+   * landing was read with (tracking issue #1362).
    */
-  onLanding?: (landing: StopLanding) => void;
+  onLanding?: (read: StepLandingRead) => void;
+}
+
+/** One attempt's answer for a pinned landing, and the hint delivery it carries. */
+interface StepAnswer {
+  result: DebugResult<StepResultData>;
+  /** Marks the step-in filter hint delivered, for the answer that is returned (issue #1328). */
+  deliver?: () => void;
+}
+
+/**
+ * What one attempt of a step read (issue #983; tracking issue #1362): the
+ * landing and the pin it was read and checked under (both absent when the stop
+ * changed twice, which leaves no landing), whether the one re-read is spent,
+ * and the attempt's own answer builders, which step() uses when the stop
+ * changes under the snapshot it composes afterwards.
+ */
+export interface StepLandingRead {
+  landing?: StopLanding;
+  pin?: StopPin;
+  reread: boolean;
+  startedAt?: number;
+  deliver?: () => void;
+  answerAgain: (pin: StopPin, landing: StopLanding) => StepAnswer;
+  changedAnswer: (current: StopRecord | undefined) => DebugResult<StepResultData>;
+  endedAnswer: () => DebugResult<StepResultData>;
 }
 
 /** One record of the proxy's JavaScript stepper (issue #1130): the event's name and body. */
@@ -309,8 +347,9 @@ export class ExecutionController {
     let landed = false;
     try {
       // The last landing read, whatever attempt made it (issue #983): the
-      // snapshot is composed once per ANSWER, after any same-line repeats.
-      let finalLanding: StopLanding | undefined;
+      // snapshot is composed once per ANSWER, after any same-line repeats,
+      // under the pin that landing was read with.
+      let finalRead: StepLandingRead | undefined;
       const stepOptions: StepOperationOptions = {
         command,
         flavor: kind,
@@ -322,25 +361,27 @@ export class ExecutionController {
         ...(origin ? { stepOrigin: origin } : {}),
         ...(stepFilterHint ? { stepFilterHint } : {}),
         ...(fromFrame ? { origin: { file: fromFrame.file, line: fromFrame.line, column: fromFrame.column } } : {}),
-        onLanding: (landing) => { finalLanding = landing; },
+        onLanding: (read) => { finalRead = read; },
       };
       const first = await this.executeStep(session, sessionId, stepOptions);
       const result = repeatsOnSameLine && origin?.rawTop
         ? await this.repeatWhileOnOriginLine(session, sessionId, stepOptions, origin, first)
         : first;
       landed = true;
+      const read = finalRead;
       if (
         result.success &&
         result.data !== undefined &&
         !result.data.pending &&
-        session.state === SessionState.PAUSED
+        session.state === SessionState.PAUSED &&
+        read?.pin !== undefined &&
+        read.landing !== undefined
       ) {
-        const snapshot = await composeStopSnapshot(
-          this.ctx, sessionId, finalLanding?.stackResult, logTag
-        );
-        if (snapshot) {
-          return { ...result, data: { ...result.data, snapshot } };
-        }
+        return await this.withStepSnapshot(session, sessionId, logTag, result, { ...read, pin: read.pin, landing: read.landing });
+      }
+      if (session.state !== SessionState.PAUSED && result.state === SessionState.PAUSED) {
+        if (isTerminalSessionState(session.state) && finalRead) return finalRead.endedAnswer();
+        return { success: true, state: session.state, data: { message: 'The program resumed while this answer was being read.', pending: true } };
       }
       return result;
     } catch (error) {
@@ -381,14 +422,16 @@ export class ExecutionController {
     const endedDuringReadMessage =
       `${options.successMessage.replace(/\.$/, '')}; the session ended before the stack could be read`;
 
-    // The stop recorded before this step was sent; a different object in
-    // onStopped is THIS step's stop, whose reason says whether the step ended
-    // it or something else did (issue #678) — the same discipline pause uses.
-    const lastStopBefore = session.lastStop;
+    // The stop recorded before this step was sent, by its record's id; a
+    // stop with another id in onStopped is THIS step's stop, whose reason says
+    // whether the step ended it or something else did (issue #678) — the same
+    // discipline pause uses.
+    const stopBeforeId = stopIdOf(session);
 
     const flavor: StepFlavor =
       options.flavor ?? (options.command === 'stepIn' ? 'stepInto' : options.command === 'stepOut' ? 'stepOut' : 'stepOver');
     const inFlightRecord: InFlightStep = {
+      id: nextOperationId(),
       kind: options.toolName ?? (options.command === 'stepIn' ? 'step_into' : options.command === 'stepOut' ? 'step_out' : 'step_over'),
       flavor,
       command: options.command,
@@ -436,7 +479,7 @@ export class ExecutionController {
       };
 
       const settle = (result: DebugResult<StepResultData>) => {
-        if (!result.data?.pending && session.inFlightStep === inFlightRecord) {
+        if (!result.data?.pending && session.inFlightStep?.id === inFlightRecord.id) {
           session.inFlightStep = undefined;
         }
         if (settled) {
@@ -447,18 +490,23 @@ export class ExecutionController {
         resolve(result);
       };
 
+      const resultFor = (
+        message: string,
+        landing?: StopLanding,
+        extra?: Pick<StepResultData, 'stopReason' | 'rawStopReason' | 'exitCode' | 'outputTail' | 'note'>
+      ): DebugResult<StepResultData> => ({
+        success: true,
+        state: session.state,
+        data: { message, ...extra, ...(landing ? landingFields(landing) : {}) }
+      });
+
       const success = (
         message: string,
         landing?: StopLanding,
         extra?: Pick<StepResultData, 'stopReason' | 'rawStopReason' | 'exitCode' | 'outputTail'>
       ) => {
         this.ctx.logger.info(`[SM ${options.logTag} ${sessionId}] ${message} Current state: ${session.state}`);
-        const data: StepResultData = { message, ...extra, ...(landing ? landingFields(landing) : {}) };
-        settle({
-          success: true,
-          state: session.state,
-          data,
-        });
+        settle(resultFor(message, landing, extra));
       };
 
       const endedFields = (): Pick<StepResultData, 'exitCode' | 'outputTail'> => {
@@ -481,32 +529,22 @@ export class ExecutionController {
       const sessionEnded = () =>
         isTerminalSessionState(session.state);
 
-      const onStopped = async () => {
-        stopSeen = true;
-        clearTimeout(timeout);
-        // Where the step landed, through the resolver (issue #904): a failed
-        // read answers no location and never fails the step.
-        const landing = await describeStopLocation(this.ctx, sessionId, options.logTag);
-        options.onLanding?.(landing);
+      // The answer for one landing read under a pin (pinned-stop-read.ts):
+      // every field of it is the pinned stop's, never the session's stop read
+      // after the landing. Also what step() rebuilds the answer with when the
+      // stop changes under its snapshot.
+      const answerFor = (pin: StopPin, landing: StopLanding): StepAnswer => {
         const location = landing.location;
-        // Rule 2. An ended event that reached the listeners below has already
-        // settled with its own wording; this covers the endings that did not
-        // (handlers torn down by the core, an exit mapped straight to ERROR).
-        if (sessionEnded()) {
-          const extra = endedFields();
-          success(withOutputTailClause(endedDuringReadMessage, extra.outputTail), undefined, extra);
-          return;
-        }
         // A stop recorded for THIS step whose reason is not the step: name it,
         // and for a breakpoint or exception say so in the wording too — with
         // the lost-step signature when it is on the line the step left from.
-        const ownStop = session.lastStop && session.lastStop !== lastStopBefore ? session.lastStop : undefined;
+        const ownStop = pin.stop && pin.stop.id !== stopBeforeId ? pin.stop : undefined;
         const stoppedOnRequestedThread = ownStop?.threadId === undefined || ownStop.threadId === options.threadId;
         const landedOnRequestedThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === options.threadId;
-        if (ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopRef !== ownStop) {
+        if (ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopId !== ownStop.id) {
           session.lastStepProvenance = {
-            stopRef: ownStop,
+            stopId: ownStop.id,
             flavor,
             origin: options.stepOrigin
           };
@@ -514,7 +552,7 @@ export class ExecutionController {
         if (ownStop && ownStop.reason !== 'step') {
           const stop = {
             stopReason: ownStop.reason,
-            ...(ownStop.rawReason ? { rawStopReason: ownStop.rawReason } : {})
+            ...(ownStop.info.rawReason ? { rawStopReason: ownStop.info.rawReason } : {})
           };
           const backAtOrigin =
             !options.suppressBackAtOrigin &&
@@ -524,17 +562,17 @@ export class ExecutionController {
           const message = USER_BREAK_REASONS.has(ownStop.reason)
             ? ErrorMessages.stepStoppedOn(options.successMessage, ownStop.reason, { backAtOrigin })
             : options.successMessage;
-          success(message, landing, stop);
-          return;
+          return { result: resultFor(message, landing, stop) };
         }
         // What the step itself has to say about how it landed (the JavaScript
         // stepper: how far a step-in walked without reaching the program's
         // code, or that every command it may send was spent there; issue #1130).
-        const stepNote = ownStop?.reason === 'step' ? ownStop.text : undefined;
+        const stepNote = ownStop?.reason === 'step' ? ownStop.info.text : undefined;
         let enrichedLanding = landing;
+        let deliver: (() => void) | undefined;
         if (ownStop?.reason === 'step') {
           const rawDescription =
-            this.ctx.redactionEnabled() ? redactStopInfo(ownStop).description : ownStop.description;
+            this.ctx.redactionEnabled() ? redactStopInfo(ownStop.info).description : ownStop.info.description;
           const adapterDescription = meaningfulStepStopDescription(rawDescription);
           const candidateHint = this.undeliveredStepFilterHint(session, options.stepFilterHint);
           const provenanceNote = compareStepOriginAndLanding(
@@ -547,9 +585,8 @@ export class ExecutionController {
               noProgramFrame: landing.noProgramFrame === true
             }
           );
-          if (!settled) {
-            this.recordDeliveredStepFilterHint(session, candidateHint, provenanceNote);
-          }
+          const run = session.run;
+          deliver = () => { if (session.run === run) this.recordDeliveredStepFilterHint(session, candidateHint, provenanceNote); };
           const mergedNotes = [adapterDescription, landing.note, provenanceNote].filter(
             (part): part is string => typeof part === 'string' && part.length > 0
           );
@@ -557,7 +594,71 @@ export class ExecutionController {
             enrichedLanding = { ...landing, note: mergedNotes.join(' ') };
           }
         }
-        success(stepNote ? `${options.successMessage}. ${stepNote}` : options.successMessage, enrichedLanding);
+        return {
+          result: resultFor(stepNote ? `${options.successMessage}. ${stepNote}` : options.successMessage, enrichedLanding),
+          ...(deliver ? { deliver } : {})
+        };
+      };
+
+      // Rule 2's answer when the stop was seen: the step landed, and the
+      // session ended before the stack that would say where could be read.
+      const endedAnswer = (): DebugResult<StepResultData> => {
+        const extra = endedFields();
+        return resultFor(withOutputTailClause(endedDuringReadMessage, extra.outputTail), undefined, extra);
+      };
+
+      // The stop changed while the landing was read, and again while it was
+      // read a second time: the stop the session is at now, no landing, and why.
+      const changedAnswer = (current: StopRecord | undefined): DebugResult<StepResultData> => {
+        const ownReason = current && current.id !== stopBeforeId && current.reason !== 'step' ? current : undefined;
+        const message = ownReason && USER_BREAK_REASONS.has(ownReason.reason)
+          ? ErrorMessages.stepStoppedOn(options.successMessage, ownReason.reason)
+          : options.successMessage;
+        return resultFor(message, undefined, {
+          ...(ownReason
+            ? { stopReason: ownReason.reason, ...(ownReason.info.rawReason ? { rawStopReason: ownReason.info.rawReason } : {}) }
+            : {}),
+          note: ErrorMessages.stopChangedWhileRead()
+        });
+      };
+
+      const onStopped = async () => {
+        // Rule 1's owner: the first stopped event. A stop that lands while it
+        // is being read is the pin's to find (and the reads are made again for
+        // it), never a second reader racing this one to the answer.
+        if (stopSeen) {
+          return;
+        }
+        stopSeen = true;
+        clearTimeout(timeout);
+        // Where the step landed, through the resolver (issue #904), under a
+        // pin of the stop taken here, before the read's first await: a failed
+        // read answers no location and never fails the step.
+        const read = await readPinnedStop(this.ctx, sessionId, options.logTag, { snapshot: false });
+        const builders = { answerAgain: answerFor, changedAnswer, endedAnswer };
+        // Rule 2. An ended event that reached the listeners below has already
+        // settled with its own wording; this covers the endings that did not
+        // (handlers torn down by the core, an exit mapped straight to ERROR).
+        if (sessionEnded()) {
+          settle(endedAnswer());
+          return;
+        }
+        if (session.state !== SessionState.PAUSED) {
+          settle({ success: true, state: session.state, data: { message: 'The program resumed while this answer was being read.', pending: true } });
+          return;
+        }
+        if (read.status === 'changed') {
+          options.onLanding?.({ reread: true, ...builders });
+          const changed = changedAnswer(read.current);
+          changed.data!.note = read.note;
+          settle(changed);
+          return;
+        }
+        const answer = answerFor(read.pin, read.landing);
+        options.onLanding?.({ landing: read.landing, pin: read.pin, reread: read.reread, startedAt: read.startedAt, deliver: answer.deliver, ...builders });
+        if (!settled && !options.onLanding) answer.deliver?.();
+        this.ctx.logger.info(`[SM ${options.logTag} ${sessionId}] ${answer.result.data?.message} Current state: ${session.state}`);
+        settle(answer.result);
       };
 
       const onTerminated = () => settleEnded(options.terminatedMessage);
@@ -568,11 +669,9 @@ export class ExecutionController {
         // Rule 1: the stop already arrived, so onStopped owns the settle and
         // will report where it landed. "Still executing" from here would be a
         // lie the caller has no way to correct.
-        // Trade-off: past this point the answer is bounded by the stackTrace
-        // round trip (a 30s DAP request timeout plus the proxy's 5s parent
-        // margin) rather than by this 5s window. Worth it — a slow truthful
-        // answer beats a fast wrong one — but it IS the ceiling, which is why
-        // the stand-down is logged.
+        // Once stopped, the landing and locals keep their existing request
+        // bounds. Only a replacement read gets what remains of 35s measured
+        // from the first landing read; the step's grace does not limit it.
         if (stopSeen) {
           this.ctx.logger.debug(
             `[SM ${options.logTag} ${sessionId}] Grace window elapsed but the stop is already being resolved; standing down`
@@ -632,7 +731,7 @@ export class ExecutionController {
           // recorded another stop/resume or replaced the proxy on relaunch;
           // a rejection of the old request must not roll back that newer run.
           if (settled && (
-            session.inFlightStep !== inFlightRecord || session.proxyManager !== proxyManager
+            session.inFlightStep?.id !== inFlightRecord.id || session.proxyManager !== proxyManager
           )) {
             return;
           }
@@ -827,14 +926,14 @@ export class ExecutionController {
 
     this.ctx.logger.debug(`[SessionManager] pauseExecution: sending DAP pause for session=${sessionId} currentState=${session.state}`);
 
-    // Snapshot the current lastStop so result paths can tell whether the stop
-    // they observe belongs to THIS pause (handleStopped replaces the object)
-    // rather than reporting a stale earlier stop. Taken BEFORE the
-    // threads-discovery await below: a stop delivered during that await has
-    // already replaced session.lastStop, so a snapshot taken afterwards would
-    // compare this pause's own stop against itself and report no reason at
-    // all — the very case the post-response race branch exists for (#574).
-    const lastStopBefore = session.lastStop;
+    // The id of the stop recorded before this pause, so result paths can tell
+    // whether the stop they describe belongs to THIS pause (each stop gets a
+    // record of its own) rather than reporting a stale earlier stop. Taken
+    // BEFORE the threads-discovery await below: a stop delivered during that
+    // await already has its record, so an id taken afterwards would compare
+    // this pause's own stop against itself and report no reason at all — the
+    // very case the post-response race branch exists for (#574).
+    const stopBeforeId = stopIdOf(session);
     // DAP pause request: threadId 0 should pause all threads per DAP spec,
     // but some adapters (e.g. netcoredbg) reject threadId=0 with E_INVALIDARG.
     // When no explicit threadId is provided, discover one via a threads request.
@@ -890,14 +989,14 @@ export class ExecutionController {
     const sessionEnded = () =>
       isTerminalSessionState(session.state);
 
-    /** The stop reason, but only when core recorded a NEW stop for this pause. */
-    const ownStopReason = (): Pick<PauseResultData, 'stopReason' | 'rawStopReason'> => {
-      if (!session.lastStop || session.lastStop === lastStopBefore) {
+    /** The stop's reason, but only when it is a NEW stop, recorded for this pause. */
+    const ownStopReason = (stop: StopRecord | undefined): Pick<PauseResultData, 'stopReason' | 'rawStopReason'> => {
+      if (!stop || stop.id === stopBeforeId) {
         return {};
       }
       return {
-        stopReason: session.lastStop.reason,
-        ...(session.lastStop.rawReason ? { rawStopReason: session.lastStop.rawReason } : {})
+        stopReason: stop.reason,
+        ...(stop.info.rawReason ? { rawStopReason: stop.info.rawReason } : {})
       };
     };
 
@@ -905,40 +1004,43 @@ export class ExecutionController {
       // Where the pause landed, through the resolver (issue #904): a pause
       // reported on a thread with no program frame shows the sibling in the
       // program's code (issue #898), or says that no program frame is
-      // active (issue #900), in note.
-      const landing = await describeStopLocation(this.ctx, sessionId, 'pause');
+      // active (issue #900), in note. And the snapshot behind the landing
+      // (issue #982): same resolver result, bounded locals. Both under a pin
+      // of the stop taken before the read's first await (tracking issue
+      // #1362): a stop that changes under them is read again, once.
+      const read = await readPinnedStop(this.ctx, sessionId, 'pause');
 
+      // The reads are real waits: a debuggee that ended under them gets the
+      // ended wording (#574's rule 2), with the stop recorded for this pause.
       if (sessionEnded()) {
         return {
           success: true,
           state: session.state,
-          data: { message: PAUSED_THEN_ENDED_MESSAGE, ...ownStopReason() }
+          data: { message: PAUSED_THEN_ENDED_MESSAGE, ...ownStopReason(stopRecordOf(session)) }
         };
       }
-      // The snapshot behind the landing (issue #982): same resolver result,
-      // bounded locals; a session that moved on under the read answers none.
-      const snapshot = await composeStopSnapshot(this.ctx, sessionId, landing.stackResult, 'pause');
-      // The compose is a real wait (locals read, bounded by its tunable): a
-      // debuggee that ended under it must get the ended wording, exactly as
-      // one that ended under the landing read does (#574's rule 2).
-      if (sessionEnded()) {
+      if (this.ctx.getSession(sessionId).state !== SessionState.PAUSED) {
+        return { success: true, state: session.state, data: { message: 'The program resumed while this answer was being read.', pending: true } };
+      }
+      if (read.status === 'changed') {
         return {
           success: true,
           state: session.state,
-          data: { message: PAUSED_THEN_ENDED_MESSAGE, ...ownStopReason() }
+          data: { message: 'Paused', ...ownStopReason(read.current), note: read.note }
         };
       }
       this.ctx.logger.info(
         `[SessionManager pause] Paused session ${sessionId}. Current state: ${session.state}`
       );
+      commitStopSnapshot(read.snapshot);
       return {
         success: true,
         state: session.state,
         data: {
           message: 'Paused',
-          ...ownStopReason(),
-          ...landingFields(landing),
-          ...(snapshot ? { snapshot } : {})
+          ...ownStopReason(read.pin.stop),
+          ...landingFields(read.landing),
+          ...(read.snapshot ? { snapshot: read.snapshot } : {})
         }
       };
     }
@@ -1051,14 +1153,14 @@ export class ExecutionController {
     }
     const waitMs = timeoutCheck.timeoutMs ?? this.ctx.tunables.waitForStopDefaultMs;
 
-    // The stop on record before this wait began, per session of the tree. A
-    // different record afterwards is a stop that landed during it — the
-    // discipline step and pause use to tell their own stop from an earlier
-    // one. A descendant adopted during the wait has no entry: whatever it
-    // recorded is this wait's.
-    const lastStopBefore = new Map<string, SessionStopInfo | undefined>([
-      [session.id, session.lastStop],
-      ...this.ctx.descendantsOf(sessionId).map((d): [string, SessionStopInfo | undefined] => [d.id, d.lastStop])
+    // The stop on record before this wait began, per session of the tree, by
+    // its record's id. A different id afterwards is a stop that landed during
+    // it — the discipline step and pause use to tell their own stop from an
+    // earlier one. A descendant adopted during the wait has no entry: whatever
+    // it recorded is this wait's.
+    const stopBefore = new Map<string, StopId | undefined>([
+      [session.id, stopIdOf(session)],
+      ...this.ctx.descendantsOf(sessionId).map((d): [string, StopId | undefined] => [d.id, stopIdOf(d)])
     ]);
 
     const deadline = Date.now() + waitMs;
@@ -1067,9 +1169,9 @@ export class ExecutionController {
     });
     let settled = await wait();
     let target = session;
-    let landing: StopLanding;
-    let stopAtLanding: SessionStopInfo | undefined;
-    let snapshot: Awaited<ReturnType<typeof composeStopSnapshot>>;
+    // The answer's reads, made under a pin of the target's stop when it is
+    // paused (pinned-stop-read.ts); undefined when it was not.
+    let read: PinnedStopRead | undefined;
     for (;;) {
       if (settled.outcome === 'gone') {
         return {
@@ -1082,28 +1184,28 @@ export class ExecutionController {
       // the one asked for.
       target = settled.outcome === 'matched' ? settled.value : session;
 
-      // Where it stopped, best effort: the same short settle and stack read
-      // a step or a pause does. Re-read state after the DAP round trip.
-      landing = target.state === SessionState.PAUSED
-        ? await describeStopLocation(this.ctx, target.id, 'waitForStop')
-        : {};
-      // Pin this answer's stop before the snapshot's locals read: a new stop
-      // under that read belongs to the next answer, never a mixed snapshot.
-      stopAtLanding = target.lastStop;
-      // lastStop already carries the exception, so do not repeat it in the
-      // snapshot. Its own identity gate rejects a changed stop's locals.
-      snapshot = await composeStopSnapshot(
-        this.ctx, target.id, landing.stackResult, 'waitForStop', { omitException: true }
-      );
-
       // Settle any in-flight child releases (bounded to min(1.5 s, remaining
       // deadline) and cancelled on abort) BEFORE the loop's final re-check so
       // a child that resumed or closed during the wait never returns a stale
-      // landing (issue #1221).
-      await this.ctx.settleInFlightChildReleases(sessionId, {
+      // landing (issue #1221). Made with the reads, so a stop that changes
+      // while the releases settle is caught by the same pin.
+      const settleReleases = () => this.ctx.settleInFlightChildReleases(sessionId, {
         timeoutMs: Math.max(0, deadline - Date.now()),
         signal
       });
+      if (target.state === SessionState.PAUSED) {
+        // Where it stopped, best effort: the same short settle and stack read
+        // a step or a pause does, and the snapshot behind it, both under a
+        // pin of the stop taken here. lastStop already carries the
+        // exception, so the snapshot does not repeat it.
+        read = await readPinnedStop(this.ctx, target.id, 'waitForStop', {
+          snapshot: { omitException: true },
+          alsoAwait: settleReleases
+        });
+      } else {
+        read = undefined;
+        await settleReleases();
+      }
 
       try {
         this.ctx.getSession(sessionId);
@@ -1130,14 +1232,12 @@ export class ExecutionController {
       }
       break;
     }
-    const location = landing.location;
     const tree = () => describeTreeAnswer(session, this.ctx.descendantsOf(sessionId));
     // Every answer that carries the run's `childrenReleased` says what it means
     // (issue #1137): read from the session asked about, as the count is.
     const explained = (message: string): string => withReleasedChildren(message, describeReleasedChildren(session));
     // Emit a redacted copy of the stop record (issue #982); the stored record
-    // keeps its identity — the exceptionInfo merge and `lastStop !== before`
-    // guards depend on it.
+    // is never mutated.
     const emitStop = (stop: SessionStopInfo): SessionStopInfo =>
       this.ctx.redactionEnabled() ? redactStopInfo(stop) : stop;
 
@@ -1148,11 +1248,37 @@ export class ExecutionController {
     // from before the wait is not this wait's to report: the program was
     // resumed past it.
     const stopDuringWait =
-      target.lastStop && target.lastStop !== lastStopBefore.get(target.id) ? { lastStop: emitStop(target.lastStop) } : {};
+      target.lastStop && stopIdOf(target) !== stopBefore.get(target.id) ? { lastStop: emitStop(target.lastStop) } : {};
+    if (state === SessionState.PAUSED && read?.status === 'changed') {
+      // The stop changed while the answer was read, and again while it was
+      // read a second time: the stop it is at now, no landing, and why.
+      const current = read.current;
+      return {
+        success: true,
+        state,
+        data: {
+          sessionId: target.id,
+          message: explained(`Paused (${current?.reason ?? 'unknown'})`),
+          ...(current ? { lastStop: emitStop(current.info) } : {}),
+          note: read.note,
+          ...tree()
+        }
+      };
+    }
+    // The stop this answer describes, and the reads made under its pin. A
+    // target that was not paused when it was read has no landing; if it is
+    // paused by now, its answer names the stop it is at and nothing more, as
+    // it always has (one synchronous read, nothing awaited after it).
+    const pinned = read?.status === 'pinned' ? read : undefined;
+    const stopAtLanding = pinned ? pinned.pin.stop : stopRecordOf(target);
+    const landing: StopLanding = pinned?.landing ?? {};
+    const snapshot = pinned?.snapshot;
+    const location = landing.location;
     if (state === SessionState.PAUSED && stopAtLanding) {
+      commitStopSnapshot(snapshot);
       const where = location ? ` at ${location.file}:${location.line}` : '';
       let waitLanding = landing;
-      if (stopAtLanding.reason === 'step' && target.lastStepProvenance?.stopRef === stopAtLanding) {
+      if (stopAtLanding.reason === 'step' && target.lastStepProvenance?.stopId === stopAtLanding.id) {
         const prov = target.lastStepProvenance;
         const landedOnOriginThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === prov.origin?.threadId;
@@ -1166,7 +1292,7 @@ export class ExecutionController {
           landing.stackResult?.frames ?? [],
           {
             stepFilterHint: candidateHint,
-            hasStepperWalkNote: stopAtLanding.text !== undefined,
+            hasStepperWalkNote: stopAtLanding.info.text !== undefined,
             noProgramFrame: landing.noProgramFrame === true
           }
         );
@@ -1184,7 +1310,7 @@ export class ExecutionController {
         data: {
           sessionId: target.id,
           message: explained(`Paused (${stopAtLanding.reason})${where}`),
-          lastStop: emitStop(stopAtLanding),
+          lastStop: emitStop(stopAtLanding.info),
           ...landingFields(waitLanding),
           ...(snapshot ? { snapshot } : {}),
           ...tree()
@@ -1269,10 +1395,75 @@ export class ExecutionController {
   }
 
   /**
+   * The step's snapshot (issue #982), composed once per answer from the final
+   * landing and under the pin that landing was read with (tracking issue
+   * #1362; issue #1348). If the stop changes under it, the answer is read
+   * again once for the stop now current — the landing, every field of the
+   * answer and the snapshot — unless the landing's own re-read is spent;
+   * then, or if the stop changes again, the answer names the stop the session
+   * is at with no landing. A session that ended under the re-read gets rule
+   * 2's answer.
+   */
+  private async withStepSnapshot(
+    session: ManagedSession,
+    sessionId: string,
+    logTag: string,
+    result: DebugResult<StepResultData>,
+    read: StepLandingRead & { pin: StopPin; landing: StopLanding }
+  ): Promise<DebugResult<StepResultData>> {
+    const startedAt = read.startedAt ?? startStopRead();
+    const changed = (note: string, current = stopRecordOf(session)) => {
+      const answer = read.changedAnswer(current);
+      answer.data!.note = note;
+      return answer;
+    };
+    const resumed = (): DebugResult<StepResultData> => ({ success: true, state: session.state,
+      data: { message: 'The program resumed while this answer was being read.', pending: true } });
+    let answer = result;
+    let deliver = read.deliver;
+    let snapshot;
+    const compose = (budget?: Deadline) => composeStopSnapshot(this.ctx, sessionId, read.landing.stackResult, logTag, {
+      pin: read.pin, ...(budget ? { deadline: budget } : {})
+    });
+    if (read.reread) {
+      const completion = await rereadStop(startedAt, compose);
+      if (isTerminalSessionState(session.state)) return read.endedAnswer();
+      if (session.state !== SessionState.PAUSED) return resumed();
+      if (completion.status === 'expired') return changed(completion.note);
+      snapshot = completion.value;
+    } else {
+      snapshot = await compose();
+    }
+    if (isTerminalSessionState(session.state)) return read.endedAnswer();
+    if (session.state !== SessionState.PAUSED) return resumed();
+    if (pinBroken(session, read.pin)) {
+      if (read.reread) return read.changedAnswer(stopRecordOf(session));
+      const retry = await rereadStop(startedAt, budget => readPinnedStop(this.ctx, sessionId, logTag, { rereads: 0, deadline: budget, startedAt }));
+      if (isTerminalSessionState(session.state)) return read.endedAnswer();
+      if (session.state !== SessionState.PAUSED) return resumed();
+      if (retry.status === 'expired') return changed(retry.note);
+      const again = retry.value;
+      if (again.status === 'changed') return changed(again.note, again.current);
+      const rebuilt = read.answerAgain(again.pin, again.landing);
+      deliver = rebuilt.deliver;
+      answer = rebuilt.result;
+      snapshot = again.snapshot;
+    }
+    // Commit only the selected answer. Handler failure/cancellation after this
+    // session-layer return does not undo what it selected.
+    commitStopSnapshot(snapshot);
+    deliver?.();
+    return snapshot && answer.data ? { ...answer, state: session.state, data: { ...answer.data, snapshot } } : { ...answer, state: session.state };
+  }
+
+  /**
    * Read the starting stack before sending a step (issues #678, #879, #1180):
    * one unfiltered `stackTrace` call, bounded to a fraction of `stepGraceMs` so
    * a wedged adapter never stalls the step for 30s. A failed, empty, or late
-   * read returns `undefined` and never blocks the step itself.
+   * read returns `undefined` and never blocks the step itself, and so does a
+   * read during which the session stopped somewhere else (tracking issue
+   * #1362): the origin is the stop it was pinned on, frames and reason, or
+   * none.
    */
   private async readStepOrigin(
     session: ManagedSession,
@@ -1280,21 +1471,26 @@ export class ExecutionController {
     threadId: number
   ): Promise<StepOrigin | undefined> {
     const boundMs = Math.max(1, Math.floor(this.ctx.tunables.stepGraceMs / 5));
+    const pin = pinStop(session);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<undefined>((resolve) => {
       timer = setTimeout(() => resolve(undefined), boundMs);
     });
     try {
       const detailed = await Promise.race([
-        this.ctx.getStackTraceDetailed(sessionId, threadId, true, { ensureStackReady: false }),
+        this.ctx.getStackTraceDetailed(sessionId, threadId, true, { ensureStackReady: false, pin }),
         late
       ]);
       if (!detailed) {
         this.ctx.logger.debug(`[SM step ${sessionId}] Origin stack read exceeded ${boundMs}ms; stepping without it`);
         return undefined;
       }
+      if (pinBroken(session, pin)) {
+        this.ctx.logger.debug(`[SM step ${sessionId}] The stop changed while the origin stack was read; stepping without it`);
+        return undefined;
+      }
       const policy = this.ctx.selectPolicy(session.language);
-      return captureStepOrigin(detailed.frames, policy, threadId, session.lastStop?.reason);
+      return captureStepOrigin(detailed.frames, policy, threadId, pin.stop?.reason);
     } catch (error) {
       this.ctx.logger.debug(`[SM step ${sessionId}] Could not read the origin stack before stepping:`, error);
       return undefined;
