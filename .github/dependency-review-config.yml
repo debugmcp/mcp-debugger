@@ -11,9 +11,10 @@
 # - dependency review (GitHub's action) checks what a pull request adds or changes, and
 #   blocks the merge;
 # - the baseline (scripts/license-scan/baseline.mjs) checks every runtime dependency in the
-#   tree and reports, by a stricter rule: the license string in the package's own package.json, and what
-#   GitHub concluded for the package, must each be, as a whole string, an entry of
-#   allow-licenses. An expression such as "MIT OR ISC" does not pass by itself.
+#   tree and reports, by a stricter rule: a package needs at least one license observation
+#   (the license string in its own package.json; what GitHub concluded for it), and every
+#   observation there is must be, as a whole string, an entry of allow-licenses. An
+#   expression such as "MIT OR ISC" does not pass by itself.
 #
 # To accept a dependency deliberately, a person adds its package URL under
 # allow-dependencies-licenses with a comment saying why: `pkg:npm/name@1.2.3` for one version,

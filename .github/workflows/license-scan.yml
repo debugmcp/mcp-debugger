@@ -13,9 +13,10 @@ name: License scan
 #   and manifest, every platform) and from the installed pnpm tree. A pull request only shows
 #   what it changes; this shows the whole set. It runs on every pull request too, and weekly,
 #   because dependency updates that Dependabot merges do not start a push run. It goes red for a
-#   runtime dependency unless its license is, as a whole string, on the allow list in both
-#   its own package.json and GitHub's conclusion (the rule is at the top of the script), and
-#   reports the rest. It is NOT a required check: it judges a pull request's tree against
+#   runtime dependency unless it has at least one license observation (the license string in
+#   its own package.json; GitHub's conclusion for it) and every observation there is, is, as
+#   a whole string, on the allow list (the rule is at the top of the script). It reports the
+#   rest. It is NOT a required check: it judges a pull request's tree against
 #   GitHub's data for the default branch, which only knows a new version after the merge, so
 #   a finding can first appear on main. A red baseline is a finding for a person to read; it
 #   does not block a merge.
