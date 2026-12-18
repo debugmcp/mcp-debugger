@@ -10,7 +10,7 @@ import {
   isTerminalSessionState, AdapterPolicy, SessionOutputEntry, redactSecretsInString
 } from '@debugmcp/shared';
 import type { Breakpoint, DapClientBehavior, FunctionBreakpoint, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
-import { USER_BREAK_REASONS, privateStateDir } from '@debugmcp/shared';
+import { USER_BREAK_REASONS, privateStateDir, privateStateNotice } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
 import { isRedactionEnabled } from '../utils/redaction-mode.js';
 import { isSnapshotEnabled } from '../utils/snapshot-mode.js';
@@ -517,6 +517,13 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     this.fileSystem.ensureDirSync(this.logDirBase);
     this.logger.info(`[SessionManager] Initialized. Session logs will be stored in: ${this.logDirBase}`);
+    if (!config.logDirBase) {
+      // The usual state directory was not this account's own: say which one is used and why.
+      const notice = privateStateNotice();
+      if (notice) {
+        this.logger.warn(`[SessionManager] ${notice}`);
+      }
+    }
   }
 
   /**

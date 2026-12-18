@@ -7,12 +7,13 @@
  * packages/shared/src/utils/private-dir.ts, and no other shipped code names a temp path.
  *
  * Scope, as in loopback-bindings.test.ts: src and each package's src (.ts/.js/.mjs/.cjs), each
- * package's java tree (.java), packages/mcp-debugger/extensions and tools (.js/.mjs/.cjs).
+ * package's java tree (.java), packages/mcp-debugger/extensions and tools (.js/.mjs/.cjs), and
+ * each package's assets (scripts shipped as they are, such as the exit-code shim).
  * Build scripts (packages/<name>/scripts) run at build time and are not scanned.
  *
- * What counts: a call of `tmpdir(`, any `mkdtemp`, Java's `java.io.tmpdir` and `createTemp…`,
- * a read of the TMPDIR, TEMP or TMP environment variable, and a quoted path that starts with
- * /tmp or /var/tmp. Comments and strings count as text. Every one is recorded with why it is
+ * What counts: the word `tmpdir` or `mkdtemp` in any use, Java's `java.io.tmpdir` and
+ * `createTemp…`, the name TMPDIR, TEMP or TMP as a word (however the variable is read), and a
+ * quoted path that starts with /tmp, /var/tmp or /private/tmp. Comments and strings count as text. Every one is recorded with why it is
  * allowed; a new one fails until someone has looked at it and written that down, and a recorded
  * line that is gone fails too. The check does not see a temp path that arrives from elsewhere
  * (a caller's option, another tool's default).
@@ -32,7 +33,17 @@ const ALLOWED: AllowedOccurrence[] = [
   {
     file: "packages/adapter-dart/src/dart-debug-adapter.ts",
     line: "      env.TMPDIR = '/var/tmp';",
-    reason: "An environment value for the Dart SDK adapter inside the container image, whose /tmp may be a host mount without file events; nothing of ours is written there."
+    reason: "An environment value for the Dart SDK adapter (and the program it runs) inside the container image, whose /tmp may be a host mount without file events; nothing of ours is written there."
+  },
+  {
+    file: "packages/adapter-dart/src/dart-debug-adapter.ts",
+    line: "    if (this.hooks.platform !== 'win32' && inherited.MCP_CONTAINER === 'true' && !inherited.TMPDIR) {",
+    reason: "Reads whether the user set TMPDIR, to leave their choice alone; the value is not used as a path here."
+  },
+  {
+    file: "packages/shared/src/utils/private-dir.ts",
+    line: "    // TMPDIR may name a directory nobody has made yet; earlier versions made it on the way.",
+    reason: "A comment in the one function that chooses the state directory."
   },
   {
     file: "packages/adapter-dotnet/src/utils/dotnet-utils.ts",
@@ -70,7 +81,7 @@ function sourceFiles(): string[] {
   const source = /\.(?:ts|js|mjs|cjs)$/;
   const packageSources = fs.readdirSync(path.join(ROOT, 'packages'), { withFileTypes: true })
     .filter(entry => entry.isDirectory())
-    .flatMap(entry => ['src', 'java'].flatMap(directory => {
+    .flatMap(entry => ['src', 'java', 'assets'].flatMap(directory => {
       const root = `packages/${entry.name}/${directory}`;
       if (!fs.existsSync(path.join(ROOT, root))) return [];
       return walk(root).filter(file => directory === 'java' ? file.endsWith('.java') : source.test(file));
@@ -84,11 +95,11 @@ function sourceFiles(): string[] {
 }
 
 function namesTempPath(line: string): boolean {
-  return /\btmpdir\s*\(/.test(line)
-    || /mkdtemp/.test(line)
-    || /java\.io\.tmpdir|\bcreateTemp(?:File|Directory)\s*\(/.test(line)
-    || /\benv(?:\.|\[\s*['"])(?:TMPDIR|TEMP|TMP)\b/.test(line)
-    || /['"`]\/(?:var\/)?tmp(?=[/'"`])/.test(line);
+  return /\btmpdir\b/i.test(line)
+    || /mkdtemp/i.test(line)
+    || /\bcreateTemp(?:File|Directory)\s*\(/.test(line)
+    || /\b(?:TMPDIR|TEMP|TMP)\b/.test(line)
+    || /['"`]\/(?:var\/|private\/)?tmp(?=[/'"`])/.test(line);
 }
 
 function differences(found: Occurrence[], allowed: AllowedOccurrence[]): string[] {
@@ -129,7 +140,15 @@ describe('paths under the system temp directory', () => {
     ['File.createTempFile("a", "b")', true],
     ['process.env.TMPDIR', true],
     ["env['TEMP']", true],
-    ['inherited.TMPDIR', false],
+    ['inherited.TMPDIR', true],
+    ["this.dependencies.environment.get('TMPDIR')", true],
+    ['process.env[`TMPDIR`]', true],
+    ['const { TMPDIR } = process.env;', true],
+    ['System.getenv("TEMP")', true],
+    ['const getTmp = os.tmpdir;', true],
+    ["const p = '/private/tmp/tool';", true],
+    ['const TEMPLATE = 1;', false],
+    ['a temporary file', false],
     ["const fallback = '/tmp/tool/x.exe';", true],
     ['env.TMPDIR = "/var/tmp";', true],
     ['`/tmp/${name}`', true],
@@ -137,6 +156,7 @@ describe('paths under the system temp directory', () => {
     ["'/app/tmp/x'", false],
     ['// the temp directory', false],
     ['const tmpdirName = 1;', false],
+    ['const TMPDIR_NAME = 1;', false],
   ] satisfies Array<[string, boolean]>)('classifies %s', (line, expected) => {
     expect(namesTempPath(line)).toBe(expected);
   });

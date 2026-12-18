@@ -302,10 +302,13 @@ export {
   whyNotOwnDirectory,
   ensureOwnDirectoryChain,
   resolvePrivateStateDir,
+  createPrivateState,
   privateStateDir,
-  privateStatePath
+  privateStateNotice,
+  privateStatePath,
+  stemForDerivedName
 } from './utils/private-dir.js';
-export type { OwnershipOptions, OwnDirectoryChain, PrivateStateDirOptions } from './utils/private-dir.js';
+export type { OwnershipOptions, OwnDirectoryChain, PrivateState, PrivateStateDirOptions } from './utils/private-dir.js';
 // Doctor-row helpers for IAdapterFactory.describeToolchain (issue #435).
 export { toolchainComponent, normalizeToolchainDescription, probeWithinBudget } from './utils/toolchain-description.js';
 // The shared toolchain version probe for validate() (issue #969).

@@ -7,10 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const state = vi.hoisted(() => ({ dir: '' }));
+const state = vi.hoisted(() => ({ dir: '', notice: undefined as string | undefined }));
 vi.mock('@debugmcp/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@debugmcp/shared')>()),
-  privateStateDir: () => state.dir
+  privateStateDir: () => state.dir,
+  privateStateNotice: () => state.notice
 }));
 
 import { SessionManager } from '../../../../src/session/session-manager.js';
@@ -27,6 +28,20 @@ describe('the default session log directory', () => {
     const manager = new SessionManager({}, dependencies);
     expect((manager as unknown as { logDirBase: string }).logDirBase).toBe(path.join(state.dir, 'sessions'));
     expect(dependencies.fileSystem.ensureDirSync).toHaveBeenCalledWith(path.join(state.dir, 'sessions'));
+  });
+
+  it('says in the log when the usual state directory is not the one in use', () => {
+    state.notice = '/tmp/debug-mcp-server is not used: other accounts can write into it. Using /tmp/debug-mcp-server-1000.';
+    try {
+      const dependencies = createMockDependencies();
+      new SessionManager({}, dependencies);
+      expect(dependencies.logger.warn).toHaveBeenCalledWith(expect.stringContaining('debug-mcp-server-1000'));
+      const named = createMockDependencies();
+      new SessionManager({ logDirBase: path.join(os.tmpdir(), 'named-by-the-caller') }, named);
+      expect(named.logger.warn).not.toHaveBeenCalled();
+    } finally {
+      state.notice = undefined;
+    }
   });
 
   it('gives way to the directory the caller names', () => {

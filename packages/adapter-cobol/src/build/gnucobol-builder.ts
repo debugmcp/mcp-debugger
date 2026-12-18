@@ -22,7 +22,7 @@ import { spawnCobc } from './cobc-spawn.js';
 import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ensureOwnDirectoryChain, privateStatePath, sanitizeStderrTail, whyNotOwnDirectory, type OwnDirectoryChain } from '@debugmcp/shared';
+import { ensureOwnDirectoryChain, privateStatePath, sanitizeStderrTail, stemForDerivedName, whyNotOwnDirectory, type OwnDirectoryChain } from '@debugmcp/shared';
 import { parseGeneratedC } from '../manifest/index.js';
 import type { CobolManifest } from '../manifest/schema.js';
 import { computeBuildKey, hashFileContents } from './build-key.js';
@@ -253,12 +253,28 @@ function keyArgv(args: string[]): string[] {
  * from the source text and its quoted form accepts any character, so before it names
  * anything it has to be one plain, portable name: COBOL words plus what cobc tolerates in
  * quoted ids, at most 64 characters, no leading `-` (it would read as an option to
- * `cobcrun`) or `.`, no trailing `.`, and not a Windows device name (`NUL`, `COM1.x`).
+ * `cobcrun`) or `.`, no trailing `.`, and not a Windows device name (`NUL`, `COM1.x`,
+ * `CONOUT$`).
  */
-export function isSafeContentName(name: string): boolean {
-  return /^[A-Za-z0-9_$@][A-Za-z0-9_$.@-]{0,63}$/.test(name)
+export function isSafeContentName(name: unknown): name is string {
+  return typeof name === 'string'
+    && /^[A-Za-z0-9_$@][A-Za-z0-9_$.@-]{0,63}$/.test(name)
     && !name.endsWith('.')
-    && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name);
+    && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\.|$)/i.test(name);
+}
+
+/** The 12-hex build key (see build-key.ts). */
+function isBuildKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{12}$/.test(value);
+}
+
+/** A regular file, following links: what a copybook has to be to be hashed. */
+function isReadableFile(file: string): boolean {
+  try {
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** A build directory's name: the 12-hex build key, or the key with `-2` … `-999` (see claimArtifactDir). */
@@ -280,6 +296,12 @@ function writeFileAtomic(file: string, text: string): void {
     fs.rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+/** Whether a file holds a symbol manifest this version reads. */
+function isManifestFile(file: string): boolean {
+  const manifest = readJson<Partial<CobolManifest> | null>(file);
+  return typeof manifest === 'object' && manifest !== null && manifest.schemaVersion === 1 && Array.isArray(manifest.programs) && Array.isArray(manifest.sources);
 }
 
 function lstatOrUndefined(file: string): fs.Stats | undefined {
@@ -424,7 +446,7 @@ export class GnuCobolBuilder {
    * module's pre-scan reads are used only when `isSafeContentName` passes them: a bad
    * `outputName` is the caller's mistake and throws, a PROGRAM-ID that cannot be a file
    * name is set aside (`refused`) and the source file's stem names the output, as in the
-   * other modes. The stem already is a file name here; a file called `..cob` leaves none.
+   * other modes. A file called `..cob` or `-x.cob` leaves no usable stem: `program`.
    */
   private namesFor(request: CobolBuildRequest): { name: string; scanned?: string; refused?: string } {
     if (request.outputName !== undefined) {
@@ -437,8 +459,10 @@ export class GnuCobolBuilder {
     if (scanned !== undefined && isSafeContentName(scanned)) {
       return { name: scanned, scanned };
     }
-    const stem = path.basename(request.program, path.extname(request.program));
-    return { name: stem === '' || stem === '.' || stem === '..' ? 'program' : stem, refused: scanned };
+    // The stem already is a file name here. One that starts with `-` would read as an option
+    // where the name is an argument (`cobcrun <name>`), so it is not used either.
+    const stem = stemForDerivedName(request.program);
+    return { name: stem.startsWith('-') ? 'program' : stem, refused: scanned };
   }
 
   /**
@@ -468,18 +492,29 @@ export class GnuCobolBuilder {
       return refuse('it is not a directory');
     }
     const index = readJson<Partial<ManifestIndex>>(path.join(artifactDir, MANIFEST_INDEX_NAME));
-    if (!index || typeof index.buildKey !== 'string' || typeof index.contentKey !== 'string' || !Array.isArray(index.manifests) || !Array.isArray(index.copybooks)) {
-      return refuse('its index is missing or incomplete');
+    if (!index || !isBuildKey(index.buildKey) || !path.basename(artifactDir).startsWith(index.buildKey) || typeof index.contentKey !== 'string'
+      || index.mode !== request.mode || !Array.isArray(index.manifests) || !Array.isArray(index.copybooks)) {
+      return refuse('its index is missing, incomplete or of another build');
     }
-    const fileInIt = (file: unknown): boolean =>
-      typeof file === 'string' && samePath(path.dirname(path.resolve(file)), artifactDir) && lstatOrUndefined(file)?.isFile() === true;
-    if (request.mode !== 'manifest-only' && !fileInIt(index.binary)) {
+    // What is used is this directory joined with the recorded file's name, never the recorded
+    // spelling: `sub/../x` names one file as text and another through a link called `sub`.
+    const fileInIt = (file: unknown): string | undefined => {
+      if (typeof file !== 'string' || !samePath(path.dirname(path.resolve(file)), artifactDir)) {
+        return undefined;
+      }
+      const own = path.join(artifactDir, path.basename(file));
+      return lstatOrUndefined(own)?.isFile() === true ? own : undefined;
+    };
+    const binary = request.mode === 'manifest-only' ? request.program : fileInIt(index.binary);
+    if (binary === undefined) {
       return refuse('its binary is not a file in it');
     }
-    if (!index.manifests.every(fileInIt)) {
-      return refuse('a symbol file is not a file in it');
+    const manifests = index.manifests.map(fileInIt);
+    if (!manifests.every((file): file is string => file !== undefined && isManifestFile(file))) {
+      return refuse('a symbol file is not a readable symbol file in it');
     }
-    return { artifactDir, index: { ...(index as ManifestIndex), copybooks: index.copybooks.filter((file): file is string => typeof file === 'string') } };
+    const copybooks = index.copybooks.filter((file): file is string => typeof file === 'string' && isReadableFile(file));
+    return { artifactDir, index: { ...(index as ManifestIndex), binary, manifests, copybooks } };
   }
 
   async build(request: CobolBuildRequest): Promise<CobolBuildResult> {
@@ -497,7 +532,7 @@ export class GnuCobolBuilder {
       cobcVersion: `${this.deps.cobc.versionLine ?? 'unknown'} [${this.environment}]`,
       argv: keyArgv(provisionalArgs),
       files: files
-        .filter((file, index, all) => all.indexOf(file) === index && fs.existsSync(file))
+        .filter((file, index, all) => all.indexOf(file) === index && isReadableFile(file))
         .map((file) => ({ path: file, contentHash: hashFileContents(file) }))
     });
     // Probe key: the sources plus whatever copybooks the previous build recorded.

@@ -54,7 +54,7 @@ function isManifest(value: unknown): value is CobolManifest {
  * writes: a C identifier (`b_8`, `cob_local_ptr`) and a whole number of bytes from 0 up.
  */
 export function isStorageSymbol(value: unknown): value is string {
-  return typeof value === 'string' && /^[A-Za-z_]\w*$/.test(value);
+  return typeof value === 'string' && /^[A-Za-z_]\w{0,254}$/.test(value);
 }
 
 export function isByteOffset(value: unknown): value is number {

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureOwnDirectoryChain, privateStateDir, privateStatePath, resolvePrivateStateDir, whyNotOwnDirectory } from '@debugmcp/shared';
+import { createPrivateState, ensureOwnDirectoryChain, privateStateDir, privateStatePath, resolvePrivateStateDir, whyNotOwnDirectory } from '@debugmcp/shared';
 
 const posix = process.platform !== 'win32';
 const myUid = process.getuid?.();
@@ -73,8 +73,75 @@ describe('resolvePrivateStateDir', () => {
     expect(warnings.join('\n')).toMatch(/another account/);
   });
 
-  it('gives the same directory on the next call', () => {
+  it('gives the same directory on the next call when it can use a stable name', () => {
     expect(resolvePrivateStateDir({ tmp })).toBe(resolvePrivateStateDir({ tmp }));
+  });
+
+  it('creates a temp directory that does not exist yet, as the versions before did', () => {
+    const nested = path.join(tmp, 'not', 'there', 'yet');
+    expect(resolvePrivateStateDir({ tmp: nested })).toBe(path.join(nested, 'debug-mcp-server'));
+  });
+});
+
+// A server runs for days, and a temp cleaner may remove what it has not seen used. So the choice
+// is checked again at each use, and a path inside it is built one checked directory at a time.
+describe('createPrivateState', () => {
+  const plain = (): string => path.join(tmp, 'debug-mcp-server');
+
+  it('answers the same directory while it stays its own', () => {
+    const state = createPrivateState({ tmp });
+    expect(state.dir()).toBe(plain());
+    expect(state.dir()).toBe(plain());
+    expect(state.notice()).toBeUndefined();
+  });
+
+  it('makes the directory again when it was removed', () => {
+    const state = createPrivateState({ tmp });
+    fs.rmSync(state.dir(), { recursive: true });
+    expect(state.dir()).toBe(plain());
+    expect(fs.statSync(plain()).isDirectory()).toBe(true);
+  });
+
+  it('does not go on using a name that has become a link', () => {
+    const state = createPrivateState({ tmp });
+    const first = state.dir();
+    const elsewhere = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.rmSync(first, { recursive: true });
+    linkDir(elsewhere, first);
+
+    const inner = state.path('cpp', 'abcd12345678');
+
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+    expect(inner.startsWith(first + path.sep)).toBe(false);
+    expect(fs.statSync(inner).isDirectory()).toBe(true);
+    expect(state.dir()).not.toBe(first);
+  });
+
+  it('does not create behind a link inside its directory', () => {
+    const state = createPrivateState({ tmp });
+    const elsewhere = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    linkDir(elsewhere, path.join(state.dir(), 'cobol'));
+    expect(() => state.path('cobol', 'x')).toThrow(/link/);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it('says why the usual directory is not the one in use', () => {
+    fs.writeFileSync(plain(), '');
+    const state = createPrivateState({ tmp });
+    expect(state.dir()).not.toBe(plain());
+    expect(state.notice()).toMatch(/debug-mcp-server.*not a directory/);
+  });
+
+  it.skipIf(!posix)('keeps the one fresh directory it had to make, instead of a new one at every use', () => {
+    // Where the file system reports every directory as someone else's (a host folder mounted
+    // into a container), the fresh directory cannot be told from a foreign one either.
+    const state = createPrivateState({ tmp, uid: (myUid ?? 0) + 1 });
+    const fresh = state.dir();
+    expect(state.dir()).toBe(fresh);
+    expect(state.path('sessions')).toBe(path.join(fresh, 'sessions'));
+    expect(state.notice()).toMatch(/another account/);
   });
 });
 
@@ -90,7 +157,7 @@ describe('privateStatePath', () => {
     }
   });
 
-  it.each([['..', 'outside'], ['a/b'], ['a\\b'], [''], ['.']])('refuses a segment that is not a single name, and creates nothing: %j', (...segments) => {
+  it.each([['..', 'outside'], ['a/b'], [''], ['.']])('refuses a segment that is not a single name, and creates nothing: %j', (...segments) => {
     const before = fs.readdirSync(path.dirname(privateStateDir())).length;
     expect(() => privateStatePath(...segments)).toThrow(/segment/);
     expect(fs.readdirSync(path.dirname(privateStateDir())).length).toBe(before);
@@ -162,8 +229,20 @@ describe('ensureOwnDirectoryChain', () => {
   });
 
   it('refuses a segment that is not a single name', () => {
-    expect(() => ensureOwnDirectoryChain(tmp, ['..'])).toThrow(/segment/);
-    expect(() => ensureOwnDirectoryChain(tmp, ['a/b'])).toThrow(/segment/);
-    expect(() => ensureOwnDirectoryChain(tmp, [''])).toThrow(/segment/);
+    for (const segment of ['..', '.', 'a/b', '']) {
+      expect(() => ensureOwnDirectoryChain(tmp, [segment]), segment).toThrow(/segment/);
+    }
+    expect(fs.readdirSync(tmp)).toEqual([]);
+  });
+
+  // Windows drops trailing dots and spaces from a name when most programs open it, so such a
+  // name is one directory to this process and another to the compiler it starts.
+  it.skipIf(posix).each(['.. ', '...', 'name.', 'name ', 'a\\b'])('refuses a name Windows would read differently: %j', (segment) => {
+    expect(() => ensureOwnDirectoryChain(tmp, [segment])).toThrow(/segment/);
+    expect(fs.readdirSync(tmp)).toEqual([]);
+  });
+
+  it.skipIf(!posix)('takes a backslash as part of a name where it is one', () => {
+    expect(ensureOwnDirectoryChain(tmp, ['a\\b'])).toEqual({ dir: path.join(tmp, 'a\\b') });
   });
 });

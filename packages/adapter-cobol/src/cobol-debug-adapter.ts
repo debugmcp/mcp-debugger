@@ -5,7 +5,8 @@
  * the builder derives from cobc's generated C.
  *
  * Launch inputs: a `.cob`/`.cbl`/`.cobol` source (compiled on demand into
- * `.debug-mcp/cobol/<name>/<buildKey>/`), or a prebuilt executable (its
+ * `.debug-mcp/cobol/<environment>/<name>/<buildKey>/`, or this account's state
+ * directory when that cache is not its own), or a prebuilt executable (its
  * manifest is regenerated from `sources` by a translate-only `cobc -C`).
  * Attach: by PID (manifests from `manifestDirs`).
  *

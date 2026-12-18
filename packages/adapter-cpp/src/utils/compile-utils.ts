@@ -11,7 +11,7 @@ import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { ensureOwnDirectoryChain, privateStatePath, runVersionProbe, sanitizeStderrTail, type OwnershipOptions } from '@debugmcp/shared';
+import { ensureOwnDirectoryChain, privateStatePath, runVersionProbe, sanitizeStderrTail, stemForDerivedName, type OwnershipOptions } from '@debugmcp/shared';
 
 export type SourceDialect = 'c' | 'cpp';
 
@@ -47,6 +47,8 @@ interface ArtifactFileSystem {
   readdir(directoryPath: string): Promise<string[]>;
   rename(oldPath: string, newPath: string): Promise<unknown>;
   stat(filePath: string): Promise<{ mtimeMs: number }>;
+  /** Optional in a test double; the real one tells a plain file from a link or a directory. */
+  lstat?(filePath: string): Promise<{ isFile(): boolean }>;
   unlink(filePath: string): Promise<unknown>;
 }
 
@@ -55,6 +57,7 @@ const artifactFileSystem: ArtifactFileSystem = {
   readdir: (directoryPath) => fs.readdir(directoryPath),
   rename: (oldPath, newPath) => fs.rename(oldPath, newPath),
   stat: (filePath) => fs.stat(filePath),
+  lstat: (filePath) => fs.lstat(filePath),
   unlink: (filePath) => fs.unlink(filePath)
 };
 
@@ -138,7 +141,7 @@ async function captureVersionLine(command: string): Promise<string | null> {
  */
 export function getDefaultOutputPath(sourcePath: string, platform: NodeJS.Platform = process.platform): string {
   const dir = path.dirname(sourcePath);
-  const base = path.basename(sourcePath, path.extname(sourcePath));
+  const base = stemForDerivedName(sourcePath);
   const ext = platform === 'win32' ? '.exe' : '';
   return path.join(dir, '.debug-mcp', `${base}${ext}`);
 }
@@ -216,6 +219,10 @@ async function findNewestCompiledOutput(
   const existing: Array<{ filePath: string; mtimeMs: number }> = [];
   for (const filePath of candidates) {
     try {
+      // Only a plain file is a build of ours: a link or a directory under that name is not run.
+      if (fileSystem.lstat && !(await fileSystem.lstat(filePath)).isFile()) {
+        continue;
+      }
       existing.push({ filePath, mtimeMs: (await fileSystem.stat(filePath)).mtimeMs });
     } catch {
       // The candidate disappeared between readdir and stat.
@@ -384,9 +391,14 @@ async function buildRecordMatches(
 }
 
 async function writeBuildRecord(outputPath: string, record: BuildRecord, logger?: CompileLogger): Promise<void> {
+  const target = buildRecordPath(outputPath);
+  const temporary = `${target}.${process.pid}.${++managedArtifactSequence}.tmp`;
   try {
-    await fs.writeFile(buildRecordPath(outputPath), JSON.stringify(record, null, 2));
+    // Renamed into place, so a link at the record's name is replaced and not written through.
+    await fs.writeFile(temporary, JSON.stringify(record, null, 2), { flag: 'wx' });
+    await fs.rename(temporary, target);
   } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
     // A record that cannot be written costs one rebuild next time, nothing more.
     logger?.warn?.(
       `[compile-utils] Could not write the build record for ${outputPath}: ${error instanceof Error ? error.message : String(error)}`

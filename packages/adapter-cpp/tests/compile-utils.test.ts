@@ -296,6 +296,15 @@ describe('compile-utils', () => {
         path.join('/tmp', '.debug-mcp', 'x')
       );
     });
+
+    // `path.basename('...cpp', '.cpp')` is `..`: the output would be the source directory itself.
+    it.each(['..cpp', '...cpp', '....c', 'name..cpp', 'name .cpp'])('never names the output outside .debug-mcp: %s', (file) => {
+      for (const platform of ['linux', 'win32'] as const) {
+        const out = getDefaultOutputPath(path.join('/work', file), platform);
+        expect(path.dirname(out)).toBe(path.join('/work', '.debug-mcp'));
+        expect(path.basename(out)).toBe(platform === 'win32' ? 'program.exe' : 'program');
+      }
+    });
   });
 
   describe('needsRecompile (real files)', () => {
@@ -444,6 +453,38 @@ describe('compile-utils', () => {
 
     afterEach(async () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('does not reuse something at the output path that is not a plain file', async () => {
+      // A directory (or a link to one) where the binary would be, with a record that matches.
+      await fs.mkdir(outputPath);
+      await fs.writeFile(`${outputPath}.build.json`, JSON.stringify({ version: 1, platform: 'win32', arch: process.arch, container: false, sourcePath }));
+      const compile = vi.fn(async ({ outputPath: stagedPath }: { outputPath: string }) => {
+        await fs.writeFile(stagedPath, 'new binary');
+        return { success: true, binaryPath: stagedPath };
+      });
+
+      const result = await prepareSourceBinary({ sourcePath, outputPath, platform: 'win32', container: false, compile });
+
+      expect(compile).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ success: true, compiled: true });
+      expect(result.binaryPath).not.toBe(outputPath);
+      expect((await fs.lstat(result.binaryPath ?? '')).isFile()).toBe(true);
+    });
+
+    it.skipIf(process.platform === 'win32')('replaces a link at the build record instead of writing through it', async () => {
+      const victim = path.join(tmpDir, 'victim.txt');
+      await fs.writeFile(victim, 'untouched');
+      await fs.symlink(victim, `${outputPath}.build.json`);
+      const compile = vi.fn(async ({ outputPath: stagedPath }: { outputPath: string }) => {
+        await fs.writeFile(stagedPath, 'binary');
+        return { success: true, binaryPath: stagedPath };
+      });
+
+      await prepareSourceBinary({ sourcePath, outputPath, platform: 'linux', container: false, compile });
+
+      expect(await fs.readFile(victim, 'utf8')).toBe('untouched');
+      expect((await fs.lstat(`${outputPath}.build.json`)).isFile()).toBe(true);
     });
 
     it('compiles to staging before replacing the deterministic output', async () => {

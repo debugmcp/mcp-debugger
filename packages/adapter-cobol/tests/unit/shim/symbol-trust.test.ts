@@ -37,6 +37,16 @@ describe('addressExpression', () => {
     expect(addressExpression(item(symbol))).toBeUndefined();
   });
 
+  it('builds nothing, and does not throw, when the item has no storage at all', () => {
+    expect(addressExpression({ storage: null, offset: 0 } as unknown as CobolDataItem)).toBeUndefined();
+    expect(addressExpression({ offset: 0 } as unknown as CobolDataItem)).toBeUndefined();
+  });
+
+  it('builds nothing from a symbol longer than any identifier the compiler writes', () => {
+    expect(addressExpression(item(`b_${'8'.repeat(300)}`))).toBeUndefined();
+    expect(addressExpression(item(`b_${'8'.repeat(100)}`))).toBeDefined();
+  });
+
   it.each(['16', -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2, null])('builds nothing from an offset that is not a whole number from 0 up: %j', (offset) => {
     expect(addressExpression(item('b_8', offset))).toBeUndefined();
   });

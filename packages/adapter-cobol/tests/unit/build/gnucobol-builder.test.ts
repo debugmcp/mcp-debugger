@@ -1046,10 +1046,14 @@ describe('GnuCobolBuilder', () => {
         expect(fs.readdirSync(tmp).sort()).toEqual(['src']);
       });
 
-      it('calls the output "program" when the file name leaves no stem', () => {
+      it.each(['..cob', '...cob', '....cob', 'name..cob', 'name .cob', '--help.cob', '-c.cob'])('calls the output "program" when the file name leaves no usable stem: %s', (file) => {
         const builder = makeBuilder(fakeSpawn());
-        expect(builder.outputName({ program: path.join(srcDir, '...cob'), mode: 'executable' })).toBe('program');
-        expect(builder.outputName({ program: path.join(srcDir, '..cob'), mode: 'executable' })).toBe('program');
+        expect(builder.outputName({ program: path.join(srcDir, file), mode: 'executable' })).toBe('program');
+        expect(builder.outputName({ program: path.join(srcDir, file), mode: 'module' })).toBe('program');
+      });
+
+      it('keeps an ordinary file stem as it is, spaces and all', () => {
+        expect(makeBuilder(fakeSpawn()).outputName({ program: path.join(srcDir, 'my prog.v2.cob'), mode: 'executable' })).toBe('my prog.v2');
       });
     });
 
@@ -1088,6 +1092,17 @@ describe('GnuCobolBuilder', () => {
         fs.symlinkSync(elsewhere, path.join(beside(), 'cobol', ENV), 'junction');
 
         expectFallback(await build());
+        expect(fs.readdirSync(elsewhere)).toEqual([]);
+      });
+
+      it('judges a root the caller names like its own: a link is not used', async () => {
+        const elsewhere = path.join(tmp, 'elsewhere');
+        fs.mkdirSync(elsewhere);
+        const named = path.join(tmp, 'named-root');
+        fs.symlinkSync(elsewhere, named, 'junction');
+
+        expectFallback(await makeBuilder(fakeSpawn(), { statePath }).build({ program, mode: 'executable', artifactRoot: named }));
+
         expect(fs.readdirSync(elsewhere)).toEqual([]);
       });
 
@@ -1204,6 +1219,52 @@ describe('GnuCobolBuilder', () => {
         await expectRebuilt(spawn, planted);
       });
 
+      it('uses its own path for what it reuses, whatever spelling the cache recorded', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir } = await builtOnce(spawn);
+        fs.mkdirSync(path.join(artifactDir, 'sub'));
+        editIndex(artifactDir, (index) => {
+          index.binary = `${artifactDir}${path.sep}sub${path.sep}..${path.sep}hello`;
+          index.manifests = index.manifests.map((file) => path.relative(process.cwd(), file));
+        });
+
+        const second = await makeBuilder(spawn).build(exeRequest());
+
+        expect(second.compiled).toBe(false);
+        expect(second.binaryPath).toBe(path.join(artifactDir, 'hello'));
+        expect(second.manifestPaths).toEqual([path.join(artifactDir, `hello${MANIFEST_SUFFIX}`)]);
+      });
+
+      it.each([
+        ['a build key that is not one', (index: ManifestIndex) => { index.buildKey = '../../not-a-build-key'; }],
+        ['another build mode', (index: ManifestIndex) => { index.mode = 'module'; }],
+        ['copybooks that are not a list', (index: ManifestIndex) => { (index as { copybooks: unknown }).copybooks = 'x'; }],
+      ])('is not believed when it records %s', async (_name, edit) => {
+        const spawn = fakeSpawn();
+        const { artifactDir } = await builtOnce(spawn);
+        editIndex(artifactDir, edit);
+        const second = await makeBuilder(spawn).build(exeRequest());
+        expect(second.compiled).toBe(true);
+        expect(second.buildKey).toMatch(/^[0-9a-f]{12}$/);
+      });
+
+      it.each(['null', '{corrupt', '[]', '{"schemaVersion":2,"programs":[],"sources":[]}'])('is not believed when a symbol file holds %s', async (text) => {
+        const spawn = fakeSpawn();
+        const { first } = await builtOnce(spawn);
+        fs.writeFileSync(first.manifestPaths[0], text);
+        const second = await makeBuilder(spawn).build(exeRequest());
+        expect(second.compiled).toBe(true);
+        expect(second.manifests).toEqual([cannedManifest(program, undefined)]);
+      });
+
+      it('still builds, forced or not, when the index lists a directory as a copybook', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir } = await builtOnce(spawn);
+        editIndex(artifactDir, (index) => { index.copybooks = [tmp, path.join(tmp, 'missing.cpy')]; });
+        await expect(makeBuilder(spawn).build(exeRequest())).resolves.toMatchObject({ success: true });
+        await expect(makeBuilder(spawn).build(exeRequest({ forceRebuild: true }))).resolves.toMatchObject({ success: true, compiled: true });
+      });
+
       it('is not believed when its binary is a link', async (ctx) => {
         const spawn = fakeSpawn();
         const { artifactDir } = await builtOnce(spawn);
@@ -1262,9 +1323,17 @@ describe('GnuCobolBuilder', () => {
         expect(fs.lstatSync(path.join(programRoot, LATEST_POINTER_NAME)).isFile()).toBe(true);
       });
 
-      it('leaves no temporary files behind', async () => {
+      it('leaves no temporary files behind, also when a write cannot be finished', async () => {
         const { artifactDir, programRoot } = await builtOnce(fakeSpawn());
         expect([...fs.readdirSync(artifactDir), ...fs.readdirSync(programRoot)].filter((name) => name.endsWith('.tmp'))).toEqual([]);
+
+        // A directory where latest.json goes: the rename fails, the build is still good.
+        fs.rmSync(path.join(programRoot, LATEST_POINTER_NAME));
+        fs.mkdirSync(path.join(programRoot, LATEST_POINTER_NAME));
+        const again = await makeBuilder(fakeSpawn()).build(exeRequest({ forceRebuild: true }));
+        expect(again.success).toBe(true);
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/Cannot write .*latest\.json/));
+        expect(fs.readdirSync(programRoot).filter((name) => name.endsWith('.tmp'))).toEqual([]);
       });
     });
   });

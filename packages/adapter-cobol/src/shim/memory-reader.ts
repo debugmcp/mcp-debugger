@@ -37,7 +37,8 @@ interface ReadMemoryBody {
  * builder writes: text from a symbol file never reaches the engine in any other shape.
  */
 export function addressExpression(root: CobolDataItem): string | undefined {
-  const { symbol, kind } = root.storage;
+  const symbol: unknown = root.storage?.symbol;
+  const kind = root.storage?.kind;
   if (!isStorageSymbol(symbol) || !isByteOffset(root.offset)) {
     return undefined;
   }
