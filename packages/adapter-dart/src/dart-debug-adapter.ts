@@ -196,7 +196,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
       flutterRoot: tc.flutterRoot,
       flutterToolArgs: this.dependencies.environment.get('FLUTTER_TOOL_ARGS'),
     });
-    const bridge = this.hooks.bridgePath ?? resolveBridgePath(path.dirname(fileURLToPath(import.meta.url)), process.cwd(), (p) => fs.existsSync(p));
+    const bridge = this.hooks.bridgePath ?? resolveBridgePath(path.dirname(fileURLToPath(import.meta.url)), (p) => fs.existsSync(p));
     const cwd = typeof launch.cwd === 'string' ? launch.cwd : undefined;
     const args = [bridge, '--port', String(config.adapterPort), '--host', config.adapterHost, ...(cwd ? ['--cwd', cwd] : []), '--', dap.command, ...dap.args];
     const inherited = this.dependencies.environment.getAll() as Record<string, string | undefined>;

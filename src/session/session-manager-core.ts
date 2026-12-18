@@ -525,12 +525,15 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     this.fileSystem.ensureDirSync(this.logDirBase);
     this.logger.info(`[SessionManager] Initialized. Session logs will be stored in: ${this.logDirBase}`);
-    if (!config.logDirBase) {
-      // The usual state directory was not this account's own: say which one is used and why.
+    // The adapters' caches and helpers live in the state directory whatever the log directory
+    // is: when it is not in its usual place, say which one is used and why.
+    try {
       const notice = privateStateNotice();
       if (notice) {
         this.logger.warn(`[SessionManager] ${notice}`);
       }
+    } catch {
+      // No state directory to be had: each user of it reports that when it needs one.
     }
   }
 

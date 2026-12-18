@@ -36,9 +36,10 @@ describe('the default session log directory', () => {
       const dependencies = createMockDependencies();
       new SessionManager({}, dependencies);
       expect(dependencies.logger.warn).toHaveBeenCalledWith(expect.stringContaining('debug-mcp-server-1000'));
+      // The adapters' caches and helpers live there whatever the log directory is.
       const named = createMockDependencies();
       new SessionManager({ logDirBase: path.join(os.tmpdir(), 'named-by-the-caller') }, named);
-      expect(named.logger.warn).not.toHaveBeenCalled();
+      expect(named.logger.warn).toHaveBeenCalledWith(expect.stringContaining('debug-mcp-server-1000'));
     } finally {
       state.notice = undefined;
     }

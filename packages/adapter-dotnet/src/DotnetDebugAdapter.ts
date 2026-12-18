@@ -311,7 +311,7 @@ export class DotnetDebugAdapter extends EventEmitter implements IDebugAdapter {
     // The walk is a pure list (utils/bridge-path.ts) so the layouts are pinned
     // by a unit test and a source checkout finds its own dist from any cwd
     // (issue #743).
-    const possiblePaths = bridgePathCandidates(__dirname, process.cwd());
+    const possiblePaths = bridgePathCandidates(__dirname);
 
     const bridgePath = possiblePaths.find(p => fs.existsSync(p));
 

@@ -22,7 +22,7 @@ import { spawnCobc } from './cobc-spawn.js';
 import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ensureOwnDirectoryChain, privateStatePath, sanitizeStderrTail, stemForDerivedName, whyNotOwnDirectory, type OwnDirectoryChain } from '@debugmcp/shared';
+import { ensureOwnDirectoryChain, isWindowsDeviceName, privateStatePath, sanitizeStderrTail, stemForDerivedName, whyNotOwnDirectory, type OwnDirectoryChain } from '@debugmcp/shared';
 import { parseGeneratedC } from '../manifest/index.js';
 import type { CobolManifest } from '../manifest/schema.js';
 import { computeBuildKey, hashFileContents } from './build-key.js';
@@ -260,7 +260,7 @@ export function isSafeContentName(name: unknown): name is string {
   return typeof name === 'string'
     && /^[A-Za-z0-9_$@][A-Za-z0-9_$.@-]{0,63}$/.test(name)
     && !name.endsWith('.')
-    && !/^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\.|$)/i.test(name);
+    && !isWindowsDeviceName(name);
 }
 
 /** The 12-hex build key (see build-key.ts). */
@@ -525,6 +525,10 @@ export class GnuCobolBuilder {
     return { artifactDir, index: { ...(index as ManifestIndex), binary, manifests, copybooks } };
   }
 
+  private refusedNameDiagnostic(refused: string, name: string): string {
+    return `The source declares PROGRAM-ID ${refused}, which cannot be a file name; the module stays ${name}${moduleExtension(this.platform)} and a dynamic CALL "${refused}" will not find it.`;
+  }
+
   async build(request: CobolBuildRequest): Promise<CobolBuildResult> {
     const sources = this.resolveSources(request);
     const { name, scanned, refused } = this.namesFor(request);
@@ -570,7 +574,8 @@ export class GnuCobolBuilder {
         manifests,
         buildKey: previousIndex.buildKey,
         compiled: false,
-        diagnostics: [],
+        // What the caller has to know about the name holds for a reused build too.
+        diagnostics: refused !== undefined ? [this.refusedNameDiagnostic(refused, name)] : [],
         argv: reusedArgs
       };
     }
@@ -688,7 +693,7 @@ export class GnuCobolBuilder {
         }
       } else if (scanned === undefined && declaredName === undefined) {
         diagnostics.push(refused !== undefined
-          ? `The source declares PROGRAM-ID ${refused}, which cannot be a file name; the module stays ${name}${moduleExtension(this.platform)} and a dynamic CALL "${refused}" will not find it.`
+          ? this.refusedNameDiagnostic(refused, name)
           : `No PROGRAM-ID found in ${request.program}; the module is named ${name} after the file, and a dynamic CALL must use that exact name.`);
       }
     }

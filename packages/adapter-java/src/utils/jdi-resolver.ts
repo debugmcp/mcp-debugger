@@ -47,8 +47,7 @@ export function resolveJdiBridgeClassDir(): string | null {
     // Bundled npx CLI: every module shares dist/ as __dirname, and the bridge
     // is copied to dist/packages/adapter-java/java by bundle-cli.js (#354)
     path.resolve(__dirname, 'packages', 'adapter-java', 'java', 'out'),
-    // Fallback: workspace-relative from CWD
-    path.resolve(process.cwd(), 'packages', 'adapter-java', 'java', 'out'),
+    // Never the working directory: the bridge is run, and that directory may not be ours.
   ];
 
   // Check environment variable override
@@ -81,7 +80,6 @@ function resolveJdiBridgeSourceDir(): string | null {
     path.resolve(__dirname, '..', '..', '..', '..', 'packages', 'adapter-java', 'java'),
     // Bundled npx CLI layout (see resolveJdiBridgeClassDir)
     path.resolve(__dirname, 'packages', 'adapter-java', 'java'),
-    path.resolve(process.cwd(), 'packages', 'adapter-java', 'java'),
   ];
 
   for (const candidate of candidatePaths) {

@@ -10,22 +10,28 @@ import { bridgePathCandidates, resolveBridgePath } from '../../src/utils/bridge-
 const here = 'C:\\repo\\packages\\adapter-dart\\dist';
 
 describe('bridgePathCandidates', () => {
-  it('starts with the package dist, then the npx bundle, the monorepo, the cwd, then /app', () => {
-    const c = bridgePathCandidates(here, 'C:\\work');
+  it('starts with the package dist, then the npx bundle, the monorepo, then /app', () => {
+    const c = bridgePathCandidates(here);
     expect(c[0]).toBe(path.join(here, 'bridge', 'dap-stdio-bridge.js'));
     expect(c[1]).toBe(path.join(here, 'packages', 'adapter-dart', 'dist', 'bridge', 'dap-stdio-bridge.js'));
-    expect(c).toContain(path.join('C:\\work', 'packages', 'adapter-dart', 'dist', 'bridge', 'dap-stdio-bridge.js'));
     expect(c.some((p) => p.startsWith('/app/'))).toBe(true);
+  });
+
+  // The bridge is run by node: it is never looked for under the working directory, which
+  // another account may be able to write into and a cloned repository can fill.
+  it('names nothing under the working directory', () => {
+    const underCwd = path.join(process.cwd(), 'packages', 'adapter-dart', 'dist', 'bridge', 'dap-stdio-bridge.js');
+    expect(bridgePathCandidates(here)).not.toContain(underCwd);
   });
 });
 
 describe('resolveBridgePath', () => {
   it('returns the first candidate that exists', () => {
-    const want = path.join('C:\\work', 'packages', 'adapter-dart', 'dist', 'bridge', 'dap-stdio-bridge.js');
-    expect(resolveBridgePath(here, 'C:\\work', (p) => p === want)).toBe(want);
+    const want = path.join(here, 'packages', 'adapter-dart', 'dist', 'bridge', 'dap-stdio-bridge.js');
+    expect(resolveBridgePath(here, (p) => p === want)).toBe(want);
   });
 
   it('throws naming the build command when none exists', () => {
-    expect(() => resolveBridgePath(here, 'C:\\work', () => false)).toThrow(/adapter-dart.*build|dap-stdio-bridge/);
+    expect(() => resolveBridgePath(here, () => false)).toThrow(/adapter-dart.*build|dap-stdio-bridge/);
   });
 });

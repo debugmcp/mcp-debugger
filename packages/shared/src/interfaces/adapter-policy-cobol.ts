@@ -78,7 +78,7 @@ const ADAPTER_BUILD_SEGMENT = /[\\/]\.debug-mcp[\\/]cobol[\\/]/;
  * account's state directory instead: `<state dir>/cobol/<hash of the program path>/<name>/<buildKey>/`
  * (`ensureProgramRoot` in the builder, `privateStatePath` for where that directory can be).
  */
-const STATE_DIR_BUILD_SEGMENT = /[\\/]debug-mcp-server[^\\/]*[\\/]cobol[\\/][0-9a-f]{12}[\\/]/;
+const STATE_DIR_BUILD_SEGMENT = /[\\/](?:debug-mcp-server[^\\/]*|mcp-debugger)[\\/]cobol[\\/][0-9a-f]{12}[\\/]/;
 
 /** Whether the launch runs an executable the adapter built (and keyed by content) this launch. */
 function runsAdapterBuild(info: GeneratedFileContext): boolean {

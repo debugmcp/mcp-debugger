@@ -11,10 +11,12 @@
  *   and Windows, where it is per user. Where the temp directory is shared it is under the home
  *   directory (`$XDG_STATE_HOME/mcp-debugger`, by default `~/.local/state/mcp-debugger`). A
  *   fresh random directory in the temp directory is the last resort.
- * - A directory in a shared place, such as a build cache next to a source, is used only when it
- *   is a real directory (not a link), this account owns it, and not everyone can write into it.
- *   It may be group-writable: whoever shares that group can already edit the source that is
- *   built and run.
+ * - A directory is this account's own when it is a real directory (not a link), this account
+ *   owns it, not everyone can write into it, and no group can either, except the account's
+ *   own group: the one whose id is the account's id, which is what a user-private group is
+ *   (a umask of 002 makes a user's own directories writable by it). One rule, used for the
+ *   state directory, for the home directory it sits in, and for a build cache next to a source.
+ * - A directory this code creates is made with mode 0700, whatever the umask.
  *
  * Everything the server and the adapters keep outside the project goes through
  * `privateStatePath()`; no other code names a temp path, and nothing gets the bare directory
@@ -30,8 +32,8 @@ export interface OwnershipOptions {
   /** The account to compare owners with; this process's by default. */
   uid?: number;
   platform?: NodeJS.Platform;
-  /** Also refuse a directory the group can write into. */
-  exclusive?: boolean;
+  /** The one group that may write into the directory; by default the group whose id is `uid`. */
+  ownGroup?: number;
   /**
    * Owners and modes mean nothing here (a host folder mounted into a container reports every
    * directory as someone else's and open to all): check only that it is a real directory.
@@ -52,7 +54,10 @@ export function whyNotOwnDirectory(dir: string, options: OwnershipOptions = {}):
   if (options.ownerUnknown || (options.platform ?? process.platform) === 'win32') return undefined;
   const uid = options.uid ?? process.getuid?.();
   if (uid !== undefined && stat.uid !== uid) return `it belongs to another account (uid ${stat.uid})`;
-  if (stat.mode & (options.exclusive ? 0o022 : 0o002)) return 'other accounts can write into it';
+  if (stat.mode & 0o002) return 'other accounts can write into it';
+  if (stat.mode & 0o020 && stat.gid !== (options.ownGroup ?? uid)) {
+    return `a group other than this account's own can write into it (gid ${stat.gid})`;
+  }
   return undefined;
 }
 
@@ -99,7 +104,7 @@ export function ensureOwnDirectoryChain(base: string, segments: readonly string[
     assertSingleName(segment, options.platform ?? process.platform);
     dir = path.join(dir, segment);
     try {
-      fs.mkdirSync(dir, options.mode === undefined ? undefined : { mode: options.mode });
+      fs.mkdirSync(dir, { mode: options.mode ?? 0o700 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
         return { refused: `${dir} cannot be created (${error instanceof Error ? error.message : String(error)})` };
@@ -143,6 +148,24 @@ interface ChosenStateDir {
   notice?: string;
 }
 
+/**
+ * The home directory as a place to build on: resolved first, since a home directory may
+ * itself be a link (to another disk, say), and then judged like any other directory.
+ */
+function ownHome(home: string, ownership: OwnershipOptions): OwnDirectoryChain {
+  if (!home || !path.isAbsolute(home)) {
+    return { refused: 'no home directory' };
+  }
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(home);
+  } catch {
+    return { refused: `the home directory ${home} does not exist` };
+  }
+  const reason = whyNotOwnDirectory(resolved, ownership);
+  return reason === undefined ? { dir: resolved } : { refused: `the home directory ${resolved} is not used: ${reason}` };
+}
+
 /** Why a location was not used, joined for the notice. */
 const reasons = (refusals: readonly string[]): string => refusals.join('; ');
 
@@ -168,20 +191,19 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
   };
   try {
     // TMPDIR may name a directory nobody has made yet; earlier versions made it on the way.
-    fs.mkdirSync(tmp, { recursive: true });
+    fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
   } catch {
     // The attempts below report what is wrong with it.
   }
 
-  const tmpIsOurs = whyNotOwnDirectory(tmp, { uid, platform, exclusive: true }) === undefined;
+  const tmpIsOurs = whyNotOwnDirectory(tmp, { uid, platform }) === undefined;
   if (tmpIsOurs) {
-    const inTmp = settle(ensureOwnDirectoryChain(tmp, [STATE_DIR_NAME], { uid, platform, mode: 0o700 }));
+    const inTmp = settle(ensureOwnDirectoryChain(tmp, [STATE_DIR_NAME], { uid, platform }));
     if (inTmp) {
       return inTmp;
     }
   } else if (platform !== 'win32') {
     const xdg = options.xdgStateHome ?? process.env.XDG_STATE_HOME;
-    const home = options.home ?? os.homedir();
     let stateHome: OwnDirectoryChain;
     if (xdg !== undefined && path.isAbsolute(xdg)) {
       // The user's own choice of place: made as asked, and judged like the rest.
@@ -193,12 +215,15 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
       const reason = whyNotOwnDirectory(xdg, { uid, platform });
       stateHome = reason === undefined ? { dir: xdg } : { refused: `${xdg} is not used: ${reason}` };
     } else {
-      stateHome = home && path.isAbsolute(home) ? ensureOwnDirectoryChain(home, ['.local', 'state'], { uid, platform }) : { refused: 'no home directory' };
+      stateHome = ownHome(options.home ?? os.homedir(), { uid, platform });
+      if ('dir' in stateHome) {
+        stateHome = ensureOwnDirectoryChain(stateHome.dir, ['.local', 'state'], { uid, platform });
+      }
     }
     if ('refused' in stateHome) {
       refusals.push(stateHome.refused);
     } else {
-      const inHome = settle(ensureOwnDirectoryChain(stateHome.dir, [HOME_STATE_DIR_NAME], { uid, platform, exclusive: true, mode: 0o700 }));
+      const inHome = settle(ensureOwnDirectoryChain(stateHome.dir, [HOME_STATE_DIR_NAME], { uid, platform }));
       if (inHome) {
         return inHome;
       }
@@ -212,7 +237,7 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
     // Just made by this process, so ours and closed. A file system that says otherwise does not
     // report owners; only then are owner and mode left out of the later checks, for this
     // directory and what is created inside it, and the identity below is what holds.
-    verified: whyNotOwnDirectory(fresh, { uid, platform, exclusive: true }) === undefined,
+    verified: whyNotOwnDirectory(fresh, { uid, platform }) === undefined,
     identity: { dev: made.dev, ino: made.ino },
     notice: `${reasons(refusals)}. Using ${fresh} for this process only.`
   };
@@ -231,7 +256,7 @@ export function createPrivateState(options: PrivateStateDirOptions = {}): Privat
   let chosen: ChosenStateDir | undefined;
   const ownership = (state: ChosenStateDir): OwnershipOptions => ({ uid: options.uid, platform: options.platform, ownerUnknown: !state.verified });
   const stillOurs = (state: ChosenStateDir): boolean => {
-    if (whyNotOwnDirectory(state.dir, { ...ownership(state), exclusive: true }) !== undefined) {
+    if (whyNotOwnDirectory(state.dir, ownership(state)) !== undefined) {
       return false;
     }
     if (state.identity === undefined) {
@@ -254,7 +279,7 @@ export function createPrivateState(options: PrivateStateDirOptions = {}): Privat
     dir: () => current().dir,
     path: (...segments) => {
       const state = current();
-      const chain = ensureOwnDirectoryChain(state.dir, segments, { ...ownership(state), mode: 0o700 });
+      const chain = ensureOwnDirectoryChain(state.dir, segments, ownership(state));
       if ('refused' in chain) {
         throw new Error(chain.refused);
       }

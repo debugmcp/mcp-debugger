@@ -1021,6 +1021,17 @@ describe('GnuCobolBuilder', () => {
         expect(fs.readdirSync(path.join(artifactRoot, ENV))).toEqual(['hello-module']);
       });
 
+      it('says so again when the build is reused, not only when it is made', async () => {
+        moduleSource('"a/b"');
+        const spawn = fakeSpawn();
+        const first = await makeBuilder(spawn).build(exeRequest({ mode: 'module' }));
+        const second = await makeBuilder(spawn).build(exeRequest({ mode: 'module' }));
+        expect(spawn.calls).toHaveLength(1);
+        expect(second.compiled).toBe(false);
+        expect(second.diagnostics).toEqual(first.diagnostics);
+        expect(second.diagnostics.join('\n')).toMatch(/cannot be a file name/);
+      });
+
       it('is not used for the rename after the build either', async () => {
         fs.writeFileSync(program, '       IDENTIFICATION DIVISION.\n');
         vi.mocked(parseGeneratedC).mockImplementation(() => ({
@@ -1326,6 +1337,18 @@ describe('GnuCobolBuilder', () => {
         editIndex(artifactDir, (index) => { index.copybooks = [tmp, path.join(tmp, 'missing.cpy')]; });
         await expect(makeBuilder(spawn).build(exeRequest())).resolves.toMatchObject({ success: true });
         await expect(makeBuilder(spawn).build(exeRequest({ forceRebuild: true }))).resolves.toMatchObject({ success: true, compiled: true });
+      });
+
+      it('is not believed when a symbol file is a link', async (ctx) => {
+        const spawn = fakeSpawn();
+        const { first } = await builtOnce(spawn);
+        const elsewhere = path.join(tmp, `elsewhere${MANIFEST_SUFFIX}`);
+        fs.writeFileSync(elsewhere, JSON.stringify(cannedManifest(program, undefined)));
+        fs.rmSync(first.manifestPaths[0]);
+        linkOrSkip(ctx, elsewhere, first.manifestPaths[0], 'file');
+
+        const second = await makeBuilder(spawn).build(exeRequest());
+        expect(second.compiled).toBe(true);
       });
 
       it('is not believed when its binary is a link', async (ctx) => {

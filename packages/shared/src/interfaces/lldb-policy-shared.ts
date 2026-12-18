@@ -599,7 +599,7 @@ export function matchesLldbAdapterCommand(adapterCommand: { command: string; arg
 export function buildLldbSpawnConfig(
   payload: AdapterSpawnPayload,
   platform: NodeJS.Platform = process.platform,
-  arch: NodeJS.Architecture = process.arch
+  _arch: NodeJS.Architecture = process.arch
 ): AdapterSpawnConfig {
   const forwardStdio = platform === 'win32' ? { adapterOutlivesDebuggee: true } : undefined;
 
@@ -617,29 +617,17 @@ export function buildLldbSpawnConfig(
     };
   }
 
-  // Otherwise, use the vendored CodeLLDB
-  let platformDir = '';
-  if (platform === 'win32') {
-    platformDir = arch === 'arm64' ? 'win32-arm64' : 'win32-x64';
-  } else if (platform === 'darwin') {
-    platformDir = arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64';
-  } else if (platform === 'linux') {
-    platformDir = arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
-  } else {
+  // Otherwise, the CodeLLDB the adapter resolved
+  if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
     throw new Error(`Unsupported platform: ${platform}`);
   }
 
-  const codelldbPath = payload.executablePath ||
-    path.resolve(
-      process.cwd(),
-      'packages',
-      'codelldb-common',
-      'vendor',
-      'codelldb',
-      platformDir,
-      'adapter',
-      `codelldb${platform === 'win32' ? '.exe' : ''}`
-    );
+  // The adapter resolves CodeLLDB and hands the path in. There is no fallback to a path under
+  // the working directory: that directory may not be ours, and what is found is run.
+  const codelldbPath = payload.executablePath;
+  if (!codelldbPath) {
+    throw new Error('CodeLLDB executable path was not resolved for this launch');
+  }
 
   // CodeLLDB is spawned with TCP port for DAP communication
   return {

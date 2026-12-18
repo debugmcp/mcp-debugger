@@ -213,9 +213,10 @@ export const RUBY_SYNC_HELPER_CONTENT = '$stdout.sync = true\n$stderr.sync = tru
 export const RUBY_SYNC_HELPER_FILENAME = 'mcp_stdout_sync.rb';
 
 /**
- * Materialize the stdout-sync prelude in `dir` (the session log dir — a path
- * the server owns; never a shared world-writable location, since this file is
- * `require`d into the debuggee). Idempotent: rewrites only on content
+ * Materialize the stdout-sync prelude in `dir`: the adapter passes a directory
+ * inside this account's private state directory, never the session log
+ * directory (whose place `--log-file` chooses), since this file is `require`d
+ * into the debuggee. Idempotent: rewrites only on content
  * mismatch. Returns null on any failure so the launch degrades to exit-only
  * output flushing instead of failing.
  */

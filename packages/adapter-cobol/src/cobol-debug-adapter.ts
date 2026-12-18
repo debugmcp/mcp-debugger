@@ -482,7 +482,6 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
       path.resolve(__dirname, 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
       // Monorepo source tree fallback
       path.resolve(__dirname, '..', '..', '..', '..', 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
-      path.resolve(process.cwd(), 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
       // Container builds
       `/app/packages/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`,
       `/app/node_modules/@debugmcp/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`
