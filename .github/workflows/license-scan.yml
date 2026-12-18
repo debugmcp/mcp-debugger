@@ -92,9 +92,17 @@ jobs:
       - name: Fetch GitHub's dependency graph for the repository
         env:
           GH_TOKEN: ${{ github.token }}
-        # Every lockfile and manifest on the default branch, for every platform. Without it
-        # the scan still covers the installed tree, and says which sources it had.
-        run: gh api "repos/${{ github.repository }}/dependency-graph/sbom" > license-scan/sbom.json || rm -f license-scan/sbom.json
+        # Every lockfile and manifest on the default branch, for every platform, with the
+        # license GitHub concluded for each package. The scan needs it: without it a package
+        # would be judged on its own word alone, so the script stops (exit 2) when it is missing.
+        run: |
+          for attempt in 1 2 3; do
+            if gh api "repos/${{ github.repository }}/dependency-graph/sbom" > license-scan/sbom.json; then exit 0; fi
+            rm -f license-scan/sbom.json
+            sleep 20
+          done
+          echo "::error::GitHub's dependency graph could not be fetched; the license scan cannot be done without it."
+          exit 1
       - name: Scan
         run: >
           node scripts/license-scan/baseline.mjs

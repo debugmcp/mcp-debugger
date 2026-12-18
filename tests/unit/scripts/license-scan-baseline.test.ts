@@ -4,9 +4,10 @@
  * plainly on the allow list.
  *
  * The rule under test, for a runtime dependency: it passes when the policy file names it, or
- * when it has at least one license observation (the `license` string of its installed
- * package.json; GitHub's conclusion for it) and every observation it has is, as a whole
- * string, an entry of the allow list. Nothing is parsed on the way to a pass.
+ * when it has at least one license observation (the `license` string of every installed copy
+ * of it; every conclusion GitHub has for it) and every observation it has is, as a whole
+ * string, an entry of the allow list. Nothing is parsed on the way to a pass, and nothing
+ * observed is replaced by something observed later.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -27,7 +28,7 @@ const sbomPackage = (purl: string, name: string, version: string, concluded?: st
   name, versionInfo: version, licenseConcluded: concluded, licenseDeclared: declared, externalRefs: [{ referenceType: 'purl', referenceLocator: purl }],
 });
 /** GitHub's entry for an npm package. */
-const github = (name: string, version: string, concluded?: string, declared?: string) => sbomPackage(`pkg:npm/${name.replace('@', '%40')}@${version}`, name, version, concluded, declared);
+const github = (name: string, version: string, concluded?: string, declared?: string) => sbomPackage(`pkg:npm/${encodeURIComponent(name).replace(/%2F/g, '/')}@${version}`, name, version, concluded, declared);
 
 interface Fixture {
   name: string;
@@ -47,7 +48,7 @@ const storeDir = (fixture: Fixture) => path.join(dir, 'node_modules', '.pnpm', `
 
 interface Flagged { name: string; version: string; kind: string; runtime: boolean; why?: string }
 
-function scan(input: { packages?: Fixture[]; sbom?: object[]; policy?: string; prodList?: unknown; policyText?: string }) {
+function scan(input: { packages?: Fixture[]; sbom?: object[]; policy?: string; prodList?: unknown; policyText?: string; sbomFile?: unknown | false }) {
   const write = (name: string, value: unknown) => { const file = path.join(dir, name); fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)); return file; };
   for (const fixture of input.packages ?? []) {
     if (fixture.installed === false) continue;
@@ -60,7 +61,8 @@ function scan(input: { packages?: Fixture[]; sbom?: object[]; policy?: string; p
   const prodList = input.prodList ?? [{ name: 'root', dependencies: listed(true), optionalDependencies: listed('optional') }];
   const policy = input.policyText === undefined ? input.policy ?? POLICY : write('policy.yml', input.policyText);
   const args = [SCRIPT, '--policy', policy, '--out', path.join(dir, 'out'), '--online', 'false', '--node-modules', path.join(dir, 'node_modules'), '--prod-list', write('prod-list.json', prodList)];
-  if (input.sbom) args.push('--sbom', write('sbom.json', { sbom: { name: 'example', packages: input.sbom } }));
+  // GitHub's data is part of every scan: with no entry for a package it has no conclusion for it.
+  if (input.sbomFile !== false) args.push('--sbom', write('sbom.json', input.sbomFile ?? { sbom: { name: 'example', packages: input.sbom ?? [] } }));
   const result = spawnSync(process.execPath, args, { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
   const reportFile = path.join(dir, 'out', 'report.json');
   const report = fs.existsSync(reportFile) ? JSON.parse(fs.readFileSync(reportFile, 'utf8')) : undefined;
@@ -196,15 +198,24 @@ describe('baseline license scan: the rule for a runtime dependency', () => {
     expect(report.failing[0].why).toContain('not a string');
   });
 
-  it('fails one that has the old `licenses` field in place of a license string', () => {
-    expect(scan({ packages: [runtimeDeclaring(undefined, { manifest: { licenses: [{ type: 'MIT' }] } })], sbom: [github('two', '1.0.0', 'MIT')] }).status).toBe(1);
+  // "Declares nothing" means the field is not there. A field that is there and names no
+  // license is a finding.
+  it.each([[null], [''], ['   ']])('fails one whose license field is %j, whatever GitHub concluded', (license) => {
+    expect(scan({ packages: [runtimeDeclaring(license)], sbom: [github('two', '1.0.0', 'MIT')] }).status).toBe(1);
+  });
+
+  it.each([
+    [undefined, [{ type: 'MIT' }]],
+    [undefined, null],
+    ['MIT', [{ type: 'GPL-3.0-only' }]],
+    ['MIT', [{ type: 'MIT' }]],
+  ])('fails one with license %j and the old `licenses` field %j', (license, licenses) => {
+    expect(scan({ packages: [runtimeDeclaring(license, { manifest: { licenses } })], sbom: [github('two', '1.0.0', 'MIT')] }).status).toBe(1);
   });
 
   // Declares nothing: GitHub's conclusion is the one observation there is.
   it.each([
     [undefined, 'ISC', 0],
-    [null, 'ISC', 0],
-    ['', 'ISC', 0],
     [undefined, 'GPL-3.0-only', 1],
     [undefined, 'MIT OR ISC', 1],
     [undefined, 'NOASSERTION', 1],
@@ -235,6 +246,42 @@ describe('baseline license scan: the rule for a runtime dependency', () => {
     expect(report.failing).toHaveLength(expected);
   });
 
+  // Nothing observed is replaced by something observed later.
+  it.each([[['GPL-3.0-only', 'MIT']], [['MIT', 'GPL-3.0-only']]])('fails one for which GitHub has two records, concluding %j', (conclusions) => {
+    const { status } = scan({ packages: [runtimeDeclaring('MIT')], sbom: conclusions.map((concluded) => github('two', '1.0.0', concluded)) });
+    expect(status).toBe(1);
+  });
+
+  it.each([[['GPL-3.0-only', 'MIT']], [['MIT', 'GPL-3.0-only']]])('fails one installed twice, the copies declaring %j', (licenses) => {
+    const copies = licenses.map((license, index) => path.join(dir, 'node_modules', '.pnpm', `copy-${index}`, 'node_modules', 'two'));
+    copies.forEach((copy, index) => {
+      fs.mkdirSync(copy, { recursive: true });
+      fs.writeFileSync(path.join(copy, 'package.json'), JSON.stringify({ name: 'two', version: '1.0.0', license: licenses[index] }));
+    });
+    const both = scan({ prodList: [{ name: 'root', dependencies: { two: { version: '1.0.0', path: copies[0] } }, optionalDependencies: { alias: { version: '1.0.0', path: copies[1] } } }] });
+    expect(both.report.runtime).toBe(1);
+    expect(both.status).toBe(1);
+    // Also when only one of the copies is the one that ships.
+    expect(scan({ prodList: [{ name: 'root', dependencies: { two: { version: '1.0.0', path: copies[0] } } }] }).status).toBe(1);
+    expect(scan({ prodList: [{ name: 'root', dependencies: { two: { version: '1.0.0', path: copies[1] } } }] }).status).toBe(1);
+  });
+
+  it('follows the dependencies of every occurrence of a directory in the list', () => {
+    const x: Fixture = { name: 'x', version: '1.0.0', license: 'MIT' };
+    const y: Fixture = { name: 'y', version: '1.0.0', license: 'GPL-3.0-only' };
+    const { status, report } = scan({
+      packages: [x, y],
+      prodList: [{
+        name: 'root',
+        dependencies: { x: { version: '1.0.0', path: storeDir(x) } },
+        optionalDependencies: { second: { version: '1.0.0', path: storeDir(x), optionalDependencies: { y: { version: '1.0.0', path: storeDir(y) } } } },
+      }],
+    });
+    expect(report.runtime).toBe(2);
+    expect(report.failing).toMatchObject([{ name: 'y' }]);
+    expect(status).toBe(1);
+  });
+
   // An optional package of another platform is listed by pnpm and is not on disk here.
   it('takes GitHub\'s conclusion for one that is not installed on this machine', () => {
     const absent = runtimeDeclaring('MIT', { installed: false, runtime: 'optional' });
@@ -246,6 +293,15 @@ describe('baseline license scan: the rule for a runtime dependency', () => {
     const { status, report } = scan({ packages: [runtimeDeclaring('MIT', { installed: false })] });
     expect(status).toBe(1);
     expect(report.failing).toMatchObject([{ name: 'two', version: '1.0.0', kind: 'unknown', runtime: true }]);
+  });
+
+  it('goes by another installed copy of the same version when the listed directory is not there', () => {
+    const elsewhere = (license: string): Fixture => ({ name: 'two', version: '1.0.0', license });
+    const listed = [{ name: 'root', optionalDependencies: { two: { version: '1.0.0', path: path.join(dir, 'node_modules', '.pnpm', 'not-there', 'node_modules', 'two') } } }];
+    const permissive = scan({ packages: [elsewhere('MIT')], prodList: listed });
+    expect(permissive.report.runtime).toBe(1);
+    expect(permissive.status).toBe(0);
+    expect(scan({ packages: [elsewhere('GPL-3.0-only')], prodList: listed }).status).toBe(1);
   });
 
   it('fails one whose package.json cannot be read, whatever GitHub concluded', () => {
@@ -294,8 +350,59 @@ describe('baseline license scan: the policy file', () => {
     expect(stderr).toContain('No allow-licenses list could be read');
   });
 
+  // A comment needs a space before its `#`; a package URL with a `#subpath` or `?qualifier` is
+  // not a form this scan accepts by name.
+  it.each(['pkg:npm/two#docs', 'pkg:npm/two?arch=x64', 'npm/two', 'pkg:npm/', 'pkg:npm/two@'])('stops with an error for the by-name entry %j', (purl) => {
+    const { status, stderr } = scan({ policyText: `${MIT_ONLY}allow-dependencies-licenses:\n  - ${purl}\n`, packages: [runtimeDeclaring('GPL-3.0-only')] });
+    expect(status).toBe(2);
+    expect(stderr).toContain('allow-dependencies-licenses');
+  });
+
+  it('reads a by-name entry that has a comment after it', () => {
+    const policyText = `${MIT_ONLY}allow-dependencies-licenses:\n  - pkg:npm/two@1.0.0  # accepted, see above\n`;
+    expect(scan({ policyText, packages: [runtimeDeclaring('GPL-3.0-only')] }).status).toBe(0);
+  });
+});
+
+describe('baseline license scan: a scan that cannot be done is not a clean scan', () => {
+  it.each([
+    ['a dependency that is a string', [{ name: 'root', dependencies: { two: '1.0.0' } }]],
+    ['a dependency that is null', [{ name: 'root', dependencies: { two: null } }]],
+    ['a dependency without a path', [{ name: 'root', dependencies: { two: { version: '1.0.0' } } }]],
+    ['a nested dependency without a path', [{ name: 'root', dependencies: { one: { version: '1.0.0', path: '/x/node_modules/one', dependencies: { two: { version: '1.0.0' } } } } }]],
+    ['dependencies that are a list', [{ name: 'root', dependencies: [{ version: '1.0.0', path: '/x/node_modules/two' }] }]],
+    ['optionalDependencies that are a string', [{ name: 'root', optionalDependencies: 'two' }]],
+    ['a project that is a string', ['root']],
+    ['an object, not a list', { name: 'root' }],
+  ])('stops with an error for a list of what ships with %s', (_what, prodList) => {
+    const { status, stderr } = scan({ packages: [runtimeDeclaring('GPL-3.0-only')], prodList });
+    expect(status).toBe(2);
+    expect(stderr).toContain('--prod-list');
+  });
+
+  it.each([
+    ['no file', false],
+    ['no package list', { sbom: { name: 'example' } }],
+    ['a package list that is not a list', { sbom: { packages: {} } }],
+    ['a package that is not an object', { sbom: { packages: ['two'] } }],
+  ])('stops with an error when GitHub\'s data has %s', (_what, sbomFile) => {
+    const { status, stderr } = scan({ packages: [runtimeDeclaring('MIT')], sbomFile });
+    expect(status).toBe(2);
+    expect(stderr).toContain('--sbom');
+  });
+
+  it('stops with an error when nothing is installed', () => {
+    fs.writeFileSync(path.join(dir, 'sbom.json'), JSON.stringify({ sbom: { packages: [] } }));
+    fs.writeFileSync(path.join(dir, 'prod-list.json'), '[]');
+    const result = spawnSync(process.execPath, [SCRIPT, '--policy', POLICY, '--out', path.join(dir, 'out'), '--online', 'false', '--sbom', path.join(dir, 'sbom.json'), '--node-modules', path.join(dir, 'node_modules'), '--prod-list', path.join(dir, 'prod-list.json')], { encoding: 'utf8', windowsHide: true });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('--node-modules');
+  });
+
   it('stops with an error when it is given no list of what ships', () => {
-    const result = spawnSync(process.execPath, [SCRIPT, '--policy', POLICY, '--out', path.join(dir, 'out'), '--online', 'false', '--node-modules', path.join(dir, 'node_modules'), '--prod-list', path.join(dir, 'absent.json')], { encoding: 'utf8', windowsHide: true });
+    fs.writeFileSync(path.join(dir, 'sbom.json'), JSON.stringify({ sbom: { packages: [] } }));
+    fs.mkdirSync(path.join(dir, 'node_modules', '.pnpm'), { recursive: true });
+    const result = spawnSync(process.execPath, [SCRIPT, '--policy', POLICY, '--out', path.join(dir, 'out'), '--online', 'false', '--sbom', path.join(dir, 'sbom.json'), '--node-modules', path.join(dir, 'node_modules'), '--prod-list', path.join(dir, 'absent.json')], { encoding: 'utf8', windowsHide: true });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('--prod-list');
   });
