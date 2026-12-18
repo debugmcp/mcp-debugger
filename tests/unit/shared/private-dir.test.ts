@@ -87,7 +87,7 @@ describe('where the state directory is', () => {
 
   // ~/.local is commonly group-writable under a umask of 002. What protects the state directory
   // is that it is this account's own and closed, checked at each use, not its parents' modes.
-  it.skipIf(!posix)('goes through directories on the way that their group can write into, and stays closed itself', () => {
+  it.skipIf(!posix || process.getgid?.() !== myUid)('goes through directories on the way that the account\'s own group can write into, and stays closed itself', () => {
     fs.mkdirSync(path.join(home, '.local', 'state'), { recursive: true });
     fs.chmodSync(path.join(home, '.local'), 0o775);
     fs.chmodSync(path.join(home, '.local', 'state'), 0o775);
@@ -284,10 +284,16 @@ describe('whyNotOwnDirectory', () => {
     const shared = path.join(tmp, 'group');
     fs.mkdirSync(shared);
     fs.chmodSync(shared, 0o775);
+    const gid = fs.statSync(shared).gid;
     expect(whyNotOwnDirectory(shared)).toMatch(/group can write/);
-    expect(whyNotOwnDirectory(shared, { onTheWay: true })).toBeUndefined();
+    expect(whyNotOwnDirectory(shared, { onTheWay: true, ownGroup: gid })).toBeUndefined();
+    // On the way, the group still has to be the account's own (by its id), or the directory
+    // sticky: otherwise a member of that group could swap what lies beyond it.
+    expect(whyNotOwnDirectory(shared, { onTheWay: true, ownGroup: gid + 1 })).toMatch(/group other than/);
+    fs.chmodSync(shared, 0o1775);
+    expect(whyNotOwnDirectory(shared, { onTheWay: true, ownGroup: gid + 1 })).toBeUndefined();
     fs.chmodSync(shared, 0o777);
-    expect(whyNotOwnDirectory(shared, { onTheWay: true })).toMatch(/write/);
+    expect(whyNotOwnDirectory(shared, { onTheWay: true, ownGroup: gid })).toMatch(/write/);
     fs.chmodSync(shared, 0o755);
     expect(whyNotOwnDirectory(shared)).toBeUndefined();
   });

@@ -16,9 +16,13 @@
  *   nobody else can write into it: not everyone, and not its group. Whether a group is the
  *   account's alone cannot be verified from here, so a group-writable directory is refused,
  *   also the one a umask of 002 leaves; `chmod g-w` makes it usable.
- * - A directory that is only on the way to one (the home directory, `~/.local`) may be
- *   group-writable, as it commonly is: what protects the content is the check of the
- *   directory that holds it, made again at each use.
+ * - A directory that is only on the way to one (the home directory, `~/.local`) is commonly
+ *   group-writable under a umask of 002. It is accepted when that group is the account's own
+ *   by its id (the user-private-group convention: gid equals uid) or the directory is sticky.
+ *   That is a convention, not a verification, which is why it is not used for the directories
+ *   above: here it only bounds who could swap what lies beyond, between a check and a use,
+ *   and what protects the content is the check of the directory that holds it, made again at
+ *   each use. With any other group-writable directory on the way, a fresh directory is used.
  * - A directory this code creates is made with mode 0700, whatever the umask.
  *
  * Everything the server and the adapters keep outside the project goes through
@@ -35,8 +39,10 @@ export interface OwnershipOptions {
   /** The account to compare owners with; this process's by default. */
   uid?: number;
   platform?: NodeJS.Platform;
-  /** The directory is only on the way to one whose content is used: its group may write into it. */
+  /** The directory is only on the way to one whose content is used: see the head of this file. */
   onTheWay?: boolean;
+  /** The account's own group, for a directory on the way; by default the group whose id is `uid`. */
+  ownGroup?: number;
   /**
    * Owners and modes mean nothing here (a host folder mounted into a container reports every
    * directory as someone else's and open to all): check only that it is a real directory.
@@ -58,8 +64,13 @@ export function whyNotOwnDirectory(dir: string, options: OwnershipOptions = {}):
   const uid = options.uid ?? process.getuid?.();
   if (uid !== undefined && stat.uid !== uid) return `it belongs to another account (uid ${stat.uid})`;
   if (stat.mode & 0o002) return 'other accounts can write into it';
-  if (stat.mode & 0o020 && !options.onTheWay) {
-    return 'its group can write into it (chmod g-w makes it usable)';
+  if (stat.mode & 0o020) {
+    if (!options.onTheWay) {
+      return 'its group can write into it (chmod g-w makes it usable)';
+    }
+    if (stat.gid !== (options.ownGroup ?? uid) && !(stat.mode & 0o1000)) {
+      return `a group other than this account's own can write into it (gid ${stat.gid})`;
+    }
   }
   return undefined;
 }
