@@ -42,6 +42,13 @@ export function whyNotOwnDirectory(dir: string, options: OwnershipOptions = {}):
 
 export type OwnDirectoryChain = { dir: string } | { refused: string };
 
+/** A segment is one directory name: nothing that could step out of, or deeper into, where it is joined. */
+function assertSingleName(segment: string): void {
+  if (segment === '' || segment === '.' || segment === '..' || /[\\/]/.test(segment)) {
+    throw new Error(`not a single directory name: segment ${JSON.stringify(segment)}`);
+  }
+}
+
 /**
  * Create `segments` below `base`, one directory at a time, and return the last one. Refused,
  * with the reason, as soon as one of them is not this account's own or cannot be created:
@@ -51,9 +58,7 @@ export type OwnDirectoryChain = { dir: string } | { refused: string };
 export function ensureOwnDirectoryChain(base: string, segments: readonly string[], options: OwnershipOptions & { mode?: number } = {}): OwnDirectoryChain {
   let dir = base;
   for (const segment of segments) {
-    if (segment === '' || segment === '.' || segment === '..' || /[\\/]/.test(segment)) {
-      throw new Error(`not a single directory name: segment ${JSON.stringify(segment)}`);
-    }
+    assertSingleName(segment);
     dir = path.join(dir, segment);
     try {
       fs.mkdirSync(dir, options.mode === undefined ? undefined : { mode: options.mode });
@@ -120,6 +125,7 @@ export function privateStateDir(warn?: (message: string) => void): string {
 
 /** A directory inside `privateStateDir()`, created. */
 export function privateStatePath(...segments: string[]): string {
+  segments.forEach(assertSingleName);
   const dir = path.join(privateStateDir(), ...segments);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;

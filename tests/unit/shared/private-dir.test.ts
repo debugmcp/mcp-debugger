@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ensureOwnDirectoryChain, resolvePrivateStateDir, whyNotOwnDirectory } from '@debugmcp/shared';
+import { ensureOwnDirectoryChain, privateStateDir, privateStatePath, resolvePrivateStateDir, whyNotOwnDirectory } from '@debugmcp/shared';
 
 const posix = process.platform !== 'win32';
 const myUid = process.getuid?.();
@@ -75,6 +75,25 @@ describe('resolvePrivateStateDir', () => {
 
   it('gives the same directory on the next call', () => {
     expect(resolvePrivateStateDir({ tmp })).toBe(resolvePrivateStateDir({ tmp }));
+  });
+});
+
+describe('privateStatePath', () => {
+  it('creates a directory inside the state directory', () => {
+    const name = `private-dir-test-${process.pid}`;
+    const dir = privateStatePath(name, 'inner');
+    try {
+      expect(dir).toBe(path.join(privateStateDir(), name, 'inner'));
+      expect(fs.statSync(dir).isDirectory()).toBe(true);
+    } finally {
+      fs.rmSync(path.join(privateStateDir(), name), { recursive: true, force: true });
+    }
+  });
+
+  it.each([['..', 'outside'], ['a/b'], ['a\\b'], [''], ['.']])('refuses a segment that is not a single name, and creates nothing: %j', (...segments) => {
+    const before = fs.readdirSync(path.dirname(privateStateDir())).length;
+    expect(() => privateStatePath(...segments)).toThrow(/segment/);
+    expect(fs.readdirSync(path.dirname(privateStateDir())).length).toBe(before);
   });
 });
 
