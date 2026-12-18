@@ -981,4 +981,291 @@ describe('GnuCobolBuilder', () => {
       expect(spawn.calls).toHaveLength(2);
     });
   });
+
+  // The cache is read back and run from, a PROGRAM-ID comes from the source text, and the
+  // directory next to the source is shared when the source sits where everyone can write.
+  describe('what the builder does not believe', () => {
+    const stateRoot = (): string => path.join(tmp, 'state');
+    const statePath = (...segments: string[]): string => {
+      const dir = path.join(stateRoot(), ...segments);
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    };
+    const moduleSource = (programId: string): void => fs.writeFileSync(program, `       IDENTIFICATION DIVISION.\n       PROGRAM-ID. ${programId}.\n`);
+    const argAfter = (spawn: FakeSpawn, flag: string): string => spawn.calls[0].args[spawn.calls[0].args.indexOf(flag) + 1];
+    const copyDir = (from: string, to: string): void => fs.cpSync(from, to, { recursive: true });
+    const linkOrSkip = (ctx: { skip: () => void }, target: string, link: string, type: 'junction' | 'file'): void => {
+      try {
+        fs.symlinkSync(target, link, type);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        ctx.skip(); // file links need a privilege on Windows
+      }
+    };
+
+    describe('a PROGRAM-ID that is not one plain name', () => {
+      beforeEach(() => mockManifests(undefined));
+
+      it.each(['"a/b"', '"a\\b"', '"../../escaped/x"', '"-c"', '"NUL"', '"com1.x"', `"${'A'.repeat(65)}"`])('names nothing: %s', async (written) => {
+        moduleSource(written);
+        const spawn = fakeSpawn();
+        const result = await makeBuilder(spawn).build(exeRequest({ mode: 'module' }));
+
+        expect(result.success).toBe(true);
+        expect(path.dirname(result.artifactDir ?? '')).toBe(path.join(artifactRoot, ENV, 'hello-module'));
+        expect(path.basename(argAfter(spawn, '-o'))).toBe('hello.so');
+        expect(path.basename(argAfter(spawn, '-t'))).toBe('hello.lst');
+        expect(path.dirname(argAfter(spawn, '-o'))).toBe(result.artifactDir);
+        expect(result.diagnostics.join('\n')).toMatch(/cannot be a file name; the module stays hello\.so/);
+        expect(fs.readdirSync(tmp).sort()).toEqual(['artifacts', 'src']);
+        expect(fs.readdirSync(path.join(artifactRoot, ENV))).toEqual(['hello-module']);
+      });
+
+      it('is not used for the rename after the build either', async () => {
+        fs.writeFileSync(program, '       IDENTIFICATION DIVISION.\n');
+        vi.mocked(parseGeneratedC).mockImplementation(() => ({
+          ...cannedManifest(program, undefined),
+          programs: [{ programId: 'NUL', programIdAsWritten: 'nul' } as unknown as CobolManifest['programs'][number]]
+        }));
+        const result = await makeBuilder(fakeSpawn()).build(exeRequest({ mode: 'module' }));
+        expect(path.basename(result.binaryPath ?? '')).toBe('hello.so');
+        expect(result.diagnostics).toEqual([expect.stringMatching(/PROGRAM-ID nul, which cannot be a file name/)]);
+      });
+
+      it('still names the module when it is an ordinary name', async () => {
+        moduleSource('"pay-roll"');
+        const result = await makeBuilder(fakeSpawn()).build(exeRequest({ mode: 'module' }));
+        expect(path.dirname(result.artifactDir ?? '')).toBe(path.join(artifactRoot, ENV, 'pay-roll-module'));
+        expect(path.basename(result.binaryPath ?? '')).toBe('pay-roll.so');
+      });
+
+      it('refuses an outputName that is not one plain name', async () => {
+        const builder = makeBuilder(fakeSpawn());
+        await expect(builder.build(exeRequest({ outputName: '../escaped' }))).rejects.toThrow(/outputName/);
+        expect(() => builder.programArtifactRoot(exeRequest({ outputName: 'a/b' }))).toThrow(/outputName/);
+        expect(fs.readdirSync(tmp).sort()).toEqual(['src']);
+      });
+
+      it('calls the output "program" when the file name leaves no stem', () => {
+        const builder = makeBuilder(fakeSpawn());
+        expect(builder.outputName({ program: path.join(srcDir, '...cob'), mode: 'executable' })).toBe('program');
+        expect(builder.outputName({ program: path.join(srcDir, '..cob'), mode: 'executable' })).toBe('program');
+      });
+    });
+
+    describe('a cache directory that is not its own', () => {
+      const beside = (): string => path.join(srcDir, '.debug-mcp');
+      const build = (spawn = fakeSpawn()) => makeBuilder(spawn, { statePath }).build({ program, mode: 'executable' });
+      const expectFallback = (result: Awaited<ReturnType<typeof build>>): void => {
+        expect(result.success).toBe(true);
+        const programRoot = path.dirname(result.artifactDir ?? '');
+        expect(path.basename(programRoot)).toBe('hello');
+        expect(path.basename(path.dirname(programRoot))).toMatch(/^[0-9a-f]{12}$/);
+        expect(path.dirname(path.dirname(programRoot))).toBe(path.join(stateRoot(), 'cobol'));
+      };
+
+      it('uses .debug-mcp next to the source when it can make it', async () => {
+        const result = await build();
+        expect(path.dirname(result.artifactDir ?? '')).toBe(path.join(beside(), 'cobol', ENV, 'hello'));
+        expect(fs.existsSync(stateRoot())).toBe(false);
+      });
+
+      it('builds in the private state directory when .debug-mcp is a link, and writes nothing behind it', async () => {
+        const elsewhere = path.join(tmp, 'elsewhere');
+        fs.mkdirSync(elsewhere);
+        fs.symlinkSync(elsewhere, beside(), 'junction');
+
+        expectFallback(await build());
+
+        expect(fs.readdirSync(elsewhere)).toEqual([]);
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/\.debug-mcp.*link.*artifacts go to/));
+      });
+
+      it('builds in the private state directory when a deeper directory is a link', async () => {
+        const elsewhere = path.join(tmp, 'elsewhere');
+        fs.mkdirSync(elsewhere);
+        fs.mkdirSync(path.join(beside(), 'cobol'), { recursive: true });
+        fs.symlinkSync(elsewhere, path.join(beside(), 'cobol', ENV), 'junction');
+
+        expectFallback(await build());
+        expect(fs.readdirSync(elsewhere)).toEqual([]);
+      });
+
+      it('builds in the private state directory when the cache cannot be created', async () => {
+        fs.writeFileSync(beside(), 'a file where the directory would go');
+        expectFallback(await build());
+      });
+
+      it.skipIf(process.platform === 'win32')('builds in the private state directory when everyone can write into .debug-mcp', async () => {
+        fs.mkdirSync(beside());
+        fs.chmodSync(beside(), 0o777);
+        expectFallback(await build());
+      });
+
+      it('reuses its build in the private state directory on the next launch', async () => {
+        fs.writeFileSync(beside(), 'a file where the directory would go');
+        const spawn = fakeSpawn();
+        const first = await build(spawn);
+        const second = await build(spawn);
+        expect(spawn.calls).toHaveLength(1);
+        expect(second.artifactDir).toBe(first.artifactDir);
+      });
+    });
+
+    describe('what the cache says about itself', () => {
+      beforeEach(() => mockManifests(undefined));
+
+      interface Planted { first: Awaited<ReturnType<GnuCobolBuilder['build']>>; programRoot: string; artifactDir: string; pointer: string }
+      const builtOnce = async (spawn: FakeSpawn, request = exeRequest()): Promise<Planted> => {
+        const first = await makeBuilder(spawn).build(request);
+        const artifactDir = first.artifactDir ?? '';
+        return { first, artifactDir, programRoot: path.dirname(artifactDir), pointer: path.join(path.dirname(artifactDir), LATEST_POINTER_NAME) };
+      };
+      const repoint = (pointer: string, artifactDir: string): void =>
+        fs.writeFileSync(pointer, JSON.stringify({ ...readJson<Record<string, unknown>>(pointer), artifactDir }));
+      const editIndex = (artifactDir: string, edit: (index: ManifestIndex) => void): void => {
+        const file = path.join(artifactDir, MANIFEST_INDEX_NAME);
+        const index = readJson<ManifestIndex>(file);
+        edit(index);
+        fs.writeFileSync(file, JSON.stringify(index));
+      };
+      const expectRebuilt = async (spawn: FakeSpawn, planted: string): Promise<void> => {
+        const second = await makeBuilder(spawn).build(exeRequest());
+        expect(spawn.calls).toHaveLength(2);
+        expect(second.compiled).toBe(true);
+        expect(second.binaryPath).not.toContain(planted);
+        expect(second.manifestPaths.join('\n')).not.toContain(planted);
+        expect(path.dirname(second.binaryPath ?? '')).toBe(second.artifactDir);
+        expect(logger.info).toHaveBeenCalledWith(expect.stringMatching(/Not reusing/));
+      };
+
+      it('is not believed when it points at a directory outside the program root', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir, pointer } = await builtOnce(spawn);
+        const planted = path.join(tmp, 'planted', path.basename(artifactDir));
+        copyDir(artifactDir, planted);
+        editIndex(planted, (index) => {
+          index.binary = path.join(planted, 'hello');
+          index.manifests = index.manifests.map((file) => path.join(planted, path.basename(file)));
+        });
+        repoint(pointer, planted);
+
+        await expectRebuilt(spawn, path.join(tmp, 'planted'));
+      });
+
+      it('is not believed when it points at a directory that is not one of its builds', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir, programRoot, pointer } = await builtOnce(spawn);
+        const planted = path.join(programRoot, 'notes');
+        copyDir(artifactDir, planted);
+        editIndex(planted, (index) => {
+          index.binary = path.join(planted, 'hello');
+          index.manifests = index.manifests.map((file) => path.join(planted, path.basename(file)));
+        });
+        repoint(pointer, planted);
+
+        await expectRebuilt(spawn, planted);
+      });
+
+      it('is not believed when the build directory is a link', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir, programRoot, pointer } = await builtOnce(spawn);
+        const elsewhere = path.join(tmp, 'planted');
+        copyDir(artifactDir, elsewhere);
+        const link = path.join(programRoot, `${path.basename(artifactDir)}-2`);
+        fs.symlinkSync(elsewhere, link, 'junction');
+        editIndex(elsewhere, (index) => {
+          index.binary = path.join(link, 'hello');
+          index.manifests = index.manifests.map((file) => path.join(link, path.basename(file)));
+        });
+        repoint(pointer, link);
+
+        await expectRebuilt(spawn, link);
+        expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      });
+
+      it('is not believed when its binary is outside the build directory', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir } = await builtOnce(spawn);
+        const planted = path.join(tmp, 'planted-binary');
+        fs.writeFileSync(planted, 'NOT OURS');
+        editIndex(artifactDir, (index) => { index.binary = planted; });
+
+        await expectRebuilt(spawn, planted);
+      });
+
+      it('is not believed when a symbol file is outside the build directory', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir } = await builtOnce(spawn);
+        const planted = path.join(tmp, `planted${MANIFEST_SUFFIX}`);
+        fs.writeFileSync(planted, JSON.stringify(cannedManifest(program, undefined)));
+        editIndex(artifactDir, (index) => { index.manifests = [planted]; });
+
+        await expectRebuilt(spawn, planted);
+      });
+
+      it('is not believed when its binary is a link', async (ctx) => {
+        const spawn = fakeSpawn();
+        const { artifactDir } = await builtOnce(spawn);
+        const planted = path.join(tmp, 'planted-binary');
+        fs.writeFileSync(planted, 'NOT OURS');
+        fs.rmSync(path.join(artifactDir, 'hello'));
+        linkOrSkip(ctx, planted, path.join(artifactDir, 'hello'), 'file');
+
+        const second = await makeBuilder(spawn).build(exeRequest());
+        expect(spawn.calls).toHaveLength(2);
+        expect(second.artifactDir).not.toBe(artifactDir);
+      });
+
+      it('is not believed when it is not an object of the expected shape', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir, pointer } = await builtOnce(spawn);
+        fs.writeFileSync(path.join(artifactDir, MANIFEST_INDEX_NAME), JSON.stringify({ contentKey: 1, binary: {}, manifests: 'x' }));
+        await makeBuilder(spawn).build(exeRequest());
+        fs.writeFileSync(pointer, JSON.stringify({ artifactDir: 7 }));
+        await makeBuilder(spawn).build(exeRequest({ forceRebuild: false }));
+        expect(spawn.calls.length).toBeGreaterThanOrEqual(2);
+      });
+
+      it('prunes only directories named like its builds', async () => {
+        const spawn = fakeSpawn();
+        const { programRoot } = await builtOnce(spawn);
+        const old = new Date('2020-01-01T00:00:00Z');
+        const mkOld = (name: string): string => {
+          const dir = path.join(programRoot, name);
+          fs.mkdirSync(dir);
+          fs.writeFileSync(path.join(dir, 'kept.txt'), 'x');
+          fs.utimesSync(dir, old, old);
+          return dir;
+        };
+        const foreign = ['notes', 'aaaaaaaaaaa', 'aaaaaaaaaaaaa', 'gggggggggggg', 'aaaaaaaaaaaa-1', 'aaaaaaaaaaaa-1000', 'aaaaaaaaaaaa-02'].map(mkOld);
+        const ours = ['aaaaaaaaaaaa', 'bbbbbbbbbbbb-2', 'cccccccccccc-999', 'dddddddddddd'].map(mkOld);
+
+        fs.writeFileSync(program, '       IDENTIFICATION DIVISION.\n       PROGRAM-ID. HELLO.\n      * changed\n');
+        await makeBuilder(spawn).build(exeRequest());
+
+        for (const dir of foreign) expect(fs.existsSync(path.join(dir, 'kept.txt')), dir).toBe(true);
+        expect(ours.filter((dir) => fs.existsSync(dir))).toHaveLength(Math.max(0, KEEP_ARTIFACT_DIRS - 2));
+      });
+
+      it.skipIf(process.platform === 'win32')('replaces a link at latest.json instead of writing through it', async () => {
+        const victim = path.join(tmp, 'victim.txt');
+        fs.writeFileSync(victim, 'untouched');
+        const programRoot = path.join(artifactRoot, ENV, 'hello');
+        fs.mkdirSync(programRoot, { recursive: true });
+        fs.symlinkSync(victim, path.join(programRoot, LATEST_POINTER_NAME));
+
+        const result = await makeBuilder(fakeSpawn()).build(exeRequest());
+
+        expect(result.success).toBe(true);
+        expect(fs.readFileSync(victim, 'utf8')).toBe('untouched');
+        expect(fs.lstatSync(path.join(programRoot, LATEST_POINTER_NAME)).isFile()).toBe(true);
+      });
+
+      it('leaves no temporary files behind', async () => {
+        const { artifactDir, programRoot } = await builtOnce(fakeSpawn());
+        expect([...fs.readdirSync(artifactDir), ...fs.readdirSync(programRoot)].filter((name) => name.endsWith('.tmp'))).toEqual([]);
+      });
+    });
+  });
 });

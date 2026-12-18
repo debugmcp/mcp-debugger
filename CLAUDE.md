@@ -442,7 +442,7 @@ packages/adapter-{language}/
 
 ### C/C++
 - No toolchain needed to debug **prebuilt** executables — CodeLLDB is vendored (shared with Rust in `packages/codelldb-common`)
-- A compiler (g++/clang++, or gcc/clang for C) is needed only for source-file launch: a lone `.c`/`.cpp` passed as the program is auto-compiled with `-gdwarf-4 -O0` into `.debug-mcp/` (DWARF-4 explicitly — MinGW's default DWARF-5 line tables are unreadable by LLDB in PE-COFF) next to the source (headers not staleness-tracked; `forceRebuild: true` to override)
+- A compiler (g++/clang++, or gcc/clang for C) is needed only for source-file launch: a lone `.c`/`.cpp` passed as the program is auto-compiled with `-gdwarf-4 -O0` into `.debug-mcp/` (DWARF-4 explicitly — MinGW's default DWARF-5 line tables are unreadable by LLDB in PE-COFF) next to the source when that directory is this account's own, else into the private state directory (`chooseOutputPath`; headers not staleness-tracked; `forceRebuild: true` to override)
 - Attach by PID supported (`attach_to_process` with `processId`); on Linux mind `kernel.yama.ptrace_scope`
 - On Windows prefer MinGW-w64/MSYS2 g++ (DWARF); MSVC PDB fidelity is partial (`CPP_MSVC_BEHAVIOR` controls the warning)
 - Advanced CodeLLDB config passes through: `initCommands`, `targetCreateCommands` (core dumps), `processCreateCommands` (gdbserver/rr remote)

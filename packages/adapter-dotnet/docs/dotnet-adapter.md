@@ -52,7 +52,7 @@ Stock netcoredbg only supports CoreCLR (.NET Core / .NET 5+). Community forks ex
 | Variable | Description |
 |----------|-------------|
 | `NETCOREDBG_PATH` | Path to netcoredbg executable. Checked first during discovery. |
-| `PDB2PDB_PATH` | Path to Pdb2Pdb.exe for Windows PDB conversion. Falls back to bundled version. |
+| `PDB2PDB_PATH` | Path to Pdb2Pdb.exe for Windows PDB conversion. Falls back to a copy bundled with the adapter, when there is one; no other location is searched. |
 
 ### Executable Discovery Order
 

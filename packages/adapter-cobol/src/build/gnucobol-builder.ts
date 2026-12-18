@@ -19,11 +19,10 @@
  *   replacement of a possibly running executable.
  */
 import { spawnCobc } from './cobc-spawn.js';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
-import { sanitizeStderrTail } from '@debugmcp/shared';
+import { ensureOwnDirectoryChain, privateStatePath, sanitizeStderrTail, whyNotOwnDirectory, type OwnDirectoryChain } from '@debugmcp/shared';
 import { parseGeneratedC } from '../manifest/index.js';
 import type { CobolManifest } from '../manifest/schema.js';
 import { computeBuildKey, hashFileContents } from './build-key.js';
@@ -98,6 +97,8 @@ export interface GnuCobolBuilderDeps {
   /** Compile timeout; cobc + gcc on a big program can take a while. */
   timeoutMs?: number;
   now?: () => Date;
+  /** Test seam: a directory inside this account's private state directory, created. */
+  statePath?: (...segments: string[]) => string;
 }
 
 /** Launchable COBOL source extensions (copybooks are `.cpy`/`.copy` and are never a `program`). */
@@ -247,8 +248,47 @@ function keyArgv(args: string[]): string[] {
   return out;
 }
 
-/** What a PROGRAM-ID may look like as a module file name (COBOL words plus what cobc tolerates in quoted ids). */
-const MODULE_FILE_NAME_RE = /^[A-Za-z0-9_$.@-]+$/;
+/**
+ * Whether a name read from file content may name a directory or a file. A PROGRAM-ID comes
+ * from the source text and its quoted form accepts any character, so before it names
+ * anything it has to be one plain, portable name: COBOL words plus what cobc tolerates in
+ * quoted ids, at most 64 characters, no leading `-` (it would read as an option to
+ * `cobcrun`) or `.`, no trailing `.`, and not a Windows device name (`NUL`, `COM1.x`).
+ */
+export function isSafeContentName(name: string): boolean {
+  return /^[A-Za-z0-9_$@][A-Za-z0-9_$.@-]{0,63}$/.test(name)
+    && !name.endsWith('.')
+    && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(name);
+}
+
+/** A build directory's name: the 12-hex build key, or the key with `-2` … `-999` (see claimArtifactDir). */
+function isBuildDirName(name: string): boolean {
+  const match = /^[a-f0-9]{12}(?:-([1-9][0-9]{0,2}))?$/.exec(name);
+  return match !== null && (match[1] === undefined || Number(match[1]) >= 2);
+}
+
+/**
+ * Write a file by renaming a finished temporary file into place: a link at the target is
+ * replaced instead of followed, and a reader never sees half a file.
+ */
+function writeFileAtomic(file: string, text: string): void {
+  const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(temporary, text, { flag: 'wx' });
+    fs.renameSync(temporary, file);
+  } catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+}
+
+function lstatOrUndefined(file: string): fs.Stats | undefined {
+  try {
+    return fs.lstatSync(file);
+  } catch {
+    return undefined;
+  }
+}
 
 const FREE_FORMAT_DIRECTIVE = /^\s*(?:>>\s*SOURCE(?:\s+FORMAT)?(?:\s+IS)?\s+FREE|\$\s*SET\s+SOURCEFORMAT\s*"FREE")/im;
 const PROGRAM_ID_RE = /\bPROGRAM-ID\s*\.?\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9][A-Za-z0-9_-]*))/i;
@@ -340,6 +380,7 @@ export class GnuCobolBuilder {
   private readonly spawnFn: SpawnLike;
   private readonly timeoutMs: number;
   private readonly now: () => Date;
+  private readonly statePath: (...segments: string[]) => string;
 
   constructor(private readonly deps: GnuCobolBuilderDeps) {
     this.platform = deps.platform ?? process.platform;
@@ -349,6 +390,7 @@ export class GnuCobolBuilder {
     this.spawnFn = deps.spawnFn ?? (spawnCobc as unknown as SpawnLike);
     this.timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.now = deps.now ?? (() => new Date());
+    this.statePath = deps.statePath ?? privateStatePath;
   }
 
   /** Environment for spawning cobc and for launching what it built. */
@@ -372,25 +414,80 @@ export class GnuCobolBuilder {
     return path.join(root, this.environment, `${name}${suffix}`);
   }
 
-  /** The output basename: `outputName`, else the PROGRAM-ID for a module (see scanProgramId), else the source basename. */
+  /** The output basename: `outputName`, else the PROGRAM-ID for a module (see scanProgramId), else the source file's stem. */
   outputName(request: CobolBuildRequest): string {
-    return request.outputName ?? this.scannedProgramId(request) ?? path.basename(request.program, path.extname(request.program));
+    return this.namesFor(request).name;
   }
 
-  /** The PROGRAM-ID pre-scan a module build names its output after; undefined for other modes. */
-  private scannedProgramId(request: CobolBuildRequest): string | undefined {
-    return request.mode === 'module' && !request.outputName ? scanProgramId(request.program, request.format, request.cobcFlags) : undefined;
+  /**
+   * The name this build's directory and files carry. `outputName` and the PROGRAM-ID a
+   * module's pre-scan reads are used only when `isSafeContentName` passes them: a bad
+   * `outputName` is the caller's mistake and throws, a PROGRAM-ID that cannot be a file
+   * name is set aside (`refused`) and the source file's stem names the output, as in the
+   * other modes. The stem already is a file name here; a file called `..cob` leaves none.
+   */
+  private namesFor(request: CobolBuildRequest): { name: string; scanned?: string; refused?: string } {
+    if (request.outputName !== undefined) {
+      if (!isSafeContentName(request.outputName)) {
+        throw new Error(`outputName ${JSON.stringify(request.outputName)} cannot be a file name: use letters, digits and _ $ @ . -, at most 64 characters`);
+      }
+      return { name: request.outputName };
+    }
+    const scanned = request.mode === 'module' ? scanProgramId(request.program, request.format, request.cobcFlags) : undefined;
+    if (scanned !== undefined && isSafeContentName(scanned)) {
+      return { name: scanned, scanned };
+    }
+    const stem = path.basename(request.program, path.extname(request.program));
+    return { name: stem === '' || stem === '.' || stem === '..' ? 'program' : stem, refused: scanned };
+  }
+
+  /**
+   * The build a previous launch left under `programRoot`, if what it recorded can be
+   * believed: the pointer and the index are files in the cache, and the cache next to a
+   * source may have been written by whoever wrote the source tree. So the pointer has to
+   * name a build directory of this program root, and the binary and the symbol files have
+   * to be plain files directly in it, none of them a link. Anything else is not reused
+   * (the launch rebuilds), with the reason logged. `copybooks` are only hashed.
+   */
+  private previousBuild(programRoot: string, request: CobolBuildRequest): { artifactDir: string; index: ManifestIndex } | undefined {
+    const pointer = readJson<{ artifactDir?: unknown }>(path.join(programRoot, LATEST_POINTER_NAME));
+    if (typeof pointer?.artifactDir !== 'string') {
+      return undefined;
+    }
+    const recorded = pointer.artifactDir;
+    const artifactDir = path.resolve(recorded);
+    const refuse = (why: string): undefined => {
+      this.deps.logger?.info?.(`[GnuCobolBuilder] Not reusing ${recorded}: ${why}`);
+      return undefined;
+    };
+    const samePath = (a: string, b: string): boolean => (this.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+    if (!samePath(path.dirname(artifactDir), path.resolve(programRoot)) || !isBuildDirName(path.basename(artifactDir))) {
+      return refuse(`it is not a build directory of ${programRoot}`);
+    }
+    if (lstatOrUndefined(artifactDir)?.isDirectory() !== true) {
+      return refuse('it is not a directory');
+    }
+    const index = readJson<Partial<ManifestIndex>>(path.join(artifactDir, MANIFEST_INDEX_NAME));
+    if (!index || typeof index.buildKey !== 'string' || typeof index.contentKey !== 'string' || !Array.isArray(index.manifests) || !Array.isArray(index.copybooks)) {
+      return refuse('its index is missing or incomplete');
+    }
+    const fileInIt = (file: unknown): boolean =>
+      typeof file === 'string' && samePath(path.dirname(path.resolve(file)), artifactDir) && lstatOrUndefined(file)?.isFile() === true;
+    if (request.mode !== 'manifest-only' && !fileInIt(index.binary)) {
+      return refuse('its binary is not a file in it');
+    }
+    if (!index.manifests.every(fileInIt)) {
+      return refuse('a symbol file is not a file in it');
+    }
+    return { artifactDir, index: { ...(index as ManifestIndex), copybooks: index.copybooks.filter((file): file is string => typeof file === 'string') } };
   }
 
   async build(request: CobolBuildRequest): Promise<CobolBuildResult> {
     const sources = this.resolveSources(request);
-    const scanned = this.scannedProgramId(request);
-    const name = request.outputName ?? scanned ?? path.basename(request.program, path.extname(request.program));
+    const { name, scanned, refused } = this.namesFor(request);
     const programRoot = this.ensureProgramRoot(request, name);
-    const previous = readJson<{ key?: string; artifactDir?: string }>(path.join(programRoot, LATEST_POINTER_NAME));
-    const previousIndex = previous?.artifactDir
-      ? readJson<ManifestIndex>(path.join(previous.artifactDir, MANIFEST_INDEX_NAME))
-      : undefined;
+    const previous = this.previousBuild(programRoot, request);
+    const previousIndex = previous?.index;
 
     const provisionalArgs = cobcArguments(request, undefined, '<lst>', sources);
     // The environment (platform, arch, container) is part of the key as well as of the
@@ -408,13 +505,7 @@ export class GnuCobolBuilder {
 
     // Reuse the previous artifact when nothing it depended on changed — its
     // content key was computed after the build over the same file set.
-    if (
-      previous?.artifactDir &&
-      previousIndex &&
-      previousIndex.contentKey === buildKey &&
-      !request.forceRebuild &&
-      this.freshArtifact(request, previous.artifactDir, previousIndex.binary)
-    ) {
+    if (previous && previousIndex && previousIndex.contentKey === buildKey && !request.forceRebuild) {
       const reusedArgs = cobcArguments(request, previousIndex.binary, path.join(previous.artifactDir, `${name}.lst`), sources);
       this.deps.logger?.info?.(`[GnuCobolBuilder] Reusing artifacts ${previous.artifactDir} (build key ${previousIndex.buildKey}, unchanged inputs)`);
       const manifests = previousIndex.manifests.map((file) => readJson<CobolManifest>(file)).filter((m): m is CobolManifest => m !== undefined);
@@ -499,7 +590,7 @@ export class GnuCobolBuilder {
           }
         });
         const manifestPath = path.join(artifactDir, `${base}${MANIFEST_SUFFIX}`);
-        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+        writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2));
         manifests.push(manifest);
         manifestPaths.push(manifestPath);
         for (const src of manifest.sources) {
@@ -530,7 +621,7 @@ export class GnuCobolBuilder {
       } else if (declaredName !== undefined && declaredName !== name) {
         // A quoted PROGRAM-ID literal can carry characters no file name can (cobc accepts
         // `"a*b"`): then the file keeps its name and the caller is told.
-        if (!MODULE_FILE_NAME_RE.test(declaredName)) {
+        if (!isSafeContentName(declaredName)) {
           diagnostics.push(`The source declares PROGRAM-ID ${declaredName}, which cannot be a file name; the module stays ${name}${moduleExtension(this.platform)} and a dynamic CALL "${declaredName}" will not find it.`);
         } else {
           const renamed = path.join(artifactDir, `${declaredName}${moduleExtension(this.platform)}`);
@@ -543,7 +634,9 @@ export class GnuCobolBuilder {
           }
         }
       } else if (scanned === undefined && declaredName === undefined) {
-        diagnostics.push(`No PROGRAM-ID found in ${request.program}; the module is named ${name} after the file, and a dynamic CALL must use that exact name.`);
+        diagnostics.push(refused !== undefined
+          ? `The source declares PROGRAM-ID ${refused}, which cannot be a file name; the module stays ${name}${moduleExtension(this.platform)} and a dynamic CALL "${refused}" will not find it.`
+          : `No PROGRAM-ID found in ${request.program}; the module is named ${name} after the file, and a dynamic CALL must use that exact name.`);
       }
     }
 
@@ -567,14 +660,14 @@ export class GnuCobolBuilder {
       cobcVersion: this.deps.cobc.versionLine,
       generatedAt
     };
-    fs.writeFileSync(path.join(artifactDir, MANIFEST_INDEX_NAME), JSON.stringify(index, null, 2));
-    fs.writeFileSync(
+    writeFileAtomic(path.join(artifactDir, MANIFEST_INDEX_NAME), JSON.stringify(index, null, 2));
+    writeFileAtomic(
       path.join(artifactDir, BUILD_INFO_NAME),
       JSON.stringify({ buildKey, argv: args, cobc: this.deps.cobc.path, cobcVersion: this.deps.cobc.versionLine, sources, generatedAt }, null, 2)
     );
     const pointer = path.join(programRoot, LATEST_POINTER_NAME);
     try {
-      fs.writeFileSync(pointer, JSON.stringify({ key: buildKey, artifactDir, binaryPath: index.binary, updatedAt: generatedAt }, null, 2));
+      writeFileAtomic(pointer, JSON.stringify({ key: buildKey, artifactDir, binaryPath: index.binary, updatedAt: generatedAt }, null, 2));
     } catch (error) {
       // The build is good; only its reuse is lost (a pointer another user owns, say).
       this.deps.logger?.warn?.(
@@ -597,23 +690,39 @@ export class GnuCobolBuilder {
   }
 
   /**
-   * The artifact root, created; when it cannot be (a prebuilt binary in a read-only
-   * directory), a per-user temp root keyed by the program path, with a warning.
+   * The program's artifact root, created: the cache next to the source when every
+   * directory from `.debug-mcp` down is this account's own. The source may sit where
+   * every account can write (a scratch file in /tmp), and there whoever creates
+   * `.debug-mcp` first owns it; binaries are run and symbol files read back from here.
+   * So a directory on the way that is a link, that another account owns or that everyone
+   * can write into is not used, and neither is one that cannot be created (a prebuilt
+   * binary in a read-only directory): the artifacts then go to this account's private
+   * state directory, keyed by the program path, with a warning that says why.
    */
   private ensureProgramRoot(request: CobolBuildRequest, name: string): string {
     const primary = this.programArtifactRoot(request, name);
-    try {
-      fs.mkdirSync(primary, { recursive: true });
-      return primary;
-    } catch (error) {
-      const digest = createHash('sha256').update(path.resolve(request.program)).digest('hex').slice(0, 12);
-      const fallback = path.join(os.tmpdir(), 'mcp-debugger-cobol', digest, path.basename(primary));
-      this.deps.logger?.warn?.(
-        `[GnuCobolBuilder] Cannot create ${primary} (${error instanceof Error ? error.message : String(error)}); artifacts go to ${fallback}`
-      );
-      fs.mkdirSync(fallback, { recursive: true });
-      return fallback;
+    const below = [this.environment, path.basename(primary)];
+    let chain: OwnDirectoryChain;
+    if (request.artifactRoot === undefined) {
+      chain = ensureOwnDirectoryChain(path.dirname(request.program), [...ARTIFACT_ROOT_DIRNAME.split(path.sep), ...below]);
+    } else {
+      // The caller chose this root: it is created as asked, and judged like the rest.
+      let reason: string | undefined;
+      try {
+        fs.mkdirSync(request.artifactRoot, { recursive: true });
+        reason = whyNotOwnDirectory(request.artifactRoot);
+      } catch (error) {
+        reason = `it cannot be created (${error instanceof Error ? error.message : String(error)})`;
+      }
+      chain = reason === undefined ? ensureOwnDirectoryChain(request.artifactRoot, below) : { refused: `${request.artifactRoot} is not used: ${reason}` };
     }
+    if ('dir' in chain) {
+      return chain.dir;
+    }
+    const digest = createHash('sha256').update(path.resolve(request.program)).digest('hex').slice(0, 12);
+    const fallback = this.statePath('cobol', digest, path.basename(primary));
+    this.deps.logger?.warn?.(`[GnuCobolBuilder] ${chain.refused}; artifacts go to ${fallback}`);
+    return fallback;
   }
 
   /**
@@ -652,18 +761,11 @@ export class GnuCobolBuilder {
     return path.join(artifactDir, `${name}${ext}`);
   }
 
-  /** True when the artifact directory still holds its binary (unless manifest-only) and every manifest. */
-  private freshArtifact(request: CobolBuildRequest, artifactDir: string, binaryPath: string | undefined): boolean {
-    const index = readJson<ManifestIndex>(path.join(artifactDir, MANIFEST_INDEX_NAME));
-    if (!index) {
-      return false;
-    }
-    if (request.mode !== 'manifest-only' && (!binaryPath || !fs.existsSync(binaryPath))) {
-      return false;
-    }
-    return index.manifests.every((file) => fs.existsSync(file));
-  }
-
+  /**
+   * Keep the newest few build directories of this program root. Only directories named
+   * like a build (see isBuildDirName) are counted or removed: anything else under the
+   * root is not ours to delete.
+   */
   private pruneOldArtifacts(programRoot: string, currentKey: string): void {
     let entries: fs.Dirent[];
     try {
@@ -672,7 +774,7 @@ export class GnuCobolBuilder {
       return;
     }
     const dirs = entries
-      .filter((e) => e.isDirectory() && e.name !== currentKey)
+      .filter((e) => e.isDirectory() && isBuildDirName(e.name) && e.name !== currentKey)
       .map((e) => {
         const full = path.join(programRoot, e.name);
         let mtime = 0;
