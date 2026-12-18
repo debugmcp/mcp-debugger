@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import which from 'which';
+import { knownDir, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
 
 interface Logger {
   debug?(message: string): void;
@@ -75,32 +75,29 @@ async function findExecutable(
     }
   }
 
-  throw new Error(`${label} not found. Tried: ${tried.join(', ')}`);
+  const unused = unusedInstallHint(label === 'rdbg' ? 'rdbg' : 'ruby', { variable: label === 'rdbg' ? 'RDBG_PATH' : 'RUBY_PATH' });
+  throw new Error(`${label} not found. Tried: ${tried.join(', ')}` + (unused ? `. ${unused}` : ''));
 }
 
 export function getRubySearchPaths(platform: NodeJS.Platform = process.platform): string[] {
   const paths: string[] = [];
-  const home = process.env.HOME || process.env.USERPROFILE || '';
+  const home = process.env.HOME || process.env.USERPROFILE;
 
   if (platform === 'win32') {
-    paths.push(
-      'C:\\Ruby31-x64\\bin',
-      'C:\\Ruby32-x64\\bin',
-      'C:\\Ruby33-x64\\bin',
-      'C:\\Ruby34-x64\\bin',
-      path.join(home, 'scoop', 'apps', 'ruby', 'current', 'bin')
-    );
+    // RubyInstaller's folder at the root of the drive is used when PATH names it (the installer
+    // puts it there by default) or RUBY_PATH does: see tool-lookup.ts in the shared package.
+    paths.push(...knownDir(home, 'scoop', 'apps', 'ruby', 'current', 'bin', { platform }));
   } else if (platform === 'darwin') {
     paths.push(
       '/usr/local/bin',
       '/opt/homebrew/bin',
-      path.join(home, '.rubies', 'default', 'bin')
+      ...knownDir(home, '.rubies', 'default', 'bin', { platform })
     );
   } else {
     paths.push(
       '/usr/bin',
       '/usr/local/bin',
-      path.join(home, '.rubies', 'default', 'bin')
+      ...knownDir(home, '.rubies', 'default', 'bin', { platform })
     );
   }
 
@@ -113,24 +110,20 @@ export function getRubySearchPaths(platform: NodeJS.Platform = process.platform)
 
 export function getRdbgSearchPaths(platform: NodeJS.Platform = process.platform): string[] {
   const paths: string[] = [];
-  const home = process.env.HOME || process.env.USERPROFILE || '';
+  const home = process.env.HOME || process.env.USERPROFILE;
 
   if (platform === 'win32') {
+    // RubyInstaller ships rdbg (bundled debug gem) alongside ruby.exe, on PATH by default
     paths.push(
-      // RubyInstaller ships rdbg (bundled debug gem) alongside ruby.exe
-      'C:\\Ruby31-x64\\bin',
-      'C:\\Ruby32-x64\\bin',
-      'C:\\Ruby33-x64\\bin',
-      'C:\\Ruby34-x64\\bin',
-      path.join(home, 'scoop', 'apps', 'ruby', 'current', 'bin'),
-      path.join(home, '.local', 'share', 'gem', 'ruby', 'bin')
+      ...knownDir(home, 'scoop', 'apps', 'ruby', 'current', 'bin', { platform }),
+      ...knownDir(home, '.local', 'share', 'gem', 'ruby', 'bin', { platform })
     );
   } else {
     paths.push(
       '/usr/local/bin',
       '/usr/bin',
-      path.join(home, '.gem', 'bin'),
-      path.join(home, '.local', 'share', 'gem', 'ruby', 'bin')
+      ...knownDir(home, '.gem', 'bin', { platform }),
+      ...knownDir(home, '.local', 'share', 'gem', 'ruby', 'bin', { platform })
     );
   }
 

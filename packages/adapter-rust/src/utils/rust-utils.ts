@@ -6,8 +6,7 @@ import { spawn } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import os from 'os';
-import which from 'which';
-import { runVersionProbe, sanitizeStderr } from '@debugmcp/shared';
+import { discoveryDirectories, runVersionProbe, sanitizeStderr, whichOnPath as which } from '@debugmcp/shared';
 
 /**
  * Check if Cargo is installed and available. The probes below go through the
@@ -54,28 +53,16 @@ export { resolveCodeLLDBExecutable as resolveCodeLLDBPath } from './codelldb-res
  * Find Rust project root (containing Cargo.toml)
  */
 export async function findCargoProjectRoot(startPath: string): Promise<string | null> {
-  let currentPath = path.resolve(startPath);
-  const root = path.parse(currentPath).root;
-  
-  while (currentPath !== root) {
+  // The same bounded walk as cargo-utils' findCargoProjectRoot.
+  for (const dir of discoveryDirectories(path.resolve(startPath))) {
     try {
-      const cargoTomlPath = path.join(currentPath, 'Cargo.toml');
-      await fs.access(cargoTomlPath, fs.constants.F_OK);
-      return currentPath;
+      await fs.access(path.join(dir, 'Cargo.toml'), fs.constants.F_OK);
+      return dir;
     } catch {
       // Not found, move up
-      currentPath = path.dirname(currentPath);
     }
   }
-  
-  // Check root as well
-  try {
-    const cargoTomlPath = path.join(root, 'Cargo.toml');
-    await fs.access(cargoTomlPath, fs.constants.F_OK);
-    return root;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 /**

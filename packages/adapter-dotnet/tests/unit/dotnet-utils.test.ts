@@ -7,10 +7,6 @@ vi.mock('child_process', async () => {
   return { ...actual, spawn: vi.fn(), spawnSync: vi.fn() };
 });
 
-// Mock which library
-vi.mock('which', () => ({
-  default: vi.fn()
-}));
 
 // Mock fs — source uses `import fs from 'node:fs'` (default import)
 const { existsSyncMock, readdirSyncMock, openSyncMock, readSyncMock, closeSyncMock, mkdirSyncMock, mkdtempSyncMock, copyFileSyncMock, renameSyncMock } = vi.hoisted(() => ({
@@ -60,11 +56,14 @@ vi.mock('node:fs', async (importOriginal) => {
 const PDB_STATE_DIR = '/state/pdbs';
 vi.mock('@debugmcp/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@debugmcp/shared')>()),
-  privateStatePath: (...segments: string[]) => ['/state', ...segments].join('/')
+  privateStatePath: (...segments: string[]) => ['/state', ...segments].join('/'),
+  // PATH is read by whichOnPath (the `which` package's call shape, without its look into the
+  // working directory); it is the seam these tests stand in for.
+  whichOnPath: vi.fn()
 }));
 
 import { spawn, spawnSync, type SpawnOptions } from 'child_process';
-import which from 'which';
+import { whichOnPath as which } from '@debugmcp/shared';
 import {
   findNetcoredbgExecutable,
   findDotnetBackend,
@@ -452,7 +451,7 @@ describe('findNetcoredbgExecutable (additional coverage)', () => {
 
   it('finds netcoredbg in common install location', async () => {
     const commonPath = process.platform === 'win32'
-      ? 'C:\\netcoredbg\\netcoredbg.exe'
+      ? 'C:\\Program Files\\netcoredbg\\netcoredbg.exe'
       : '/usr/local/bin/netcoredbg';
 
     existsSyncMock.mockImplementation((p: string) => p === commonPath);
@@ -467,6 +466,31 @@ describe('findNetcoredbgExecutable (additional coverage)', () => {
     whichMock.mockRejectedValue(new Error('not found'));
 
     await expect(findNetcoredbgExecutable()).rejects.toBeInstanceOf(CommandNotFoundError);
+  });
+
+  // A folder at the root of a drive can be changed by any account unless it was closed: it is
+  // used when NETCOREDBG_PATH or PATH names it, and the message says that it is there.
+  it.skipIf(process.platform !== 'win32')('does not search the folder at the root of the drive, and says it is there', async () => {
+    existsSyncMock.mockImplementation((p: string) => p.toLowerCase() === 'c:\\netcoredbg\\netcoredbg.exe');
+    whichMock.mockRejectedValue(new Error('not found'));
+
+    const failure = await findNetcoredbgExecutable().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(CommandNotFoundError);
+    expect((failure as Error).message).toContain('C:\\netcoredbg\\netcoredbg.exe exists and was not used');
+    expect((failure as Error).message).toContain('NETCOREDBG_PATH');
+  });
+
+  // With HOME and USERPROFILE unset, a location "under the home directory" would be a relative
+  // path, which is the working directory.
+  it('asks for no relative path when the home directory is unknown', async () => {
+    vi.stubEnv('HOME', '');
+    vi.stubEnv('USERPROFILE', '');
+    const asked: string[] = [];
+    existsSyncMock.mockImplementation((p: string) => { asked.push(p); return false; });
+    whichMock.mockRejectedValue(new Error('not found'));
+
+    await expect(findNetcoredbgExecutable()).rejects.toBeInstanceOf(CommandNotFoundError);
+    expect(asked.filter((p) => !/^(?:[A-Za-z]:[\\/]|\/)/.test(p))).toEqual([]);
   });
 
   it('calls logger.debug when available', async () => {

@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { discoveryDirectories } from '@debugmcp/shared';
 
 export const DART_RUNNERS = ['dart', 'dart-test', 'flutter', 'flutter-test'] as const;
 export type DartRunner = (typeof DART_RUNNERS)[number];
@@ -39,16 +40,17 @@ export function isDartRunner(value: unknown): value is DartRunner {
   return typeof value === 'string' && (DART_RUNNERS as readonly string[]).includes(value);
 }
 
-/** Walk up from `startDir` to the filesystem root looking for a pubspec.yaml. */
+/**
+ * Walk up from `startDir` looking for a pubspec.yaml: to the filesystem root, or as far as other
+ * accounts cannot have put one (discovery-walk.ts in the shared package). The fvm pin and
+ * `web_dev_config.yaml` are read beside the pubspec found here, so the same bound holds for them.
+ */
 export function findPubspec(startDir: string): string | undefined {
-  let dir = path.resolve(startDir);
-  for (;;) {
+  for (const dir of discoveryDirectories(path.resolve(startDir))) {
     const candidate = path.join(dir, 'pubspec.yaml');
     if (fs.existsSync(candidate)) return candidate;
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
   }
+  return undefined;
 }
 
 const FLUTTER_DEPENDENCY = /^\s+(flutter|flutter_test|flutter_driver|integration_test|flutter_localizations):\s*$/m;

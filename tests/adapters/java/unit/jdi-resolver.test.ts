@@ -25,6 +25,14 @@ vi.mock('child_process', async (importOriginal) => {
   };
 });
 
+// javac is looked up in PATH's own directories by the shared package's findOnPath (not by
+// `which`/`where`, which answer with a file in the working directory first on Windows).
+const { mockFindOnPath } = vi.hoisted(() => ({ mockFindOnPath: vi.fn<(name: string) => string | undefined>() }));
+vi.mock('@debugmcp/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@debugmcp/shared')>()),
+  findOnPath: mockFindOnPath
+}));
+
 import { existsSync, mkdirSync, statSync, readFileSync, writeFileSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { resolveJdiBridgeClassDir, ensureJdiBridgeCompiled, ensureJdiBridge, isJdiBridgeStale } from '@debugmcp/adapter-java';
@@ -80,6 +88,9 @@ describe('jdi-resolver', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
+    // Default: PATH has no javac
+    mockFindOnPath.mockReset();
+    mockFindOnPath.mockReturnValue(undefined);
     // Default: nothing exists
     mockExistsSync.mockReturnValue(false);
     mockStatSync.mockImplementation(() => {
@@ -186,7 +197,7 @@ describe('jdi-resolver', () => {
       expect(mockExecFileSync).toHaveBeenCalled();
     });
 
-    it('should find javac from PATH using which', () => {
+    it('should find javac on PATH', () => {
       vi.stubEnv('JAVA_HOME', undefined);
 
       // Class doesn't exist, source exists, JAVA_HOME javac doesn't exist
@@ -197,17 +208,15 @@ describe('jdi-resolver', () => {
         return false;
       });
 
-      // which/where javac returns a path; the compile call returns empty output
-      mockExecFileSync.mockImplementation(((cmd: string) =>
-        cmd === 'which' || cmd === 'where' ? '/usr/bin/javac\n' : Buffer.from('')) as any);
+      // PATH has a javac; the compile call returns empty output
+      mockFindOnPath.mockReturnValue('/usr/bin/javac');
+      mockExecFileSync.mockImplementation((() => Buffer.from('')) as any);
 
       ensureJdiBridgeCompiled();
 
-      expect(mockExecFileSync).toHaveBeenCalledWith(
-        expect.stringMatching(/^(which|where)$/),
-        ['javac'],
-        expect.objectContaining({ windowsHide: true })
-      );
+      expect(mockFindOnPath).toHaveBeenCalledWith('javac');
+      // No finder program is started: `where` would answer from the working directory first.
+      expect(mockExecFileSync).not.toHaveBeenCalledWith(expect.stringMatching(/^(which|where)(\.exe)?$/), expect.anything(), expect.anything());
       expect(mockExecFileSync).toHaveBeenCalledWith(
         '/usr/bin/javac',
         expect.arrayContaining(['--release', '21']),
@@ -325,9 +334,9 @@ describe('jdi-resolver', () => {
       expect(status.dir).toContain(path.join('java', 'out'));
       expect(status).toMatchObject({ stale: true, recompiled: false });
       expect(status.error).toMatch(/javac not found/);
-      // Only the which/where probe ran — never a compile
-      expect(mockExecFileSync).toHaveBeenCalledTimes(1);
-      expect(mockExecFileSync).toHaveBeenCalledWith(expect.stringMatching(/^(which|where)$/), ['javac'], expect.anything());
+      // PATH was asked, and nothing was started: no finder program, never a compile
+      expect(mockFindOnPath).toHaveBeenCalledWith('javac');
+      expect(mockExecFileSync).not.toHaveBeenCalled();
       expect(ensureJdiBridgeCompiled()).toBe(status.dir);
     });
 

@@ -134,6 +134,31 @@ describe('locateToolchain (win32)', () => {
     expect(t.flutterSource).toBe('dart-on-path');
   });
 
+  // The pin is a version's name under ~/fvm/versions. Anything else in that field (a path
+  // that climbs out of it, an absolute path) is not a version, so the pin is not used.
+  it.each(['../../../elsewhere/sdk', '..', 'C:\\elsewhere\\sdk', '\\elsewhere\\sdk', 'a/b', '.hidden'])('does not take the .fvmrc value %j for a version', (pin) => {
+    const pinned = path.win32.resolve('C:\\Users\\jf\\fvm\\versions', pin);
+    const t = locateToolchain(io({
+      projectRoot: 'C:\\proj',
+      readFile: (p) => (p === W('C:\\proj', '.fvmrc') ? JSON.stringify({ flutter: pin }) : undefined),
+      files: [W(pinned, 'bin', 'flutter.bat'), W(pinned, 'bin', 'cache', 'dart-sdk', 'bin', 'dart.exe'), W('C:\\elsewhere\\sdk', 'bin', 'flutter.bat')],
+    }));
+    expect(t.flutterRoot).toBeUndefined();
+  });
+
+  // A folder at the root of a drive can be changed by any account unless it was closed, so
+  // none is searched; the same SDK is used when PATH or the variable names it.
+  it.each(['C:\\src\\flutter', 'C:\\flutter', 'C:\\tools\\flutter', 'C:\\dev\\flutter'])('does not search %s for Flutter', (root) => {
+    const t = locateToolchain(io({ files: [W(root, 'bin', 'flutter.bat'), W(root, 'bin', 'cache', 'dart-sdk', 'bin', 'dart.exe')] }));
+    expect(t.flutterRoot).toBeUndefined();
+    expect(t.dartExe).toBeUndefined();
+  });
+
+  it.each(['C:\\tools\\dart-sdk', 'C:\\dart-sdk', 'C:\\src\\dart-sdk'])('does not search %s for Dart', (root) => {
+    const t = locateToolchain(io({ files: [W(root, 'bin', 'dart.exe')] }));
+    expect(t.dartExe).toBeUndefined();
+  });
+
   it('uses the project .fvmrc version under ~/fvm/versions ahead of PATH', () => {
     const fvmRoot = 'C:\\Users\\jf\\fvm\\versions\\3.47.7';
     const t = locateToolchain(io({
@@ -147,10 +172,9 @@ describe('locateToolchain (win32)', () => {
   });
 
   it('falls back to well-known install dirs', () => {
-    const t = locateToolchain(io({
-      files: [W('C:\\src\\flutter', 'bin', 'flutter.bat'), W('C:\\src\\flutter', 'bin', 'cache', 'dart-sdk', 'bin', 'dart.exe')],
-    }));
-    expect(t.flutterRoot).toBe('C:\\src\\flutter');
+    const root = 'C:\\Users\\jf\\flutter';
+    const t = locateToolchain(io({ files: [W(root, 'bin', 'flutter.bat'), W(root, 'bin', 'cache', 'dart-sdk', 'bin', 'dart.exe')] }));
+    expect(t.flutterRoot).toBe(root);
     expect(t.flutterSource).toBe('known-dir');
   });
 

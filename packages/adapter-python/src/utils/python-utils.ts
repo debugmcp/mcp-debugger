@@ -1,11 +1,11 @@
 /**
- * Python executable detection utilities using the 'which' library.
+ * Python executable detection utilities. PATH is read by the shared `whichOnPath`, which has the
+ * `which` package's call shape and never looks in the working directory.
  */
 import { spawn } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import which from 'which';
-import { runVersionProbe, sanitizeStderr, sanitizeStderrTail } from '@debugmcp/shared';
+import { runVersionProbe, sanitizeStderr, sanitizeStderrTail, whichOnPath as which } from '@debugmcp/shared';
 
 // Simple logger interface (kept local to avoid external coupling)
 interface Logger {

@@ -229,8 +229,9 @@ describe('CobolDebugAdapter', () => {
     });
 
     it('lists the platform-specific search dirs before PATH', () => {
-      expect(new CobolDebugAdapter(createDependencies(), 'win32').getExecutableSearchPaths().slice(0, 3))
-        .toEqual(['C:\\msys64\\mingw64\\bin', 'C:\\msys64\\ucrt64\\bin', 'C:\\msys64\\clang64\\bin']);
+      // None on Windows: MSYS2's folder at the root of the drive is used only when PATH names it.
+      expect(new CobolDebugAdapter(createDependencies(), 'win32').getExecutableSearchPaths().some((dir) => /^C:\\msys64/i.test(dir) && !(process.env.PATH ?? '').includes(dir)))
+        .toBe(false);
       expect(new CobolDebugAdapter(createDependencies(), 'darwin').getExecutableSearchPaths().slice(0, 3))
         .toEqual(['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']);
       expect(adapter.getExecutableSearchPaths().slice(0, 2)).toEqual(['/usr/bin', '/usr/local/bin']);

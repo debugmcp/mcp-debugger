@@ -822,7 +822,14 @@ describe('PythonDebugAdapter', () => {
     it('returns platform-appropriate search paths', () => {
       const adapter = new PythonDebugAdapter(createDependencies() as never);
       withPlatform('win32', () => {
-        expect(adapter.getExecutableSearchPaths()).toEqual(expect.arrayContaining(['C:\\Python312']));
+        vi.stubEnv('PATH', '');
+        vi.stubEnv('LOCALAPPDATA', '');
+        const listed = adapter.getExecutableSearchPaths();
+        expect(listed).toEqual(expect.arrayContaining(['C:\\Program Files\\Python312']));
+        // No folder at the root of the drive (the old C:\PythonNN), and with LOCALAPPDATA unset
+        // nothing relative, which would be the working directory.
+        expect(listed.filter((dir) => !/^C:\\Program Files\\/.test(dir))).toEqual([]);
+        vi.unstubAllEnvs();
       });
       withPlatform('darwin', () => {
         expect(adapter.getExecutableSearchPaths()).toEqual(expect.arrayContaining(['/opt/homebrew/bin']));

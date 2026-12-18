@@ -29,8 +29,7 @@ import { spawn, spawnSync } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import which from 'which';
-import { privateStatePath, runVersionProbe } from '@debugmcp/shared';
+import { knownDir, privateStatePath, runVersionProbe, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
 
 interface Logger {
   error: (message: string) => void;
@@ -151,8 +150,9 @@ export async function findNetcoredbgExecutable(
     return findNetcoredbgExecutable(preferredPath, logger);
   }
 
+  const unused = unusedInstallHint('netcoredbg', { variable: 'NETCOREDBG_PATH' });
   throw new CommandNotFoundError(
-    'netcoredbg not found. Set NETCOREDBG_PATH environment variable or add netcoredbg to PATH.'
+    'netcoredbg not found. Set NETCOREDBG_PATH environment variable or add netcoredbg to PATH.' + (unused ? ` ${unused}` : '')
   );
 }
 
@@ -161,22 +161,22 @@ export async function findNetcoredbgExecutable(
  */
 function getNetcoredbgSearchPaths(targetArch?: 'x86' | 'x64'): string[] {
   const paths: string[] = [];
-  const home = process.env.HOME || process.env.USERPROFILE || '';
+  // A location under the home directory counts only when that is an absolute path, and no
+  // folder at the root of a drive is searched: see tool-lookup.ts in the shared package.
+  const home = process.env.HOME || process.env.USERPROFILE;
 
   if (process.platform === 'win32') {
     // When targeting x86, prioritize x86 build directories
     if (targetArch === 'x86') {
       paths.push(
-        path.join(home, 'documents', 'github', 'netcoredbg', 'bin-x86', 'netcoredbg.exe'),
-        'C:\\netcoredbg-x86\\netcoredbg.exe',
-        path.join(home, 'netcoredbg-x86', 'netcoredbg.exe'),
+        ...knownDir(home, 'documents', 'github', 'netcoredbg', 'bin-x86', 'netcoredbg.exe'),
+        ...knownDir(home, 'netcoredbg-x86', 'netcoredbg.exe'),
         'C:\\Program Files (x86)\\netcoredbg\\netcoredbg.exe'
       );
     }
     paths.push(
-      path.join(home, 'documents', 'github', 'netcoredbg', 'bin', 'netcoredbg.exe'),
-      'C:\\netcoredbg\\netcoredbg.exe',
-      path.join(home, 'netcoredbg', 'netcoredbg.exe'),
+      ...knownDir(home, 'documents', 'github', 'netcoredbg', 'bin', 'netcoredbg.exe'),
+      ...knownDir(home, 'netcoredbg', 'netcoredbg.exe'),
       'C:\\Program Files\\netcoredbg\\netcoredbg.exe'
     );
   } else {
@@ -184,7 +184,7 @@ function getNetcoredbgSearchPaths(targetArch?: 'x86' | 'x64'): string[] {
       '/usr/local/bin/netcoredbg',
       '/usr/bin/netcoredbg',
       '/opt/netcoredbg/netcoredbg',
-      path.join(home, 'netcoredbg', 'netcoredbg')
+      ...knownDir(home, 'netcoredbg', 'netcoredbg')
     );
   }
 

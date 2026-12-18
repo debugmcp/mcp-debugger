@@ -9,6 +9,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
+import { findOnPath } from '@debugmcp/shared';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -169,14 +170,8 @@ export function ensureJdiBridge(): JdiBridgeStatus {
     if (existsSync(candidate)) javac = candidate;
   }
   if (!javac) {
-    try {
-      /* istanbul ignore next -- platform-specific command */
-      const finder = process.platform === 'win32' ? 'where' : 'which';
-      const result = execFileSync(finder, ['javac'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
-      if (result) javac = result.split('\n')[0].trim();
-    } catch {
-      // not found
-    }
+    // PATH's own directories only: `where` answers with a file in the working directory first.
+    javac = findOnPath('javac') ?? null;
   }
   // No compiler, or compilation fails: a cached (possibly stale) class beats
   // nothing — e.g. a read-only global npm install dir where javac can't write.

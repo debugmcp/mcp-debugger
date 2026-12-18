@@ -27,7 +27,7 @@ import {
   AdapterError,
   AdapterErrorCode,
 } from '@debugmcp/shared';
-import { DebugLanguage } from '@debugmcp/shared';
+import { DebugLanguage, discoveryDirectories } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import { findJavaExecutable, findJavaWithVersion, getJavaSearchPaths } from './utils/java-utils.js';
 import { resolveJdiBridgeClassDir, ensureJdiBridge, isJdiBridgeStale } from './utils/jdi-resolver.js';
@@ -80,15 +80,15 @@ function sourceRootsFor(known: {
       direct.push(dir);
     }
   };
+  // The directory itself is one the launch named. Its ancestors are candidates only as far as
+  // other accounts cannot add names to them (discovery-walk.ts in the shared package).
   const climb = (dir: string): void => {
-    let current = dir;
-    for (let level = 0; level <= SOURCE_ROOT_ANCESTORS; level++) {
-      add(current, level > 0);
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return;
+    add(dir);
+    let level = 0;
+    for (const current of discoveryDirectories(dir, { limit: SOURCE_ROOT_ANCESTORS + 1 })) {
+      if (level++ > 0) {
+        add(current, true);
       }
-      current = parent;
     }
   };
 

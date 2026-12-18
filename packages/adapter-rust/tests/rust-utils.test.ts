@@ -16,8 +16,11 @@ vi.mock('child_process', async () => {
   };
 });
 
-vi.mock('which', () => ({
-  default: (...args: unknown[]) => whichMock(...args)
+// PATH is read by the shared package's whichOnPath (the `which` package's call shape, without its
+// look into the working directory); it is the seam these tests stand in for.
+vi.mock('@debugmcp/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@debugmcp/shared')>()),
+  whichOnPath: (...args: unknown[]) => whichMock(...args)
 }));
 
 const createMockProcess = (options: {

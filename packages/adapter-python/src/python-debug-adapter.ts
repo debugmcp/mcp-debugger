@@ -34,7 +34,7 @@ import {
 } from '@debugmcp/shared';
 import { DebugLanguage, PythonAdapterPolicy, launchTargetKeysOf, namesLaunchTarget } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
-import { sanitizeStderrTail } from '@debugmcp/shared';
+import { discoveryDirectories, knownDir, sanitizeStderrTail } from '@debugmcp/shared';
 import { findPythonExecutable, getPythonVersion } from './utils/python-utils.js';
 import { expandPytestLaunch, PYTHON_TEST_RUNNERS } from './test-runners.js';
 
@@ -341,14 +341,8 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
     
     // Add common Python installation paths
     if (process.platform === 'win32') {
+      // Under Program Files and the user's own profile; not the old `C:\PythonNN` at the root of the drive.
       paths.push(
-        'C:\\Python313',
-        'C:\\Python312',
-        'C:\\Python311',
-        'C:\\Python310',
-        'C:\\Python39',
-        'C:\\Python38',
-        'C:\\Python37',
         'C:\\Program Files\\Python313',
         'C:\\Program Files\\Python312',
         'C:\\Program Files\\Python311',
@@ -356,13 +350,13 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
         'C:\\Program Files\\Python39',
         'C:\\Program Files\\Python38',
         'C:\\Program Files\\Python37',
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python313`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python312`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python311`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python310`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python39`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python38`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python37`
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python313'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python311'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python310'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python39'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python38'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python37')
       );
     } else if (process.platform === 'darwin') {
       paths.push(
@@ -553,21 +547,19 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
   /**
    * Walk up while the directory is a package (holds an `__init__.py`): a
    * package's module resolves from the directory above its top-most package.
-   * A file outside any package stays in its own directory.
+   * A file outside any package stays in its own directory. A directory other accounts can add
+   * names to (discovery-walk.ts in the shared package) is never taken for a package, whatever
+   * `__init__.py` lies in it.
    */
   private directoryAbovePackage(dir: string): string {
-    let current = dir;
-    for (let depth = 0; depth < 64; depth++) {
+    let above = dir;
+    for (const current of discoveryDirectories(dir, { limit: 64 })) {
       if (!this.dependencies.fileSystem.existsSync(path.join(current, '__init__.py'))) {
         return current;
       }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return current;
-      }
-      current = parent;
+      above = path.dirname(current);
     }
-    return current;
+    return above;
   }
 
   consumeLaunchConfigDiagnostics(): readonly LaunchConfigDiagnostic[] {

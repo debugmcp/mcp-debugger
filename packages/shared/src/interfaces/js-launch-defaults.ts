@@ -16,6 +16,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { discoveryDirectories } from '../utils/discovery-walk.js';
 
 export const JS_NODE_INTERNALS_SKIP = '<node_internals>/**';
 export const JS_NODE_MODULES_SKIP = '**/node_modules/**';
@@ -83,13 +84,10 @@ const nonEmptyString = (value: unknown): value is string => typeof value === 'st
 export function jsRunnerProjectRoot(program: unknown): string | undefined {
   if (!nonEmptyString(program)) return undefined;
   let root: string | undefined;
-  let dir = path.dirname(program);
-  for (;;) {
-    const parent = path.dirname(dir);
-    if (path.basename(dir) === 'node_modules') root = parent;
-    if (parent === dir) return root;
-    dir = parent;
+  for (const dir of discoveryDirectories(path.dirname(program))) {
+    if (path.basename(dir) === 'node_modules') root = path.dirname(dir);
   }
+  return root;
 }
 
 /** Whether a launch program is TypeScript (`.ts`/`.tsx`/`.mts`/`.cts`), i.e. run through a transpiler. */
@@ -122,17 +120,14 @@ export function resolveJsLaunchWorkspaceFolder(
   }
   const fileExists = options.fileExists ?? fs.existsSync;
   const programDir = path.dirname(cfg.program);
-  let dir = programDir;
-  for (;;) {
+  // Up to the filesystem root, or as far as other accounts cannot have put a package.json
+  // (utils/discovery-walk.ts).
+  for (const dir of discoveryDirectories(programDir)) {
     if (fileExists(path.join(dir, 'package.json'))) {
       return dir;
     }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      return programDir;
-    }
-    dir = parent;
   }
+  return programDir;
 }
 
 /**

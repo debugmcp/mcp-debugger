@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import which from 'which';
+import { whichOnPathSync } from '@debugmcp/shared';
 
 /** The node:path flavour to join with; `typeof path.win32` because the interface is not re-exported by every @types/node. */
 type PlatformPath = typeof path.win32;
@@ -33,7 +33,7 @@ export interface LocatorIo {
 
 /**
  * The locator's io over the real machine: the environment given, the file system (or the
- * `exists` the caller injects), `which`, and the project root the fvm lookup needs. The adapter
+ * `exists` the caller injects), a PATH lookup, and the project root the fvm lookup needs. The adapter
  * and the factory both build their io here.
  */
 export function realLocatorIo(base: {
@@ -48,7 +48,7 @@ export function realLocatorIo(base: {
     homeDir: os.homedir(),
     exists: base.exists ?? ((p) => fs.existsSync(p)),
     realpath: (p) => { try { return fs.realpathSync(p); } catch { return p; } },
-    which: (name) => which.sync(name, { nothrow: true }) ?? undefined,
+    which: (name) => whichOnPathSync(name),
     readFile: (p) => { try { return fs.readFileSync(p, 'utf8'); } catch { return undefined; } },
     projectRoot: base.projectRoot,
   };
@@ -186,6 +186,8 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
   };
 }
 
+const FVM_VERSION_NAME = /^[A-Za-z0-9][A-Za-z0-9._+@-]*$/;
+
 /** fvm pins: `.fvmrc` (`{"flutter": "<version>"}`), `.fvm/fvm_config.json`, or the `.fvm/flutter_sdk` link. */
 function fvmCandidates(io: LocatorIo, p: PlatformPath): string[] {
   const root = io.projectRoot!;
@@ -197,7 +199,8 @@ function fvmCandidates(io: LocatorIo, p: PlatformPath): string[] {
     try {
       const parsed = JSON.parse(text) as Record<string, unknown>;
       const version = parsed[key];
-      if (typeof version === 'string' && version.trim()) out.push(p.join(versionsDir, version.trim()));
+      // A version's name under ~/fvm/versions: one plain name, so the pin cannot point elsewhere.
+      if (typeof version === 'string' && FVM_VERSION_NAME.test(version.trim())) out.push(p.join(versionsDir, version.trim()));
     } catch {
       // not JSON; ignore
     }
@@ -211,7 +214,9 @@ function fvmCandidates(io: LocatorIo, p: PlatformPath): string[] {
 function knownFlutterDirs(io: LocatorIo, p: PlatformPath): string[] {
   const home = io.homeDir;
   if (io.platform === 'win32') {
-    return ['C:\\src\\flutter', 'C:\\flutter', 'C:\\tools\\flutter', 'C:\\dev\\flutter', p.join(home, 'flutter'), p.join(home, 'fvm', 'default'), p.join(home, 'development', 'flutter'), p.join(home, 'dev', 'flutter')];
+    // Under the home directory only: a folder at the root of a drive is used when PATH or
+    // FLUTTER_ROOT names it (tool-lookup.ts in the shared package).
+    return [p.join(home, 'flutter'), p.join(home, 'fvm', 'default'), p.join(home, 'development', 'flutter'), p.join(home, 'dev', 'flutter')];
   }
   return ['/opt/flutter', '/usr/local/flutter', '/usr/lib/flutter', p.join(home, 'flutter'), p.join(home, 'fvm', 'default'), p.join(home, 'development', 'flutter'), p.join(home, 'dev', 'flutter'), '/snap/flutter/current'];
 }
@@ -219,7 +224,7 @@ function knownFlutterDirs(io: LocatorIo, p: PlatformPath): string[] {
 function knownDartDirs(io: LocatorIo, p: PlatformPath): string[] {
   const home = io.homeDir;
   if (io.platform === 'win32') {
-    return ['C:\\tools\\dart-sdk', 'C:\\dart-sdk', 'C:\\src\\dart-sdk', p.join(home, 'dart-sdk'), ...(io.env.LOCALAPPDATA ? [p.join(io.env.LOCALAPPDATA, 'Programs', 'Dart', 'dart-sdk')] : [])];
+    return [p.join(home, 'dart-sdk'), ...(io.env.LOCALAPPDATA ? [p.join(io.env.LOCALAPPDATA, 'Programs', 'Dart', 'dart-sdk')] : [])];
   }
   return ['/usr/lib/dart', '/usr/local/lib/dart', '/opt/dart-sdk', '/usr/local/opt/dart/libexec', '/opt/homebrew/opt/dart/libexec', p.join(home, 'dart-sdk')];
 }

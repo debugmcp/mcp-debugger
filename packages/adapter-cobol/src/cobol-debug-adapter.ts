@@ -41,7 +41,8 @@ import {
   DebugLanguage,
   AdapterDependencies,
   privateStatePath,
-  type LaunchConfigDiagnostic
+  type LaunchConfigDiagnostic,
+  unusedInstallHint
 } from '@debugmcp/shared';
 import {
   resolveCodeLLDBExecutable,
@@ -409,9 +410,8 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   getExecutableSearchPaths(): string[] {
     const paths: string[] = [];
-    if (this.platform === 'win32') {
-      paths.push('C:\\msys64\\mingw64\\bin', 'C:\\msys64\\ucrt64\\bin', 'C:\\msys64\\clang64\\bin');
-    } else if (this.platform === 'darwin') {
+    // None on Windows: MSYS2's folder at the root of the drive is used only when PATH names it.
+    if (this.platform === 'darwin') {
       paths.push('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin');
     } else {
       paths.push('/usr/bin', '/usr/local/bin');
@@ -999,7 +999,8 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
   }
 
   getMissingExecutableError(): string {
-    return 'GnuCOBOL compiler (cobc) not found. Install GnuCOBOL 3.1.2+ or set COBC_PATH. ' + this.getInstallationInstructions();
+    const unused = unusedInstallHint('cobc', { platform: this.platform, variable: 'COBC_PATH' });
+    return 'GnuCOBOL compiler (cobc) not found. Install GnuCOBOL 3.1.2+ or set COBC_PATH. ' + (unused ? `${unused} ` : '') + this.getInstallationInstructions();
   }
 
   // ===== Feature Support =====

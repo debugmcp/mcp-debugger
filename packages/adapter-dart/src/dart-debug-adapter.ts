@@ -26,6 +26,7 @@ import {
   AdapterState,
   DebugFeature,
   DebugLanguage,
+  unusedInstallHint
 } from '@debugmcp/shared';
 import type {
   AdapterCapabilities,
@@ -420,7 +421,9 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
   }
 
   getMissingExecutableError(): string {
-    return 'Dart SDK not found. Install Dart or Flutter and put `dart` on PATH, or set DART_SDK / FLUTTER_ROOT.';
+    const platform = this.hooks.platform;
+    const unused = unusedInstallHint('dart', { platform, variable: 'DART_SDK' }) ?? unusedInstallHint('flutter', { platform, variable: 'FLUTTER_ROOT' });
+    return 'Dart SDK not found. Install Dart or Flutter and put `dart` on PATH, or set DART_SDK / FLUTTER_ROOT.' + (unused ? ` ${unused}` : '');
   }
 
   // ===== Features =====

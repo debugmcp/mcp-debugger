@@ -5,7 +5,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { spawn } from 'child_process';
-import { sanitizeStderr, sanitizeStderrTail } from '@debugmcp/shared';
+import { discoveryDirectories, sanitizeStderr, sanitizeStderrTail } from '@debugmcp/shared';
 
 /**
  * Redact secret-looking lines from accumulated cargo output while keeping
@@ -324,24 +324,17 @@ export async function getDefaultBinary(projectPath: string): Promise<string> {
  * Find the Cargo.toml file for a given Rust source file by walking up the directory tree
  */
 export async function findCargoProjectRoot(filePath: string): Promise<string> {
-  let dir = path.dirname(path.resolve(filePath));
-  const root = path.parse(dir).root;
-  
-  while (dir !== root) {
-    const cargoToml = path.join(dir, 'Cargo.toml');
+  // Up to the filesystem root, or as far as other accounts cannot have put a Cargo.toml
+  // (discovery-walk.ts in the shared package): the project found here is built and run.
+  for (const dir of discoveryDirectories(path.dirname(path.resolve(filePath)))) {
     try {
-      await fs.access(cargoToml);
+      await fs.access(path.join(dir, 'Cargo.toml'));
       return dir;
     } catch {
       // Continue searching
     }
-    const parentDir = path.dirname(dir);
-    if (parentDir === dir) {
-      break; // Reached the root
-    }
-    dir = parentDir;
   }
-  
+
   throw new Error(`No Cargo.toml found for ${filePath}`);
 }
 

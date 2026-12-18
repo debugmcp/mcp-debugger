@@ -28,7 +28,9 @@ Two modes are supported:
    ```
 
 mcp-debugger auto-detects `ruby` and `rdbg` from `PATH` plus common install locations
-(RubyInstaller `C:\RubyXX-x64\bin` on Windows, Homebrew, system paths). Override with the
+(Homebrew, system paths, scoop). RubyInstaller's `C:\RubyXX-x64\bin` is found through PATH,
+where the installer puts it by default; since 0.27.2 a folder at the root of a drive is not
+searched for otherwise. Override with the
 `RUBY_PATH` (or its alias `RUBY_EXECUTABLE`) and `RDBG_PATH` environment variables when needed.
 
 > **Windows note:** `RDBG_PATH` may point to either the `rdbg.bat`/`rdbg.cmd` shim or the

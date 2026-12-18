@@ -19,7 +19,7 @@
  * @since 0.1.0
  */
 import * as path from 'path';
-import { FileSystem, NodeFileSystem } from '@debugmcp/shared';
+import { FileSystem, NodeFileSystem, pathDirectories } from '@debugmcp/shared';
 
 // Default filesystem instance for production use
 let defaultFileSystem: FileSystem = new NodeFileSystem();
@@ -42,10 +42,8 @@ export function isWindows(): boolean {
  * - Returns the absolute path of the first match, or undefined if none found.
  */
 export function whichInPath(names: string[], fileSystem: FileSystem = defaultFileSystem): string | undefined {
-  const envPath = process.env.PATH || '';
-  if (!envPath) return undefined;
-
-  const dirs = envPath.split(path.delimiter).filter(Boolean);
+  // PATH's absolute entries only: an empty or relative one is the working directory.
+  const dirs = pathDirectories();
 
   // PATH precedence: directory-first, then candidate name order
   for (const dir of dirs) {

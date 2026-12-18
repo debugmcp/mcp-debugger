@@ -146,14 +146,11 @@ export function knownDir(base: string | undefined, ...rest: string[] | [...segme
 }
 
 /**
- * Folders at the root of the system drive where installers and guides put these tools. They
- * are named here to be mentioned, never to be run from: see the head of this file.
+ * The folders at the root of the system drive that earlier versions searched for these tools.
+ * They are named here to be mentioned, never to be run from: see the head of this file.
  */
 const DRIVE_ROOT_INSTALLS: Record<string, readonly string[]> = {
   cobc: ['C:\\msys64\\ucrt64\\bin', 'C:\\msys64\\mingw64\\bin', 'C:\\msys64\\clang64\\bin', 'C:\\GnuCOBOL\\bin'],
-  'g++': ['C:\\msys64\\ucrt64\\bin', 'C:\\msys64\\mingw64\\bin', 'C:\\msys64\\clang64\\bin', 'C:\\MinGW\\bin'],
-  gcc: ['C:\\msys64\\ucrt64\\bin', 'C:\\msys64\\mingw64\\bin', 'C:\\msys64\\clang64\\bin', 'C:\\MinGW\\bin'],
-  python: ['C:\\Python313', 'C:\\Python312', 'C:\\Python311', 'C:\\Python310', 'C:\\Python39', 'C:\\Python38', 'C:\\Python37'],
   ruby: ['C:\\Ruby34-x64\\bin', 'C:\\Ruby33-x64\\bin', 'C:\\Ruby32-x64\\bin', 'C:\\Ruby31-x64\\bin'],
   rdbg: ['C:\\Ruby34-x64\\bin', 'C:\\Ruby33-x64\\bin', 'C:\\Ruby32-x64\\bin', 'C:\\Ruby31-x64\\bin'],
   go: ['C:\\Go\\bin'],

@@ -75,7 +75,7 @@ describe('places nobody named', () => {
 
   // A quoted path that starts at a drive's root and is not under Program Files, Users or Windows.
   it('names no folder at the root of a Windows drive outside the table that only mentions them', () => {
-    const DRIVE_ROOT = /['"`][A-Za-z]:(?:\\\\|\/)(?!Program Files|Users(?:\\\\|\/)|Windows(?:\\\\|\/))[^'"`]/;
+    const DRIVE_ROOT = /['"`][A-Za-z]:(?:\\\\|\/)(?!Program Files|Users(?:\\\\|\/)|Windows(?:\\\\|\/|['"`]))[^'"`]/;
     const MENTION_ONLY = 'packages/shared/src/utils/tool-lookup.ts';
     const allowed: Recorded[] = [];
     const found: { file: string; line: string }[] = [];
@@ -117,6 +117,10 @@ describe('places nobody named', () => {
       {
         file: 'packages/shared/src/utils/discovery-walk.ts',
         reason: 'The one walk every project search goes through.',
+      },
+      {
+        file: 'packages/shared/src/interfaces/adapter-policy-java.ts',
+        reason: "Splits a source file's own path into its directory names, to try the last few under each classpath directory the launch named. It reads nothing above the source.",
       },
     ];
     const found = FILES.filter((file) => {

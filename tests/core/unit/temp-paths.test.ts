@@ -42,6 +42,16 @@ const ALLOWED: AllowedOccurrence[] = [
     reason: "Reads whether the user set TMPDIR, to leave their choice alone; the value is not used as a path here."
   },
   {
+    file: "packages/shared/src/utils/discovery-walk.ts",
+    line: " * its group or everyone can write: `/tmp`, `/var/tmp`, `/dev/shm`, a sticky group drop. That is",
+    reason: "A comment naming the directories an upward project search stops below; no path is built from it."
+  },
+  {
+    file: "packages/shared/src/utils/discovery-walk.ts",
+    line: " * `/tmp` has no project.",
+    reason: "The same comment: a lone file in the shared temp directory has no project."
+  },
+  {
     file: "packages/shared/src/utils/private-dir.ts",
     line: " *   the temp directory itself is this account's own: macOS's per-user temp, a private TMPDIR,",
     reason: "The rule itself, in the head comment of the one file that chooses the state directory."

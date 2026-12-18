@@ -411,6 +411,20 @@ describe('go-utils', () => {
         }
       });
 
+      // A folder at the root of a drive (the old C:\\Go) can be changed by any account, and a
+      // location under an unset home directory is a relative path: the working directory.
+      it('lists no folder at the root of a drive and nothing relative', () => {
+        vi.stubEnv('HOME', '');
+        vi.stubEnv('USERPROFILE', '');
+        vi.stubEnv('LOCALAPPDATA', '');
+        vi.stubEnv('GOBIN', '');
+
+        const paths = getGoSearchPaths();
+        expect(paths).not.toContain('C:\\Go\\bin');
+        expect(paths.filter(p => !/^(?:[A-Za-z]:\\|\/)/.test(p))).toEqual([]);
+        expect(paths.length).toBeGreaterThan(0);
+      });
+
       it('should include GOBIN if set', () => {
         vi.stubEnv('GOBIN', '/custom/gobin');
 

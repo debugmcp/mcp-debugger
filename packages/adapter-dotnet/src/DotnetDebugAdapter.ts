@@ -66,7 +66,7 @@ import {
   GenericAttachConfig,
   LanguageSpecificAttachConfig
 } from '@debugmcp/shared';
-import { DebugLanguage } from '@debugmcp/shared';
+import { DebugLanguage, knownDir } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import { findNetcoredbgExecutable, findPdb2PdbExecutable, convertPdbsToTemp, getProcessExecutableDir, getProcessArchitecture } from './utils/dotnet-utils.js';
 import { bridgePathCandidates } from './utils/bridge-path.js';
@@ -268,21 +268,20 @@ export class DotnetDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   getExecutableSearchPaths(): string[] {
     const paths: string[] = [];
-    const home = process.env.HOME || process.env.USERPROFILE || '';
+    const home = process.env.HOME || process.env.USERPROFILE;
 
     if (process.platform === 'win32') {
-      // Custom build locations
+      // Custom build locations, under the home directory only
       paths.push(
-        path.join(home, 'documents', 'github', 'netcoredbg', 'bin'),
-        'C:\\netcoredbg',
-        path.join(home, 'netcoredbg')
+        ...knownDir(home, 'documents', 'github', 'netcoredbg', 'bin'),
+        ...knownDir(home, 'netcoredbg')
       );
     } else {
       paths.push(
         '/usr/local/bin',
         '/usr/bin',
         '/opt/netcoredbg',
-        path.join(home, 'netcoredbg')
+        ...knownDir(home, 'netcoredbg')
       );
     }
 

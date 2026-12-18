@@ -65,8 +65,8 @@ The utility function `findNetcoredbgExecutable` in `dotnet-utils.ts` uses a more
 1. `NETCOREDBG_X86_PATH` environment variable (for x86 attach targets)
 2. `NETCOREDBG_PATH` environment variable
 3. Caller-provided preferred path
-4. `which netcoredbg` (searches PATH) — only when no target architecture is requested
-5. Common platform-specific installation directories (architecture-aware), e.g., `/usr/local/netcoredbg`, `C:\netcoredbg`
+4. `netcoredbg` on PATH (its directories only, never the working directory) — only when no target architecture is requested
+5. Common platform-specific installation directories (architecture-aware), e.g., `/usr/local/bin/netcoredbg`, `C:\Program Files\netcoredbg`, `<home>\netcoredbg`. A folder at the root of a drive (`C:\netcoredbg`) is not searched since 0.27.2: name it in `NETCOREDBG_PATH`
 6. If the architecture-specific search found nothing, the search is retried without the architecture constraint
 
 ## DAP Protocol Details

@@ -346,12 +346,8 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     const paths: string[] = [];
 
     if (this.platform === 'win32') {
-      paths.push(
-        'C:\\msys64\\mingw64\\bin',
-        'C:\\msys64\\ucrt64\\bin',
-        'C:\\MinGW\\bin',
-        'C:\\Program Files\\LLVM\\bin'
-      );
+      // MSYS2 and MinGW install to a folder at the root of the drive: used when PATH names it.
+      paths.push('C:\\Program Files\\LLVM\\bin');
     } else if (this.platform === 'darwin') {
       paths.push('/usr/bin', '/usr/local/bin', '/opt/homebrew/bin');
     } else {
