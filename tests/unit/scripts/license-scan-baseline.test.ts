@@ -233,6 +233,12 @@ describe('baseline license scan', () => {
     ['', 'ISC', 0],
     ['ISC', 'LicenseRef-Proprietary', 1],
     ['ISC', 'NOASSERTION', 0],
+    // The order of an expression's parts does not change the verdict.
+    ['MIT', 'LicenseRef-X AND GPL-3.0-only', 1],
+    ['MIT', 'GPL-3.0-only AND LicenseRef-X', 1],
+    ['LicenseRef-X OR MIT', 'ISC', 0],
+    ['MIT OR LicenseRef-X', 'ISC', 0],
+    ['LicenseRef-X', 'ISC', 1],
   ])('declared %j with GitHub\'s %j exits %i', (declared, graph, expected) => {
     const { status } = scan({
       sbom: [sbomPackage('pkg:npm/two@1.0.0', 'two', '1.0.0', graph)],
@@ -240,6 +246,27 @@ describe('baseline license scan', () => {
       prod: { [declared]: [{ name: 'two', versions: ['1.0.0'] }] },
     });
     expect(status).toBe(expected);
+  });
+
+  // A license field that is there but cannot be read is not "no declaration": GitHub's
+  // conclusion does not stand in for it.
+  it.each([
+    [{ name: 'Proprietary' }, 1],
+    [[{ type: 'MIT' }, {}], 1],
+    [42, 1],
+    [{ type: 'MIT' }, 0],
+    [[{ type: 'MIT' }, { type: 'ISC' }], 0],
+    [undefined, 0],
+  ])('a package.json license of %j, with GitHub concluding ISC, exits %i', (declared, expected) => {
+    const at = path.join(dir, 'node_modules', '.pnpm', 'odd@1.0.0', 'node_modules', 'odd');
+    fs.mkdirSync(at, { recursive: true });
+    fs.writeFileSync(path.join(at, 'package.json'), JSON.stringify({ name: 'odd', version: '1.0.0', license: declared }));
+    const prodList = path.join(dir, 'prod-list.json');
+    fs.writeFileSync(prodList, JSON.stringify([{ name: 'root', dependencies: { odd: { version: '1.0.0', path: at } } }]));
+    const sbom = path.join(dir, 'sbom.json');
+    fs.writeFileSync(sbom, JSON.stringify({ sbom: { name: 'example', packages: [sbomPackage('pkg:npm/odd@1.0.0', 'odd', '1.0.0', 'ISC')] } }));
+    const result = spawnSync(process.execPath, [SCRIPT, '--policy', POLICY, '--out', path.join(dir, 'out'), '--online', 'false', '--sbom', sbom, '--node-modules', path.join(dir, 'node_modules'), '--prod-list', prodList], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    expect(result.status).toBe(expected);
   });
 
   it('stops with an error when the policy file gives no allow list it can read', () => {

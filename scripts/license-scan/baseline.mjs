@@ -62,7 +62,9 @@ const ADDITIVE_EXCEPTIONS = new Set(['LLVM-exception']);
 const STRONG = /^(?:A?GPL|SSPL|OSL|EUPL|CC-BY-SA|Sleepycat|QPL|RPL)/i;
 const WEAK = /^(?:LGPL|MPL|EPL|CDDL|CPL|Ms-RL|APSL|CECILL|IPL)/i;
 const RESTRICTED = /(?:-NC|NonCommercial|BUSL|Commons-Clause|Elastic|PolyForm|UNLICENSED|Proprietary|JSON$)/i;
-const UNKNOWN = /^(?:NOASSERTION|NONE|UNKNOWN|Custom.*|SEE LICEN[CS]E.*|LicenseRef-.*|)$/i;
+// The whole value says "not known". A custom reference (`LicenseRef-...`) is judged as one
+// identifier inside its expression, never as the whole of it.
+const UNKNOWN = /^(?:NOASSERTION|NONE|UNKNOWN|Custom.*|SEE LICEN[CS]E.*|)$/i;
 
 /** Names Debian's copyright files use for licenses that have an SPDX id. Used for the image report only. */
 const DEBIAN_NAMES = new Map(Object.entries({
@@ -148,14 +150,17 @@ function classify(expression, lenient = false) {
   // A name that says "restricted" is restricted, also when it is not an SPDX id
   // (`UNLICENSED`, `LicenseRef-Proprietary`): that is read before "unknown".
   if (RESTRICTED.test(text) && !evaluate(text, lenient).ok) return { kind: 'restricted', ok: false };
-  if (UNKNOWN.test(text) && !(lenient && /^LicenseRef-(?![0-9a-f]{32,})/.test(text))) return { kind: 'unknown', ok: false };
+  if (UNKNOWN.test(text)) return { kind: 'unknown', ok: false };
   const verdict = evaluate(text, lenient);
   if (verdict.ok) return { kind: 'permissive', ok: true };
   const bases = verdict.ids.map((id) => id.split(' WITH ')[0]);
   if (bases.some((id) => RESTRICTED.test(id))) return { kind: 'restricted', ok: false };
   if (bases.some((id) => STRONG.test(id))) return { kind: 'copyleft (strong)', ok: false };
   if (bases.some((id) => WEAK.test(id))) return { kind: 'copyleft (weak)', ok: false };
-  return { kind: verdict.malformed ? 'not a readable license expression' : 'not on the allow list', ok: false };
+  if (verdict.malformed) return { kind: 'not a readable license expression', ok: false };
+  // A custom reference names terms this scan has not read.
+  if (bases.some((id) => /^LicenseRef-/i.test(id))) return { kind: 'unknown', ok: false };
+  return { kind: 'not on the allow list', ok: false };
 }
 
 // ---------- gather ----------
@@ -194,11 +199,17 @@ if (sbom?.packages) {
 }
 
 // The installed tree, read package by package: node_modules/.pnpm/<id>/node_modules/<name>.
+/**
+ * What a package.json declares: the string, the old object and array forms, undefined when it
+ * declares nothing, and `UNKNOWN` when something is there that cannot be read as a license
+ * (a declaration that cannot be read is not the same as none).
+ */
 const manifestLicense = (manifest) => {
   const value = manifest.license ?? manifest.licenses;
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) return value.map((item) => (typeof item === 'string' ? item : item?.type)).filter(Boolean).join(' OR ');
-  return value?.type;
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return value.trim() === '' ? undefined : value;
+  const types = (Array.isArray(value) ? value : [value]).map((item) => (typeof item === 'string' ? item : item?.type));
+  return types.length > 0 && types.every((type) => typeof type === 'string' && type.trim() !== '') ? types.join(' OR ') : 'UNKNOWN';
 };
 const readManifest = (dir) => {
   try {
