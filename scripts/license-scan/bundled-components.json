@@ -1,5 +1,5 @@
 {
-  "comment": "Components shipped inside the published artifacts that no package manager lists. Maintained by hand; SUPPLY-CHAIN-SECURITY.md (Embedded Third-Party Components) is the fuller description. The license scan prints this table next to the scanned dependencies.",
+  "comment": "Components shipped inside the published artifacts that no package manager lists, and the Python dependencies the baseline's rule does not judge. Maintained by hand; SUPPLY-CHAIN-SECURITY.md (Embedded Third-Party Components) is the fuller description. The license scan prints this table next to the scanned dependencies.",
   "components": [
     {
       "name": "js-debug (the VS Code JavaScript debugger, DAP server build)",
@@ -30,6 +30,12 @@
       "license": "MIT; it bundles pydevd, EPL-1.0 (weak copyleft)",
       "shippedIn": "Docker image (pip, hash-pinned in requirements/debugpy.txt)",
       "note": "Outside the image it is installed by the user, not shipped."
+    },
+    {
+      "name": "debugpy and click, as dependencies of the PyPI launcher package (debug-mcp-server-launcher)",
+      "license": "debugpy: MIT, bundling pydevd under EPL-1.0 (weak copyleft); click: BSD-3-Clause",
+      "shippedIn": "Not shipped by this project: declared in mcp_debugger_launcher/pyproject.toml and installed from PyPI by pip on the user's machine",
+      "note": "Python dependencies are not judged by the baseline's rule for runtime dependencies, which reads the npm tree; dependency review checks them when a pull request changes them, and the baseline lists them."
     },
     {
       "name": "Operating system packages: Ubuntu base, Python, LLDB, g++, GnuCOBOL, OpenJDK 21",

@@ -333,11 +333,38 @@ describe('baseline license scan: the rule for a runtime dependency', () => {
     expect(scan({ packages: [runtimeDeclaring('MIT', { manifest: { [key]: value } })] }).status).toBe(0);
   });
 
+  // The report is read by people: each line has to say what was found, not something near it.
+  it('names the kind of failure when it is not the license string', () => {
+    const kindOf = (fixture: Fixture) => scan({ packages: [fixture], sbom: [github('two', '1.0.0', 'MIT')] }).report.failing[0].kind;
+    expect(kindOf(runtimeDeclaring('MIT', { manifest: { bundledDependencies: ['inner'] } }))).toBe('carries other packages');
+    expect(kindOf(runtimeDeclaring({ type: 'MIT' }))).toBe('unreadable');
+    expect(kindOf(runtimeDeclaring('MIT', { broken: true }))).toBe('unreadable');
+    expect(kindOf(runtimeDeclaring('MIT OR ISC'))).toBe('an expression or spelling that is not an allow-list entry');
+  });
+
+  it('shows every license observed for a package, and does not count a disagreement under the permissive one', () => {
+    const { report, text } = scan({ packages: [runtimeDeclaring('MIT'), { name: 'plain', version: '1.0.0', license: 'MIT', runtime: true }], sbom: [github('two', '1.0.0', 'MIT AND LGPL-3.0-only'), github('plain', '1.0.0', 'MIT')] });
+    expect(report.failing).toMatchObject([{ name: 'two', kind: 'copyleft (weak)' }]);
+    expect((report.failing[0] as unknown as { license: string }).license).toBe('MIT / MIT AND LGPL-3.0-only');
+    expect((report as unknown as { byLicense: [string, number][] }).byLicense).toEqual(expect.arrayContaining([['MIT', 1], ['MIT / MIT AND LGPL-3.0-only', 1]]));
+    expect(text).toContain('| `MIT` | 1 | 1 | permissive |');
+  });
+
+  it('labels what does not ship by the licenses observed, also when the strict rule would send it to a person', () => {
+    const { report } = scan({ packages: [{ name: 'devtool', version: '1.0.0', license: 'MIT', manifest: { licenses: [{ type: 'MIT' }] } }] });
+    expect(report.flagged).toEqual([]);
+  });
+
+  it('does not call what it only reports development code', () => {
+    const { text } = scan({ sbom: [sbomPackage('pkg:pypi/click@8.1', 'click', '8.1', 'BSD-3-Clause')] });
+    expect(text).toContain('| pypi | 1 | reported, not judged by the rule for runtime dependencies |');
+  });
+
   it('says in the report which dependency failed and why', () => {
     const { text, report } = scan({ packages: [runtimeDeclaring('MIT')], sbom: [github('two', '1.0.0', 'GPL-3.0-only')] });
     expect(report.failing).toMatchObject([{ name: 'two', version: '1.0.0', kind: 'copyleft (strong)', runtime: true }]);
     expect(report.failing[0].why).toContain('GPL-3.0-only');
-    expect(text).toContain('1 runtime dependencies are outside the allow list');
+    expect(text).toContain('1 runtime dependencies fail the rule');
   });
 });
 

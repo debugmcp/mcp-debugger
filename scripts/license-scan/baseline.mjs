@@ -431,7 +431,6 @@ function passesTheRule(entry) {
 }
 /** For the report: what kind of license the observations name, expressions read. */
 function label(entry) {
-  if (entry.problems.length > 0) return { kind: 'unknown', ok: false };
   const verdicts = entry.observations.map(([, value]) => classify(value));
   if (verdicts.length === 0) return { kind: 'unknown', ok: false };
   return verdicts.find((verdict) => !verdict.ok) ?? verdicts[0];
@@ -441,10 +440,16 @@ const rows = [...packages.values()].map((entry) => {
   const exempt = EXEMPT.some((item) => item.ecosystem === entry.ecosystem && item.name === entry.name && (item.version === undefined || item.version === entry.version));
   const rule = passesTheRule(entry);
   const read = label(entry);
-  const license = entry.observations.find(([where]) => where === 'its package.json')?.[1] ?? (entry.problems.length > 0 ? '(unreadable)' : entry.observations[0]?.[1] ?? 'NOASSERTION');
+  // Every distinct license observed, so that a disagreement is never filed under one side of it.
+  const own = ([where]) => where === 'its package.json';
+  const seenLicenses = [...new Set([...entry.observations.filter(own), ...entry.observations.filter((observation) => !own(observation))].map(([, value]) => value))];
+  const license = seenLicenses.length > 0 ? seenLicenses.join(' / ') : entry.problems.length > 0 ? '(unreadable)' : 'NOASSERTION';
   // What ships goes by the rule. What does not ship goes by the reading, for the report.
   const ok = exempt || (runtime ? rule.ok : read.ok);
-  const kind = ok && !exempt ? 'permissive' : runtime && !rule.ok && read.ok ? 'an expression or spelling that is not an allow-list entry' : read.kind;
+  let kind = read.kind;
+  if (ok && !exempt) kind = 'permissive';
+  else if (runtime && !rule.ok && entry.problems.length > 0) kind = 'unreadable';
+  else if (runtime && !rule.ok && read.ok) kind = entry.carries.length > 0 ? 'carries other packages' : 'an expression or spelling that is not an allow-list entry';
   return { ecosystem: entry.ecosystem, name: entry.name, version: entry.version, key: entry.key, license, observations: entry.observations, problems: entry.problems, kind, ok, exempt, runtime, why: runtime && !rule.ok ? rule.why : undefined };
 });
 const SCOPE = { githubactions: 'build automation (GitHub Actions), not distributed' };
@@ -460,11 +465,11 @@ const hasDependencies = rows.length > 0 || !args['image-sbom'];
 if (hasDependencies) {
 out.push(`Sources: GitHub's dependency graph (every lockfile and manifest, every platform); the installed pnpm tree (${walked} packages read).`, '');
 out.push('## How many, by ecosystem', '');
-out.push(table(['Ecosystem', 'Packages', 'Note'], count(rows, (row) => row.ecosystem).map(([ecosystem, n]) => [ecosystem, String(n), ecosystem === 'npm' ? `${rows.filter((row) => row.runtime).length} of these ship to users as runtime dependencies` : SCOPE[ecosystem] ?? 'development, test or example code'])), '');
+out.push(table(['Ecosystem', 'Packages', 'Note'], count(rows, (row) => row.ecosystem).map(([ecosystem, n]) => [ecosystem, String(n), ecosystem === 'npm' ? `${rows.filter((row) => row.runtime).length} of these ship to users as runtime dependencies` : SCOPE[ecosystem] ?? 'reported, not judged by the rule for runtime dependencies'])), '');
 out.push(`Total: **${rows.length}** package versions.`, '');
 out.push('## By license', '');
 out.push(table(['License', 'Packages', 'Of which runtime', 'Verdict'], count(rows.filter((row) => row.ecosystem !== 'githubactions'), (row) => row.license).map(([license, n]) => [`\`${license}\``, String(n), String(rows.filter((row) => row.license === license && row.runtime).length), [...new Set(rows.filter((row) => row.license === license && row.ecosystem !== 'githubactions').map((row) => (row.exempt ? 'accepted by name' : row.kind)))].join('; ')])), '');
-out.push('## Outside the allow list', '');
+out.push('## Flagged: outside the allow list, unreadable, or unknown', '');
 if (flagged.length === 0) out.push('None.', '');
 else out.push(table(['Package', 'Ecosystem', 'License', 'Kind', 'Ships at runtime'], flagged.sort((a, b) => Number(b.runtime) - Number(a.runtime) || a.key.localeCompare(b.key)).map((row) => [`${row.name}@${row.version}`, row.ecosystem, `\`${row.license}\``, row.kind, row.runtime ? `**yes**: ${row.why}` : 'no'])), '');
 const exempted = rows.filter((row) => row.exempt);
@@ -496,7 +501,7 @@ if (image?.packages) {
 }
 
 if (hasDependencies) out.push('## Result', '');
-if (hasDependencies) out.push(failing.length === 0 ? `No runtime dependency is outside the allow list (${rows.filter((row) => row.runtime).length} checked; GitHub had a license for ${rows.filter((row) => row.runtime && row.observations.some(([where]) => where.startsWith('GitHub'))).length} of them).` : `**${failing.length} runtime dependencies are outside the allow list** (see above). Each needs a person: replace it, or accept it by name under allow-dependencies-licenses in the policy file, with the reason.`, '');
+if (hasDependencies) out.push(failing.length === 0 ? `No runtime dependency fails the rule (${rows.filter((row) => row.runtime).length} checked; GitHub had a license for ${rows.filter((row) => row.runtime && row.observations.some(([where]) => where.startsWith('GitHub'))).length} of them).` : `**${failing.length} runtime dependencies fail the rule** (see above). Each needs a person: replace it, or accept it by name under allow-dependencies-licenses in the policy file, with the reason.`, '');
 
 fs.mkdirSync(args.out, { recursive: true });
 fs.writeFileSync(path.join(args.out, 'report.md'), out.join('\n'));
