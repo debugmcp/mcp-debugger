@@ -2,7 +2,8 @@
  * Where the bundled `dap-stdio-bridge.js` lives, per distribution layout. The same walk the
  * .NET bridge and the COBOL shim use:
  *
- * 1. this package's own `dist/` (dev checkout, published npm package, Docker node_modules copy)
+ * 1. this package's own `dist/` (dev checkout, published npm package, Docker node_modules copy),
+ *    also when reached from its `src/` (a run from source)
  * 2. the npx bundle (`packages/mcp-debugger/dist/cli.mjs` inlines the adapter, and `bundle-cli.js`
  *    copies the bridge to `dist/packages/adapter-dart/dist/bridge/`)
  * 3. the monorepo relative to this package
@@ -18,6 +19,7 @@ const REL = ['bridge', 'dap-stdio-bridge.js'] as const;
 export function bridgePathCandidates(fromDir: string): string[] {
   return [
     path.join(fromDir, ...REL),
+    path.join(fromDir, '..', 'dist', ...REL),
     path.join(fromDir, 'packages', 'adapter-dart', 'dist', ...REL),
     path.join(fromDir, '..', '..', '..', '..', 'packages', 'adapter-dart', 'dist', ...REL),
     `/app/packages/adapter-dart/dist/${REL.join('/')}`,

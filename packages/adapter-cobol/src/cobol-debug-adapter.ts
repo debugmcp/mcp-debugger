@@ -478,6 +478,8 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
     const candidates = [
       // Package dist: dist/index.js next to dist/shim/cobol-shim.js
       path.resolve(__dirname, 'shim', SHIM_ENTRY_BASENAME),
+      // Run from source: the built shim is in the package's own dist
+      path.resolve(__dirname, '..', 'dist', 'shim', SHIM_ENTRY_BASENAME),
       // Bundled NPX distribution (cli.mjs in dist/, shim copied at dist/packages/adapter-cobol/dist/shim/)
       path.resolve(__dirname, 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
       // Monorepo source tree fallback

@@ -234,7 +234,7 @@ The runtime-affecting variables the server and its adapters read (the [developme
 | `NETCOREDBG_PATH` | Path to the netcoredbg executable |
 | `NETCOREDBG_X86_PATH` | x86 netcoredbg for attaching to 32-bit processes |
 | `PDB2PDB_PATH` | Pdb2Pdb.exe used to convert non-Portable PDBs (otherwise the copy bundled with the dotnet adapter) |
-| `XDG_STATE_HOME` | Linux, when it is an absolute path: the server's logs, session files and caches go to `$XDG_STATE_HOME/mcp-debugger` instead of `~/.local/state/mcp-debugger` (only where the temp directory is shared between accounts) |
+| `XDG_STATE_HOME` | Linux (and any other system where the temp directory is shared between accounts), when it is an absolute path: the server's logs, session files and caches go to `$XDG_STATE_HOME/mcp-debugger` instead of `~/.local/state/mcp-debugger` (only where the temp directory is shared between accounts) |
 | `CODELLDB_PATH` | CodeLLDB binary, used when no vendored copy resolves (rust, cpp + cobol) |
 | `CODELLDB_RUST_SYSROOT` | Rust sysroot root whose `lib/rustlib/etc` holds the LLDB formatter scripts — enables Rust type summaries without `rustc` (set automatically in the Docker image; issue #441) |
 | `CPP_MSVC_BEHAVIOR` / `RUST_MSVC_BEHAVIOR` | `warn` (default) \| `error` \| `continue` when a cpp/rust target has MSVC PDB symbols |
