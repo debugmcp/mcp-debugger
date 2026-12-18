@@ -1,0 +1,36 @@
+# License policy for dependencies. Read by two things:
+#  - actions/dependency-review-action, on pull requests (.github/workflows/license-scan.yml),
+#    which checks the dependencies a pull request adds or changes;
+#  - scripts/license-scan/baseline.mjs, which checks everything currently in the tree.
+#
+# The allow list is the permissive licenses: they ask for attribution and nothing more, so a
+# dependency under one of them can ship inside an MIT-licensed project. Anything else
+# (copyleft such as GPL/LGPL/MPL, no license, an unknown one, a use restriction such as
+# "non-commercial") stops a pull request that adds it as a runtime dependency until a person
+# has looked at it. To accept one deliberately, add its package URL under
+# allow-dependencies-licenses with a comment saying why.
+license-check: true
+# Vulnerabilities have their own gates (pnpm audit in ci.yml, Dependabot alerts).
+vulnerability-check: false
+fail-on-scopes:
+  - runtime
+comment-summary-in-pr: never
+allow-licenses:
+  - MIT
+  - MIT-0
+  - ISC
+  - BSD-2-Clause
+  - BSD-2-Clause-Views
+  - BSD-3-Clause
+  - Apache-2.0
+  - 0BSD
+  - CC0-1.0
+  - Unlicense
+  - BlueOak-1.0.0
+  - Python-2.0
+  - PSF-2.0
+  - Zlib
+  - Unicode-3.0
+  - Unicode-DFS-2016
+  - CC-BY-3.0
+  - CC-BY-4.0

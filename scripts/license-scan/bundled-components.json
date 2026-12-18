@@ -1,0 +1,41 @@
+{
+  "comment": "Components shipped inside the published artifacts that no package manager lists. Maintained by hand; SUPPLY-CHAIN-SECURITY.md (Embedded Third-Party Components) is the fuller description. The license scan prints this table next to the scanned dependencies.",
+  "components": [
+    {
+      "name": "js-debug (the VS Code JavaScript debugger, DAP server build)",
+      "license": "MIT (Microsoft)",
+      "shippedIn": "npm @debugmcp/adapter-javascript, npm @debugmcp/mcp-debugger, Docker image",
+      "note": "Prebuilt upstream release, pinned by SHA-256 in packages/adapter-javascript/vendor-manifest.json. It is itself a bundle of npm packages."
+    },
+    {
+      "name": "CodeLLDB (LLDB-based debug adapter)",
+      "license": "MIT (CodeLLDB); it contains LLDB, Apache-2.0 WITH LLVM-exception, and on Windows a Python runtime (PSF-2.0) and Microsoft Visual C++ runtime libraries (redistributable under Microsoft's terms)",
+      "shippedIn": "npm @debugmcp/codelldb-<platform> (five packages), Docker image",
+      "note": "Prebuilt upstream release, pinned by SHA-256 in packages/codelldb-common/vendor-manifest.json."
+    },
+    {
+      "name": "Rust LLDB formatter scripts (lib/rustlib/etc)",
+      "license": "MIT OR Apache-2.0",
+      "shippedIn": "Docker image",
+      "note": "Copied from the official rust image, pinned by digest."
+    },
+    {
+      "name": "Dart SDK",
+      "license": "BSD-3-Clause",
+      "shippedIn": "Docker image",
+      "note": "Copied from the official dart image, pinned by digest."
+    },
+    {
+      "name": "debugpy",
+      "license": "MIT; it bundles pydevd, EPL-1.0 (weak copyleft)",
+      "shippedIn": "Docker image (pip, hash-pinned in requirements/debugpy.txt)",
+      "note": "Outside the image it is installed by the user, not shipped."
+    },
+    {
+      "name": "Operating system packages: Ubuntu base, Python, LLDB, g++, GnuCOBOL, OpenJDK 21",
+      "license": "Mixed, including copyleft: GnuCOBOL compiler GPL-3.0-or-later and its runtime LGPL-3.0-or-later, GCC GPL-3.0 with the GCC runtime exception, OpenJDK GPL-2.0 with the Classpath exception",
+      "shippedIn": "Docker image",
+      "note": "Unmodified distribution packages installed side by side with the server, as in any Linux container image; not linked into the project's code. The image scan lists them."
+    }
+  ]
+}
