@@ -11,11 +11,14 @@
  *   and Windows, where it is per user. Where the temp directory is shared it is under the home
  *   directory (`$XDG_STATE_HOME/mcp-debugger`, by default `~/.local/state/mcp-debugger`). A
  *   fresh random directory in the temp directory is the last resort.
- * - A directory is this account's own when it is a real directory (not a link), this account
- *   owns it, not everyone can write into it, and no group can either, except the account's
- *   own group: the one whose id is the account's id, which is what a user-private group is
- *   (a umask of 002 makes a user's own directories writable by it). One rule, used for the
- *   state directory, for the home directory it sits in, and for a build cache next to a source.
+ * - A directory whose content is used (the state directory, a build cache next to a source)
+ *   is this account's own when it is a real directory (not a link), this account owns it, and
+ *   nobody else can write into it: not everyone, and not its group. Whether a group is the
+ *   account's alone cannot be verified from here, so a group-writable directory is refused,
+ *   also the one a umask of 002 leaves; `chmod g-w` makes it usable.
+ * - A directory that is only on the way to one (the home directory, `~/.local`) may be
+ *   group-writable, as it commonly is: what protects the content is the check of the
+ *   directory that holds it, made again at each use.
  * - A directory this code creates is made with mode 0700, whatever the umask.
  *
  * Everything the server and the adapters keep outside the project goes through
@@ -32,8 +35,8 @@ export interface OwnershipOptions {
   /** The account to compare owners with; this process's by default. */
   uid?: number;
   platform?: NodeJS.Platform;
-  /** The one group that may write into the directory; by default the group whose id is `uid`. */
-  ownGroup?: number;
+  /** The directory is only on the way to one whose content is used: its group may write into it. */
+  onTheWay?: boolean;
   /**
    * Owners and modes mean nothing here (a host folder mounted into a container reports every
    * directory as someone else's and open to all): check only that it is a real directory.
@@ -55,8 +58,8 @@ export function whyNotOwnDirectory(dir: string, options: OwnershipOptions = {}):
   const uid = options.uid ?? process.getuid?.();
   if (uid !== undefined && stat.uid !== uid) return `it belongs to another account (uid ${stat.uid})`;
   if (stat.mode & 0o002) return 'other accounts can write into it';
-  if (stat.mode & 0o020 && stat.gid !== (options.ownGroup ?? uid)) {
-    return `a group other than this account's own can write into it (gid ${stat.gid})`;
+  if (stat.mode & 0o020 && !options.onTheWay) {
+    return 'its group can write into it (chmod g-w makes it usable)';
   }
   return undefined;
 }
@@ -162,7 +165,7 @@ function ownHome(home: string, ownership: OwnershipOptions): OwnDirectoryChain {
   } catch {
     return { refused: `the home directory ${home} does not exist` };
   }
-  const reason = whyNotOwnDirectory(resolved, ownership);
+  const reason = whyNotOwnDirectory(resolved, { ...ownership, onTheWay: true });
   return reason === undefined ? { dir: resolved } : { refused: `the home directory ${resolved} is not used: ${reason}` };
 }
 
@@ -212,12 +215,12 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
       } catch {
         // judged just below
       }
-      const reason = whyNotOwnDirectory(xdg, { uid, platform });
+      const reason = whyNotOwnDirectory(xdg, { uid, platform, onTheWay: true });
       stateHome = reason === undefined ? { dir: xdg } : { refused: `${xdg} is not used: ${reason}` };
     } else {
       stateHome = ownHome(options.home ?? os.homedir(), { uid, platform });
       if ('dir' in stateHome) {
-        stateHome = ensureOwnDirectoryChain(stateHome.dir, ['.local', 'state'], { uid, platform });
+        stateHome = ensureOwnDirectoryChain(stateHome.dir, ['.local', 'state'], { uid, platform, onTheWay: true });
       }
     }
     if ('refused' in stateHome) {

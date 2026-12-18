@@ -53,11 +53,12 @@ describe('where the state directory is', () => {
     if (posix) expect(modeOf(nested)).toBe(0o700);
   });
 
-  // Under a umask of 002 a user's own directories are group-writable, for a group that is the
-  // user's alone (its id is the user's id). That is still this account's own.
-  it.skipIf(!posix || process.getgid?.() !== myUid)('takes a temp directory that only the account\'s own group can write into as its own', () => {
+  // Whether a group is the account's alone cannot be verified from here, so a temp directory
+  // its group can write into counts as shared, like /tmp.
+  it.skipIf(!posix)('treats a temp directory its group can write into as shared', () => {
     fs.chmodSync(tmp, 0o775);
-    expect(createPrivateState({ tmp, home }).dir()).toBe(inTmp());
+    expect(createPrivateState({ tmp, home }).dir()).toBe(inHome());
+    expect(fs.existsSync(inTmp())).toBe(false);
   });
 
   it.skipIf(!posix)('is under the home directory when the temp directory is shared, and uses nothing in it', () => {
@@ -82,6 +83,25 @@ describe('where the state directory is', () => {
     fs.chmodSync(inHome(), 0o755);
     expect(createPrivateState({ tmp: sharedTmp(), home }).dir()).toBe(inHome());
     expect(modeOf(inHome())).toBe(0o700);
+  });
+
+  // ~/.local is commonly group-writable under a umask of 002. What protects the state directory
+  // is that it is this account's own and closed, checked at each use, not its parents' modes.
+  it.skipIf(!posix)('goes through directories on the way that their group can write into, and stays closed itself', () => {
+    fs.mkdirSync(path.join(home, '.local', 'state'), { recursive: true });
+    fs.chmodSync(path.join(home, '.local'), 0o775);
+    fs.chmodSync(path.join(home, '.local', 'state'), 0o775);
+    const state = createPrivateState({ tmp: sharedTmp(), home });
+    expect(state.dir()).toBe(inHome());
+    expect(modeOf(inHome())).toBe(0o700);
+  });
+
+  it.skipIf(!posix)('does not use its own directory under the home directory when its group can write into it', () => {
+    fs.mkdirSync(inHome(), { recursive: true });
+    fs.chmodSync(inHome(), 0o770);
+    const state = createPrivateState({ tmp: sharedTmp(), home });
+    expect(state.dir()).not.toBe(inHome());
+    expect(state.notice()).toMatch(/group can write/);
   });
 
   it.skipIf(!posix)('makes the directories on the way closed to other accounts', () => {
@@ -260,15 +280,16 @@ describe('whyNotOwnDirectory', () => {
     expect(whyNotOwnDirectory(open)).toMatch(/write/);
   });
 
-  it.skipIf(!posix)('lets only the account\'s own group write: one whose id is the account\'s id', () => {
+  it.skipIf(!posix)('refuses a directory its group can write into, except as a directory on the way', () => {
     const shared = path.join(tmp, 'group');
     fs.mkdirSync(shared);
     fs.chmodSync(shared, 0o775);
-    const gid = fs.statSync(shared).gid;
-    expect(whyNotOwnDirectory(shared, { uid: myUid, ownGroup: gid })).toBeUndefined();
-    expect(whyNotOwnDirectory(shared, { uid: myUid, ownGroup: gid + 1 })).toMatch(/group/);
+    expect(whyNotOwnDirectory(shared)).toMatch(/group can write/);
+    expect(whyNotOwnDirectory(shared, { onTheWay: true })).toBeUndefined();
+    fs.chmodSync(shared, 0o777);
+    expect(whyNotOwnDirectory(shared, { onTheWay: true })).toMatch(/write/);
     fs.chmodSync(shared, 0o755);
-    expect(whyNotOwnDirectory(shared, { uid: myUid, ownGroup: gid + 1 })).toBeUndefined();
+    expect(whyNotOwnDirectory(shared)).toBeUndefined();
   });
 });
 
@@ -282,6 +303,13 @@ describe('ensureOwnDirectoryChain', () => {
   it('accepts directories that are already there', () => {
     fs.mkdirSync(path.join(tmp, 'a', 'b'), { recursive: true });
     expect(ensureOwnDirectoryChain(tmp, ['a', 'b'])).toEqual({ dir: path.join(tmp, 'a', 'b') });
+  });
+
+  it.skipIf(!posix)('refuses a chain with a directory its group can write into: what is in it may not be ours', () => {
+    fs.mkdirSync(path.join(tmp, '.debug-mcp'));
+    fs.chmodSync(path.join(tmp, '.debug-mcp'), 0o775);
+    expect(ensureOwnDirectoryChain(tmp, ['.debug-mcp', 'cobol'])).toEqual({ refused: expect.stringMatching(/\.debug-mcp.*group can write.*chmod g-w/) });
+    expect(fs.existsSync(path.join(tmp, '.debug-mcp', 'cobol'))).toBe(false);
   });
 
   it.skipIf(!posix)('makes what it creates closed to other accounts, whatever the umask', () => {
