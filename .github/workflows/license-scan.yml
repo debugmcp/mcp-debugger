@@ -6,28 +6,22 @@ name: License scan
 #   dependencies the pull request adds or changes, transitive ones included, against the allow
 #   list in .github/dependency-review-config.yml. A runtime dependency under any other license
 #   fails the check until a person has looked at it.
+#   It is a REQUIRED check on main (branch protection): a pull request cannot merge while it
+#   fails, and that includes Dependabot's automatic merges.
 # - baseline: everything currently in the tree, from GitHub's dependency graph (every lockfile
 #   and manifest, every platform) and from the installed pnpm tree. A pull request only shows
-#   what it changes; this shows the whole set, and runs weekly because dependency updates that
-#   Dependabot merges do not start a push run.
+#   what it changes; this shows the whole set. It runs on every pull request too, and weekly,
+#   because dependency updates that Dependabot merges do not start a push run.
 # - image: the packages inside the published container image, operating system packages and
 #   bundled debug engines included. Report only.
 #
 # Its own file, so that a red run here never colours the CI badge (ci.yml).
 
 on:
+  # Every pull request, whatever it touches: the dependency review job is a required check for
+  # merging to main, and a required check has to report on every pull request.
   pull_request:
     branches: [ main ]
-    paths:
-      - '**/package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'requirements/**'
-      - '**/pyproject.toml'
-      - 'Dockerfile'
-      - '.github/dependency-review-config.yml'
-      - '.github/workflows/license-scan.yml'
-      - 'scripts/license-scan/**'
   schedule:
     # Monday 19:00 UTC, after Dependabot's Monday batch has merged.
     - cron: '0 19 * * 1'

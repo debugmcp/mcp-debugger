@@ -126,11 +126,21 @@ npm audit signatures
 
 Each release also attaches the raw sigstore bundle as `multiple.sigstore.json` / `multiple.intoto.jsonl` (the same bundle under both names, covering all release tarballs) for tooling that consumes sigstore bundles directly.
 
+## Dependency licenses
+
+No lawyer reviews the dependencies. A scan does, in `.github/workflows/license-scan.yml`:
+
+- **On every pull request**, GitHub's dependency review action reads the licenses of the dependencies the pull request adds or changes, transitive ones included, and compares them with the allow list in `.github/dependency-review-config.yml` (the permissive licenses: MIT, ISC, BSD, Apache-2.0 and a few equivalents). A runtime dependency under any other license (copyleft, none, unknown, use-restricted) fails the check. The check is required by branch protection, so the pull request cannot merge, and neither can one of Dependabot's automatic merges, until a person has looked at it. Accepting one deliberately means naming it in that file with the reason.
+- **On every pull request and every Monday**, a baseline job reads everything currently in the tree, not only what changed: GitHub's dependency graph (every lockfile and manifest, every platform) and the installed pnpm tree. It fails for a runtime dependency outside the allow list and reports everything else (development-only tools under other licenses) in its summary and an artifact.
+- **Every Monday and on demand**, a third job lists the packages inside the published container image, operating system packages included. It reports; it does not fail.
+
+What the scan does not see is listed by hand in `scripts/license-scan/bundled-components.json` and printed with each report: the debug engines vendored into the packages (see [Embedded Third-Party Components](#embedded-third-party-components)).
+
 ## Branch Protection
 
 The `main` branch is protected with the following rules:
 
-- Required status checks must pass before merging, on a branch that is up to date with `main`: `Build and Test (ubuntu-latest, 22.x, 3.11)` and `Lint Code`. The other CI jobs (the Windows build, Container Tests, the per-language host lanes, MCP conformance) are asked for by the merge bar in [GOVERNANCE.md](GOVERNANCE.md), not by branch protection
+- Required status checks must pass before merging, on a branch that is up to date with `main`: `Build and Test (ubuntu-latest, 22.x, 3.11)`, `Lint Code` and `Dependency review (licenses of changed dependencies)` (see [Dependency licenses](#dependency-licenses)). The other CI jobs (the Windows build, Container Tests, the per-language host lanes, MCP conformance) are asked for by the merge bar in [GOVERNANCE.md](GOVERNANCE.md), not by branch protection
 - Force pushes are blocked
 - Branch deletion is blocked
 - All changes must go through pull requests
