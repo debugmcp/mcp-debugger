@@ -1106,6 +1106,17 @@ describe('GnuCobolBuilder', () => {
         expect(fs.readdirSync(elsewhere)).toEqual([]);
       });
 
+      it.skipIf(process.platform === 'win32')('makes a root the caller names closed to other accounts, whatever the umask', async () => {
+        const before = process.umask(0o002);
+        try {
+          await makeBuilder(fakeSpawn(), { statePath }).build(exeRequest());
+        } finally {
+          process.umask(before);
+        }
+        expect(fs.statSync(artifactRoot).mode & 0o077).toBe(0);
+        expect(fs.existsSync(stateRoot())).toBe(false);
+      });
+
       it('judges a root the caller names like its own: a link is not used', async () => {
         const elsewhere = path.join(tmp, 'elsewhere');
         fs.mkdirSync(elsewhere);

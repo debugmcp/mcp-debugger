@@ -307,7 +307,7 @@ describe('ensureOwnDirectoryChain', () => {
   });
 
   it('accepts directories that are already there', () => {
-    fs.mkdirSync(path.join(tmp, 'a', 'b'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'a', 'b'), { recursive: true, mode: 0o755 });
     expect(ensureOwnDirectoryChain(tmp, ['a', 'b'])).toEqual({ dir: path.join(tmp, 'a', 'b') });
   });
 

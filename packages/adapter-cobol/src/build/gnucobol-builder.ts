@@ -764,10 +764,11 @@ export class GnuCobolBuilder {
     if (request.artifactRoot === undefined) {
       chain = ensureOwnDirectoryChain(path.dirname(request.program), [...ARTIFACT_ROOT_DIRNAME.split(path.sep), ...below]);
     } else {
-      // The caller chose this root: it is created as asked, and judged like the rest.
+      // The caller chose this root: it is created as asked (closed to other accounts, like
+      // every directory made here), and judged like the rest.
       let reason: string | undefined;
       try {
-        fs.mkdirSync(request.artifactRoot, { recursive: true });
+        fs.mkdirSync(request.artifactRoot, { recursive: true, mode: 0o700 });
         reason = whyNotOwnDirectory(request.artifactRoot);
       } catch (error) {
         reason = `it cannot be created (${error instanceof Error ? error.message : String(error)})`;
