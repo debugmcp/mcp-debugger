@@ -113,8 +113,18 @@ const STATE_DIR_NAME = 'debug-mcp-server';
 
 interface ChosenStateDir {
   dir: string;
-  /** False for the fresh random directory, whose owner the file system may not report truthfully. */
+  /**
+   * Whether owner and mode can be checked here. False only for a fresh directory that the
+   * file system reports as someone else's or as open to others right after this process
+   * made it (a host folder mounted into a container does that).
+   */
   verified: boolean;
+  /**
+   * Set for a fresh directory: the device and inode it had when this process made it. Its
+   * random name is no claim to it, so at each use the directory under that name has to be
+   * this very one.
+   */
+  identity?: { dev: number; ino: number };
   /** Why the usual directory is not the one in use. */
   notice?: string;
 }
@@ -153,9 +163,18 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
     return { dir: chain.dir, verified: true, notice: refusals.length ? `${refusals.join('; ')}. Using ${chain.dir}.` : undefined };
   }
   const fresh = fs.mkdtempSync(path.join(tmp, `${STATE_DIR_NAME}-tmp-`));
+  const made = fs.lstatSync(fresh);
   const notice = `${refusals.join('; ')}. Using ${fresh} for this process only.`;
   options.warn?.(notice);
-  return { dir: fresh, verified: false, notice };
+  return {
+    dir: fresh,
+    // Just made by this process, so ours and closed. A file system that says otherwise does not
+    // report owners; only then are owner and mode left out of the later checks, for this
+    // directory and what is created inside it, and the identity below is what holds.
+    verified: whyNotOwnDirectory(fresh, { uid, platform, exclusive: true }) === undefined,
+    identity: { dev: made.dev, ino: made.ino },
+    notice
+  };
 }
 
 /** `chooseStateDir`, for one call. `createPrivateState` is what keeps the choice and checks it again. */
@@ -175,8 +194,18 @@ export interface PrivateState {
 export function createPrivateState(options: PrivateStateDirOptions = {}): PrivateState {
   let chosen: ChosenStateDir | undefined;
   const ownership = (state: ChosenStateDir): OwnershipOptions => ({ uid: options.uid, platform: options.platform, ownerUnknown: !state.verified });
+  const stillOurs = (state: ChosenStateDir): boolean => {
+    if (whyNotOwnDirectory(state.dir, { ...ownership(state), exclusive: true }) !== undefined) {
+      return false;
+    }
+    if (state.identity === undefined) {
+      return true;
+    }
+    const now = fs.lstatSync(state.dir);
+    return now.dev === state.identity.dev && now.ino === state.identity.ino;
+  };
   const current = (): ChosenStateDir => {
-    if (!chosen || whyNotOwnDirectory(chosen.dir, { ...ownership(chosen), exclusive: true }) !== undefined) {
+    if (!chosen || !stillOurs(chosen)) {
       chosen = chooseStateDir(options);
     }
     return chosen;

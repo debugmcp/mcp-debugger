@@ -134,6 +134,25 @@ describe('createPrivateState', () => {
     expect(state.notice()).toMatch(/debug-mcp-server.*not a directory/);
   });
 
+  it('stops using a fresh directory once another directory stands under its name', () => {
+    // The fresh directory is known by what it is, not by its name: if it is removed and someone
+    // makes that name again, the directory there is not the one this process created.
+    fs.writeFileSync(plain(), '');
+    const state = createPrivateState({ tmp, uid: posix ? (myUid ?? 0) + 1 : undefined });
+    const fresh = state.dir();
+    expect(state.dir()).toBe(fresh);
+    const other = path.join(tmp, 'made-by-someone-else');
+    fs.mkdirSync(other);
+    fs.rmSync(fresh, { recursive: true });
+    fs.renameSync(other, fresh);
+
+    const next = state.dir();
+
+    expect(next).not.toBe(fresh);
+    expect(fs.readdirSync(fresh)).toEqual([]);
+    expect(state.path('sessions')).toBe(path.join(next, 'sessions'));
+  });
+
   it.skipIf(!posix)('keeps the one fresh directory it had to make, instead of a new one at every use', () => {
     // Where the file system reports every directory as someone else's (a host folder mounted
     // into a container), the fresh directory cannot be told from a foreign one either.
