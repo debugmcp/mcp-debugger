@@ -50,6 +50,14 @@ describe('where the state directory is', () => {
   it('creates a temp directory that does not exist yet, as the versions before did', () => {
     const nested = path.join(tmp, 'not', 'there', 'yet');
     expect(createPrivateState({ tmp: nested, home }).dir()).toBe(path.join(nested, 'debug-mcp-server'));
+    if (posix) expect(modeOf(nested)).toBe(0o700);
+  });
+
+  // Under a umask of 002 a user's own directories are group-writable, for a group that is the
+  // user's alone (its id is the user's id). That is still this account's own.
+  it.skipIf(!posix || process.getgid?.() !== myUid)('takes a temp directory that only the account\'s own group can write into as its own', () => {
+    fs.chmodSync(tmp, 0o775);
+    expect(createPrivateState({ tmp, home }).dir()).toBe(inTmp());
   });
 
   it.skipIf(!posix)('is under the home directory when the temp directory is shared, and uses nothing in it', () => {
@@ -76,9 +84,23 @@ describe('where the state directory is', () => {
     expect(modeOf(inHome())).toBe(0o700);
   });
 
+  it.skipIf(!posix)('makes the directories on the way closed to other accounts', () => {
+    createPrivateState({ tmp: sharedTmp(), home }).dir();
+    expect(modeOf(path.join(home, '.local'))).toBe(0o700);
+    expect(modeOf(path.join(home, '.local', 'state'))).toBe(0o700);
+  });
+
+  it.skipIf(!posix)('follows a home directory that is itself a link to the account\'s own directory', () => {
+    const real = path.join(tmp, 'real-home');
+    fs.renameSync(home, real);
+    fs.symlinkSync(real, home);
+    expect(createPrivateState({ tmp: sharedTmp(), home }).dir()).toBe(path.join(real, '.local', 'state', 'mcp-debugger'));
+  });
+
   it.skipIf(!posix).each([
     ['a link where its directory under the home directory would be', (h: string) => { fs.mkdirSync(path.join(h, '.local', 'state'), { recursive: true }); fs.mkdirSync(path.join(tmp, 'elsewhere')); fs.symlinkSync(path.join(tmp, 'elsewhere'), path.join(h, '.local', 'state', 'mcp-debugger')); }],
-    ['a home directory everyone can write into', (h: string) => { fs.mkdirSync(path.join(h, '.local')); fs.chmodSync(path.join(h, '.local'), 0o777); }],
+    ['a home directory everyone can write into', (h: string) => { fs.chmodSync(h, 0o777); }],
+    ['a directory on the way that everyone can write into', (h: string) => { fs.mkdirSync(path.join(h, '.local')); fs.chmodSync(path.join(h, '.local'), 0o777); }],
     ['no home directory', (h: string) => { fs.rmSync(h, { recursive: true }); }],
   ])('makes a fresh directory in the temp directory, and says why, with %s', (_name, arrange) => {
     arrange(home);
@@ -238,12 +260,15 @@ describe('whyNotOwnDirectory', () => {
     expect(whyNotOwnDirectory(open)).toMatch(/write/);
   });
 
-  it.skipIf(!posix)('lets a group write unless the directory has to be exclusive', () => {
+  it.skipIf(!posix)('lets only the account\'s own group write: one whose id is the account\'s id', () => {
     const shared = path.join(tmp, 'group');
     fs.mkdirSync(shared);
     fs.chmodSync(shared, 0o775);
-    expect(whyNotOwnDirectory(shared)).toBeUndefined();
-    expect(whyNotOwnDirectory(shared, { exclusive: true })).toMatch(/write/);
+    const gid = fs.statSync(shared).gid;
+    expect(whyNotOwnDirectory(shared, { uid: myUid, ownGroup: gid })).toBeUndefined();
+    expect(whyNotOwnDirectory(shared, { uid: myUid, ownGroup: gid + 1 })).toMatch(/group/);
+    fs.chmodSync(shared, 0o755);
+    expect(whyNotOwnDirectory(shared, { uid: myUid, ownGroup: gid + 1 })).toBeUndefined();
   });
 });
 
@@ -257,6 +282,17 @@ describe('ensureOwnDirectoryChain', () => {
   it('accepts directories that are already there', () => {
     fs.mkdirSync(path.join(tmp, 'a', 'b'), { recursive: true });
     expect(ensureOwnDirectoryChain(tmp, ['a', 'b'])).toEqual({ dir: path.join(tmp, 'a', 'b') });
+  });
+
+  it.skipIf(!posix)('makes what it creates closed to other accounts, whatever the umask', () => {
+    const before = process.umask(0o002);
+    try {
+      ensureOwnDirectoryChain(tmp, ['.debug-mcp', 'cobol']);
+    } finally {
+      process.umask(before);
+    }
+    expect(modeOf(path.join(tmp, '.debug-mcp'))).toBe(0o700);
+    expect(modeOf(path.join(tmp, '.debug-mcp', 'cobol'))).toBe(0o700);
   });
 
   it('refuses a chain with a link in it, and creates nothing behind the link', () => {
