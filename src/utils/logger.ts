@@ -5,7 +5,7 @@ import * as winston from 'winston';
 import type { Logger as WinstonLoggerType } from 'winston';
 import path from 'path';
 import fs from 'fs';
-import os from 'os';
+import { privateStateDir } from '@debugmcp/shared';
 import { SafeFileTransport } from './safe-file-transport.js';
 import { isContainerRuntime } from './container-path-utils.js';
 
@@ -177,23 +177,21 @@ export function createLogger(namespace: string, options: LoggerOptions = {}): Wi
     );
   }
   
-  // Default host log location: the OS temp state dir the per-session logs
-  // already use (os.tmpdir()/debug-mcp-server). The old default was derived
-  // from the module location (<module>/../../logs), which put logs inside the
-  // package tree - packages/logs/ from a source checkout's bundle, and the
-  // consumer's node_modules for an installed CLI, where the tree may even be
-  // read-only (issue #637). --log-file still overrides.
-  let defaultLogPath = path.join(os.tmpdir(), 'debug-mcp-server', DEFAULT_LOG_BASENAME);
-
+  // Default host log location: this account's private state directory, which
+  // the per-session logs use too (normally <temp>/debug-mcp-server). The old
+  // default was derived from the module location (<module>/../../logs), which
+  // put logs inside the package tree - packages/logs/ from a source checkout's
+  // bundle, and the consumer's node_modules for an installed CLI, where the
+  // tree may even be read-only (issue #637). --log-file still overrides.
   // In container runtime, centralize logs under /app/logs for easier collection.
   // Single process per container, so the fixed (non-pid) name is safe there.
-  if (isContainerRuntime()) {
-    defaultLogPath = '/app/logs/debug-mcp-server.log';
-  }
   const usingDefaultHostPath = !options.file && !isContainerRuntime();
-  const logFilePath = options.file || defaultLogPath;
+  let logFilePath = options.file || (isContainerRuntime() ? '/app/logs/debug-mcp-server.log' : '');
 
   try {
+    // The state directory is decided here, inside the guard: when none can be
+    // had (an unwritable temp directory) the logger works without a file.
+    logFilePath ||= path.join(privateStateDir(), DEFAULT_LOG_BASENAME);
     const logDir = path.dirname(logFilePath);
     if (!fs.existsSync(logDir)) {
       fs.mkdirSync(logDir, { recursive: true });
@@ -205,16 +203,18 @@ export function createLogger(namespace: string, options: LoggerOptions = {}): Wi
     }
   }
 
-  if (usingDefaultHostPath && !staleLogCleanupDone) {
+  if (usingDefaultHostPath && logFilePath && !staleLogCleanupDone) {
     staleLogCleanupDone = true;
     cleanupStaleLogFiles(path.dirname(logFilePath));
   }
 
   let attachedFileTransport: winston.transport | undefined;
   try {
-    const fileTransport = getOrCreateSharedFileTransport(logFilePath);
-    transports.push(fileTransport);
-    attachedFileTransport = fileTransport;
+    if (logFilePath) {
+      const fileTransport = getOrCreateSharedFileTransport(logFilePath);
+      transports.push(fileTransport);
+      attachedFileTransport = fileTransport;
+    }
   } catch (fileTransportError) {
     // When console output is silenced we must not write to console as it corrupts transports
     if (!isConsoleSilenced) {

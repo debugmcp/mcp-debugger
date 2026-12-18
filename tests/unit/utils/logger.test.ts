@@ -28,6 +28,15 @@ const createLoggerSpy = vi.fn<(...args: unknown[]) => MockWinstonLogger>(() => (
   warn: vi.fn()
 }));
 
+// The state directory is decided by the shared package over the real file system; here it is a
+// fixed path, so these tests still do no disk IO.
+const { privateStateDirMock } = vi.hoisted(() => ({ privateStateDirMock: vi.fn<() => string>() }));
+vi.mock('@debugmcp/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@debugmcp/shared')>()),
+  privateStateDir: privateStateDirMock
+}));
+const STATE_DIR = path.join(os.tmpdir(), 'state-dir-of-this-account');
+
 vi.mock('winston', () => ({
   createLogger: (...args: unknown[]) => createLoggerSpy(...args),
   transports: {
@@ -56,6 +65,7 @@ describe('logger utility', () => {
   beforeEach(async () => {
     consoleTransportSpy.mockClear();
     fileTransportSpy.mockClear();
+    privateStateDirMock.mockReset().mockReturnValue(STATE_DIR);
     createLoggerSpy.mockClear().mockReturnValue({ on: vi.fn(), warn: vi.fn() });
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     // The logger module keeps per-process state (file transport cache,
@@ -133,13 +143,33 @@ describe('logger utility', () => {
     expect(path.basename(fileCall.filename)).toBe(`debug-mcp-server-${process.pid}.log`);
   });
 
-  it('defaults to the os.tmpdir()/debug-mcp-server state dir on the host (issue #637)', () => {
+  it("defaults to this account's private state directory on the host (issue #637)", () => {
     stubFs();
 
     loggerModule.createLogger('debug-mcp:test');
 
     const fileCall = fileTransportSpy.mock.calls[0][0] as { filename: string };
-    expect(path.dirname(fileCall.filename)).toBe(path.join(os.tmpdir(), 'debug-mcp-server'));
+    expect(path.dirname(fileCall.filename)).toBe(STATE_DIR);
+  });
+
+  it('does not ask for the state directory when a log file is given', () => {
+    stubFs();
+
+    loggerModule.createLogger('debug-mcp:test', { file: path.join(os.tmpdir(), 'my-custom', 'server.log') });
+
+    expect(privateStateDirMock).not.toHaveBeenCalled();
+  });
+
+  it('logs without a file, and never into a shared directory, when no private state directory can be had', () => {
+    const { readdirSpy } = stubFs();
+    privateStateDirMock.mockImplementation(() => { throw new Error('no writable temp directory'); });
+
+    expect(() => loggerModule.createLogger('debug-mcp:test')).not.toThrow();
+
+    expect(fileTransportSpy).not.toHaveBeenCalled();
+    expect(consoleTransportSpy).toHaveBeenCalledTimes(1);
+    expect(readdirSpy).not.toHaveBeenCalled();
+    expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Failed to ensure log directory'), expect.any(Error));
   });
 
   it('honors an explicitly provided log file path verbatim', () => {

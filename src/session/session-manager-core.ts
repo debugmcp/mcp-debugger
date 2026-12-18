@@ -10,7 +10,7 @@ import {
   isTerminalSessionState, AdapterPolicy, SessionOutputEntry, redactSecretsInString
 } from '@debugmcp/shared';
 import type { Breakpoint, DapClientBehavior, FunctionBreakpoint, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
-import { USER_BREAK_REASONS } from '@debugmcp/shared';
+import { USER_BREAK_REASONS, privateStateDir } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
 import { isRedactionEnabled } from '../utils/redaction-mode.js';
 import { isSnapshotEnabled } from '../utils/snapshot-mode.js';
@@ -29,7 +29,6 @@ import {
 import { describeTreeAnswer } from './execution/tree-settle.js';
 import { DebugProtocol } from '@vscode/debugprotocol'; 
 import path from 'path';
-import os from 'os';
 import { 
   IFileSystem, 
   INetworkManager, 
@@ -510,7 +509,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     this.adapterRegistry = dependencies.adapterRegistry;
     
     this.sessionStore = this.sessionStoreFactory.create();
-    this.logDirBase = config.logDirBase || path.join(os.tmpdir(), 'debug-mcp-server', 'sessions');
+    this.logDirBase = config.logDirBase || path.join(privateStateDir(), 'sessions');
     this.defaultDapLaunchArgs = config.defaultDapLaunchArgs || {
       stopOnEntry: false,
       justMyCode: true

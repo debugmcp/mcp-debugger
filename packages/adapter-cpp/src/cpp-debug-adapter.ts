@@ -40,7 +40,7 @@ import {
   GenericAttachConfig,
   LanguageSpecificAttachConfig
 } from '@debugmcp/shared';
-import { DebugLanguage } from '@debugmcp/shared';
+import { DebugLanguage, privateStateDir } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import {
   resolveCodeLLDBExecutable,
@@ -57,7 +57,7 @@ import {
   isCppSourceFile,
   findAnyCompiler,
   prepareSourceBinary,
-  getDefaultOutputPath,
+  chooseOutputPath,
   CPP_COMPILER_CANDIDATES,
   C_COMPILER_CANDIDATES
 } from './utils/compile-utils.js';
@@ -471,7 +471,7 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     }
 
     const codelldbPath =
-      prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger) ?? resolvedPath;
+      prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger, privateStateDir) ?? resolvedPath;
 
     // Validate port - proxy infrastructure requires valid TCP port
     if (!config.adapterPort || config.adapterPort === 0) {
@@ -577,7 +577,7 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
       if (isCppSourceFile(programPath)) {
         // Convenience path: a lone source file, compiled on demand
         const sourcePath = path.resolve(cwd || process.cwd(), programPath);
-        const outputPath = getDefaultOutputPath(sourcePath, this.platform);
+        const outputPath = chooseOutputPath(sourcePath, this.platform, { logger: this.dependencies.logger });
 
         const result = await prepareSourceBinary({
           sourcePath,

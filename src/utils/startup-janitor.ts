@@ -19,8 +19,8 @@
  * dirs whose mtime is older than the age cap (a live session keeps writing).
  */
 import * as fsp from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
+import { privateStateDir } from '@debugmcp/shared';
 import { isSessionRunDirectoryName } from '../proxy/session-log-layout.js';
 import { scanProcessArgs, type ProcessScanOptions, type ScannedProcess } from './process-scan.js';
 import { reapOrphanJvms, parseArgs, type ReapResult as JvmReapResult, type ReapOptions as JvmReapOptions } from './jvm-orphan-reaper.js';
@@ -145,7 +145,7 @@ export interface SweepResult {
  * proxy logger writes to it), and rmdir on a non-empty dir simply fails.
  */
 export async function sweepStaleSessionRuns(opts: SweepOptions = {}): Promise<SweepResult> {
-  const baseDir = opts.baseDir ?? path.join(os.tmpdir(), 'debug-mcp-server', 'sessions');
+  const baseDir = opts.baseDir ?? path.join(privateStateDir(), 'sessions');
   const maxAgeMs = opts.maxAgeMs ?? STALE_RUN_MAX_AGE_MS;
   const now = opts.now ?? Date.now();
   const result: SweepResult = { removedRuns: 0 };

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
 import { RustDebugAdapter } from '../src/rust-debug-adapter.js';
-import { AdapterError, DebugFeature, AdapterState } from '@debugmcp/shared';
+import { AdapterError, DebugFeature, AdapterState, privateStateDir } from '@debugmcp/shared';
 import type { AdapterConfig, AdapterDependencies } from '@debugmcp/shared';
 import type { LanguageSpecificLaunchConfig } from '@debugmcp/shared';
 import { createMockAdapterDependencies } from '../../../tests/test-utils/helpers/adapter-dependencies.js';
@@ -459,10 +459,12 @@ describe('RustDebugAdapter toolchain logic', () => {
         prepareCodelldbExecutablePath: (path: string) => string | null;
       }).prepareCodelldbExecutablePath(exePath);
 
-      expect(sanitized).toContain('debug-mcp-codelldb');
+      // The mirror is run from, so it sits in this account's state directory.
+      const mirror = path.join(privateStateDir(), 'codelldb', 'platform dir');
+      expect(sanitized).toBe(path.join(mirror, 'adapter', 'codelldb.exe'));
       expect(fsSync.existsSync(sanitized as string)).toBe(true);
 
-      await fs.rm(path.join(os.tmpdir(), 'debug-mcp-codelldb'), { recursive: true, force: true });
+      await fs.rm(mirror, { recursive: true, force: true });
       await fs.rm(baseDir, { recursive: true, force: true });
     });
 

@@ -23,6 +23,7 @@ import {
   findCompiler,
   findAnyCompiler,
   getCompilerInfo,
+  chooseOutputPath,
   getDefaultOutputPath,
   getManagedOutputPath,
   needsRecompile,
@@ -223,6 +224,65 @@ describe('compile-utils', () => {
       proc.emit('close', null);
       await expect(pending).resolves.toEqual({ command: 'g++', version: null });
       vi.useRealTimers();
+    });
+  });
+
+  // The cache next to the source is a shared place when the source sits in a directory everyone
+  // can write to (a scratch file in /tmp): whoever creates `.debug-mcp` there first owns it.
+  describe('chooseOutputPath', () => {
+    let dir: string;
+    const stateDir = (): string => path.join(dir, 'state');
+    const choose = (source: string, extra: Partial<Parameters<typeof chooseOutputPath>[2]> = {}): string =>
+      chooseOutputPath(source, process.platform, { statePath: (...segments) => path.join(stateDir(), ...segments), ...extra });
+
+    beforeEach(async () => { dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cpp-output-'))); });
+    afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+    it('uses .debug-mcp next to the source, creating it', async () => {
+      const source = path.join(dir, 'hello.cpp');
+      expect(choose(source)).toBe(getDefaultOutputPath(source, process.platform));
+      expect((await fs.stat(path.join(dir, '.debug-mcp'))).isDirectory()).toBe(true);
+    });
+
+    it('builds in the private state directory when .debug-mcp is a link, and says why', async () => {
+      const elsewhere = path.join(dir, 'elsewhere');
+      await fs.mkdir(elsewhere);
+      await fs.symlink(elsewhere, path.join(dir, '.debug-mcp'), 'junction');
+      const warn = vi.fn();
+      const source = path.join(dir, 'hello.cpp');
+
+      const chosen = choose(source, { logger: { warn } });
+
+      expect(path.dirname(path.dirname(chosen))).toBe(path.join(stateDir(), 'cpp'));
+      expect(path.basename(path.dirname(chosen))).toMatch(/^[0-9a-f]{12}$/);
+      expect(path.basename(chosen)).toBe(path.basename(getDefaultOutputPath(source, process.platform)));
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/\.debug-mcp.*link/);
+      expect(await fs.readdir(elsewhere)).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32')("builds in the private state directory when .debug-mcp belongs to another account", async () => {
+      await fs.mkdir(path.join(dir, '.debug-mcp'));
+      const source = path.join(dir, 'hello.cpp');
+      const chosen = choose(source, { ownership: { uid: (process.getuid?.() ?? 0) + 1 } });
+      expect(chosen.startsWith(path.join(stateDir(), 'cpp'))).toBe(true);
+    });
+
+    it.skipIf(process.platform === 'win32')('builds in the private state directory when everyone can write into .debug-mcp', async () => {
+      await fs.mkdir(path.join(dir, '.debug-mcp'));
+      await fs.chmod(path.join(dir, '.debug-mcp'), 0o777);
+      expect(choose(path.join(dir, 'hello.cpp')).startsWith(path.join(stateDir(), 'cpp'))).toBe(true);
+    });
+
+    it('builds in the private state directory when the source directory cannot take a cache', () => {
+      const source = path.join(dir, 'missing', 'hello.cpp');
+      expect(choose(source).startsWith(path.join(stateDir(), 'cpp'))).toBe(true);
+    });
+
+    it('gives two source directories two places, and the same directory the same place', async () => {
+      const a = choose(path.join(dir, 'missing-a', 'x.c'));
+      const b = choose(path.join(dir, 'missing-b', 'x.c'));
+      expect(a).not.toBe(b);
+      expect(choose(path.join(dir, 'missing-a', 'x.c'))).toBe(a);
     });
   });
 

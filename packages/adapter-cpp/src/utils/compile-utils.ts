@@ -10,7 +10,8 @@
 import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { runVersionProbe, sanitizeStderrTail } from '@debugmcp/shared';
+import { createHash } from 'crypto';
+import { ensureOwnDirectoryChain, privateStatePath, runVersionProbe, sanitizeStderrTail, type OwnershipOptions } from '@debugmcp/shared';
 
 export type SourceDialect = 'c' | 'cpp';
 
@@ -140,6 +141,37 @@ export function getDefaultOutputPath(sourcePath: string, platform: NodeJS.Platfo
   const base = path.basename(sourcePath, path.extname(sourcePath));
   const ext = platform === 'win32' ? '.exe' : '';
   return path.join(dir, '.debug-mcp', `${base}${ext}`);
+}
+
+export interface ChooseOutputOptions {
+  logger?: CompileLogger;
+  /** Test seams: whose directories count as this account's, and where the state directory is. */
+  ownership?: OwnershipOptions;
+  statePath?: (...segments: string[]) => string;
+}
+
+/**
+ * Where a single-source build goes, with its directory created.
+ *
+ * `getDefaultOutputPath` when `.debug-mcp` next to the source is this account's own
+ * directory. A compiled program is reused and run from there, and the source may sit in
+ * a directory every account can write to (a scratch file in /tmp), where whoever creates
+ * `.debug-mcp` first owns it. So a `.debug-mcp` that is a link, that another account
+ * owns or that everyone can write into is not used, and neither is one that cannot be
+ * created (a read-only source directory): the build then goes to this account's state
+ * directory, one folder per source directory.
+ */
+export function chooseOutputPath(sourcePath: string, platform: NodeJS.Platform = process.platform, options: ChooseOutputOptions = {}): string {
+  const sourceDir = path.dirname(sourcePath);
+  const beside = getDefaultOutputPath(sourcePath, platform);
+  const chain = ensureOwnDirectoryChain(sourceDir, ['.debug-mcp'], options.ownership);
+  if ('dir' in chain) {
+    return beside;
+  }
+  const digest = createHash('sha256').update(path.resolve(sourceDir)).digest('hex').slice(0, 12);
+  const fallback = path.join((options.statePath ?? privateStatePath)('cpp', digest), path.basename(beside));
+  options.logger?.warn?.(`[compile-utils] ${chain.refused}; building ${sourcePath} into ${path.dirname(fallback)} instead`);
+  return fallback;
 }
 
 /**

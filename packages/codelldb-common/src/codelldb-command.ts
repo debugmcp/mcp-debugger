@@ -10,7 +10,6 @@
 import { existsSync } from 'fs';
 import * as fsSync from 'fs';
 import * as path from 'path';
-import * as os from 'os';
 
 /** Structural subset of the shared ILogger — keeps this package dependency-free. */
 export interface CodeLLDBLogger {
@@ -54,13 +53,17 @@ function safeReadFile(filePath: string): string | null {
 /**
  * Windows only: CodeLLDB fails to start from paths containing spaces. When the
  * resolved executable lives under such a path, mirror the whole platform vendor
- * dir into a space-free location under the OS temp dir (version.json-gated so
- * the copy happens once per vendored version) and return the mirrored path.
+ * dir into this account's state directory (version.json-gated so the copy
+ * happens once per vendored version) and return the mirrored path. `stateDir`
+ * is the caller's `privateStateDir`: an executable is run from the mirror, so
+ * it must not sit where another account could have put it. It is asked only
+ * when a mirror is needed.
  */
 export function prepareCodelldbExecutablePath(
   originalPath: string | null,
   platform: NodeJS.Platform,
-  logger?: CodeLLDBLogger
+  logger: CodeLLDBLogger | undefined,
+  stateDir: () => string
 ): string | null {
   if (!originalPath || platform !== 'win32' || !originalPath.includes(' ')) {
     return originalPath;
@@ -68,7 +71,7 @@ export function prepareCodelldbExecutablePath(
 
   try {
     const platformDir = path.resolve(originalPath, '..', '..');
-    const sanitizedRoot = path.join(os.tmpdir(), 'debug-mcp-codelldb');
+    const sanitizedRoot = path.join(stateDir(), 'codelldb');
     const sanitizedPlatformDir = path.join(sanitizedRoot, path.basename(platformDir));
 
     const sourceVersionPath = path.join(platformDir, 'version.json');

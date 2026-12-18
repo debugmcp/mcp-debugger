@@ -27,11 +27,10 @@
  */
 import { spawn, spawnSync } from 'child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import which from 'which';
-import { runVersionProbe } from '@debugmcp/shared';
+import { privateStatePath, runVersionProbe } from '@debugmcp/shared';
 
 interface Logger {
   error: (message: string) => void;
@@ -440,7 +439,9 @@ export function isPortablePdb(pdbPath: string): boolean {
  * Priority:
  * 1. PDB2PDB_PATH environment variable
  * 2. Bundled with this package at tools/pdb2pdb/Pdb2Pdb.exe
- * 3. Fallback at /tmp/pdb2pdb-tool/Pdb2Pdb.exe
+ *
+ * Nowhere else: the converter is an executable, and it is run only from a
+ * place the user configured or this package shipped.
  *
  * @returns Absolute path to Pdb2Pdb.exe, or null if not found
  */
@@ -459,12 +460,6 @@ export function findPdb2PdbExecutable(): string | null {
     return bundled;
   }
 
-  // 3. Fallback temp location
-  const fallback = '/tmp/pdb2pdb-tool/Pdb2Pdb.exe';
-  if (fs.existsSync(fallback)) {
-    return fallback;
-  }
-
   return null;
 }
 
@@ -479,7 +474,8 @@ export function findPdb2PdbExecutable(): string | null {
  * @returns Temp directory containing converted PDBs, or null if no conversions were made
  */
 export function convertPdbsToTemp(sourceDirs: string[], pdb2pdbPath: string): string | null {
-  const tempDir = path.join(os.tmpdir(), `mcp-debugger-pdbs-${Date.now()}`);
+  // Made on first use, with a random name inside this account's state directory.
+  let tempDir: string | undefined;
   let converted = 0;
 
   for (const dir of sourceDirs) {
@@ -512,10 +508,7 @@ export function convertPdbsToTemp(sourceDirs: string[], pdb2pdbPath: string): st
         continue;
       }
 
-      // Ensure temp dir exists
-      if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true });
-      }
+      tempDir ??= fs.mkdtempSync(path.join(privateStatePath('pdbs'), 'mcp-debugger-pdbs-'));
 
       // Copy both DLL and PDB to temp
       try {
@@ -548,5 +541,5 @@ export function convertPdbsToTemp(sourceDirs: string[], pdb2pdbPath: string): st
     }
   }
 
-  return converted > 0 ? tempDir : null;
+  return converted > 0 && tempDir ? tempDir : null;
 }
