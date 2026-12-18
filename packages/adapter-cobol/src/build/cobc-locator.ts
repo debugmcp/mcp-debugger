@@ -14,7 +14,7 @@
 import { spawnCobc } from './cobc-spawn.js';
 import { existsSync, realpathSync } from 'fs';
 import * as path from 'path';
-import { pathDirectories } from '@debugmcp/shared';
+import { pathDirectories, unusedInstallHint } from '@debugmcp/shared';
 
 /**
  * GnuCOBOL's module loader, which every install ships beside cobc (apt `gnucobol3`,
@@ -74,6 +74,15 @@ export function cobcCandidatePaths(platform: NodeJS.Platform): string[] {
     return ['/opt/homebrew/bin/cobc', '/usr/local/bin/cobc', '/usr/bin/cobc'];
   }
   return ['/usr/bin/cobc', '/usr/local/bin/cobc'];
+}
+
+/**
+ * For a "cobc not found" message: on Windows, the MSYS2 or GnuCOBOL copy at the root of the
+ * drive that was not used and how to use it, with a leading space; empty when there is none.
+ */
+export function cobcNotFoundHint(platform: NodeJS.Platform = process.platform, exists?: (candidate: string) => boolean): string {
+  const unused = unusedInstallHint('cobc', { platform, variable: COBC_ENV_PATH_VAR, ...(exists ? { exists } : {}) });
+  return unused ? ` ${unused}` : '';
 }
 
 /** Default `--version` probe: first stdout line, null on spawn failure / non-zero exit. */

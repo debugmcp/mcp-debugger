@@ -131,6 +131,11 @@ describe('findOnPath', () => {
       expect(findOnPath('go', options)).toBe('C:\\tools\\go.EXE');
     });
 
+    it('reads the spelling that has a value when another spelling is there without one', () => {
+      const options = { ...win32, env: { PATH: undefined, Path: 'C:\\tools' }, isFile: isFile(['c:\\tools\\go.exe']) };
+      expect(findOnPath('go', options)).toBe('C:\\tools\\go.EXE');
+    });
+
     it('accepts a quoted entry and skips one that is not absolute', () => {
       const options = { ...win32, env: { PATH: '"C:\\Program Files\\Go\\bin";tools;\\tools;C:tools;' } };
       expect(pathDirectories(options)).toEqual(['C:\\Program Files\\Go\\bin']);

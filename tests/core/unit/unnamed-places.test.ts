@@ -109,6 +109,41 @@ describe('places nobody named', () => {
     expect(compare(found, allowed)).toEqual({ unrecorded: [], gone: [] });
   });
 
+  // A command line run through a shell is looked up by the shell, and cmd.exe looks in the
+  // working directory before PATH. Programs are started by name with their arguments.
+  it('runs no command line through a shell', () => {
+    const SHELL = /shell:\s*true|\bexecSync\(|promisify\(exec\)|\bexec\b[^\n]*from ['"](?:node:)?child_process['"]|processManager\??\.exec\(/;
+    const allowed: Recorded[] = [
+      {
+        file: 'src/implementations/process-manager-impl.ts',
+        line: "import { spawn, SpawnOptions, exec, execFile } from 'child_process';",
+        reason: "The IProcessManager.exec member, kept for the interface; no shipped code calls it (the next test line).",
+      },
+      {
+        file: 'src/implementations/process-manager-impl.ts',
+        line: 'const execAsync = promisify(exec);',
+        reason: 'The same member.',
+      },
+      {
+        file: 'src/implementations/process-manager-impl.ts',
+        line: "    // promisify(exec) resolves to { stdout: string, stderr: string }",
+        reason: 'A comment inside that member.',
+      },
+      {
+        file: 'src/implementations/process-manager-impl.ts',
+        line: "    // Fallback - this shouldn't be reached with Node.js promisify(exec)",
+        reason: 'A comment inside that member.',
+      },
+    ];
+    const found: { file: string; line: string }[] = [];
+    for (const file of FILES) {
+      for (const line of linesOf(file)) {
+        if (SHELL.test(line)) found.push({ file: relative(file), line });
+      }
+    }
+    expect(compare(found, allowed)).toEqual({ unrecorded: [], gone: [] });
+  });
+
   // A file of the installation is looked for inside the package the code runs from. Four
   // directories up from an installed package is the project it was installed into, or the root
   // of a drive; and `/app/...`, the image's layout, is a drive-root folder on Windows.

@@ -34,7 +34,8 @@ import {
 } from '@debugmcp/shared';
 import { DebugLanguage, PythonAdapterPolicy, launchTargetKeysOf, namesLaunchTarget } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
-import { discoveryDirectories, knownDir, sanitizeStderrTail } from '@debugmcp/shared';
+import { knownDir, pathDirectories, sanitizeStderrTail } from '@debugmcp/shared';
+import { directoryAbovePackage } from './utils/package-root.js';
 import { findPythonExecutable, getPythonVersion } from './utils/python-utils.js';
 import { expandPytestLaunch, PYTHON_TEST_RUNNERS } from './test-runners.js';
 
@@ -373,9 +374,8 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
     }
     
     // Add PATH directories
-    if (process.env.PATH) {
-      paths.push(...process.env.PATH.split(path.delimiter));
-    }
+    // PATH's absolute entries: a relative or empty one is the working directory.
+    paths.push(...pathDirectories());
     
     return paths;
   }
@@ -483,13 +483,24 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
     // with "No module named modpkg". Default to the directory above the
     // top-most package the stand-in file is in; a caller's cwd wins.
     if (withoutProgram.cwd === undefined && typeof standIn === 'string' && standIn.length > 0) {
-      const cwd = this.directoryAbovePackage(path.dirname(standIn));
-      withoutProgram.cwd = cwd;
-      this.launchDiagnostics.push({
-        key: 'cwd',
-        scope: 'launch',
-        message: `cwd: ${cwd} — the directory above the top-most package containing scriptPath, where python -m resolves the module from; pass cwd to run from elsewhere`
-      });
+      const standInDir = path.dirname(standIn);
+      const cwd = directoryAbovePackage(standInDir, (file) => this.dependencies.fileSystem.existsSync(file));
+      if (cwd !== undefined) {
+        withoutProgram.cwd = cwd;
+        this.launchDiagnostics.push({
+          key: 'cwd',
+          scope: 'launch',
+          message: `cwd: ${cwd} — the directory above the top-most package containing scriptPath, where python -m resolves the module from; pass cwd to run from elsewhere`
+        });
+      } else {
+        // The directory above the package is one other accounts can add files to, and
+        // python -m puts the working directory first on its module path.
+        this.launchDiagnostics.push({
+          key: 'cwd',
+          scope: 'launch',
+          message: `cwd: not set to the directory above the top-most package containing scriptPath, because other accounts can add files to that directory and python -m imports from the working directory first; the launch runs from ${standInDir}. Pass cwd to choose where it runs`
+        });
+      }
     }
     return withoutProgram as LanguageSpecificLaunchConfig;
   }
@@ -542,24 +553,6 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
       scope: 'launch',
       message: `testRunner: ${runner} → python -m pytest ${expansion.args.join(' ')} (cwd ${expansion.cwd}: ${expansion.cwdReason})`
     });
-  }
-
-  /**
-   * Walk up while the directory is a package (holds an `__init__.py`): a
-   * package's module resolves from the directory above its top-most package.
-   * A file outside any package stays in its own directory. A directory other accounts can add
-   * names to (discovery-walk.ts in the shared package) is never taken for a package, whatever
-   * `__init__.py` lies in it.
-   */
-  private directoryAbovePackage(dir: string): string {
-    let above = dir;
-    for (const current of discoveryDirectories(dir, { limit: 64 })) {
-      if (!this.dependencies.fileSystem.existsSync(path.join(current, '__init__.py'))) {
-        return current;
-      }
-      above = path.dirname(current);
-    }
-    return above;
   }
 
   consumeLaunchConfigDiagnostics(): readonly LaunchConfigDiagnostic[] {

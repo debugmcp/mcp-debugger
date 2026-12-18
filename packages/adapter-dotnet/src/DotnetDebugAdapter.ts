@@ -66,7 +66,7 @@ import {
   GenericAttachConfig,
   LanguageSpecificAttachConfig
 } from '@debugmcp/shared';
-import { DebugLanguage, knownDir } from '@debugmcp/shared';
+import { DebugLanguage, knownDir, pathDirectories } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import { findNetcoredbgExecutable, findPdb2PdbExecutable, convertPdbsToTemp, getProcessExecutableDir, getProcessArchitecture } from './utils/dotnet-utils.js';
 import { bridgePathCandidates } from './utils/bridge-path.js';
@@ -285,9 +285,8 @@ export class DotnetDebugAdapter extends EventEmitter implements IDebugAdapter {
       );
     }
 
-    if (process.env.PATH) {
-      paths.push(...process.env.PATH.split(path.delimiter));
-    }
+    // PATH's absolute entries: a relative or empty one is the working directory.
+    paths.push(...pathDirectories());
 
     return paths;
   }

@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { knownDir, whichOnPathSync } from '@debugmcp/shared';
+import { knownDir, unusedInstallHint, whichOnPathSync } from '@debugmcp/shared';
 
 /** The node:path flavour to join with; `typeof path.win32` because the interface is not re-exported by every @types/node. */
 type PlatformPath = typeof path.win32;
@@ -181,6 +181,14 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
   }
   if (!dartExe) {
     for (const dir of knownDartDirs(io, p)) if (takeDart(dir, 'known-dir')) break;
+  }
+
+  // Nothing found: a copy in one of the drive-root folders earlier versions searched is named,
+  // with the way to use it. The warnings are what doctor and a failed launch show.
+  if (!dartExe) {
+    const options = { platform: io.platform, exists: (candidate: string) => io.exists(candidate) };
+    const unused = unusedInstallHint('flutter', { ...options, variable: 'FLUTTER_ROOT' }) ?? unusedInstallHint('dart', { ...options, variable: 'DART_SDK' });
+    if (unused) warnings.push(unused);
   }
 
   return {

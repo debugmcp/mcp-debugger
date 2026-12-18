@@ -72,7 +72,13 @@ export interface IChildProcess extends EventEmitter {
  */
 export interface IProcessManager {
   spawn(command: string, args?: string[], options?: SpawnOptions): IChildProcess;
+  /**
+   * Runs a command line through a shell. No shipped code calls it: a shell looks the program
+   * up itself, and cmd.exe looks in the working directory first. Use `execFile`.
+   */
   exec(command: string): Promise<{ stdout: string; stderr: string }>;
+  /** Starts `file` with `args`, no shell: the name is looked up on PATH only. */
+  execFile?(file: string, args: string[]): Promise<{ stdout: string; stderr: string }>;
 }
 
 /**

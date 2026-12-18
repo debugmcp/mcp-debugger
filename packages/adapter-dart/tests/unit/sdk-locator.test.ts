@@ -184,6 +184,20 @@ describe('locateToolchain (win32)', () => {
     expect(t.dartExe).toBeUndefined();
   });
 
+  // The warnings are what `doctor`, the language list and a failed launch show.
+  it('says in its warnings that a copy in such a folder was not used, and how to use it', () => {
+    const t = locateToolchain(io({ files: [W('C:\\src\\flutter', 'bin', 'flutter.bat'), W('C:\\src\\flutter', 'bin', 'cache', 'dart-sdk', 'bin', 'dart.exe')] }));
+    expect(t.dartExe).toBeUndefined();
+    expect(t.warnings.join(' ')).toContain('C:\\src\\flutter\\bin\\flutter.bat exists and was not used');
+    expect(t.warnings.join(' ')).toContain('FLUTTER_ROOT');
+  });
+
+  it('gives no such warning when an SDK was found', () => {
+    const root = 'C:\\Users\\jf\\flutter';
+    const t = locateToolchain(io({ files: [W(root, 'bin', 'flutter.bat'), W(root, 'bin', 'cache', 'dart-sdk', 'bin', 'dart.exe'), W('C:\\src\\flutter', 'bin', 'flutter.bat')] }));
+    expect(t.warnings).toEqual([]);
+  });
+
   it('uses the project .fvmrc version under ~/fvm/versions ahead of PATH', () => {
     const fvmRoot = 'C:\\Users\\jf\\fvm\\versions\\3.47.7';
     const t = locateToolchain(io({

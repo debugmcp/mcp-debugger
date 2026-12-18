@@ -40,7 +40,7 @@ import {
   GenericAttachConfig,
   LanguageSpecificAttachConfig
 } from '@debugmcp/shared';
-import { DebugLanguage, privateStatePath } from '@debugmcp/shared';
+import { DebugLanguage, pathDirectories, privateStatePath } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import {
   resolveCodeLLDBExecutable,
@@ -354,9 +354,8 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
       paths.push('/usr/bin', '/usr/local/bin');
     }
 
-    if (process.env.PATH) {
-      paths.push(...process.env.PATH.split(path.delimiter));
-    }
+    // PATH's absolute entries: a relative or empty one is the working directory.
+    paths.push(...pathDirectories());
 
     return paths;
   }

@@ -34,7 +34,7 @@ import {
   AdapterErrorCode,
   AdapterEvents
 } from '@debugmcp/shared';
-import { DebugLanguage, privateStatePath } from '@debugmcp/shared';
+import { DebugLanguage, knownDir, pathDirectories, privateStatePath } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import { resolveCodeLLDBExecutable, resolveCodeLLDBExecutableSyncImpl } from './utils/codelldb-resolver.js';
 import {
@@ -407,35 +407,36 @@ export class RustDebugAdapter extends EventEmitter implements IDebugAdapter {
     const paths: string[] = [];
     
     // Add Rust-specific paths
-    const rustupHome = process.env.RUSTUP_HOME || path.join(process.env.HOME || '', '.rustup');
-    const cargoHome = process.env.CARGO_HOME || path.join(process.env.HOME || '', '.cargo');
+    // Under the home directory only when that is an absolute path (unset, it would be a path
+    // under the working directory).
+    const rustupHome = process.env.RUSTUP_HOME || knownDir(process.env.HOME, '.rustup', { platform: this.platform })[0];
+    const cargoHome = process.env.CARGO_HOME || knownDir(process.env.HOME, '.cargo', { platform: this.platform })[0];
     
     if (this.platform === 'win32') {
       paths.push(
-        path.join(cargoHome, 'bin'),
-        path.join(rustupHome, 'toolchains', 'stable-x86_64-pc-windows-msvc', 'bin'),
+        ...knownDir(cargoHome, 'bin', { platform: this.platform }),
+        ...knownDir(rustupHome, 'toolchains', 'stable-x86_64-pc-windows-msvc', 'bin', { platform: this.platform }),
         'C:\\Program Files\\Rust\\bin'
       );
     } else if (this.platform === 'darwin') {
       paths.push(
-        path.join(cargoHome, 'bin'),
-        path.join(rustupHome, 'toolchains', 'stable-x86_64-apple-darwin', 'bin'),
+        ...knownDir(cargoHome, 'bin', { platform: this.platform }),
+        ...knownDir(rustupHome, 'toolchains', 'stable-x86_64-apple-darwin', 'bin', { platform: this.platform }),
         '/usr/local/bin',
         '/opt/homebrew/bin'
       );
     } else {
       paths.push(
-        path.join(cargoHome, 'bin'),
-        path.join(rustupHome, 'toolchains', 'stable-x86_64-unknown-linux-gnu', 'bin'),
+        ...knownDir(cargoHome, 'bin', { platform: this.platform }),
+        ...knownDir(rustupHome, 'toolchains', 'stable-x86_64-unknown-linux-gnu', 'bin', { platform: this.platform }),
         '/usr/local/bin',
         '/usr/bin'
       );
     }
     
     // Add PATH directories
-    if (process.env.PATH) {
-      paths.push(...process.env.PATH.split(path.delimiter));
-    }
+    // PATH's absolute entries: a relative or empty one is the working directory.
+    paths.push(...pathDirectories());
     
     return paths;
   }

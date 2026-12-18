@@ -16,7 +16,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { discoveryDirectories } from '../utils/discovery-walk.js';
+import { discoveryDirectories, type DiscoveryOptions } from '../utils/discovery-walk.js';
 
 export const JS_NODE_INTERNALS_SKIP = '<node_internals>/**';
 export const JS_NODE_MODULES_SKIP = '**/node_modules/**';
@@ -81,11 +81,15 @@ const nonEmptyString = (value: unknown): value is string => typeof value === 'st
  * (launch cwd). Walk with the host's ordinary path handling, without resolving
  * symlinks or interpreting paths for a different OS.
  */
-export function jsRunnerProjectRoot(program: unknown): string | undefined {
+export function jsRunnerProjectRoot(program: unknown, options: DiscoveryOptions = {}): string | undefined {
   if (!nonEmptyString(program)) return undefined;
+  // The answer is the directory that HOLDS a node_modules, so it has to be one the walk was
+  // allowed into: a node_modules lying directly in a shared drop has no project root.
   let root: string | undefined;
-  for (const dir of discoveryDirectories(path.dirname(program))) {
-    if (path.basename(dir) === 'node_modules') root = path.dirname(dir);
+  let below: string | undefined;
+  for (const dir of discoveryDirectories(path.dirname(program), options)) {
+    if (below !== undefined && path.basename(below) === 'node_modules') root = dir;
+    below = dir;
   }
   return root;
 }

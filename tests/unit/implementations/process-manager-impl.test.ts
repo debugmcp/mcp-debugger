@@ -8,7 +8,8 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 // Mock modules - vi.mock is hoisted, so we can't use external variables
 vi.mock('child_process', () => ({
   spawn: vi.fn(),
-  exec: vi.fn()
+  exec: vi.fn(),
+  execFile: vi.fn()
 }));
 
 vi.mock('util', () => ({
@@ -104,6 +105,23 @@ describe('ProcessManagerImpl', () => {
       processManager.spawn('node', [], { windowsHide: false });
 
       expect(spawn).toHaveBeenCalledWith('node', [], { windowsHide: false });
+    });
+  });
+
+  // Starts a program by name with its arguments, no shell: what the doctor's docker check uses.
+  describe('execFile', () => {
+    it('returns the output of the program', async () => {
+      (globalThis as any).__promisifyBehavior = 'resolve';
+      (globalThis as any).__promisifyResult = { stdout: 'out', stderr: 'err' };
+
+      await expect(processManager.execFile('docker', ['ps'])).resolves.toEqual({ stdout: 'out', stderr: 'err' });
+    });
+
+    it('rejects when the program cannot be started', async () => {
+      (globalThis as any).__promisifyBehavior = 'reject';
+      (globalThis as any).__promisifyResult = new Error('spawn docker ENOENT');
+
+      await expect(processManager.execFile('docker', ['ps'])).rejects.toThrow('spawn docker ENOENT');
     });
   });
 

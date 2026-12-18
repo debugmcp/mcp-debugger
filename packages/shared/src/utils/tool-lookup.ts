@@ -40,7 +40,7 @@ function isFullyQualified(candidate: string, platform: NodeJS.Platform): boolean
 /** An environment variable by name; whatever its case on Windows, as a copied environment has it. */
 function readEnv(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): string | undefined {
   if (env[name] !== undefined || platform !== 'win32') return env[name];
-  const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === name);
+  const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === name && env[candidate] !== undefined);
   return key === undefined ? undefined : env[key];
 }
 

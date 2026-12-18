@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discoveryDirectories, isSharedDrop } from '@debugmcp/shared';
+import { discoveryDirectories, isSharedDrop, jsRunnerProjectRoot } from '@debugmcp/shared';
+import { directoryAbovePackage } from '../../../packages/adapter-python/src/utils/package-root.js';
 
 const posix = process.platform !== 'win32';
 
@@ -112,6 +113,51 @@ describe('discoveryDirectories', () => {
       fs.mkdirSync(project, { recursive: true });
       const walked = [...discoveryDirectories(project)];
       expect(walked.slice(0, 3)).toEqual([project, path.join(tmp, 'project'), tmp]);
+    });
+  });
+});
+
+// Two searches answer with the PARENT of a directory they walked. The parent must be one the
+// walk was allowed into as well: a `node_modules` or a package directly inside /tmp must not
+// make /tmp the working directory.
+describe('searches that answer with a parent directory', () => {
+  const linux = { platform: 'linux' as const };
+
+  describe('jsRunnerProjectRoot', () => {
+    it('is the directory holding the outermost node_modules', () => {
+      const stat = modes({ '/home/someone/app/node_modules/.bin': 0o755, '/home/someone/app/node_modules': 0o755, '/home/someone/app': 0o755, '/home/someone': 0o750, '/home': 0o755, '/': 0o755 });
+      expect(jsRunnerProjectRoot('/home/someone/app/node_modules/.bin/vitest', { ...linux, stat })).toBe('/home/someone/app');
+    });
+
+    it('is not a shared drop that a node_modules lies directly in', () => {
+      const stat = modes({ '/tmp/node_modules/pkg': 0o700, '/tmp/node_modules': 0o700, '/tmp': 0o1777, '/': 0o755 });
+      expect(jsRunnerProjectRoot('/tmp/node_modules/pkg/run.ts', { ...linux, stat })).toBeUndefined();
+    });
+  });
+
+  describe('directoryAbovePackage', () => {
+    // The helper joins with the host's separator; the fixture paths are POSIX ones.
+    const has = (...files: string[]) => (file: string): boolean => files.includes(file.replace(/\\/g, '/'));
+
+    it('is the directory above the top-most package', () => {
+      const stat = modes({ '/home/someone/src/pkg/sub': 0o755, '/home/someone/src/pkg': 0o755, '/home/someone/src': 0o755 });
+      expect(directoryAbovePackage('/home/someone/src/pkg/sub', has('/home/someone/src/pkg/sub/__init__.py', '/home/someone/src/pkg/__init__.py'), { ...linux, stat }))
+        .toBe('/home/someone/src');
+    });
+
+    it('is the file\'s own directory outside any package', () => {
+      expect(directoryAbovePackage('/home/someone/scratch', has(), { ...linux, stat: modes({ '/home/someone/scratch': 0o755 }) })).toBe('/home/someone/scratch');
+    });
+
+    // `python -m` puts the working directory first on its module path.
+    it('is undefined when the directory above the package is a shared drop', () => {
+      const stat = modes({ '/tmp/mypkg/sub': 0o700, '/tmp/mypkg': 0o700, '/tmp': 0o1777, '/': 0o755 });
+      expect(directoryAbovePackage('/tmp/mypkg/sub', has('/tmp/mypkg/sub/__init__.py', '/tmp/mypkg/__init__.py'), { ...linux, stat })).toBeUndefined();
+    });
+
+    it('does not take an __init__.py lying in a shared drop for a package', () => {
+      const stat = modes({ '/tmp/mine/pkg': 0o700, '/tmp/mine': 0o700, '/tmp': 0o1777, '/': 0o755 });
+      expect(directoryAbovePackage('/tmp/mine/pkg', has('/tmp/mine/pkg/__init__.py', '/tmp/__init__.py'), { ...linux, stat })).toBe('/tmp/mine');
     });
   });
 });

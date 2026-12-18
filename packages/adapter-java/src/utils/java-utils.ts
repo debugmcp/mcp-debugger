@@ -4,7 +4,7 @@
  * Provides Java runtime detection, version checking, and path resolution.
  */
 import * as path from 'path';
-import { runVersionProbe } from '@debugmcp/shared';
+import { pathDirectories, runVersionProbe } from '@debugmcp/shared';
 
 /**
  * Find the Java executable path.
@@ -124,9 +124,8 @@ export function getJavaSearchPaths(): string[] {
     );
   }
 
-  if (process.env.PATH) {
-    paths.push(...process.env.PATH.split(path.delimiter));
-  }
+  // PATH's absolute entries: a relative or empty one is the working directory.
+  paths.push(...pathDirectories());
 
   return paths;
 }
