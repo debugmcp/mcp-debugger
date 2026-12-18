@@ -19,9 +19,9 @@ describe('bridgePathCandidates', () => {
 
   // Run from source (a dev server, an embed): the built bridge is in the package's own dist.
   it('reaches the package dist from its src', () => {
-    const src = 'C:\\repo\\packages\\adapter-dart\\src';
-    const want = path.join('C:\\repo\\packages\\adapter-dart', 'dist', 'bridge', 'dap-stdio-bridge.js');
-    expect(path.normalize(resolveBridgePath(src, (p) => path.normalize(p) === path.normalize(want)))).toBe(path.normalize(want));
+    const pkg = path.resolve('/repo/packages/adapter-dart');
+    const want = path.join(pkg, 'dist', 'bridge', 'dap-stdio-bridge.js');
+    expect(path.normalize(resolveBridgePath(path.join(pkg, 'src'), (p) => path.normalize(p) === want))).toBe(want);
   });
 
   // The bridge is run by node: it is never looked for under the working directory, which
