@@ -11,7 +11,7 @@ import { spawn } from 'child_process';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { ensureOwnDirectoryChain, privateStatePath, runVersionProbe, sanitizeStderrTail, stemForDerivedName, type OwnershipOptions } from '@debugmcp/shared';
+import { ensureOwnDirectoryChain, privateStatePath, runVersionProbe, sanitizeStderrTail, stemForDerivedName, whyNotOwnFile, type OwnershipOptions } from '@debugmcp/shared';
 
 export type SourceDialect = 'c' | 'cpp';
 
@@ -47,8 +47,8 @@ interface ArtifactFileSystem {
   readdir(directoryPath: string): Promise<string[]>;
   rename(oldPath: string, newPath: string): Promise<unknown>;
   stat(filePath: string): Promise<{ mtimeMs: number }>;
-  /** Optional in a test double; the real one tells a plain file from a link or a directory. */
-  lstat?(filePath: string): Promise<{ isFile(): boolean }>;
+  /** Optional in a test double; the real one says whether a file is this account's own plain file that nobody else can change. */
+  isOwnFile?(filePath: string): boolean;
   unlink(filePath: string): Promise<unknown>;
 }
 
@@ -57,7 +57,7 @@ const artifactFileSystem: ArtifactFileSystem = {
   readdir: (directoryPath) => fs.readdir(directoryPath),
   rename: (oldPath, newPath) => fs.rename(oldPath, newPath),
   stat: (filePath) => fs.stat(filePath),
-  lstat: (filePath) => fs.lstat(filePath),
+  isOwnFile: (filePath) => whyNotOwnFile(filePath) === undefined,
   unlink: (filePath) => fs.unlink(filePath)
 };
 
@@ -219,8 +219,9 @@ async function findNewestCompiledOutput(
   const existing: Array<{ filePath: string; mtimeMs: number }> = [];
   for (const filePath of candidates) {
     try {
-      // Only a plain file is a build of ours: a link or a directory under that name is not run.
-      if (fileSystem.lstat && !(await fileSystem.lstat(filePath)).isFile()) {
+      // Only this account's own plain file is a build of ours: a link, a directory, or a
+      // file someone else owns or could change in place is not run.
+      if (fileSystem.isOwnFile && !fileSystem.isOwnFile(filePath)) {
         continue;
       }
       existing.push({ filePath, mtimeMs: (await fileSystem.stat(filePath)).mtimeMs });

@@ -23,7 +23,8 @@
  *   above: here it only bounds who could swap what lies beyond, between a check and a use,
  *   and what protects the content is the check of the directory that holds it, made again at
  *   each use. With any other group-writable directory on the way, a fresh directory is used.
- * - A directory this code creates is made with mode 0700, whatever the umask.
+ * - A directory this code creates is made with mode 0700, whatever the umask, and a file that
+ *   is run or read back has to be this account's own and out of others' reach (`whyNotOwnFile`).
  *
  * Everything the server and the adapters keep outside the project goes through
  * `privateStatePath()`; no other code names a temp path, and nothing gets the bare directory
@@ -89,6 +90,35 @@ export function isWindowsDeviceName(name: string): boolean {
 export function stemForDerivedName(filePath: string): string {
   const stem = path.basename(filePath, path.extname(filePath));
   return stem === '' || /[. ]$/.test(stem) || isWindowsDeviceName(stem) ? 'program' : stem;
+}
+
+/**
+ * Why `file` cannot be taken for this account's own file, to be run or read back; undefined
+ * when it can. A real file (not a link), owned by this account, that nobody else can change:
+ * either its own mode says so, or its directory lets nobody else in.
+ */
+export function whyNotOwnFile(file: string, options: OwnershipOptions = {}): string | undefined {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(file);
+  } catch {
+    return 'it does not exist';
+  }
+  if (stat.isSymbolicLink()) return 'it is a link';
+  if (!stat.isFile()) return 'it is not a file';
+  if (options.ownerUnknown || (options.platform ?? process.platform) === 'win32') return undefined;
+  const uid = options.uid ?? process.getuid?.();
+  if (uid !== undefined && stat.uid !== uid) return `it belongs to another account (uid ${stat.uid})`;
+  if (stat.mode & 0o022) {
+    let directoryMode = 0o777;
+    try {
+      directoryMode = fs.lstatSync(path.dirname(file)).mode;
+    } catch {
+      // judged as open
+    }
+    if (directoryMode & 0o077) return 'other accounts can write into it';
+  }
+  return undefined;
 }
 
 export type OwnDirectoryChain = { dir: string } | { refused: string };
@@ -222,7 +252,7 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
     if (xdg !== undefined && path.isAbsolute(xdg)) {
       // The user's own choice of place: made as asked, and judged like the rest.
       try {
-        fs.mkdirSync(xdg, { recursive: true });
+        fs.mkdirSync(xdg, { recursive: true, mode: 0o700 });
       } catch {
         // judged just below
       }
@@ -262,7 +292,7 @@ export interface PrivateState {
   dir(): string;
   /** A directory inside it, created one checked directory at a time. Throws when one is not this account's own. */
   path(...segments: string[]): string;
-  /** Why the usual directory (`<tmp>/debug-mcp-server`) is not the one in use; undefined when it is. */
+  /** Why a fresh directory had to be made, when neither the temp nor the home location could be used; undefined otherwise. */
   notice(): string | undefined;
 }
 
@@ -313,7 +343,7 @@ export function privateStatePath(...segments: string[]): string {
   return shared.path(...segments);
 }
 
-/** Why the usual state directory is not the one in use, for the log; undefined when it is. */
+/** Why a fresh state directory had to be made, for the log; undefined when the usual one is in use. */
 export function privateStateNotice(): string | undefined {
   return shared.notice();
 }

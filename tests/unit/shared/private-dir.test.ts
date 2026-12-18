@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createPrivateState, ensureOwnDirectoryChain, privateStatePath, stemForDerivedName, whyNotOwnDirectory } from '@debugmcp/shared';
+import { createPrivateState, ensureOwnDirectoryChain, privateStatePath, stemForDerivedName, whyNotOwnDirectory, whyNotOwnFile } from '@debugmcp/shared';
 
 const posix = process.platform !== 'win32';
 const myUid = process.getuid?.();
@@ -296,6 +296,46 @@ describe('whyNotOwnDirectory', () => {
     expect(whyNotOwnDirectory(shared, { onTheWay: true, ownGroup: gid })).toMatch(/write/);
     fs.chmodSync(shared, 0o755);
     expect(whyNotOwnDirectory(shared)).toBeUndefined();
+  });
+});
+
+// A file that is run or read back has to be this account's, and nobody else may be able to
+// change it: either its own mode says so, or its directory lets nobody else in.
+describe('whyNotOwnFile', () => {
+  const make = (dirMode: number, fileMode: number): string => {
+    const dir = path.join(tmp, 'd');
+    fs.mkdirSync(dir);
+    const file = path.join(dir, 'f');
+    fs.writeFileSync(file, 'x');
+    if (posix) {
+      fs.chmodSync(file, fileMode);
+      fs.chmodSync(dir, dirMode);
+    }
+    return file;
+  };
+
+  it('accepts a plain file of this account', () => {
+    expect(whyNotOwnFile(make(0o755, 0o644))).toBeUndefined();
+  });
+
+  it('names what is wrong with a missing path and a directory', () => {
+    expect(whyNotOwnFile(path.join(tmp, 'missing'))).toMatch(/does not exist/);
+    expect(whyNotOwnFile(tmp)).toMatch(/not a file/);
+  });
+
+  it.skipIf(!posix)('refuses a link, another account\'s file, and a file others can change in place', () => {
+    const file = make(0o755, 0o775);
+    expect(whyNotOwnFile(file)).toMatch(/write/);
+    fs.chmodSync(file, 0o755);
+    expect(whyNotOwnFile(file)).toBeUndefined();
+    expect(whyNotOwnFile(file, { uid: (myUid ?? 0) + 1 })).toMatch(/another account/);
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(file, link);
+    expect(whyNotOwnFile(link)).toMatch(/link/);
+  });
+
+  it.skipIf(!posix)('accepts a file its group can write when nobody else can reach its directory', () => {
+    expect(whyNotOwnFile(make(0o700, 0o775))).toBeUndefined();
   });
 });
 

@@ -22,7 +22,7 @@ import { spawnCobc } from './cobc-spawn.js';
 import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ensureOwnDirectoryChain, isWindowsDeviceName, privateStatePath, sanitizeStderrTail, stemForDerivedName, whyNotOwnDirectory, type OwnDirectoryChain } from '@debugmcp/shared';
+import { ensureOwnDirectoryChain, isWindowsDeviceName, privateStatePath, sanitizeStderrTail, stemForDerivedName, whyNotOwnDirectory, whyNotOwnFile, type OwnDirectoryChain } from '@debugmcp/shared';
 import { parseGeneratedC } from '../manifest/index.js';
 import type { CobolManifest } from '../manifest/schema.js';
 import { computeBuildKey, hashFileContents } from './build-key.js';
@@ -494,8 +494,9 @@ export class GnuCobolBuilder {
       return refuse(`it does not name a build directory`);
     }
     const artifactDir = path.join(programRoot, nameOf(recorded));
-    if (lstatOrUndefined(artifactDir)?.isDirectory() !== true) {
-      return refuse('it is not a directory');
+    const notOurs = whyNotOwnDirectory(artifactDir);
+    if (notOurs !== undefined) {
+      return refuse(notOurs);
     }
     const index = readJson<Partial<ManifestIndex>>(path.join(artifactDir, MANIFEST_INDEX_NAME));
     if (!index || !isBuildKey(index.buildKey) || !path.basename(artifactDir).startsWith(index.buildKey) || typeof index.contentKey !== 'string'
@@ -507,7 +508,7 @@ export class GnuCobolBuilder {
         return undefined;
       }
       const own = path.join(artifactDir, nameOf(file));
-      return lstatOrUndefined(own)?.isFile() === true ? own : undefined;
+      return whyNotOwnFile(own) === undefined ? own : undefined;
     };
     const binary = request.mode === 'manifest-only' ? request.program : fileInIt(index.binary);
     if (binary === undefined) {
@@ -518,7 +519,7 @@ export class GnuCobolBuilder {
     const expected = sources.map((source) => path.join(artifactDir, `${path.basename(source, path.extname(source))}${MANIFEST_SUFFIX}`));
     const written = new Set(Array.isArray(index.manifests) ? index.manifests.filter((file): file is string => typeof file === 'string').map(nameOf) : []);
     const manifests = expected.filter((file) => written.has(path.basename(file)) || lstatOrUndefined(file) !== undefined);
-    if (!manifests.every((file) => lstatOrUndefined(file)?.isFile() === true && isManifestFile(file))) {
+    if (!manifests.every((file) => whyNotOwnFile(file) === undefined && isManifestFile(file))) {
       return refuse('a symbol file in it is missing or not a readable symbol file');
     }
     const copybooks = Array.isArray(index.copybooks) ? index.copybooks.filter((file): file is string => typeof file === 'string' && isReadableFile(file)) : [];
@@ -793,7 +794,8 @@ export class GnuCobolBuilder {
     for (let n = 1; n < 1000; n++) {
       const candidate = path.join(programRoot, n === 1 ? buildKey : `${buildKey}-${n}`);
       try {
-        fs.mkdirSync(candidate);
+        // Closed to other accounts whatever the umask: what is built here is run.
+        fs.mkdirSync(candidate, { mode: 0o700 });
         return candidate;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {

@@ -752,11 +752,11 @@ describe('GnuCobolBuilder', () => {
 
     it('prunes older key directories down to the newest three including the current one', async () => {
       const programRoot = path.join(artifactRoot, ENV, 'hello');
-      fs.mkdirSync(programRoot, { recursive: true });
+      fs.mkdirSync(programRoot, { recursive: true, mode: 0o700 });
       const stale = ['aaaaaaaaaaa1', 'aaaaaaaaaaa2', 'aaaaaaaaaaa3', 'aaaaaaaaaaa4'];
       stale.forEach((name, index) => {
         const dir = path.join(programRoot, name);
-        fs.mkdirSync(dir);
+        fs.mkdirSync(dir, { mode: 0o700 });
         const when = new Date(NOW.getTime() - (stale.length - index) * 60_000);
         fs.utimesSync(dir, when, when);
       });
@@ -776,8 +776,8 @@ describe('GnuCobolBuilder', () => {
       const containerRoot = path.join(artifactRoot, 'linux-x64-container', 'hello');
       // Stale container-side directories (root-owned, on a bind mount): a host prune must never see them.
       const foreign = ['bbbbbbbbbbb1', 'bbbbbbbbbbb2', 'bbbbbbbbbbb3', 'bbbbbbbbbbb4'];
-      fs.mkdirSync(containerRoot, { recursive: true });
-      for (const name of foreign) fs.mkdirSync(path.join(containerRoot, name));
+      fs.mkdirSync(containerRoot, { recursive: true, mode: 0o700 });
+      for (const name of foreign) fs.mkdirSync(path.join(containerRoot, name), { mode: 0o700 });
 
       const first = await host.build(exeRequest());
       expect(first.artifactDir).toBe(path.join(artifactRoot, ENV, 'hello', first.buildKey));
@@ -803,7 +803,7 @@ describe('GnuCobolBuilder', () => {
       const spawn = fakeSpawn();
       const builder = makeBuilder(spawn);
       // A directory where the pointer file goes: the write fails with EISDIR on every platform, whoever runs.
-      fs.mkdirSync(path.join(artifactRoot, ENV, 'hello', LATEST_POINTER_NAME), { recursive: true });
+      fs.mkdirSync(path.join(artifactRoot, ENV, 'hello', LATEST_POINTER_NAME), { recursive: true, mode: 0o700 });
 
       const first = await builder.build(exeRequest());
 
@@ -1375,6 +1375,41 @@ describe('GnuCobolBuilder', () => {
         expect(second.artifactDir).not.toBe(artifactDir);
       });
 
+      it.skipIf(process.platform === 'win32')('makes each build directory closed to other accounts, whatever the umask', async () => {
+        const before = process.umask(0o002);
+        try {
+          const { artifactDir } = await builtOnce(fakeSpawn());
+          expect(fs.statSync(artifactDir).mode & 0o077).toBe(0);
+        } finally {
+          process.umask(before);
+        }
+      });
+
+      it.skipIf(process.platform === 'win32')('is not believed when others can write into the build directory or change the binary in place', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir, first } = await builtOnce(spawn);
+        fs.chmodSync(artifactDir, 0o775);
+        expect((await makeBuilder(spawn).build(exeRequest())).compiled).toBe(true);
+
+        const again = await makeBuilder(spawn).build(exeRequest());
+        expect(again.compiled).toBe(false);
+        fs.chmodSync(again.artifactDir ?? '', 0o755);
+        fs.chmodSync(again.binaryPath ?? '', 0o775);
+        expect((await makeBuilder(spawn).build(exeRequest())).compiled).toBe(true);
+        expect(first.success).toBe(true);
+      });
+
+      it('is not believed when the pointer names a directory with a build key and a suffix that is not one', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir, programRoot, pointer } = await builtOnce(spawn);
+        const odd = path.join(programRoot, `${path.basename(artifactDir)}-1000`);
+        copyDir(artifactDir, odd);
+        repoint(pointer, odd);
+        const second = await makeBuilder(spawn).build(exeRequest());
+        expect(second.compiled).toBe(true);
+        expect(second.artifactDir).not.toBe(odd);
+      });
+
       it('is not believed when it is not an object of the expected shape', async () => {
         const spawn = fakeSpawn();
         const { artifactDir, pointer } = await builtOnce(spawn);
@@ -1410,7 +1445,7 @@ describe('GnuCobolBuilder', () => {
         const victim = path.join(tmp, 'victim.txt');
         fs.writeFileSync(victim, 'untouched');
         const programRoot = path.join(artifactRoot, ENV, 'hello');
-        fs.mkdirSync(programRoot, { recursive: true });
+        fs.mkdirSync(programRoot, { recursive: true, mode: 0o700 });
         fs.symlinkSync(victim, path.join(programRoot, LATEST_POINTER_NAME));
 
         const result = await makeBuilder(fakeSpawn()).build(exeRequest());

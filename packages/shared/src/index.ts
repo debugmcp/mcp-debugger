@@ -300,6 +300,7 @@ export { LineBuffer } from './utils/line-buffer.js';
 export { isLoopbackHost } from './utils/loopback-host.js';
 export {
   whyNotOwnDirectory,
+  whyNotOwnFile,
   ensureOwnDirectoryChain,
   createPrivateState,
   privateStateNotice,
