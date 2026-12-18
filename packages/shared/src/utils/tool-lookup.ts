@@ -29,7 +29,7 @@ export interface PathLookupOptions {
   isFile?: (candidate: string) => boolean;
 }
 
-const pathFor = (platform: NodeJS.Platform): path.PlatformPath => (platform === 'win32' ? path.win32 : path.posix);
+const pathFor = (platform: NodeJS.Platform): typeof path.win32 => (platform === 'win32' ? path.win32 : path.posix);
 
 /** A path that names one place whatever the working directory and the current drive are. */
 function isFullyQualified(candidate: string, platform: NodeJS.Platform): boolean {
@@ -139,7 +139,7 @@ export interface KnownDirOptions {
 export function knownDir(base: string | undefined, ...rest: string[] | [...segments: string[], options: KnownDirOptions]): string[] {
   const last = rest[rest.length - 1];
   const options: KnownDirOptions = typeof last === 'object' ? last : {};
-  const segments = rest.filter((segment): segment is string => typeof segment === 'string');
+  const segments = (rest as (string | KnownDirOptions)[]).filter((segment): segment is string => typeof segment === 'string');
   const platform = options.platform ?? process.platform;
   if (!base || !isFullyQualified(base, platform)) return [];
   return [pathFor(platform).join(base, ...segments)];
