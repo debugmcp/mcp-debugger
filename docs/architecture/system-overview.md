@@ -154,7 +154,7 @@ The proxy system follows a three-layer architecture, plus a shared log-layout mo
 #### d. Session log layout (`src/proxy/session-log-layout.ts`)
 - **Purpose**: The dependency-free naming contract for one debug session's on-disk logs, so a diagnostic path can never drift from the file that was actually written. It is bundled into the proxy worker, so it depends only on `node:path`.
 - **Functions**: `sessionRunDirectoryFor(base, sessionId, startedAt)` (one directory per launch attempt, `run-<startedAt>`), `proxyLogPathFor(runDirectory, sessionId)` (`proxy-<sessionId>.log`), `adapterLogPathFor` (`<sessionId>.log`), `dapTracePathFor` (`dap-trace-<sessionId>.ndjson`, used only when `DAP_TRACE=1`/`true` opts the session into per-frame tracing; an explicit `DAP_TRACE_FILE` overrides the path).
-- **Default base**: `<os.tmpdir()>/debug-mcp-server/sessions/<sessionId>/run-<startedAt>/` (overridable via the session manager's `logDirBase` config). On Linux and macOS the directory may be `debug-mcp-server-<uid>` instead, when `debug-mcp-server` is not this account's own; the server log says which one is in use (see [diagnostics](../diagnostics.md)).
+- **Default base**: `<state directory>/sessions/<sessionId>/run-<startedAt>/` (overridable via the session manager's `logDirBase` config). The state directory is `<os.tmpdir()>/debug-mcp-server` where the temp directory is this account's own (Windows, macOS) and `~/.local/state/mcp-debugger` where it is shared (Linux); see [diagnostics](../diagnostics.md).
 - **Readers**: the launch failure diagnostics (`src/session/launch/proxy-failure-diagnostics.ts`) and the `debug://sessions/{id}/proxy-log` MCP resource both read the proxy log back through `proxyLogPathFor`.
 
 ## Data Flow Sequence

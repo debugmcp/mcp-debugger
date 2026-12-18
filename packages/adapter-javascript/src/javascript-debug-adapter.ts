@@ -37,7 +37,7 @@ import {
   isJsTranspiledProgram,
   jsRunnerProjectRoot
 } from '@debugmcp/shared';
-import { DebugLanguage, privateStateDir, privateStatePath } from '@debugmcp/shared';
+import { DebugLanguage, privateStatePath } from '@debugmcp/shared';
 import type { AdapterDependencies } from '@debugmcp/shared';
 import { findNode } from './utils/executable-resolver.js';
 import { detectBinary } from './utils/typescript-detector.js';
@@ -932,7 +932,7 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
 
     let exitCodeDir: string;
     try {
-      exitCodeDir = privateStateDir();
+      exitCodeDir = privateStatePath();
     } catch (error) {
       const message = `exit codes will not be captured: no private state directory (${error instanceof Error ? error.message : String(error)})`;
       this.dependencies.logger?.warn?.(`[JavascriptDebugAdapter] ${message}`);

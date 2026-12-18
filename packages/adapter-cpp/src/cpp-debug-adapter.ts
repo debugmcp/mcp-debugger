@@ -40,7 +40,7 @@ import {
   GenericAttachConfig,
   LanguageSpecificAttachConfig
 } from '@debugmcp/shared';
-import { DebugLanguage, privateStateDir } from '@debugmcp/shared';
+import { DebugLanguage, privateStatePath } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import {
   resolveCodeLLDBExecutable,
@@ -471,7 +471,7 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     }
 
     const codelldbPath =
-      prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger, privateStateDir) ?? resolvedPath;
+      prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger, privateStatePath) ?? resolvedPath;
 
     // Validate port - proxy infrastructure requires valid TCP port
     if (!config.adapterPort || config.adapterPort === 0) {

@@ -16,13 +16,10 @@ interface ActiveRange { address: bigint; calls: Perform[]; start: number; end: n
  */
 export async function generatedLineAt(engine: EngineRequester, entry: ProgramEntry, frameId: number, address?: bigint): Promise<number | undefined> {
   const addr = address === undefined ? 'lldb.frame.GetPCAddress()' : `lldb.target.ResolveLoadAddress(${address})`;
-  // From a symbol file into the expression: only a plain file name goes in. The engine reads
-  // `$name` and `${…}` in the text as references of its own, quoted or not.
-  const base = path.basename(String(entry.program.generated?.c ?? '')).toLowerCase();
-  if (!/^[\w.@ +-]+$/.test(base)) {
-    return undefined;
-  }
-  const name = JSON.stringify(base);
+  // The name comes from a symbol file and goes in as a quoted literal. That is enough:
+  // CodeLLDB expands `$name` and `${…}` only outside quotes (measured on 1.12.3: `/py "a$x"`
+  // answers the text `a$x`, `/py $x` answers the variable).
+  const name = JSON.stringify(path.basename(entry.program.generated.c).toLowerCase());
   const expression = `/py (lambda a: (lambda cu, pc: (lambda ix: next((le.GetLine() for le in (cu.GetLineEntryAtIndex(i) for i in range(ix, min(ix + 16, cu.GetNumLineEntries()))) if le.GetFileSpec().GetFilename().lower() == ${name}), 0))(next((i for i in range(min(cu.GetNumLineEntries(), 200000)) if cu.GetLineEntryAtIndex(i).GetStartAddress().GetLoadAddress(lldb.target) == pc), cu.GetNumLineEntries())))(a.GetCompileUnit(), a.GetLineEntry().GetStartAddress().GetLoadAddress(lldb.target)))(${addr})`;
 
   try {

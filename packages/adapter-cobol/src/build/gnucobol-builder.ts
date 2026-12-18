@@ -469,16 +469,16 @@ export class GnuCobolBuilder {
   /**
    * The build a previous launch left under `programRoot`, if what it recorded can be
    * believed: the pointer and the index are files in the cache, and the cache next to a
-   * source may have been written by whoever wrote the source tree. Only names are taken
-   * from them, never paths: the build directory is this program root joined with the
-   * recorded directory's name, which has to be a build directory's, and the binary and the
-   * symbol files are that directory joined with the recorded files' names. Each has to be
-   * a plain file or directory, none a link. So no spelling of a recorded path (another
-   * directory, `..`, letter case, a link on the way) leads anywhere else. Anything that
-   * does not hold is not reused (the launch rebuilds), with the reason logged.
-   * `copybooks` are only hashed.
+   * source may have been written by whoever wrote the source tree. As little as possible
+   * is taken from them, and only names, never paths: the build directory is this program
+   * root joined with the recorded directory's name, which has to be a build directory's;
+   * the binary is that directory joined with the recorded file's name; the symbol files
+   * follow from the request's sources, not from the index. Each has to be a plain file or
+   * directory, none a link. So no spelling of a recorded path (another directory, `..`,
+   * letter case, a link on the way) leads anywhere else. Anything that does not hold is
+   * not reused (the launch rebuilds), with the reason logged. `copybooks` are only hashed.
    */
-  private previousBuild(programRoot: string, request: CobolBuildRequest): { artifactDir: string; index: ManifestIndex } | undefined {
+  private previousBuild(programRoot: string, request: CobolBuildRequest, sources: readonly string[]): { artifactDir: string; index: ManifestIndex } | undefined {
     const pointer = readJson<{ artifactDir?: unknown }>(path.join(programRoot, LATEST_POINTER_NAME));
     if (typeof pointer?.artifactDir !== 'string') {
       return undefined;
@@ -488,8 +488,8 @@ export class GnuCobolBuilder {
       this.deps.logger?.info?.(`[GnuCobolBuilder] Not reusing ${recorded}: ${why}`);
       return undefined;
     };
-    // `path.win32.basename` takes both separators, whichever platform wrote the record.
-    const nameOf = (recordedPath: string): string => path.win32.basename(recordedPath);
+    // A cache is written and read on one platform (the environment is part of its path).
+    const nameOf = (recordedPath: string): string => path.basename(recordedPath);
     if (!isBuildDirName(nameOf(recorded))) {
       return refuse(`it does not name a build directory`);
     }
@@ -499,7 +499,7 @@ export class GnuCobolBuilder {
     }
     const index = readJson<Partial<ManifestIndex>>(path.join(artifactDir, MANIFEST_INDEX_NAME));
     if (!index || !isBuildKey(index.buildKey) || !path.basename(artifactDir).startsWith(index.buildKey) || typeof index.contentKey !== 'string'
-      || index.mode !== request.mode || !Array.isArray(index.manifests) || !Array.isArray(index.copybooks)) {
+      || index.mode !== request.mode) {
       return refuse('its index is missing, incomplete or of another build');
     }
     const fileInIt = (file: unknown): string | undefined => {
@@ -513,11 +513,15 @@ export class GnuCobolBuilder {
     if (binary === undefined) {
       return refuse('its binary is not a file in it');
     }
-    const manifests = index.manifests.map(fileInIt);
-    if (!manifests.every((file): file is string => file !== undefined && isManifestFile(file))) {
-      return refuse('a symbol file is not a readable symbol file in it');
+    // One symbol file per source that produced generated C, named as the build names them.
+    // The index only says which of those the build wrote, so that one gone missing is noticed.
+    const expected = sources.map((source) => path.join(artifactDir, `${path.basename(source, path.extname(source))}${MANIFEST_SUFFIX}`));
+    const written = new Set(Array.isArray(index.manifests) ? index.manifests.filter((file): file is string => typeof file === 'string').map(nameOf) : []);
+    const manifests = expected.filter((file) => written.has(path.basename(file)) || lstatOrUndefined(file) !== undefined);
+    if (!manifests.every((file) => lstatOrUndefined(file)?.isFile() === true && isManifestFile(file))) {
+      return refuse('a symbol file in it is missing or not a readable symbol file');
     }
-    const copybooks = index.copybooks.filter((file): file is string => typeof file === 'string' && isReadableFile(file));
+    const copybooks = Array.isArray(index.copybooks) ? index.copybooks.filter((file): file is string => typeof file === 'string' && isReadableFile(file)) : [];
     return { artifactDir, index: { ...(index as ManifestIndex), binary, manifests, copybooks } };
   }
 
@@ -525,8 +529,10 @@ export class GnuCobolBuilder {
     const sources = this.resolveSources(request);
     const { name, scanned, refused } = this.namesFor(request);
     const programRoot = this.ensureProgramRoot(request, name);
-    const previous = this.previousBuild(programRoot, request);
-    const previousIndex = previous?.index;
+    // Probing the cache never fails a build: anything that goes wrong while reading it,
+    // hashing a copybook it lists included, means there is no previous build.
+    let previous: { artifactDir: string; index: ManifestIndex } | undefined;
+    let probeKey: string | undefined;
 
     const provisionalArgs = cobcArguments(request, undefined, '<lst>', sources);
     // The environment (platform, arch, container) is part of the key as well as of the
@@ -540,7 +546,15 @@ export class GnuCobolBuilder {
         .map((file) => ({ path: file, contentHash: hashFileContents(file) }))
     });
     // Probe key: the sources plus whatever copybooks the previous build recorded.
-    const buildKey = keyFor([...sources, ...(previousIndex?.copybooks ?? [])]);
+    try {
+      previous = this.previousBuild(programRoot, request, sources);
+      probeKey = keyFor([...sources, ...(previous?.index.copybooks ?? [])]);
+    } catch (error) {
+      this.deps.logger?.info?.(`[GnuCobolBuilder] Not reusing a previous build: ${error instanceof Error ? error.message : String(error)}`);
+      previous = undefined;
+    }
+    const previousIndex = previous?.index;
+    const buildKey = probeKey ?? keyFor(sources);
 
     // Reuse the previous artifact when nothing it depended on changed — its
     // content key was computed after the build over the same file set.

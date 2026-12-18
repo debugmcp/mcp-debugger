@@ -37,7 +37,6 @@ import { detectBinary } from '../../src/utils/typescript-detector.js';
 const { stateDirMock } = vi.hoisted(() => ({ stateDirMock: vi.fn<() => string>() }));
 vi.mock('@debugmcp/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@debugmcp/shared')>()),
-  privateStateDir: () => stateDirMock(),
   privateStatePath: (...segments: string[]) => path.join(stateDirMock(), ...segments)
 }));
 const STATE_DIR = path.resolve('/state-of-this-account');

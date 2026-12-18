@@ -34,7 +34,7 @@ import {
   AdapterErrorCode,
   AdapterEvents
 } from '@debugmcp/shared';
-import { DebugLanguage, privateStateDir } from '@debugmcp/shared';
+import { DebugLanguage, privateStatePath } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import { resolveCodeLLDBExecutable, resolveCodeLLDBExecutableSyncImpl } from './utils/codelldb-resolver.js';
 import {
@@ -499,7 +499,7 @@ export class RustDebugAdapter extends EventEmitter implements IDebugAdapter {
   }
 
   private prepareCodelldbExecutablePath(originalPath: string | null): string | null {
-    return prepareCodelldbExecutablePath(originalPath, this.platform, this.dependencies.logger, privateStateDir);
+    return prepareCodelldbExecutablePath(originalPath, this.platform, this.dependencies.logger, privateStatePath);
   }
 
   private buildMsvcWarningMessage(binaryPath: string): string {

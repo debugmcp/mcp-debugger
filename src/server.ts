@@ -36,7 +36,6 @@ import {
 import { DebugProtocol } from '@vscode/debugprotocol';
 import path from 'path';
 import { SimpleFileChecker, createSimpleFileChecker, FileExistenceResult } from './utils/simple-file-checker.js';
-import { sessionLogBaseBeside } from './utils/session-log-base.js';
 import { LineReader, createLineReader } from './utils/line-reader.js';
 import { BuildStalenessChecker, createBuildStalenessChecker } from './session/breakpoints/build-staleness.js';
 import { isForeignAttach } from './server/handlers/shared.js';
@@ -767,8 +766,7 @@ export class DebugMcpServer implements ToolContext {
     });
 
     const sessionManagerConfig: SessionManagerConfig = {
-      // `sessions` next to --log-file, when that directory is this account's own (decided at each use).
-      logDirBase: options.logFile ? sessionLogBaseBeside(options.logFile, (message) => this.logger.warn(`[DebugMcpServer] ${message}`)) : undefined
+      logDirBase: containerConfig.sessionLogDirBase
     };
 
     this.sessionManager = new SessionManager(sessionManagerConfig, dependencies);

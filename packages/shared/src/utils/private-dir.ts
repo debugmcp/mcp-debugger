@@ -2,21 +2,25 @@
  * Which directories belong to this account alone, and where the server keeps what it writes
  * outside the user's project.
  *
- * The system temp directory is shared between accounts on most Linux machines, and so is any
- * world-writable directory a source file may sit in. Whoever creates a name there first owns it.
- * A directory in such a place is therefore used only when it is a real directory (not a link),
- * this account owns it, and not everyone can write into it. The state directory is held to
- * more (`exclusive`): the group may not write into it either, because it is adopted with
- * whatever is already in it. A build cache next to a source may be group-writable: whoever
- * shares that group can already edit the source that is built and run.
+ * Per-user state does not belong in a namespace that is shared. The system temp directory is
+ * shared between accounts on most Linux machines, and so is any world-writable directory a
+ * source file may sit in: whoever creates a name there first owns it. So:
  *
- * Everything the server and the adapters keep under the temp directory goes through
- * `privateStateDir()` and `privateStatePath()`; no other code names a temp path. The choice is
- * checked again at each use, because a server runs for days and a temp cleaner may remove a
- * directory it has not seen used, after which the name is anyone's to take.
+ * - The state directory (logs, session files, caches) is `<tmp>/debug-mcp-server` only where
+ *   the temp directory itself is this account's own: macOS's per-user temp, a private TMPDIR,
+ *   and Windows, where it is per user. Where the temp directory is shared it is under the home
+ *   directory (`$XDG_STATE_HOME/mcp-debugger`, by default `~/.local/state/mcp-debugger`). A
+ *   fresh random directory in the temp directory is the last resort.
+ * - A directory in a shared place, such as a build cache next to a source, is used only when it
+ *   is a real directory (not a link), this account owns it, and not everyone can write into it.
+ *   It may be group-writable: whoever shares that group can already edit the source that is
+ *   built and run.
  *
- * On Windows `fs` reports neither owner nor mode, so only the link check applies there. The
- * default temp directory on Windows is per user.
+ * Everything the server and the adapters keep outside the project goes through
+ * `privateStatePath()`; no other code names a temp path, and nothing gets the bare directory
+ * to join names onto by hand. The choice is checked again at each use.
+ *
+ * On Windows `fs` reports neither owner nor mode, so only the link check applies there.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,14 +56,20 @@ export function whyNotOwnDirectory(dir: string, options: OwnershipOptions = {}):
   return undefined;
 }
 
+/** A name Windows reserves for a device, with or without an extension (`NUL`, `com1.x`, `CONOUT$`). */
+export function isWindowsDeviceName(name: string): boolean {
+  return /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\.|$)/i.test(name);
+}
+
 /**
  * The stem of a file name, for naming what is built from that file. `path.basename('...cpp',
- * '.cpp')` is `..`, and a name that ends in a dot or a space is another name to most Windows
- * programs: such a stem is replaced by `program`, so the result is always one usable name.
+ * '.cpp')` is `..`, a name that ends in a dot or a space is another name to most Windows
+ * programs, and a device name is no file at all there: such a stem is replaced by `program`,
+ * so the result is always one usable name.
  */
 export function stemForDerivedName(filePath: string): string {
   const stem = path.basename(filePath, path.extname(filePath));
-  return stem === '' || /[. ]$/.test(stem) ? 'program' : stem;
+  return stem === '' || /[. ]$/.test(stem) || isWindowsDeviceName(stem) ? 'program' : stem;
 }
 
 export type OwnDirectoryChain = { dir: string } | { refused: string };
@@ -102,14 +112,18 @@ export function ensureOwnDirectoryChain(base: string, segments: readonly string[
 }
 
 export interface PrivateStateDirOptions {
-  /** The temp directory to look in; `os.tmpdir()` by default. */
+  /** The temp directory; `os.tmpdir()` by default. */
   tmp?: string;
+  /** The home directory; `os.homedir()` by default. */
+  home?: string;
+  /** `XDG_STATE_HOME`; the environment's by default. Used only when it is an absolute path. */
+  xdgStateHome?: string;
   uid?: number;
   platform?: NodeJS.Platform;
-  warn?: (message: string) => void;
 }
 
 const STATE_DIR_NAME = 'debug-mcp-server';
+const HOME_STATE_DIR_NAME = 'mcp-debugger';
 
 interface ChosenStateDir {
   dir: string;
@@ -129,43 +143,70 @@ interface ChosenStateDir {
   notice?: string;
 }
 
+/** Why a location was not used, joined for the notice. */
+const reasons = (refusals: readonly string[]): string => refusals.join('; ');
+
 /**
- * The directory for this account's logs, session files and caches under `tmp`.
- *
- * `debug-mcp-server` when this account owns it, which is the documented location; otherwise
- * `debug-mcp-server-<uid>`, so two people on one machine each keep a stable directory; otherwise
- * a fresh one with a random name. A directory that the group or anyone else could write into is
- * never adopted, even if this account owns it: what is already in it may not be ours. That
- * includes one an earlier version made under a umask of 002.
+ * Choose the state directory: see the head of this file for the rule. Nothing already lying
+ * in a shared temp directory is adopted, whatever its name, owner or mode: what is in it may
+ * not be ours.
  */
 function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
   const tmp = options.tmp ?? os.tmpdir();
   const platform = options.platform ?? process.platform;
   const uid = options.uid ?? process.getuid?.();
+  const refusals: string[] = [];
+  const settle = (chain: OwnDirectoryChain): ChosenStateDir | undefined => {
+    if ('refused' in chain) {
+      refusals.push(chain.refused);
+      return undefined;
+    }
+    if (platform !== 'win32' && fs.statSync(chain.dir).mode & 0o077) {
+      fs.chmodSync(chain.dir, 0o700); // ours, in a place only we can reach: close it
+    }
+    return { dir: chain.dir, verified: true };
+  };
   try {
     // TMPDIR may name a directory nobody has made yet; earlier versions made it on the way.
     fs.mkdirSync(tmp, { recursive: true });
   } catch {
     // The attempts below report what is wrong with it.
   }
-  const names = platform === 'win32' || uid === undefined ? [STATE_DIR_NAME] : [STATE_DIR_NAME, `${STATE_DIR_NAME}-${uid}`];
-  const refusals: string[] = [];
-  for (const name of names) {
-    const chain = ensureOwnDirectoryChain(tmp, [name], { uid, platform, exclusive: true, mode: 0o700 });
-    if ('refused' in chain) {
-      refusals.push(chain.refused);
-      continue;
+
+  const tmpIsOurs = whyNotOwnDirectory(tmp, { uid, platform, exclusive: true }) === undefined;
+  if (tmpIsOurs) {
+    const inTmp = settle(ensureOwnDirectoryChain(tmp, [STATE_DIR_NAME], { uid, platform, mode: 0o700 }));
+    if (inTmp) {
+      return inTmp;
     }
-    if (platform !== 'win32' && fs.statSync(chain.dir).mode & 0o077) {
-      // Ours, and never writable by others: an older version made it readable. Close it.
-      fs.chmodSync(chain.dir, 0o700);
+  } else if (platform !== 'win32') {
+    const xdg = options.xdgStateHome ?? process.env.XDG_STATE_HOME;
+    const home = options.home ?? os.homedir();
+    let stateHome: OwnDirectoryChain;
+    if (xdg !== undefined && path.isAbsolute(xdg)) {
+      // The user's own choice of place: made as asked, and judged like the rest.
+      try {
+        fs.mkdirSync(xdg, { recursive: true });
+      } catch {
+        // judged just below
+      }
+      const reason = whyNotOwnDirectory(xdg, { uid, platform });
+      stateHome = reason === undefined ? { dir: xdg } : { refused: `${xdg} is not used: ${reason}` };
+    } else {
+      stateHome = home && path.isAbsolute(home) ? ensureOwnDirectoryChain(home, ['.local', 'state'], { uid, platform }) : { refused: 'no home directory' };
     }
-    return { dir: chain.dir, verified: true, notice: refusals.length ? `${refusals.join('; ')}. Using ${chain.dir}.` : undefined };
+    if ('refused' in stateHome) {
+      refusals.push(stateHome.refused);
+    } else {
+      const inHome = settle(ensureOwnDirectoryChain(stateHome.dir, [HOME_STATE_DIR_NAME], { uid, platform, exclusive: true, mode: 0o700 }));
+      if (inHome) {
+        return inHome;
+      }
+    }
   }
+
   const fresh = fs.mkdtempSync(path.join(tmp, `${STATE_DIR_NAME}-tmp-`));
   const made = fs.lstatSync(fresh);
-  const notice = `${refusals.join('; ')}. Using ${fresh} for this process only.`;
-  options.warn?.(notice);
   return {
     dir: fresh,
     // Just made by this process, so ours and closed. A file system that says otherwise does not
@@ -173,13 +214,8 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
     // directory and what is created inside it, and the identity below is what holds.
     verified: whyNotOwnDirectory(fresh, { uid, platform, exclusive: true }) === undefined,
     identity: { dev: made.dev, ino: made.ino },
-    notice
+    notice: `${reasons(refusals)}. Using ${fresh} for this process only.`
   };
-}
-
-/** `chooseStateDir`, for one call. `createPrivateState` is what keeps the choice and checks it again. */
-export function resolvePrivateStateDir(options: PrivateStateDirOptions = {}): string {
-  return chooseStateDir(options).dir;
 }
 
 export interface PrivateState {
@@ -201,8 +237,12 @@ export function createPrivateState(options: PrivateStateDirOptions = {}): Privat
     if (state.identity === undefined) {
       return true;
     }
-    const now = fs.lstatSync(state.dir);
-    return now.dev === state.identity.dev && now.ino === state.identity.ino;
+    try {
+      const now = fs.lstatSync(state.dir);
+      return now.dev === state.identity.dev && now.ino === state.identity.ino;
+    } catch {
+      return false; // gone between the two looks
+    }
   };
   const current = (): ChosenStateDir => {
     if (!chosen || !stillOurs(chosen)) {
@@ -226,17 +266,15 @@ export function createPrivateState(options: PrivateStateDirOptions = {}): Privat
 
 const shared = createPrivateState();
 
-/** This process's state directory: see `createPrivateState`. */
-export function privateStateDir(): string {
-  return shared.dir();
-}
-
-/** A directory inside `privateStateDir()`, created. */
+/**
+ * A directory inside this process's state directory, created; the state directory itself when
+ * no segment is given. See `createPrivateState`.
+ */
 export function privateStatePath(...segments: string[]): string {
   return shared.path(...segments);
 }
 
-/** Why `<tmp>/debug-mcp-server` is not the directory in use, for the log; undefined when it is. */
+/** Why the usual state directory is not the one in use, for the log; undefined when it is. */
 export function privateStateNotice(): string | undefined {
   return shared.notice();
 }

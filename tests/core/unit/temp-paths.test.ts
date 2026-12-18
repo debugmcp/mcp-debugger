@@ -2,18 +2,19 @@
  * Line-level tripwire for paths under the system temp directory.
  *
  * The temp directory is shared between accounts on most Linux machines: whoever creates a name
- * there first owns it. So the server and the adapters keep what they write there in one
- * directory that only this account can use, chosen by `privateStateDir()` in
+ * there first owns it. So the server and the adapters keep what they write outside the project
+ * in one directory that only this account can use, reached through `privateStatePath()` in
  * packages/shared/src/utils/private-dir.ts, and no other shipped code names a temp path.
  *
  * Scope, as in loopback-bindings.test.ts: src and each package's src (.ts/.js/.mjs/.cjs), each
  * package's java tree (.java), packages/mcp-debugger/extensions and tools (.js/.mjs/.cjs), and
- * each package's assets (scripts shipped as they are, such as the exit-code shim).
+ * every file in each package's assets (shipped as they are, such as the exit-code shim).
  * Build scripts (packages/<name>/scripts) run at build time and are not scanned.
  *
  * What counts: the word `tmpdir` or `mkdtemp` in any use, Java's `java.io.tmpdir` and
- * `createTemp…`, the name TMPDIR, TEMP or TMP as a word (however the variable is read), and a
- * quoted path that starts with /tmp, /var/tmp or /private/tmp. Comments and strings count as text. Every one is recorded with why it is
+ * `createTemp…` (called or referenced), the name TMPDIR, TEMP or TMP as a word (however the
+ * variable is read), a quoted path that starts with /tmp, /var/tmp, /private/tmp or
+ * /private/var/tmp, and a Windows `…\Temp\` path. Comments and strings count as text. Every one is recorded with why it is
  * allowed; a new one fails until someone has looked at it and written that down, and a recorded
  * line that is gone fails too. The check does not see a temp path that arrives from elsewhere
  * (a caller's option, another tool's default).
@@ -42,6 +43,11 @@ const ALLOWED: AllowedOccurrence[] = [
   },
   {
     file: "packages/shared/src/utils/private-dir.ts",
+    line: " *   the temp directory itself is this account's own: macOS's per-user temp, a private TMPDIR,",
+    reason: "The rule itself, in the head comment of the one file that chooses the state directory."
+  },
+  {
+    file: "packages/shared/src/utils/private-dir.ts",
     line: "    // TMPDIR may name a directory nobody has made yet; earlier versions made it on the way.",
     reason: "A comment in the one function that chooses the state directory."
   },
@@ -52,18 +58,18 @@ const ALLOWED: AllowedOccurrence[] = [
   },
   {
     file: "packages/shared/src/utils/private-dir.ts",
-    line: "  /** The temp directory to look in; `os.tmpdir()` by default. */",
+    line: "  /** The temp directory; `os.tmpdir()` by default. */",
     reason: "Documentation of the one function that chooses the state directory."
   },
   {
     file: "packages/shared/src/utils/private-dir.ts",
     line: "  const tmp = options.tmp ?? os.tmpdir();",
-    reason: "The one place that names the temp directory: resolvePrivateStateDir checks owner, mode and links before it uses a name there."
+    reason: "The one place that names the temp directory: chooseStateDir uses a name there only when the temp directory itself is this account's own."
   },
   {
     file: "packages/shared/src/utils/private-dir.ts",
     line: "  const fresh = fs.mkdtempSync(path.join(tmp, `${STATE_DIR_NAME}-tmp-`));",
-    reason: "The last resort when both stable names belong to someone else: a fresh directory that only this account can use."
+    reason: "The last resort when neither the temp directory nor the home directory gives a place of this account's own: a fresh directory, known afterwards by device and inode."
   }
 ];
 
@@ -84,7 +90,7 @@ function sourceFiles(): string[] {
     .flatMap(entry => ['src', 'java', 'assets'].flatMap(directory => {
       const root = `packages/${entry.name}/${directory}`;
       if (!fs.existsSync(path.join(ROOT, root))) return [];
-      return walk(root).filter(file => directory === 'java' ? file.endsWith('.java') : source.test(file));
+      return walk(root).filter(file => directory === 'java' ? file.endsWith('.java') : directory === 'assets' || source.test(file));
     }));
   return [
     ...walk('src').filter(file => source.test(file)),
@@ -97,9 +103,10 @@ function sourceFiles(): string[] {
 function namesTempPath(line: string): boolean {
   return /\btmpdir\b/i.test(line)
     || /mkdtemp/i.test(line)
-    || /\bcreateTemp(?:File|Directory)\s*\(/.test(line)
+    || /\bcreateTemp(?:File|Directory)\b/.test(line)
     || /\b(?:TMPDIR|TEMP|TMP)\b/.test(line)
-    || /['"`]\/(?:var\/|private\/)?tmp(?=[/'"`])/.test(line);
+    || /['"`]\/(?:var\/|private\/|private\/var\/)?tmp(?=[/'"`])/.test(line)
+    || /(?:^|[\\/'"`])(?:Windows|Local)[\\/]+Temp(?:[\\/'"`]|$)/i.test(line);
 }
 
 function differences(found: Occurrence[], allowed: AllowedOccurrence[]): string[] {
@@ -108,7 +115,7 @@ function differences(found: Occurrence[], allowed: AllowedOccurrence[]): string[
   for (const occurrence of found) {
     const index = remaining.findIndex(entry => entry.file === occurrence.file && entry.line === occurrence.line);
     if (index === -1) {
-      problems.push(`New temp path: ${occurrence.file}:${occurrence.number}\n${occurrence.line}\nUse privateStateDir() or privateStatePath() from @debugmcp/shared, or add this exact line to ALLOWED with a one-line reason.`);
+      problems.push(`New temp path: ${occurrence.file}:${occurrence.number}\n${occurrence.line}\nUse privateStatePath() from @debugmcp/shared, or add this exact line to ALLOWED with a one-line reason.`);
     } else {
       remaining.splice(index, 1);
     }
@@ -147,6 +154,11 @@ describe('paths under the system temp directory', () => {
     ['System.getenv("TEMP")', true],
     ['const getTmp = os.tmpdir;', true],
     ["const p = '/private/tmp/tool';", true],
+    ["const p = '/private/var/tmp/x';", true],
+    ['Supplier<Path> f = Files::createTempDirectory;', true],
+    ["const p = 'C:\\\\Windows\\\\Temp\\\\x';", true],
+    ["join(env.LOCALAPPDATA, 'Local/Temp/x')", true],
+    ['const createTemplate = 1;', false],
     ['const TEMPLATE = 1;', false],
     ['a temporary file', false],
     ["const fallback = '/tmp/tool/x.exe';", true],

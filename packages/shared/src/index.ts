@@ -301,11 +301,10 @@ export { isLoopbackHost } from './utils/loopback-host.js';
 export {
   whyNotOwnDirectory,
   ensureOwnDirectoryChain,
-  resolvePrivateStateDir,
   createPrivateState,
-  privateStateDir,
   privateStateNotice,
   privateStatePath,
+  isWindowsDeviceName,
   stemForDerivedName
 } from './utils/private-dir.js';
 export type { OwnershipOptions, OwnDirectoryChain, PrivateState, PrivateStateDirOptions } from './utils/private-dir.js';

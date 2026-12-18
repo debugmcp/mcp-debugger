@@ -40,7 +40,7 @@ import {
   LanguageSpecificAttachConfig,
   DebugLanguage,
   AdapterDependencies,
-  privateStateDir,
+  privateStatePath,
   type LaunchConfigDiagnostic
 } from '@debugmcp/shared';
 import {
@@ -437,7 +437,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
         AdapterErrorCode.ENVIRONMENT_INVALID
       );
     }
-    const codelldbPath = prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger, privateStateDir) ?? resolvedPath;
+    const codelldbPath = prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger, privateStatePath) ?? resolvedPath;
     if (!config.adapterPort || config.adapterPort === 0) {
       throw new AdapterError(`Valid TCP port required for the COBOL adapter. Port was: ${config.adapterPort}`, AdapterErrorCode.ENVIRONMENT_INVALID);
     }

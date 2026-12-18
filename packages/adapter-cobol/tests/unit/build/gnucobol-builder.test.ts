@@ -1220,14 +1220,45 @@ describe('GnuCobolBuilder', () => {
         await expectRebuilt(spawn, planted);
       });
 
-      it('is not believed when a symbol file is outside the build directory', async () => {
+      // Which symbol files a build has follows from its sources; the index is not asked.
+      it.each([
+        ['a file elsewhere', (): string[] => { const planted = path.join(tmp, `planted${MANIFEST_SUFFIX}`); fs.writeFileSync(planted, JSON.stringify(cannedManifest(program, undefined))); return [planted]; }],
+        ['none', (): string[] => []],
+        ['something that is not a list', (): string[] => 'x' as unknown as string[]],
+      ])('takes its symbol files from the sources, whatever the index lists: %s', async (_name, recorded) => {
+        const spawn = fakeSpawn();
+        const { first, artifactDir } = await builtOnce(spawn);
+        editIndex(artifactDir, (index) => { index.manifests = recorded(); });
+
+        const second = await makeBuilder(spawn).build(exeRequest());
+
+        expect(second.compiled).toBe(false);
+        expect(second.manifestPaths).toEqual(first.manifestPaths);
+        expect(second.manifests).toEqual([cannedManifest(program, undefined)]);
+      });
+
+      it('is not believed when its build key is another build\'s', async () => {
         const spawn = fakeSpawn();
         const { artifactDir } = await builtOnce(spawn);
-        const planted = path.join(tmp, `planted${MANIFEST_SUFFIX}`);
-        fs.writeFileSync(planted, JSON.stringify(cannedManifest(program, undefined)));
-        editIndex(artifactDir, (index) => { index.manifests = [planted]; });
+        editIndex(artifactDir, (index) => { index.buildKey = '0123456789ab'; });
+        const second = await makeBuilder(spawn).build(exeRequest());
+        expect(second.compiled).toBe(true);
+        expect(second.buildKey).not.toBe('0123456789ab');
+      });
 
-        await expectRebuilt(spawn, planted);
+      it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('rebuilds instead of failing when a recorded copybook cannot be read', async () => {
+        const spawn = fakeSpawn();
+        const { artifactDir } = await builtOnce(spawn);
+        const locked = path.join(tmp, 'locked.cpy');
+        fs.writeFileSync(locked, '       01 X PIC X.\n');
+        fs.chmodSync(locked, 0o000);
+        editIndex(artifactDir, (index) => { index.copybooks = [locked]; });
+
+        const second = await makeBuilder(spawn).build(exeRequest());
+        const forced = await makeBuilder(spawn).build(exeRequest({ forceRebuild: true }));
+
+        expect(second).toMatchObject({ success: true, compiled: true });
+        expect(forced).toMatchObject({ success: true, compiled: true });
       });
 
       it('uses its own path for what it reuses, whatever spelling the cache recorded', async () => {
@@ -1249,7 +1280,6 @@ describe('GnuCobolBuilder', () => {
       it.each([
         ['a build key that is not one', (index: ManifestIndex) => { index.buildKey = '../../not-a-build-key'; }],
         ['another build mode', (index: ManifestIndex) => { index.mode = 'module'; }],
-        ['copybooks that are not a list', (index: ManifestIndex) => { (index as { copybooks: unknown }).copybooks = 'x'; }],
       ])('is not believed when it records %s', async (_name, edit) => {
         const spawn = fakeSpawn();
         const { artifactDir } = await builtOnce(spawn);

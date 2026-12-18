@@ -10,7 +10,7 @@ import path from 'node:path';
 const state = vi.hoisted(() => ({ dir: '', notice: undefined as string | undefined }));
 vi.mock('@debugmcp/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@debugmcp/shared')>()),
-  privateStateDir: () => state.dir,
+  privateStatePath: (...segments: string[]) => path.join(state.dir, ...segments),
   privateStateNotice: () => state.notice
 }));
 
@@ -55,15 +55,6 @@ describe('the default session log directory', () => {
     } finally {
       fs.rmSync(moved, { recursive: true, force: true });
     }
-  });
-
-  it('asks a caller that gave a function, each time', () => {
-    const where = vi.fn(() => path.join(os.tmpdir(), 'decided-by-the-caller'));
-    const manager = new SessionManager({ logDirBase: where }, createMockDependencies()) as unknown as { logDirBase: string };
-    where.mockClear();
-    expect(manager.logDirBase).toBe(path.join(os.tmpdir(), 'decided-by-the-caller'));
-    expect(manager.logDirBase).toBe(path.join(os.tmpdir(), 'decided-by-the-caller'));
-    expect(where).toHaveBeenCalledTimes(2);
   });
 
   it('gives way to the directory the caller names', () => {

@@ -5,7 +5,7 @@ import * as winston from 'winston';
 import type { Logger as WinstonLoggerType } from 'winston';
 import path from 'path';
 import fs from 'fs';
-import { privateStateDir } from '@debugmcp/shared';
+import { privateStatePath } from '@debugmcp/shared';
 import { SafeFileTransport } from './safe-file-transport.js';
 import { isContainerRuntime } from './container-path-utils.js';
 
@@ -191,7 +191,7 @@ export function createLogger(namespace: string, options: LoggerOptions = {}): Wi
   try {
     // The state directory is decided here, inside the guard: when none can be
     // had (an unwritable temp directory) the logger works without a file.
-    logFilePath ||= path.join(privateStateDir(), DEFAULT_LOG_BASENAME);
+    logFilePath ||= path.join(privateStatePath(), DEFAULT_LOG_BASENAME);
     const logDir = path.dirname(logFilePath);
     if (!fs.existsSync(logDir)) {
       fs.mkdirSync(logDir, { recursive: true });

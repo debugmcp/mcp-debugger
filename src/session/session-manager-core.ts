@@ -10,7 +10,7 @@ import {
   isTerminalSessionState, AdapterPolicy, SessionOutputEntry, redactSecretsInString
 } from '@debugmcp/shared';
 import type { Breakpoint, DapClientBehavior, FunctionBreakpoint, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
-import { USER_BREAK_REASONS, privateStateDir, privateStateNotice } from '@debugmcp/shared';
+import { USER_BREAK_REASONS, privateStateNotice, privateStatePath } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
 import { isRedactionEnabled } from '../utils/redaction-mode.js';
 import { isSnapshotEnabled } from '../utils/snapshot-mode.js';
@@ -28,7 +28,6 @@ import {
 } from './execution/pause-intent.js';
 import { describeTreeAnswer } from './execution/tree-settle.js';
 import { DebugProtocol } from '@vscode/debugprotocol'; 
-import path from 'path';
 import { 
   IFileSystem, 
   INetworkManager, 
@@ -419,12 +418,12 @@ export interface SessionManagerDependencies {
  */
 export interface SessionManagerConfig {
   /**
-   * Where session logs go. A string is the embedder's own choice and is used as given; a
-   * function is asked at each use. Without one, `sessions` in this account's private state
-   * directory, also decided at each use: a server runs for days, and a directory in the temp
-   * tree that was lost must not be used on under its old name.
+   * Where session logs go: the embedder's own choice, used as given (the server passes
+   * `sessions` next to `--log-file`). Without one, `sessions` in this account's private
+   * state directory, decided at each use: a server runs for days, and a directory that was
+   * lost must not be used on under its old name.
    */
-  logDirBase?: string | (() => string);
+  logDirBase?: string;
   defaultDapLaunchArgs?: Partial<CustomLaunchRequestArguments>;
 }
 
@@ -437,13 +436,9 @@ export interface SessionManagerConfig {
  */
 export abstract class SessionManagerCore extends EventEmitter {
   protected sessionStore: SessionStore;
-  private readonly configuredLogDirBase?: string | (() => string);
+  private readonly configuredLogDirBase?: string;
   protected get logDirBase(): string {
-    const configured = this.configuredLogDirBase;
-    if (typeof configured === 'function') {
-      return configured();
-    }
-    return configured || path.join(privateStateDir(), 'sessions');
+    return this.configuredLogDirBase || privateStatePath('sessions');
   }
   protected logger: ILogger;
   protected fileSystem: IFileSystem;

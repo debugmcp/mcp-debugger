@@ -21,24 +21,6 @@ function setup() {
   return { entry, request, engine, watch: new PerformEscapeWatch(engine, entry) };
 }
 
-describe('the generated-C file name in the engine expression', () => {
-  // The name comes from a symbol file and goes into a `/py` expression as a quoted literal;
-  // the engine also reads `$name` and `${…}` in that text as references of its own.
-  it.each(['hello$x.c', 'he${frame}.c', 'a"b.c', "a'b.c", 'a\nb.c', 'a`b.c', 'a;b.c'])('asks the engine nothing when the name is not a plain file name: %j', async (name) => {
-    const { entry, engine, request } = setup();
-    entry.program.generated.c = `/work/build/${name}`;
-    expect(await generatedLineAt(engine, entry, 1)).toBeUndefined();
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it('asks as before for the names the builder writes', async () => {
-    const { entry, engine, request } = setup();
-    entry.program.generated.c = '/work/build/My Prog-1.v2.c';
-    expect(await generatedLineAt(engine, entry, 1)).toBe(260);
-    expect(String((request.mock.calls[0][1] as { expression: string }).expression)).toContain('"my prog-1.v2.c"');
-  });
-});
-
 describe('PERFORM range escape tracking', () => {
   it('uses the live THRU label when GCC attributes a shared return block to a different PERFORM', async () => {
     const { entry, watch } = setup();

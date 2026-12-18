@@ -20,7 +20,7 @@
  */
 import * as fsp from 'node:fs/promises';
 import path from 'node:path';
-import { privateStateDir } from '@debugmcp/shared';
+import { privateStatePath } from '@debugmcp/shared';
 import { isSessionRunDirectoryName } from '../proxy/session-log-layout.js';
 import { scanProcessArgs, type ProcessScanOptions, type ScannedProcess } from './process-scan.js';
 import { reapOrphanJvms, parseArgs, type ReapResult as JvmReapResult, type ReapOptions as JvmReapOptions } from './jvm-orphan-reaper.js';
@@ -145,7 +145,12 @@ export interface SweepResult {
  * proxy logger writes to it), and rmdir on a non-empty dir simply fails.
  */
 export async function sweepStaleSessionRuns(opts: SweepOptions = {}): Promise<SweepResult> {
-  const baseDir = opts.baseDir ?? path.join(privateStateDir(), 'sessions');
+  let baseDir: string;
+  try {
+    baseDir = opts.baseDir ?? privateStatePath('sessions');
+  } catch {
+    return { removedRuns: 0 }; // no state directory to be had: nothing of ours to sweep
+  }
   const maxAgeMs = opts.maxAgeMs ?? STALE_RUN_MAX_AGE_MS;
   const now = opts.now ?? Date.now();
   const result: SweepResult = { removedRuns: 0 };

@@ -76,7 +76,7 @@ const ADAPTER_BUILD_SEGMENT = /[\\/]\.debug-mcp[\\/]cobol[\\/]/;
 /**
  * The same build when the cache next to the source could not be used and it went to this
  * account's state directory instead: `<state dir>/cobol/<hash of the program path>/<name>/<buildKey>/`
- * (`ensureProgramRoot` in the builder, `privateStateDir` for the directory's possible names).
+ * (`ensureProgramRoot` in the builder, `privateStatePath` for where that directory can be).
  */
 const STATE_DIR_BUILD_SEGMENT = /[\\/]debug-mcp-server[^\\/]*[\\/]cobol[\\/][0-9a-f]{12}[\\/]/;
 

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createPrivateState, ensureOwnDirectoryChain, privateStateDir, privateStatePath, resolvePrivateStateDir, whyNotOwnDirectory } from '@debugmcp/shared';
+import { createPrivateState, ensureOwnDirectoryChain, privateStatePath, stemForDerivedName, whyNotOwnDirectory } from '@debugmcp/shared';
 
 const posix = process.platform !== 'win32';
 const myUid = process.getuid?.();
@@ -20,90 +20,122 @@ let tmp: string;
 beforeEach(() => { tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-private-dir-'))); });
 afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
 
-describe('resolvePrivateStateDir', () => {
-  const plain = (): string => path.join(tmp, 'debug-mcp-server');
-  const perUser = (uid = myUid): string => path.join(tmp, `debug-mcp-server-${uid}`);
-
-  it('creates debug-mcp-server in the temp directory, closed to other accounts', () => {
-    expect(resolvePrivateStateDir({ tmp })).toBe(plain());
-    expect(fs.statSync(plain()).isDirectory()).toBe(true);
-    if (posix) expect(modeOf(plain())).toBe(0o700);
+// Per-user state does not belong in a namespace that is shared. Where the temp directory is this
+// account's own (macOS, a private TMPDIR; Windows, where it is per user) the state directory
+// stays `<tmp>/debug-mcp-server`. Where the temp directory is shared (Linux /tmp) it is under
+// the home directory. A fresh random directory is the last resort.
+describe('where the state directory is', () => {
+  const inTmp = (): string => path.join(tmp, 'debug-mcp-server');
+  let home: string;
+  beforeEach(() => {
+    home = path.join(tmp, 'home');
+    fs.mkdirSync(home);
   });
+  const inHome = (): string => path.join(home, '.local', 'state', 'mcp-debugger');
+  const sharedTmp = (): string => {
+    const shared = path.join(tmp, 'shared-tmp');
+    fs.mkdirSync(shared);
+    fs.chmodSync(shared, 0o1777);
+    return shared;
+  };
 
-  it.skipIf(!posix)('adopts its own directory from an older version and closes it', () => {
-    fs.mkdirSync(plain(), { mode: 0o755 });
-    fs.chmodSync(plain(), 0o755);
-    expect(resolvePrivateStateDir({ tmp })).toBe(plain());
-    expect(modeOf(plain())).toBe(0o700);
-  });
-
-  it.skipIf(!posix).each([0o777, 0o775, 0o757])('does not adopt a directory others could write into (mode %o): what is in it may not be ours', (mode) => {
-    fs.mkdirSync(plain());
-    fs.chmodSync(plain(), mode);
-    expect(resolvePrivateStateDir({ tmp })).toBe(perUser());
-    expect(modeOf(perUser())).toBe(0o700);
-    expect(modeOf(plain())).toBe(mode);
-  });
-
-  it('does not follow a link at the name', () => {
-    const elsewhere = path.join(tmp, 'elsewhere');
-    fs.mkdirSync(elsewhere);
-    linkDir(elsewhere, plain());
-    const dir = resolvePrivateStateDir({ tmp });
-    expect(dir).not.toBe(plain());
-    expect(fs.readdirSync(elsewhere)).toEqual([]);
-  });
-
-  it('does not use a file at the name', () => {
-    fs.writeFileSync(plain(), '');
-    expect(resolvePrivateStateDir({ tmp })).not.toBe(plain());
-  });
-
-  it.skipIf(!posix)("does not use another account's directories, and says so: a fresh one is made", () => {
-    // The directories this call creates belong to the real account, so to a caller with another
-    // uid both names are foreign.
-    const foreign = (myUid ?? 0) + 1;
-    fs.mkdirSync(plain(), { mode: 0o700 });
-    const warnings: string[] = [];
-    const dir = resolvePrivateStateDir({ tmp, uid: foreign, warn: (m) => warnings.push(m) });
-    expect(dir).not.toBe(plain());
-    expect(dir).not.toBe(perUser(foreign));
-    expect(path.dirname(dir)).toBe(tmp);
-    expect(modeOf(dir)).toBe(0o700);
-    expect(warnings.join('\n')).toMatch(/another account/);
-  });
-
-  it('gives the same directory on the next call when it can use a stable name', () => {
-    expect(resolvePrivateStateDir({ tmp })).toBe(resolvePrivateStateDir({ tmp }));
+  it('is <tmp>/debug-mcp-server when the temp directory is this account\'s own', () => {
+    const state = createPrivateState({ tmp, home });
+    expect(state.dir()).toBe(inTmp());
+    expect(state.notice()).toBeUndefined();
+    if (posix) expect(modeOf(inTmp())).toBe(0o700);
+    expect(fs.existsSync(path.join(home, '.local'))).toBe(false);
   });
 
   it('creates a temp directory that does not exist yet, as the versions before did', () => {
     const nested = path.join(tmp, 'not', 'there', 'yet');
-    expect(resolvePrivateStateDir({ tmp: nested })).toBe(path.join(nested, 'debug-mcp-server'));
+    expect(createPrivateState({ tmp: nested, home }).dir()).toBe(path.join(nested, 'debug-mcp-server'));
+  });
+
+  it.skipIf(!posix)('is under the home directory when the temp directory is shared, and uses nothing in it', () => {
+    const shared = sharedTmp();
+    fs.mkdirSync(path.join(shared, 'debug-mcp-server'), { mode: 0o700 });
+    const state = createPrivateState({ tmp: shared, home });
+    expect(state.dir()).toBe(inHome());
+    expect(modeOf(inHome())).toBe(0o700);
+    expect(state.notice()).toBeUndefined();
+    expect(fs.readdirSync(path.join(shared, 'debug-mcp-server'))).toEqual([]);
+    expect(state.path('sessions')).toBe(path.join(inHome(), 'sessions'));
+  });
+
+  it.skipIf(!posix)('honours XDG_STATE_HOME when it is an absolute path', () => {
+    const xdg = path.join(tmp, 'xdg-state');
+    expect(createPrivateState({ tmp: sharedTmp(), home, xdgStateHome: xdg }).dir()).toBe(path.join(xdg, 'mcp-debugger'));
+    expect(createPrivateState({ tmp: path.join(tmp, 'shared-tmp'), home, xdgStateHome: 'relative/path' }).dir()).toBe(inHome());
+  });
+
+  it.skipIf(!posix)('closes its directory under the home directory when an earlier run left it open', () => {
+    fs.mkdirSync(inHome(), { recursive: true });
+    fs.chmodSync(inHome(), 0o755);
+    expect(createPrivateState({ tmp: sharedTmp(), home }).dir()).toBe(inHome());
+    expect(modeOf(inHome())).toBe(0o700);
+  });
+
+  it.skipIf(!posix).each([
+    ['a link where its directory under the home directory would be', (h: string) => { fs.mkdirSync(path.join(h, '.local', 'state'), { recursive: true }); fs.mkdirSync(path.join(tmp, 'elsewhere')); fs.symlinkSync(path.join(tmp, 'elsewhere'), path.join(h, '.local', 'state', 'mcp-debugger')); }],
+    ['a home directory everyone can write into', (h: string) => { fs.mkdirSync(path.join(h, '.local')); fs.chmodSync(path.join(h, '.local'), 0o777); }],
+    ['no home directory', (h: string) => { fs.rmSync(h, { recursive: true }); }],
+  ])('makes a fresh directory in the temp directory, and says why, with %s', (_name, arrange) => {
+    arrange(home);
+    const shared = sharedTmp();
+    const state = createPrivateState({ tmp: shared, home });
+    const fresh = state.dir();
+    expect(path.dirname(fresh)).toBe(shared);
+    expect(path.basename(fresh)).toMatch(/^debug-mcp-server-tmp-.{6}$/);
+    expect(modeOf(fresh)).toBe(0o700);
+    expect(state.dir()).toBe(fresh);
+    expect(state.notice()).toMatch(/for this process only/);
+    expect(fs.existsSync(path.join(tmp, 'elsewhere')) ? fs.readdirSync(path.join(tmp, 'elsewhere')) : []).toEqual([]);
+  });
+
+  it('does not follow a link at the name, or use a file there', () => {
+    const elsewhere = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    linkDir(elsewhere, inTmp());
+    const linked = createPrivateState({ tmp, home }).dir();
+    expect(linked).not.toBe(inTmp());
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+    fs.rmSync(inTmp(), { recursive: true });
+    fs.writeFileSync(inTmp(), '');
+    expect(createPrivateState({ tmp, home }).dir()).not.toBe(inTmp());
+  });
+
+  it('makes a fresh directory under a random name, never a name someone could wait for', () => {
+    fs.writeFileSync(inTmp(), '');
+    const options = { tmp, home: path.join(tmp, 'no-home'), platform: 'win32' as const };
+    const one = createPrivateState(options).dir();
+    const two = createPrivateState(options).dir();
+    expect(one).not.toBe(two);
+    expect(path.basename(one)).toMatch(/^debug-mcp-server-tmp-.{6}$/);
   });
 });
 
-// A server runs for days, and a temp cleaner may remove what it has not seen used. So the choice
-// is checked again at each use, and a path inside it is built one checked directory at a time.
+// A server runs for days. The choice is checked again at each use, and a path inside it is
+// built one checked directory at a time.
 describe('createPrivateState', () => {
   const plain = (): string => path.join(tmp, 'debug-mcp-server');
+  const noHome = (): string => path.join(tmp, 'no-home');
 
   it('answers the same directory while it stays its own', () => {
-    const state = createPrivateState({ tmp });
+    const state = createPrivateState({ tmp, home: noHome() });
     expect(state.dir()).toBe(plain());
     expect(state.dir()).toBe(plain());
-    expect(state.notice()).toBeUndefined();
   });
 
   it('makes the directory again when it was removed', () => {
-    const state = createPrivateState({ tmp });
+    const state = createPrivateState({ tmp, home: noHome() });
     fs.rmSync(state.dir(), { recursive: true });
     expect(state.dir()).toBe(plain());
     expect(fs.statSync(plain()).isDirectory()).toBe(true);
   });
 
   it('does not go on using a name that has become a link', () => {
-    const state = createPrivateState({ tmp });
+    const state = createPrivateState({ tmp, home: noHome() });
     const first = state.dir();
     const elsewhere = path.join(tmp, 'elsewhere');
     fs.mkdirSync(elsewhere);
@@ -119,7 +151,7 @@ describe('createPrivateState', () => {
   });
 
   it('does not create behind a link inside its directory', () => {
-    const state = createPrivateState({ tmp });
+    const state = createPrivateState({ tmp, home: noHome() });
     const elsewhere = path.join(tmp, 'elsewhere');
     fs.mkdirSync(elsewhere);
     linkDir(elsewhere, path.join(state.dir(), 'cobol'));
@@ -127,26 +159,16 @@ describe('createPrivateState', () => {
     expect(fs.readdirSync(elsewhere)).toEqual([]);
   });
 
-  it('makes a fresh directory under a random name, never a name someone could wait for', () => {
-    fs.writeFileSync(plain(), '');
-    const one = createPrivateState({ tmp, uid: undefined, platform: 'win32' }).dir();
-    const two = createPrivateState({ tmp, uid: undefined, platform: 'win32' }).dir();
-    expect(one).not.toBe(two);
-    expect(path.basename(one)).toMatch(/^debug-mcp-server-tmp-.{6}$/);
-  });
-
-  it('says why the usual directory is not the one in use', () => {
-    fs.writeFileSync(plain(), '');
-    const state = createPrivateState({ tmp });
-    expect(state.dir()).not.toBe(plain());
-    expect(state.notice()).toMatch(/debug-mcp-server.*not a directory/);
+  it('gives its own directory when asked for no segment', () => {
+    const state = createPrivateState({ tmp, home: noHome() });
+    expect(state.path()).toBe(state.dir());
   });
 
   it('stops using a fresh directory once another directory stands under its name', () => {
     // The fresh directory is known by what it is, not by its name: if it is removed and someone
     // makes that name again, the directory there is not the one this process created.
     fs.writeFileSync(plain(), '');
-    const state = createPrivateState({ tmp, uid: posix ? (myUid ?? 0) + 1 : undefined });
+    const state = createPrivateState({ tmp, home: noHome() });
     const fresh = state.dir();
     expect(state.dir()).toBe(fresh);
     const other = path.join(tmp, 'made-by-someone-else');
@@ -161,14 +183,12 @@ describe('createPrivateState', () => {
     expect(state.path('sessions')).toBe(path.join(next, 'sessions'));
   });
 
-  it.skipIf(!posix)('keeps the one fresh directory it had to make, instead of a new one at every use', () => {
-    // Where the file system reports every directory as someone else's (a host folder mounted
-    // into a container), the fresh directory cannot be told from a foreign one either.
-    const state = createPrivateState({ tmp, uid: (myUid ?? 0) + 1 });
+  it('answers a new directory, without throwing, when the fresh one has vanished', () => {
+    fs.writeFileSync(plain(), '');
+    const state = createPrivateState({ tmp, home: noHome() });
     const fresh = state.dir();
-    expect(state.dir()).toBe(fresh);
-    expect(state.path('sessions')).toBe(path.join(fresh, 'sessions'));
-    expect(state.notice()).toMatch(/another account/);
+    fs.rmSync(fresh, { recursive: true });
+    expect(state.dir()).not.toBe(fresh);
   });
 });
 
@@ -177,16 +197,16 @@ describe('privateStatePath', () => {
     const name = `private-dir-test-${process.pid}`;
     const dir = privateStatePath(name, 'inner');
     try {
-      expect(dir).toBe(path.join(privateStateDir(), name, 'inner'));
+      expect(dir).toBe(path.join(privateStatePath(), name, 'inner'));
       expect(fs.statSync(dir).isDirectory()).toBe(true);
     } finally {
-      fs.rmSync(path.join(privateStateDir(), name), { recursive: true, force: true });
+      fs.rmSync(path.join(privateStatePath(), name), { recursive: true, force: true });
     }
   });
 
   it.each([['..', 'outside'], ['a/b'], [''], ['.']])('refuses a segment that is not a single name, and creates nothing: %j', (...segments) => {
     // A state of its own: the real state directory is shared with every test that runs now.
-    const state = createPrivateState({ tmp });
+    const state = createPrivateState({ tmp, home: path.join(tmp, 'no-home') });
     const root = state.dir();
     expect(() => state.path(...segments)).toThrow(/segment/);
     expect(() => privateStatePath(...segments)).toThrow(/segment/);
@@ -275,5 +295,17 @@ describe('ensureOwnDirectoryChain', () => {
 
   it.skipIf(!posix)('takes a backslash as part of a name where it is one', () => {
     expect(ensureOwnDirectoryChain(tmp, ['a\\b'])).toEqual({ dir: path.join(tmp, 'a\\b') });
+  });
+});
+
+describe('stemForDerivedName', () => {
+  it.each([['/work/hello.cpp', 'hello'], ['/work/my prog.v2.cob', 'my prog.v2'], ['/work/caf\u00e9 (1).c', 'caf\u00e9 (1)']])('keeps an ordinary stem: %s', (file, stem) => {
+    expect(stemForDerivedName(file)).toBe(stem);
+  });
+
+  // `path.basename('...cpp', '.cpp')` is `..`; a trailing dot or space and a device name are
+  // another name, or no file at all, to most Windows programs.
+  it.each(['..cpp', '...cpp', 'name..cpp', 'name .cpp', 'nul.cob', 'CON.cpp', 'com1.x.cob', 'LPT0.c', 'conout$.c'])('answers "program" when the stem cannot name an output: %s', (file) => {
+    expect(stemForDerivedName(path.join('/work', file))).toBe('program');
   });
 });

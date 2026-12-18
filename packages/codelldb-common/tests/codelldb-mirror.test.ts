@@ -25,9 +25,16 @@ beforeEach(() => {
 });
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
+/** What the adapters hand in: a directory inside the state directory, created. */
+const statePath = (...segments: string[]): string => {
+  const dir = path.join(stateDir, ...segments);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+};
+
 describe('prepareCodelldbExecutablePath', () => {
   it('mirrors into <state directory>/codelldb when the path has a space on Windows', () => {
-    const mirrored = prepareCodelldbExecutablePath(executable, 'win32', undefined, () => stateDir);
+    const mirrored = prepareCodelldbExecutablePath(executable, 'win32', undefined, statePath);
     expect(mirrored).toBe(path.join(stateDir, 'codelldb', 'win32-x64', 'adapter', 'codelldb.exe'));
     expect(fs.readFileSync(mirrored as string, 'utf8')).toBe('binary');
   });
@@ -36,7 +43,7 @@ describe('prepareCodelldbExecutablePath', () => {
     ['another platform', (): [string, NodeJS.Platform] => [executable, 'linux']],
     ['a path without a space', (): [string, NodeJS.Platform] => [path.join(root, 'state', 'codelldb.exe'), 'win32']],
   ])('does not ask for the state directory on %s', (_name, input) => {
-    const ask = vi.fn(() => stateDir);
+    const ask = vi.fn(statePath);
     const [original, platform] = input();
     if (original.includes(' ')) expect(platform).not.toBe('win32');
     expect(prepareCodelldbExecutablePath(original, platform, undefined, ask)).toBe(original);

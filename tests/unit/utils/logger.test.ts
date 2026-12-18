@@ -30,10 +30,10 @@ const createLoggerSpy = vi.fn<(...args: unknown[]) => MockWinstonLogger>(() => (
 
 // The state directory is decided by the shared package over the real file system; here it is a
 // fixed path, so these tests still do no disk IO.
-const { privateStateDirMock } = vi.hoisted(() => ({ privateStateDirMock: vi.fn<() => string>() }));
+const { privateStatePathMock } = vi.hoisted(() => ({ privateStatePathMock: vi.fn<(...segments: string[]) => string>() }));
 vi.mock('@debugmcp/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@debugmcp/shared')>()),
-  privateStateDir: privateStateDirMock
+  privateStatePath: privateStatePathMock
 }));
 const STATE_DIR = path.join(os.tmpdir(), 'state-dir-of-this-account');
 
@@ -65,7 +65,7 @@ describe('logger utility', () => {
   beforeEach(async () => {
     consoleTransportSpy.mockClear();
     fileTransportSpy.mockClear();
-    privateStateDirMock.mockReset().mockReturnValue(STATE_DIR);
+    privateStatePathMock.mockReset().mockReturnValue(STATE_DIR);
     createLoggerSpy.mockClear().mockReturnValue({ on: vi.fn(), warn: vi.fn() });
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     // The logger module keeps per-process state (file transport cache,
@@ -157,12 +157,12 @@ describe('logger utility', () => {
 
     loggerModule.createLogger('debug-mcp:test', { file: path.join(os.tmpdir(), 'my-custom', 'server.log') });
 
-    expect(privateStateDirMock).not.toHaveBeenCalled();
+    expect(privateStatePathMock).not.toHaveBeenCalled();
   });
 
   it('logs without a file, and never into a shared directory, when no private state directory can be had', () => {
     const { readdirSpy } = stubFs();
-    privateStateDirMock.mockImplementation(() => { throw new Error('no writable temp directory'); });
+    privateStatePathMock.mockImplementation(() => { throw new Error('no writable temp directory'); });
 
     expect(() => loggerModule.createLogger('debug-mcp:test')).not.toThrow();
 
