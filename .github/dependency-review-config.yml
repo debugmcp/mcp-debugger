@@ -5,10 +5,19 @@
 #
 # The allow list is the permissive licenses. Anything else (copyleft such as GPL/LGPL/MPL, no
 # license, an unknown or unreadable one, a use restriction such as "non-commercial") stops a
-# pull request that adds it as a runtime dependency until a person has looked at it. To accept
-# one deliberately, add its package URL under allow-dependencies-licenses with a comment saying
-# why: `pkg:npm/name@1.2.3` for one version, `pkg:npm/name` for every version, `%40` for the
-# `@` of a scope.
+# pull request that adds it as a runtime dependency until a person has looked at it.
+#
+# Two jobs read this file (.github/workflows/license-scan.yml):
+# - dependency review (GitHub's action) checks what a pull request adds or changes;
+# - the baseline (scripts/license-scan/baseline.mjs) checks every runtime dependency in the
+#   tree, by a stricter rule: the license string in the package's own package.json, and what
+#   GitHub concluded for the package, must each be, as a whole string, an entry of
+#   allow-licenses. An expression such as "MIT OR ISC" does not pass by itself.
+#
+# To accept a dependency deliberately, a person adds its package URL under
+# allow-dependencies-licenses with a comment saying why: `pkg:npm/name@1.2.3` for one version,
+# `pkg:npm/name` for every version, `%40` for the `@` of a scope. The baseline holds to the
+# version; the dependency review action matches the name only.
 #
 # Keep each list as one `- item` per line: the baseline script reads this file line by line.
 license-check: true
@@ -37,3 +46,10 @@ allow-licenses:
   - Unicode-DFS-2016
   - CC-BY-3.0
   - CC-BY-4.0
+# Accepted by name, with the reason.
+allow-dependencies-licenses:
+  # @opentelemetry/api 1.9.1 declares Apache-2.0 and ships the Apache-2.0 text. GitHub's scan
+  # concludes "Apache-2.0 OR (Apache-2.0 AND LGPL-3.0-only)" for it; the published package
+  # contains no LGPL text (searched, 2026-12-18), and the choice GitHub offers includes plain
+  # Apache-2.0. The version is named so that the next one is looked at again.
+  - pkg:npm/%40opentelemetry/api@1.9.1

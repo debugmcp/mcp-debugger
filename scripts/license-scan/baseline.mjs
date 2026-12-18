@@ -3,25 +3,36 @@
  * Baseline license scan: every dependency currently in the tree, not only what one pull
  * request changes.
  *
- * Inputs (all optional except --policy; the workflow passes what it could gather):
- *   --sbom <file>        GitHub's dependency-graph SBOM (SPDX JSON) for the repository: every
- *                        package in every lockfile and manifest, for every platform.
+ * Inputs (the workflow passes what it could gather):
+ *   --policy <file>      .github/dependency-review-config.yml: the allow list, and the
+ *                        packages accepted by name. Required.
  *   --node-modules <dir> the installed pnpm tree (`node_modules`): each package's own
  *                        package.json is read for its license.
  *   --prod-list <file>   `pnpm list -r --prod --depth Infinity --json`: the part of that tree
- *                        that ships to users as runtime dependencies.
- *   --installed <file>, --prod <file>
- *                        the same two things as `pnpm licenses list --json [--prod]` prints
- *                        them, where that command works (it fails for a dependency installed
- *                        from a URL).
+ *                        that ships to users as runtime dependencies. Required with
+ *                        --node-modules.
+ *   --sbom <file>        GitHub's dependency-graph SBOM (SPDX JSON) for the repository: every
+ *                        package in every lockfile and manifest, for every platform, with the
+ *                        license GitHub concluded for each.
  *   --image-sbom <file>  an SPDX JSON SBOM of a container image (syft), reported separately.
  *   --bundled <file>     components shipped inside the artifacts that no package manager
  *                        lists (vendored debug engines), maintained by hand.
- *   --policy <file>      .github/dependency-review-config.yml (the allow list).
  *   --out <dir>          where report.md and report.json go.
  *
- * Exit code 1 when a dependency that ships at runtime is outside the allow list and not
- * listed under allow-dependencies-licenses. Everything else is reported, not failed.
+ * THE RULE, for a dependency that ships at runtime. It passes when
+ *   - the policy file names it under allow-dependencies-licenses (a person accepted it), or
+ *   - it has at least one license observation, and every observation it has is, as a whole
+ *     string, an entry of allow-licenses. The observations are the `license` string of its
+ *     installed package.json, and what GitHub concluded and read for it (NOASSERTION is no
+ *     observation).
+ * Anything else fails: an expression (also one made of allowed licenses), another spelling,
+ * a license field that is not a string, a package.json that cannot be read, two sources that
+ * disagree, no license known. Nothing is parsed on the way to a pass.
+ *
+ * Everything that does not ship is reported, not failed. For those lines only, expressions
+ * are read (`A OR B`), to say what kind of license each is.
+ *
+ * Exit code: 0 clean, 1 a runtime dependency fails the rule, 2 the scan could not be done.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,13 +63,13 @@ if (ALLOW.size === 0) {
 }
 /** `pkg:npm/%40scope/name@1.2.3` -> { ecosystem, name, version }; without `@version` it covers every version. */
 const EXEMPT = listUnder(policyText, 'allow-dependencies-licenses').map((purl) => {
-  const match = /^pkg:([^/]+)\/(.+?)(?:@([^@/]+))?$/.exec(decodeURIComponent(purl));
+  const match = /^pkg:([^/]+)\/(@?[^@]+?)(?:@([^@/]+))?$/.exec(decodeURIComponent(purl));
   return match ? { ecosystem: match[1], name: match[2], version: match[3] } : undefined;
 }).filter(Boolean);
 /** An exception that only adds permissions to the license it is attached to. Any other needs its own allow-list entry. */
 const ADDITIVE_EXCEPTIONS = new Set(['LLVM-exception']);
 
-// ---------- SPDX expressions ----------
+// ---------- labels for the report (never the pass decision of a runtime dependency) ----------
 const STRONG = /^(?:A?GPL|SSPL|OSL|EUPL|CC-BY-SA|Sleepycat|QPL|RPL)/i;
 const WEAK = /^(?:LGPL|MPL|EPL|CDDL|CPL|Ms-RL|APSL|CECILL|IPL)/i;
 const RESTRICTED = /(?:-NC|NonCommercial|BUSL|Commons-Clause|Elastic|PolyForm|UNLICENSED|Proprietary|JSON$)/i;
@@ -165,22 +176,37 @@ function classify(expression, lenient = false) {
 
 // ---------- gather ----------
 /**
- * name@version -> { ecosystem, name, version, installed, graph, sources }. `installed` is the
- * license the package's own package.json declares in the tree being scanned; `graph` is what
- * GitHub's dependency graph concluded for the default branch. They are kept apart: when they
- * disagree, the disagreement is the finding.
+ * name@version -> { ecosystem, name, version, declared, concluded, githubDeclared, sources }.
+ * `declared` is what the installed package.json says, kept as one of three states, because
+ * "says nothing" and "says something that cannot be read" are different findings:
+ *   undefined                       not installed on this machine
+ *   { state: 'none' }               installed, no license field
+ *   { state: 'string', value }      installed, the license string
+ *   { state: 'unreadable', why }    installed, and the field or the file cannot be read
  */
 const packages = new Map();
-const record = (ecosystem, name, version) => {
+const record = (ecosystem, name, version, source) => {
   const key = `${ecosystem}:${name}@${version}`;
-  if (!packages.has(key)) packages.set(key, { ecosystem, name, version, sources: [] });
-  return packages.get(key);
+  if (!packages.has(key)) packages.set(key, { ecosystem, name, version, key, sources: [] });
+  const entry = packages.get(key);
+  if (source && !entry.sources.includes(source)) entry.sources.push(source);
+  return entry;
 };
-const addInstalled = (name, version, license) => {
-  const entry = record('npm', name, version);
-  // `installed` is what the package declares; the empty string means it declares nothing.
-  entry.installed = typeof license === 'string' ? license.trim() : '';
-  if (!entry.sources.includes('installed')) entry.sources.push('installed');
+const readManifest = (dir) => {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    return manifest && typeof manifest === 'object' && !Array.isArray(manifest) ? manifest : undefined;
+  } catch {
+    return undefined;
+  }
+};
+const declaredBy = (manifest) => {
+  if (manifest === undefined) return { state: 'unreadable', why: 'its package.json could not be read' };
+  const value = manifest.license;
+  if (typeof value === 'string') return value.trim() === '' ? { state: 'none' } : { state: 'string', value: value.trim() };
+  if (value !== undefined && value !== null) return { state: 'unreadable', why: 'the license field of its package.json is not a string' };
+  if (manifest.licenses !== undefined && manifest.licenses !== null) return { state: 'unreadable', why: 'its package.json has the old `licenses` field, which is not a string' };
+  return { state: 'none' };
 };
 
 const sbom = readJson(args.sbom)?.sbom ?? readJson(args.sbom);
@@ -191,33 +217,13 @@ if (sbom?.packages) {
     const purl = entry.externalRefs?.find((ref) => ref.referenceType === 'purl')?.referenceLocator ?? '';
     const ecosystem = /^pkg:([^/]+)\//.exec(purl)?.[1];
     if (!ecosystem || ecosystem === 'github') continue; // the repository itself
-    const license = [entry.licenseConcluded, entry.licenseDeclared].find((value) => value && value !== 'NOASSERTION');
-    const known = record(ecosystem, entry.name.replace(/^[a-z]+:/, ''), entry.versionInfo ?? '');
-    known.graph = license || 'NOASSERTION';
-    if (!known.sources.includes('dependency graph')) known.sources.push('dependency graph');
+    const known = record(ecosystem, entry.name.replace(/^[a-z]+:/, ''), entry.versionInfo ?? '', 'dependency graph');
+    known.concluded = entry.licenseConcluded;
+    known.githubDeclared = entry.licenseDeclared;
   }
 }
 
 // The installed tree, read package by package: node_modules/.pnpm/<id>/node_modules/<name>.
-/**
- * What a package.json declares: the string, the old object and array forms, undefined when it
- * declares nothing, and `UNKNOWN` when something is there that cannot be read as a license
- * (a declaration that cannot be read is not the same as none).
- */
-const manifestLicense = (manifest) => {
-  const value = manifest.license ?? manifest.licenses;
-  if (value === undefined || value === null) return undefined;
-  if (typeof value === 'string') return value.trim() === '' ? undefined : value;
-  const types = (Array.isArray(value) ? value : [value]).map((item) => (typeof item === 'string' ? item : item?.type));
-  return types.length > 0 && types.every((type) => typeof type === 'string' && type.trim() !== '') ? types.join(' OR ') : 'UNKNOWN';
-};
-const readManifest = (dir) => {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-  } catch {
-    return undefined;
-  }
-};
 let walked = 0;
 const store = args['node-modules'] ? path.join(args['node-modules'], '.pnpm') : undefined;
 if (store && fs.existsSync(store)) {
@@ -230,53 +236,55 @@ if (store && fs.existsSync(store)) {
         // Only the package this store entry is for, not the links to its own dependencies.
         if (fs.lstatSync(dir).isSymbolicLink()) continue;
         const manifest = readManifest(dir);
-        if (!manifest?.name || !manifest.version) continue;
-        addInstalled(manifest.name, manifest.version, manifestLicense(manifest));
+        // One that cannot be named is met again below, by its directory, if it ships.
+        if (typeof manifest?.name !== 'string' || typeof manifest.version !== 'string') continue;
+        record('npm', manifest.name, manifest.version, 'installed').declared = declaredBy(manifest);
         walked++;
       }
     }
   }
 }
-// The same inventory as `pnpm licenses list --json` prints it, where that command works.
-const installed = readJson(args.installed)?.error ? undefined : readJson(args.installed);
-for (const [license, entries] of Object.entries(installed ?? {})) {
-  for (const entry of entries) for (const version of entry.versions ?? [entry.version]) addInstalled(entry.name, version, license);
-}
 
-// What ships at runtime. A package named here is a runtime dependency whether or not anything
-// else is known about it: one that cannot be read is recorded with no license, not dropped.
+// What ships at runtime: `pnpm list -r --prod --depth Infinity --json` gives each runtime
+// dependency's directory, under `dependencies` and under `optionalDependencies` (optional ones
+// ship too: the platform packages). The package.json in that directory says what it is; a
+// dependency installed from a URL has the URL where a version would be. A package named here
+// is a runtime dependency whatever else is known about it. A workspace project (a directory
+// outside node_modules) is this repository's own code: its dependencies are followed, it is
+// not itself counted.
 const shipped = new Set();
-for (const [license, entries] of Object.entries(readJson(args.prod)?.error ? {} : readJson(args.prod) ?? {})) {
-  for (const entry of entries) {
-    for (const version of entry.versions ?? [entry.version]) {
-      shipped.add(`npm:${entry.name}@${version}`);
-      if (record('npm', entry.name, version).installed === undefined) addInstalled(entry.name, version, license === 'Unknown' ? '' : license);
-    }
-  }
-}
-// `pnpm list -r --prod --depth Infinity --json` gives each runtime dependency's directory, under
-// `dependencies` and under `optionalDependencies` (optional ones ship too: the platform
-// packages). Its package.json says what it is; a dependency installed from a URL has the URL
-// where a version would be. A workspace project (a directory outside node_modules) is this
-// repository's own code: its dependencies are followed, it is not itself counted.
 const isWorkspaceProject = (dir) => !dir.split(/[\\/]/).includes('node_modules');
 const visit = (node, seen) => {
   for (const [alias, child] of [...Object.entries(node.dependencies ?? {}), ...Object.entries(node.optionalDependencies ?? {})]) {
     if (!child || typeof child !== 'object') continue;
-    const dir = child.path;
+    const dir = typeof child.path === 'string' ? child.path : undefined;
     if (dir !== undefined && seen.has(dir)) continue;
     if (dir !== undefined) seen.add(dir);
     if (dir === undefined || !isWorkspaceProject(dir)) {
-      const manifest = dir === undefined ? undefined : readManifest(dir);
-      const name = manifest?.name ?? child.from ?? alias;
-      const version = manifest?.version ?? String(child.version ?? '');
-      shipped.add(`npm:${name}@${version}`);
-      addInstalled(name, version, manifest ? manifestLicense(manifest) : record('npm', name, version).installed);
+      const installed = dir !== undefined && fs.existsSync(dir);
+      const manifest = installed ? readManifest(dir) : undefined;
+      const named = typeof manifest?.name === 'string' && typeof manifest.version === 'string';
+      const entry = record('npm', named ? manifest.name : child.from ?? alias, named ? manifest.version : String(child.version ?? ''), installed ? 'installed' : undefined);
+      if (installed) entry.declared = declaredBy(named ? manifest : undefined);
+      shipped.add(entry.key);
     }
     visit(child, seen);
   }
 };
-for (const project of readJson(args['prod-list']) ?? []) visit(project, new Set());
+if (args['node-modules'] || args['prod-list']) {
+  let projects;
+  try {
+    projects = JSON.parse(fs.readFileSync(args['prod-list'], 'utf8'));
+  } catch {
+    projects = undefined;
+  }
+  if (!Array.isArray(projects)) {
+    // Without the list nothing would count as runtime, and the result would read as clean.
+    console.error(`The list of what ships could not be read from --prod-list ${args['prod-list']} (the JSON array that "pnpm list -r --prod --depth Infinity --json" prints).`);
+    process.exit(2);
+  }
+  for (const project of projects) visit(project, new Set());
+}
 
 // GitHub's graph has no license for some Python packages (a manifest entry without a pinned
 // version, a package whose metadata it could not read). PyPI's own metadata is asked for those.
@@ -298,38 +306,48 @@ async function fromPyPI(name, version) {
 }
 if (args.online !== 'false') {
   for (const entry of packages.values()) {
-    if (entry.ecosystem !== 'pypi' || !UNKNOWN.test(entry.graph ?? '')) continue;
+    if (entry.ecosystem !== 'pypi' || !UNKNOWN.test(entry.concluded ?? '')) continue;
     const found = await fromPyPI(entry.name, /^[0-9][\w.]*$/.test(entry.version) ? entry.version : '');
     if (found) {
-      entry.graph = found;
+      entry.concluded = found;
       entry.sources.push('PyPI metadata');
     }
   }
 }
 
 // ---------- judge ----------
-const COPYLEFT_OR_RESTRICTED = new Set(['copyleft (strong)', 'copyleft (weak)', 'restricted']);
-const rows = [...packages.entries()].map(([key, entry]) => {
-  // The package's own declaration decides, where there is one. GitHub's conclusion is the
-  // fallback, and it overrules a permissive declaration when it found copyleft or restricted
-  // terms in the package: that disagreement needs a person.
-  const own = entry.installed === undefined ? undefined : classify(entry.installed);
-  const graph = entry.graph === undefined ? undefined : classify(entry.graph);
-  let verdict = own ?? graph ?? { kind: 'unknown', ok: false };
-  let license = entry.installed || entry.graph || 'NOASSERTION';
-  let conflict = false;
-  if (own && graph && own.ok && !graph.ok && COPYLEFT_OR_RESTRICTED.has(graph.kind)) {
-    verdict = graph;
-    license = `${entry.installed} (declared) / ${entry.graph} (found by GitHub)`;
-    conflict = true;
-  } else if (entry.installed === '' && graph) {
-    // The package declares nothing at all: GitHub's conclusion stands in. A declaration that
-    // is there but is not a license this scan knows is not replaced by it.
-    verdict = graph;
-    license = entry.graph;
-  }
+const observed = (value) => typeof value === 'string' && value.trim() !== '' && value.trim() !== 'NOASSERTION';
+/** Every license observation there is for a package: [where it comes from, the whole string]. */
+const observationsOf = (entry) => [
+  entry.declared?.state === 'string' ? ['its package.json', entry.declared.value] : undefined,
+  observed(entry.concluded) ? ['GitHub concluded', entry.concluded.trim()] : undefined,
+  observed(entry.githubDeclared) ? ['GitHub read its declaration as', entry.githubDeclared.trim()] : undefined,
+].filter(Boolean);
+/** THE RULE (see the top of this file). No parsing: a string is on the allow list or it is not. */
+function passesTheRule(entry) {
+  if (entry.declared?.state === 'unreadable') return { ok: false, why: entry.declared.why };
+  const observations = observationsOf(entry);
+  if (observations.length === 0) return { ok: false, why: entry.declared === undefined ? 'it is not installed on this machine and GitHub knows no license for it' : 'it declares no license and GitHub knows none for it' };
+  const off = observations.filter(([, value]) => !ALLOW.has(value));
+  return off.length === 0 ? { ok: true } : { ok: false, why: off.map(([source, value]) => `${source} \`${value}\``).join('; '), off: off.map(([, value]) => value) };
+}
+/** For the report: what kind of license the observations name, expressions read. */
+function label(entry) {
+  if (entry.declared?.state === 'unreadable') return { kind: 'unknown', ok: false };
+  const verdicts = observationsOf(entry).map(([, value]) => classify(value));
+  if (verdicts.length === 0) return { kind: 'unknown', ok: false };
+  return verdicts.find((verdict) => !verdict.ok) ?? verdicts[0];
+}
+const rows = [...packages.values()].map((entry) => {
+  const runtime = shipped.has(entry.key);
   const exempt = EXEMPT.some((item) => item.ecosystem === entry.ecosystem && item.name === entry.name && (item.version === undefined || item.version === entry.version));
-  return { ...entry, license, key, kind: verdict.kind, ok: verdict.ok || exempt, exempt, conflict, runtime: shipped.has(key) };
+  const rule = passesTheRule(entry);
+  const read = label(entry);
+  const license = entry.declared?.state === 'string' ? entry.declared.value : entry.declared?.state === 'unreadable' ? '(unreadable)' : observationsOf(entry)[0]?.[1] ?? 'NOASSERTION';
+  // What ships goes by the rule. What does not ship goes by the reading, for the report.
+  const ok = exempt || (runtime ? rule.ok : read.ok);
+  const kind = ok && !exempt ? 'permissive' : runtime && !rule.ok && read.ok ? 'an expression or spelling that is not an allow-list entry' : read.kind;
+  return { ecosystem: entry.ecosystem, name: entry.name, version: entry.version, key: entry.key, license, declared: entry.declared, githubConcluded: entry.concluded, githubDeclared: entry.githubDeclared, kind, ok, exempt, runtime, why: runtime && !rule.ok ? rule.why : undefined };
 });
 const SCOPE = { githubactions: 'build automation (GitHub Actions), not distributed' };
 const flagged = rows.filter((row) => !row.ok && row.ecosystem !== 'githubactions');
@@ -342,15 +360,15 @@ const out = [];
 out.push(`# License scan: ${args.title ?? repositoryName ?? 'repository'}`, '');
 const hasDependencies = rows.length > 0 || !args['image-sbom'];
 if (hasDependencies) {
-out.push(`Sources: ${[sbom?.packages ? "GitHub's dependency graph (every lockfile and manifest, every platform)" : null, installed || walked ? 'the installed pnpm tree' : null].filter(Boolean).join('; ') || 'none'}.`, '');
+out.push(`Sources: ${[sbom?.packages ? "GitHub's dependency graph (every lockfile and manifest, every platform)" : null, walked ? 'the installed pnpm tree' : null].filter(Boolean).join('; ') || 'none'}.`, '');
 out.push('## How many, by ecosystem', '');
 out.push(table(['Ecosystem', 'Packages', 'Note'], count(rows, (row) => row.ecosystem).map(([ecosystem, n]) => [ecosystem, String(n), ecosystem === 'npm' ? `${rows.filter((row) => row.runtime).length} of these ship to users as runtime dependencies` : SCOPE[ecosystem] ?? 'development, test or example code'])), '');
 out.push(`Total: **${rows.length}** package versions.`, '');
 out.push('## By license', '');
-out.push(table(['License', 'Packages', 'Of which runtime', 'Verdict'], count(rows.filter((row) => row.ecosystem !== 'githubactions'), (row) => row.license).map(([license, n]) => [`\`${license}\``, String(n), String(rows.filter((row) => row.license === license && row.runtime).length), rows.find((row) => row.license === license).kind])), '');
+out.push(table(['License', 'Packages', 'Of which runtime', 'Verdict'], count(rows.filter((row) => row.ecosystem !== 'githubactions'), (row) => row.license).map(([license, n]) => [`\`${license}\``, String(n), String(rows.filter((row) => row.license === license && row.runtime).length), [...new Set(rows.filter((row) => row.license === license && row.ecosystem !== 'githubactions').map((row) => (row.exempt ? 'accepted by name' : row.kind)))].join('; ')])), '');
 out.push('## Outside the allow list', '');
 if (flagged.length === 0) out.push('None.', '');
-else out.push(table(['Package', 'Ecosystem', 'License', 'Kind', 'Ships at runtime'], flagged.sort((a, b) => Number(b.runtime) - Number(a.runtime) || a.key.localeCompare(b.key)).map((row) => [`${row.name}@${row.version}`, row.ecosystem, `\`${row.license}\``, row.kind, row.runtime ? '**yes**' : 'no'])), '');
+else out.push(table(['Package', 'Ecosystem', 'License', 'Kind', 'Ships at runtime'], flagged.sort((a, b) => Number(b.runtime) - Number(a.runtime) || a.key.localeCompare(b.key)).map((row) => [`${row.name}@${row.version}`, row.ecosystem, `\`${row.license}\``, row.kind, row.runtime ? `**yes**: ${row.why}` : 'no'])), '');
 const exempted = rows.filter((row) => row.exempt);
 if (exempted.length) out.push('Accepted by name in the policy file: ' + exempted.map((row) => `${row.name}@${row.version} (\`${row.license}\`)`).join(', ') + '.', '');
 }
@@ -380,11 +398,11 @@ if (image?.packages) {
 }
 
 if (hasDependencies) out.push('## Result', '');
-if (hasDependencies) out.push(failing.length === 0 ? 'No runtime dependency is outside the allow list.' : `**${failing.length} runtime dependencies are outside the allow list** (see above).`, '');
+if (hasDependencies) out.push(failing.length === 0 ? `No runtime dependency is outside the allow list (${rows.filter((row) => row.runtime).length} checked).` : `**${failing.length} runtime dependencies are outside the allow list** (see above). Each needs a person: replace it, or accept it by name under allow-dependencies-licenses in the policy file, with the reason.`, '');
 
 fs.mkdirSync(args.out, { recursive: true });
 fs.writeFileSync(path.join(args.out, 'report.md'), out.join('\n'));
-fs.writeFileSync(path.join(args.out, 'report.json'), JSON.stringify({ total: rows.length, runtime: rows.filter((row) => row.runtime).length, byEcosystem: count(rows, (row) => row.ecosystem), byLicense: count(rows, (row) => row.license), flagged, image: imageSummary }, null, 1));
+fs.writeFileSync(path.join(args.out, 'report.json'), JSON.stringify({ total: rows.length, runtime: rows.filter((row) => row.runtime).length, byEcosystem: count(rows, (row) => row.ecosystem), byLicense: count(rows, (row) => row.license), flagged, failing, runtimePackages: rows.filter((row) => row.runtime).map((row) => ({ name: row.name, version: row.version, declared: row.declared, githubConcluded: row.githubConcluded, githubDeclared: row.githubDeclared, accepted: row.ok, acceptedByName: row.exempt })), image: imageSummary }, null, 1));
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, out.join('\n') + '\n');
 console.log(out.join('\n'));
 process.exit(failing.length === 0 ? 0 : 1);

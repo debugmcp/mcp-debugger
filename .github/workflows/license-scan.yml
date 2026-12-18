@@ -13,7 +13,8 @@ name: License scan
 #   and manifest, every platform) and from the installed pnpm tree. A pull request only shows
 #   what it changes; this shows the whole set. It runs on every pull request too, and weekly,
 #   because dependency updates that Dependabot merges do not start a push run. It fails for a
-#   runtime dependency whose license is outside the allow list, missing or unreadable, and
+#   runtime dependency unless its license is, as a whole string, on the allow list in both
+#   its own package.json and GitHub's conclusion (the rule is at the top of the script), and
 #   reports the rest.
 # - image: the packages inside the published container image, operating system packages and
 #   bundled debug engines included. Report only.
