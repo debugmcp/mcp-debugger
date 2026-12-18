@@ -126,11 +126,23 @@ npm audit signatures
 
 Each release also attaches the raw sigstore bundle as `multiple.sigstore.json` / `multiple.intoto.jsonl` (the same bundle under both names, covering all release tarballs) for tooling that consumes sigstore bundles directly.
 
+## Dependency licenses
+
+No lawyer reviews the dependencies. A scan does, in `.github/workflows/license-scan.yml`:
+
+- **On every pull request to `main`, dependency review.** GitHub's dependency review action reads the licenses of the dependencies the pull request adds or changes, transitive ones included, and compares them with the allow list in `.github/dependency-review-config.yml` (permissive licenses: MIT, ISC, BSD, Apache-2.0 and a few equivalents). A runtime dependency under a license outside the list, with a license that cannot be read, or with no detectable license fails the check.
+- **On every pull request to `main` and every Monday, a baseline.** It reads everything in the tree, not only what changed: the installed pnpm tree, package by package, and GitHub's dependency graph (every lockfile and manifest, every platform). For an npm dependency that ships at runtime (optional ones included) the rule is strict and reads no expressions: the package needs at least one license observation (the license string in its own `package.json`; the license GitHub concluded for it), and every observation there is must be, as a whole string, an entry of the allow list. One source alone is enough when the other has nothing to say. Anything else turns the job red: another license, an expression such as `MIT OR ISC`, a license field that is not a license string, a package that cannot be read or that carries other packages inside it, any source naming a license off the list, no license known. A scan that cannot be done (GitHub's data or the list of what ships is missing or malformed) fails too. Everything else is reported in the job's summary and an artifact, not judged by that rule: what does not ship, such as a development-only tool under another license, and the Python packages (the PyPI launcher's two dependencies, debugpy and click, and the debugpy installed in the container image), which dependency review checks when a pull request changes them.
+- Dependency review is a required status check on `main`: a pull request cannot merge while it fails, and neither can one of Dependabot's automatic merges. The baseline is not required: it goes red on a finding, for a person to read, and does not block a merge (it compares a pull request's tree with GitHub's data for `main`, which learns a new version only after the merge). Accepting a dependency deliberately means naming it in the config file, with its version and the reason, in a reviewed pull request.
+- The baseline finds an ordinary change that brings in a runtime dependency nobody looked at. It is not a defence against a pull request that changes the scan or its policy; that is what review is for.
+- **Every Monday and on demand**, a third job lists the packages inside the published container image, operating system packages included. It reports; it does not judge.
+
+What the scan cannot see is listed by hand in `scripts/license-scan/bundled-components.json` and printed with each report: the debug engines vendored into the packages (see [Embedded Third-Party Components](#embedded-third-party-components)). The scan reads what packages declare and what GitHub detects; it is not a legal review of this project's own source.
+
 ## Branch Protection
 
 The `main` branch is protected with the following rules:
 
-- Required status checks must pass before merging, on a branch that is up to date with `main`: `Build and Test (ubuntu-latest, 22.x, 3.11)` and `Lint Code`. The other CI jobs (the Windows build, Container Tests, the per-language host lanes, MCP conformance) are asked for by the merge bar in [GOVERNANCE.md](GOVERNANCE.md), not by branch protection
+- Required status checks must pass before merging, on a branch that is up to date with `main`: `Build and Test (ubuntu-latest, 22.x, 3.11)`, `Lint Code` and `Dependency review (licenses of changed dependencies)` (see [Dependency licenses](#dependency-licenses)). The other CI jobs (the Windows build, Container Tests, the per-language host lanes, MCP conformance) are asked for by the merge bar in [GOVERNANCE.md](GOVERNANCE.md), not by branch protection
 - Force pushes are blocked
 - Branch deletion is blocked
 - All changes must go through pull requests

@@ -1,0 +1,168 @@
+name: License scan
+
+# Which licenses the project's dependencies carry.
+#
+# - dependency-review: on a pull request, GitHub's dependency review action checks the
+#   dependencies the pull request adds or changes, transitive ones included, against the allow
+#   list in .github/dependency-review-config.yml. A runtime dependency under any other license
+#   fails the check until a person has looked at it.
+#   A dependency with no detectable license fails it too. It is a REQUIRED check on main
+#   (branch protection): a pull request cannot merge while it fails, and that includes
+#   Dependabot's automatic merges. This is the check that blocks.
+# - baseline: everything currently in the tree, from GitHub's dependency graph (every lockfile
+#   and manifest, every platform) and from the installed pnpm tree. A pull request only shows
+#   what it changes; this shows the whole set. It runs on every pull request too, and weekly,
+#   because dependency updates that Dependabot merges do not start a push run. It goes red for an
+#   npm runtime dependency unless it has at least one license observation (the license string in
+#   its own package.json; GitHub's conclusion for it) and every observation there is, is, as
+#   a whole string, on the allow list (the rule is at the top of the script). It reports the
+#   rest. It is NOT a required check: it judges a pull request's tree against
+#   GitHub's data for the default branch, which only knows a new version after the merge, so
+#   a finding can first appear on main. A red baseline is a finding for a person to read; it
+#   does not block a merge.
+# - image: the packages inside the published container image, operating system packages and
+#   bundled debug engines included. Report only.
+#
+# Its own file, so that a red run here never colours the CI badge (ci.yml).
+
+on:
+  # Every pull request, whatever it touches: the dependency review job is a required check for
+  # merging to main, and a required check has to report on every pull request.
+  pull_request:
+    branches: [ main ]
+    # `edited` as well: a pull request retargeted to main is an edit, and it needs the checks.
+    types: [ opened, synchronize, reopened, edited ]
+  schedule:
+    # Monday 19:00 UTC, after Dependabot's Monday batch has merged.
+    - cron: '0 19 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: license-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-review:
+    name: Dependency review (licenses of changed dependencies)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Review the licenses of added and changed dependencies
+        id: review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
+        with:
+          config-file: './.github/dependency-review-config.yml'
+      - name: Fail on a runtime dependency with no detectable license
+        # The action fails for a license outside the allow list and for one it cannot parse; a
+        # dependency with no license at all it only logs. No license is not a permission.
+        if: always() && steps.review.outputs.invalid-license-changes != ''
+        env:
+          INVALID: ${{ steps.review.outputs.invalid-license-changes }}
+        run: |
+          node -e '
+            const changes = JSON.parse(process.env.INVALID || "{}");
+            const bad = (changes.unlicensed || []).filter((change) => change.scope !== "development");
+            const plain = (value) => String(value).replace(/[%\r\n]/g, " ");
+            for (const change of bad) console.log(`::error::${plain(change.name)}@${plain(change.version)} (${plain(change.manifest)}) declares no license that could be detected`);
+            process.exit(bad.length ? 1 : 0);
+          '
+
+  baseline:
+    name: Baseline (licenses of every dependency in the tree)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.x
+      - name: Install dependencies (no scripts are run)
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: List what ships at runtime
+        # The directories of the runtime dependencies; the scan reads each package's own
+        # package.json. (`pnpm licenses list` is not used: it fails for a dependency that is
+        # installed from a URL.)
+        run: |
+          mkdir -p license-scan
+          pnpm list -r --prod --depth Infinity --json > license-scan/prod-list.json
+      - name: Fetch GitHub's dependency graph for the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Every lockfile and manifest on the default branch, for every platform, with the
+        # license GitHub concluded for each package. The scan needs it: without it a package
+        # would be judged on its own word alone, so the script stops (exit 2) when it is missing.
+        run: |
+          for attempt in 1 2 3; do
+            if gh api "repos/${{ github.repository }}/dependency-graph/sbom" > license-scan/sbom.json; then exit 0; fi
+            rm -f license-scan/sbom.json
+            sleep 20
+          done
+          echo "::error::GitHub's dependency graph could not be fetched; the license scan cannot be done without it."
+          exit 1
+      - name: Scan
+        run: >
+          node scripts/license-scan/baseline.mjs
+          --sbom license-scan/sbom.json
+          --node-modules node_modules
+          --prod-list license-scan/prod-list.json
+          --bundled scripts/license-scan/bundled-components.json
+          --policy .github/dependency-review-config.yml
+          --title "${{ github.repository }} at ${{ github.sha }}"
+          --online ${{ github.event_name != 'pull_request' }}
+          --out license-scan/report
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: license-scan-baseline
+          path: license-scan/
+          retention-days: 90
+
+  image:
+    name: Container image (licenses of what the published image holds)
+    # The published image does not change with a pull request: scheduled and on demand only.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: debugmcp/mcp-debugger:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 22.x
+      - name: List the packages in the image
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        with:
+          image: ${{ env.IMAGE }}
+          format: spdx-json
+          output-file: image.spdx.json
+          upload-artifact: false
+      - name: Summarise
+        run: >
+          node scripts/license-scan/baseline.mjs
+          --image-sbom image.spdx.json
+          --image-name "$IMAGE"
+          --bundled scripts/license-scan/bundled-components.json
+          --policy .github/dependency-review-config.yml
+          --title "$IMAGE"
+          --online false
+          --out license-scan/image
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: license-scan-image
+          path: |
+            license-scan/
+            image.spdx.json
+          retention-days: 90
