@@ -96,6 +96,8 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
 
   const flutterRootValid = (dir: string | undefined): dir is string => !!dir && io.exists(p.join(dir, 'bin', names.flutter));
   const dartSdkValid = (dir: string | undefined): dir is string => !!dir && io.exists(p.join(dir, 'bin', names.dart));
+  /** Names compare without case on Windows only: `BIN` is another directory than `bin` elsewhere. */
+  const fold = (name: string): string => (io.platform === 'win32' ? name.toLowerCase() : name);
   /** Accept either the install root or the executable itself for an env var. */
   const rootFromEnv = (value: string | undefined, exeName: string): string | undefined => {
     if (!value) return undefined;
@@ -105,9 +107,9 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
     while (trimmed.endsWith('/') || trimmed.endsWith('\\')) trimmed = trimmed.slice(0, -1);
     // Only `<root>/bin/<exe>` is the executable. A root whose basename happens to be the
     // executable's name — the canonical `/opt/sdks/flutter`, `/usr/lib/dart` — is the root.
-    const base = p.basename(trimmed).toLowerCase();
-    const parent = p.basename(p.dirname(trimmed)).toLowerCase();
-    if (base === exeName.toLowerCase() && parent === 'bin') return up(p, trimmed, 2);
+    const base = fold(p.basename(trimmed));
+    const parent = fold(p.basename(p.dirname(trimmed)));
+    if (base === fold(exeName) && parent === 'bin') return up(p, trimmed, 2);
     return trimmed;
   };
   /**
@@ -117,12 +119,12 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
    * two directories up and down again would be some other file.
    */
   const rootOfBinEntry = (file: string): string | undefined =>
-    (io.platform === 'win32' ? p.basename(p.dirname(file)).toLowerCase() : p.basename(p.dirname(file))) === 'bin' ? up(p, file, 2) : undefined;
+    fold(p.basename(p.dirname(file))) === 'bin' ? up(p, file, 2) : undefined;
   /** `<root>/bin/cache/dart-sdk/bin/dart` → `<root>` when that root really is a Flutter checkout. */
   const flutterRootOfBundledDart = (dartExe: string): string | undefined => {
     const root = up(p, dartExe, 5);
     const expected = bundledDartExe(root, io.platform, p);
-    return expected.toLowerCase() === dartExe.toLowerCase() && flutterRootValid(root) ? root : undefined;
+    return fold(expected) === fold(dartExe) && flutterRootValid(root) ? root : undefined;
   };
 
   // --- Flutter -----------------------------------------------------------------------------

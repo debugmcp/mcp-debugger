@@ -71,9 +71,7 @@ describe('SessionManager dry run (issue #812)', () => {
     expect(dry).toMatchObject({
       success: true,
       state: SessionState.CREATED,
-      // `python` is a bare name: the launcher hands the fake adapter the program PATH has for it,
-      // or nothing (and the fake's own default) on a machine without one.
-      data: { dryRun: true, command: expect.stringMatching(/(?:^|[\\/])python(?:\.exe)? fake-adapter\.js --port 12345$/i), script: 'test.py' }
+      data: { dryRun: true, command: 'python fake-adapter.js --port 12345', script: 'test.py' }
     });
     expect(dry.data?.message).toMatch(/nothing was started/i);
     expect(proxy().startCalls).toHaveLength(0);

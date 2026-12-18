@@ -162,13 +162,15 @@ const STARTABLE_EXTENSIONS = ['.com', '.exe'] as const;
  */
 export function resolveCommand(command: string, options: PathLookupOptions = {}): string {
   const platform = options.platform ?? process.platform;
-  if (platform !== 'win32' || !isBareCommandName(command)) return command;
+  if (platform !== 'win32' || !isBareCommandName(command, platform)) return command;
   return findProgramOnPath(command, options) ?? `\\\\.\\NUL\\not-on-PATH\\${command}`;
 }
 
 /** A name with no directory in it: something to look up on PATH, never a path to test for existence. */
-export function isBareCommandName(command: string): boolean {
-  return command.length > 0 && !/[\\/]/.test(command) && !/^[A-Za-z]:/.test(command);
+export function isBareCommandName(command: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (command.length === 0) return false;
+  // A backslash and a drive prefix are path syntax on Windows only.
+  return platform === 'win32' ? !/[\\/]/.test(command) && !/^[A-Za-z]:/.test(command) : !command.includes('/');
 }
 
 /**
@@ -180,12 +182,12 @@ export function isBareCommandName(command: string): boolean {
  */
 export function findProgramOnPath(name: string, options: PathLookupOptions = {}): string | undefined {
   const platform = options.platform ?? process.platform;
-  if (!isBareCommandName(name)) return undefined;
+  if (!isBareCommandName(name, platform)) return undefined;
   const given = options.env ?? process.env;
   const env = readEnv(given, 'PATH', platform) === undefined ? { ...given, PATH: readEnv(process.env, 'PATH', platform) } : given;
   if (platform !== 'win32') return findOnPath(name, { ...options, env });
   const isFile = options.isFile ?? defaultIsFile(platform);
-  const names = [...(path.win32.extname(name) ? [name] : []), ...STARTABLE_EXTENSIONS.map((extension) => name + extension)];
+  const names = [...(name.includes('.') ? [name] : []), ...STARTABLE_EXTENSIONS.map((extension) => name + extension)];
   for (const dir of pathDirectories({ ...options, env })) {
     for (const candidate of names) {
       const file = path.win32.join(dir, candidate);

@@ -176,6 +176,17 @@ describe('locateToolchain (win32)', () => {
     expect(t.dartExe).toBeUndefined();
   });
 
+  it('does not fold a directory name in DART_PATH or in a bundled SDK path on a case-sensitive system', () => {
+    const fromEnv = locateToolchain(io({ platform: 'linux', env: { DART_PATH: '/sdk/Bin/dart' }, exists: (p) => p === '/sdk/bin/dart' }));
+    expect(fromEnv.dartExe).toBeUndefined();
+    const bundled = locateToolchain(io({
+      platform: 'linux',
+      which: (name) => (name === 'dart' ? '/sdk/BIN/cache/dart-sdk/bin/dart' : undefined),
+      exists: (p) => p === '/sdk/BIN/cache/dart-sdk/bin/dart' || p === '/sdk/bin/flutter',
+    }));
+    expect(bundled.flutterRoot).toBeUndefined();
+  });
+
   // LOCALAPPDATA with a relative value would make a location under the working directory.
   it('builds no location from a LOCALAPPDATA that is not an absolute path', () => {
     const asked: string[] = [];

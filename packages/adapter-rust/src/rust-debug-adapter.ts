@@ -668,10 +668,7 @@ export class RustDebugAdapter extends EventEmitter implements IDebugAdapter {
   private resolveCodeLLDBExecutableSync(): string | null {
     // Shared candidate walk (issue #265). This file compiles one directory
     // shallower than the resolver, so the package root is one hop up.
-    return resolveCodeLLDBExecutableSyncImpl({
-      platform: this.platform,
-      packageRoot: path.resolve(__dirname, '..')
-    });
+    return resolveCodeLLDBExecutableSyncImpl({ platform: this.platform });
   }
   
   getAdapterModuleName(): string {

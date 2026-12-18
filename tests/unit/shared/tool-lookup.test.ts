@@ -284,6 +284,13 @@ describe('findProgramOnPath', () => {
     expect(findProgramOnPath('java', options)).toBe('C:\\jdk\\bin\\java.exe');
   });
 
+  // A name with a dot in it is tried as it is first, as a program start does (`.hidden`).
+  it('takes the exact file for a name that has a dot in it', () => {
+    const options = { platform: 'win32' as const, env: { PATH: 'C:\\tools' }, isFile: isFile(['c:\\tools\\.hidden', 'c:\\tools\\q.x']) };
+    expect(findProgramOnPath('.hidden', options)).toBe('C:\\tools\\.hidden');
+    expect(findProgramOnPath('q.x', options)).toBe('C:\\tools\\q.x');
+  });
+
   it('is undefined when PATH has no program of that name', () => {
     expect(findProgramOnPath('java', { platform: 'win32', env: { PATH: 'C:\\shims' }, isFile: () => false })).toBeUndefined();
   });
@@ -297,10 +304,18 @@ describe('findProgramOnPath', () => {
 // working directory.
 describe('isBareCommandName', () => {
   it.each(['node', 'python3.12', 'netcoredbg', 'g++'])('%s is a bare name', (name) => {
-    expect(isBareCommandName(name)).toBe(true);
+    expect(isBareCommandName(name, 'win32')).toBe(true);
+    expect(isBareCommandName(name, 'linux')).toBe(true);
   });
-  it.each(['./node', 'bin/node', 'C:\\tools\\node.exe', '/usr/bin/node', '.\\node', 'C:node', ''])('%j is not', (name) => {
-    expect(isBareCommandName(name)).toBe(false);
+  it.each(['./node', 'bin/node', '/usr/bin/node', ''])('%j is not, anywhere', (name) => {
+    expect(isBareCommandName(name, 'win32')).toBe(false);
+    expect(isBareCommandName(name, 'linux')).toBe(false);
+  });
+  // A backslash and a drive prefix are path syntax on Windows; elsewhere they are ordinary
+  // characters of a file name.
+  it.each(['C:\\tools\\node.exe', '.\\node', 'C:node', 'bin\\node'])('%j is a path on Windows and a bare name elsewhere', (name) => {
+    expect(isBareCommandName(name, 'win32')).toBe(false);
+    expect(isBareCommandName(name, 'linux')).toBe(true);
   });
 });
 

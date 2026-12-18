@@ -506,7 +506,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
   }
 
   private resolveCodeLLDBExecutableSync(): string | null {
-    return resolveCodeLLDBExecutableSyncImpl({ platform: this.platform, packageRoot: path.resolve(__dirname, '..') });
+    return resolveCodeLLDBExecutableSyncImpl({ platform: this.platform });
   }
 
   getAdapterModuleName(): string {

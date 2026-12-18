@@ -966,7 +966,8 @@ describe('CobolDebugAdapter', () => {
         '--', CODELLDB, '--liblldb', '/vendor/lldb/lib/liblldb.so'
       ]);
       expect(buildCodeLLDBArgs).toHaveBeenCalledWith(CODELLDB, 4711, 'linux', logger);
-      expect(resolveCodeLLDBExecutableSyncImpl).toHaveBeenCalledWith({ platform: 'linux', packageRoot: PACKAGE_ROOT });
+      // No package root of its own: the engine is looked for in the resolver's package, not above this one.
+      expect(resolveCodeLLDBExecutableSyncImpl).toHaveBeenCalledWith({ platform: 'linux' });
       expect(logger.info).toHaveBeenCalledWith(`[CobolDebugAdapter] Using shim ${SHIM_FIRST_CANDIDATE} over CodeLLDB at ${CODELLDB}`);
     });
 

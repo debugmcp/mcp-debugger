@@ -497,13 +497,10 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
   }
 
   private resolveCodeLLDBExecutableSync(): string | null {
-    // Shared candidate walk (issue #265). This file compiles one directory
-    // shallower than the resolver's package, so pass our own package root —
-    // the monorepo fallbacks land on packages/codelldb-common.
-    return resolveCodeLLDBExecutableSyncImpl({
-      platform: this.platform,
-      packageRoot: path.resolve(__dirname, '..')
-    });
+    // Shared candidate walk (issue #265). The vendored engine is in the resolver's own package
+    // (codelldb-common), which is the root it uses when none is given: nothing above a package
+    // is searched.
+    return resolveCodeLLDBExecutableSyncImpl({ platform: this.platform });
   }
 
   getAdapterModuleName(): string {
