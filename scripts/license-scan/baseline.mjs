@@ -73,6 +73,9 @@ const DEBIAN_NAMES = new Map(Object.entries({
 const SPELLINGS = [[/^Apache(?:[ -]License)?,?[ -]?(?:Version[ -])?2(?:\.0)?$/i, 'Apache-2.0'], [/^MIT[ -]License$/i, 'MIT'], [/^ISC[ -]License$/i, 'ISC']];
 const respell = (expression) => SPELLINGS.find(([pattern]) => pattern.test(expression.trim()))?.[1] ?? expression;
 
+/** A license or exception identifier: letters, digits, `.`, `-`, `+`; not an operator. */
+const isIdentifier = (token) => token !== undefined && /^[A-Za-z0-9][A-Za-z0-9.+-]*$/.test(token) && !['AND', 'OR', 'WITH'].includes(token.toUpperCase());
+
 function tokens(expression) {
   return respell(expression).replace(/\(/g, ' ( ').replace(/\)/g, ' ) ').split(/\s+/).filter(Boolean);
 }
@@ -101,16 +104,17 @@ function evaluate(expression, lenient = false) {
       return inner;
     }
     const token = list[at];
-    if (token === undefined || token === ')' || ['AND', 'OR', 'WITH'].includes(token.toUpperCase())) {
+    if (!isIdentifier(token)) {
       wellFormed = false;
-      return { ok: false, ids: [] };
+      if (token !== undefined && token !== ')') at++;
+      return { ok: false, ids: token === undefined ? [] : [token] };
     }
     at++;
     const id = name(token);
     if (peek() === 'WITH') {
       const exception = list[at + 1];
       at += 2;
-      if (exception === undefined || exception === ')' || ['AND', 'OR', 'WITH'].includes(exception.toUpperCase())) wellFormed = false;
+      if (!isIdentifier(exception)) wellFormed = false;
       return { ok: ALLOW.has(`${id} WITH ${exception}`) || (ALLOW.has(id) && ADDITIVE_EXCEPTIONS.has(exception)), ids: [`${id} WITH ${exception}`] };
     }
     return { ok: ALLOW.has(id), ids: [id] };
@@ -135,11 +139,15 @@ function evaluate(expression, lenient = false) {
     return left;
   }
   const result = or();
+  // Not well formed anywhere means not ok, whichever side of a choice was the broken one.
   if (at < list.length) wellFormed = false;
   return wellFormed ? result : { ok: false, ids: result.ids, malformed: true };
 }
 function classify(expression, lenient = false) {
   const text = (expression ?? '').trim();
+  // A name that says "restricted" is restricted, also when it is not an SPDX id
+  // (`UNLICENSED`, `LicenseRef-Proprietary`): that is read before "unknown".
+  if (RESTRICTED.test(text) && !evaluate(text, lenient).ok) return { kind: 'restricted', ok: false };
   if (UNKNOWN.test(text) && !(lenient && /^LicenseRef-(?![0-9a-f]{32,})/.test(text))) return { kind: 'unknown', ok: false };
   const verdict = evaluate(text, lenient);
   if (verdict.ok) return { kind: 'permissive', ok: true };
@@ -165,7 +173,8 @@ const record = (ecosystem, name, version) => {
 };
 const addInstalled = (name, version, license) => {
   const entry = record('npm', name, version);
-  entry.installed = license || 'NOASSERTION';
+  // `installed` is what the package declares; the empty string means it declares nothing.
+  entry.installed = typeof license === 'string' ? license.trim() : '';
   if (!entry.sources.includes('installed')) entry.sources.push('installed');
 };
 
@@ -230,7 +239,7 @@ for (const [license, entries] of Object.entries(readJson(args.prod)?.error ? {} 
   for (const entry of entries) {
     for (const version of entry.versions ?? [entry.version]) {
       shipped.add(`npm:${entry.name}@${version}`);
-      if (record('npm', entry.name, version).installed === undefined) addInstalled(entry.name, version, license);
+      if (record('npm', entry.name, version).installed === undefined) addInstalled(entry.name, version, license === 'Unknown' ? '' : license);
     }
   }
 }
@@ -296,13 +305,15 @@ const rows = [...packages.entries()].map(([key, entry]) => {
   const own = entry.installed === undefined ? undefined : classify(entry.installed);
   const graph = entry.graph === undefined ? undefined : classify(entry.graph);
   let verdict = own ?? graph ?? { kind: 'unknown', ok: false };
-  let license = entry.installed ?? entry.graph ?? 'NOASSERTION';
+  let license = entry.installed || entry.graph || 'NOASSERTION';
   let conflict = false;
   if (own && graph && own.ok && !graph.ok && COPYLEFT_OR_RESTRICTED.has(graph.kind)) {
     verdict = graph;
     license = `${entry.installed} (declared) / ${entry.graph} (found by GitHub)`;
     conflict = true;
-  } else if (own && !own.ok && own.kind === 'unknown' && graph) {
+  } else if (entry.installed === '' && graph) {
+    // The package declares nothing at all: GitHub's conclusion stands in. A declaration that
+    // is there but is not a license this scan knows is not replaced by it.
     verdict = graph;
     license = entry.graph;
   }

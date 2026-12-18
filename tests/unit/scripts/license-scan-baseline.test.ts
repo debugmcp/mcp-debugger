@@ -180,6 +180,10 @@ describe('baseline license scan', () => {
     'BSD',
     'MIT+',
     '',
+    'ISC OR MIT WITH (',
+    'MIT OR ???',
+    'UNLICENSED',
+    'SEE LICENSE IN TERMS',
   ])('does not pass the expression %j', (license) => {
     const { status, report } = scan({ installed: { [license]: [{ name: 'x', versions: ['1.0.0'] }] }, prod: { [license]: [{ name: 'x', versions: ['1.0.0'] }] } });
     expect(report.flagged).toHaveLength(1);
@@ -218,6 +222,24 @@ describe('baseline license scan', () => {
       prod: { 'GPL-3.0-only': [{ name: 'two', versions: ['1.0.0'] }] },
     });
     expect(status).toBe(1);
+  });
+
+  // GitHub's conclusion stands in only for a package that declares nothing. A declaration that is
+  // there, and is not a license the scan knows, is the answer.
+  it.each([
+    ['LicenseRef-Proprietary', 'ISC', 1],
+    ['SEE LICENSE IN TERMS', 'ISC', 1],
+    ['NONE', 'ISC', 1],
+    ['', 'ISC', 0],
+    ['ISC', 'LicenseRef-Proprietary', 1],
+    ['ISC', 'NOASSERTION', 0],
+  ])('declared %j with GitHub\'s %j exits %i', (declared, graph, expected) => {
+    const { status } = scan({
+      sbom: [sbomPackage('pkg:npm/two@1.0.0', 'two', '1.0.0', graph)],
+      installed: { [declared]: [{ name: 'two', versions: ['1.0.0'] }] },
+      prod: { [declared]: [{ name: 'two', versions: ['1.0.0'] }] },
+    });
+    expect(status).toBe(expected);
   });
 
   it('stops with an error when the policy file gives no allow list it can read', () => {

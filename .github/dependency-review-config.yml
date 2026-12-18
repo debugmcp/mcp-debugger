@@ -16,6 +16,7 @@ license-check: true
 vulnerability-check: false
 fail-on-scopes:
   - runtime
+  - unknown
 comment-summary-in-pr: never
 allow-licenses:
   - MIT

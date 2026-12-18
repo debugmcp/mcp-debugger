@@ -62,7 +62,8 @@ jobs:
           node -e '
             const changes = JSON.parse(process.env.INVALID || "{}");
             const bad = (changes.unlicensed || []).filter((change) => change.scope !== "development");
-            for (const change of bad) console.log(`::error::${change.name}@${change.version} (${change.manifest}) declares no license that could be detected`);
+            const plain = (value) => String(value).replace(/[%\r\n]/g, " ");
+            for (const change of bad) console.log(`::error::${plain(change.name)}@${plain(change.version)} (${plain(change.manifest)}) declares no license that could be detected`);
             process.exit(bad.length ? 1 : 0);
           '
 
