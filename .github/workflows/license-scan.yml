@@ -7,15 +7,18 @@ name: License scan
 #   list in .github/dependency-review-config.yml. A runtime dependency under any other license
 #   fails the check until a person has looked at it.
 #   A dependency with no detectable license fails it too. It is a REQUIRED check on main
-#   (branch protection), and so is the baseline: a pull request cannot merge while either
-#   fails, and that includes Dependabot's automatic merges.
+#   (branch protection): a pull request cannot merge while it fails, and that includes
+#   Dependabot's automatic merges. This is the check that blocks.
 # - baseline: everything currently in the tree, from GitHub's dependency graph (every lockfile
 #   and manifest, every platform) and from the installed pnpm tree. A pull request only shows
 #   what it changes; this shows the whole set. It runs on every pull request too, and weekly,
-#   because dependency updates that Dependabot merges do not start a push run. It fails for a
+#   because dependency updates that Dependabot merges do not start a push run. It goes red for a
 #   runtime dependency unless its license is, as a whole string, on the allow list in both
 #   its own package.json and GitHub's conclusion (the rule is at the top of the script), and
-#   reports the rest.
+#   reports the rest. It is NOT a required check: it judges a pull request's tree against
+#   GitHub's data for the default branch, which only knows a new version after the merge, so
+#   a finding can first appear on main. A red baseline is a finding for a person to read; it
+#   does not block a merge.
 # - image: the packages inside the published container image, operating system packages and
 #   bundled debug engines included. Report only.
 #

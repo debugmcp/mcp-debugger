@@ -310,6 +310,29 @@ describe('baseline license scan: the rule for a runtime dependency', () => {
     expect(report.failing[0].why).toContain('could not be read');
   });
 
+  // A package that carries other packages inside it ships them too, and this scan does not
+  // read them: it goes to a person.
+  it('fails one that has a package in a node_modules directory of its own', () => {
+    const outer = runtimeDeclaring('MIT');
+    const run = () => scan({ packages: [outer], sbom: [github('two', '1.0.0', 'MIT')] });
+    expect(run().status).toBe(0);
+    fs.mkdirSync(path.join(storeDir(outer), 'node_modules', '.bin'), { recursive: true });
+    expect(run().status).toBe(0);
+    fs.mkdirSync(path.join(storeDir(outer), 'node_modules', 'inner'), { recursive: true });
+    fs.writeFileSync(path.join(storeDir(outer), 'node_modules', 'inner', 'package.json'), JSON.stringify({ name: 'inner', version: '1.0.0', license: 'GPL-3.0-only' }));
+    const nested = run();
+    expect(nested.status).toBe(1);
+    expect(nested.report.failing[0].why).toContain('inside it');
+  });
+
+  it.each([['bundledDependencies', ['inner']], ['bundleDependencies', ['inner']], ['bundledDependencies', true]])('fails one that lists %s %j', (key, value) => {
+    expect(scan({ packages: [runtimeDeclaring('MIT', { manifest: { [key]: value } })] }).status).toBe(1);
+  });
+
+  it.each([['bundledDependencies', []], ['bundleDependencies', false]])('passes one that lists %s %j', (key, value) => {
+    expect(scan({ packages: [runtimeDeclaring('MIT', { manifest: { [key]: value } })] }).status).toBe(0);
+  });
+
   it('says in the report which dependency failed and why', () => {
     const { text, report } = scan({ packages: [runtimeDeclaring('MIT')], sbom: [github('two', '1.0.0', 'GPL-3.0-only')] });
     expect(report.failing).toMatchObject([{ name: 'two', version: '1.0.0', kind: 'copyleft (strong)', runtime: true }]);
@@ -358,6 +381,25 @@ describe('baseline license scan: the policy file', () => {
     expect(stderr).toContain('allow-dependencies-licenses');
   });
 
+  // The reader knows one form of list: `- token` lines. Anything else in a list it reads stops
+  // the scan, so that it never reads less, or more, than the file says.
+  it.each([
+    ['an entry continued on the next line', 'allow-licenses:\n  - MIT\n    OR GPL-3.0-only\n'],
+    ['a quoted entry', "allow-licenses:\n  - 'MIT'\n"],
+    ['an unterminated quote', "allow-licenses:\n  - MIT\nallow-dependencies-licenses:\n  - 'pkg:npm/two\n"],
+    ['an entry with a space in it', 'allow-licenses:\n  - MIT OR ISC\n'],
+    ['a nested list', 'allow-licenses:\n  - MIT\n  -\n    - ISC\n'],
+    ['the key twice', 'allow-licenses:\n  - MIT\nallow-licenses:\n  - ISC\n'],
+  ])('stops with an error for a policy file with %s', (_what, policyText) => {
+    const { status, stderr } = scan({ policyText, packages: [runtimeDeclaring('MIT')] });
+    expect(status).toBe(2);
+    expect(stderr).toContain('policy');
+  });
+
+  it('stops with an error when there is no policy file', () => {
+    expect(scan({ policy: path.join(dir, 'absent.yml'), packages: [runtimeDeclaring('MIT')] }).status).toBe(2);
+  });
+
   it('reads a by-name entry that has a comment after it', () => {
     const policyText = `${MIT_ONLY}allow-dependencies-licenses:\n  - pkg:npm/two@1.0.0  # accepted, see above\n`;
     expect(scan({ policyText, packages: [runtimeDeclaring('GPL-3.0-only')] }).status).toBe(0);
@@ -369,6 +411,8 @@ describe('baseline license scan: a scan that cannot be done is not a clean scan'
     ['a dependency that is a string', [{ name: 'root', dependencies: { two: '1.0.0' } }]],
     ['a dependency that is null', [{ name: 'root', dependencies: { two: null } }]],
     ['a dependency without a path', [{ name: 'root', dependencies: { two: { version: '1.0.0' } } }]],
+    ['a dependency with a blank path', [{ name: 'root', dependencies: { two: { version: '1.0.0', path: '   ' } } }]],
+    ['a dependency with a relative path', [{ name: 'root', dependencies: { two: { version: '1.0.0', path: 'two' } } }]],
     ['a nested dependency without a path', [{ name: 'root', dependencies: { one: { version: '1.0.0', path: '/x/node_modules/one', dependencies: { two: { version: '1.0.0' } } } } }]],
     ['dependencies that are a list', [{ name: 'root', dependencies: [{ version: '1.0.0', path: '/x/node_modules/two' }] }]],
     ['optionalDependencies that are a string', [{ name: 'root', optionalDependencies: 'two' }]],
@@ -385,6 +429,7 @@ describe('baseline license scan: a scan that cannot be done is not a clean scan'
     ['no package list', { sbom: { name: 'example' } }],
     ['a package list that is not a list', { sbom: { packages: {} } }],
     ['a package that is not an object', { sbom: { packages: ['two'] } }],
+    ['package references that are not a list', { sbom: { packages: [{ name: 'two', versionInfo: '1.0.0', licenseConcluded: 'GPL-3.0-only', externalRefs: { referenceType: 'purl', referenceLocator: 'pkg:npm/two@1.0.0' } }] } }],
     ['a conclusion that is not a string', { sbom: { packages: [{ name: 'two', versionInfo: '1.0.0', licenseConcluded: { id: 'MIT' }, externalRefs: [{ referenceType: 'purl', referenceLocator: 'pkg:npm/two@1.0.0' }] }] } }],
     ['a declared license that is not a string', { sbom: { packages: [{ name: 'two', versionInfo: '1.0.0', licenseDeclared: ['GPL-3.0-only'], externalRefs: [{ referenceType: 'purl', referenceLocator: 'pkg:npm/two@1.0.0' }] }] } }],
   ])('stops with an error when GitHub\'s data has %s', (_what, sbomFile) => {

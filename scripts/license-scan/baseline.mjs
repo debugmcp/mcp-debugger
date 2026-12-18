@@ -21,25 +21,35 @@
  *
  * THE RULE, for a dependency that ships at runtime (a name and version). It passes when
  *   - the policy file names it under allow-dependencies-licenses (a person accepted it), or
- *   - it has at least one license observation, nothing about it is unreadable, and every
- *     observation is, as a whole string, an entry of allow-licenses. The observations are the
- *     `license` string of every installed copy of that name and version, and every
- *     `licenseConcluded` and `licenseDeclared` GitHub has for it (NOASSERTION is no
- *     observation). Observations accumulate: none replaces another.
- * Anything else fails: an expression (also one made of allowed licenses), another spelling,
- * a license field that is there and is not a license string, the old `licenses` field, a
- * package.json that cannot be read, any source naming something off the list, no license
+ *   - it has at least one license observation, nothing about an installed copy of it is
+ *     unreadable, it carries no other package inside it, and every observation is, as a whole
+ *     string, an entry of allow-licenses. The observations are the `license` string of every
+ *     installed copy of that name and version, and every `licenseConcluded` and
+ *     `licenseDeclared` GitHub has for it (NOASSERTION is no observation). Observations
+ *     accumulate: none replaces another.
+ * Anything else fails and goes to a person: an expression (also one made of allowed
+ * licenses), another spelling, a license field that is there and is not a license string,
+ * the old `licenses` field, a package.json that cannot be read, bundled dependencies or a
+ * node_modules directory of its own, any source naming something off the list, no license
  * known. Nothing is parsed on the way to a pass.
  *
  * What ships: every entry under `dependencies` and `optionalDependencies`, at any depth and
  * at every occurrence, of the pnpm list. A workspace project (a directory outside
  * node_modules) is this repository's own code: it is followed, not counted.
  *
- * Everything that does not ship is reported, not failed. For those lines only, expressions
- * are read (`A OR B`), to say what kind of license each is.
+ * Everything that does not ship is reported, not failed. For those lines, and for the "kind"
+ * column of the report, expressions are read (`A OR B`), to say what kind of license each is.
  *
- * A scan that cannot be done is not a clean scan: an input that is missing or not of the
- * expected shape stops it with exit 2.
+ * WHAT THIS IS FOR, AND WHAT IT IS NOT. It finds an ordinary change that brings in a runtime
+ * dependency nobody looked at: a new package, an update, a platform package, a license that
+ * changed. Its inputs are what `pnpm list` and GitHub's SBOM endpoint print, the packages as
+ * published, and a policy file a maintainer edits. It stops (exit 2) for the input problems
+ * listed here: no policy file or allow list, a list in the policy file that is not plain
+ * `- token` lines, a by-name entry of another form; no SBOM, or one whose package list,
+ * references or license fields are not of the expected type; no installed tree; no pnpm
+ * list, or one with a dependency that has no absolute directory. It is not a defence against
+ * someone who writes its inputs by hand, or against a pull request that changes this script
+ * or the policy: a pull request runs its own copy of both, and that is what review is for.
  *
  * Exit code: 0 clean, 1 a runtime dependency fails the rule, 2 the scan could not be done.
  */
@@ -58,20 +68,34 @@ const cannotScan = (message) => {
 const dependencyScan = !args['image-sbom'];
 
 // ---------- policy ----------
+/**
+ * The items of one list of the policy file. The reader knows one form: the key alone on a
+ * line, then `- token` lines (a token has no space and no quote), blank lines and comments,
+ * up to the next key. Anything else inside the list stops the scan, so that this never reads
+ * less, or more, than the file says.
+ */
 function listUnder(yaml, key) {
   const lines = yaml.split(/\r?\n/);
-  const start = lines.findIndex((line) => line.trim() === `${key}:`);
-  if (start < 0) return [];
+  const starts = lines.flatMap((line, index) => (line.replace(/\s+#.*$/, '').trimEnd() === `${key}:` ? [index] : []));
+  if (starts.length > 1) cannotScan(`The policy file ${args.policy} has the key ${key} more than once.`);
+  if (starts.length === 0) return [];
   const out = [];
-  for (const line of lines.slice(start + 1)) {
+  for (const line of lines.slice(starts[0] + 1)) {
+    if (/^\s*(?:#.*)?$/.test(line)) continue;
+    if (/^\S/.test(line)) break;
     // A comment starts at a `#` that has a space before it.
-    const item = /^\s+-\s+(.+?)(?:\s+#.*)?\s*$/.exec(line);
-    if (item) out.push(item[1].replace(/^['"]|['"]$/g, ''));
-    else if (line.trim() !== '' && !line.trim().startsWith('#')) break;
+    const item = /^\s+-\s+([^\s'"#][^\s'"]*)(?:\s+#.*)?\s*$/.exec(line);
+    if (!item) cannotScan(`The policy file ${args.policy} has a line under ${key} that is not of the form "- <item>": ${line.trim()}`);
+    out.push(item[1]);
   }
   return out;
 }
-const policyText = fs.readFileSync(args.policy, 'utf8');
+let policyText;
+try {
+  policyText = fs.readFileSync(args.policy, 'utf8');
+} catch {
+  cannotScan(`The policy file could not be read from --policy ${args.policy}.`);
+}
 const ALLOW = new Set(listUnder(policyText, 'allow-licenses'));
 // The reader takes one `- item` per line under the key. A list it cannot read must not turn
 // into "nothing is allowed" or, worse, be mistaken for a clean result.
@@ -201,16 +225,17 @@ function classify(expression, lenient = false) {
 
 // ---------- gather ----------
 /**
- * name@version -> { ecosystem, name, version, key, sources, observations, problems, copies }.
+ * name@version -> { ecosystem, name, version, key, sources, observations, problems, carries, copies }.
  *   observations  [where it was read, the license string], every one that was met
  *   problems      what could not be read about an installed copy
+ *   carries       other packages an installed copy has inside it, which this scan does not read
  *   copies        how many installed copies were read
  * Everything accumulates. Nothing met later replaces something met earlier.
  */
 const packages = new Map();
 const record = (ecosystem, name, version, source) => {
   const key = `${ecosystem}:${name}@${version}`;
-  if (!packages.has(key)) packages.set(key, { ecosystem, name, version, key, sources: [], observations: [], problems: [], copies: 0 });
+  if (!packages.has(key)) packages.set(key, { ecosystem, name, version, key, sources: [], observations: [], problems: [], carries: [], copies: 0 });
   const entry = packages.get(key);
   if (source && !entry.sources.includes(source)) entry.sources.push(source);
   return entry;
@@ -234,14 +259,14 @@ if (dependencyScan) {
     sbom = undefined;
   }
   const stringOrAbsent = (value) => value === undefined || value === null || typeof value === 'string';
-  if (!isObject(sbom) || !Array.isArray(sbom.packages) || !sbom.packages.every((entry) => isObject(entry) && stringOrAbsent(entry.licenseConcluded) && stringOrAbsent(entry.licenseDeclared))) {
+  const wellFormed = (entry) => isObject(entry) && stringOrAbsent(entry.licenseConcluded) && stringOrAbsent(entry.licenseDeclared) && (entry.externalRefs === undefined || (Array.isArray(entry.externalRefs) && entry.externalRefs.every(isObject)));
+  if (!isObject(sbom) || !Array.isArray(sbom.packages) || !sbom.packages.every(wellFormed)) {
     // Without it a package is judged on its own word alone, and what GitHub found in it is lost.
     cannotScan(`GitHub's dependency graph could not be read from --sbom ${args.sbom} (the SPDX JSON that "gh api repos/<owner>/<repo>/dependency-graph/sbom" prints).`);
   }
   repositoryName = typeof sbom.name === 'string' ? sbom.name : undefined;
   for (const entry of sbom.packages) {
-    const refs = Array.isArray(entry.externalRefs) ? entry.externalRefs : [];
-    const purl = String(refs.find((ref) => ref?.referenceType === 'purl')?.referenceLocator ?? '');
+    const purl = String((entry.externalRefs ?? []).find((ref) => ref.referenceType === 'purl')?.referenceLocator ?? '');
     const ecosystem = /^pkg:([^/]+)\//.exec(purl)?.[1];
     if (!ecosystem || ecosystem === 'github') continue; // the repository itself
     const known = record(ecosystem, String(entry.name ?? '').replace(/^[a-z]+:/, ''), String(entry.versionInfo ?? ''), 'dependency graph');
@@ -261,9 +286,19 @@ const readManifest = (dir) => {
 };
 const isNamed = (manifest) => typeof manifest?.name === 'string' && manifest.name !== '' && typeof manifest.version === 'string' && manifest.version !== '';
 /** What one installed copy says. "Says nothing" means the field is not there. */
-const declare = (entry, manifest) => {
+const declare = (entry, manifest, dir) => {
   entry.copies++;
   if (manifest === undefined) return problem(entry, 'its package.json could not be read');
+  const bundled = manifest.bundledDependencies ?? manifest.bundleDependencies;
+  if (Array.isArray(bundled) ? bundled.length > 0 : Boolean(bundled)) entry.carries.push('bundled dependencies');
+  // pnpm puts a package's dependencies beside it; only command shims (.bin) go inside.
+  let inside = [];
+  try {
+    inside = fs.readdirSync(path.join(dir, 'node_modules')).filter((name) => !name.startsWith('.'));
+  } catch {
+    inside = [];
+  }
+  if (inside.length > 0) entry.carries.push(`a node_modules directory of its own (${inside.slice(0, 3).join(', ')})`);
   if ('licenses' in manifest) problem(entry, 'its package.json has the old `licenses` field, which is not a license string');
   if (!('license' in manifest)) return undefined;
   const value = manifest.license;
@@ -298,7 +333,7 @@ if (dependencyScan) {
         // One that cannot be named is met again below, by its directory, if it ships.
         if (!isNamed(manifest)) continue;
         const entry = record('npm', manifest.name, manifest.version, 'installed');
-        declare(entry, manifest);
+        declare(entry, manifest, dir);
         readDirectories.set(realPath(dir), entry.key);
         walked++;
       }
@@ -322,7 +357,7 @@ const visit = (node, where) => {
     if (node[group] === undefined) continue;
     if (!isObject(node[group])) badList(`${group} of ${where} is not an object`);
     for (const [alias, child] of Object.entries(node[group])) {
-      if (!isObject(child) || typeof child.path !== 'string' || child.path === '') badList(`${alias}, under ${where}, has no directory`);
+      if (!isObject(child) || typeof child.path !== 'string' || !path.isAbsolute(child.path)) badList(`${alias}, under ${where}, has no absolute directory`);
       const dir = child.path;
       if (!isWorkspaceProject(dir)) {
         const real = fs.existsSync(dir) ? realPath(dir) : undefined;
@@ -330,7 +365,7 @@ const visit = (node, where) => {
           const manifest = readManifest(dir);
           const named = isNamed(manifest);
           const entry = record('npm', named ? manifest.name : String(child.from ?? alias), named ? manifest.version : String(child.version ?? ''), 'installed');
-          declare(entry, named ? manifest : undefined);
+          declare(entry, named ? manifest : undefined, dir);
           readDirectories.set(real, entry.key);
         }
         // Not on disk (an optional package of another platform): it is known by the name and
@@ -389,6 +424,7 @@ if (args.online !== 'false') {
 /** THE RULE (see the top of this file). No parsing: a string is on the allow list or it is not. */
 function passesTheRule(entry) {
   if (entry.problems.length > 0) return { ok: false, why: entry.problems.join('; ') };
+  if (entry.carries.length > 0) return { ok: false, why: `it has other packages inside it, which this scan does not read: ${[...new Set(entry.carries)].join('; ')}` };
   if (entry.observations.length === 0) return { ok: false, why: entry.copies === 0 ? 'it is not installed on this machine and GitHub knows no license for it' : 'it declares no license and GitHub knows none for it' };
   const off = entry.observations.filter(([, value]) => !ALLOW.has(value));
   return off.length === 0 ? { ok: true } : { ok: false, why: off.map(([where, value]) => `${where} \`${value}\``).join('; ') };
