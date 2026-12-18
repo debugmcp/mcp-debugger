@@ -1,0 +1,132 @@
+/**
+ * Tripwires for places nobody named.
+ *
+ * What the server runs comes from a path the user named (the launch configuration, the
+ * adapter's variable, a directory on PATH), from the installation, or from a fixed install
+ * location that ordinary accounts cannot write by default; the project it runs it in is found
+ * by walking up only as far as other accounts cannot add names. Three shapes break that, and
+ * each is searched for in the shipped sources:
+ *
+ * 1. A folder at the root of a Windows drive (`C:\msys64`): any account may create one, and
+ *    one an installer made is open to every account unless the installer closed it.
+ * 2. The `which` package and `where.exe`: both answer with a file in the working directory
+ *    before they read PATH on Windows. `findOnPath`/`whichOnPath` in
+ *    packages/shared/src/utils/tool-lookup.ts read PATH and nothing else.
+ * 3. A hand-written walk up the directory tree: `discoveryDirectories` in
+ *    packages/shared/src/utils/discovery-walk.ts ends below a shared drop such as /tmp.
+ *
+ * Scope, as in temp-paths.test.ts: src and each package's src. Every occurrence is recorded
+ * with why it is allowed; a new one fails until someone has looked at it and written that
+ * down, and a recorded one that is gone fails too. The check sees text, not behaviour: a path
+ * that arrives from elsewhere (an option, another tool's default) is not seen.
+ */
+import { describe, expect, it } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
+
+function sourceFiles(): string[] {
+  const roots = [path.join(ROOT, 'src')];
+  for (const name of fs.readdirSync(path.join(ROOT, 'packages'))) {
+    roots.push(path.join(ROOT, 'packages', name, 'src'));
+  }
+  const out: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && entry.name !== 'dist' && entry.name !== 'vendor') walk(full);
+      } else if (/\.(ts|js|mjs|cjs)$/.test(entry.name) && !/\.(test|spec)\.ts$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+        out.push(full);
+      }
+    }
+  };
+  for (const root of roots) {
+    if (fs.existsSync(root)) walk(root);
+  }
+  return out;
+}
+
+const relative = (file: string): string => path.relative(ROOT, file).replace(/\\/g, '/');
+
+interface Recorded { file: string; line: string; reason: string }
+
+function compare(found: { file: string; line: string }[], allowed: Recorded[]): { unrecorded: string[]; gone: string[] } {
+  const key = (entry: { file: string; line: string }): string => `${entry.file}: ${entry.line}`;
+  const foundKeys = new Set(found.map(key));
+  const allowedKeys = new Set(allowed.map(key));
+  return {
+    unrecorded: [...foundKeys].filter((entry) => !allowedKeys.has(entry)).sort(),
+    gone: [...allowedKeys].filter((entry) => !foundKeys.has(entry)).sort(),
+  };
+}
+
+const FILES = sourceFiles();
+const linesOf = (file: string): string[] => fs.readFileSync(file, 'utf8').split(/\r?\n/);
+const isComment = (line: string): boolean => /^\s*(\*|\/\/|\/\*)/.test(line);
+
+describe('places nobody named', () => {
+  it('scans the shipped sources', () => {
+    expect(FILES.length).toBeGreaterThan(200);
+    expect(FILES.map(relative)).toContain('packages/shared/src/utils/tool-lookup.ts');
+  });
+
+  // A quoted path that starts at a drive's root and is not under Program Files, Users or Windows.
+  it('names no folder at the root of a Windows drive outside the table that only mentions them', () => {
+    const DRIVE_ROOT = /['"`][A-Za-z]:(?:\\\\|\/)(?!Program Files|Users(?:\\\\|\/)|Windows(?:\\\\|\/))[^'"`]/;
+    const MENTION_ONLY = 'packages/shared/src/utils/tool-lookup.ts';
+    const allowed: Recorded[] = [];
+    const found: { file: string; line: string }[] = [];
+    for (const file of FILES) {
+      if (relative(file) === MENTION_ONLY) continue;
+      for (const line of linesOf(file)) {
+        if (!isComment(line) && DRIVE_ROOT.test(line)) found.push({ file: relative(file), line });
+      }
+    }
+    expect(compare(found, allowed)).toEqual({ unrecorded: [], gone: [] });
+    // The table itself is read by one function, which builds a message and returns no path to run.
+    const table = fs.readFileSync(path.join(ROOT, MENTION_ONLY), 'utf8');
+    expect(table.match(/DRIVE_ROOT_INSTALLS/g)).toHaveLength(2);
+  });
+
+  it('resolves no tool through the `which` package or `where.exe`', () => {
+    const FINDER = /from ['"]which['"]|require\(['"]which['"]\)|['"`]where(?:\.exe)?['"`]|['"`]which['"`]|command -v/;
+    const allowed: Recorded[] = [
+      {
+        file: 'packages/adapter-dotnet/src/utils/dotnet-utils.ts',
+        line: "      ['process', 'where', `ProcessId=${pid}`, 'get', 'ExecutablePath', '/VALUE'],",
+        reason: "An argument to wmic (its query word), not the where.exe finder.",
+      },
+    ];
+    const found: { file: string; line: string }[] = [];
+    for (const file of FILES) {
+      for (const line of linesOf(file)) {
+        if (!isComment(line) && FINDER.test(line)) found.push({ file: relative(file), line });
+      }
+    }
+    expect(compare(found, allowed)).toEqual({ unrecorded: [], gone: [] });
+  });
+
+  // `parent = path.dirname(dir)` compared with `dir`, or a stop at `path.parse(...).root`.
+  it('walks up the directory tree only through discoveryDirectories, or where recorded', () => {
+    const CLIMB = /(\w+)\s*=\s*(?:\w+\.)?dirname\(\s*(\w+)\s*\)[\s\S]{0,300}?\b(?:\1\s*[!=]==\s*\2|\2\s*[!=]==\s*\1)\b/;
+    const TO_ROOT = /parse\([^)]*\)\.root/;
+    const allowed: { file: string; reason: string }[] = [
+      {
+        file: 'packages/shared/src/utils/discovery-walk.ts',
+        reason: 'The one walk every project search goes through.',
+      },
+    ];
+    const found = FILES.filter((file) => {
+      const text = fs.readFileSync(file, 'utf8');
+      return CLIMB.test(text) || TO_ROOT.test(text);
+    }).map(relative);
+    const allowedFiles = allowed.map((entry) => entry.file);
+    expect({
+      unrecorded: found.filter((file) => !allowedFiles.includes(file)).sort(),
+      gone: allowedFiles.filter((file) => !found.includes(file)).sort(),
+    }).toEqual({ unrecorded: [], gone: [] });
+  });
+});

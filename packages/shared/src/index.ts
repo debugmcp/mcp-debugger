@@ -309,6 +309,12 @@ export {
   stemForDerivedName
 } from './utils/private-dir.js';
 export type { OwnershipOptions, OwnDirectoryChain, PrivateState, PrivateStateDirOptions } from './utils/private-dir.js';
+
+// Places nobody named: PATH read without the working directory, fixed install locations, upward project discovery
+export { findOnPath, findAllOnPath, pathDirectories, whichOnPath, whichOnPathSync, knownDir, unusedInstallHint } from './utils/tool-lookup.js';
+export type { PathLookupOptions, KnownDirOptions, UnusedInstallHintOptions } from './utils/tool-lookup.js';
+export { discoveryDirectories, isSharedDrop } from './utils/discovery-walk.js';
+export type { DiscoveryOptions } from './utils/discovery-walk.js';
 // Doctor-row helpers for IAdapterFactory.describeToolchain (issue #435).
 export { toolchainComponent, normalizeToolchainDescription, probeWithinBudget } from './utils/toolchain-description.js';
 // The shared toolchain version probe for validate() (issue #969).

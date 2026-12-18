@@ -1,0 +1,192 @@
+/**
+ * Where a tool is looked for when nobody gave its path: in the directories PATH names, and in
+ * fixed install locations that ordinary accounts cannot write. Never the working directory,
+ * which is what the `which` package and `where.exe` try first on Windows, and what a relative
+ * or empty PATH entry means.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { findAllOnPath, findOnPath, knownDir, pathDirectories, unusedInstallHint, whichOnPath, whichOnPathSync } from '@debugmcp/shared';
+
+const win = process.platform === 'win32';
+const exe = (name: string): string => (win ? `${name}.exe` : name);
+/** Windows gives the extension as PATHEXT spells it (`.EXE`); the file is the same one. */
+const spelled = (file: string | undefined): string | undefined => (win ? file?.toLowerCase() : file);
+
+let tmp: string;
+let cwd: string;
+beforeEach(() => {
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-tool-lookup-')));
+  cwd = process.cwd();
+});
+afterEach(() => {
+  process.chdir(cwd);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const place = (dir: string, name: string): string => {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, '');
+  fs.chmodSync(file, 0o755);
+  return file;
+};
+
+describe('findOnPath', () => {
+  it('finds a tool in a directory PATH names', () => {
+    const bin = path.join(tmp, 'bin');
+    const tool = place(bin, exe('sometool'));
+    expect(spelled(findOnPath('sometool', { env: { PATH: bin } }))).toBe(spelled(tool));
+  });
+
+  it('takes the first directory that has it, in PATH order', () => {
+    const first = place(path.join(tmp, 'a'), exe('sometool'));
+    place(path.join(tmp, 'b'), exe('sometool'));
+    const env = { PATH: [path.join(tmp, 'a'), path.join(tmp, 'b')].join(path.delimiter) };
+    expect(spelled(findOnPath('sometool', { env }))).toBe(spelled(first));
+    expect(findAllOnPath('sometool', { env }).map(spelled)).toEqual([first, path.join(tmp, 'b', exe('sometool'))].map(spelled));
+  });
+
+  // The measured defect: `which` and `where.exe` answer with a file in the working directory
+  // before they read PATH.
+  it('does not find a tool that is only in the working directory', () => {
+    place(tmp, exe('sometool'));
+    process.chdir(tmp);
+    expect(findOnPath('sometool', { env: { PATH: path.join(tmp, 'elsewhere') } })).toBeUndefined();
+  });
+
+  // An empty PATH entry means the working directory to a POSIX shell, and so does `.`.
+  it.each([
+    ['an empty entry', (other: string) => `${path.delimiter}${other}`],
+    ['a trailing separator', (other: string) => `${other}${path.delimiter}`],
+    ['a dot', (other: string) => `.${path.delimiter}${other}`],
+    ['a relative directory', (other: string) => `bin${path.delimiter}${other}`],
+  ])('does not read %s in PATH as the working directory', (_label, build) => {
+    place(tmp, exe('sometool'));
+    place(path.join(tmp, 'bin'), exe('sometool'));
+    process.chdir(tmp);
+    const env = { PATH: build(path.join(tmp, 'elsewhere')) };
+    expect(findOnPath('sometool', { env })).toBeUndefined();
+    expect(pathDirectories({ env })).toEqual([path.join(tmp, 'elsewhere')]);
+  });
+
+  it('is not a lookup for a name that has a directory in it', () => {
+    const bin = path.join(tmp, 'bin');
+    place(path.join(bin, 'sub'), exe('sometool'));
+    expect(findOnPath(path.join('sub', exe('sometool')), { env: { PATH: bin } })).toBeUndefined();
+    expect(findOnPath(path.join(bin, 'sub', exe('sometool')), { env: { PATH: bin } })).toBeUndefined();
+  });
+
+  it('does not take a directory for a tool', () => {
+    fs.mkdirSync(path.join(tmp, 'bin', exe('sometool')), { recursive: true });
+    expect(findOnPath('sometool', { env: { PATH: path.join(tmp, 'bin') } })).toBeUndefined();
+  });
+
+  it('answers undefined without a PATH', () => {
+    expect(findOnPath('sometool', { env: {} })).toBeUndefined();
+  });
+
+  describe('on Windows', () => {
+    const isFile = (existing: string[]) => (candidate: string): boolean => existing.includes(candidate.toLowerCase());
+    const win32 = { platform: 'win32' as const };
+
+    it('tries the extensions PATHEXT names, in that order', () => {
+      const options = { ...win32, env: { PATH: 'C:\\tools', PATHEXT: '.COM;.EXE;.BAT;.CMD' }, isFile: isFile(['c:\\tools\\rdbg.bat', 'c:\\tools\\rdbg.cmd']) };
+      expect(findOnPath('rdbg', options)).toBe('C:\\tools\\rdbg.BAT');
+    });
+
+    it('does not take a file without one of those extensions for a bare name', () => {
+      const options = { ...win32, env: { PATH: 'C:\\tools', PATHEXT: '.COM;.EXE' }, isFile: isFile(['c:\\tools\\rdbg']) };
+      expect(findOnPath('rdbg', options)).toBeUndefined();
+    });
+
+    it('takes a name that already carries an extension as it is', () => {
+      const options = { ...win32, env: { PATH: 'C:\\tools', PATHEXT: '.COM;.EXE' }, isFile: isFile(['c:\\tools\\python.exe']) };
+      expect(findOnPath('python.exe', options)).toBe('C:\\tools\\python.exe');
+    });
+
+    it('reads the variable whatever its case, as a copied environment has it', () => {
+      const options = { ...win32, env: { Path: 'C:\\tools' }, isFile: isFile(['c:\\tools\\go.exe']) };
+      expect(findOnPath('go', options)).toBe('C:\\tools\\go.EXE');
+    });
+
+    it('accepts a quoted entry and skips one that is not absolute', () => {
+      const options = { ...win32, env: { PATH: '"C:\\Program Files\\Go\\bin";tools;\\tools;C:tools;' } };
+      expect(pathDirectories(options)).toEqual(['C:\\Program Files\\Go\\bin']);
+    });
+
+    it('accepts a network share', () => {
+      expect(pathDirectories({ ...win32, env: { PATH: '\\\\server\\share\\bin' } })).toEqual(['\\\\server\\share\\bin']);
+    });
+  });
+});
+
+// The adapters called the `which` package; this has its call shape and not its first look.
+describe('whichOnPath', () => {
+  it('answers like findOnPath for a bare name, and rejects when there is nothing', async () => {
+    const bin = path.join(tmp, 'bin');
+    const tool = place(bin, exe('sometool'));
+    expect(spelled(await whichOnPath('sometool', { env: { PATH: bin } }))).toBe(spelled(tool));
+    expect((await whichOnPath('sometool', { env: { PATH: bin }, all: true })).map(spelled)).toEqual([spelled(tool)]);
+    await expect(whichOnPath('othertool', { env: { PATH: bin } })).rejects.toThrow('not found: othertool');
+    expect(whichOnPathSync('othertool', { env: { PATH: bin } })).toBeUndefined();
+  });
+
+  it('does not find a bare name in the working directory', async () => {
+    place(tmp, exe('sometool'));
+    process.chdir(tmp);
+    await expect(whichOnPath('sometool', { env: { PATH: path.join(tmp, 'elsewhere') } })).rejects.toThrow('not found');
+    await expect(whichOnPath(exe('sometool'), { env: { PATH: path.join(tmp, 'elsewhere') } })).rejects.toThrow('not found');
+    expect(whichOnPathSync('sometool', { env: { PATH: '' } })).toBeUndefined();
+  });
+
+  it('answers a path the caller gave as it is, when that file exists', async () => {
+    const tool = place(path.join(tmp, 'opt'), exe('sometool'));
+    expect(await whichOnPath(tool, { env: { PATH: '' } })).toBe(tool);
+    await expect(whichOnPath(path.join(tmp, 'opt', 'missing'), { env: { PATH: '' } })).rejects.toThrow('not found');
+  });
+});
+
+// A fixed location is built from the home directory or LOCALAPPDATA. With that variable unset,
+// `path.join('', 'go', 'bin')` is a relative path: a lookup under the working directory.
+describe('knownDir', () => {
+  it('joins onto an absolute base', () => {
+    expect(knownDir(tmp, 'go', 'bin')).toEqual([path.join(tmp, 'go', 'bin')]);
+  });
+
+  it.each([undefined, '', 'relative', '.', 'undefined'])('gives nothing for the base %j', (base) => {
+    expect(knownDir(base, 'go', 'bin')).toEqual([]);
+  });
+
+  it('judges the base by the platform asked about', () => {
+    expect(knownDir('C:\\Users\\someone', 'go', 'bin', { platform: 'win32' })).toEqual(['C:\\Users\\someone\\go\\bin']);
+    expect(knownDir('/home/someone', 'go', 'bin', { platform: 'linux' })).toEqual(['/home/someone/go/bin']);
+    expect(knownDir('C:\\Users\\someone', 'go', { platform: 'linux' })).toEqual([]);
+    // Rooted on the current drive, whichever that is: not a place anybody named.
+    expect(knownDir('\\Users\\someone', 'go', { platform: 'win32' })).toEqual([]);
+  });
+});
+
+// Folders at the root of a Windows drive are not searched: any account may create one, and one
+// an installer made there is open to every account unless the installer closed it. When a tool
+// is missing and one of them holds it, the message says so and how to name it.
+describe('unusedInstallHint', () => {
+  const exists = (existing: string[]) => (candidate: string): boolean => existing.includes(candidate.toLowerCase());
+
+  it('names the file that is there and the way to use it', () => {
+    const hint = unusedInstallHint('cobc', { platform: 'win32', variable: 'COBC_PATH', exists: exists(['c:\\msys64\\ucrt64\\bin\\cobc.exe']) });
+    expect(hint).toContain('C:\\msys64\\ucrt64\\bin\\cobc.exe');
+    expect(hint).toContain('COBC_PATH');
+    expect(hint).toContain('PATH');
+  });
+
+  it('says nothing when none of those folders holds the tool', () => {
+    expect(unusedInstallHint('cobc', { platform: 'win32', variable: 'COBC_PATH', exists: () => false })).toBeUndefined();
+  });
+
+  it('says nothing on other systems', () => {
+    expect(unusedInstallHint('cobc', { platform: 'linux', variable: 'COBC_PATH', exists: () => true })).toBeUndefined();
+  });
+});
