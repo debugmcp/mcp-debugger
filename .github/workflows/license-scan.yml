@@ -6,12 +6,15 @@ name: License scan
 #   dependencies the pull request adds or changes, transitive ones included, against the allow
 #   list in .github/dependency-review-config.yml. A runtime dependency under any other license
 #   fails the check until a person has looked at it.
-#   It is a REQUIRED check on main (branch protection): a pull request cannot merge while it
+#   A dependency with no detectable license fails it too. It is a REQUIRED check on main
+#   (branch protection), and so is the baseline: a pull request cannot merge while either
 #   fails, and that includes Dependabot's automatic merges.
 # - baseline: everything currently in the tree, from GitHub's dependency graph (every lockfile
 #   and manifest, every platform) and from the installed pnpm tree. A pull request only shows
 #   what it changes; this shows the whole set. It runs on every pull request too, and weekly,
-#   because dependency updates that Dependabot merges do not start a push run.
+#   because dependency updates that Dependabot merges do not start a push run. It fails for a
+#   runtime dependency whose license is outside the allow list, missing or unreadable, and
+#   reports the rest.
 # - image: the packages inside the published container image, operating system packages and
 #   bundled debug engines included. Report only.
 #
@@ -22,6 +25,8 @@ on:
   # merging to main, and a required check has to report on every pull request.
   pull_request:
     branches: [ main ]
+    # `edited` as well: a pull request retargeted to main is an edit, and it needs the checks.
+    types: [ opened, synchronize, reopened, edited ]
   schedule:
     # Monday 19:00 UTC, after Dependabot's Monday batch has merged.
     - cron: '0 19 * * 1'
@@ -43,9 +48,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Review the licenses of added and changed dependencies
+        id: review
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           config-file: './.github/dependency-review-config.yml'
+      - name: Fail on a runtime dependency with no detectable license
+        # The action fails for a license outside the allow list and for one it cannot parse; a
+        # dependency with no license at all it only logs. No license is not a permission.
+        if: always() && steps.review.outputs.invalid-license-changes != ''
+        env:
+          INVALID: ${{ steps.review.outputs.invalid-license-changes }}
+        run: |
+          node -e '
+            const changes = JSON.parse(process.env.INVALID || "{}");
+            const bad = (changes.unlicensed || []).filter((change) => change.scope !== "development");
+            for (const change of bad) console.log(`::error::${change.name}@${change.version} (${change.manifest}) declares no license that could be detected`);
+            process.exit(bad.length ? 1 : 0);
+          '
 
   baseline:
     name: Baseline (licenses of every dependency in the tree)
@@ -83,6 +102,7 @@ jobs:
           --bundled scripts/license-scan/bundled-components.json
           --policy .github/dependency-review-config.yml
           --title "${{ github.repository }} at ${{ github.sha }}"
+          --online ${{ github.event_name != 'pull_request' }}
           --out license-scan/report
       - name: Upload the report
         if: always()
@@ -94,9 +114,8 @@ jobs:
 
   image:
     name: Container image (licenses of what the published image holds)
-    # The published image does not change with a pull request: scheduled and on demand, and on
-    # a pull request only when the scan itself is what changes.
-    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'chore/license-scan')
+    # The published image does not change with a pull request: scheduled and on demand only.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
       IMAGE: debugmcp/mcp-debugger:latest

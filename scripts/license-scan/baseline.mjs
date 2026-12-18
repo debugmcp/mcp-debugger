@@ -44,52 +44,75 @@ function listUnder(yaml, key) {
 }
 const policyText = fs.readFileSync(args.policy, 'utf8');
 const ALLOW = new Set(listUnder(policyText, 'allow-licenses'));
-const EXEMPT = listUnder(policyText, 'allow-dependencies-licenses');
+if (ALLOW.size === 0) {
+  // The reader takes one `- item` per line under the key. A list it cannot read must not turn
+  // into "nothing is allowed" or, worse, be mistaken for a clean result.
+  console.error(`No allow-licenses list could be read from ${args.policy} (one "- <SPDX id>" per line under "allow-licenses:").`);
+  process.exit(2);
+}
+/** `pkg:npm/%40scope/name@1.2.3` -> { ecosystem, name, version }; without `@version` it covers every version. */
+const EXEMPT = listUnder(policyText, 'allow-dependencies-licenses').map((purl) => {
+  const match = /^pkg:([^/]+)\/(.+?)(?:@([^@/]+))?$/.exec(decodeURIComponent(purl));
+  return match ? { ecosystem: match[1], name: match[2], version: match[3] } : undefined;
+}).filter(Boolean);
+/** An exception that only adds permissions to the license it is attached to. Any other needs its own allow-list entry. */
+const ADDITIVE_EXCEPTIONS = new Set(['LLVM-exception']);
 
 // ---------- SPDX expressions ----------
 const STRONG = /^(?:A?GPL|SSPL|OSL|EUPL|CC-BY-SA|Sleepycat|QPL|RPL)/i;
 const WEAK = /^(?:LGPL|MPL|EPL|CDDL|CPL|Ms-RL|APSL|CECILL|IPL)/i;
 const RESTRICTED = /(?:-NC|NonCommercial|BUSL|Commons-Clause|Elastic|PolyForm|UNLICENSED|Proprietary|JSON$)/i;
-const UNKNOWN = /^(?:NOASSERTION|NONE|UNKNOWN|Custom.*|SEE LICEN[CS]E.*|LicenseRef-[0-9a-f]{32,}|)$/i;
+const UNKNOWN = /^(?:NOASSERTION|NONE|UNKNOWN|Custom.*|SEE LICEN[CS]E.*|LicenseRef-.*|)$/i;
 
-/** Names Debian's copyright files and older metadata use for licenses that have an SPDX id. */
-const ALIASES = new Map(Object.entries({
-  expat: 'MIT', 'mit/x11': 'MIT', x11: 'MIT', 'public-domain': 'CC0-1.0', 'apache-2': 'Apache-2.0', 'apache-2.0': 'Apache-2.0',
+/** Names Debian's copyright files use for licenses that have an SPDX id. Used for the image report only. */
+const DEBIAN_NAMES = new Map(Object.entries({
+  expat: 'MIT', 'mit/x11': 'MIT', x11: 'MIT', 'mit-x11': 'MIT', 'public-domain': 'CC0-1.0', 'apache-2': 'Apache-2.0', 'apache-2.0': 'Apache-2.0',
   'bsd-2-clause': 'BSD-2-Clause', 'bsd-3-clause': 'BSD-3-Clause', isc: 'ISC', zlib: 'Zlib', 'python-2.0': 'Python-2.0', psf: 'PSF-2.0', 'psf-2': 'PSF-2.0',
 }));
-const canonical = (id) => {
-  const bare = id.replace(/^LicenseRef-/, '');
-  return ALIASES.get(bare.toLowerCase()) ?? (bare !== id && /^[A-Za-z0-9.+-]+$/.test(bare) && !/^[0-9a-f]{32,}$/.test(bare) ? bare : id);
-};
-
-/** Spellings older packages use in place of an SPDX id. */
-const SPELLINGS = [[/^Apache(?:[ -]License)?,?[ -]?(?:Version[ -])?2(?:\.0)?$/i, 'Apache-2.0'], [/^MIT[ -]License$/i, 'MIT'], [/^BSD$/i, 'BSD-2-Clause'], [/^ISC[ -]License$/i, 'ISC']];
+/** Spellings older packages use in place of an SPDX id, where the license meant is not in doubt. */
+const SPELLINGS = [[/^Apache(?:[ -]License)?,?[ -]?(?:Version[ -])?2(?:\.0)?$/i, 'Apache-2.0'], [/^MIT[ -]License$/i, 'MIT'], [/^ISC[ -]License$/i, 'ISC']];
 const respell = (expression) => SPELLINGS.find(([pattern]) => pattern.test(expression.trim()))?.[1] ?? expression;
 
 function tokens(expression) {
   return respell(expression).replace(/\(/g, ' ( ').replace(/\)/g, ' ) ').split(/\s+/).filter(Boolean);
 }
-/** Parse `A OR (B AND C WITH X)`; returns { ok, ids } where ids are the licenses that bind. */
-function evaluate(expression) {
+/**
+ * Parse an SPDX expression such as `A OR (B AND C WITH X)`; returns { ok, ids } where ids are
+ * the licenses that bind. Anything that is not a complete, well-formed expression is not ok:
+ * a leftover token, a missing operand, an unbalanced parenthesis. `lenient` (the image report)
+ * also reads Debian's names and `LicenseRef-<name>`.
+ */
+function evaluate(expression, lenient = false) {
   const list = tokens(expression);
   let at = 0;
+  let wellFormed = list.length > 0;
   const peek = () => list[at]?.toUpperCase();
+  const name = (id) => {
+    if (!lenient) return id;
+    const bare = id.replace(/^LicenseRef-/, '');
+    return DEBIAN_NAMES.get(bare.toLowerCase()) ?? (bare !== id && /^[A-Za-z0-9.+-]+$/.test(bare) && !/^[0-9a-f]{32,}$/.test(bare) ? bare : id);
+  };
   function factor() {
     if (list[at] === '(') {
       at++;
       const inner = or();
       if (list[at] === ')') at++;
+      else wellFormed = false;
       return inner;
     }
-    let id = canonical(list[at++] ?? '');
-    if (peek() === 'WITH') {
-      const exception = list[at + 1] ?? '';
-      at += 2;
-      // An exception only adds permissions: the pair is acceptable when it is listed, or when
-      // the license itself is.
-      return { ok: ALLOW.has(`${id} WITH ${exception}`) || ALLOW.has(id), ids: [`${id} WITH ${exception}`] };
+    const token = list[at];
+    if (token === undefined || token === ')' || ['AND', 'OR', 'WITH'].includes(token.toUpperCase())) {
+      wellFormed = false;
+      return { ok: false, ids: [] };
     }
-    id = id.replace(/\+$/, '');
+    at++;
+    const id = name(token);
+    if (peek() === 'WITH') {
+      const exception = list[at + 1];
+      at += 2;
+      if (exception === undefined || exception === ')' || ['AND', 'OR', 'WITH'].includes(exception.toUpperCase())) wellFormed = false;
+      return { ok: ALLOW.has(`${id} WITH ${exception}`) || (ALLOW.has(id) && ADDITIVE_EXCEPTIONS.has(exception)), ids: [`${id} WITH ${exception}`] };
+    }
     return { ok: ALLOW.has(id), ids: [id] };
   }
   function and() {
@@ -111,31 +134,39 @@ function evaluate(expression) {
     }
     return left;
   }
-  return or();
+  const result = or();
+  if (at < list.length) wellFormed = false;
+  return wellFormed ? result : { ok: false, ids: result.ids, malformed: true };
 }
-function classify(expression) {
+function classify(expression, lenient = false) {
   const text = (expression ?? '').trim();
-  if (UNKNOWN.test(text)) return { kind: 'unknown', ok: false };
-  const verdict = evaluate(text);
+  if (UNKNOWN.test(text) && !(lenient && /^LicenseRef-(?![0-9a-f]{32,})/.test(text))) return { kind: 'unknown', ok: false };
+  const verdict = evaluate(text, lenient);
   if (verdict.ok) return { kind: 'permissive', ok: true };
   const bases = verdict.ids.map((id) => id.split(' WITH ')[0]);
   if (bases.some((id) => RESTRICTED.test(id))) return { kind: 'restricted', ok: false };
   if (bases.some((id) => STRONG.test(id))) return { kind: 'copyleft (strong)', ok: false };
   if (bases.some((id) => WEAK.test(id))) return { kind: 'copyleft (weak)', ok: false };
-  return { kind: 'not on the allow list', ok: false };
+  return { kind: verdict.malformed ? 'not a readable license expression' : 'not on the allow list', ok: false };
 }
 
 // ---------- gather ----------
-/** name@version -> { ecosystem, name, version, license, sources } */
+/**
+ * name@version -> { ecosystem, name, version, installed, graph, sources }. `installed` is the
+ * license the package's own package.json declares in the tree being scanned; `graph` is what
+ * GitHub's dependency graph concluded for the default branch. They are kept apart: when they
+ * disagree, the disagreement is the finding.
+ */
 const packages = new Map();
-const add = (ecosystem, name, version, license, source) => {
+const record = (ecosystem, name, version) => {
   const key = `${ecosystem}:${name}@${version}`;
-  const known = packages.get(key);
-  if (!known) packages.set(key, { ecosystem, name, version, license: license || 'NOASSERTION', sources: [source] });
-  else {
-    known.sources.push(source);
-    if (UNKNOWN.test(known.license) && license) known.license = license;
-  }
+  if (!packages.has(key)) packages.set(key, { ecosystem, name, version, sources: [] });
+  return packages.get(key);
+};
+const addInstalled = (name, version, license) => {
+  const entry = record('npm', name, version);
+  entry.installed = license || 'NOASSERTION';
+  if (!entry.sources.includes('installed')) entry.sources.push('installed');
 };
 
 const sbom = readJson(args.sbom)?.sbom ?? readJson(args.sbom);
@@ -147,9 +178,12 @@ if (sbom?.packages) {
     const ecosystem = /^pkg:([^/]+)\//.exec(purl)?.[1];
     if (!ecosystem || ecosystem === 'github') continue; // the repository itself
     const license = [entry.licenseConcluded, entry.licenseDeclared].find((value) => value && value !== 'NOASSERTION');
-    add(ecosystem, entry.name.replace(/^[a-z]+:/, ''), entry.versionInfo ?? '', license, 'dependency graph');
+    const known = record(ecosystem, entry.name.replace(/^[a-z]+:/, ''), entry.versionInfo ?? '');
+    known.graph = license || 'NOASSERTION';
+    if (!known.sources.includes('dependency graph')) known.sources.push('dependency graph');
   }
 }
+
 // The installed tree, read package by package: node_modules/.pnpm/<id>/node_modules/<name>.
 const manifestLicense = (manifest) => {
   const value = manifest.license ?? manifest.licenses;
@@ -177,30 +211,47 @@ if (store && fs.existsSync(store)) {
         if (fs.lstatSync(dir).isSymbolicLink()) continue;
         const manifest = readManifest(dir);
         if (!manifest?.name || !manifest.version) continue;
-        add('npm', manifest.name, manifest.version, manifestLicense(manifest), 'installed');
+        addInstalled(manifest.name, manifest.version, manifestLicense(manifest));
         walked++;
       }
     }
   }
 }
+// The same inventory as `pnpm licenses list --json` prints it, where that command works.
 const installed = readJson(args.installed)?.error ? undefined : readJson(args.installed);
 for (const [license, entries] of Object.entries(installed ?? {})) {
-  for (const entry of entries) for (const version of entry.versions ?? [entry.version]) add('npm', entry.name, version, license, 'installed');
+  for (const entry of entries) for (const version of entry.versions ?? [entry.version]) addInstalled(entry.name, version, license);
 }
+
+// What ships at runtime. A package named here is a runtime dependency whether or not anything
+// else is known about it: one that cannot be read is recorded with no license, not dropped.
 const shipped = new Set();
-for (const entries of Object.values(readJson(args.prod)?.error ? {} : readJson(args.prod) ?? {})) {
-  for (const entry of entries) for (const version of entry.versions ?? [entry.version]) shipped.add(`npm:${entry.name}@${version}`);
+for (const [license, entries] of Object.entries(readJson(args.prod)?.error ? {} : readJson(args.prod) ?? {})) {
+  for (const entry of entries) {
+    for (const version of entry.versions ?? [entry.version]) {
+      shipped.add(`npm:${entry.name}@${version}`);
+      if (record('npm', entry.name, version).installed === undefined) addInstalled(entry.name, version, license);
+    }
+  }
 }
-// `pnpm list` gives each runtime dependency's directory; its package.json says what it is
-// (a dependency installed from a URL has the URL where a version would be).
+// `pnpm list -r --prod --depth Infinity --json` gives each runtime dependency's directory, under
+// `dependencies` and under `optionalDependencies` (optional ones ship too: the platform
+// packages). Its package.json says what it is; a dependency installed from a URL has the URL
+// where a version would be. A workspace project (a directory outside node_modules) is this
+// repository's own code: its dependencies are followed, it is not itself counted.
+const isWorkspaceProject = (dir) => !dir.split(/[\\/]/).includes('node_modules');
 const visit = (node, seen) => {
-  for (const child of Object.values(node.dependencies ?? {})) {
-    if (!child?.path || seen.has(child.path)) continue;
-    seen.add(child.path);
-    const manifest = readManifest(child.path);
-    if (manifest?.name && manifest.version && !manifest.private) {
-      shipped.add(`npm:${manifest.name}@${manifest.version}`);
-      add('npm', manifest.name, manifest.version, manifestLicense(manifest), 'installed');
+  for (const [alias, child] of [...Object.entries(node.dependencies ?? {}), ...Object.entries(node.optionalDependencies ?? {})]) {
+    if (!child || typeof child !== 'object') continue;
+    const dir = child.path;
+    if (dir !== undefined && seen.has(dir)) continue;
+    if (dir !== undefined) seen.add(dir);
+    if (dir === undefined || !isWorkspaceProject(dir)) {
+      const manifest = dir === undefined ? undefined : readManifest(dir);
+      const name = manifest?.name ?? child.from ?? alias;
+      const version = manifest?.version ?? String(child.version ?? '');
+      shipped.add(`npm:${name}@${version}`);
+      addInstalled(name, version, manifest ? manifestLicense(manifest) : record('npm', name, version).installed);
     }
     visit(child, seen);
   }
@@ -227,21 +278,36 @@ async function fromPyPI(name, version) {
 }
 if (args.online !== 'false') {
   for (const entry of packages.values()) {
-    if (entry.ecosystem !== 'pypi' || !UNKNOWN.test(entry.license)) continue;
+    if (entry.ecosystem !== 'pypi' || !UNKNOWN.test(entry.graph ?? '')) continue;
     const found = await fromPyPI(entry.name, /^[0-9][\w.]*$/.test(entry.version) ? entry.version : '');
     if (found) {
-      entry.license = found;
+      entry.graph = found;
       entry.sources.push('PyPI metadata');
     }
   }
 }
 
 // ---------- judge ----------
+const COPYLEFT_OR_RESTRICTED = new Set(['copyleft (strong)', 'copyleft (weak)', 'restricted']);
 const rows = [...packages.entries()].map(([key, entry]) => {
-  const verdict = classify(entry.license);
-  const purlName = `pkg:${entry.ecosystem}/${entry.name}`;
-  const exempt = EXEMPT.map((purl) => decodeURIComponent(purl)).some((purl) => purl === purlName || purl.startsWith(`${purlName}@`));
-  return { ...entry, key, kind: verdict.kind, ok: verdict.ok || exempt, exempt, runtime: shipped.has(key) };
+  // The package's own declaration decides, where there is one. GitHub's conclusion is the
+  // fallback, and it overrules a permissive declaration when it found copyleft or restricted
+  // terms in the package: that disagreement needs a person.
+  const own = entry.installed === undefined ? undefined : classify(entry.installed);
+  const graph = entry.graph === undefined ? undefined : classify(entry.graph);
+  let verdict = own ?? graph ?? { kind: 'unknown', ok: false };
+  let license = entry.installed ?? entry.graph ?? 'NOASSERTION';
+  let conflict = false;
+  if (own && graph && own.ok && !graph.ok && COPYLEFT_OR_RESTRICTED.has(graph.kind)) {
+    verdict = graph;
+    license = `${entry.installed} (declared) / ${entry.graph} (found by GitHub)`;
+    conflict = true;
+  } else if (own && !own.ok && own.kind === 'unknown' && graph) {
+    verdict = graph;
+    license = entry.graph;
+  }
+  const exempt = EXEMPT.some((item) => item.ecosystem === entry.ecosystem && item.name === entry.name && (item.version === undefined || item.version === entry.version));
+  return { ...entry, license, key, kind: verdict.kind, ok: verdict.ok || exempt, exempt, conflict, runtime: shipped.has(key) };
 });
 const SCOPE = { githubactions: 'build automation (GitHub Actions), not distributed' };
 const flagged = rows.filter((row) => !row.ok && row.ecosystem !== 'githubactions');
@@ -259,7 +325,7 @@ out.push('## How many, by ecosystem', '');
 out.push(table(['Ecosystem', 'Packages', 'Note'], count(rows, (row) => row.ecosystem).map(([ecosystem, n]) => [ecosystem, String(n), ecosystem === 'npm' ? `${rows.filter((row) => row.runtime).length} of these ship to users as runtime dependencies` : SCOPE[ecosystem] ?? 'development, test or example code'])), '');
 out.push(`Total: **${rows.length}** package versions.`, '');
 out.push('## By license', '');
-out.push(table(['License', 'Packages', 'Of which runtime', 'Verdict'], count(rows.filter((row) => row.ecosystem !== 'githubactions'), (row) => row.license).map(([license, n]) => [`\`${license}\``, String(n), String(rows.filter((row) => row.license === license && row.runtime).length), classify(license).kind])), '');
+out.push(table(['License', 'Packages', 'Of which runtime', 'Verdict'], count(rows.filter((row) => row.ecosystem !== 'githubactions'), (row) => row.license).map(([license, n]) => [`\`${license}\``, String(n), String(rows.filter((row) => row.license === license && row.runtime).length), rows.find((row) => row.license === license).kind])), '');
 out.push('## Outside the allow list', '');
 if (flagged.length === 0) out.push('None.', '');
 else out.push(table(['Package', 'Ecosystem', 'License', 'Kind', 'Ships at runtime'], flagged.sort((a, b) => Number(b.runtime) - Number(a.runtime) || a.key.localeCompare(b.key)).map((row) => [`${row.name}@${row.version}`, row.ecosystem, `\`${row.license}\``, row.kind, row.runtime ? '**yes**' : 'no'])), '');
@@ -278,7 +344,7 @@ let imageSummary;
 if (image?.packages) {
   const licenseOf = (entry) => [entry.licenseConcluded, entry.licenseDeclared].find((value) => value && value !== 'NOASSERTION' && value !== 'NONE') ?? 'NOASSERTION';
   const typeOf = (entry) => /^pkg:([^/]+)\//.exec(entry.externalRefs?.find((ref) => ref.referenceType === 'purl')?.referenceLocator ?? '')?.[1] ?? 'other';
-  const entries = image.packages.filter((entry) => entry.versionInfo !== undefined).map((entry) => ({ name: entry.name, version: entry.versionInfo, type: typeOf(entry), license: licenseOf(entry), kind: classify(licenseOf(entry)).kind }));
+  const entries = image.packages.filter((entry) => entry.versionInfo !== undefined).map((entry) => ({ name: entry.name, version: entry.versionInfo, type: typeOf(entry), license: licenseOf(entry), kind: classify(licenseOf(entry), true).kind }));
   imageSummary = { image: args['image-name'], total: entries.length, byType: count(entries, (entry) => entry.type), byKind: count(entries, (entry) => entry.kind) };
   out.push(`## Container image ${args['image-name'] ?? ''}`, '');
   out.push(`${entries.length} packages found in the image (operating system packages, language packages, binaries).`, '');

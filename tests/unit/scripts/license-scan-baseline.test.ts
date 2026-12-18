@@ -114,6 +114,120 @@ describe('baseline license scan', () => {
     expect(result.status).toBe(1);
   });
 
+  // pnpm lists optional runtime dependencies under their own key; they ship like the others.
+  it('counts optional dependencies as runtime', () => {
+    const store = path.join(dir, 'node_modules', '.pnpm');
+    const at = path.join(store, '@s+g@2.0.0', 'node_modules', '@s', 'g');
+    fs.mkdirSync(at, { recursive: true });
+    fs.writeFileSync(path.join(at, 'package.json'), JSON.stringify({ name: '@s/g', version: '2.0.0', license: 'GPL-3.0-only' }));
+    const prodList = path.join(dir, 'prod-list.json');
+    fs.writeFileSync(prodList, JSON.stringify([{ name: 'root', optionalDependencies: { '@s/g': { version: '2.0.0', path: at } } }]));
+    const result = spawnSync(process.execPath, [SCRIPT, '--policy', POLICY, '--out', path.join(dir, 'out'), '--online', 'false', '--node-modules', path.join(dir, 'node_modules'), '--prod-list', prodList], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    const report = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'report.json'), 'utf8'));
+    expect(report.runtime).toBe(1);
+    expect(result.status).toBe(1);
+  });
+
+  // A runtime dependency that cannot be read is a runtime dependency with no known license,
+  // not a clean result; and `private` in a package's own manifest does not make it ours.
+  it('keeps a runtime dependency it cannot read, or that calls itself private, as runtime', () => {
+    const store = path.join(dir, 'node_modules', '.pnpm');
+    const priv = path.join(store, 'priv@1.0.0', 'node_modules', 'priv');
+    fs.mkdirSync(priv, { recursive: true });
+    fs.writeFileSync(path.join(priv, 'package.json'), JSON.stringify({ name: 'priv', version: '1.0.0', license: 'GPL-3.0-only', private: true }));
+    const prodList = path.join(dir, 'prod-list.json');
+    fs.writeFileSync(prodList, JSON.stringify([{ name: 'root', dependencies: {
+      priv: { version: '1.0.0', path: priv },
+      gone: { version: '3.0.0', path: path.join(store, 'gone@3.0.0', 'node_modules', 'gone') },
+    } }]));
+    spawnSync(process.execPath, [SCRIPT, '--policy', POLICY, '--out', path.join(dir, 'out'), '--online', 'false', '--node-modules', path.join(dir, 'node_modules'), '--prod-list', prodList], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    const report = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'report.json'), 'utf8'));
+    expect(report.flagged.map((entry: { name: string; kind: string; runtime: boolean }) => [entry.name, entry.kind, entry.runtime]).sort()).toEqual([
+      ['gone', 'unknown', true],
+      ['priv', 'copyleft (strong)', true],
+    ]);
+  });
+
+  it('counts a workspace project\'s dependencies, not the project itself', () => {
+    const store = path.join(dir, 'node_modules', '.pnpm');
+    const dep = path.join(store, 'dep@1.0.0', 'node_modules', 'dep');
+    fs.mkdirSync(dep, { recursive: true });
+    fs.writeFileSync(path.join(dep, 'package.json'), JSON.stringify({ name: 'dep', version: '1.0.0', license: 'MIT' }));
+    const own = path.join(dir, 'packages', 'own');
+    fs.mkdirSync(own, { recursive: true });
+    fs.writeFileSync(path.join(own, 'package.json'), JSON.stringify({ name: '@ours/own', version: '0.1.0', license: 'MIT' }));
+    const prodList = path.join(dir, 'prod-list.json');
+    fs.writeFileSync(prodList, JSON.stringify([{ name: 'root', dependencies: { '@ours/own': { version: 'link:packages/own', path: own, dependencies: { dep: { version: '1.0.0', path: dep } } } } }]));
+    spawnSync(process.execPath, [SCRIPT, '--policy', POLICY, '--out', path.join(dir, 'out'), '--online', 'false', '--node-modules', path.join(dir, 'node_modules'), '--prod-list', prodList], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    const report = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'report.json'), 'utf8'));
+    expect(report.total).toBe(1);
+    expect(report.runtime).toBe(1);
+  });
+
+  it('records a runtime package named only by the legacy --prod input', () => {
+    const { status, report } = scan({ prod: { 'GPL-3.0-only': [{ name: 'g', versions: ['1.0.0'] }] } });
+    expect(report.total).toBe(1);
+    expect(status).toBe(1);
+  });
+
+  // Only a complete, well-formed expression of allowed licenses passes.
+  it.each([
+    'MIT GPL-3.0-only',
+    '(MIT) ) AND GPL-3.0-only',
+    'MIT OR',
+    'MIT WITH Commons-Clause',
+    'LicenseRef-MIT',
+    'BSD',
+    'MIT+',
+    '',
+  ])('does not pass the expression %j', (license) => {
+    const { status, report } = scan({ installed: { [license]: [{ name: 'x', versions: ['1.0.0'] }] }, prod: { [license]: [{ name: 'x', versions: ['1.0.0'] }] } });
+    expect(report.flagged).toHaveLength(1);
+    expect(status).toBe(1);
+  });
+
+  it.each(['MIT', '(MIT OR GPL-3.0-only)', 'MIT AND (ISC OR GPL-2.0-only)', 'Apache-2.0 WITH LLVM-exception', 'Apache 2.0'])('passes the expression %j', (license) => {
+    const { status } = scan({ installed: { [license]: [{ name: 'x', versions: ['1.0.0'] }] }, prod: { [license]: [{ name: 'x', versions: ['1.0.0'] }] } });
+    expect(status).toBe(0);
+  });
+
+  it('accepts by name only the version the policy file names', () => {
+    const policy = path.join(dir, 'versioned.yml');
+    fs.writeFileSync(policy, 'allow-licenses:\n  - MIT\nallow-dependencies-licenses:\n  - pkg:npm/%40s/g@1.0.0\n');
+    const gpl = (version: string) => ({ 'GPL-3.0-only': [{ name: '@s/g', versions: [version] }] });
+    expect(scan({ policy, installed: gpl('1.0.0'), prod: gpl('1.0.0') }).status).toBe(0);
+    expect(scan({ policy, installed: gpl('2.0.0'), prod: gpl('2.0.0') }).status).toBe(1);
+  });
+
+  // The package's own declaration decides, but copyleft found in it by GitHub's scan is not
+  // overruled by a permissive declaration: the disagreement is the finding.
+  it('flags a package whose declared license is permissive where GitHub found copyleft', () => {
+    const { status, report } = scan({
+      sbom: [sbomPackage('pkg:npm/two@1.0.0', 'two', '1.0.0', 'GPL-3.0-only')],
+      installed: { MIT: [{ name: 'two', versions: ['1.0.0'] }] },
+      prod: { MIT: [{ name: 'two', versions: ['1.0.0'] }] },
+    });
+    expect(status).toBe(1);
+    expect(report.flagged[0]).toMatchObject({ name: 'two', conflict: true, kind: 'copyleft (strong)' });
+  });
+
+  it('takes the declared license when the graph found a permissive one and the package declares copyleft', () => {
+    const { status } = scan({
+      sbom: [sbomPackage('pkg:npm/two@1.0.0', 'two', '1.0.0', 'MIT')],
+      installed: { 'GPL-3.0-only': [{ name: 'two', versions: ['1.0.0'] }] },
+      prod: { 'GPL-3.0-only': [{ name: 'two', versions: ['1.0.0'] }] },
+    });
+    expect(status).toBe(1);
+  });
+
+  it('stops with an error when the policy file gives no allow list it can read', () => {
+    const policy = path.join(dir, 'inline.yml');
+    fs.writeFileSync(policy, 'allow-licenses: [MIT, ISC]\n');
+    const result = spawnSync(process.execPath, [SCRIPT, '--policy', policy, '--out', path.join(dir, 'out'), '--online', 'false'], { encoding: 'utf8', windowsHide: true });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('No allow-licenses list could be read');
+  });
+
   it('accepts a package the policy file names, also in its encoded spelling', () => {
     const encoded = path.join(dir, 'encoded.yml');
     fs.writeFileSync(encoded, 'allow-licenses:\n  - MIT\nallow-dependencies-licenses:\n  - pkg:npm/%40scope/g\n');

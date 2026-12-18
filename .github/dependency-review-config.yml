@@ -3,12 +3,14 @@
 #    which checks the dependencies a pull request adds or changes;
 #  - scripts/license-scan/baseline.mjs, which checks everything currently in the tree.
 #
-# The allow list is the permissive licenses: they ask for attribution and nothing more, so a
-# dependency under one of them can ship inside an MIT-licensed project. Anything else
-# (copyleft such as GPL/LGPL/MPL, no license, an unknown one, a use restriction such as
-# "non-commercial") stops a pull request that adds it as a runtime dependency until a person
-# has looked at it. To accept one deliberately, add its package URL under
-# allow-dependencies-licenses with a comment saying why.
+# The allow list is the permissive licenses. Anything else (copyleft such as GPL/LGPL/MPL, no
+# license, an unknown or unreadable one, a use restriction such as "non-commercial") stops a
+# pull request that adds it as a runtime dependency until a person has looked at it. To accept
+# one deliberately, add its package URL under allow-dependencies-licenses with a comment saying
+# why: `pkg:npm/name@1.2.3` for one version, `pkg:npm/name` for every version, `%40` for the
+# `@` of a scope.
+#
+# Keep each list as one `- item` per line: the baseline script reads this file line by line.
 license-check: true
 # Vulnerabilities have their own gates (pnpm audit in ci.yml, Dependabot alerts).
 vulnerability-check: false

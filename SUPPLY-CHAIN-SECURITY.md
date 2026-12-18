@@ -130,17 +130,18 @@ Each release also attaches the raw sigstore bundle as `multiple.sigstore.json` /
 
 No lawyer reviews the dependencies. A scan does, in `.github/workflows/license-scan.yml`:
 
-- **On every pull request**, GitHub's dependency review action reads the licenses of the dependencies the pull request adds or changes, transitive ones included, and compares them with the allow list in `.github/dependency-review-config.yml` (the permissive licenses: MIT, ISC, BSD, Apache-2.0 and a few equivalents). A runtime dependency under any other license (copyleft, none, unknown, use-restricted) fails the check. The check is required by branch protection, so the pull request cannot merge, and neither can one of Dependabot's automatic merges, until a person has looked at it. Accepting one deliberately means naming it in that file with the reason.
-- **On every pull request and every Monday**, a baseline job reads everything currently in the tree, not only what changed: GitHub's dependency graph (every lockfile and manifest, every platform) and the installed pnpm tree. It fails for a runtime dependency outside the allow list and reports everything else (development-only tools under other licenses) in its summary and an artifact.
-- **Every Monday and on demand**, a third job lists the packages inside the published container image, operating system packages included. It reports; it does not fail.
+- **On every pull request to `main`, dependency review.** GitHub's dependency review action reads the licenses of the dependencies the pull request adds or changes, transitive ones included, and compares them with the allow list in `.github/dependency-review-config.yml` (permissive licenses: MIT, ISC, BSD, Apache-2.0 and a few equivalents). A runtime dependency under a license outside the list, with a license that cannot be read, or with no detectable license fails the check.
+- **On every pull request to `main` and every Monday, a baseline.** It reads everything in the tree, not only what changed: the installed pnpm tree, package by package, and GitHub's dependency graph (every lockfile and manifest, every platform). It fails for a runtime dependency (optional ones included) whose license is outside the allow list, missing or not a readable expression, and when GitHub's scan found copyleft or restricted terms in a runtime package that declares a permissive license. Everything else, such as a development-only tool under another license, is reported in its summary and an artifact.
+- Both jobs are required status checks on `main`: a pull request cannot merge while either fails, and neither can one of Dependabot's automatic merges. Accepting a dependency deliberately means naming it in the config file, with the reason, in a reviewed pull request.
+- **Every Monday and on demand**, a third job lists the packages inside the published container image, operating system packages included. It reports; it does not judge.
 
-What the scan does not see is listed by hand in `scripts/license-scan/bundled-components.json` and printed with each report: the debug engines vendored into the packages (see [Embedded Third-Party Components](#embedded-third-party-components)).
+What the scan cannot see is listed by hand in `scripts/license-scan/bundled-components.json` and printed with each report: the debug engines vendored into the packages (see [Embedded Third-Party Components](#embedded-third-party-components)). The scan reads what packages declare and what GitHub detects; it is not a legal review of this project's own source.
 
 ## Branch Protection
 
 The `main` branch is protected with the following rules:
 
-- Required status checks must pass before merging, on a branch that is up to date with `main`: `Build and Test (ubuntu-latest, 22.x, 3.11)`, `Lint Code` and `Dependency review (licenses of changed dependencies)` (see [Dependency licenses](#dependency-licenses)). The other CI jobs (the Windows build, Container Tests, the per-language host lanes, MCP conformance) are asked for by the merge bar in [GOVERNANCE.md](GOVERNANCE.md), not by branch protection
+- Required status checks must pass before merging, on a branch that is up to date with `main`: `Build and Test (ubuntu-latest, 22.x, 3.11)`, `Lint Code`, and the two license checks, `Dependency review (licenses of changed dependencies)` and `Baseline (licenses of every dependency in the tree)` (see [Dependency licenses](#dependency-licenses)). The other CI jobs (the Windows build, Container Tests, the per-language host lanes, MCP conformance) are asked for by the merge bar in [GOVERNANCE.md](GOVERNANCE.md), not by branch protection
 - Force pushes are blocked
 - Branch deletion is blocked
 - All changes must go through pull requests
