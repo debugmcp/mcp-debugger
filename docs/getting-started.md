@@ -262,7 +262,8 @@ There are two places to look instead.
 **Per-session logs** are written under
 `<system temp dir>/debug-mcp-server/sessions/<sessionId>/run-<timestamp>/`, one directory per
 launch attempt. It holds `proxy-<sessionId>.log`, which carries the DAP routing decisions, and
-the debug adapter's own log.
+the debug adapter's own log. On a Linux or macOS machine where `debug-mcp-server` in the temp
+directory is not your account's own, the server uses `debug-mcp-server-<uid>` and says so in its log.
 
 **The server log** goes wherever `--log-file` points, at the level `--log-level` sets (`error`,
 `warn`, `info`, `debug`; default `info`):

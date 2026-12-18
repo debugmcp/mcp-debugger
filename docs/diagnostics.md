@@ -204,7 +204,7 @@ When a session misbehaves rather than a toolchain:
   <os.tmpdir()>/debug-mcp-server/sessions/<sessionId>/run-<startedAt>/
   ```
 
-  (`<dir of --log-file>/sessions/<sessionId>/run-<startedAt>/` when `--log-file` is set). `<startedAt>` is epoch milliseconds, and there is one directory **per launch attempt**, not per session: a `restart_debugging` or a second `start_debugging` on the same session writes a fresh `run-` directory and leaves the previous attempt's files beside it. Inside:
+  (`<dir of --log-file>/sessions/<sessionId>/run-<startedAt>/` when `--log-file` is set, provided that `sessions` directory is this account's own; next to a log file in a directory everyone can write to, such as `/tmp`, another account could have created it first, and the session logs then go to the default tree, with a warning in the server log). `<startedAt>` is epoch milliseconds, and there is one directory **per launch attempt**, not per session: a `restart_debugging` or a second `start_debugging` on the same session writes a fresh `run-` directory and leaves the previous attempt's files beside it. Inside:
 
   - `proxy-<sessionId>.log` — adapter spawn commands, adapter stderr, and the proxy's DAP routing decisions (DAP client, child-session manager, CDP bridges), written at the same level as the server log: the proxy inherits the server logger's level, so `--log-level` / `DEBUG_MCP_LOG_LEVEL` control this file too. Lines those modules emit before the session initializes go to the worker's per-pid server log instead.
   - `<sessionId>.log` — the adapter's own logger, for adapters that write one.

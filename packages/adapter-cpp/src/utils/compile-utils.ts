@@ -392,7 +392,8 @@ async function buildRecordMatches(
 
 async function writeBuildRecord(outputPath: string, record: BuildRecord, logger?: CompileLogger): Promise<void> {
   const target = buildRecordPath(outputPath);
-  const temporary = `${target}.${process.pid}.${++managedArtifactSequence}.tmp`;
+  // A short name of its own: the record's name plus a suffix can be too long for the file system.
+  const temporary = path.join(path.dirname(target), `.${process.pid}-${++managedArtifactSequence}.record.tmp`);
   try {
     // Renamed into place, so a link at the record's name is replaced and not written through.
     await fs.writeFile(temporary, JSON.stringify(record, null, 2), { flag: 'wx' });

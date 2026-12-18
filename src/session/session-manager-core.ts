@@ -418,7 +418,13 @@ export interface SessionManagerDependencies {
  * Configuration for SessionManager
  */
 export interface SessionManagerConfig {
-  logDirBase?: string;
+  /**
+   * Where session logs go. A string is the embedder's own choice and is used as given; a
+   * function is asked at each use. Without one, `sessions` in this account's private state
+   * directory, also decided at each use: a server runs for days, and a directory in the temp
+   * tree that was lost must not be used on under its old name.
+   */
+  logDirBase?: string | (() => string);
   defaultDapLaunchArgs?: Partial<CustomLaunchRequestArguments>;
 }
 
@@ -431,7 +437,14 @@ export interface SessionManagerConfig {
  */
 export abstract class SessionManagerCore extends EventEmitter {
   protected sessionStore: SessionStore;
-  protected logDirBase: string;
+  private readonly configuredLogDirBase?: string | (() => string);
+  protected get logDirBase(): string {
+    const configured = this.configuredLogDirBase;
+    if (typeof configured === 'function') {
+      return configured();
+    }
+    return configured || path.join(privateStateDir(), 'sessions');
+  }
   protected logger: ILogger;
   protected fileSystem: IFileSystem;
   protected networkManager: INetworkManager;
@@ -509,7 +522,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     this.adapterRegistry = dependencies.adapterRegistry;
     
     this.sessionStore = this.sessionStoreFactory.create();
-    this.logDirBase = config.logDirBase || path.join(privateStateDir(), 'sessions');
+    this.configuredLogDirBase = config.logDirBase;
     this.defaultDapLaunchArgs = config.defaultDapLaunchArgs || {
       stopOnEntry: false,
       justMyCode: true

@@ -127,6 +127,14 @@ describe('createPrivateState', () => {
     expect(fs.readdirSync(elsewhere)).toEqual([]);
   });
 
+  it('makes a fresh directory under a random name, never a name someone could wait for', () => {
+    fs.writeFileSync(plain(), '');
+    const one = createPrivateState({ tmp, uid: undefined, platform: 'win32' }).dir();
+    const two = createPrivateState({ tmp, uid: undefined, platform: 'win32' }).dir();
+    expect(one).not.toBe(two);
+    expect(path.basename(one)).toMatch(/^debug-mcp-server-tmp-.{6}$/);
+  });
+
   it('says why the usual directory is not the one in use', () => {
     fs.writeFileSync(plain(), '');
     const state = createPrivateState({ tmp });
@@ -177,9 +185,13 @@ describe('privateStatePath', () => {
   });
 
   it.each([['..', 'outside'], ['a/b'], [''], ['.']])('refuses a segment that is not a single name, and creates nothing: %j', (...segments) => {
-    const before = fs.readdirSync(path.dirname(privateStateDir())).length;
+    // A state of its own: the real state directory is shared with every test that runs now.
+    const state = createPrivateState({ tmp });
+    const root = state.dir();
+    expect(() => state.path(...segments)).toThrow(/segment/);
     expect(() => privateStatePath(...segments)).toThrow(/segment/);
-    expect(fs.readdirSync(path.dirname(privateStateDir())).length).toBe(before);
+    expect(fs.readdirSync(tmp)).toEqual([path.basename(root)]);
+    expect(fs.readdirSync(root)).toEqual([]);
   });
 });
 

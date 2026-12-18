@@ -44,6 +44,28 @@ describe('the default session log directory', () => {
     }
   });
 
+  it('is decided again at each use, so a directory that was lost is not used on', () => {
+    const manager = new SessionManager({}, createMockDependencies()) as unknown as { logDirBase: string };
+    const first = manager.logDirBase;
+    const moved = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-session-log-base-moved-'));
+    try {
+      state.dir = moved;
+      expect(manager.logDirBase).toBe(path.join(moved, 'sessions'));
+      expect(manager.logDirBase).not.toBe(first);
+    } finally {
+      fs.rmSync(moved, { recursive: true, force: true });
+    }
+  });
+
+  it('asks a caller that gave a function, each time', () => {
+    const where = vi.fn(() => path.join(os.tmpdir(), 'decided-by-the-caller'));
+    const manager = new SessionManager({ logDirBase: where }, createMockDependencies()) as unknown as { logDirBase: string };
+    where.mockClear();
+    expect(manager.logDirBase).toBe(path.join(os.tmpdir(), 'decided-by-the-caller'));
+    expect(manager.logDirBase).toBe(path.join(os.tmpdir(), 'decided-by-the-caller'));
+    expect(where).toHaveBeenCalledTimes(2);
+  });
+
   it('gives way to the directory the caller names', () => {
     const named = path.join(os.tmpdir(), 'named-by-the-caller');
     const manager = new SessionManager({ logDirBase: named }, createMockDependencies());

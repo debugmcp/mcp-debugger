@@ -260,7 +260,7 @@ export function isSafeContentName(name: unknown): name is string {
   return typeof name === 'string'
     && /^[A-Za-z0-9_$@][A-Za-z0-9_$.@-]{0,63}$/.test(name)
     && !name.endsWith('.')
-    && !/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\.|$)/i.test(name);
+    && !/^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$|CLOCK\$)(?:\.|$)/i.test(name);
 }
 
 /** The 12-hex build key (see build-key.ts). */
@@ -288,7 +288,8 @@ function isBuildDirName(name: string): boolean {
  * replaced instead of followed, and a reader never sees half a file.
  */
 function writeFileAtomic(file: string, text: string): void {
-  const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  // A short name of its own: the target's name plus a suffix can be too long for the file system.
+  const temporary = path.join(path.dirname(file), `.${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
   try {
     fs.writeFileSync(temporary, text, { flag: 'wx' });
     fs.renameSync(temporary, file);
@@ -468,10 +469,14 @@ export class GnuCobolBuilder {
   /**
    * The build a previous launch left under `programRoot`, if what it recorded can be
    * believed: the pointer and the index are files in the cache, and the cache next to a
-   * source may have been written by whoever wrote the source tree. So the pointer has to
-   * name a build directory of this program root, and the binary and the symbol files have
-   * to be plain files directly in it, none of them a link. Anything else is not reused
-   * (the launch rebuilds), with the reason logged. `copybooks` are only hashed.
+   * source may have been written by whoever wrote the source tree. Only names are taken
+   * from them, never paths: the build directory is this program root joined with the
+   * recorded directory's name, which has to be a build directory's, and the binary and the
+   * symbol files are that directory joined with the recorded files' names. Each has to be
+   * a plain file or directory, none a link. So no spelling of a recorded path (another
+   * directory, `..`, letter case, a link on the way) leads anywhere else. Anything that
+   * does not hold is not reused (the launch rebuilds), with the reason logged.
+   * `copybooks` are only hashed.
    */
   private previousBuild(programRoot: string, request: CobolBuildRequest): { artifactDir: string; index: ManifestIndex } | undefined {
     const pointer = readJson<{ artifactDir?: unknown }>(path.join(programRoot, LATEST_POINTER_NAME));
@@ -479,15 +484,16 @@ export class GnuCobolBuilder {
       return undefined;
     }
     const recorded = pointer.artifactDir;
-    const artifactDir = path.resolve(recorded);
     const refuse = (why: string): undefined => {
       this.deps.logger?.info?.(`[GnuCobolBuilder] Not reusing ${recorded}: ${why}`);
       return undefined;
     };
-    const samePath = (a: string, b: string): boolean => (this.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
-    if (!samePath(path.dirname(artifactDir), path.resolve(programRoot)) || !isBuildDirName(path.basename(artifactDir))) {
-      return refuse(`it is not a build directory of ${programRoot}`);
+    // `path.win32.basename` takes both separators, whichever platform wrote the record.
+    const nameOf = (recordedPath: string): string => path.win32.basename(recordedPath);
+    if (!isBuildDirName(nameOf(recorded))) {
+      return refuse(`it does not name a build directory`);
     }
+    const artifactDir = path.join(programRoot, nameOf(recorded));
     if (lstatOrUndefined(artifactDir)?.isDirectory() !== true) {
       return refuse('it is not a directory');
     }
@@ -496,13 +502,11 @@ export class GnuCobolBuilder {
       || index.mode !== request.mode || !Array.isArray(index.manifests) || !Array.isArray(index.copybooks)) {
       return refuse('its index is missing, incomplete or of another build');
     }
-    // What is used is this directory joined with the recorded file's name, never the recorded
-    // spelling: `sub/../x` names one file as text and another through a link called `sub`.
     const fileInIt = (file: unknown): string | undefined => {
-      if (typeof file !== 'string' || !samePath(path.dirname(path.resolve(file)), artifactDir)) {
+      if (typeof file !== 'string' || nameOf(file) === '' || nameOf(file) === '.' || nameOf(file) === '..') {
         return undefined;
       }
-      const own = path.join(artifactDir, path.basename(file));
+      const own = path.join(artifactDir, nameOf(file));
       return lstatOrUndefined(own)?.isFile() === true ? own : undefined;
     };
     const binary = request.mode === 'manifest-only' ? request.program : fileInIt(index.binary);
