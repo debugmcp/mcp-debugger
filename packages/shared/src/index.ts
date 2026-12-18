@@ -298,6 +298,14 @@ export {
 export type { SecretRule, RedactionHit, RedactionResult } from './utils/secret-redaction.js';
 export { LineBuffer } from './utils/line-buffer.js';
 export { isLoopbackHost } from './utils/loopback-host.js';
+export {
+  whyNotOwnDirectory,
+  ensureOwnDirectoryChain,
+  resolvePrivateStateDir,
+  privateStateDir,
+  privateStatePath
+} from './utils/private-dir.js';
+export type { OwnershipOptions, OwnDirectoryChain, PrivateStateDirOptions } from './utils/private-dir.js';
 // Doctor-row helpers for IAdapterFactory.describeToolchain (issue #435).
 export { toolchainComponent, normalizeToolchainDescription, probeWithinBudget } from './utils/toolchain-description.js';
 // The shared toolchain version probe for validate() (issue #969).
