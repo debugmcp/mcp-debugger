@@ -6,14 +6,15 @@
  *    also when reached from its `src/` (a run from source)
  * 2. the npx bundle (`packages/mcp-debugger/dist/cli.mjs` inlines the adapter, and `bundle-cli.js`
  *    copies the bridge to `dist/packages/adapter-dart/dist/bridge/`)
- * 3. the monorepo relative to this package
- * 4. the Docker image paths
+ * 3. the Docker image paths (not on Windows, where `/app` is a folder at the root of a drive)
+ *
+ * Nothing above the package this code runs from.
  *
  * Never the working directory: the bridge is run by node, and another account may be able to
  * write into that directory, or a cloned repository may carry the path.
  */
 import path from 'node:path';
-import { containerPath } from '@debugmcp/shared';
+import { containerPath, insidePackage } from '@debugmcp/shared';
 
 const REL = ['bridge', 'dap-stdio-bridge.js'] as const;
 
@@ -21,9 +22,11 @@ export function bridgePathCandidates(fromDir: string, platform: NodeJS.Platform 
   // Every candidate stays inside the package this code runs from. Four directories up from an
   // installed package is the project it was installed into, or the root of a drive: not ours.
   return [
-    path.join(fromDir, ...REL),
-    path.join(fromDir, '..', 'dist', ...REL),
-    path.join(fromDir, 'packages', 'adapter-dart', 'dist', ...REL),
+    ...insidePackage(fromDir, [
+      path.join(fromDir, ...REL),
+      path.join(fromDir, '..', 'dist', ...REL),
+      path.join(fromDir, 'packages', 'adapter-dart', 'dist', ...REL),
+    ]),
     ...containerPath(`/app/packages/adapter-dart/dist/${REL.join('/')}`, { platform }),
     ...containerPath(`/app/node_modules/@debugmcp/adapter-dart/dist/${REL.join('/')}`, { platform }),
   ];

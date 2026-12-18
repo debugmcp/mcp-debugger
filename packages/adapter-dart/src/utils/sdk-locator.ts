@@ -117,7 +117,7 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
    * two directories up and down again would be some other file.
    */
   const rootOfBinEntry = (file: string): string | undefined =>
-    p.basename(p.dirname(file)).toLowerCase() === 'bin' ? up(p, file, 2) : undefined;
+    (io.platform === 'win32' ? p.basename(p.dirname(file)).toLowerCase() : p.basename(p.dirname(file))) === 'bin' ? up(p, file, 2) : undefined;
   /** `<root>/bin/cache/dart-sdk/bin/dart` → `<root>` when that root really is a Flutter checkout. */
   const flutterRootOfBundledDart = (dartExe: string): string | undefined => {
     const root = up(p, dartExe, 5);

@@ -112,4 +112,15 @@ describe('utils/executable-resolver: findNode and whichInPath', () => {
     // returns absolute process.execPath even if not verified
     expect(resolved).toBe(path.resolve(process.execPath));
   });
+
+  // `node` is a name, not a path: testing it for existence asks whether the working directory
+  // has an entry called node, and resolving it would make that entry the runtime.
+  it('findNode does not take a bare name for a path, whatever the working directory holds', async () => {
+    const asked: string[] = [];
+    mockFileSystem.setExistsMock((probed) => { asked.push(probed); return probed === 'node' || probed === process.execPath; });
+    const resolved = await findNode('node', mockFileSystem);
+    expect(resolved).toBe(path.resolve(process.execPath));
+    expect(asked).not.toContain('node');
+    expect(resolved).not.toBe(path.resolve('node'));
+  });
 });

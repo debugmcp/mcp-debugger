@@ -34,7 +34,7 @@ import {
 } from '@debugmcp/shared';
 import { DebugLanguage, PythonAdapterPolicy, launchTargetKeysOf, namesLaunchTarget } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
-import { knownDir, pathDirectories, resolveCommand, sanitizeStderrTail } from '@debugmcp/shared';
+import { isSharedDrop, knownDir, pathDirectories, resolveCommand, sanitizeStderrTail } from '@debugmcp/shared';
 import { directoryAbovePackage } from './utils/package-root.js';
 import { findPythonExecutable, getPythonVersion } from './utils/python-utils.js';
 import { expandPytestLaunch, PYTHON_TEST_RUNNERS } from './test-runners.js';
@@ -501,7 +501,7 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
         this.launchDiagnostics.push({
           key: 'cwd',
           scope: 'launch',
-          message: `cwd: not set to the directory above the top-most package containing scriptPath, because other accounts can add files to that directory and python -m imports from the working directory first; the launch runs from ${standInDir}. Pass cwd to choose where it runs`
+          message: `cwd: not set to the directory above the top-most package containing scriptPath, because other accounts can add files to that directory and python -m imports from the working directory first; the launch runs from scriptPath's own directory, ${standInDir}${isSharedDrop(standInDir) ? ', which other accounts can add files to as well' : ''}. Pass cwd to choose where it runs`
         });
       }
     }

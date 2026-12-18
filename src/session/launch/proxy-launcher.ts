@@ -42,6 +42,7 @@ import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from
 import type { ProxyLaunchContext } from '../operations-context.js';
 import { detectChildDebuggingOptOut } from '../run-facts.js';
 import { callerLaunchInputs, collectLaunchConfigNotices, type CallerLaunchInput, collectAttachTransformNotices } from './launch-config-diagnostics.js';
+import { executableForAdapter } from './executable-name.js';
 
 
 /**
@@ -645,7 +646,10 @@ export class ProxyLauncher {
     }
 
     try {
-      const resolvedExecutablePath = await adapter.resolveExecutablePath(session.executablePath);
+      // A bare name is never handed to an adapter as it is; see executable-name.ts.
+      const policy = this.ctx.selectPolicy(session.language);
+      const policyDefault = typeof policy?.resolveExecutablePath === 'function' ? policy.resolveExecutablePath(undefined) : undefined;
+      const resolvedExecutablePath = await adapter.resolveExecutablePath(executableForAdapter(session.executablePath, policyDefault));
       this.ctx.logger.info(`[SessionManager] Adapter resolved executable path: ${resolvedExecutablePath}`);
       return resolvedExecutablePath;
     } catch (error) {

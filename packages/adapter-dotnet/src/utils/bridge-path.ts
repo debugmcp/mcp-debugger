@@ -17,7 +17,7 @@
  * write into that directory, or a cloned repository may carry the path.
  */
 import path from 'node:path';
-import { containerPath } from '@debugmcp/shared';
+import { containerPath, insidePackage } from '@debugmcp/shared';
 
 const REL = ['utils', 'netcoredbg-bridge.js'] as const;
 
@@ -25,9 +25,11 @@ export function bridgePathCandidates(fromDir: string, platform: NodeJS.Platform 
   // Every candidate stays inside the package this code runs from. Four directories up from an
   // installed package is the project it was installed into, or the root of a drive: not ours.
   const candidates = [
-    path.join(fromDir, ...REL),
-    path.join(fromDir, '..', 'dist', ...REL),
-    path.join(fromDir, 'packages', 'adapter-dotnet', 'dist', ...REL),
+    ...insidePackage(fromDir, [
+      path.join(fromDir, ...REL),
+      path.join(fromDir, '..', 'dist', ...REL),
+      path.join(fromDir, 'packages', 'adapter-dotnet', 'dist', ...REL),
+    ]),
     ...containerPath(`/app/packages/adapter-dotnet/dist/${REL.join('/')}`, { platform }),
     ...containerPath(`/app/node_modules/@debugmcp/adapter-dotnet/dist/${REL.join('/')}`, { platform }),
   ];

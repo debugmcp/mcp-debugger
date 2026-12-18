@@ -25,7 +25,8 @@ import {
   AdapterErrorCode,
   AdapterState,
   DebugFeature,
-  DebugLanguage
+  DebugLanguage,
+  resolveCommand
 } from '@debugmcp/shared';
 import type {
   AdapterCapabilities,
@@ -198,7 +199,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
     });
     const bridge = this.hooks.bridgePath ?? resolveBridgePath(path.dirname(fileURLToPath(import.meta.url)), (p) => fs.existsSync(p));
     const cwd = typeof launch.cwd === 'string' ? launch.cwd : undefined;
-    const args = [bridge, '--port', String(config.adapterPort), '--host', config.adapterHost, ...(cwd ? ['--cwd', cwd] : []), '--', dap.command, ...dap.args];
+    const args = [bridge, '--port', String(config.adapterPort), '--host', config.adapterHost, ...(cwd ? ['--cwd', cwd] : []), '--', resolveCommand(dap.command), ...dap.args];
     const inherited = this.dependencies.environment.getAll() as Record<string, string | undefined>;
     const env: Record<string, string> = { ...(inherited as Record<string, string>), ...dap.env };
     // The SDK adapter writes the VM's service-info file under the system temp dir and watches

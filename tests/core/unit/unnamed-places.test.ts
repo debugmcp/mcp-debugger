@@ -120,6 +120,8 @@ describe('places nobody named', () => {
       { file: 'src/proxy/dap-proxy-adapter-manager.ts', line: "            this.processSpawner.spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {", reason: 'The same spawner.' },
       { file: 'src/proxy/dap-proxy-worker.ts', line: '      const spawnResult = await this.processManager!.spawn({', reason: 'The adapter manager above, by its options object.' },
       { file: 'src/cli/commands/doctor/platform-checks.ts', line: "    ({ stdout } = await processManager.execFile('docker', [", reason: 'The process manager, which resolves the command.' },
+      { file: 'packages/adapter-cobol/src/build/cobc-spawn.ts', line: '    return spawn(resolved, args, { windowsHide: true, ...options, shell: false });', reason: 'The command resolved two lines above.' }, // windows-hide-exempt: recorded source text, not a call
+      { file: 'packages/adapter-cobol/src/build/cobc-spawn.ts', line: '  return crossSpawn(resolved, args, { ...options, shell: false });', reason: 'The same resolved command, for a launcher script.' },
       { file: 'packages/adapter-cobol/src/build/cobc-locator.ts', line: "      const child = spawnCobc(command, ['--version'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });", reason: 'spawnCobc resolves the command (cobc-spawn.ts).' },
       { file: 'packages/adapter-cobol/src/build/gnucobol-builder.ts', line: "        child = this.spawnFn(this.deps.cobc.path, args, { cwd, env: this.buildEnvironment(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });", reason: 'The located compiler, a full path, through spawnCobc.' },
       { file: 'packages/adapter-cobol/src/shim/shim-core.ts', line: "    child = spawnFn(command, args, { stdio: [stdinFd ?? 'ignore', 'inherit', 'inherit'], windowsHide: true });", reason: 'CodeLLDB by the full path the adapter resolved; the shim imports nothing from the shared package.' },
@@ -212,6 +214,10 @@ describe('places nobody named', () => {
       {
         file: 'packages/shared/src/utils/discovery-walk.ts',
         reason: 'The one walk every project search goes through.',
+      },
+      {
+        file: 'packages/shared/src/utils/tool-lookup.ts',
+        reason: 'packageRootOf: up to the package.json of the package the running code belongs to, at most six levels. It bounds where installation files are looked for; nothing found by it is run.',
       },
       {
         file: 'packages/shared/src/interfaces/adapter-policy-java.ts',

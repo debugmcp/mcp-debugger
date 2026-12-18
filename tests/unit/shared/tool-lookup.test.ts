@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { containerPath, findAllOnPath, findOnPath, knownDir, pathDirectories, resolveCommand, unusedInstallHint, whichOnPath, whichOnPathSync } from '@debugmcp/shared';
+import { containerPath, findAllOnPath, findOnPath, findProgramOnPath, insidePackage, isBareCommandName, knownDir, packageRootOf, pathDirectories, resolveCommand, unusedInstallHint, whichOnPath, whichOnPathSync } from '@debugmcp/shared';
 
 const win = process.platform === 'win32';
 const exe = (name: string): string => (win ? `${name}.exe` : name);
@@ -253,10 +253,88 @@ describe('resolveCommand', () => {
     expect(resolveCommand('bin/tool', options)).toBe('bin/tool');
   });
 
+  // Node itself falls back to this process's PATH when the environment it is given has none.
+  it('reads this process\'s PATH when the environment given has no PATH at all', () => {
+    const saved = process.env.PATH;
+    process.env.PATH = 'C:\\fromparent';
+    try {
+      const isFile = (candidate: string): boolean => candidate.toLowerCase() === 'c:\\fromparent\\node.exe';
+      expect(resolveCommand('node', { ...win32, env: { SystemRoot: 'C:\\Windows' }, isFile })).toBe('C:\\fromparent\\node.exe');
+      expect(resolveCommand('node', { ...win32, env: { PATH: '' }, isFile })).toBe('\\\\.\\NUL\\not-on-PATH\\node');
+    } finally {
+      process.env.PATH = saved;
+    }
+  });
+
   // execvp reads PATH and nothing else; an empty PATH entry there is the user's own setting.
   it('leaves every command alone off Windows', () => {
     expect(resolveCommand('cargo', { platform: 'linux', env: { PATH: '/usr/bin' }, isFile: () => true })).toBe('cargo');
     expect(resolveCommand('cargo', { platform: 'darwin', env: { PATH: '' }, isFile: () => false })).toBe('cargo');
+  });
+});
+
+// "Where is this program" for something that will be STARTED: on Windows a start tries .com and
+// .exe, not PATHEXT's .cmd and .bat, so a `java.cmd` earlier on PATH does not hide `java.exe`.
+describe('findProgramOnPath', () => {
+  const isFile = (existing: string[]) => (candidate: string): boolean => existing.includes(candidate.toLowerCase());
+
+  it('skips a .cmd or .bat of that name and takes the .exe further along PATH', () => {
+    const options = { platform: 'win32' as const, env: { PATH: 'C:\\shims;C:\\jdk\\bin', PATHEXT: '.COM;.EXE;.BAT;.CMD' }, isFile: isFile(['c:\\shims\\java.cmd', 'c:\\jdk\\bin\\java.exe']) };
+    expect(findOnPath('java', options)).toBe('C:\\shims\\java.CMD');
+    expect(findProgramOnPath('java', options)).toBe('C:\\jdk\\bin\\java.exe');
+  });
+
+  it('is undefined when PATH has no program of that name', () => {
+    expect(findProgramOnPath('java', { platform: 'win32', env: { PATH: 'C:\\shims' }, isFile: () => false })).toBeUndefined();
+  });
+
+  it('is the PATH lookup off Windows', () => {
+    expect(findProgramOnPath('java', { platform: 'linux', env: { PATH: '/opt/jdk/bin' }, isFile: (candidate) => candidate === '/opt/jdk/bin/java' })).toBe('/opt/jdk/bin/java');
+  });
+});
+
+// A bare name is a name to look up, never a path to test: `existsSync('node')` asks about the
+// working directory.
+describe('isBareCommandName', () => {
+  it.each(['node', 'python3.12', 'netcoredbg', 'g++'])('%s is a bare name', (name) => {
+    expect(isBareCommandName(name)).toBe(true);
+  });
+  it.each(['./node', 'bin/node', 'C:\\tools\\node.exe', '/usr/bin/node', '.\\node', 'C:node', ''])('%j is not', (name) => {
+    expect(isBareCommandName(name)).toBe(false);
+  });
+});
+
+// A file of the installation is looked for inside the package the code runs from: the nearest
+// directory at or above it that holds a package.json.
+describe('insidePackage', () => {
+  const has = (...files: string[]) => (file: string): boolean => files.map((entry) => path.normalize(entry)).includes(path.normalize(file));
+  const root = path.resolve(path.sep, 'proj', 'node_modules', '@debugmcp', 'mcp-debugger');
+  const dist = path.join(root, 'dist');
+
+  it('finds the package root above the running code', () => {
+    expect(packageRootOf(dist, has(path.join(root, 'package.json')))).toBe(root);
+    expect(packageRootOf(path.join(root, 'dist', 'utils'), has(path.join(root, 'package.json')))).toBe(root);
+  });
+
+  it('keeps candidates inside the package and drops the ones that climb out of it', () => {
+    const exists = has(path.join(root, 'package.json'));
+    const inside = path.join(dist, 'packages', 'adapter-java', 'java', 'out');
+    const sibling = path.resolve(dist, '..', '..', 'java', 'out');
+    const project = path.resolve(dist, '..', '..', '..', '..', 'packages', 'adapter-java', 'java', 'out');
+    expect(insidePackage(dist, [sibling, inside, project, path.join(root, 'vendor')], { exists })).toEqual([inside, path.join(root, 'vendor')]);
+  });
+
+  it('does not take a directory whose name merely starts like the package root', () => {
+    const exists = has(path.join(root, 'package.json'));
+    expect(insidePackage(dist, [`${root}-evil${path.sep}x`], { exists })).toEqual([]);
+  });
+
+  // Tests and odd layouts: with no package.json in reach, two directories above the running
+  // code is the widest any of our layouts needs (dist/utils and src/utils).
+  it('falls back to two directories above the running code when no package.json is found', () => {
+    const from = path.resolve(path.sep, 'virtual', 'pkg', 'dist', 'utils');
+    const exists = (): boolean => false;
+    expect(insidePackage(from, [path.resolve(from, '..', '..', 'java'), path.resolve(from, '..', '..', '..', 'java')], { exists })).toEqual([path.resolve(from, '..', '..', 'java')]);
   });
 });
 

@@ -17,13 +17,13 @@ vi.mock('child_process', async (importOriginal: any) => {
   };
 });
 
-// `java` on PATH is looked up by the shared package's findOnPath, and the answer is the file
+// `java` on PATH is looked up by the shared package's findProgramOnPath, and the answer is the file
 // found: a bare name handed to a program start is looked for in the working directory first
 // on Windows.
 const { mockFindOnPath } = vi.hoisted(() => ({ mockFindOnPath: vi.fn<(name: string) => string | undefined>() }));
 vi.mock('@debugmcp/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@debugmcp/shared')>()),
-  findOnPath: mockFindOnPath
+  findProgramOnPath: mockFindOnPath
 }));
 const JAVA_ON_PATH = path.resolve(path.sep, 'usr', 'bin', 'java');
 

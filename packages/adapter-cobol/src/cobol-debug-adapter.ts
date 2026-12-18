@@ -43,7 +43,9 @@ import {
   privateStatePath,
   type LaunchConfigDiagnostic,
   containerPath,
-  pathDirectories
+  insidePackage,
+  pathDirectories,
+  resolveCommand
 } from '@debugmcp/shared';
 import {
   resolveCodeLLDBExecutable,
@@ -458,7 +460,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
         stdinFile: this.platform === 'win32' ? shimOptions.stdinFile : undefined,
         engineScopes: shimOptions.engineScopes,
         refCheck: shimOptions.refCheck,
-        engineCommand: [codelldbPath, ...engineArgs]
+        engineCommand: [resolveCommand(codelldbPath), ...engineArgs]
       })
     ];
 
@@ -477,14 +479,17 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   private resolveShimPath(): string {
     const candidates = [
-      // Package dist: dist/index.js next to dist/shim/cobol-shim.js
-      path.resolve(__dirname, 'shim', SHIM_ENTRY_BASENAME),
-      // Run from source: the built shim is in the package's own dist
-      path.resolve(__dirname, '..', 'dist', 'shim', SHIM_ENTRY_BASENAME),
-      // Bundled NPX distribution (cli.mjs in dist/, shim copied at dist/packages/adapter-cobol/dist/shim/)
-      path.resolve(__dirname, 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
-      // Nothing above the package this code runs from (the project it was installed into is
-      // not the installation). Container builds, not on Windows where /app is a drive-root folder:
+      // Inside the package this code runs from, never above it (the project it was installed
+      // into is not the installation).
+      ...insidePackage(__dirname, [
+        // Package dist: dist/index.js next to dist/shim/cobol-shim.js
+        path.resolve(__dirname, 'shim', SHIM_ENTRY_BASENAME),
+        // Run from source: the built shim is in the package's own dist
+        path.resolve(__dirname, '..', 'dist', 'shim', SHIM_ENTRY_BASENAME),
+        // Bundled NPX distribution (cli.mjs in dist/, shim copied at dist/packages/adapter-cobol/dist/shim/)
+        path.resolve(__dirname, 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
+      ]),
+      // Container builds, not on Windows where /app is a drive-root folder:
       ...containerPath(`/app/packages/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`, { platform: this.platform }),
       ...containerPath(`/app/node_modules/@debugmcp/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`, { platform: this.platform })
     ];

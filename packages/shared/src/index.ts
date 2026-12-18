@@ -311,7 +311,7 @@ export {
 export type { OwnershipOptions, OwnDirectoryChain, PrivateState, PrivateStateDirOptions } from './utils/private-dir.js';
 
 // Places nobody named: PATH read without the working directory, fixed install locations, upward project discovery
-export { findOnPath, findAllOnPath, pathDirectories, whichOnPath, whichOnPathSync, resolveCommand, knownDir, containerPath, unusedInstallHint } from './utils/tool-lookup.js';
+export { findOnPath, findAllOnPath, findProgramOnPath, isBareCommandName, insidePackage, packageRootOf, pathDirectories, whichOnPath, whichOnPathSync, resolveCommand, knownDir, containerPath, unusedInstallHint } from './utils/tool-lookup.js';
 export type { PathLookupOptions, KnownDirOptions, UnusedInstallHintOptions } from './utils/tool-lookup.js';
 export { discoveryDirectories, isSharedDrop } from './utils/discovery-walk.js';
 export type { DiscoveryOptions } from './utils/discovery-walk.js';

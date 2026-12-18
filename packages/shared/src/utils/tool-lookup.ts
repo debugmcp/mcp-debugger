@@ -162,16 +162,67 @@ const STARTABLE_EXTENSIONS = ['.com', '.exe'] as const;
  */
 export function resolveCommand(command: string, options: PathLookupOptions = {}): string {
   const platform = options.platform ?? process.platform;
-  if (platform !== 'win32' || !command || /[\\/]/.test(command) || command.includes(':')) return command;
+  if (platform !== 'win32' || !isBareCommandName(command)) return command;
+  return findProgramOnPath(command, options) ?? `\\\\.\\NUL\\not-on-PATH\\${command}`;
+}
+
+/** A name with no directory in it: something to look up on PATH, never a path to test for existence. */
+export function isBareCommandName(command: string): boolean {
+  return command.length > 0 && !/[\\/]/.test(command) && !/^[A-Za-z]:/.test(command);
+}
+
+/**
+ * Where PATH has a program called `name` that can be STARTED; undefined when it has not. On
+ * Windows a start tries `.com` and `.exe` (and the name as given when it carries an
+ * extension), not PATHEXT's `.cmd` and `.bat`, which need a shell. Elsewhere it is the PATH
+ * lookup. When the environment given has no PATH at all, this process's PATH is read, as Node
+ * does for the start itself.
+ */
+export function findProgramOnPath(name: string, options: PathLookupOptions = {}): string | undefined {
+  const platform = options.platform ?? process.platform;
+  if (!isBareCommandName(name)) return undefined;
+  const given = options.env ?? process.env;
+  const env = readEnv(given, 'PATH', platform) === undefined ? { ...given, PATH: readEnv(process.env, 'PATH', platform) } : given;
+  if (platform !== 'win32') return findOnPath(name, { ...options, env });
   const isFile = options.isFile ?? defaultIsFile(platform);
-  const names = [...(path.win32.extname(command) ? [command] : []), ...STARTABLE_EXTENSIONS.map((extension) => command + extension)];
-  for (const dir of pathDirectories(options)) {
-    for (const name of names) {
-      const file = path.win32.join(dir, name);
+  const names = [...(path.win32.extname(name) ? [name] : []), ...STARTABLE_EXTENSIONS.map((extension) => name + extension)];
+  for (const dir of pathDirectories({ ...options, env })) {
+    for (const candidate of names) {
+      const file = path.win32.join(dir, candidate);
       if (isFile(file)) return file;
     }
   }
-  return `\\\\.\\NUL\\not-on-PATH\\${command}`;
+  return undefined;
+}
+
+export interface PackageOptions {
+  exists?: (file: string) => boolean;
+}
+
+/** The package the code in `fromDir` belongs to: the nearest directory at or above it that holds a package.json. */
+export function packageRootOf(fromDir: string, exists: (file: string) => boolean = fs.existsSync): string | undefined {
+  let dir = path.resolve(fromDir);
+  for (let level = 0; level < 6; level++) {
+    if (exists(path.join(dir, 'package.json'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+  return undefined;
+}
+
+/**
+ * The candidates for a file of the installation that lie inside the package the code in
+ * `fromDir` belongs to. Anything above that package is not the installation: from an installed
+ * package it is the project it was installed into, a sibling package, or the root of a drive.
+ * With no package.json in reach, two directories above the running code is the bound (the
+ * widest our own layouts need: `dist/utils`, `src/utils`).
+ */
+export function insidePackage(fromDir: string, candidates: readonly string[], options: PackageOptions = {}): string[] {
+  const root = packageRootOf(fromDir, options.exists) ?? path.resolve(fromDir, '..', '..');
+  const prefix = root.endsWith(path.sep) ? root : root + path.sep;
+  const fold = (value: string): string => (process.platform === 'win32' ? value.toLowerCase() : value);
+  return candidates.filter((candidate) => fold(path.resolve(candidate) + path.sep).startsWith(fold(prefix)));
 }
 
 export interface KnownDirOptions {

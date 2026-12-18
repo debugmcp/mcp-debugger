@@ -66,7 +66,7 @@ import {
   GenericAttachConfig,
   LanguageSpecificAttachConfig
 } from '@debugmcp/shared';
-import { DebugLanguage, knownDir, pathDirectories } from '@debugmcp/shared';
+import { DebugLanguage, knownDir, pathDirectories, resolveCommand } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import { findNetcoredbgExecutable, findPdb2PdbExecutable, convertPdbsToTemp, getProcessExecutableDir, getProcessArchitecture } from './utils/dotnet-utils.js';
 import { bridgePathCandidates } from './utils/bridge-path.js';
@@ -328,7 +328,9 @@ export class DotnetDebugAdapter extends EventEmitter implements IDebugAdapter {
 
     return {
       command: process.execPath,
-      args: [bridgePath, config.executablePath, config.adapterPort.toString()],
+      // The bridge starts what it is handed: a full path, never a bare name (which Node on
+      // Windows would look for in the working directory first).
+      args: [bridgePath, resolveCommand(config.executablePath), config.adapterPort.toString()],
       env: { ...process.env as Record<string, string> }
     };
   }

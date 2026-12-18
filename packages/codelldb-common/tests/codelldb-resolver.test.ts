@@ -104,7 +104,7 @@ describe('codelldb-resolver', () => {
       expect(result).toBe(accessMock.mock.calls[1][0]);
     });
 
-    it('probes all three vendored candidates before giving up', async () => {
+    it('probes both vendored candidates before giving up', async () => {
       stubPlatform('linux', 'x64');
       accessMock.mockRejectedValue(new Error('ENOENT'));
 
@@ -112,7 +112,7 @@ describe('codelldb-resolver', () => {
         resolveCodeLLDBExecutable({ resolvePlatformPackageRoot: () => null })
       ).resolves.toBeNull();
 
-      expect(accessMock).toHaveBeenCalledTimes(3);
+      expect(accessMock).toHaveBeenCalledTimes(2);
       const suffix = path.join('vendor', 'codelldb', 'linux-x64', 'adapter', 'codelldb');
       for (const call of accessMock.mock.calls) {
         expect(call[0] as string).toMatch(new RegExp(`${suffix.replace(/\\/g, '\\\\')}$`));
@@ -129,7 +129,7 @@ describe('codelldb-resolver', () => {
       await expect(
         resolveCodeLLDBExecutable({ resolvePlatformPackageRoot: () => null })
       ).resolves.toBe('/custom/codelldb');
-      expect(accessMock).toHaveBeenCalledTimes(4); // 3 vendored candidates + env path
+      expect(accessMock).toHaveBeenCalledTimes(3); // 2 vendored candidates + env path
     });
 
     it('returns null when CODELLDB_PATH is set but does not exist', async () => {
@@ -140,7 +140,7 @@ describe('codelldb-resolver', () => {
       await expect(
         resolveCodeLLDBExecutable({ resolvePlatformPackageRoot: () => null })
       ).resolves.toBeNull();
-      expect(accessMock).toHaveBeenCalledTimes(4);
+      expect(accessMock).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -513,21 +513,26 @@ describe('codelldb-resolver', () => {
       }
     });
 
-    it('produces the three vendored candidates in precedence order', () => {
+    it('produces the two vendored candidates in precedence order, none above the package', () => {
       const pkgRoot = path.resolve('/repo/packages/codelldb-common');
       const candidates = buildVendorCandidatePaths(pkgRoot, 'linux-x64', 'adapter', 'codelldb');
 
       expect(candidates).toEqual([
         path.join(pkgRoot, 'vendor', 'codelldb', 'linux-x64', 'adapter', 'codelldb'),
-        path.join(pkgRoot, 'dist', 'vendor', 'codelldb', 'linux-x64', 'adapter', 'codelldb'),
-        path.resolve(pkgRoot, '..', '..', 'packages', 'codelldb-common', 'vendor', 'codelldb', 'linux-x64', 'adapter', 'codelldb')
+        path.join(pkgRoot, 'dist', 'vendor', 'codelldb', 'linux-x64', 'adapter', 'codelldb')
       ]);
+      // From the bundled CLI the package root is the CLI's, and two directories above it is the
+      // project the CLI was installed into: no candidate there, the engine is run.
+      const cli = path.resolve('/proj/node_modules/@debugmcp/mcp-debugger');
+      for (const candidate of buildVendorCandidatePaths(cli, 'linux-x64', 'adapter', 'codelldb')) {
+        expect(candidate.startsWith(cli + path.sep)).toBe(true);
+      }
     });
 
     it('supports arbitrary suffix segments (version.json)', () => {
       const candidates = buildVendorCandidatePaths(path.resolve('/pkg'), 'win32-x64', 'version.json');
 
-      expect(candidates).toHaveLength(3);
+      expect(candidates).toHaveLength(2);
       for (const candidate of candidates) {
         expect(candidate.endsWith(path.join('codelldb', 'win32-x64', 'version.json'))).toBe(true);
       }
@@ -579,7 +584,7 @@ describe('codelldb-resolver', () => {
       expect(result?.endsWith(path.join('win32-x64', 'adapter', 'codelldb.exe'))).toBe(true);
     });
 
-    it('falls back to CODELLDB_PATH only after all three candidates miss', () => {
+    it('falls back to CODELLDB_PATH only after both candidates miss', () => {
       vi.stubEnv('CODELLDB_PATH', '/custom/sync/codelldb');
       const exists = vi.fn((p: string) => p === '/custom/sync/codelldb');
 
@@ -588,7 +593,7 @@ describe('codelldb-resolver', () => {
       });
 
       expect(result).toBe('/custom/sync/codelldb');
-      expect(exists).toHaveBeenCalledTimes(4);
+      expect(exists).toHaveBeenCalledTimes(3);
     });
 
     it('returns null when no candidate nor CODELLDB_PATH exists', () => {
@@ -598,7 +603,7 @@ describe('codelldb-resolver', () => {
       expect(resolveCodeLLDBExecutableSyncImpl({
         platform: 'linux', arch: 'x64', exists, resolvePlatformPackageRoot: () => null
       })).toBeNull();
-      expect(exists).toHaveBeenCalledTimes(4);
+      expect(exists).toHaveBeenCalledTimes(3);
     });
 
     it('defaults platform and arch from process at call time', () => {
@@ -642,9 +647,9 @@ describe('codelldb-resolver', () => {
       });
 
       expect(result).toBe(expected);
-      // 4 vendor candidates first, then the platform-package candidate
-      expect(exists).toHaveBeenCalledTimes(4);
-      expect(exists.mock.calls[3][0]).toBe(expected);
+      // the vendor candidates first, then the platform-package candidate
+      expect(exists).toHaveBeenCalledTimes(3);
+      expect(exists.mock.calls[2][0]).toBe(expected);
     });
 
     it('sync: the vendor tree wins without even resolving the platform package (lazy)', () => {
@@ -679,7 +684,7 @@ describe('codelldb-resolver', () => {
 
       expect(result).toBe('/custom/pkg/codelldb');
       // 4 vendor misses + env hit; the platform package is never consulted.
-      expect(exists).toHaveBeenCalledTimes(4);
+      expect(exists).toHaveBeenCalledTimes(3);
       expect(resolvePlatformPackageRoot).not.toHaveBeenCalled();
     });
 
@@ -696,9 +701,9 @@ describe('codelldb-resolver', () => {
       });
 
       expect(result).toBe(packageBinary);
-      // 4 vendor + env + platform package
-      expect(exists).toHaveBeenCalledTimes(5);
-      expect(exists.mock.calls[4][0]).toBe(packageBinary);
+      // 2 vendor + env + platform package
+      expect(exists).toHaveBeenCalledTimes(4);
+      expect(exists.mock.calls[3][0]).toBe(packageBinary);
     });
 
     it('async: resolves the installed platform package after the vendor candidates miss', async () => {
@@ -711,7 +716,7 @@ describe('codelldb-resolver', () => {
       await expect(
         resolveCodeLLDBExecutable({ resolvePlatformPackageRoot: () => pkgRoot })
       ).resolves.toBe(expected);
-      expect(accessMock).toHaveBeenCalledTimes(4);
+      expect(accessMock).toHaveBeenCalledTimes(3);
     });
 
   });

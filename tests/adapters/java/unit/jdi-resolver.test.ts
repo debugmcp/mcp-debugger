@@ -25,12 +25,12 @@ vi.mock('child_process', async (importOriginal) => {
   };
 });
 
-// javac is looked up in PATH's own directories by the shared package's findOnPath (not by
+// javac is looked up in PATH's own directories by the shared package's findProgramOnPath (not by
 // `which`/`where`, which answer with a file in the working directory first on Windows).
 const { mockFindOnPath } = vi.hoisted(() => ({ mockFindOnPath: vi.fn<(name: string) => string | undefined>() }));
 vi.mock('@debugmcp/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@debugmcp/shared')>()),
-  findOnPath: mockFindOnPath
+  findProgramOnPath: mockFindOnPath
 }));
 
 import { existsSync, mkdirSync, statSync, readFileSync, writeFileSync } from 'fs';

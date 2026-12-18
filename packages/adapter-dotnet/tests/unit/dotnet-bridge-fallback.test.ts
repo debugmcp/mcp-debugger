@@ -102,7 +102,9 @@ describe('DotnetDebugAdapter bridge fallback resolution', () => {
     // First call returns false (the package dist), second returns true: under vitest that is
     // the source-tree sibling (fromDir is src/); from dist/ it would be the npx bundle (#743)
     let callCount = 0;
-    existsSyncMock.mockImplementation(() => {
+    existsSyncMock.mockImplementation((probed: unknown) => {
+      // The search for the package's own package.json is not a bridge candidate.
+      if (String(probed).endsWith('package.json')) return false;
       callCount++;
       return callCount === 2;
     });

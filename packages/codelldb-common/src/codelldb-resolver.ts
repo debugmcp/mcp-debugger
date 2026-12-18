@@ -81,9 +81,9 @@ export function buildVendorCandidatePaths(
     // Package root (production install: vendor/ ships next to dist/)
     path.resolve(packageRoot, 'vendor', 'codelldb', platformDir, ...suffix),
     // Backward compatibility for older builds that expected vendor under dist/
-    path.resolve(packageRoot, 'dist', 'vendor', 'codelldb', platformDir, ...suffix),
-    // Monorepo source tree fallback
-    path.resolve(packageRoot, '..', '..', 'packages', 'codelldb-common', 'vendor', 'codelldb', platformDir, ...suffix)
+    path.resolve(packageRoot, 'dist', 'vendor', 'codelldb', platformDir, ...suffix)
+    // Nothing above the package root: from the bundled CLI that is the project the CLI was
+    // installed into, and the engine is run.
   ];
 }
 

@@ -164,6 +164,18 @@ describe('locateToolchain (win32)', () => {
     expect(t.flutterRoot).toBeUndefined();
   });
 
+  // On a case-sensitive system `BIN` is not `bin`: the SDK's executable is looked for beside the
+  // file PATH named, and /opt/BIN/dart says nothing about /opt/bin/dart.
+  it('does not fold the directory name on a case-sensitive system', () => {
+    const t = locateToolchain(io({
+      platform: 'linux',
+      which: (name) => (name === 'dart' ? '/opt/BIN/dart' : undefined),
+      files: ['/opt/BIN/dart', '/opt/bin/dart'],
+      exists: (p) => p === '/opt/BIN/dart' || p === '/opt/bin/dart',
+    }));
+    expect(t.dartExe).toBeUndefined();
+  });
+
   // LOCALAPPDATA with a relative value would make a location under the working directory.
   it('builds no location from a LOCALAPPDATA that is not an absolute path', () => {
     const asked: string[] = [];

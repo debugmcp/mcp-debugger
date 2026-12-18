@@ -481,6 +481,16 @@ describe('findNetcoredbgExecutable (additional coverage)', () => {
     expect((failure as Error).message).toContain('NETCOREDBG_PATH');
   });
 
+  // `netcoredbg` is a name, not a path: testing it for existence asks about the working
+  // directory, and the bridge would then be handed the bare name to start.
+  it('does not take a bare preferred name for a path', async () => {
+    existsSyncMock.mockImplementation((p: string) => p === 'netcoredbg');
+    whichMock.mockRejectedValue(new Error('not found'));
+
+    await expect(findNetcoredbgExecutable('netcoredbg')).rejects.toBeInstanceOf(CommandNotFoundError);
+    expect(existsSyncMock.mock.calls.map(([probed]) => probed)).not.toContain('netcoredbg');
+  });
+
   // With HOME and USERPROFILE unset, a location "under the home directory" would be a relative
   // path, which is the working directory.
   it('asks for no relative path when the home directory is unknown', async () => {

@@ -19,7 +19,7 @@
  * @since 0.1.0
  */
 import * as path from 'path';
-import { FileSystem, NodeFileSystem, pathDirectories } from '@debugmcp/shared';
+import { FileSystem, NodeFileSystem, isBareCommandName, pathDirectories } from '@debugmcp/shared';
 
 // Default filesystem instance for production use
 let defaultFileSystem: FileSystem = new NodeFileSystem();
@@ -77,8 +77,9 @@ export async function findNode(
 ): Promise<string> {
   const toAbs = (p: string) => path.resolve(p);
 
-  // 1) Preferred path override
-  if (preferredPath) {
+  // 1) Preferred path override. A bare name is not a path: testing it would ask about the
+  // working directory.
+  if (preferredPath && !isBareCommandName(preferredPath)) {
     try {
       if (fileSystem.existsSync(preferredPath)) {
         return toAbs(preferredPath);

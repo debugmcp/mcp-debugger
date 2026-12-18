@@ -29,7 +29,7 @@ import { spawn, spawnSync } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { knownDir, privateStatePath, resolveCommand, runVersionProbe, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
+import { insidePackage, isBareCommandName, knownDir, privateStatePath, resolveCommand, runVersionProbe, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
 
 interface Logger {
   error: (message: string) => void;
@@ -101,8 +101,9 @@ export async function findNetcoredbgExecutable(
     logger.debug?.(`[Dotnet Detection] NETCOREDBG_PATH set but not found: ${envPath}`);
   }
 
-  // 3. User-specified path
-  if (preferredPath && fs.existsSync(preferredPath)) {
+  // 3. User-specified path. A bare name is not a path: testing it would ask about the
+  // working directory (PATH is searched in the next step).
+  if (preferredPath && !isBareCommandName(preferredPath) && fs.existsSync(preferredPath)) {
     if (targetArch === 'x86') {
       const arch = getExeArchitecture(preferredPath);
       if (arch === 'x86') {
@@ -454,9 +455,10 @@ export function findPdb2PdbExecutable(): string | null {
   }
 
   // 2. Bundled with this package
-  const thisFile = fileURLToPath(import.meta.url);
-  const bundled = path.resolve(path.dirname(thisFile), '..', '..', 'tools', 'pdb2pdb', 'Pdb2Pdb.exe');
-  if (fs.existsSync(bundled)) {
+  // Inside the package this code runs from, never above it.
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const [bundled] = insidePackage(here, [path.resolve(here, '..', '..', 'tools', 'pdb2pdb', 'Pdb2Pdb.exe')]);
+  if (bundled && fs.existsSync(bundled)) {
     return bundled;
   }
 

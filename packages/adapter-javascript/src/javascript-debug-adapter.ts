@@ -37,7 +37,7 @@ import {
   isJsTranspiledProgram,
   jsRunnerProjectRoot
 } from '@debugmcp/shared';
-import { DebugLanguage, containerPath, privateStatePath } from '@debugmcp/shared';
+import { DebugLanguage, containerPath, insidePackage, privateStatePath } from '@debugmcp/shared';
 import type { AdapterDependencies } from '@debugmcp/shared';
 import { findNode } from './utils/executable-resolver.js';
 import { detectBinary } from './utils/typescript-detector.js';
@@ -905,10 +905,14 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
     const __filename = fileURLToPath(import.meta.url);
     const __dirname = path.dirname(__filename);
     const candidates = [
-      path.resolve(__dirname, '../assets/exitcode-shim.cjs'),
-      path.resolve(__dirname, '../../assets/exitcode-shim.cjs'),
-      // In bundled npx distribution
-      path.resolve(__dirname, 'assets/exitcode-shim.cjs'),
+      // Inside the package this code runs from, never above it: the file is preloaded into
+      // the debugged program.
+      ...insidePackage(__dirname, [
+        path.resolve(__dirname, '../assets/exitcode-shim.cjs'),
+        path.resolve(__dirname, '../../assets/exitcode-shim.cjs'),
+        // In bundled npx distribution
+        path.resolve(__dirname, 'assets/exitcode-shim.cjs'),
+      ]),
       // In container builds (not on Windows, where /app is a folder at the root of a drive)
       ...containerPath('/app/packages/adapter-javascript/assets/exitcode-shim.cjs'),
       ...containerPath('/app/node_modules/@debugmcp/adapter-javascript/assets/exitcode-shim.cjs')
