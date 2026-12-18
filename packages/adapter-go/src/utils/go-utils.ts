@@ -220,9 +220,12 @@ async function getGopathBin(): Promise<string | null> {
   }
 
   // Default GOPATH is ~/go
+  // Only from a home directory that is an absolute path: a relative one would be a place under
+  // the working directory.
   const home = process.env.HOME || process.env.USERPROFILE;
-  if (home) {
-    return path.join(home, 'go', 'bin');
+  const underHome = knownDir(home, 'go', 'bin')[0];
+  if (underHome) {
+    return underHome;
   }
 
   return null;

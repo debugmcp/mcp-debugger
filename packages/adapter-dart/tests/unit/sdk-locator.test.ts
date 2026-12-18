@@ -146,6 +146,31 @@ describe('locateToolchain (win32)', () => {
     expect(t.flutterRoot).toBeUndefined();
   });
 
+  // A `dart` on PATH that is not at `<sdk>/bin/dart` (a shim in a folder of launchers) says
+  // nothing about where an SDK is: the file two directories up and down again is another file.
+  it('does not take another dart.exe for the one PATH named', () => {
+    const t = locateToolchain(io({
+      which: (name) => (name === 'dart' ? 'C:\\Shims\\dart.exe' : undefined),
+      files: ['C:\\Shims\\dart.exe', 'C:\\bin\\dart.exe'],
+    }));
+    expect(t.dartExe).toBeUndefined();
+  });
+
+  it('does not take another flutter.bat for the one PATH named', () => {
+    const t = locateToolchain(io({
+      which: (name) => (name === 'flutter' ? 'C:\\Shims\\flutter.bat' : undefined),
+      files: ['C:\\Shims\\flutter.bat', 'C:\\bin\\flutter.bat', 'C:\\bin\\cache\\dart-sdk\\bin\\dart.exe'],
+    }));
+    expect(t.flutterRoot).toBeUndefined();
+  });
+
+  // LOCALAPPDATA with a relative value would make a location under the working directory.
+  it('builds no location from a LOCALAPPDATA that is not an absolute path', () => {
+    const asked: string[] = [];
+    locateToolchain(io({ env: { LOCALAPPDATA: 'data' }, exists: (p) => { asked.push(p); return false; } }));
+    expect(asked.filter((p) => !/^[A-Za-z]:\\/.test(p))).toEqual([]);
+  });
+
   // A folder at the root of a drive can be changed by any account unless it was closed, so
   // none is searched; the same SDK is used when PATH or the variable names it.
   it.each(['C:\\src\\flutter', 'C:\\flutter', 'C:\\tools\\flutter', 'C:\\dev\\flutter'])('does not search %s for Flutter', (root) => {

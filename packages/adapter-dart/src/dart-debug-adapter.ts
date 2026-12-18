@@ -46,7 +46,7 @@ import type {
   ValidationWarning,
 } from '@debugmcp/shared';
 import { DART_ATTACH_FORMS_HINT } from './attach-hints.js';
-import { detectRunner, isDartRunner, type DartRunner, type RunnerDetection } from './runner.js';
+import { detectRunner, isDartRunner, toolchainProjectRoot, type DartRunner, type RunnerDetection } from './runner.js';
 import { locateToolchain, realLocatorIo, type DartToolchain } from './utils/sdk-locator.js';
 import { dapCommandFor, flutterWarmCacheFiles } from './utils/flutter-invocation.js';
 import { resolveBridgePath } from './utils/bridge-path.js';
@@ -222,7 +222,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
     this.diagnostics = [];
     const input = config as Record<string, unknown>;
     const detection = detectRunner({ program: config.program, cwd: config.cwd, explicit: input.runner });
-    const tc = this.toolchain(detection.projectRoot ?? config.cwd);
+    const tc = this.toolchain(toolchainProjectRoot(detection.projectRoot, config.cwd));
     // Fail here, with the SDK hint, rather than at spawn time.
     dapCommandFor(detection.runner, { platform: this.hooks.platform, dartExe: tc.dartExe, flutterRoot: tc.flutterRoot });
     // The Windows bypass runs Flutter's tool snapshot directly, so a cold cache (a fresh or
@@ -307,7 +307,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
       throw new AdapterError(`The ${detection.runner} runner does not support attach: the SDK test adapters only launch`, AdapterErrorCode.ENVIRONMENT_INVALID);
     }
     this.lastRunner = detection;
-    this.lastToolchain = this.toolchain(detection.projectRoot ?? cwd);
+    this.lastToolchain = this.toolchain(toolchainProjectRoot(detection.projectRoot, cwd));
 
     // `request: 'attach'` stays: the proxy worker reads it off the transformed config to pick
     // the attach handshake and detach-on-close semantics; the SDK adapter ignores the key.

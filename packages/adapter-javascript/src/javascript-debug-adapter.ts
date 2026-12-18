@@ -37,7 +37,7 @@ import {
   isJsTranspiledProgram,
   jsRunnerProjectRoot
 } from '@debugmcp/shared';
-import { DebugLanguage, privateStatePath } from '@debugmcp/shared';
+import { DebugLanguage, containerPath, privateStatePath } from '@debugmcp/shared';
 import type { AdapterDependencies } from '@debugmcp/shared';
 import { findNode } from './utils/executable-resolver.js';
 import { detectBinary } from './utils/typescript-detector.js';
@@ -909,9 +909,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       path.resolve(__dirname, '../../assets/exitcode-shim.cjs'),
       // In bundled npx distribution
       path.resolve(__dirname, 'assets/exitcode-shim.cjs'),
-      // In container builds
-      '/app/packages/adapter-javascript/assets/exitcode-shim.cjs',
-      '/app/node_modules/@debugmcp/adapter-javascript/assets/exitcode-shim.cjs'
+      // In container builds (not on Windows, where /app is a folder at the root of a drive)
+      ...containerPath('/app/packages/adapter-javascript/assets/exitcode-shim.cjs'),
+      ...containerPath('/app/node_modules/@debugmcp/adapter-javascript/assets/exitcode-shim.cjs')
     ];
 
     let shimPath: string | undefined;

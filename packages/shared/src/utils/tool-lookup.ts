@@ -69,35 +69,41 @@ function defaultIsFile(platform: NodeJS.Platform): (candidate: string) => boolea
 /** The file names a bare tool name stands for: on Windows one per PATHEXT extension, unless it carries one already. */
 function namesFor(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
   if (platform !== 'win32') return [name];
-  const extensions = (readEnv(env, 'PATHEXT', platform) || '.COM;.EXE;.BAT;.CMD').split(';').filter((extension) => /^\.[^.\\/]+$/.test(extension));
+  // Unset or empty: the order the `which` package used, so the same file is found as before.
+  const extensions = (readEnv(env, 'PATHEXT', platform) || '.EXE;.CMD;.BAT;.COM').split(';').filter((extension) => /^\.[^.\\/]+$/.test(extension));
   const own = path.win32.extname(name).toLowerCase();
   if (own && extensions.some((extension) => extension.toLowerCase() === own)) return [name];
   return extensions.map((extension) => name + extension);
 }
 
-/** Every place PATH has `name`, in PATH order. A name with a directory in it is not a lookup: nothing. */
-export function findAllOnPath(name: string, options: PathLookupOptions = {}): string[] {
+function* onPath(name: string, options: PathLookupOptions): Generator<string, void, undefined> {
   const platform = options.platform ?? process.platform;
-  if (!name || /[\\/]/.test(name) || (platform === 'win32' && name.includes(':'))) return [];
+  if (!name || /[\\/]/.test(name) || (platform === 'win32' && name.includes(':'))) return;
   const env = options.env ?? process.env;
   const isFile = options.isFile ?? defaultIsFile(platform);
   const names = namesFor(name, env, platform);
-  const found: string[] = [];
   for (const dir of pathDirectories(options)) {
     for (const candidate of names) {
       const file = pathFor(platform).join(dir, candidate);
       if (isFile(file)) {
-        found.push(file);
+        yield file;
         break;
       }
     }
   }
-  return found;
+}
+
+/** Every place PATH has `name`, in PATH order. A name with a directory in it is not a lookup: nothing. */
+export function findAllOnPath(name: string, options: PathLookupOptions = {}): string[] {
+  return [...onPath(name, options)];
 }
 
 /** Where PATH has `name`; undefined when it has not. Never the working directory. */
 export function findOnPath(name: string, options: PathLookupOptions = {}): string | undefined {
-  return findAllOnPath(name, options)[0];
+  for (const file of onPath(name, options)) {
+    return file;
+  }
+  return undefined;
 }
 
 /**
@@ -123,7 +129,17 @@ export function whichOnPathSync(name: string, options: PathLookupOptions = {}): 
 function whichAll(name: string, options: PathLookupOptions): string[] {
   const platform = options.platform ?? process.platform;
   if (/[\\/]/.test(name)) {
-    return (options.isFile ?? defaultIsFile(platform))(name) ? [name] : [];
+    // The caller's own path: that file, or on Windows that file with an extension PATHEXT names
+    // (`C:\\tools\\ruby` for `C:\\tools\\ruby.exe`).
+    const isFile = options.isFile ?? defaultIsFile(platform);
+    if (isFile(name)) return [name];
+    if (platform !== 'win32') return [];
+    const base = path.win32.basename(name);
+    const completed = namesFor(base, options.env ?? process.env, platform)
+      .filter((candidate) => candidate !== base)
+      .map((candidate) => name.slice(0, name.length - base.length) + candidate)
+      .find((candidate) => isFile(candidate));
+    return completed ? [completed] : [];
   }
   return findAllOnPath(name, options);
 }
@@ -143,6 +159,15 @@ export function knownDir(base: string | undefined, ...rest: string[] | [...segme
   const platform = options.platform ?? process.platform;
   if (!base || !isFullyQualified(base, platform)) return [];
   return [pathFor(platform).join(base, ...segments)];
+}
+
+/**
+ * A path inside the container image (`/app/...`), as a candidate for a file of the installation:
+ * the path on Linux and macOS, nothing on Windows, where that spelling is a folder at the root
+ * of the current drive.
+ */
+export function containerPath(candidate: string, options: KnownDirOptions = {}): string[] {
+  return (options.platform ?? process.platform) === 'win32' ? [] : [candidate];
 }
 
 /**

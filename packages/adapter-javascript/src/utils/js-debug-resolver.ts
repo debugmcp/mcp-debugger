@@ -10,13 +10,14 @@
  *  - container images:            /app/... fallbacks
  */
 import path from 'path';
+import { containerPath } from '@debugmcp/shared';
 
 /**
  * Ordered candidate paths for the js-debug entry point, resolved against
  * baseDir (the importing module's directory). Callers apply their own
  * existence probe (sync or async) over this list.
  */
-export function jsDebugCandidatePaths(baseDir: string): string[] {
+export function jsDebugCandidatePaths(baseDir: string, platform: NodeJS.Platform = process.platform): string[] {
   return [
     // Package layout: vendor/ is a sibling of src/ (unit tests) and dist/ (built package)
     path.resolve(baseDir, '../vendor/js-debug/vsDebugServer.cjs'),
@@ -25,9 +26,9 @@ export function jsDebugCandidatePaths(baseDir: string): string[] {
     // baseDir IS the dist dir and the payload sits at dist/vendor
     path.resolve(baseDir, 'vendor/js-debug/vsDebugServer.cjs'),
     path.resolve(baseDir, 'vendor/js-debug/vsDebugServer.js'),
-    // Container builds
-    '/app/packages/adapter-javascript/vendor/js-debug/vsDebugServer.cjs',
-    '/app/node_modules/@debugmcp/adapter-javascript/vendor/js-debug/vsDebugServer.cjs'
+    // Container builds (not on Windows, where /app is a folder at the root of a drive)
+    ...containerPath('/app/packages/adapter-javascript/vendor/js-debug/vsDebugServer.cjs', { platform }),
+    ...containerPath('/app/node_modules/@debugmcp/adapter-javascript/vendor/js-debug/vsDebugServer.cjs', { platform })
   ];
 }
 

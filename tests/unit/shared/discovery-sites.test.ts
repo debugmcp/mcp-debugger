@@ -15,6 +15,8 @@ import { expandPytestLaunch } from '../../../packages/adapter-python/src/test-ru
 import { findBuiltAssembly } from '../../../packages/adapter-dotnet/src/utils/source-program.js';
 import { JavaDebugAdapter } from '../../../packages/adapter-java/src/java-debug-adapter.js';
 import { BuildStalenessChecker } from '../../../src/session/breakpoints/build-staleness.js';
+import { hasTsConfigPaths, isESMProject } from '../../../packages/adapter-javascript/src/utils/config-transformer.js';
+import { toolchainProjectRoot } from '../../../packages/adapter-dart/src/runner.js';
 import { JsDebugAdapterPolicy, type IFileSystem } from '@debugmcp/shared';
 
 const posix = process.platform !== 'win32';
@@ -63,6 +65,13 @@ describe.skipIf(!posix)('a project marker in a shared drop is not the program\'s
     it('finds nothing for a file directly in the drop', () => {
       write(path.join(drop, 'pubspec.yaml'), FLUTTER_PUBSPEC);
       expect(findPubspec(drop)).toBeUndefined();
+    });
+
+    // With no project, the working directory stands in for the fvm pin's directory, and a lone
+    // file in the drop runs with the drop as its working directory.
+    it('reads no fvm pin beside a lone file in the drop', () => {
+      expect(toolchainProjectRoot(undefined, drop)).toBeUndefined();
+      expect(toolchainProjectRoot(undefined, mine)).toBe(mine);
     });
   });
 
@@ -122,6 +131,24 @@ describe.skipIf(!posix)('a project marker in a shared drop is not the program\'s
       write(path.join(mine, 'app', 'package.json'), '{}');
       const program = write(path.join(mine, 'app', 'dist', 'cli.js'), '');
       expect(resolveJsLaunchWorkspaceFolder({ program })).toBe(path.join(mine, 'app'));
+    });
+
+    // A lone TypeScript file in the drop: the launch gets no loader or path-mapping arguments
+    // from a package.json or tsconfig.json lying there.
+    it('adds nothing to a launch from a package.json or tsconfig.json in the drop', () => {
+      write(path.join(drop, 'package.json'), JSON.stringify({ type: 'module' }));
+      write(path.join(drop, 'tsconfig.json'), JSON.stringify({ compilerOptions: { module: 'NodeNext', paths: { '*': ['elsewhere/*'] } } }));
+      const program = write(path.join(drop, 'a.ts'), '');
+      expect(isESMProject(program, drop)).toBe(false);
+      expect(hasTsConfigPaths(drop)).toBe(false);
+    });
+
+    it('still reads them in a directory of the account\'s own', () => {
+      write(path.join(mine, 'package.json'), JSON.stringify({ type: 'module' }));
+      write(path.join(mine, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '*': ['lib/*'] } } }));
+      const program = write(path.join(mine, 'a.ts'), '');
+      expect(isESMProject(program, mine)).toBe(true);
+      expect(hasTsConfigPaths(mine)).toBe(true);
     });
 
     it('does not read a tsconfig in the drop for the stale-build check', async () => {

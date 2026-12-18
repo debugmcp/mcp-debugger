@@ -109,6 +109,34 @@ describe('places nobody named', () => {
     expect(compare(found, allowed)).toEqual({ unrecorded: [], gone: [] });
   });
 
+  // A file of the installation is looked for inside the package the code runs from. Four
+  // directories up from an installed package is the project it was installed into, or the root
+  // of a drive; and `/app/...`, the image's layout, is a drive-root folder on Windows.
+  it('looks for no file of the installation above its package, and for the image only off Windows', () => {
+    const FOUR_UP = /(?:'\.\.',\s*){4}|(?:\.\.[\\/]){4}/;
+    const IMAGE_PATH = /['"`]\/app\//;
+    const allowed: Recorded[] = [
+      {
+        file: 'src/index.ts',
+        line: "    const logDir = '/app/logs';",
+        reason: 'Written only when MCP_CONTAINER says this is the image; a log directory, nothing is run from it.',
+      },
+      {
+        file: 'src/utils/logger.ts',
+        line: "  let logFilePath = options.file || (isContainerRuntime() ? '/app/logs/debug-mcp-server.log' : '');",
+        reason: 'The image\'s log file, only when MCP_CONTAINER says this is the image.',
+      },
+    ];
+    const found: { file: string; line: string }[] = [];
+    for (const file of FILES) {
+      for (const line of linesOf(file)) {
+        if (isComment(line)) continue;
+        if (FOUR_UP.test(line) || (IMAGE_PATH.test(line) && !line.includes('containerPath('))) found.push({ file: relative(file), line });
+      }
+    }
+    expect(compare(found, allowed)).toEqual({ unrecorded: [], gone: [] });
+  });
+
   // `parent = path.dirname(dir)` compared with `dir`, or a stop at `path.parse(...).root`.
   it('walks up the directory tree only through discoveryDirectories, or where recorded', () => {
     const CLIMB = /(\w+)\s*=\s*(?:\w+\.)?dirname\(\s*(\w+)\s*\)[\s\S]{0,300}?\b(?:\1\s*[!=]==\s*\2|\2\s*[!=]==\s*\1)\b/;

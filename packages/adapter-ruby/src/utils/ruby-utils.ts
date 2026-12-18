@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { knownDir, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
+import { knownDir, pathDirectories, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
 
 interface Logger {
   debug?(message: string): void;
@@ -101,9 +101,8 @@ export function getRubySearchPaths(platform: NodeJS.Platform = process.platform)
     );
   }
 
-  if (process.env.PATH) {
-    paths.push(...process.env.PATH.split(path.delimiter));
-  }
+  // PATH's absolute entries: a relative or empty one is the working directory.
+  paths.push(...pathDirectories({ platform }));
 
   return Array.from(new Set(paths.filter(Boolean)));
 }
@@ -127,9 +126,8 @@ export function getRdbgSearchPaths(platform: NodeJS.Platform = process.platform)
     );
   }
 
-  if (process.env.PATH) {
-    paths.push(...process.env.PATH.split(path.delimiter));
-  }
+  // PATH's absolute entries: a relative or empty one is the working directory.
+  paths.push(...pathDirectories({ platform }));
 
   return Array.from(new Set(paths.filter(Boolean)));
 }

@@ -1,7 +1,6 @@
 /**
  * Where the built bridge lives in each distribution layout (issue #743): the package's own
- * dist, that dist reached from the package's src, the npx bundle, the project root from a
- * node_modules copy, the cwd, and the Docker image. Fixture paths go through path.resolve so
+ * dist, that dist reached from the package's src, the npx bundle, and the Docker image. Fixture paths go through path.resolve so
  * the same test holds on Windows and POSIX.
  */
 import { describe, expect, it } from 'vitest';
@@ -14,13 +13,19 @@ const src = path.join(pkg, 'src');
 const REL = path.join('utils', 'netcoredbg-bridge.js');
 
 describe('bridgePathCandidates (issue #743)', () => {
-  it('starts with the package dist, then the npx bundle, the project root from a node_modules copy, then /app', () => {
-    const c = bridgePathCandidates(dist);
+  it('starts with the package dist, then the npx bundle, then (off Windows) the image under /app', () => {
+    const c = bridgePathCandidates(dist, 'linux');
     expect(c[0]).toBe(path.join(dist, REL));
     expect(c[1]).toBe(path.join(dist, 'packages', 'adapter-dotnet', 'dist', REL));
     expect(c.filter((p) => p.startsWith('/app/'))).toHaveLength(2);
-    // From dist/ the source-tree sibling is the package dist itself, so five remain, not six.
-    expect(c).toHaveLength(5);
+    // From dist/ the source-tree sibling is the package dist itself, so four remain, not five.
+    expect(c).toHaveLength(4);
+  });
+
+  // `/app/...` on Windows is a folder at the root of the current drive, which any account may create.
+  it('names no /app path on Windows', () => {
+    expect(bridgePathCandidates(dist, 'win32').filter((p) => /^[\\/]app[\\/]/.test(p))).toEqual([]);
+    expect(bridgePathCandidates(dist, 'win32')).toHaveLength(2);
   });
 
   it('reaches the package dist from its src', () => {
@@ -36,9 +41,11 @@ describe('bridgePathCandidates (issue #743)', () => {
     expect(bridgePathCandidates(src)).not.toContain(path.join(process.cwd(), 'packages', 'adapter-dotnet', 'dist', REL));
   });
 
-  it('reaches the project root from node_modules/@debugmcp/adapter-dotnet/dist', () => {
+  // The project a package was installed into is not part of the installation: what the bridge
+  // is must not depend on what that project carries under `packages/`.
+  it.each(['linux', 'win32'] as const)('names nothing in the project the package is installed into (%s)', (platform) => {
     const project = path.resolve('/proj');
     const fromNodeModules = path.join(project, 'node_modules', '@debugmcp', 'adapter-dotnet', 'dist');
-    expect(bridgePathCandidates(fromNodeModules)).toContain(path.join(project, 'packages', 'adapter-dotnet', 'dist', REL));
+    expect(bridgePathCandidates(fromNodeModules, platform)).not.toContain(path.join(project, 'packages', 'adapter-dotnet', 'dist', REL));
   });
 });

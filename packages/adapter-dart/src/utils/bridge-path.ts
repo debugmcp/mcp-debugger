@@ -13,17 +13,19 @@
  * write into that directory, or a cloned repository may carry the path.
  */
 import path from 'node:path';
+import { containerPath } from '@debugmcp/shared';
 
 const REL = ['bridge', 'dap-stdio-bridge.js'] as const;
 
-export function bridgePathCandidates(fromDir: string): string[] {
+export function bridgePathCandidates(fromDir: string, platform: NodeJS.Platform = process.platform): string[] {
+  // Every candidate stays inside the package this code runs from. Four directories up from an
+  // installed package is the project it was installed into, or the root of a drive: not ours.
   return [
     path.join(fromDir, ...REL),
     path.join(fromDir, '..', 'dist', ...REL),
     path.join(fromDir, 'packages', 'adapter-dart', 'dist', ...REL),
-    path.join(fromDir, '..', '..', '..', '..', 'packages', 'adapter-dart', 'dist', ...REL),
-    `/app/packages/adapter-dart/dist/${REL.join('/')}`,
-    `/app/node_modules/@debugmcp/adapter-dart/dist/${REL.join('/')}`,
+    ...containerPath(`/app/packages/adapter-dart/dist/${REL.join('/')}`, { platform }),
+    ...containerPath(`/app/node_modules/@debugmcp/adapter-dart/dist/${REL.join('/')}`, { platform }),
   ];
 }
 

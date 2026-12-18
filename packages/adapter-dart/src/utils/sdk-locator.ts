@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { whichOnPathSync } from '@debugmcp/shared';
+import { knownDir, whichOnPathSync } from '@debugmcp/shared';
 
 /** The node:path flavour to join with; `typeof path.win32` because the interface is not re-exported by every @types/node. */
 type PlatformPath = typeof path.win32;
@@ -110,6 +110,14 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
     if (base === exeName.toLowerCase() && parent === 'bin') return up(p, trimmed, 2);
     return trimmed;
   };
+  /**
+   * `<root>/bin/<tool>` → `<root>`, for a tool PATH named. Only when the file really is in a
+   * `bin` directory: the SDK's own executable is then looked for beside it, in the directory
+   * PATH led to. A launcher elsewhere (`C:\\Shims\\dart.exe`) says nothing about an SDK, and
+   * two directories up and down again would be some other file.
+   */
+  const rootOfBinEntry = (file: string): string | undefined =>
+    p.basename(p.dirname(file)).toLowerCase() === 'bin' ? up(p, file, 2) : undefined;
   /** `<root>/bin/cache/dart-sdk/bin/dart` → `<root>` when that root really is a Flutter checkout. */
   const flutterRootOfBundledDart = (dartExe: string): string | undefined => {
     const root = up(p, dartExe, 5);
@@ -136,7 +144,7 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
   }
   if (!flutterRoot) {
     const found = io.which('flutter');
-    if (found) takeFlutter(up(p, io.realpath(found), 2), 'path');
+    if (found) takeFlutter(rootOfBinEntry(io.realpath(found)), 'path');
   }
 
   // --- Dart --------------------------------------------------------------------------------
@@ -159,7 +167,7 @@ export function locateToolchain(io: LocatorIo): DartToolchain {
     const found = io.which('dart');
     if (found) {
       const real = io.realpath(found);
-      if (takeDart(up(p, real, 2), 'path')) {
+      if (takeDart(rootOfBinEntry(real), 'path')) {
         const bundledIn = flutterRootOfBundledDart(real);
         if (bundledIn) takeFlutter(bundledIn, 'dart-on-path');
       }
@@ -224,7 +232,7 @@ function knownFlutterDirs(io: LocatorIo, p: PlatformPath): string[] {
 function knownDartDirs(io: LocatorIo, p: PlatformPath): string[] {
   const home = io.homeDir;
   if (io.platform === 'win32') {
-    return [p.join(home, 'dart-sdk'), ...(io.env.LOCALAPPDATA ? [p.join(io.env.LOCALAPPDATA, 'Programs', 'Dart', 'dart-sdk')] : [])];
+    return [p.join(home, 'dart-sdk'), ...knownDir(io.env.LOCALAPPDATA, 'Programs', 'Dart', 'dart-sdk', { platform: io.platform })];
   }
   return ['/usr/lib/dart', '/usr/local/lib/dart', '/opt/dart-sdk', '/usr/local/opt/dart/libexec', '/opt/homebrew/opt/dart/libexec', p.join(home, 'dart-sdk')];
 }

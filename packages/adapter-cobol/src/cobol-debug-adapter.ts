@@ -42,7 +42,8 @@ import {
   AdapterDependencies,
   privateStatePath,
   type LaunchConfigDiagnostic,
-  unusedInstallHint
+  unusedInstallHint,
+  containerPath
 } from '@debugmcp/shared';
 import {
   resolveCodeLLDBExecutable,
@@ -482,11 +483,10 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
       path.resolve(__dirname, '..', 'dist', 'shim', SHIM_ENTRY_BASENAME),
       // Bundled NPX distribution (cli.mjs in dist/, shim copied at dist/packages/adapter-cobol/dist/shim/)
       path.resolve(__dirname, 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
-      // Monorepo source tree fallback
-      path.resolve(__dirname, '..', '..', '..', '..', 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
-      // Container builds
-      `/app/packages/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`,
-      `/app/node_modules/@debugmcp/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`
+      // Nothing above the package this code runs from (the project it was installed into is
+      // not the installation). Container builds, not on Windows where /app is a drive-root folder:
+      ...containerPath(`/app/packages/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`, { platform: this.platform }),
+      ...containerPath(`/app/node_modules/@debugmcp/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`, { platform: this.platform })
     ];
     const found = candidates.find((p) => fs.existsSync(p));
     if (!found) {

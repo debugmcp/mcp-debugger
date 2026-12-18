@@ -17,7 +17,8 @@ The measured facts behind every statement here are in [spike-notes.md](spike-not
   `.fvm/flutter_sdk`) → `flutter` on PATH → `dart` on PATH → common install directories (under
   your home directory on Windows; a folder at the root of a drive, such as `C:\src\flutter`, is
   used when PATH or `FLUTTER_ROOT` names it). The fvm pin is read from the project found by
-  walking up from the program, and its version must be a plain name. A `dart`
+  walking up from the program (or, with no project, from the working directory unless that is
+  a shared one such as `/tmp`), and its version must be a plain name. A `dart`
   found inside a Flutter checkout identifies that Flutter root too. `mcp-debugger doctor dart`
   shows what was found.
 - Flutter projects need a warm tool cache: run `flutter --version` once after installing. The

@@ -31,9 +31,12 @@ describe('search paths', () => {
   // is searched because PATH names it, for ruby and rdbg alike (rdbg's list once omitted it), and
   // not when PATH does not: any account can change such a folder unless the installer closed it.
   it('searches the RubyInstaller folder on Windows only when PATH names it', () => {
-    vi.stubEnv('PATH', 'C:\\Ruby34-x64\\bin');
+    // A relative entry is the working directory and is left out, here as everywhere.
+    vi.stubEnv('PATH', 'bin;C:\\Ruby34-x64\\bin;.');
     expect(getRubySearchPaths('win32')).toContain('C:\\Ruby34-x64\\bin');
     expect(getRdbgSearchPaths('win32')).toContain('C:\\Ruby34-x64\\bin');
+    expect(getRubySearchPaths('win32').filter((dir) => dir === 'bin' || dir === '.')).toEqual([]);
+    expect(getRdbgSearchPaths('win32').filter((dir) => dir === 'bin' || dir === '.')).toEqual([]);
     vi.stubEnv('PATH', '');
     expect(getRubySearchPaths('win32').filter((dir) => /^C:\\Ruby/i.test(dir))).toEqual([]);
     expect(getRdbgSearchPaths('win32').filter((dir) => /^C:\\Ruby/i.test(dir))).toEqual([]);

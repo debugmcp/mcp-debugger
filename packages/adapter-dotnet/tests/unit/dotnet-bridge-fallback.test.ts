@@ -122,7 +122,8 @@ describe('DotnetDebugAdapter bridge fallback resolution', () => {
       // expected
     }
 
-    // Should have checked at least 4 candidate paths
-    expect(existsSyncMock.mock.calls.length).toBeGreaterThanOrEqual(4);
+    // Every candidate was asked for: the package's own dist (two spellings from src) and the
+    // npx bundle, plus the two image paths off Windows.
+    expect(existsSyncMock.mock.calls.length).toBeGreaterThanOrEqual(process.platform === 'win32' ? 2 : 4);
   });
 });

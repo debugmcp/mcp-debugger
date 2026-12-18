@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { findAllOnPath, findOnPath, knownDir, pathDirectories, unusedInstallHint, whichOnPath, whichOnPathSync } from '@debugmcp/shared';
+import { containerPath, findAllOnPath, findOnPath, knownDir, pathDirectories, unusedInstallHint, whichOnPath, whichOnPathSync } from '@debugmcp/shared';
 
 const win = process.platform === 'win32';
 const exe = (name: string): string => (win ? `${name}.exe` : name);
@@ -88,6 +88,19 @@ describe('findOnPath', () => {
     expect(findOnPath('sometool', { env: {} })).toBeUndefined();
   });
 
+  it('stops at the first directory that has it', () => {
+    const asked: string[] = [];
+    const env = { PATH: ['/a', '/b', '/c'].join(':') };
+    expect(findOnPath('sometool', { platform: 'linux', env, isFile: (candidate) => { asked.push(candidate); return candidate !== '/a/sometool'; } })).toBe('/b/sometool');
+    expect(asked).toEqual(['/a/sometool', '/b/sometool']);
+  });
+
+  it.skipIf(win)('does not take a file that cannot be run', () => {
+    const bin = path.join(tmp, 'bin');
+    fs.chmodSync(place(bin, 'sometool'), 0o644);
+    expect(findOnPath('sometool', { env: { PATH: bin } })).toBeUndefined();
+  });
+
   describe('on Windows', () => {
     const isFile = (existing: string[]) => (candidate: string): boolean => existing.includes(candidate.toLowerCase());
     const win32 = { platform: 'win32' as const };
@@ -105,6 +118,12 @@ describe('findOnPath', () => {
     it('takes a name that already carries an extension as it is', () => {
       const options = { ...win32, env: { PATH: 'C:\\tools', PATHEXT: '.COM;.EXE' }, isFile: isFile(['c:\\tools\\python.exe']) };
       expect(findOnPath('python.exe', options)).toBe('C:\\tools\\python.exe');
+    });
+
+    // With PATHEXT unset or empty the `which` package tried .EXE, .CMD, .BAT, .COM, in that order.
+    it.each([undefined, ''])('tries .EXE first when PATHEXT is %j', (pathext) => {
+      const options = { ...win32, env: { PATH: 'C:\\tools', PATHEXT: pathext }, isFile: isFile(['c:\\tools\\netcoredbg.com', 'c:\\tools\\netcoredbg.exe', 'c:\\tools\\netcoredbg.cmd']) };
+      expect(findOnPath('netcoredbg', options)).toBe('C:\\tools\\netcoredbg.EXE');
     });
 
     it('reads the variable whatever its case, as a copied environment has it', () => {
@@ -142,6 +161,19 @@ describe('whichOnPath', () => {
     expect(whichOnPathSync('sometool', { env: { PATH: '' } })).toBeUndefined();
   });
 
+  // `RUBY_PATH=C:\tools\ruby` names C:\tools\ruby.exe on Windows; without this the lookup fell
+  // through to another ruby on PATH.
+  it('completes a path the caller gave without an extension, on Windows', async () => {
+    const options = {
+      platform: 'win32' as const,
+      env: { PATH: 'C:\\other', PATHEXT: '.COM;.EXE;.BAT;.CMD' },
+      isFile: (candidate: string) => ['c:\\tools\\ruby.exe', 'c:\\other\\ruby.exe'].includes(candidate.toLowerCase()),
+    };
+    expect(await whichOnPath('C:\\tools\\ruby', options)).toBe('C:\\tools\\ruby.EXE');
+    expect(whichOnPathSync('C:\\tools\\ruby.exe', options)).toBe('C:\\tools\\ruby.exe');
+    expect(whichOnPathSync('C:\\nowhere\\ruby', options)).toBeUndefined();
+  });
+
   it('answers a path the caller gave as it is, when that file exists', async () => {
     const tool = place(path.join(tmp, 'opt'), exe('sometool'));
     expect(await whichOnPath(tool, { env: { PATH: '' } })).toBe(tool);
@@ -166,6 +198,19 @@ describe('knownDir', () => {
     expect(knownDir('C:\\Users\\someone', 'go', { platform: 'linux' })).toEqual([]);
     // Rooted on the current drive, whichever that is: not a place anybody named.
     expect(knownDir('\\Users\\someone', 'go', { platform: 'win32' })).toEqual([]);
+  });
+});
+
+// The image keeps the installation under /app. On Windows that spelling means a folder at the
+// root of the current drive, which any account may create, so it is no candidate there.
+describe('containerPath', () => {
+  it('is a candidate on Linux and macOS', () => {
+    expect(containerPath('/app/packages/x/dist/y.js', { platform: 'linux' })).toEqual(['/app/packages/x/dist/y.js']);
+    expect(containerPath('/app/packages/x/dist/y.js', { platform: 'darwin' })).toEqual(['/app/packages/x/dist/y.js']);
+  });
+
+  it('is nothing on Windows', () => {
+    expect(containerPath('/app/packages/x/dist/y.js', { platform: 'win32' })).toEqual([]);
   });
 });
 

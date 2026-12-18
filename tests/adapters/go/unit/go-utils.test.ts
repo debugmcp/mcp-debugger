@@ -132,6 +132,23 @@ describe('go-utils', () => {
           .rejects.toThrow('Delve (dlv) not found');
       });
 
+      // A relative HOME would make "the default GOPATH" a path under the working directory.
+      it('asks for no relative path when HOME is not an absolute path', async () => {
+        const asked: string[] = [];
+        vi.spyOn(fs.promises, 'access').mockImplementation(async (p) => { asked.push(String(p)); throw new Error('Not found'); });
+        vi.stubEnv('PATH', ['bin', '', '.'].join(platform === 'win32' ? ';' : ':'));
+        vi.stubEnv('DLV_PATH', undefined);
+        vi.stubEnv('GOPATH', undefined);
+        vi.stubEnv('GOBIN', undefined);
+        vi.stubEnv('HOME', 'data');
+        vi.stubEnv('USERPROFILE', 'data');
+        vi.stubEnv('LOCALAPPDATA', 'data');
+
+        await expect(findDelveExecutable(undefined, mockLogger)).rejects.toThrow();
+        await expect(findGoExecutable(undefined, mockLogger)).rejects.toThrow();
+        expect(asked.filter(p => !/^(?:[A-Za-z]:[\\/]|\/)/.test(p))).toEqual([]);
+      });
+
       it('honors DLV_PATH when no preferred path is given (#639)', async () => {
         const envPath = platform === 'win32' ? 'C:\\tools\\dlv.exe' : '/opt/tools/dlv';
         vi.stubEnv('DLV_PATH', envPath);

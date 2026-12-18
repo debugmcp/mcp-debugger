@@ -12,7 +12,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { discoveryDirectories } from '@debugmcp/shared';
+import { discoveryDirectories, isSharedDrop, type DiscoveryOptions } from '@debugmcp/shared';
 
 export const DART_RUNNERS = ['dart', 'dart-test', 'flutter', 'flutter-test'] as const;
 export type DartRunner = (typeof DART_RUNNERS)[number];
@@ -51,6 +51,16 @@ export function findPubspec(startDir: string): string | undefined {
     if (fs.existsSync(candidate)) return candidate;
   }
   return undefined;
+}
+
+/**
+ * The directory whose fvm pin applies: the project found by `findPubspec`, else the launch's
+ * working directory, unless that is a directory other accounts can add names to (a lone file
+ * in the shared temp directory runs there, and a `.fvm` beside it may be anybody's).
+ */
+export function toolchainProjectRoot(projectRoot: string | undefined, cwd: string | undefined, options: DiscoveryOptions = {}): string | undefined {
+  if (projectRoot) return projectRoot;
+  return cwd && !isSharedDrop(cwd, options) ? cwd : undefined;
 }
 
 const FLUTTER_DEPENDENCY = /^\s+(flutter|flutter_test|flutter_driver|integration_test|flutter_localizations):\s*$/m;

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { detectRunner, isTestProgram } from '../../src/runner.js';
+import { detectRunner, isTestProgram, toolchainProjectRoot } from '../../src/runner.js';
 
 let root: string;
 
@@ -113,5 +113,29 @@ describe('isTestProgram', () => {
     expect(isTestProgram(path.join(root, 'integration_test', 'a_test.dart'), root)).toBe(true);
     expect(isTestProgram(path.join(root, 'lib', 'a_test.dart'), root)).toBe(false);
     expect(isTestProgram(path.join(root, 'bin', 'main.dart'), root)).toBe(false);
+  });
+});
+
+// The fvm pin is read beside the project's pubspec. With no project found, the launch's working
+// directory stands in for it, unless that is a directory other accounts can add names to: a
+// lone file in /tmp runs there, and `/tmp/.fvm` may be anybody's.
+describe('toolchainProjectRoot', () => {
+  const DIR = 0o040000;
+  const stat = (mode: number) => () => ({ mode: DIR | mode });
+
+  it('is the project root when one was found', () => {
+    expect(toolchainProjectRoot('/tmp/mine/app', '/tmp', { platform: 'linux', stat: stat(0o1777) })).toBe('/tmp/mine/app');
+  });
+
+  it('falls back to the working directory', () => {
+    expect(toolchainProjectRoot(undefined, '/home/someone/scratch', { platform: 'linux', stat: stat(0o755) })).toBe('/home/someone/scratch');
+  });
+
+  it('does not fall back to a working directory that is a shared drop', () => {
+    expect(toolchainProjectRoot(undefined, '/tmp', { platform: 'linux', stat: stat(0o1777) })).toBeUndefined();
+  });
+
+  it('is undefined with neither', () => {
+    expect(toolchainProjectRoot(undefined, undefined)).toBeUndefined();
   });
 });
