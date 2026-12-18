@@ -29,7 +29,7 @@ import { spawn, spawnSync } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { knownDir, privateStatePath, runVersionProbe, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
+import { knownDir, privateStatePath, resolveCommand, runVersionProbe, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
 
 interface Logger {
   error: (message: string) => void;
@@ -264,7 +264,7 @@ export async function listDotnetProcesses(
   }
 
   return new Promise((resolve) => {
-    const child = spawn('tasklist', ['/FO', 'CSV', '/NH'], {
+    const child = spawn(resolveCommand('tasklist'), ['/FO', 'CSV', '/NH'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
@@ -325,7 +325,7 @@ export function getProcessExecutablePath(pid: number | string, platform: NodeJS.
 
   try {
     const result = spawnSync(
-      'wmic',
+      resolveCommand('wmic'),
       ['process', 'where', `ProcessId=${pid}`, 'get', 'ExecutablePath', '/VALUE'],
       { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
     );
@@ -519,7 +519,7 @@ export function convertPdbsToTemp(sourceDirs: string[], pdb2pdbPath: string): st
       }
 
       // Convert: Pdb2Pdb.exe <dll> -- auto-finds the adjacent PDB
-      const result = spawnSync(pdb2pdbPath, [path.join(tempDir, dllFile)], {
+      const result = spawnSync(resolveCommand(pdb2pdbPath), [path.join(tempDir, dllFile)], {
         timeout: 30000,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true

@@ -5,7 +5,7 @@
 import { spawn } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { runVersionProbe, sanitizeStderr, sanitizeStderrTail, whichOnPath as which } from '@debugmcp/shared';
+import { resolveCommand, runVersionProbe, sanitizeStderr, sanitizeStderrTail, whichOnPath as which } from '@debugmcp/shared';
 
 // Simple logger interface (kept local to avoid external coupling)
 interface Logger {
@@ -180,7 +180,7 @@ class WhichCommandFinder implements CommandFinder {
         if (isWindows) {
           console.error(`[Python Discovery] Testing direct spawn of ${cmd}...`);
           const testResult = await new Promise<string>((resolve) => {
-            const child = spawn(cmd, ['--version'], {
+            const child = spawn(resolveCommand(cmd), ['--version'], {
               stdio: 'pipe',
               shell: false,
               windowsHide: true
@@ -249,7 +249,7 @@ export function resetDefaultCommandFinder(): void {
 async function isValidPythonExecutable(pythonCmd: string, logger: Logger = noopLogger): Promise<boolean> {
   logger.debug?.(`[Python Detection] Validating Python executable: ${pythonCmd}`);
   return new Promise((resolve) => {
-    const child = spawn(pythonCmd, ['-c', 'import sys; sys.exit(0)'], {
+    const child = spawn(resolveCommand(pythonCmd), ['-c', 'import sys; sys.exit(0)'], {
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true
     });

@@ -12,6 +12,7 @@
  * caller can quote it.
  */
 import { spawn } from 'child_process';
+import { resolveCommand } from './tool-lookup.js';
 
 export interface VersionProbeOptions {
   /** Kill the probe after this long. Default 10 s. */
@@ -54,7 +55,8 @@ export function runVersionProbe(
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, [...args], {
+      // A bare name is resolved on PATH: Node on Windows would look in the working directory first.
+      child = spawn(resolveCommand(command, { env: options.env }), [...args], {
         // stdin closed: a wrapper that reads it must not wait out the timeout
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,

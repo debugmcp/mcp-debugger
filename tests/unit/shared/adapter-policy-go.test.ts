@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { spawn } from 'child_process';
 import { GoAdapterPolicy } from '../../../packages/shared/src/interfaces/adapter-policy-go.js';
+import { commandNamed } from '../../test-utils/helpers/command-name.js';
 
 // validateExecutable dynamically imports child_process — mock it so no real
 // process is ever spawned (hermetic; no dependency on installed tools or load).
@@ -491,7 +492,7 @@ describe('GoAdapterPolicy', () => {
       });
       const result = await GoAdapterPolicy.validateExecutable!('dlv');
       expect(result).toBe(true);
-      expect(spawn).toHaveBeenCalledWith('dlv', ['version'], expect.anything());
+      expect(spawn).toHaveBeenCalledWith(commandNamed('dlv'), ['version'], expect.anything());
     });
 
     it('resolves false when the command does not exist (spawn error)', async () => {

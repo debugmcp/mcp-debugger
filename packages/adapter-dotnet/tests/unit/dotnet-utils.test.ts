@@ -208,8 +208,9 @@ describe('getDotnetSdkVersion (issue #423)', () => {
     spawnMock.mockImplementation(() => createSpawn({ exitCode: 0, stdout: '8.0.301\n' }));
 
     await expect(getDotnetSdkVersion()).resolves.toBe('8.0.301');
+    // The resolved command: `dotnet` itself off Windows, a full path ending in it on Windows.
     expect(spawnMock).toHaveBeenCalledWith(
-      'dotnet',
+      expect.stringMatching(/(?:^|[\\/])dotnet(?:\.exe)?$/i),
       ['--version'],
       expect.objectContaining({ windowsHide: true })
     );

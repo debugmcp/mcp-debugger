@@ -20,6 +20,7 @@ import type {
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
+import { resolveCommand } from '../utils/tool-lookup.js';
 
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */
 export const LLDB_LOCAL_SCOPE_NAMES = ['Local', 'Locals'] as const;
@@ -552,7 +553,7 @@ export async function validateCodeLLDBExecutable(codelldbPath: string): Promise<
     await fs.access(codelldbPath, fs.constants.F_OK);
 
     return new Promise((resolve) => {
-      const child = spawn(codelldbPath, ['--version'], {
+      const child = spawn(resolveCommand(codelldbPath), ['--version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });

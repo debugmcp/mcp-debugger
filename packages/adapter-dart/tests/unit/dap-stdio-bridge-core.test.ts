@@ -14,6 +14,7 @@ import { spawn as spawnProcess, type ChildProcess } from 'node:child_process';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 import { createBridge, parseBridgeArgs, type BridgeHandle, type BridgeOptions } from '../../src/bridge/dap-stdio-bridge-core.js';
+import { commandNamed } from '../../../../tests/test-utils/helpers/command-name.js';
 
 type SpawnFn = NonNullable<BridgeOptions['spawnFn']>;
 
@@ -207,7 +208,7 @@ describe('createBridge', () => {
       bridge = await createBridge({ port: 0, host: '127.0.0.1', platform: 'win32', command: 'dart', args: [], spawnFn: child.spawnFn, stderr: new PassThrough() });
       const socket = await connect(bridge, child);
       socket.destroy();
-      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledWith('taskkill', ['/PID', '4242', '/T', '/F'], {
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledWith(commandNamed('taskkill'), ['/PID', '4242', '/T', '/F'], {
         stdio: 'ignore', windowsHide: true, timeout: 5000
       }));
       try {

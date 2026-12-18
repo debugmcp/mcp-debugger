@@ -4,6 +4,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import * as rustUtils from '../src/utils/rust-utils.js';
+import { commandNamed } from '../../../tests/test-utils/helpers/command-name.js';
 
 const spawnMock: Mock = vi.fn();
 const whichMock: Mock = vi.fn();
@@ -173,7 +174,7 @@ describe('getCargoVerboseVersion (issue #968)', () => {
 
     expect(spawnMock).toHaveBeenCalledTimes(1);
     const [command, args, options] = spawnMock.mock.calls[0];
-    expect(command).toBe('cargo');
+    expect(command).toEqual(commandNamed('cargo'));
     expect(args).toEqual(['-vV']);
     expect(options.shell).toBeUndefined();
     expect(options.windowsHide).toBe(true);

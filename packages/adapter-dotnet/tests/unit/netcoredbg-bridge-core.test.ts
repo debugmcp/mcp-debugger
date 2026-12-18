@@ -11,6 +11,7 @@ vi.mock('child_process', () => ({ spawn: vi.fn() }));
 import { EventEmitter } from 'events';
 import { PassThrough } from 'stream';
 import { createBridge, type BridgeHandle, type BridgeOptions } from '../../src/utils/netcoredbg-bridge-core.js';
+import { commandNamed } from '../../../../tests/test-utils/helpers/command-name.js';
 
 type SpawnFn = NonNullable<BridgeOptions['spawnFn']>;
 
@@ -333,7 +334,7 @@ describe('netcoredbg-bridge-core', () => {
       const client = await connectClient(await waitForListening(bridge.server));
       await tick();
       client.destroy();
-      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledWith('taskkill', ['/PID', '12345', '/T', '/F'], {
+      await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledWith(commandNamed('taskkill'), ['/PID', '12345', '/T', '/F'], {
         stdio: 'ignore', windowsHide: true, timeout: 5000
       }));
       try {

@@ -9,7 +9,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
-import { findOnPath } from '@debugmcp/shared';
+import { findOnPath, resolveCommand } from '@debugmcp/shared';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -180,7 +180,7 @@ export function ensureJdiBridge(): JdiBridgeStatus {
   // worker's stdio, so a failure can say why.
   try {
     mkdirSync(outDir, { recursive: true });
-    execFileSync(javac, ['--release', String(JDI_BRIDGE_RELEASE), sourceFile, '-d', outDir], {
+    execFileSync(resolveCommand(javac), ['--release', String(JDI_BRIDGE_RELEASE), sourceFile, '-d', outDir], {
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: sourceDir,
       windowsHide: true

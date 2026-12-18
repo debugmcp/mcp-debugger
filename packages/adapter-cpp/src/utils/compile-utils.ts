@@ -8,6 +8,7 @@
  * users prebuild those and pass the executable.
  */
 import { spawn } from 'child_process';
+import { resolveCommand } from '@debugmcp/shared';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
@@ -574,7 +575,7 @@ export async function compileSourceFile(options: CompileOptions): Promise<Compil
   const compilerVersion = found?.version ?? undefined;
 
   return new Promise((resolve) => {
-    const child = spawn(compiler, args, {
+    const child = spawn(resolveCommand(compiler), args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });

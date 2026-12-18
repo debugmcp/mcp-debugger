@@ -3,6 +3,7 @@ import type { AdapterPolicy, AdapterSpecificState, CommandHandling, LocalVariabl
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
+import { resolveCommand } from '../utils/tool-lookup.js';
 
 export const RubyAdapterPolicy = {
   name: 'ruby',
@@ -108,7 +109,7 @@ export const RubyAdapterPolicy = {
     const { spawn } = await import('child_process');
 
     return new Promise((resolve) => {
-      const child = spawn(rubyCmd, ['--version'], {
+      const child = spawn(resolveCommand(rubyCmd), ['--version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
       });

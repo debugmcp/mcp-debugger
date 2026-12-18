@@ -34,7 +34,7 @@ import {
 } from '@debugmcp/shared';
 import { DebugLanguage, PythonAdapterPolicy, launchTargetKeysOf, namesLaunchTarget } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
-import { knownDir, pathDirectories, sanitizeStderrTail } from '@debugmcp/shared';
+import { knownDir, pathDirectories, resolveCommand, sanitizeStderrTail } from '@debugmcp/shared';
 import { directoryAbovePackage } from './utils/package-root.js';
 import { findPythonExecutable, getPythonVersion } from './utils/python-utils.js';
 import { expandPytestLaunch, PYTHON_TEST_RUNNERS } from './test-runners.js';
@@ -494,7 +494,10 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
         });
       } else {
         // The directory above the package is one other accounts can add files to, and
-        // python -m puts the working directory first on its module path.
+        // python -m puts the working directory first on its module path. Left unset, the
+        // launch would run wherever the debug adapter was started, so the script's own
+        // directory is named: the import then fails by name instead of reading that place.
+        withoutProgram.cwd = standInDir;
         this.launchDiagnostics.push({
           key: 'cwd',
           scope: 'launch',
@@ -907,7 +910,7 @@ You can also specify the Python path explicitly in your debug configuration.`;
     }
     
     return new Promise((resolve) => {
-      const child = spawn(pythonPath, ['-c', 'import debugpy; print(debugpy.__version__)'], {
+      const child = spawn(resolveCommand(pythonPath), ['-c', 'import debugpy; print(debugpy.__version__)'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
       });
@@ -936,7 +939,7 @@ You can also specify the Python path explicitly in your debug configuration.`;
    */
   private async detectVirtualEnv(pythonPath: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const child = spawn(pythonPath, ['-c', 'import sys; print(hasattr(sys, "real_prefix") or (hasattr(sys, "base_prefix") and sys.base_prefix != sys.prefix))'], {
+      const child = spawn(resolveCommand(pythonPath), ['-c', 'import sys; print(hasattr(sys, "real_prefix") or (hasattr(sys, "base_prefix") and sys.base_prefix != sys.prefix))'], {
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true
       });

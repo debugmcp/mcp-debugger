@@ -9,7 +9,7 @@
  * - Node mangles the quoting of a `.bat` spawned through cmd.exe unless the arguments are passed
  *   verbatim (measured: `'\"C:\src\…\flutter.bat\"' is not recognized`).
  */
-import { splitFlutterBulletRow } from '@debugmcp/shared';
+import { resolveCommand, splitFlutterBulletRow } from '@debugmcp/shared';
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import path from 'node:path';
 
@@ -39,7 +39,8 @@ function run(
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
-      child = spawnFn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...spawnOptions });
+      // A bare name is resolved on PATH: Node on Windows would look in the working directory first.
+      child = spawnFn(resolveCommand(command, { env: spawnOptions.env }), args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...spawnOptions });
     } catch {
       resolve(null);
       return;
@@ -52,7 +53,7 @@ function run(
       // On Windows the launcher is cmd.exe + flutter.bat: `kill()` ends the shell and leaves
       // the dart tool (and the adb it started) running, so the whole tree goes.
       if (platform === 'win32' && typeof child.pid === 'number') {
-        try { spawnFn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* ignore */ }
+        try { spawnFn(resolveCommand('taskkill'), ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* ignore */ }
       }
       try { child.kill(); } catch { /* ignore */ }
       finish(null);

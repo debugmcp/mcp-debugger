@@ -109,6 +109,38 @@ describe('places nobody named', () => {
     expect(compare(found, allowed)).toEqual({ unrecorded: [], gone: [] });
   });
 
+  // Node on Windows looks for a program given by bare name in the child's working directory
+  // before PATH. Every start of a program goes through `resolveCommand`, or is recorded here
+  // with where its command comes from. (Line by line: a call whose first argument is on the
+  // next line is not seen; the two that exist go through the process manager.)
+  it('starts no program by a name it has not resolved', () => {
+    const START = /\b(?:spawn|spawnSync|execFile|execFileSync|execFileAsync|nodeSpawn|spawnFn|crossSpawn|spawnCobc)\(\s*([^,)\s][^,)]*)/;
+    const allowed: Recorded[] = [
+      { file: 'src/proxy/dap-proxy-adapter-manager.ts', line: "    const adapterProcess = this.processSpawner.spawn(command, args, spawnOptions);", reason: 'The proxy\'s spawner, which resolves the command (dap-proxy-dependencies.ts).' },
+      { file: 'src/proxy/dap-proxy-adapter-manager.ts', line: "            this.processSpawner.spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {", reason: 'The same spawner.' },
+      { file: 'src/proxy/dap-proxy-worker.ts', line: '      const spawnResult = await this.processManager!.spawn({', reason: 'The adapter manager above, by its options object.' },
+      { file: 'src/cli/commands/doctor/platform-checks.ts', line: "    ({ stdout } = await processManager.execFile('docker', [", reason: 'The process manager, which resolves the command.' },
+      { file: 'packages/adapter-cobol/src/build/cobc-locator.ts', line: "      const child = spawnCobc(command, ['--version'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });", reason: 'spawnCobc resolves the command (cobc-spawn.ts).' },
+      { file: 'packages/adapter-cobol/src/build/gnucobol-builder.ts', line: "        child = this.spawnFn(this.deps.cobc.path, args, { cwd, env: this.buildEnvironment(), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });", reason: 'The located compiler, a full path, through spawnCobc.' },
+      { file: 'packages/adapter-cobol/src/shim/shim-core.ts', line: "    child = spawnFn(command, args, { stdio: [stdinFd ?? 'ignore', 'inherit', 'inherit'], windowsHide: true });", reason: 'CodeLLDB by the full path the adapter resolved; the shim imports nothing from the shared package.' },
+      { file: 'packages/adapter-dart/src/bridge/dap-stdio-bridge-core.ts', line: "    const killer = nodeSpawn(TASKKILL, ['/PID', String(pid), '/T', '/F'], {", reason: 'taskkill by its full path under the Windows directory.' },
+      { file: 'packages/adapter-dart/src/bridge/dap-stdio-bridge-core.ts', line: '      child = spawnFn(options.command, options.args, {', reason: 'The SDK executable by the full path the locator found.' },
+      { file: 'packages/adapter-dotnet/src/utils/netcoredbg-bridge-core.ts', line: "    const killer = spawn(TASKKILL, ['/PID', String(pid), '/T', '/F'], {", reason: 'taskkill by its full path under the Windows directory.' }, // windows-hide-exempt: recorded source text, not a call
+      { file: 'packages/adapter-dotnet/src/utils/netcoredbg-bridge-core.ts', line: "    netcoredbg = spawnFn(netcoredbgPath, ['--interpreter=vscode'], {", reason: 'netcoredbg by the path the adapter resolved.' },
+    ];
+    const found: { file: string; line: string }[] = [];
+    for (const file of FILES) {
+      for (const line of linesOf(file)) {
+        if (isComment(line)) continue;
+        const start = START.exec(line);
+        if (!start || /^(?:resolveCommand\(|command: string|file: string)/.test(start[1]!)) continue;
+        if (/^\s*(?:export\s+)?(?:async\s+)?(?:function\s+)?\w+\([^)]*\)\s*[:{]/.test(line) && /:\s*\w/.test(start[1]!)) continue; // a declaration, not a call
+        found.push({ file: relative(file), line });
+      }
+    }
+    expect(compare(found, allowed)).toEqual({ unrecorded: [], gone: [] });
+  });
+
   // A command line run through a shell is looked up by the shell, and cmd.exe looks in the
   // working directory before PATH. Programs are started by name with their arguments.
   it('runs no command line through a shell', () => {

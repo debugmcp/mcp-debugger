@@ -3,7 +3,7 @@
  */
 import { spawn, SpawnOptions, exec, execFile } from 'child_process';
 import { promisify } from 'util';
-import { IProcessManager, IChildProcess } from '@debugmcp/shared';
+import { IProcessManager, IChildProcess, resolveCommand } from '@debugmcp/shared';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -15,11 +15,12 @@ export class ProcessManagerImpl implements IProcessManager {
     // visible console window allocated on Windows (#215). Callers can still
     // opt out explicitly.
     // Cast Node.js ChildProcess to our IChildProcess interface (structurally compatible)
-    return spawn(command, args, { windowsHide: true, ...(options || {}) }) as unknown as IChildProcess;
+    // A bare name is resolved on PATH here: Node on Windows would look in the working directory first.
+    return spawn(resolveCommand(command, { env: options?.env }), args, { windowsHide: true, ...(options || {}) }) as unknown as IChildProcess;
   }
 
   async execFile(file: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
-    const { stdout, stderr } = await execFileAsync(file, args, { windowsHide: true, encoding: 'utf8' });
+    const { stdout, stderr } = await execFileAsync(resolveCommand(file), args, { windowsHide: true, encoding: 'utf8' });
     return { stdout, stderr };
   }
 

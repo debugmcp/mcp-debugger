@@ -12,6 +12,12 @@
 import net from 'net';
 import { spawn, ChildProcess, type SpawnOptions } from 'child_process';
 
+/**
+ * taskkill by its full path. Node on Windows looks for a program given by bare name in the
+ * working directory before PATH, and this bridge runs in the debugged program's directory.
+ */
+const TASKKILL = `${process.env.SystemRoot || process.env.windir || 'C:\\Windows'}\\System32\\taskkill.exe`;
+
 export interface BridgeOptions {
   /** Override `child_process.spawn` (for testing) */
   spawnFn?: (cmd: string, args: string[], opts: SpawnOptions) => ChildProcess;
@@ -34,7 +40,7 @@ const TREE_KILL_TIMEOUT_MS = 5000;
 /** Never kill the adapter before taskkill has finished enumerating its descendants (#1089). */
 function taskkillTree(pid: number): Promise<void> {
   return new Promise((resolve) => {
-    const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+    const killer = spawn(TASKKILL, ['/PID', String(pid), '/T', '/F'], {
       stdio: 'ignore', windowsHide: true, timeout: TREE_KILL_TIMEOUT_MS
     });
     // spawn's timeout terminates a hung helper. Wait for exit even on that path,

@@ -10,6 +10,7 @@ import type { AdapterPolicy, AdapterSpecificState, CommandHandling, GeneratedFil
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
+import { resolveCommand } from '../utils/tool-lookup.js';
 
 export const GoAdapterPolicy = {
   name: 'go',
@@ -157,7 +158,7 @@ export const GoAdapterPolicy = {
     const { spawn } = await import('child_process');
     
     return new Promise((resolve) => {
-      const child = spawn(dlvCmd, ['version'], {
+      const child = spawn(resolveCommand(dlvCmd), ['version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });

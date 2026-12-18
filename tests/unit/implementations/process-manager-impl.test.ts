@@ -32,6 +32,7 @@ vi.mock('util', () => ({
 // Now import the class and mocked functions
 import { ProcessManagerImpl } from '../../../src/implementations/process-manager-impl.js';
 import { spawn } from 'child_process';
+import { commandNamed } from '../../test-utils/helpers/command-name.js';
 
 describe('ProcessManagerImpl', () => {
   let processManager: ProcessManagerImpl;
@@ -67,7 +68,7 @@ describe('ProcessManagerImpl', () => {
       
       const result = processManager.spawn('node', ['--version'], { cwd: '/test/dir', env: { NODE_ENV: 'test' } });
       
-      expect(spawn).toHaveBeenCalledWith('node', ['--version'], { windowsHide: true, cwd: '/test/dir', env: { NODE_ENV: 'test' } });
+      expect(spawn).toHaveBeenCalledWith(commandNamed('node'), ['--version'], { windowsHide: true, cwd: '/test/dir', env: { NODE_ENV: 'test' } });
       expect(result).toBe(mockProcess);
     });
 
@@ -77,7 +78,7 @@ describe('ProcessManagerImpl', () => {
       
       const result = processManager.spawn('ls', ['-la']);
       
-      expect(spawn).toHaveBeenCalledWith('ls', ['-la'], { windowsHide: true });
+      expect(spawn).toHaveBeenCalledWith(commandNamed('ls'), ['-la'], { windowsHide: true });
       expect(result).toBe(mockProcess);
     });
 
@@ -94,7 +95,7 @@ describe('ProcessManagerImpl', () => {
       // Call spawn without args parameter to test default value
       const result = processManager.spawn('pwd');
       
-      expect(spawn).toHaveBeenCalledWith('pwd', [], { windowsHide: true });
+      expect(spawn).toHaveBeenCalledWith(commandNamed('pwd'), [], { windowsHide: true });
       expect(result).toBe(mockProcess);
     });
 
@@ -104,7 +105,7 @@ describe('ProcessManagerImpl', () => {
 
       processManager.spawn('node', [], { windowsHide: false });
 
-      expect(spawn).toHaveBeenCalledWith('node', [], { windowsHide: false });
+      expect(spawn).toHaveBeenCalledWith(commandNamed('node'), [], { windowsHide: false });
     });
   });
 

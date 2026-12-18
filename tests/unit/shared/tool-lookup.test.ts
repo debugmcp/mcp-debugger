@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { containerPath, findAllOnPath, findOnPath, knownDir, pathDirectories, unusedInstallHint, whichOnPath, whichOnPathSync } from '@debugmcp/shared';
+import { containerPath, findAllOnPath, findOnPath, knownDir, pathDirectories, resolveCommand, unusedInstallHint, whichOnPath, whichOnPathSync } from '@debugmcp/shared';
 
 const win = process.platform === 'win32';
 const exe = (name: string): string => (win ? `${name}.exe` : name);
@@ -203,6 +203,60 @@ describe('knownDir', () => {
     expect(knownDir('C:\\Users\\someone', 'go', { platform: 'linux' })).toEqual([]);
     // Rooted on the current drive, whichever that is: not a place anybody named.
     expect(knownDir('\\Users\\someone', 'go', { platform: 'win32' })).toEqual([]);
+  });
+});
+
+// Node on Windows starts a program given by bare name from the child's working directory
+// before PATH (measured on Node 24.14.1 with NoDefaultCurrentDirectoryInExePath absent, as it
+// is under a desktop client). So a bare name is resolved here, on PATH only, and what is handed
+// to spawn is a full path: the file found, or a path that cannot exist.
+describe('resolveCommand', () => {
+  const isFile = (existing: string[]) => (candidate: string): boolean => existing.includes(candidate.toLowerCase());
+  const win32 = { platform: 'win32' as const };
+
+  it('gives the file PATH has for a bare name', () => {
+    const options = { ...win32, env: { PATH: 'C:\\tools;C:\\other' }, isFile: isFile(['c:\\other\\cargo.exe']) };
+    expect(resolveCommand('cargo', options)).toBe('C:\\other\\cargo.exe');
+  });
+
+  // The extensions a program start tries, not PATHEXT's: a .cmd or .bat cannot be started
+  // without a shell, and Node skips them for a bare name.
+  it('tries .com and .exe only, .com first', () => {
+    const options = { ...win32, env: { PATH: 'C:\\tools', PATHEXT: '.CMD;.BAT;.EXE' } };
+    expect(resolveCommand('tool', { ...options, isFile: isFile(['c:\\tools\\tool.cmd', 'c:\\tools\\tool.bat']) })).toBe('\\\\.\\NUL\\not-on-PATH\\tool');
+    expect(resolveCommand('tool', { ...options, isFile: isFile(['c:\\tools\\tool.com', 'c:\\tools\\tool.exe']) })).toBe('C:\\tools\\tool.com');
+  });
+
+  it('takes a name that carries an extension as it is, then with .com and .exe', () => {
+    const options = { ...win32, env: { PATH: 'C:\\tools' } };
+    expect(resolveCommand('powershell.exe', { ...options, isFile: isFile(['c:\\tools\\powershell.exe']) })).toBe('C:\\tools\\powershell.exe');
+    expect(resolveCommand('python3.12', { ...options, isFile: isFile(['c:\\tools\\python3.12.exe']) })).toBe('C:\\tools\\python3.12.exe');
+  });
+
+  it('gives a path that cannot exist when PATH does not have it, so nothing in the working directory starts', () => {
+    const options = { ...win32, env: { PATH: 'C:\\tools' }, isFile: () => false };
+    const resolved = resolveCommand('cargo', options);
+    expect(resolved).toBe('\\\\.\\NUL\\not-on-PATH\\cargo');
+    expect(/^(?:[A-Za-z]:\\|\\\\)/.test(resolved)).toBe(true);
+  });
+
+  it('does not read a relative or empty PATH entry', () => {
+    const asked: string[] = [];
+    resolveCommand('cargo', { ...win32, env: { PATH: ';.;bin;C:\\tools' }, isFile: (candidate) => { asked.push(candidate); return false; } });
+    expect(asked.every((candidate) => candidate.startsWith('C:\\tools\\'))).toBe(true);
+  });
+
+  it('leaves a path alone', () => {
+    const options = { ...win32, env: { PATH: 'C:\\tools' }, isFile: () => false };
+    expect(resolveCommand('C:\\Program Files\\Go\\bin\\go.exe', options)).toBe('C:\\Program Files\\Go\\bin\\go.exe');
+    expect(resolveCommand('.\\tool.exe', options)).toBe('.\\tool.exe');
+    expect(resolveCommand('bin/tool', options)).toBe('bin/tool');
+  });
+
+  // execvp reads PATH and nothing else; an empty PATH entry there is the user's own setting.
+  it('leaves every command alone off Windows', () => {
+    expect(resolveCommand('cargo', { platform: 'linux', env: { PATH: '/usr/bin' }, isFile: () => true })).toBe('cargo');
+    expect(resolveCommand('cargo', { platform: 'darwin', env: { PATH: '' }, isFile: () => false })).toBe('cargo');
   });
 });
 

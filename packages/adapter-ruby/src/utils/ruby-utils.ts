@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { knownDir, pathDirectories, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
+import { knownDir, pathDirectories, resolveCommand, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
 
 interface Logger {
   debug?(message: string): void;
@@ -237,7 +237,7 @@ export function ensureRubySyncHelper(dir: string, logger: Logger = noopLogger): 
 
 export async function getRubyVersion(rubyPath: string): Promise<string | null> {
   return new Promise((resolve) => {
-    const child = spawn(rubyPath, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(resolveCommand(rubyPath), ['--version'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let output = '';
 
     child.stdout?.on('data', (data) => { output += data.toString(); });
@@ -266,7 +266,7 @@ export async function getRdbgVersion(rdbgPath: string): Promise<string | null> {
     return null;
   }
   return new Promise((resolve) => {
-    const child = spawn(invocation.command, invocation.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const child = spawn(resolveCommand(invocation.command), invocation.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let output = '';
 
     child.stdout?.on('data', (data) => { output += data.toString(); });

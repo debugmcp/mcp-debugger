@@ -6,7 +6,7 @@ import { spawn } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import os from 'os';
-import { discoveryDirectories, runVersionProbe, sanitizeStderr, whichOnPath as which } from '@debugmcp/shared';
+import { discoveryDirectories, resolveCommand, runVersionProbe, sanitizeStderr, whichOnPath as which } from '@debugmcp/shared';
 
 /**
  * Check if Cargo is installed and available. The probes below go through the
@@ -78,7 +78,7 @@ export async function buildRustProject(
       args.push('--release');
     }
     
-    const buildProcess = spawn('cargo', args, {
+    const buildProcess = spawn(resolveCommand('cargo'), args, {
       cwd: projectPath,
       windowsHide: true
     });

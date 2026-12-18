@@ -144,6 +144,36 @@ function whichAll(name: string, options: PathLookupOptions): string[] {
   return findAllOnPath(name, options);
 }
 
+/** What a program start without a shell tries for a bare name on Windows. */
+const STARTABLE_EXTENSIONS = ['.com', '.exe'] as const;
+
+/**
+ * The command to hand to `spawn` or `execFile` for `command`.
+ *
+ * Node on Windows looks for a program given by bare name in the child's working directory
+ * before PATH, unless NoDefaultCurrentDirectoryInExePath is set in this process's own
+ * environment, which a server started by a desktop client does not have. So a bare name is
+ * looked up here, in PATH's absolute entries, with the extensions a program start tries: the
+ * answer is the file found, or a path that cannot exist, so that the start fails with ENOENT
+ * as it would for a missing program and nothing in the working directory runs.
+ *
+ * A command with a directory in it is the caller's own path and is left alone. Off Windows
+ * every command is left alone: the system looks a bare name up on PATH and nowhere else.
+ */
+export function resolveCommand(command: string, options: PathLookupOptions = {}): string {
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32' || !command || /[\\/]/.test(command) || command.includes(':')) return command;
+  const isFile = options.isFile ?? defaultIsFile(platform);
+  const names = [...(path.win32.extname(command) ? [command] : []), ...STARTABLE_EXTENSIONS.map((extension) => command + extension)];
+  for (const dir of pathDirectories(options)) {
+    for (const name of names) {
+      const file = path.win32.join(dir, name);
+      if (isFile(file)) return file;
+    }
+  }
+  return `\\\\.\\NUL\\not-on-PATH\\${command}`;
+}
+
 export interface KnownDirOptions {
   platform?: NodeJS.Platform;
 }

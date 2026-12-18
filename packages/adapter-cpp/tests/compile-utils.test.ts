@@ -30,6 +30,7 @@ import {
   compileSourceFile,
   prepareSourceBinary
 } from '../src/utils/compile-utils.js';
+import { commandNamed } from '../../../tests/test-utils/helpers/command-name.js';
 
 function fakeProcess(exitCode: number, stderr = '', stdout = ''): EventEmitter & { stdout: EventEmitter; stderr: EventEmitter } {
   const proc = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
@@ -90,8 +91,8 @@ describe('compile-utils', () => {
       const result = await findCompiler('cpp');
 
       expect(result).toBe('clang++');
-      expect(spawnMock.mock.calls[0][0]).toBe('g++');
-      expect(spawnMock.mock.calls[1][0]).toBe('clang++');
+      expect(spawnMock.mock.calls[0][0]).toEqual(commandNamed('g++'));
+      expect(spawnMock.mock.calls[1][0]).toEqual(commandNamed('clang++'));
       expect(spawnMock.mock.calls[0][1]).toEqual(['--version']);
     });
 
@@ -101,7 +102,7 @@ describe('compile-utils', () => {
       const result = await findCompiler('c');
 
       expect(result).toBe('gcc');
-      expect(spawnMock.mock.calls[0][0]).toBe('gcc');
+      expect(spawnMock.mock.calls[0][0]).toEqual(commandNamed('gcc'));
     });
 
     it('returns null when no candidate answers', async () => {
@@ -186,7 +187,7 @@ describe('compile-utils', () => {
         version: 'clang++ version 17.0.1'
       });
       expect(spawnMock).toHaveBeenCalledTimes(1);
-      expect(spawnMock.mock.calls[0][0]).toBe('clang++');
+      expect(spawnMock.mock.calls[0][0]).toEqual(commandNamed('clang++'));
     });
 
     it("still sees stdout that arrives between 'exit' and 'close' (stdio drain race)", async () => {
@@ -373,7 +374,7 @@ describe('compile-utils', () => {
       expect(result.success).toBe(true);
       expect(result.binaryPath).toBe(out);
       const compileCall = spawnMock.mock.calls[1];
-      expect(compileCall[0]).toBe('g++');
+      expect(compileCall[0]).toEqual(commandNamed('g++'));
       // -gdwarf-4, not -g: MinGW gcc 11+ defaults to DWARF-5, whose line
       // tables LLDB cannot read from PE-COFF — breakpoints report
       // "Resolved locations: 0". DWARF-4 works on every platform.
