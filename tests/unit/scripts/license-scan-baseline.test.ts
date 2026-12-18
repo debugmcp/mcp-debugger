@@ -385,6 +385,8 @@ describe('baseline license scan: a scan that cannot be done is not a clean scan'
     ['no package list', { sbom: { name: 'example' } }],
     ['a package list that is not a list', { sbom: { packages: {} } }],
     ['a package that is not an object', { sbom: { packages: ['two'] } }],
+    ['a conclusion that is not a string', { sbom: { packages: [{ name: 'two', versionInfo: '1.0.0', licenseConcluded: { id: 'MIT' }, externalRefs: [{ referenceType: 'purl', referenceLocator: 'pkg:npm/two@1.0.0' }] }] } }],
+    ['a declared license that is not a string', { sbom: { packages: [{ name: 'two', versionInfo: '1.0.0', licenseDeclared: ['GPL-3.0-only'], externalRefs: [{ referenceType: 'purl', referenceLocator: 'pkg:npm/two@1.0.0' }] }] } }],
   ])('stops with an error when GitHub\'s data has %s', (_what, sbomFile) => {
     const { status, stderr } = scan({ packages: [runtimeDeclaring('MIT')], sbomFile });
     expect(status).toBe(2);

@@ -233,7 +233,8 @@ if (dependencyScan) {
   } catch {
     sbom = undefined;
   }
-  if (!isObject(sbom) || !Array.isArray(sbom.packages) || !sbom.packages.every(isObject)) {
+  const stringOrAbsent = (value) => value === undefined || value === null || typeof value === 'string';
+  if (!isObject(sbom) || !Array.isArray(sbom.packages) || !sbom.packages.every((entry) => isObject(entry) && stringOrAbsent(entry.licenseConcluded) && stringOrAbsent(entry.licenseDeclared))) {
     // Without it a package is judged on its own word alone, and what GitHub found in it is lost.
     cannotScan(`GitHub's dependency graph could not be read from --sbom ${args.sbom} (the SPDX JSON that "gh api repos/<owner>/<repo>/dependency-graph/sbom" prints).`);
   }
