@@ -67,11 +67,13 @@ jobs:
           node-version: 22.x
       - name: Install dependencies (no scripts are run)
         run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: List the licenses of the installed tree
+      - name: List what ships at runtime
+        # The directories of the runtime dependencies; the scan reads each package's own
+        # package.json. (`pnpm licenses list` is not used: it fails for a dependency that is
+        # installed from a URL.)
         run: |
           mkdir -p license-scan
-          pnpm licenses list --json > license-scan/installed.json
-          pnpm licenses list --json --prod > license-scan/prod.json
+          pnpm list -r --prod --depth Infinity --json > license-scan/prod-list.json
       - name: Fetch GitHub's dependency graph for the repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,8 +84,8 @@ jobs:
         run: >
           node scripts/license-scan/baseline.mjs
           --sbom license-scan/sbom.json
-          --installed license-scan/installed.json
-          --prod license-scan/prod.json
+          --node-modules node_modules
+          --prod-list license-scan/prod-list.json
           --bundled scripts/license-scan/bundled-components.json
           --policy .github/dependency-review-config.yml
           --title "${{ github.repository }} at ${{ github.sha }}"

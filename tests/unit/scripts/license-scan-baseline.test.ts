@@ -87,6 +87,39 @@ describe('baseline license scan', () => {
     expect(report.total).toBe(1);
   });
 
+  // `pnpm licenses list` fails for a dependency installed from a URL, so the installed tree is
+  // read directly: node_modules/.pnpm/<id>/node_modules/<name>/package.json.
+  it('reads the installed tree itself, and what ships from the directories pnpm list names', () => {
+    const store = path.join(dir, 'node_modules', '.pnpm');
+    const place = (id: string, name: string, manifest: object): string => {
+      const at = path.join(store, id, 'node_modules', name);
+      fs.mkdirSync(at, { recursive: true });
+      fs.writeFileSync(path.join(at, 'package.json'), JSON.stringify(manifest));
+      return at;
+    };
+    const runtime = place('rt@1.0.0', 'rt', { name: 'rt', version: '1.0.0', license: 'Apache 2.0' });
+    place('@scope+dev@2.0.0', path.join('@scope', 'dev'), { name: '@scope/dev', version: '2.0.0', license: 'MPL-2.0' });
+    const nameless = place('url@x', 'nolicense', { name: 'nolicense', version: '0.1.0-abc.0' });
+    const prodList = path.join(dir, 'prod-list.json');
+    fs.writeFileSync(prodList, JSON.stringify([{ name: 'root', dependencies: { rt: { version: '1.0.0', path: runtime, dependencies: { nolicense: { version: 'https://example.invalid/x', path: nameless } } } } }]));
+    const result = spawnSync(process.execPath, [SCRIPT, '--policy', POLICY, '--out', path.join(dir, 'out'), '--online', 'false', '--node-modules', path.join(dir, 'node_modules'), '--prod-list', prodList], { encoding: 'utf8', windowsHide: true, env: { ...process.env, GITHUB_STEP_SUMMARY: '' } });
+    const report = JSON.parse(fs.readFileSync(path.join(dir, 'out', 'report.json'), 'utf8'));
+    expect(report.total).toBe(3);
+    expect(report.runtime).toBe(2);
+    // "Apache 2.0" is an old spelling of Apache-2.0; no license at all is unknown, and it ships.
+    expect(report.flagged.map((entry: { name: string; kind: string; runtime: boolean }) => [entry.name, entry.kind, entry.runtime]).sort()).toEqual([
+      ['@scope/dev', 'copyleft (weak)', false],
+      ['nolicense', 'unknown', true],
+    ]);
+    expect(result.status).toBe(1);
+  });
+
+  it('accepts a package the policy file names, also in its encoded spelling', () => {
+    const encoded = path.join(dir, 'encoded.yml');
+    fs.writeFileSync(encoded, 'allow-licenses:\n  - MIT\nallow-dependencies-licenses:\n  - pkg:npm/%40scope/g\n');
+    expect(scan({ policy: encoded, installed: { 'GPL-3.0-only': [{ name: '@scope/g', versions: ['1.0.0'] }] }, prod: { 'GPL-3.0-only': [{ name: '@scope/g', versions: ['1.0.0'] }] } }).status).toBe(0);
+  });
+
   it('accepts a package the policy file names', () => {
     const policy = path.join(dir, 'policy.yml');
     fs.writeFileSync(policy, 'allow-licenses:\n  - MIT\nallow-dependencies-licenses:\n  - pkg:npm/g\n');
