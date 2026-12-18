@@ -447,7 +447,8 @@ describe('compile-utils', () => {
       tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cpp-artifact-test-'));
       sourcePath = path.join(tmpDir, 'hello.cpp');
       outputPath = getDefaultOutputPath(sourcePath, 'win32');
-      await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      // Closed to other accounts, as chooseOutputPath creates it: what is in it is reused and run.
+      await fs.mkdir(path.dirname(outputPath), { recursive: true, mode: 0o700 });
       await fs.writeFile(sourcePath, 'int main(){}');
     });
 
