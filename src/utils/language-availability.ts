@@ -7,6 +7,7 @@
  * 'none' (enforced in SessionManagerOperations.attachToProcess).
  */
 import type {
+  AdapterManifestEntry,
   AttachAddressing,
   AttachMechanism,
   FactoryLoadResult,
@@ -156,6 +157,22 @@ export interface LanguageAdapterEntry {
   attach?: AttachMechanism;
   /** The declared attach addressing forms (issue #903), from the loader's known list */
   attachBy?: readonly AttachAddressing[];
+}
+
+/**
+ * Build a probe entry from a known-adapter manifest record (issue #1133).
+ * Shared by `list_supported_languages` and `mcp-debugger doctor` so both views
+ * forward the exact same manifest fields (including `attachBy` fallback when
+ * no factory is loaded) to `probeLanguageEntry`.
+ */
+export function toLanguageAdapterEntry(entry: AdapterManifestEntry): LanguageAdapterEntry {
+  return {
+    language: entry.name,
+    packageName: entry.packageName,
+    installed: entry.installed,
+    attach: entry.attach,
+    attachBy: entry.attachBy
+  };
 }
 
 /**

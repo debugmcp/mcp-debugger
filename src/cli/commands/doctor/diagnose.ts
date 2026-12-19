@@ -12,7 +12,7 @@
  */
 import type { AdapterManifestEntry, IAdapterRegistry, IEnvironment, IFileSystem, ILogger, IProcessManager, ToolchainComponent, ToolchainTargets, ToolchainDescription } from '@debugmcp/shared';
 import { normalizeToolchainDescription } from '@debugmcp/shared';
-import { probeLanguageEntry, type LanguageModes } from '../../../utils/language-availability.js';
+import { probeLanguageEntry, toLanguageAdapterEntry, type LanguageModes } from '../../../utils/language-availability.js';
 import { getDisabledLanguages } from '../../../utils/language-config.js';
 import {
   checkContainerWorkspace,
@@ -199,12 +199,7 @@ async function diagnoseLanguage(
   try {
     probe = await withTimeout(
       probeLanguageEntry(
-        {
-          language: entry.name,
-          packageName: entry.packageName,
-          installed: entry.installed,
-          attach: entry.attach
-        },
+        toLanguageAdapterEntry(entry),
         {
           registry: deps.registry,
           disabledSet,
