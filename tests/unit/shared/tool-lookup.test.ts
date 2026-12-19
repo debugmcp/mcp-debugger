@@ -199,7 +199,7 @@ describe('knownDir', () => {
 
   it('judges the base by the platform asked about', () => {
     expect(knownDir('C:\\Users\\someone', 'go', 'bin', { platform: 'win32' })).toEqual(['C:\\Users\\someone\\go\\bin']);
-    expect(knownDir('/home/someone', 'go', 'bin', { platform: 'linux' })).toEqual(['/home/someone/go/bin']);
+    expect(knownDir('/home/user', 'go', 'bin', { platform: 'linux' })).toEqual(['/home/user/go/bin']);
     expect(knownDir('C:\\Users\\someone', 'go', { platform: 'linux' })).toEqual([]);
     // Rooted on the current drive, whichever that is: not a place anybody named.
     expect(knownDir('\\Users\\someone', 'go', { platform: 'win32' })).toEqual([]);

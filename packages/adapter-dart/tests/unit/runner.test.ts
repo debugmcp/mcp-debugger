@@ -128,7 +128,7 @@ describe('toolchainProjectRoot', () => {
   });
 
   it('falls back to the working directory', () => {
-    expect(toolchainProjectRoot(undefined, '/home/someone/scratch', { platform: 'linux', stat: stat(0o755) })).toBe('/home/someone/scratch');
+    expect(toolchainProjectRoot(undefined, '/home/user/scratch', { platform: 'linux', stat: stat(0o755) })).toBe('/home/user/scratch');
   });
 
   it('does not fall back to a working directory that is a shared drop', () => {

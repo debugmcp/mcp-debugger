@@ -55,8 +55,8 @@ describe('discoveryDirectories', () => {
     [...discoveryDirectories(start, { ...linux, stat: modes(table), ...extra })];
 
   it('walks from the start to the root', () => {
-    expect(list('/home/someone/project/src', { '/home/someone/project/src': 0o755, '/home/someone/project': 0o755, '/home/someone': 0o750, '/home': 0o755, '/': 0o755 }))
-      .toEqual(['/home/someone/project/src', '/home/someone/project', '/home/someone', '/home', '/']);
+    expect(list('/home/user/project/src', { '/home/user/project/src': 0o755, '/home/user/project': 0o755, '/home/user': 0o750, '/home': 0o755, '/': 0o755 }))
+      .toEqual(['/home/user/project/src', '/home/user/project', '/home/user', '/home', '/']);
   });
 
   it('ends below a shared drop', () => {
@@ -125,8 +125,8 @@ describe('searches that answer with a parent directory', () => {
 
   describe('jsRunnerProjectRoot', () => {
     it('is the directory holding the outermost node_modules', () => {
-      const stat = modes({ '/home/someone/app/node_modules/.bin': 0o755, '/home/someone/app/node_modules': 0o755, '/home/someone/app': 0o755, '/home/someone': 0o750, '/home': 0o755, '/': 0o755 });
-      expect(jsRunnerProjectRoot('/home/someone/app/node_modules/.bin/vitest', { ...linux, stat })).toBe('/home/someone/app');
+      const stat = modes({ '/home/user/app/node_modules/.bin': 0o755, '/home/user/app/node_modules': 0o755, '/home/user/app': 0o755, '/home/user': 0o750, '/home': 0o755, '/': 0o755 });
+      expect(jsRunnerProjectRoot('/home/user/app/node_modules/.bin/vitest', { ...linux, stat })).toBe('/home/user/app');
     });
 
     it('is not a shared drop that a node_modules lies directly in', () => {
@@ -140,13 +140,13 @@ describe('searches that answer with a parent directory', () => {
     const has = (...files: string[]) => (file: string): boolean => files.includes(file.replace(/\\/g, '/'));
 
     it('is the directory above the top-most package', () => {
-      const stat = modes({ '/home/someone/src/pkg/sub': 0o755, '/home/someone/src/pkg': 0o755, '/home/someone/src': 0o755 });
-      expect(directoryAbovePackage('/home/someone/src/pkg/sub', has('/home/someone/src/pkg/sub/__init__.py', '/home/someone/src/pkg/__init__.py'), { ...linux, stat }))
-        .toBe('/home/someone/src');
+      const stat = modes({ '/home/user/src/pkg/sub': 0o755, '/home/user/src/pkg': 0o755, '/home/user/src': 0o755 });
+      expect(directoryAbovePackage('/home/user/src/pkg/sub', has('/home/user/src/pkg/sub/__init__.py', '/home/user/src/pkg/__init__.py'), { ...linux, stat }))
+        .toBe('/home/user/src');
     });
 
     it('is the file\'s own directory outside any package', () => {
-      expect(directoryAbovePackage('/home/someone/scratch', has(), { ...linux, stat: modes({ '/home/someone/scratch': 0o755 }) })).toBe('/home/someone/scratch');
+      expect(directoryAbovePackage('/home/user/scratch', has(), { ...linux, stat: modes({ '/home/user/scratch': 0o755 }) })).toBe('/home/user/scratch');
     });
 
     // `python -m` puts the working directory first on its module path.
