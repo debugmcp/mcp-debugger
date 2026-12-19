@@ -65,6 +65,8 @@ export interface HarnessOptions {
   /** Called instead of `fs.openSync` for `--stdin-file`. */
   openStdinFile?: (file: string) => number;
   closeFd?: (fd: number) => void;
+  /** Override the engine socket connector (e.g. to inject a self-connection). */
+  connect?: ShimDeps['connect'];
 }
 
 export interface Harness {
@@ -116,7 +118,8 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
     platform: options.platform,
     arch: options.arch,
     openStdinFile: options.openStdinFile,
-    closeFd: options.closeFd
+    closeFd: options.closeFd,
+    connect: options.connect
   };
   const config: CobolShimArgv = {
     listenPort: 0,

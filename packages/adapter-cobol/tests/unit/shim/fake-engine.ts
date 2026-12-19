@@ -54,11 +54,24 @@ export class FakeEngine {
     });
   }
 
-  waitForConnection(): Promise<void> {
+  waitForConnection(timeoutMs = 5000): Promise<void> {
     if (this.connected) {
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.connectWaiters.push(resolve));
+    return new Promise((resolve, reject) => {
+      const waiter = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        const index = this.connectWaiters.indexOf(waiter);
+        if (index >= 0) {
+          this.connectWaiters.splice(index, 1);
+        }
+        reject(new Error(`engine never accepted the shim connection within ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.connectWaiters.push(waiter);
+    });
   }
 
   /** The next request with this command (future ones only). */
