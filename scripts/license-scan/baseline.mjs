@@ -469,7 +469,7 @@ out.push(table(['Ecosystem', 'Packages', 'Note'], count(rows, (row) => row.ecosy
 out.push(`Total: **${rows.length}** package versions.`, '');
 out.push('## By license', '');
 out.push(table(['License', 'Packages', 'Of which runtime', 'Verdict'], count(rows.filter((row) => row.ecosystem !== 'githubactions'), (row) => row.license).map(([license, n]) => [`\`${license}\``, String(n), String(rows.filter((row) => row.license === license && row.runtime).length), [...new Set(rows.filter((row) => row.license === license && row.ecosystem !== 'githubactions').map((row) => (row.exempt ? 'accepted by name' : row.kind)))].join('; ')])), '');
-out.push('## Flagged: outside the allow list, unreadable, or unknown', '');
+out.push('## Flagged: outside the allow list, unreadable, carrying other packages, or unknown', '');
 if (flagged.length === 0) out.push('None.', '');
 else out.push(table(['Package', 'Ecosystem', 'License', 'Kind', 'Ships at runtime'], flagged.sort((a, b) => Number(b.runtime) - Number(a.runtime) || a.key.localeCompare(b.key)).map((row) => [`${row.name}@${row.version}`, row.ecosystem, `\`${row.license}\``, row.kind, row.runtime ? `**yes**: ${row.why}` : 'no'])), '');
 const exempted = rows.filter((row) => row.exempt);

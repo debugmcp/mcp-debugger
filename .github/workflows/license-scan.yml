@@ -57,20 +57,15 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           config-file: './.github/dependency-review-config.yml'
-      - name: Fail on a runtime dependency with no detectable license
+      - name: Fail on a dependency with no detectable license
         # The action fails for a license outside the allow list and for one it cannot parse; a
-        # dependency with no license at all it only logs. No license is not a permission.
+        # dependency with no license at all it only lists. No license is not a permission.
+        # The script passes over development dependencies and this repository's own
+        # workspace packages; its header says why.
         if: always() && steps.review.outputs.invalid-license-changes != ''
         env:
           INVALID: ${{ steps.review.outputs.invalid-license-changes }}
-        run: |
-          node -e '
-            const changes = JSON.parse(process.env.INVALID || "{}");
-            const bad = (changes.unlicensed || []).filter((change) => change.scope !== "development");
-            const plain = (value) => String(value).replace(/[%\r\n]/g, " ");
-            for (const change of bad) console.log(`::error::${plain(change.name)}@${plain(change.version)} (${plain(change.manifest)}) declares no license that could be detected`);
-            process.exit(bad.length ? 1 : 0);
-          '
+        run: node scripts/license-scan/unlicensed-changes.mjs
 
   baseline:
     name: Baseline (licenses of every dependency in the tree)
