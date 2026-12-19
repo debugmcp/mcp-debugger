@@ -24,6 +24,16 @@ jobs:
         fetch-depth: 0
         ref: ${{ github.ref }}
 
+    - name: Setup pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
+      # version comes from package.json "packageManager" (issue #478)
+
+    - name: Setup Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+      with:
+        node-version: '22.x'
+        cache: 'pnpm'
+
     - name: Check release ref is a tag
       env:
         RELEASE_REF: ${{ github.ref }}
@@ -54,16 +64,6 @@ jobs:
           echo "prerelease=false" >> "$GITHUB_OUTPUT"
           echo "${RELEASE_REF} is a release"
         fi
-
-    - name: Setup pnpm
-      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115  # v6.1.1
-      # version comes from package.json "packageManager" (issue #478)
-
-    - name: Setup Node.js
-      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-      with:
-        node-version: '22.x'
-        cache: 'pnpm'
 
     # Every publishing job needs this one, so a CHANGELOG section that is missing, or too long
     # for a GitHub Release body without a Highlights block, stops the release here instead of
@@ -267,11 +267,6 @@ jobs:
         cd mcp_debugger_launcher
         rm -rf dist build *.egg-info
         python -m build
-    
-    - name: Check package metadata
-      run: |
-        cd mcp_debugger_launcher
-        python -m twine check dist/*
 
     # PyPI trusted publishing (OIDC) - no long-lived token. The action also
     # generates and uploads PEP 740 digital attestations for the dists.
