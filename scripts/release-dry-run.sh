@@ -403,41 +403,46 @@ else
   fail "release.yml missing workspace-dep resolution — published packages would carry uninstallable workspace:* deps"
 fi
 
-# workflow_dispatch.inputs.ref must carry no `default:` (a stale default silently
-# releases the previous tag on a bare dispatch, #1273). Match `      ref:` under
-# `  workflow_dispatch:` and inspect its >=8-space-indented lines up to the next
-# non-blank/non-comment line at <=6 spaces for any `default:` key.
-REF_DEFAULT_CHECK=$(awk '
-  /^  workflow_dispatch:[[:space:]]*(#.*)?$/ { in_wd=1; next }
-  in_wd && /^  [^[:space:]#]/ { in_wd=0 }
-  in_wd && /^[^[:space:]#]/ { in_wd=0 }
-  in_wd && /^      ref:[[:space:]]*(#.*)?$/ { found_ref=1; in_ref=1; next }
-  in_ref {
+# workflow_dispatch must declare no `inputs:` and release.yml must never reference
+# `github.event.inputs.ref` (an input lets `--ref main -f ref=refs/tags/vX.Y.Z`
+# run with `github.ref_type == branch` and `github.ref_name == main`, #1055/#1273).
+if grep -q 'inputs\.ref' .github/workflows/release.yml; then
+  fail "release.yml must not reference github.event.inputs.ref"
+else
+  pass "release.yml does not reference github.event.inputs.ref"
+fi
+
+WD_INPUTS_CHECK=$(awk '
+  /^  workflow_dispatch:/ {
+    found_wd=1
+    if ($0 ~ /inputs:/) { has_inputs=1 }
+    in_wd=1
+    next
+  }
+  in_wd {
     if ($0 ~ /^[[:space:]]*(#.*)?$/) next
-    if ($0 ~ /^        /) {
-      if ($0 ~ /^[[:space:]]*default:[[:space:]]*/) { found_default=$0 }
+    if ($0 ~ /^    /) {
+      if ($0 ~ /^[[:space:]]*inputs:([[:space:]]|$)/) { has_inputs=1 }
       next
     }
-    in_ref=0
+    in_wd=0
   }
   END {
-    if (found_default != "") {
-      sub(/^[[:space:]]+/, "", found_default)
-      sub(/\r$/, "", found_default)
-      print "has-default:" found_default
-    } else if (!found_ref) {
-      print "missing-ref"
+    if (!found_wd) {
+      print "missing-workflow_dispatch"
+    } else if (has_inputs) {
+      print "has-inputs"
     } else {
       print "ok"
     }
   }
 ' .github/workflows/release.yml 2>/dev/null || echo "unreadable")
-if [[ "$REF_DEFAULT_CHECK" == "ok" ]]; then
-  pass "release.yml workflow_dispatch.inputs.ref has no default:"
-elif [[ "$REF_DEFAULT_CHECK" == has-default:* ]]; then
-  fail "release.yml workflow_dispatch.inputs.ref must not have a default: (found '${REF_DEFAULT_CHECK#has-default:}')"
+if [[ "$WD_INPUTS_CHECK" == "ok" ]]; then
+  pass "release.yml workflow_dispatch declares no inputs:"
+elif [[ "$WD_INPUTS_CHECK" == "has-inputs" ]]; then
+  fail "release.yml workflow_dispatch must not declare inputs:"
 else
-  fail "release.yml workflow_dispatch.inputs.ref block missing or unreadable ($REF_DEFAULT_CHECK)"
+  fail "release.yml workflow_dispatch block missing or unreadable ($WD_INPUTS_CHECK)"
 fi
 
 if grep -q 'check-release-ref.mjs' .github/workflows/release.yml && [[ -f scripts/check-release-ref.mjs ]]; then

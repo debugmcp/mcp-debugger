@@ -410,7 +410,10 @@ esac
       'codelldb-linux-arm64'
     ];
 
-    function validReleaseYmlStub(refInputExtraLines: string[] = []): string {
+    function validReleaseYmlStub(options: {
+      wdExtraLines?: string[];
+      extraStepLines?: string[];
+    } = {}): string {
       return [
         'name: Release',
         '',
@@ -419,20 +422,17 @@ esac
         '    tags:',
         "      - 'v*.*.*'",
         '  workflow_dispatch:',
-        '    inputs:',
-        '      ref:',
-        "        description: 'The tag to release as refs/tags/vX.Y.Z; when empty, the ref the workflow was dispatched on (gh workflow run release.yml --ref vX.Y.Z)'",
-        '        required: false',
-        ...refInputExtraLines,
+        ...(options.wdExtraLines ?? []),
         '',
         'jobs:',
         '  build-and-test:',
         '    steps:',
         '    - uses: actions/setup-java@v6',
         '    - uses: actions/setup-go@v7',
-        '    - run: node scripts/check-release-ref.mjs "$RELEASE_REF"',
+        '    - run: node scripts/check-release-ref.mjs "$RELEASE_REF" "$RELEASE_REF_TYPE"',
         '    - run: VERSION=${RELEASE_REF#refs/tags/v}',
         '    - run: node scripts/resolve-workspace-deps.cjs',
+        ...(options.extraStepLines ?? []),
         ''
       ].join('\n');
     }
@@ -440,10 +440,11 @@ esac
     function createVersionFixture(options: {
       rootVersion: string;
       pyprojectVersion: string;
-      refInputExtraLines?: string[];
+      wdExtraLines?: string[];
+      extraStepLines?: string[];
     }) {
       const dir = makeTempDir('dry-run-versions-');
-      const { rootVersion, pyprojectVersion, refInputExtraLines = [] } = options;
+      const { rootVersion, pyprojectVersion, wdExtraLines, extraStepLines } = options;
       const serverName = 'io.github.debugmcp/mcp-debugger';
 
       fs.writeFileSync(
@@ -528,7 +529,7 @@ esac
       fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
       fs.writeFileSync(
         path.join(dir, '.github', 'workflows', 'release.yml'),
-        validReleaseYmlStub(refInputExtraLines)
+        validReleaseYmlStub({ wdExtraLines, extraStepLines })
       );
 
       fs.mkdirSync(path.join(dir, 'mcp_debugger_launcher'), { recursive: true });
@@ -567,23 +568,30 @@ esac
       });
     }
 
-    it('fails Section 7 when release.yml workflow_dispatch.inputs.ref has a default: again', () => {
-      const { dir, workflowSnippetPath } = createVersionFixture({
+    it('fails Section 7 when release.yml reintroduces inputs: on workflow_dispatch or mentions github.event.inputs.ref', () => {
+      const withInputs = createVersionFixture({
         rootVersion: '0.28.0-beta.1',
         pyprojectVersion: '0.28.0-beta.1',
-        refInputExtraLines: ["        default: 'refs/tags/v0.28.0-beta.1'"]
+        wdExtraLines: ['    inputs:', '      ref:', '        required: false']
       });
+      const resInputs = runSnippet(withInputs.dir, withInputs.workflowSnippetPath);
+      expect(resInputs.status, resInputs.stdout).toBe(1);
+      expect(resInputs.stdout).toMatch(/inputs/i);
 
-      const res = runSnippet(dir, workflowSnippetPath);
-      expect(res.status, res.stdout).toBe(1);
-      expect(res.stdout).toMatch(/default/i);
+      const withInputsRefExpr = createVersionFixture({
+        rootVersion: '0.28.0-beta.1',
+        pyprojectVersion: '0.28.0-beta.1',
+        extraStepLines: ['    - run: echo "${{ github.event.inputs.ref }}"']
+      });
+      const resExpr = runSnippet(withInputsRefExpr.dir, withInputsRefExpr.workflowSnippetPath);
+      expect(resExpr.status, resExpr.stdout).toBe(1);
+      expect(resExpr.stdout).toContain('github.event.inputs.ref');
     });
 
-    it('passes Section 7 when release.yml ref input has no default (even if a sibling input has one)', () => {
+    it('passes Section 7 when workflow_dispatch has no inputs, no inputs.ref, and calls check-release-ref.mjs', () => {
       const { dir, workflowSnippetPath } = createVersionFixture({
         rootVersion: '0.28.0-beta.1',
-        pyprojectVersion: '0.28.0-beta.1',
-        refInputExtraLines: ['      other_input:', "        default: 'allowed-on-sibling'"]
+        pyprojectVersion: '0.28.0-beta.1'
       });
 
       const res = runSnippet(dir, workflowSnippetPath);

@@ -105,26 +105,26 @@ describe('release.yml prerelease predicate (issue #1055)', () => {
   });
 });
 
-describe('release.yml dispatch ref input and tag guard (issue #1273)', () => {
-  it('declares workflow_dispatch.inputs.ref with no default and required: false', () => {
-    const refBlock =
-      /workflow_dispatch:\n\s+inputs:\n\s+ref:\n((?:\s{8}[^\n]+\n)+)/.exec(yml)?.[1] ?? '';
-    expect(refBlock).not.toBe('');
-    expect(refBlock).not.toMatch(/^\s*default:/m);
-    expect(refBlock).toMatch(/^\s*required:\s*false\s*$/m);
-    expect(refBlock).toContain('refs/tags/vX.Y.Z');
-    expect(refBlock).toContain('gh workflow run release.yml --ref vX.Y.Z');
+describe('release.yml no-input workflow_dispatch and tag guard (issue #1273)', () => {
+  it('declares workflow_dispatch with no inputs and never mentions inputs.ref anywhere', () => {
+    const onSection = yml.slice(0, yml.indexOf('\npermissions:'));
+    expect(onSection).toMatch(/^  workflow_dispatch:\s*$/m);
+    expect(onSection).not.toMatch(/^\s+inputs:/m);
+    expect(yml).not.toContain('inputs.ref');
   });
 
-  it('runs check-release-ref.mjs as the first step after Checkout code in build-and-test', () => {
+  it('runs check-release-ref.mjs with github.ref and github.ref_type right after Checkout code in build-and-test', () => {
     const build = job('build-and-test');
     const stepNames = [...build.matchAll(/^    - name: (.+)$/gm)].map((m) => m[1].trim());
     expect(stepNames[0]).toBe('Checkout code');
     expect(stepNames[1]).toMatch(/release ref/i);
 
     const firstTwoSteps = build.slice(0, build.indexOf(`    - name: ${stepNames[2]}`));
-    expect(firstTwoSteps).toContain('RELEASE_REF: ${{ github.event.inputs.ref || github.ref }}');
-    expect(firstTwoSteps).toContain('node scripts/check-release-ref.mjs "$RELEASE_REF"');
+    expect(firstTwoSteps).toContain('RELEASE_REF: ${{ github.ref }}');
+    expect(firstTwoSteps).toContain('RELEASE_REF_TYPE: ${{ github.ref_type }}');
+    expect(firstTwoSteps).toContain(
+      'node scripts/check-release-ref.mjs "$RELEASE_REF" "$RELEASE_REF_TYPE"'
+    );
   });
 
   it('every publishing and release-creating job depends on build-and-test without always() or failure()', () => {
