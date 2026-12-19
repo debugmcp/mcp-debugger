@@ -61,16 +61,21 @@ const BASH = resolveBash();
  * ending with `exit $FAIL`, so tests run the real bash lines offline without
  * invoking `npm run build`, `npm pack`, or live GitHub/npm endpoints.
  */
-function sliceDryRunSection(startMarker: string, endMarker: string): string {
+function sliceDryRunSection(startMarker: string, endMarker: string, includeSummary = false): string {
   const full = fs.readFileSync(DRY_RUN_SCRIPT, 'utf8').replace(/\r\n/g, '\n');
   const preambleEnd = full.indexOf('# --- 1. Version consistency ---');
   const start = full.indexOf(startMarker);
   const end = full.indexOf(endMarker, start);
-  if (preambleEnd === -1 || start === -1 || end === -1) {
+  const summaryStart = full.indexOf('# --- Summary ---');
+  if (preambleEnd === -1 || start === -1 || end === -1 || summaryStart === -1) {
     throw new Error(`Could not slice markers (${startMarker} .. ${endMarker}) from release-dry-run.sh`);
   }
   const preamble = full.slice(0, preambleEnd);
   const section = full.slice(start, end);
+  if (includeSummary) {
+    const summary = full.slice(summaryStart);
+    return `${preamble}\nROOT_VER="0.27.0"\n${section}\n${summary}\n`;
+  }
   return `${preamble}\n${section}\nexit $FAIL\n`;
 }
 
@@ -93,6 +98,7 @@ describe('scripts/release-dry-run.sh', () => {
     function setupRepoWithFakeGh(options: {
       remotes: Array<[string, string]>;
       fakeGhBody: string;
+      includeSummary?: boolean;
     }) {
       const dir = makeTempDir('dry-run-secrets-');
       const repoDir = path.join(dir, 'repo');
@@ -116,7 +122,8 @@ describe('scripts/release-dry-run.sh', () => {
         snippetPath,
         sliceDryRunSection(
           '# --- 6. Check GitHub secrets ---',
-          '# Every package must already exist on npm'
+          '# Every package must already exist on npm',
+          options.includeSummary ?? false
         )
       );
 
@@ -237,6 +244,144 @@ exit 1
       expect(res.stdout).toContain('HTTP 401: Bad credentials');
       expect(res.stdout).not.toContain('GitHub secret DOCKER_USERNAME not found');
       expect(res.stdout).not.toContain('GitHub secret DOCKER_PASSWORD not found');
+    });
+
+    it('passes the selected repository explicitly to all subsequent gh workflow/run calls on successful dispatch', () => {
+      const callsLog = path.join(makeTempDir('dry-run-all-gh-calls-'), 'calls.log');
+      const { repoDir, binDir, snippetPath } = setupRepoWithFakeGh({
+        remotes: [
+          ['origin', 'git@github.com:debugmcp/mcp-debugger.git'],
+          ['upstream', 'git@github.com:other-org/mcp-debugger.git']
+        ],
+        includeSummary: true,
+        fakeGhBody: `
+cmd="\${1:-} \${2:-}"
+shift 2 || true
+repo_arg=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -R|--repo) repo_arg="$2"; shift 2 ;;
+    --repo=*) repo_arg="\${1#--repo=}"; shift ;;
+    -R*) repo_arg="\${1#-R}"; shift ;;
+    *) shift ;;
+  esac
+done
+echo "$cmd|arg=$repo_arg|env=\${GH_REPO:-}" >> ${JSON.stringify(callsLog.replace(/\\/g, '/'))}
+if [[ -z "$repo_arg" ]]; then
+  echo "missing explicit --repo argument for $cmd" >&2
+  exit 1
+fi
+case "$cmd" in
+  "secret list")
+    printf 'DOCKER_USERNAME\\t2026-01-01\\nDOCKER_PASSWORD\\t2026-01-01\\n'
+    ;;
+  "workflow run")
+    ;;
+  "run list")
+    echo "987654"
+    ;;
+  "run watch")
+    ;;
+  "run view")
+    echo "docker-hub|success"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+`
+      });
+
+      // 1. Selected from origin in a multi-remote checkout
+      const resOrigin = spawnSync(BASH, [snippetPath], {
+        cwd: repoDir,
+        env: { ...withPrependedPath(cleanGitEnv(), binDir), DRY_RUN_WORKFLOW_SLEEP_SECONDS: '0' },
+        encoding: 'utf8',
+        windowsHide: true
+      });
+      expect(resOrigin.status, `stdout:\n${resOrigin.stdout}\nstderr:\n${resOrigin.stderr}`).toBe(0);
+      expect(resOrigin.stdout).toContain('docker-hub');
+      expect(resOrigin.stdout).toContain('All checks passed.');
+      const originCalls = fs.readFileSync(callsLog, 'utf8').trim().split('\n');
+      expect(originCalls).toEqual([
+        'secret list|arg=debugmcp/mcp-debugger|env=debugmcp/mcp-debugger',
+        'workflow run|arg=debugmcp/mcp-debugger|env=debugmcp/mcp-debugger',
+        'run list|arg=debugmcp/mcp-debugger|env=debugmcp/mcp-debugger',
+        'run watch|arg=debugmcp/mcp-debugger|env=debugmcp/mcp-debugger',
+        'run view|arg=debugmcp/mcp-debugger|env=debugmcp/mcp-debugger'
+      ]);
+
+      // 2. Selected from GH_REPO override
+      fs.writeFileSync(callsLog, '');
+      const resOverride = spawnSync(BASH, [snippetPath], {
+        cwd: repoDir,
+        env: {
+          ...withPrependedPath(cleanGitEnv(), binDir),
+          GH_REPO: 'override-org/override-repo',
+          DRY_RUN_WORKFLOW_SLEEP_SECONDS: '0'
+        },
+        encoding: 'utf8',
+        windowsHide: true
+      });
+      expect(resOverride.status, `stdout:\n${resOverride.stdout}\nstderr:\n${resOverride.stderr}`).toBe(0);
+      const overrideCalls = fs.readFileSync(callsLog, 'utf8').trim().split('\n');
+      expect(overrideCalls).toEqual([
+        'secret list|arg=override-org/override-repo|env=override-org/override-repo',
+        'workflow run|arg=override-org/override-repo|env=override-org/override-repo',
+        'run list|arg=override-org/override-repo|env=override-org/override-repo',
+        'run watch|arg=override-org/override-repo|env=override-org/override-repo',
+        'run view|arg=override-org/override-repo|env=override-org/override-repo'
+      ]);
+    });
+
+    it('guards gh run list and gh run view failures so set -e does not abort before the summary', () => {
+      // 1. gh run list exits 1
+      const listFail = setupRepoWithFakeGh({
+        remotes: [['origin', 'https://github.com/debugmcp/mcp-debugger.git']],
+        includeSummary: true,
+        fakeGhBody: `
+case "\${1:-} \${2:-}" in
+  "secret list") printf 'DOCKER_USERNAME\\t2026-01-01\\nDOCKER_PASSWORD\\t2026-01-01\\n' ;;
+  "workflow run") exit 0 ;;
+  "run list") echo "HTTP 502: Bad Gateway" >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+`
+      });
+      const resList = spawnSync(BASH, [listFail.snippetPath], {
+        cwd: listFail.repoDir,
+        env: { ...withPrependedPath(cleanGitEnv(), listFail.binDir), DRY_RUN_WORKFLOW_SLEEP_SECONDS: '0' },
+        encoding: 'utf8',
+        windowsHide: true
+      });
+      expect(resList.status).toBe(1);
+      expect(resList.stdout).toContain('HTTP 502: Bad Gateway');
+      expect(resList.stdout).toContain('Some checks failed.');
+
+      // 2. gh run view exits 1
+      const viewFail = setupRepoWithFakeGh({
+        remotes: [['origin', 'https://github.com/debugmcp/mcp-debugger.git']],
+        includeSummary: true,
+        fakeGhBody: `
+case "\${1:-} \${2:-}" in
+  "secret list") printf 'DOCKER_USERNAME\\t2026-01-01\\nDOCKER_PASSWORD\\t2026-01-01\\n' ;;
+  "workflow run") exit 0 ;;
+  "run list") echo "777" ;;
+  "run watch") exit 0 ;;
+  "run view") echo "HTTP 503: Service Unavailable" >&2; exit 1 ;;
+  *) exit 1 ;;
+esac
+`
+      });
+      const resView = spawnSync(BASH, [viewFail.snippetPath], {
+        cwd: viewFail.repoDir,
+        env: { ...withPrependedPath(cleanGitEnv(), viewFail.binDir), DRY_RUN_WORKFLOW_SLEEP_SECONDS: '0' },
+        encoding: 'utf8',
+        windowsHide: true
+      });
+      expect(resView.status).toBe(1);
+      expect(resView.stdout).toContain('HTTP 503: Service Unavailable');
+      expect(resView.stdout).toContain('Some checks failed.');
     });
   });
 
@@ -426,6 +571,54 @@ exit 1
       expect(res.stdout).toContain('mcp_debugger_launcher/pyproject.toml');
       expect(res.stdout).toContain('0.27.0');
       expect(res.stdout).toContain('0.28.0-beta.1');
+    });
+
+    it('rejects 4-space sibling-input spoofing in release.yml and multiline-string spoofing in pyproject.toml', () => {
+      const { dir, snippetPath } = createVersionFixture({
+        rootVersion: '0.28.0-beta.1',
+        dispatchDefaultRef: 'refs/tags/v0.27.0',
+        pyprojectVersion: '0.27.0'
+      });
+
+      // 4-space release.yml where ref.default is stale (0.27.0) and a sibling input carries 0.28.0-beta.1
+      fs.writeFileSync(
+        path.join(dir, '.github', 'workflows', 'release.yml'),
+        [
+          'name: Release',
+          'on:',
+          '    workflow_dispatch:',
+          '        inputs:',
+          '            ref:',
+          '                description: "Git ref"',
+          '                default: "refs/tags/v0.27.0"',
+          '            other:',
+          '                default: "refs/tags/v0.28.0-beta.1"',
+          ''
+        ].join('\n')
+      );
+
+      // pyproject.toml where multiline description carries 0.28.0-beta.1 while [project].version is stale (0.27.0)
+      fs.writeFileSync(
+        path.join(dir, 'mcp_debugger_launcher', 'pyproject.toml'),
+        [
+          '[project]',
+          'name = "debug-mcp-server-launcher"',
+          'description = """',
+          'version = "0.28.0-beta.1"',
+          '"""',
+          'version = "0.27.0"',
+          ''
+        ].join('\n')
+      );
+
+      const res = runVersionSection(dir, snippetPath);
+      expect(res.status, res.stdout).toBe(1);
+      expect(res.stdout).toContain(
+        '.github/workflows/release.yml workflow_dispatch.inputs.ref.default is refs/tags/v0.27.0, expected refs/tags/v0.28.0-beta.1'
+      );
+      expect(res.stdout).toContain(
+        'mcp_debugger_launcher/pyproject.toml version is 0.27.0, expected 0.28.0-beta.1'
+      );
     });
 
     it('passes when release.yml default ref and pyproject.toml version match root package.json', () => {

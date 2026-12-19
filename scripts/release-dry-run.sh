@@ -129,30 +129,42 @@ fi
 if ! PYPROJECT_VER=$(node -e "
   const fs = require('fs');
   const { readPyprojectVersion } = require('./scripts/sync-versions.cjs');
-  const v = readPyprojectVersion(fs.readFileSync('mcp_debugger_launcher/pyproject.toml', 'utf8'));
-  if (!v) process.exit(1);
-  console.log(v);
-" 2>/dev/null); then
-  fail "mcp_debugger_launcher/pyproject.toml version is <unreadable>, expected $ROOT_VER"
-elif [[ "$PYPROJECT_VER" == "$ROOT_VER" ]]; then
-  pass "mcp_debugger_launcher/pyproject.toml version matches ($PYPROJECT_VER)"
+  console.log(readPyprojectVersion(
+    fs.readFileSync('mcp_debugger_launcher/pyproject.toml', 'utf8'),
+    'mcp_debugger_launcher/pyproject.toml'
+  ));
+" 2>&1); then
+  PYPROJECT_ERR="${PYPROJECT_VER//$'\r'/}"
+  PYPROJECT_ERR="${PYPROJECT_ERR//$'\n'/ }"
+  fail "mcp_debugger_launcher/pyproject.toml unreadable (${PYPROJECT_ERR}), expected $ROOT_VER"
 else
-  fail "mcp_debugger_launcher/pyproject.toml version is $PYPROJECT_VER, expected $ROOT_VER"
+  PYPROJECT_VER="${PYPROJECT_VER//$'\r'/}"
+  if [[ "$PYPROJECT_VER" == "$ROOT_VER" ]]; then
+    pass "mcp_debugger_launcher/pyproject.toml version matches ($PYPROJECT_VER)"
+  else
+    fail "mcp_debugger_launcher/pyproject.toml version is $PYPROJECT_VER, expected $ROOT_VER"
+  fi
 fi
 
 EXPECTED_DISPATCH_REF="refs/tags/v${ROOT_VER}"
 if ! DISPATCH_REF=$(node -e "
   const fs = require('fs');
   const { readWorkflowDispatchRef } = require('./scripts/sync-versions.cjs');
-  const ref = readWorkflowDispatchRef(fs.readFileSync('.github/workflows/release.yml', 'utf8'));
-  if (!ref) process.exit(1);
-  console.log(ref);
-" 2>/dev/null); then
-  fail ".github/workflows/release.yml workflow_dispatch.inputs.ref.default is <unreadable>, expected $EXPECTED_DISPATCH_REF"
-elif [[ "$DISPATCH_REF" == "$EXPECTED_DISPATCH_REF" ]]; then
-  pass ".github/workflows/release.yml workflow_dispatch.inputs.ref.default matches ($DISPATCH_REF)"
+  console.log(readWorkflowDispatchRef(
+    fs.readFileSync('.github/workflows/release.yml', 'utf8'),
+    '.github/workflows/release.yml'
+  ));
+" 2>&1); then
+  DISPATCH_ERR="${DISPATCH_REF//$'\r'/}"
+  DISPATCH_ERR="${DISPATCH_ERR//$'\n'/ }"
+  fail ".github/workflows/release.yml workflow_dispatch.inputs.ref.default unreadable (${DISPATCH_ERR}), expected $EXPECTED_DISPATCH_REF"
 else
-  fail ".github/workflows/release.yml workflow_dispatch.inputs.ref.default is $DISPATCH_REF, expected $EXPECTED_DISPATCH_REF"
+  DISPATCH_REF="${DISPATCH_REF//$'\r'/}"
+  if [[ "$DISPATCH_REF" == "$EXPECTED_DISPATCH_REF" ]]; then
+    pass ".github/workflows/release.yml workflow_dispatch.inputs.ref.default matches ($DISPATCH_REF)"
+  else
+    fail ".github/workflows/release.yml workflow_dispatch.inputs.ref.default is $DISPATCH_REF, expected $EXPECTED_DISPATCH_REF"
+  fi
 fi
 
 # --- 2. CHANGELOG has this version with a date ---
@@ -304,33 +316,61 @@ if command -v gh > /dev/null 2>&1; then
   # Trigger the validate-secrets workflow to actually test tokens against live APIs
   echo ""
   echo "  Triggering validate-secrets workflow on GitHub Actions..."
-  if gh workflow run validate-secrets.yml 2>/dev/null; then
-    sleep 3
-    RUN_ID=$(gh run list --workflow=validate-secrets.yml --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null)
-    if [[ -n "$RUN_ID" ]]; then
-      echo "  Waiting for token validation (run $RUN_ID)..."
-      # Wait for the run to complete
-      gh run watch "$RUN_ID" > /dev/null 2>&1 || true
-
-      # Report per-job results
-      JOBS_JSON=$(gh run view "$RUN_ID" --json jobs --jq '.jobs[] | .name + "|" + .conclusion' 2>/dev/null)
-      ALL_OK=true
-      [[ -n "$JOBS_JSON" ]] && while IFS='|' read -r job_name job_result; do
-        if [[ "$job_result" == "success" ]]; then
-          pass "$job_name"
-        elif [[ "$job_result" == "failure" ]]; then
-          fail "$job_name"
-          ALL_OK=false
-        else
-          warn "$job_name ($job_result)"
-        fi
-      done <<< "$JOBS_JSON"
-
-      if [[ "$ALL_OK" != "true" ]]; then
-        echo "       Details: gh run view $RUN_ID --log"
-      fi
+  if [[ -n "$GH_TARGET_REPO" ]]; then
+    GH_WORKFLOW_RUN_CMD=(gh workflow run validate-secrets.yml --repo "$GH_TARGET_REPO")
+    GH_RUN_LIST_CMD=(gh run list --repo "$GH_TARGET_REPO" --workflow=validate-secrets.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+  else
+    GH_WORKFLOW_RUN_CMD=(gh workflow run validate-secrets.yml)
+    GH_RUN_LIST_CMD=(gh run list --workflow=validate-secrets.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+  fi
+  if "${GH_WORKFLOW_RUN_CMD[@]}" 2>/dev/null; then
+    sleep "${DRY_RUN_WORKFLOW_SLEEP_SECONDS:-3}"
+    if ! RUN_ID=$("${GH_RUN_LIST_CMD[@]}" 2>&1); then
+      RUN_LIST_ERR="${RUN_ID//$'\r'/}"
+      RUN_LIST_ERR="${RUN_LIST_ERR//$'\n'/ }"
+      fail "Failed to list validate-secrets workflow runs${GH_TARGET_REPO:+ for $GH_TARGET_REPO}: ${RUN_LIST_ERR}"
     else
-      warn "Could not find workflow run — check manually: gh run list --workflow=validate-secrets.yml"
+      RUN_ID="${RUN_ID//$'\r'/}"
+      if [[ -n "$RUN_ID" && "$RUN_ID" != "null" ]]; then
+        echo "  Waiting for token validation (run $RUN_ID)..."
+        if [[ -n "$GH_TARGET_REPO" ]]; then
+          GH_RUN_WATCH_CMD=(gh run watch "$RUN_ID" --repo "$GH_TARGET_REPO")
+          GH_RUN_VIEW_CMD=(gh run view "$RUN_ID" --repo "$GH_TARGET_REPO" --json jobs --jq '.jobs[] | .name + "|" + .conclusion')
+        else
+          GH_RUN_WATCH_CMD=(gh run watch "$RUN_ID")
+          GH_RUN_VIEW_CMD=(gh run view "$RUN_ID" --json jobs --jq '.jobs[] | .name + "|" + .conclusion')
+        fi
+        # Wait for the run to complete
+        "${GH_RUN_WATCH_CMD[@]}" > /dev/null 2>&1 || true
+
+        # Report per-job results
+        if ! JOBS_JSON=$("${GH_RUN_VIEW_CMD[@]}" 2>&1); then
+          RUN_VIEW_ERR="${JOBS_JSON//$'\r'/}"
+          RUN_VIEW_ERR="${RUN_VIEW_ERR//$'\n'/ }"
+          fail "Failed to view validate-secrets workflow run $RUN_ID: ${RUN_VIEW_ERR}"
+        else
+          JOBS_JSON="${JOBS_JSON//$'\r'/}"
+          ALL_OK=true
+          if [[ -n "$JOBS_JSON" ]]; then
+            while IFS='|' read -r job_name job_result; do
+              if [[ "$job_result" == "success" ]]; then
+                pass "$job_name"
+              elif [[ "$job_result" == "failure" ]]; then
+                fail "$job_name"
+                ALL_OK=false
+              else
+                warn "$job_name ($job_result)"
+              fi
+            done <<< "$JOBS_JSON"
+          fi
+
+          if [[ "$ALL_OK" != "true" ]]; then
+            echo "       Details: gh run view $RUN_ID --log"
+          fi
+        fi
+      else
+        warn "Could not find workflow run — check manually: gh run list --workflow=validate-secrets.yml"
+      fi
     fi
   else
     warn "Could not trigger validate-secrets workflow (push .github/workflows/validate-secrets.yml first)"

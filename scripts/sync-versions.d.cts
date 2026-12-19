@@ -2,22 +2,24 @@
  * Types for `sync-versions.cjs`, so TypeScript tests see a typed API.
  */
 
-export function readPyprojectVersion(content: string): string | null;
+export function readPyprojectVersion(content: string, filePath?: string): string;
 
 export function updatePyprojectVersion(
   content: string,
-  targetVersion: string
+  targetVersion: string,
+  filePath?: string
 ): {
   content: string;
   oldVersion: string;
   changed: boolean;
 };
 
-export function readWorkflowDispatchRef(content: string): string | null;
+export function readWorkflowDispatchRef(content: string, filePath?: string): string;
 
 export function updateWorkflowDispatchRef(
   content: string,
-  targetVersion: string
+  targetVersion: string,
+  filePath?: string
 ): {
   content: string;
   oldRef: string;
@@ -33,4 +35,5 @@ export function syncVersions(options?: {
 }): Promise<{
   updatedCount: number;
   versionChanges: string[];
+  errors: string[];
 }>;
