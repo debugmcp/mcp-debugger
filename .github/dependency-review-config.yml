@@ -56,12 +56,16 @@ allow-dependencies-licenses:
   # contains no LGPL text (searched, 2026-12-18), and the choice GitHub offers includes plain
   # Apache-2.0. The version is named so that the next one is looked at again.
   - pkg:npm/%40opentelemetry/api@1.9.1
-  # Tools of the release job, accepted by name on 2026-12-19. None is in a package or image
-  # this repository publishes: they run on the release runner only. Dependency review counts
-  # them as runtime, so without these entries an update of any of them would stop at the
-  # required check. Every version is accepted (no `@version`), so that routine updates pass.
+  # Tools of the release job, accepted by name on 2026-12-19. The copies named here run on the
+  # release runner only and are in no package this repository publishes. Dependency review
+  # counts them as runtime, so without these entries an update of any of them would stop at
+  # the required check. The entries carry no version: dependency review matches by name
+  # whatever the version, and without one the baseline report also shows a later version as
+  # accepted.
   #
   # npm, the pinned npm program the release job publishes with (ci/pinned/npm): Artistic-2.0.
+  # (The container image holds another copy of npm, the one that comes with its Node base
+  # image; the image scan lists it.)
   - pkg:npm/npm
   # certifi, the certificate bundle of the Python upload tools
   # (requirements/release-tools.txt): MPL-2.0.
