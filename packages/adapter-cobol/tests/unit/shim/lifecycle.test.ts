@@ -2,10 +2,10 @@
  * createCobolShim lifecycle: listener, engine spawn and connect, teardown paths.
  * No CodeLLDB — the engine is a FakeEngine behind an injected spawnFn.
  */
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi, type TestContext } from 'vitest';
 import net from 'node:net';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
+import { bringUp, frame, startShim, tick, waitFor, type Harness, type HarnessOptions } from './harness.js';
 import { helloManifest } from './fixtures.js';
 
 describe('cobol shim lifecycle', () => {
@@ -63,6 +63,96 @@ describe('cobol shim lifecycle', () => {
     expect(response.success).toBe(true);
     expect((response.body as { threads: unknown[] }).threads).toHaveLength(1);
     expect(h.engine.received('threads')).toHaveLength(1);
+  });
+
+  async function startWithSelfConnection(ctx: TestContext, options: HarnessOptions) {
+    let attempts = 0;
+    let selfSocket: net.Socket | undefined;
+    let firstError: NodeJS.ErrnoException | undefined;
+    type Endpoint = [address: string | undefined, port: number | undefined];
+    let endpoints: { local: Endpoint; remote: Endpoint } | undefined;
+    let releasePort!: () => void;
+    const firstClosed = new Promise<void>((resolve) => { releasePort = resolve; });
+    h = await startShim({
+      ...options,
+      beforeEngineListen: firstClosed,
+      connect: (port, host) => {
+        attempts += 1;
+        if (attempts === 1) {
+          const socket = net.connect({ port, host, localPort: port });
+          selfSocket = socket;
+          vi.spyOn(socket, 'resetAndDestroy');
+          const onError = (error: Error) => { firstError = error; };
+          socket.once('error', onError);
+          socket.once('connect', () => {
+            socket.removeListener('error', onError);
+            endpoints = {
+              local: [socket.localAddress, socket.localPort],
+              remote: [socket.remoteAddress, socket.remotePort]
+            };
+          });
+          socket.once('close', releasePort);
+          return socket;
+        }
+        return net.connect({ port, host });
+      }
+    });
+    await firstClosed;
+    if (firstError && process.platform !== 'linux' && process.platform !== 'win32') {
+      ctx.skip(`${process.platform} refused the self-connection: ${firstError.code ?? firstError.message}`);
+    }
+    expect(firstError, `first socket errored instead of connecting: ${firstError?.message}`).toBeUndefined();
+    const port = Number(h.spawnCalls[0].args.at(-1));
+    expect(endpoints?.local).toEqual(['127.0.0.1', port]);
+    expect(endpoints?.remote).toEqual(endpoints?.local);
+    expect(selfSocket?.resetAndDestroy).toHaveBeenCalledTimes(1);
+    expect(selfSocket?.destroyed).toBe(true);
+    return { harness: h, port, get attempts() { return attempts; } };
+  }
+
+  it('rejects a connection to itself and retries until the engine accepts', async (ctx) => {
+    const { harness, port, attempts } = await startWithSelfConnection(ctx, {
+      engineSetup: (engine) => engine.on('threads', () => ({ threads: [{ id: 1, name: 'main' }] }))
+    });
+    expect(attempts).toBeGreaterThanOrEqual(2);
+    expect(harness.engine.connected).toBe(true);
+    expect(harness.logs).toContain(`[info] rejected self-connection on port ${port}, retrying`);
+    const response = await harness.client.request('threads', {});
+    expect(harness.engine.received('threads')).toHaveLength(1);
+    expect(response.success).toBe(true);
+    expect(response.body).toEqual({ threads: [{ id: 1, name: 'main' }] });
+  });
+
+  it('rejects a self-connection at the deadline without scheduling a retry', async (ctx) => {
+    const connectRetryMs = 137;
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const run = await startWithSelfConnection(ctx, {
+        delayEngineListenMs: 60_000,
+        timing: { connectTimeoutMs: 0, connectRetryMs }
+      });
+      const { harness, port } = run;
+      await waitFor(() => harness.exitCodes.length > 0, 3000, 'exit');
+      expect(harness.exitCodes).toEqual([1]);
+      expect(run.attempts).toBe(1);
+      expect(timer).not.toHaveBeenCalledWith(expect.any(Function), connectRetryMs);
+      expect(harness.logs).toContainEqual(expect.stringContaining(`connected to itself at 127.0.0.1:${port}`));
+      expect(harness.logs).not.toContainEqual(expect.stringContaining(`rejected self-connection on port ${port}, retrying`));
+    } finally {
+      timer.mockRestore();
+    }
+  });
+
+  it('reports the port when the engine exits before accepting a connection', async () => {
+    h = await startShim({ delayEngineListenMs: 60_000 });
+    await waitFor(() => h!.spawnCalls.length > 0, 3000, 'engine spawn');
+    const port = h.spawnCalls[0].args.at(-1);
+    h.child.exitWith(3);
+    // The next connection attempt observes the child exit after shutdown has begun.
+    await waitFor(() => h!.logs.some(line => line.includes('engine start failed')), 3000, 'engine start failure');
+    await waitFor(() => h!.exitCodes.length > 0, 3000, 'exit');
+    expect(h.exitCodes).toEqual([3]);
+    expect(h.logs).toContain(`[error] engine start failed engine exited (code 3, signal none) before accepting a connection on port ${port}`);
   });
 
   it('gives up on an engine that never listens: client ended, exit 1', async () => {

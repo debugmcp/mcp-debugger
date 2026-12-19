@@ -62,9 +62,13 @@ export interface HarnessOptions {
   noClient?: boolean;
   /** Let the fake engine come up late (or never, for the connect-timeout path). */
   delayEngineListenMs?: number;
+  /** Gate the engine bind on a test-controlled event. */
+  beforeEngineListen?: Promise<void>;
   /** Called instead of `fs.openSync` for `--stdin-file`. */
   openStdinFile?: (file: string) => number;
   closeFd?: (fd: number) => void;
+  /** Override the engine socket connector (e.g. to inject a self-connection). */
+  connect?: ShimDeps['connect'];
 }
 
 export interface Harness {
@@ -108,7 +112,19 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
     spawnFn: (command, args, spawnOptions) => {
       spawnCalls.push({ command, args, options: spawnOptions });
       const port = Number(args[args.indexOf('--port') + 1]);
-      const listenTimer = setTimeout(() => void engine.listen(port), options.delayEngineListenMs ?? 0);
+      const listenTimer = setTimeout(async () => {
+        try {
+          if (options.beforeEngineListen) {
+            await options.beforeEngineListen;
+          }
+          if (child.exited || child.killed) {
+            return;
+          }
+          await engine.listen(port);
+        } catch (error) {
+          engine.failListen(error as Error);
+        }
+      }, options.delayEngineListenMs ?? 0);
       pendingTimers.push(listenTimer);
       return child as unknown as ChildProcess;
     },
@@ -116,7 +132,8 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
     platform: options.platform,
     arch: options.arch,
     openStdinFile: options.openStdinFile,
-    closeFd: options.closeFd
+    closeFd: options.closeFd,
+    connect: options.connect
   };
   const config: CobolShimArgv = {
     listenPort: 0,
@@ -134,12 +151,6 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
     await engine.waitForConnection();
     return client;
   };
-  if (!options.noClient && !options.delayEngineListenMs) {
-    await connectClient();
-  } else if (!options.noClient) {
-    client = await TestClient.connect(handle.port());
-  }
-
   const harness: Harness = {
     engine,
     get client() {
@@ -164,7 +175,17 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
       rmSync(manifestDir, { recursive: true, force: true });
     }
   };
-  return harness;
+  try {
+    if (!options.noClient && !options.delayEngineListenMs) {
+      await connectClient();
+    } else if (!options.noClient) {
+      client = await TestClient.connect(handle.port());
+    }
+    return harness;
+  } catch (error) {
+    await harness.cleanup();
+    throw error;
+  }
 }
 
 /** `initialize` + `launch` through the shim with the private block pointing at the harness manifests. */

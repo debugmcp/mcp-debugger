@@ -24,7 +24,8 @@ export class FakeEngine {
   private readonly decoder = new DapFrameDecoder();
   private readonly pendingReverse = new Map<number, (response: DebugProtocol.Response) => void>();
   private readonly requestWaiters: Array<{ command: string; resolve: (request: DebugProtocol.Request) => void }> = [];
-  private readonly connectWaiters: Array<() => void> = [];
+  private readonly connectWaiters: Array<(error?: Error) => void> = [];
+  private listenError?: Error;
   private server?: net.Server;
   private socket?: net.Socket;
   private seq = 0;
@@ -54,11 +55,38 @@ export class FakeEngine {
     });
   }
 
-  waitForConnection(): Promise<void> {
+  failListen(error: Error): void {
+    this.listenError = error;
+    for (const waiter of this.connectWaiters.splice(0)) {
+      waiter(error);
+    }
+  }
+
+  waitForConnection(timeoutMs = 5000): Promise<void> {
+    if (this.listenError) {
+      return Promise.reject(this.listenError);
+    }
     if (this.connected) {
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.connectWaiters.push(resolve));
+    return new Promise((resolve, reject) => {
+      const waiter = (error?: Error): void => {
+        clearTimeout(timer);
+        if (error) {
+          reject(error);
+        } else {
+          resolve();
+        }
+      };
+      const timer = setTimeout(() => {
+        const index = this.connectWaiters.indexOf(waiter);
+        if (index >= 0) {
+          this.connectWaiters.splice(index, 1);
+        }
+        reject(new Error(`engine never accepted the shim connection within ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.connectWaiters.push(waiter);
+    });
   }
 
   /** The next request with this command (future ones only). */
