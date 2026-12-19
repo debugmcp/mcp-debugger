@@ -249,12 +249,13 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
           reject(new Error(`engine exited (code ${childExit.code ?? 'null'}, signal ${childExit.signal ?? 'none'}) before accepting a connection on port ${port}`));
           return;
         }
-        const retry = (message: string): void => {
+        const retry = (message: string): boolean => {
           if (now() >= deadline) {
             reject(new Error(`engine did not accept a connection on port ${port} within ${timing.connectTimeoutMs} ms: ${message}`));
-            return;
+            return false;
           }
           setTimeout(attempt, timing.connectRetryMs);
+          return true;
         };
         const socket = connect(port, '127.0.0.1');
         // A DAP turn is a response then an event in two small writes. With Nagle on,
@@ -275,8 +276,9 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
               socket.localAddress !== undefined && socket.localAddress === socket.remoteAddress) {
             socket.on('error', () => undefined);
             socket.resetAndDestroy();
-            logger.info(`rejected self-connection on port ${port}, retrying`);
-            retry(`connected to itself at 127.0.0.1:${port}`);
+            if (retry(`connected to itself at 127.0.0.1:${port}`)) {
+              logger.info(`rejected self-connection on port ${port}, retrying`);
+            }
             return;
           }
           resolve(socket);
