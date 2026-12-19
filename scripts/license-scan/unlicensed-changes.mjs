@@ -32,10 +32,11 @@ try {
 }
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 if (!isObject(changes)) stop("The dependency review action's invalid-license-changes output is not an object.");
-const unlicensed = changes.unlicensed ?? [];
-if (!Array.isArray(unlicensed) || !unlicensed.every(isObject)) stop("The dependency review action's unlicensed list is not a list of changes.");
+// The action always writes the three lists; one that is missing means its format changed.
+const unlicensed = changes.unlicensed;
+if (!Array.isArray(unlicensed) || !unlicensed.every(isObject)) stop("The dependency review action's output has no unlicensed list of changes.");
 
-const ownPackage = (change) => String(change.version ?? '').startsWith('workspace:');
+const ownPackage = (change) => String(change.version).startsWith('workspace:');
 const bad = unlicensed.filter((change) => change.scope !== 'development' && !ownPackage(change));
 // Nothing a package can put in its name may start a second workflow command.
 const plain = (value) => String(value).replace(/[%\r\n]/g, ' ');

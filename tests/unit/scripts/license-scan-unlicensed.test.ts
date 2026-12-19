@@ -50,7 +50,7 @@ describe('unlicensed dependency changes', () => {
     expect(out).not.toContain('@debugmcp/shared');
   });
 
-  it.each([[undefined], [''], [output([])], ['{}']])('passes when the action listed nothing (%j)', (invalid) => {
+  it.each([[undefined], [''], [output([])]])('passes when the action listed nothing (%j)', (invalid) => {
     expect(run(invalid).status).toBe(0);
   });
 
@@ -59,7 +59,7 @@ describe('unlicensed dependency changes', () => {
     expect(run(output([], { forbidden: [change()], unresolved: [change()] })).status).toBe(0);
   });
 
-  it.each(['not json', '[]', '"text"', JSON.stringify({ unlicensed: 'left-pad' }), JSON.stringify({ unlicensed: ['left-pad'] })])('stops with an error when the action\'s output is not what it expects (%j)', (invalid) => {
+  it.each(['not json', '[]', '"text"', '{}', JSON.stringify({ forbidden: [] }), JSON.stringify({ unlicensed: null }), JSON.stringify({ unlicensed: 'left-pad' }), JSON.stringify({ unlicensed: ['left-pad'] })])('stops with an error when the action\'s output is not what it expects (%j)', (invalid) => {
     expect(run(invalid).status).toBe(2);
   });
 
