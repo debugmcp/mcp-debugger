@@ -2,7 +2,7 @@
  * createCobolShim lifecycle: listener, engine spawn and connect, teardown paths.
  * No CodeLLDB — the engine is a FakeEngine behind an injected spawnFn.
  */
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import net from 'node:net';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
@@ -68,19 +68,48 @@ describe('cobol shim lifecycle', () => {
   it('rejects a connection to itself and retries until the engine accepts', async () => {
     let attempts = 0;
     let selfSocket: net.Socket | undefined;
+    let firstError: Error | undefined;
+    type Endpoint = [address: string | undefined, port: number | undefined];
+    let endpoints: { local: Endpoint; remote: Endpoint } | undefined;
+    let releasePort!: () => void;
+    const firstClosed = new Promise<void>((resolve) => { releasePort = resolve; });
     h = await startShim({
+      beforeEngineListen: firstClosed,
+      engineSetup: (engine) => engine.on('threads', () => ({ threads: [{ id: 1, name: 'main' }] })),
       connect: (port, host) => {
         attempts += 1;
         if (attempts === 1) {
-          selfSocket = net.connect({ port, host, localPort: port });
-          return selfSocket;
+          const socket = net.connect({ port, host, localPort: port });
+          selfSocket = socket;
+          vi.spyOn(socket, 'resetAndDestroy');
+          const onError = (error: Error) => { firstError = error; };
+          socket.once('error', onError);
+          socket.once('connect', () => {
+            socket.removeListener('error', onError);
+            endpoints = {
+              local: [socket.localAddress, socket.localPort],
+              remote: [socket.remoteAddress, socket.remotePort]
+            };
+          });
+          socket.once('close', releasePort);
+          return socket;
         }
         return net.connect({ port, host });
       }
     });
+    expect(firstError, `first socket errored instead of connecting: ${firstError?.message}`).toBeUndefined();
+    const port = Number(h.spawnCalls[0].args.at(-1));
+    expect(endpoints?.local).toEqual(['127.0.0.1', port]);
+    expect(endpoints?.remote).toEqual(endpoints?.local);
+    expect(selfSocket?.resetAndDestroy).toHaveBeenCalledTimes(1);
     expect(attempts).toBeGreaterThanOrEqual(2);
     expect(selfSocket?.destroyed).toBe(true);
     expect(h.engine.connected).toBe(true);
+    expect(h.logs).toContain(`[info] rejected self-connection on port ${port}, retrying`);
+    const response = await h.client.request('threads', {});
+    expect(h.engine.received('threads')).toHaveLength(1);
+    expect(response.success).toBe(true);
+    expect(response.body).toEqual({ threads: [{ id: 1, name: 'main' }] });
   });
 
   it('gives up on an engine that never listens: client ended, exit 1', async () => {
