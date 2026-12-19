@@ -9,6 +9,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
+import { findProgramOnPath, insidePackage, resolveCommand } from '@debugmcp/shared';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,19 +38,19 @@ interface JdiBridgeBuildRecord {
  * @returns Absolute path to the output directory, or null if not found
  */
 export function resolveJdiBridgeClassDir(): string | null {
-  const candidatePaths = [
+  // Inside the package this code runs from, never above it (four directories up from an
+  // installed package is the project it was installed into; two up from the bundled CLI's dist
+  // is a sibling package): the bridge is run, and those places may not be ours. Never the
+  // working directory either.
+  const candidatePaths = insidePackage(__dirname, [
     // When running from TypeScript source (ts-node, vitest)
     path.resolve(__dirname, '..', '..', 'java', 'out'),
     // When running from compiled dist/
     path.resolve(__dirname, '..', 'java', 'out'),
-    // From compiled workspace distribution (dist/packages/adapter-java/src)
-    path.resolve(__dirname, '..', '..', '..', '..', 'packages', 'adapter-java', 'java', 'out'),
     // Bundled npx CLI: every module shares dist/ as __dirname, and the bridge
     // is copied to dist/packages/adapter-java/java by bundle-cli.js (#354)
     path.resolve(__dirname, 'packages', 'adapter-java', 'java', 'out'),
-    // Fallback: workspace-relative from CWD
-    path.resolve(process.cwd(), 'packages', 'adapter-java', 'java', 'out'),
-  ];
+  ]);
 
   // Check environment variable override
   if (process.env.JDI_BRIDGE_DIR) {
@@ -75,14 +76,12 @@ export function resolveJdiBridgeClassDir(): string | null {
  * Resolve the JDI bridge Java source directory.
  */
 function resolveJdiBridgeSourceDir(): string | null {
-  const candidatePaths = [
+  const candidatePaths = insidePackage(__dirname, [
     path.resolve(__dirname, '..', '..', 'java'),
     path.resolve(__dirname, '..', 'java'),
-    path.resolve(__dirname, '..', '..', '..', '..', 'packages', 'adapter-java', 'java'),
     // Bundled npx CLI layout (see resolveJdiBridgeClassDir)
     path.resolve(__dirname, 'packages', 'adapter-java', 'java'),
-    path.resolve(process.cwd(), 'packages', 'adapter-java', 'java'),
-  ];
+  ]);
 
   for (const candidate of candidatePaths) {
     try {
@@ -171,14 +170,8 @@ export function ensureJdiBridge(): JdiBridgeStatus {
     if (existsSync(candidate)) javac = candidate;
   }
   if (!javac) {
-    try {
-      /* istanbul ignore next -- platform-specific command */
-      const finder = process.platform === 'win32' ? 'where' : 'which';
-      const result = execFileSync(finder, ['javac'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim();
-      if (result) javac = result.split('\n')[0].trim();
-    } catch {
-      // not found
-    }
+    // PATH's own directories only: `where` answers with a file in the working directory first.
+    javac = findProgramOnPath('javac') ?? null;
   }
   // No compiler, or compilation fails: a cached (possibly stale) class beats
   // nothing — e.g. a read-only global npm install dir where javac can't write.
@@ -188,7 +181,7 @@ export function ensureJdiBridge(): JdiBridgeStatus {
   // worker's stdio, so a failure can say why.
   try {
     mkdirSync(outDir, { recursive: true });
-    execFileSync(javac, ['--release', String(JDI_BRIDGE_RELEASE), sourceFile, '-d', outDir], {
+    execFileSync(resolveCommand(javac), ['--release', String(JDI_BRIDGE_RELEASE), sourceFile, '-d', outDir], {
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: sourceDir,
       windowsHide: true

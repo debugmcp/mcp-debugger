@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { EventEmitter } from 'events';
 import { DebugLanguage } from '@debugmcp/shared';
 import { RustAdapterFactory } from '../../src/rust-adapter-factory.js';
+import { commandNamed } from '../../../../tests/test-utils/helpers/command-name.js';
 
 const spawnMock: Mock = vi.fn();
 
@@ -59,7 +60,7 @@ describe('RustAdapterFactory.validate', () => {
     const result = await new RustAdapterFactory().validate();
 
     expect(spawnMock).toHaveBeenCalledTimes(1);
-    expect(spawnMock.mock.calls[0].slice(0, 2)).toEqual(['cargo', ['-vV']]);
+    expect(spawnMock.mock.calls[0].slice(0, 2)).toEqual([commandNamed('cargo'), ['-vV']]);
     expect(result).toMatchObject({ valid: true, errors: [], warnings: [] });
     expect(result.details).toMatchObject({
       cargoVersion: '1.94.1',

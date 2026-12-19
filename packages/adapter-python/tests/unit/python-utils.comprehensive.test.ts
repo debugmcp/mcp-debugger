@@ -10,13 +10,15 @@ vi.mock('child_process', async () => {
   return { ...actual, spawn };
 });
 
-// Mock which library
-vi.mock('which', () => ({
-  default: vi.fn()
+// PATH is read by the shared package's whichOnPath (the `which` package's call shape, without its
+// look into the working directory); it is the seam these tests stand in for.
+vi.mock('@debugmcp/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@debugmcp/shared')>()),
+  whichOnPath: vi.fn()
 }));
 
 import { spawn, type SpawnOptions } from 'child_process';
-import which from 'which';
+import { whichOnPath as which } from '@debugmcp/shared';
 import {
   findPythonExecutable,
   getPythonVersion,

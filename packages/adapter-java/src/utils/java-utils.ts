@@ -4,7 +4,7 @@
  * Provides Java runtime detection, version checking, and path resolution.
  */
 import * as path from 'path';
-import { runVersionProbe } from '@debugmcp/shared';
+import { findProgramOnPath, pathDirectories, runVersionProbe } from '@debugmcp/shared';
 
 /**
  * Find the Java executable path.
@@ -41,10 +41,12 @@ export async function findJavaWithVersion(preferredPath?: string): Promise<{ pat
     }
   }
 
-  // Try PATH
-  const probed = await probeJava('java');
-  if (probed) {
-    return { path: 'java', version: probed.version };
+  // Try PATH: its own directories, and the answer is the file found. A bare `java` handed on
+  // would be looked for in the working directory first when it is started on Windows.
+  const onPath = findProgramOnPath('java');
+  const probed = onPath ? await probeJava(onPath) : null;
+  if (onPath && probed) {
+    return { path: onPath, version: probed.version };
   }
 
   throw new Error(
@@ -124,9 +126,8 @@ export function getJavaSearchPaths(): string[] {
     );
   }
 
-  if (process.env.PATH) {
-    paths.push(...process.env.PATH.split(path.delimiter));
-  }
+  // PATH's absolute entries: a relative or empty one is the working directory.
+  paths.push(...pathDirectories());
 
   return paths;
 }

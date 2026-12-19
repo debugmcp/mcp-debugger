@@ -5,7 +5,8 @@
  * the builder derives from cobc's generated C.
  *
  * Launch inputs: a `.cob`/`.cbl`/`.cobol` source (compiled on demand into
- * `.debug-mcp/cobol/<name>/<buildKey>/`), or a prebuilt executable (its
+ * `.debug-mcp/cobol/<environment>/<name>/<buildKey>/`, or this account's state
+ * directory when that cache is not its own), or a prebuilt executable (its
  * manifest is regenerated from `sources` by a translate-only `cobc -C`).
  * Attach: by PID (manifests from `manifestDirs`).
  *
@@ -39,7 +40,12 @@ import {
   LanguageSpecificAttachConfig,
   DebugLanguage,
   AdapterDependencies,
-  type LaunchConfigDiagnostic
+  privateStatePath,
+  type LaunchConfigDiagnostic,
+  containerPath,
+  insidePackage,
+  pathDirectories,
+  resolveCommand
 } from '@debugmcp/shared';
 import {
   resolveCodeLLDBExecutable,
@@ -52,6 +58,7 @@ import {
 } from '@debugmcp/codelldb-common';
 import {
   findCobc,
+  cobcNotFoundHint,
   cobcrunPath,
   cobcEnvironment,
   GnuCobolBuilder,
@@ -329,7 +336,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
       if (!cobc) {
         warnings.push({
           code: 'COBC_NOT_FOUND',
-          message: 'GnuCOBOL (cobc) not found. Prebuilt-executable debugging still works at the engine level, but source launch and the COBOL symbol manifest (COBOL-shaped variables) need cobc: install GnuCOBOL 3.1.2+ (apt gnucobol3, brew gnucobol, MSYS2 mingw-w64-ucrt-x86_64-gnucobol) or set COBC_PATH.'
+          message: 'GnuCOBOL (cobc) not found. Prebuilt-executable debugging still works at the engine level, but source launch and the COBOL symbol manifest (COBOL-shaped variables) need cobc: install GnuCOBOL 3.1.2+ (apt gnucobol3, brew gnucobol, MSYS2 mingw-w64-ucrt-x86_64-gnucobol) or set COBC_PATH.' + cobcNotFoundHint(this.platform)
         });
       }
     } catch (error) {
@@ -407,16 +414,14 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   getExecutableSearchPaths(): string[] {
     const paths: string[] = [];
-    if (this.platform === 'win32') {
-      paths.push('C:\\msys64\\mingw64\\bin', 'C:\\msys64\\ucrt64\\bin', 'C:\\msys64\\clang64\\bin');
-    } else if (this.platform === 'darwin') {
+    // None on Windows: MSYS2's folder at the root of the drive is used only when PATH names it.
+    if (this.platform === 'darwin') {
       paths.push('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin');
     } else {
       paths.push('/usr/bin', '/usr/local/bin');
     }
-    if (process.env.PATH) {
-      paths.push(...process.env.PATH.split(path.delimiter));
-    }
+    // PATH's absolute entries: a relative or empty one is the working directory.
+    paths.push(...pathDirectories());
     return paths;
   }
 
@@ -435,7 +440,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
         AdapterErrorCode.ENVIRONMENT_INVALID
       );
     }
-    const codelldbPath = prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger) ?? resolvedPath;
+    const codelldbPath = prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger, privateStatePath) ?? resolvedPath;
     if (!config.adapterPort || config.adapterPort === 0) {
       throw new AdapterError(`Valid TCP port required for the COBOL adapter. Port was: ${config.adapterPort}`, AdapterErrorCode.ENVIRONMENT_INVALID);
     }
@@ -455,7 +460,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
         stdinFile: this.platform === 'win32' ? shimOptions.stdinFile : undefined,
         engineScopes: shimOptions.engineScopes,
         refCheck: shimOptions.refCheck,
-        engineCommand: [codelldbPath, ...engineArgs]
+        engineCommand: [resolveCommand(codelldbPath), ...engineArgs]
       })
     ];
 
@@ -474,16 +479,19 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   private resolveShimPath(): string {
     const candidates = [
-      // Package dist: dist/index.js next to dist/shim/cobol-shim.js
-      path.resolve(__dirname, 'shim', SHIM_ENTRY_BASENAME),
-      // Bundled NPX distribution (cli.mjs in dist/, shim copied at dist/packages/adapter-cobol/dist/shim/)
-      path.resolve(__dirname, 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
-      // Monorepo source tree fallback
-      path.resolve(__dirname, '..', '..', '..', '..', 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
-      path.resolve(process.cwd(), 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
-      // Container builds
-      `/app/packages/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`,
-      `/app/node_modules/@debugmcp/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`
+      // Inside the package this code runs from, never above it (the project it was installed
+      // into is not the installation).
+      ...insidePackage(__dirname, [
+        // Package dist: dist/index.js next to dist/shim/cobol-shim.js
+        path.resolve(__dirname, 'shim', SHIM_ENTRY_BASENAME),
+        // Run from source: the built shim is in the package's own dist
+        path.resolve(__dirname, '..', 'dist', 'shim', SHIM_ENTRY_BASENAME),
+        // Bundled NPX distribution (cli.mjs in dist/, shim copied at dist/packages/adapter-cobol/dist/shim/)
+        path.resolve(__dirname, 'packages', 'adapter-cobol', 'dist', 'shim', SHIM_ENTRY_BASENAME),
+      ]),
+      // Container builds, not on Windows where /app is a drive-root folder:
+      ...containerPath(`/app/packages/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`, { platform: this.platform }),
+      ...containerPath(`/app/node_modules/@debugmcp/adapter-cobol/dist/shim/${SHIM_ENTRY_BASENAME}`, { platform: this.platform })
     ];
     const found = candidates.find((p) => fs.existsSync(p));
     if (!found) {
@@ -498,7 +506,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
   }
 
   private resolveCodeLLDBExecutableSync(): string | null {
-    return resolveCodeLLDBExecutableSyncImpl({ platform: this.platform, packageRoot: path.resolve(__dirname, '..') });
+    return resolveCodeLLDBExecutableSyncImpl({ platform: this.platform });
   }
 
   getAdapterModuleName(): string {
@@ -584,7 +592,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
     if (isCobolSourceFile(programPath)) {
       if (!cobc) {
         throw new AdapterError(
-          `GnuCOBOL (cobc) is required to launch a COBOL source file, and none was found. Install GnuCOBOL 3.1.2+ or set COBC_PATH; alternatively launch a prebuilt executable.`,
+          `GnuCOBOL (cobc) is required to launch a COBOL source file, and none was found. Install GnuCOBOL 3.1.2+ or set COBC_PATH; alternatively launch a prebuilt executable.${cobcNotFoundHint(this.platform)}`,
           AdapterErrorCode.ENVIRONMENT_INVALID
         );
       }
@@ -625,7 +633,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
         }
         if (!cobc) {
           throw new AdapterError(
-            'runner "cobcrun" needs GnuCOBOL (cobcrun ships beside cobc), and none was found. Install GnuCOBOL 3.1.2+ or set COBC_PATH.',
+            'runner "cobcrun" needs GnuCOBOL (cobcrun ships beside cobc), and none was found. Install GnuCOBOL 3.1.2+ or set COBC_PATH.' + cobcNotFoundHint(this.platform),
             AdapterErrorCode.ENVIRONMENT_INVALID
           );
         }
@@ -667,7 +675,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
     if ((modules ?? []).length > 0) {
       if (!cobc) {
         throw new AdapterError(
-          '"modules" are compiled with GnuCOBOL (cobc -m), and none was found. Install GnuCOBOL 3.1.2+ or set COBC_PATH.',
+          '"modules" are compiled with GnuCOBOL (cobc -m), and none was found. Install GnuCOBOL 3.1.2+ or set COBC_PATH.' + cobcNotFoundHint(this.platform),
           AdapterErrorCode.ENVIRONMENT_INVALID
         );
       }
@@ -782,7 +790,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
         this.dependencies.logger?.info('[CobolDebugAdapter] "sources" given but cobc is not available; using the manifests in "manifestDirs".');
       } else {
         throw new AdapterError(
-          'COBOL symbol manifest regeneration requires GnuCOBOL (cobc), but none was found. Install GnuCOBOL or set COBC_PATH, pass usable "manifestDirs" from an earlier build, or omit "sources" to use the engine C view.',
+          'COBOL symbol manifest regeneration requires GnuCOBOL (cobc), but none was found. Install GnuCOBOL or set COBC_PATH, pass usable "manifestDirs" from an earlier build, or omit "sources" to use the engine C view.' + cobcNotFoundHint(this.platform),
           AdapterErrorCode.ENVIRONMENT_INVALID
         );
       }
@@ -996,7 +1004,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
   }
 
   getMissingExecutableError(): string {
-    return 'GnuCOBOL compiler (cobc) not found. Install GnuCOBOL 3.1.2+ or set COBC_PATH. ' + this.getInstallationInstructions();
+    return 'GnuCOBOL compiler (cobc) not found. Install GnuCOBOL 3.1.2+ or set COBC_PATH.' + cobcNotFoundHint(this.platform) + ' ' + this.getInstallationInstructions();
   }
 
   // ===== Feature Support =====

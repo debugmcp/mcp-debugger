@@ -5,7 +5,7 @@ import type { IDebugAdapter, IAdapterFactory, AdapterDependencies, AdapterMetada
 import { toolchainComponent, probeWithinBudget, DebugLanguage } from '@debugmcp/shared';
 import { resolveCodeLLDBExecutableWithSource, getCodeLLDBVersion } from '@debugmcp/codelldb-common';
 import { CobolDebugAdapter } from './cobol-debug-adapter.js';
-import { findCobc, probeCobcVersion } from './build/index.js';
+import { cobcNotFoundHint, findCobc, probeCobcVersion } from './build/index.js';
 
 /** validate() writes it, describeToolchain() reads it — one alias keeps key renames compiler-checked (#435). */
 type CobolToolchainDetails = {
@@ -66,7 +66,7 @@ export class CobolAdapterFactory implements IAdapterFactory {
 
     const cobc = await findCobc();
     if (!cobc) {
-      warnings.push('GnuCOBOL (cobc) not found. Prebuilt-executable debugging still works at the engine level; install GnuCOBOL 3.1.2+ (or set COBC_PATH) for source launch and COBOL-shaped variables.');
+      warnings.push('GnuCOBOL (cobc) not found. Prebuilt-executable debugging still works at the engine level; install GnuCOBOL 3.1.2+ (or set COBC_PATH) for source launch and COBOL-shaped variables.' + cobcNotFoundHint());
     }
 
     const details: CobolToolchainDetails = {

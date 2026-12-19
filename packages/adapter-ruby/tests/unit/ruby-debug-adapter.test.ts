@@ -4,6 +4,13 @@ import { AdapterError, AdapterState, DebugFeature } from '@debugmcp/shared';
 import type { AdapterDependencies, LanguageSpecificLaunchConfig } from '@debugmcp/shared';
 import { createMockAdapterDependencies } from '../../../../tests/test-utils/helpers/adapter-dependencies.js';
 
+// The state directory is decided by the shared package over the real file system; here it is fixed.
+const RUBY_STATE_DIR = '/state-of-this-account/ruby';
+vi.mock('@debugmcp/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@debugmcp/shared')>()),
+  privateStatePath: (...segments: string[]) => ['/state-of-this-account', ...segments].join('/')
+}));
+
 vi.mock('../../src/utils/ruby-utils.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/utils/ruby-utils.js')>();
   return {
@@ -94,7 +101,9 @@ describe('RubyDebugAdapter', () => {
       'one',
       'two'
     ]);
-    expect(ensureRubySyncHelper).toHaveBeenCalledWith('/tmp/logs', expect.anything());
+    // Loaded into the debugged program, so written to the private state directory, never the log directory.
+    expect(ensureRubySyncHelper).toHaveBeenCalledWith(RUBY_STATE_DIR, expect.anything());
+    expect(ensureRubySyncHelper).not.toHaveBeenCalledWith('/tmp/logs', expect.anything());
   });
 
   it('injects the stdout-sync prelude in the bundler branch', () => {

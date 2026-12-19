@@ -7,7 +7,7 @@
  * @since 0.1.0
  */
 import * as path from 'path';
-import { FileSystem, NodeFileSystem } from '@debugmcp/shared';
+import { FileSystem, NodeFileSystem, isSharedDrop } from '@debugmcp/shared';
 
 // Default filesystem instance for production use
 let defaultFileSystem: FileSystem = new NodeFileSystem();
@@ -71,9 +71,11 @@ export function isESMProject(
     }
 
     const programDir = programPath ? path.dirname(path.resolve(programPath)) : undefined;
+    // A package.json or tsconfig.json in a directory other accounts can add names to (a lone
+    // file in /tmp) may be anybody's: it adds no arguments to the launch.
     const dirsToCheck: string[] = [];
-    if (programDir) dirsToCheck.push(programDir);
-    if (cwd) dirsToCheck.push(path.resolve(cwd));
+    if (programDir && !isSharedDrop(programDir)) dirsToCheck.push(programDir);
+    if (cwd && !isSharedDrop(path.resolve(cwd))) dirsToCheck.push(path.resolve(cwd));
 
     // package.json "type": "module"
     for (const dir of dirsToCheck) {
@@ -126,6 +128,7 @@ export function hasTsConfigPaths(
 ): boolean {
   try {
     const dir = path.resolve(cwdOrProgramDir || process.cwd());
+    if (isSharedDrop(dir)) return false;
     const tc = path.join(dir, 'tsconfig.json');
     try {
       if (fileSystem.existsSync(tc)) {

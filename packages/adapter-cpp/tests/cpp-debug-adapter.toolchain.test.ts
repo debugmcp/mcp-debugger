@@ -298,7 +298,8 @@ describe('CppDebugAdapter lifecycle and toolchain', () => {
 
   describe('getExecutableSearchPaths', () => {
     it.each([
-      ['win32', 'C:\\msys64\\mingw64\\bin'],
+      // Not MSYS2's or MinGW's folder at the root of the drive: that is used when PATH names it.
+      ['win32', 'C:\\Program Files\\LLVM\\bin'],
       ['darwin', '/opt/homebrew/bin'],
       ['linux', '/usr/local/bin']
     ] as Array<[NodeJS.Platform, string]>)('includes platform locations on %s plus PATH', (platform, expected) => {

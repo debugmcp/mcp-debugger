@@ -16,6 +16,7 @@ export {
   findCompiler,
   findAnyCompiler,
   getCompilerInfo,
+  chooseOutputPath,
   getDefaultOutputPath,
   needsRecompile,
   compileSourceFile

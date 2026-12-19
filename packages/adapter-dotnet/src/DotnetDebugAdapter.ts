@@ -66,7 +66,7 @@ import {
   GenericAttachConfig,
   LanguageSpecificAttachConfig
 } from '@debugmcp/shared';
-import { DebugLanguage } from '@debugmcp/shared';
+import { DebugLanguage, knownDir, pathDirectories, resolveCommand } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import { findNetcoredbgExecutable, findPdb2PdbExecutable, convertPdbsToTemp, getProcessExecutableDir, getProcessArchitecture } from './utils/dotnet-utils.js';
 import { bridgePathCandidates } from './utils/bridge-path.js';
@@ -268,27 +268,25 @@ export class DotnetDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   getExecutableSearchPaths(): string[] {
     const paths: string[] = [];
-    const home = process.env.HOME || process.env.USERPROFILE || '';
+    const home = process.env.HOME || process.env.USERPROFILE;
 
     if (process.platform === 'win32') {
-      // Custom build locations
+      // Custom build locations, under the home directory only
       paths.push(
-        path.join(home, 'documents', 'github', 'netcoredbg', 'bin'),
-        'C:\\netcoredbg',
-        path.join(home, 'netcoredbg')
+        ...knownDir(home, 'documents', 'github', 'netcoredbg', 'bin'),
+        ...knownDir(home, 'netcoredbg')
       );
     } else {
       paths.push(
         '/usr/local/bin',
         '/usr/bin',
         '/opt/netcoredbg',
-        path.join(home, 'netcoredbg')
+        ...knownDir(home, 'netcoredbg')
       );
     }
 
-    if (process.env.PATH) {
-      paths.push(...process.env.PATH.split(path.delimiter));
-    }
+    // PATH's absolute entries: a relative or empty one is the working directory.
+    paths.push(...pathDirectories());
 
     return paths;
   }
@@ -311,7 +309,7 @@ export class DotnetDebugAdapter extends EventEmitter implements IDebugAdapter {
     // The walk is a pure list (utils/bridge-path.ts) so the layouts are pinned
     // by a unit test and a source checkout finds its own dist from any cwd
     // (issue #743).
-    const possiblePaths = bridgePathCandidates(__dirname, process.cwd());
+    const possiblePaths = bridgePathCandidates(__dirname);
 
     const bridgePath = possiblePaths.find(p => fs.existsSync(p));
 
@@ -330,7 +328,9 @@ export class DotnetDebugAdapter extends EventEmitter implements IDebugAdapter {
 
     return {
       command: process.execPath,
-      args: [bridgePath, config.executablePath, config.adapterPort.toString()],
+      // The bridge starts what it is handed: a full path, never a bare name (which Node on
+      // Windows would look for in the working directory first).
+      args: [bridgePath, resolveCommand(config.executablePath), config.adapterPort.toString()],
       env: { ...process.env as Record<string, string> }
     };
   }

@@ -32,6 +32,16 @@ import {
 } from '../../src/utils/config-transformer.js';
 
 import { detectBinary } from '../../src/utils/typescript-detector.js';
+// The state directory is decided by the shared package over the real file system; here it is a
+// fixed path that a case can make unavailable.
+const { stateDirMock } = vi.hoisted(() => ({ stateDirMock: vi.fn<() => string>() }));
+vi.mock('@debugmcp/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@debugmcp/shared')>()),
+  privateStatePath: (...segments: string[]) => path.join(stateDirMock(), ...segments)
+}));
+const STATE_DIR = path.resolve('/state-of-this-account');
+beforeEach(() => { stateDirMock.mockReset().mockReturnValue(STATE_DIR); });
+
 import { JavascriptDebugAdapter } from '../../src/index.js';
 import { activateInspector, type InspectorActivationOptions, type InspectorProbe } from '../../src/utils/inspector-activation.js';
 import { scrubInheritedExitCodeShim } from '../../src/javascript-debug-adapter.js';
@@ -417,7 +427,8 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
       } as any);
 
       const env = cfg.env as Record<string, string>;
-      expect(env.MCP_DEBUGGER_EXITCODE_FILE).toMatch(/mcp-exitcode-[0-9a-f-]+\.txt$/);
+      expect(path.basename(env.MCP_DEBUGGER_EXITCODE_FILE)).toMatch(/^mcp-exitcode-[0-9a-f-]+\.txt$/);
+      expect(path.dirname(env.MCP_DEBUGGER_EXITCODE_FILE)).toBe(STATE_DIR);
       expect(env.NODE_OPTIONS ?? '').toMatch(/--require "[^"]*exitcode-shim\.cjs"/);
       // Forward slashes only: backslash escaping in NODE_OPTIONS is ambiguous on Windows
       const requireArg = /--require "([^"]*)"/.exec(env.NODE_OPTIONS)![1];
@@ -442,6 +453,19 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
           scope: 'launch',
           message: expect.stringContaining('exit codes will not be captured: exitcode-shim.cjs not found')
         })
+      );
+    });
+
+    it('captures no exit code, and says so, when no private state directory can be had', async () => {
+      stateDirMock.mockImplementation(() => { throw new Error('no writable temp directory'); });
+      const withFs = new JavascriptDebugAdapter(depsWithFs);
+      const cfg = await withFs.transformLaunchConfig({ program: path.resolve('/proj/app.js') } as any);
+
+      const env = cfg.env as Record<string, string>;
+      expect(env.MCP_DEBUGGER_EXITCODE_FILE).toBeUndefined();
+      expect(env.NODE_OPTIONS ?? '').not.toContain('exitcode-shim');
+      expect(withFs.consumeLaunchConfigDiagnostics()).toContainEqual(
+        expect.objectContaining({ scope: 'launch', message: expect.stringContaining('no private state directory') })
       );
     });
 
@@ -1148,12 +1172,13 @@ describe('JavascriptDebugAdapter.transformLaunchConfig workspace root and source
     const cfg = await adapter.transformLaunchConfig({ program } as any) as Record<string, unknown>;
     expect(norm(cfg.__workspaceFolder)).toBe(norm(path.resolve('/proj')));
     expect(cfg.pauseForSourceMap).toBe(false);
-    // the predictor cache lives under the server's temp tree and is created on the way
-    expect(typeof cfg.__workspaceCachePath).toBe('string');
-    expect(ensured).toEqual([cfg.__workspaceCachePath]);
+    // js-debug reads the predictor cache back, so it lives in this account's state directory
+    expect(cfg.__workspaceCachePath).toBe(path.join(STATE_DIR, 'js-debug-predictor'));
+    expect(ensured).toEqual([]);
   });
 
-  it('falls back to the program directory without a package.json, and sends no cache path without a file system', async () => {
+  it('falls back to the program directory without a package.json, and sends no cache path when no private state directory can be had', async () => {
+    stateDirMock.mockImplementation(() => { throw new Error('no writable temp directory'); });
     const adapter = new JavascriptDebugAdapter(deps);
     const program = path.resolve('/proj/dist/app.js');
     const cfg = await adapter.transformLaunchConfig({ program } as any) as Record<string, unknown>;

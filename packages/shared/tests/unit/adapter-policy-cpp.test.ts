@@ -226,21 +226,26 @@ describe('CppAdapterPolicy', () => {
       expect((config as { forwardStdio?: unknown }).forwardStdio).toBeUndefined();
     });
 
-    it('falls back to the shared codelldb-common vendor tree', () => {
-      const config = CppAdapterPolicy.getAdapterSpawnConfig!(payload, 'linux', 'x64');
-      expect(config).toBeDefined();
-      const command = (config as { command: string }).command;
-      expect(command).toContain(path.join('packages', 'codelldb-common', 'vendor', 'codelldb', 'linux-x64'));
+    // The adapter resolves CodeLLDB and hands the path in; nothing is guessed under the
+    // working directory, which may not be this account's and from which the result is run.
+    it('refuses to guess where CodeLLDB is when no path was resolved', () => {
+      expect(() => CppAdapterPolicy.getAdapterSpawnConfig!(payload, 'linux', 'x64')).toThrow(/CodeLLDB executable path was not resolved/);
     });
 
-    it('enables the native PDB reader in the win32 fallback env', () => {
-      const config = CppAdapterPolicy.getAdapterSpawnConfig!(payload, 'win32', 'x64');
+    it('spawns the CodeLLDB it is handed', () => {
+      const resolved = path.join('/opt', 'codelldb', 'adapter', 'codelldb');
+      const config = CppAdapterPolicy.getAdapterSpawnConfig!({ ...payload, executablePath: resolved }, 'linux', 'x64');
+      expect((config as { command: string }).command).toBe(resolved);
+    });
+
+    it('enables the native PDB reader in the win32 env', () => {
+      const config = CppAdapterPolicy.getAdapterSpawnConfig!({ ...payload, executablePath: 'C:\\codelldb\\adapter\\codelldb.exe' }, 'win32', 'x64');
       const env = (config as { env?: NodeJS.ProcessEnv }).env;
       expect(env?.LLDB_USE_NATIVE_PDB_READER).toBe('1');
     });
 
     it('defaults platform/arch to the host when omitted', () => {
-      const config = CppAdapterPolicy.getAdapterSpawnConfig!(payload);
+      const config = CppAdapterPolicy.getAdapterSpawnConfig!({ ...payload, executablePath: path.join('/opt', 'codelldb') });
       expect((config as { command: string }).command).toBeTruthy();
       expect((config as { args: string[] }).args).toEqual(['--port', '4711']);
     });

@@ -11,6 +11,7 @@ import type { AdapterPolicy, AdapterSpecificState, CommandHandling, GeneratedFil
 import { emptyLocalVariableExtraction, extractionFromScope, generatedFileCandidatesFrom } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
+import { resolveCommand } from '../utils/tool-lookup.js';
 
 /** Package prefixes identifying JDK-internal classes in frame names or FQCNs. */
 const JDK_INTERNAL_PREFIXES = ['java.', 'javax.', 'sun.', 'jdk.', 'com.sun.'];
@@ -160,7 +161,7 @@ export const JavaAdapterPolicy = {
     const { spawn } = await import('child_process');
 
     return new Promise((resolve) => {
-      const child = spawn(javaCmd, ['-version'], {
+      const child = spawn(resolveCommand(javaCmd), ['-version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });

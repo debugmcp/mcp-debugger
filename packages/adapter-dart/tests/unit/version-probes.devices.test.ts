@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { parseFlutterDevicesJson, parseFlutterEmulators, probeFlutterDevices, probeFlutterEmulators, type ProbeSpawn } from '../../src/utils/version-probes.js';
+import { commandNamed } from '../../../../tests/test-utils/helpers/command-name.js';
 
 const DEVICES = '[\n  {\n    "name": "sdk gphone64 x86 64",\n    "id": "emulator-5554",\n    "isSupported": true,\n    "targetPlatform": "android-x64",\n    "emulator": true,\n    "sdk": "Android 15 (API 35)",\n    "capabilities": { "hotReload": true, "hotRestart": true }\n  },\n  {\n    "name": "Windows",\n    "id": "windows",\n    "isSupported": true,\n    "targetPlatform": "windows-x64",\n    "emulator": false,\n    "sdk": "Microsoft Windows [Version 10.0.26200.9711]"\n  },\n  {\n    "name": "Chrome",\n    "id": "chrome",\n    "isSupported": true,\n    "targetPlatform": "web-javascript",\n    "emulator": false,\n    "sdk": "Google Chrome 155.0.8059.85"\n  }\n]\n';
 const EMULATORS = "1 available emulator:\n\nId        • Name      • Manufacturer • Platform\n\nmcp_api35 • mcp api35 • Google       • android\n\nTo run an emulator, run 'flutter emulators --launch <emulator id>'.\n";
@@ -61,7 +62,7 @@ describe('flutter devices / emulators probes (issue #877)', () => {
 
     expect(await probeFlutterDevices('C:\\src\\flutter', { platform: 'win32', spawn, timeoutMs: 20 })).toBeNull();
     expect(spawned[0].command).toMatch(/cmd\.exe$/i);
-    expect(spawned[1]).toEqual({ command: 'taskkill', args: ['/PID', '4242', '/T', '/F'] });
+    expect(spawned[1]).toEqual({ command: commandNamed('taskkill'), args: ['/PID', '4242', '/T', '/F'] });
 
     // The platform is the probe's, not the host's: a Linux probe gets a plain kill, whatever runs the test.
     spawned.length = 0;

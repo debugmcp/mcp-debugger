@@ -5,7 +5,8 @@ export {
   cobcCandidatePaths,
   probeCobcVersion,
   parseCobcVersion,
-  COBC_ENV_PATH_VAR
+  COBC_ENV_PATH_VAR,
+  cobcNotFoundHint
 } from './cobc-locator.js';
 export type { CobcLocation, CobcLocatorOptions } from './cobc-locator.js';
 export { computeBuildKey, hashFileContents, BUILD_KEY_LENGTH } from './build-key.js';

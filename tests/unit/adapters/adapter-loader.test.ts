@@ -11,10 +11,12 @@ import { AdapterLoader, createDefaultPackageResolver } from '../../../src/adapte
 import type { ModuleLoader, PackageResolver } from '../../../src/adapters/adapter-loader.js';
 import type { Mock } from 'vitest';
 
-// Mock the dynamic imports and createRequire
-vi.mock('module', () => ({
-  createRequire: vi.fn()
-}));
+// Script the loader's createRequire calls. Other modules in the import graph build their
+// own require when they load (the shared package's file system), so the default stays real.
+vi.mock('module', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('module')>();
+  return { ...actual, createRequire: vi.fn(actual.createRequire) };
+});
 
 // Create a mock adapter factory
 const createMockAdapterFactory = (name: string) => ({

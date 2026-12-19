@@ -8,23 +8,30 @@
  *    from any cwd (the same path as 1 when running from `dist/`, so it is deduplicated)
  * 3. the npx bundle (`packages/mcp-debugger/dist/cli.mjs` inlines the adapter and `bundle-cli.js`
  *    copies the bridge to `dist/packages/adapter-dotnet/dist/utils/`)
- * 4. the project root from `node_modules/@debugmcp/adapter-dotnet/dist` (a dependant's checkout)
- * 5. the current working directory
- * 6. the Docker image paths
+ * 4. the Docker image paths (not on Windows, where `/app` is a folder at the root of a drive)
+ *
+ * Nothing above the package this code runs from: the project a package was installed into is
+ * not part of the installation.
+ *
+ * Never the working directory: the bridge is run by node, and another account may be able to
+ * write into that directory, or a cloned repository may carry the path.
  */
 import path from 'node:path';
+import { containerPath, insidePackage } from '@debugmcp/shared';
 
 const REL = ['utils', 'netcoredbg-bridge.js'] as const;
 
-export function bridgePathCandidates(fromDir: string, cwd: string): string[] {
+export function bridgePathCandidates(fromDir: string, platform: NodeJS.Platform = process.platform): string[] {
+  // Every candidate stays inside the package this code runs from. Four directories up from an
+  // installed package is the project it was installed into, or the root of a drive: not ours.
   const candidates = [
-    path.join(fromDir, ...REL),
-    path.join(fromDir, '..', 'dist', ...REL),
-    path.join(fromDir, 'packages', 'adapter-dotnet', 'dist', ...REL),
-    path.join(fromDir, '..', '..', '..', '..', 'packages', 'adapter-dotnet', 'dist', ...REL),
-    path.join(cwd, 'packages', 'adapter-dotnet', 'dist', ...REL),
-    `/app/packages/adapter-dotnet/dist/${REL.join('/')}`,
-    `/app/node_modules/@debugmcp/adapter-dotnet/dist/${REL.join('/')}`,
+    ...insidePackage(fromDir, [
+      path.join(fromDir, ...REL),
+      path.join(fromDir, '..', 'dist', ...REL),
+      path.join(fromDir, 'packages', 'adapter-dotnet', 'dist', ...REL),
+    ]),
+    ...containerPath(`/app/packages/adapter-dotnet/dist/${REL.join('/')}`, { platform }),
+    ...containerPath(`/app/node_modules/@debugmcp/adapter-dotnet/dist/${REL.join('/')}`, { platform }),
   ];
   return [...new Set(candidates)];
 }

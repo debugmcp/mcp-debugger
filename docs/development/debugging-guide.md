@@ -350,13 +350,15 @@ The main server log and the per-session logs both live under the OS temp dir
 model of the old location is the most common way to conclude "there are no logs".
 
 ```bash
-# Main server log (per-pid, issue #121)
-tail -f "${TMPDIR:-/tmp}"/debug-mcp-server/debug-mcp-server-*.log
+# Main server log (per-pid, issue #121). STATE is the server's state directory:
+# ~/.local/state/mcp-debugger on Linux, "$TMPDIR"/debug-mcp-server on macOS.
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/mcp-debugger"; [ -d "$STATE" ] || STATE="${TMPDIR:-/tmp}/debug-mcp-server"
+tail -f "$STATE"/debug-mcp-server-*.log
 
 # Per-session logs: one directory per LAUNCH ATTEMPT, under the OS temp dir.
 # Names come from src/proxy/session-log-layout.ts, so they cannot drift from
 # the files actually written.
-ls "${TMPDIR:-/tmp}"/debug-mcp-server/sessions/<sessionId>/run-*/
+ls "$STATE"/sessions/<sessionId>/run-*/
 #   proxy-<sessionId>.log        the DAP routing decisions
 #   <sessionId>.log              the adapter's own output
 #   dap-trace-<sessionId>.ndjson only when DAP_TRACE=1

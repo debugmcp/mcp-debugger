@@ -14,7 +14,11 @@ The measured facts behind every statement here are in [spike-notes.md](spike-not
   Install: <https://dart.dev/get-dart> (Windows `winget install Google.DartSDK`, macOS
   `brew install dart`, Linux the `dart` package) or <https://docs.flutter.dev/get-started/install>.
 - Discovery order: `DART_SDK` / `FLUTTER_ROOT` → the project's fvm pin (`.fvmrc`,
-  `.fvm/flutter_sdk`) → `flutter` on PATH → `dart` on PATH → common install directories. A `dart`
+  `.fvm/flutter_sdk`) → `flutter` on PATH → `dart` on PATH → common install directories (under
+  your home directory on Windows; a folder at the root of a drive, such as `C:\src\flutter`, is
+  used when PATH or `FLUTTER_ROOT` names it). The fvm pin is read from the project found by
+  walking up from the program (or, with no project, from the working directory unless that is
+  a shared one such as `/tmp`), and its version must be a plain name. A `dart`
   found inside a Flutter checkout identifies that Flutter root too. `mcp-debugger doctor dart`
   shows what was found.
 - Flutter projects need a warm tool cache: run `flutter --version` once after installing. The

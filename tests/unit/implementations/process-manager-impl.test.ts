@@ -8,7 +8,8 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 // Mock modules - vi.mock is hoisted, so we can't use external variables
 vi.mock('child_process', () => ({
   spawn: vi.fn(),
-  exec: vi.fn()
+  exec: vi.fn(),
+  execFile: vi.fn()
 }));
 
 vi.mock('util', () => ({
@@ -31,6 +32,7 @@ vi.mock('util', () => ({
 // Now import the class and mocked functions
 import { ProcessManagerImpl } from '../../../src/implementations/process-manager-impl.js';
 import { spawn } from 'child_process';
+import { commandNamed } from '../../test-utils/helpers/command-name.js';
 
 describe('ProcessManagerImpl', () => {
   let processManager: ProcessManagerImpl;
@@ -66,7 +68,7 @@ describe('ProcessManagerImpl', () => {
       
       const result = processManager.spawn('node', ['--version'], { cwd: '/test/dir', env: { NODE_ENV: 'test' } });
       
-      expect(spawn).toHaveBeenCalledWith('node', ['--version'], { windowsHide: true, cwd: '/test/dir', env: { NODE_ENV: 'test' } });
+      expect(spawn).toHaveBeenCalledWith(commandNamed('node'), ['--version'], { windowsHide: true, cwd: '/test/dir', env: { NODE_ENV: 'test' } });
       expect(result).toBe(mockProcess);
     });
 
@@ -76,7 +78,7 @@ describe('ProcessManagerImpl', () => {
       
       const result = processManager.spawn('ls', ['-la']);
       
-      expect(spawn).toHaveBeenCalledWith('ls', ['-la'], { windowsHide: true });
+      expect(spawn).toHaveBeenCalledWith(commandNamed('ls'), ['-la'], { windowsHide: true });
       expect(result).toBe(mockProcess);
     });
 
@@ -93,7 +95,7 @@ describe('ProcessManagerImpl', () => {
       // Call spawn without args parameter to test default value
       const result = processManager.spawn('pwd');
       
-      expect(spawn).toHaveBeenCalledWith('pwd', [], { windowsHide: true });
+      expect(spawn).toHaveBeenCalledWith(commandNamed('pwd'), [], { windowsHide: true });
       expect(result).toBe(mockProcess);
     });
 
@@ -103,7 +105,24 @@ describe('ProcessManagerImpl', () => {
 
       processManager.spawn('node', [], { windowsHide: false });
 
-      expect(spawn).toHaveBeenCalledWith('node', [], { windowsHide: false });
+      expect(spawn).toHaveBeenCalledWith(commandNamed('node'), [], { windowsHide: false });
+    });
+  });
+
+  // Starts a program by name with its arguments, no shell: what the doctor's docker check uses.
+  describe('execFile', () => {
+    it('returns the output of the program', async () => {
+      (globalThis as any).__promisifyBehavior = 'resolve';
+      (globalThis as any).__promisifyResult = { stdout: 'out', stderr: 'err' };
+
+      await expect(processManager.execFile('docker', ['ps'])).resolves.toEqual({ stdout: 'out', stderr: 'err' });
+    });
+
+    it('rejects when the program cannot be started', async () => {
+      (globalThis as any).__promisifyBehavior = 'reject';
+      (globalThis as any).__promisifyResult = new Error('spawn docker ENOENT');
+
+      await expect(processManager.execFile('docker', ['ps'])).rejects.toThrow('spawn docker ENOENT');
     });
   });
 
