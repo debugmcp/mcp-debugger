@@ -13,6 +13,42 @@ pass() { echo -e "${GREEN}✓${NC} $1"; }
 fail() { echo -e "${RED}✗${NC} $1"; FAIL=1; }
 warn() { echo -e "${YELLOW}!${NC} $1"; }
 
+# Parse a GitHub remote URL (HTTPS, SSH, or SCP-like) into [HOST/]OWNER/REPO
+# (OWNER/REPO for github.com), matching what `gh --repo` expects (#1268).
+parse_gh_repo_url() {
+  local url="${1//$'\r'/}"
+  url="${url%/}"
+  url="${url%.git}"
+  local host="" slug=""
+  if [[ "$url" =~ ^(https?|ssh)://([^/@]+@)?([^/:]+)(:[0-9]+)?/([^/]+/[^/]+)$ ]]; then
+    host="${BASH_REMATCH[3]}"
+    slug="${BASH_REMATCH[5]}"
+  elif [[ "$url" =~ ^([^@/:]+@)?([^/:]+):([^/]+/[^/]+)$ ]]; then
+    host="${BASH_REMATCH[2]}"
+    slug="${BASH_REMATCH[3]}"
+  else
+    return 1
+  fi
+  if [[ "$host" == "github.com" ]]; then
+    printf '%s\n' "$slug"
+  else
+    printf '%s\n' "$host/$slug"
+  fi
+}
+
+# Repository to pass to `gh` commands: GH_REPO when set, else `origin`'s URL (#1268).
+resolve_gh_repo() {
+  if [[ -n "${GH_REPO:-}" ]]; then
+    printf '%s\n' "${GH_REPO//$'\r'/}"
+    return 0
+  fi
+  local origin_url
+  if origin_url=$(git remote get-url origin 2>/dev/null); then
+    parse_gh_repo_url "$origin_url" && return 0
+  fi
+  return 0
+}
+
 echo "═══════════════════════════════════════════"
 echo "  mcp-debugger release dry-run"
 echo "═══════════════════════════════════════════"
@@ -86,6 +122,28 @@ if REGISTRY_CHECK=$(node scripts/check-mcp-registry-metadata.mjs --version "$ROO
   pass "$REGISTRY_CHECK"
 else
   fail "MCP Registry metadata: $REGISTRY_CHECK"
+fi
+
+# PyPI launcher (mcp_debugger_launcher/pyproject.toml) stays tidy at the root
+# package.json version (#1273; pypi-publish stamps the published wheel from the tag).
+if ! PYPROJECT_VER=$(node -e "
+  const fs = require('fs');
+  const { readPyprojectVersion } = require('./scripts/sync-versions.cjs');
+  console.log(readPyprojectVersion(
+    fs.readFileSync('mcp_debugger_launcher/pyproject.toml', 'utf8'),
+    'mcp_debugger_launcher/pyproject.toml'
+  ));
+" 2>&1); then
+  PYPROJECT_ERR="${PYPROJECT_VER//$'\r'/}"
+  PYPROJECT_ERR="${PYPROJECT_ERR//$'\n'/ }"
+  fail "mcp_debugger_launcher/pyproject.toml unreadable (${PYPROJECT_ERR}), expected $ROOT_VER"
+else
+  PYPROJECT_VER="${PYPROJECT_VER//$'\r'/}"
+  if [[ "$PYPROJECT_VER" == "$ROOT_VER" ]]; then
+    pass "mcp_debugger_launcher/pyproject.toml version matches ($PYPROJECT_VER)"
+  else
+    fail "mcp_debugger_launcher/pyproject.toml version is $PYPROJECT_VER, expected $ROOT_VER"
+  fi
 fi
 
 # --- 2. CHANGELOG has this version with a date ---
@@ -209,45 +267,89 @@ echo "── Publishing credentials ──"
 if command -v gh > /dev/null 2>&1; then
   # Check secrets exist. npm and PyPI need none: both publish through trusted
   # publishing (OIDC). Docker Hub has no OIDC publishing, so its login stays a secret.
-  SECRETS_LIST=$(gh secret list 2>/dev/null || echo "")
-  for secret in DOCKER_USERNAME DOCKER_PASSWORD; do
-    if echo "$SECRETS_LIST" | grep -q "^${secret}"; then
-      pass "GitHub secret $secret exists"
-    else
-      fail "GitHub secret $secret not found"
-    fi
-  done
+  # Name the repository explicitly (GH_REPO when set, else origin) so a checkout
+  # with multiple remotes does not fail `gh secret list`, and report listing
+  # failures directly instead of reporting each secret as missing (#1268).
+  GH_TARGET_REPO=$(resolve_gh_repo)
+  if [[ -n "$GH_TARGET_REPO" ]]; then
+    GH_SECRET_CMD=(gh secret list --repo "$GH_TARGET_REPO")
+    export GH_REPO="$GH_TARGET_REPO"
+  else
+    GH_SECRET_CMD=(gh secret list)
+  fi
+  if SECRETS_LIST=$("${GH_SECRET_CMD[@]}" 2>&1); then
+    SECRETS_LIST="${SECRETS_LIST//$'\r'/}"
+    for secret in DOCKER_USERNAME DOCKER_PASSWORD; do
+      if grep -Eq "^${secret}([[:space:]]|$)" <<< "$SECRETS_LIST"; then
+        pass "GitHub secret $secret exists"
+      else
+        fail "GitHub secret $secret not found"
+      fi
+    done
+  else
+    SECRETS_ERR="${SECRETS_LIST//$'\r'/}"
+    SECRETS_ERR="${SECRETS_ERR//$'\n'/ }"
+    fail "GitHub secret listing failed${GH_TARGET_REPO:+ for $GH_TARGET_REPO}: ${SECRETS_ERR}"
+  fi
 
   # Trigger the validate-secrets workflow to actually test tokens against live APIs
   echo ""
   echo "  Triggering validate-secrets workflow on GitHub Actions..."
-  if gh workflow run validate-secrets.yml 2>/dev/null; then
-    sleep 3
-    RUN_ID=$(gh run list --workflow=validate-secrets.yml --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null)
-    if [[ -n "$RUN_ID" ]]; then
-      echo "  Waiting for token validation (run $RUN_ID)..."
-      # Wait for the run to complete
-      gh run watch "$RUN_ID" > /dev/null 2>&1 || true
-
-      # Report per-job results
-      JOBS_JSON=$(gh run view "$RUN_ID" --json jobs --jq '.jobs[] | .name + "|" + .conclusion' 2>/dev/null)
-      ALL_OK=true
-      [[ -n "$JOBS_JSON" ]] && while IFS='|' read -r job_name job_result; do
-        if [[ "$job_result" == "success" ]]; then
-          pass "$job_name"
-        elif [[ "$job_result" == "failure" ]]; then
-          fail "$job_name"
-          ALL_OK=false
-        else
-          warn "$job_name ($job_result)"
-        fi
-      done <<< "$JOBS_JSON"
-
-      if [[ "$ALL_OK" != "true" ]]; then
-        echo "       Details: gh run view $RUN_ID --log"
-      fi
+  if [[ -n "$GH_TARGET_REPO" ]]; then
+    GH_WORKFLOW_RUN_CMD=(gh workflow run validate-secrets.yml --repo "$GH_TARGET_REPO")
+    GH_RUN_LIST_CMD=(gh run list --repo "$GH_TARGET_REPO" --workflow=validate-secrets.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+  else
+    GH_WORKFLOW_RUN_CMD=(gh workflow run validate-secrets.yml)
+    GH_RUN_LIST_CMD=(gh run list --workflow=validate-secrets.yml --limit 1 --json databaseId --jq '.[0].databaseId')
+  fi
+  if "${GH_WORKFLOW_RUN_CMD[@]}" 2>/dev/null; then
+    sleep "${DRY_RUN_WORKFLOW_SLEEP_SECONDS:-3}"
+    if ! RUN_ID=$("${GH_RUN_LIST_CMD[@]}" 2>&1); then
+      RUN_LIST_ERR="${RUN_ID//$'\r'/}"
+      RUN_LIST_ERR="${RUN_LIST_ERR//$'\n'/ }"
+      fail "Failed to list validate-secrets workflow runs${GH_TARGET_REPO:+ for $GH_TARGET_REPO}: ${RUN_LIST_ERR}"
     else
-      warn "Could not find workflow run — check manually: gh run list --workflow=validate-secrets.yml"
+      RUN_ID="${RUN_ID//$'\r'/}"
+      if [[ -n "$RUN_ID" && "$RUN_ID" != "null" ]]; then
+        echo "  Waiting for token validation (run $RUN_ID)..."
+        if [[ -n "$GH_TARGET_REPO" ]]; then
+          GH_RUN_WATCH_CMD=(gh run watch "$RUN_ID" --repo "$GH_TARGET_REPO")
+          GH_RUN_VIEW_CMD=(gh run view "$RUN_ID" --repo "$GH_TARGET_REPO" --json jobs --jq '.jobs[] | .name + "|" + .conclusion')
+        else
+          GH_RUN_WATCH_CMD=(gh run watch "$RUN_ID")
+          GH_RUN_VIEW_CMD=(gh run view "$RUN_ID" --json jobs --jq '.jobs[] | .name + "|" + .conclusion')
+        fi
+        # Wait for the run to complete
+        "${GH_RUN_WATCH_CMD[@]}" > /dev/null 2>&1 || true
+
+        # Report per-job results
+        if ! JOBS_JSON=$("${GH_RUN_VIEW_CMD[@]}" 2>&1); then
+          RUN_VIEW_ERR="${JOBS_JSON//$'\r'/}"
+          RUN_VIEW_ERR="${RUN_VIEW_ERR//$'\n'/ }"
+          fail "Failed to view validate-secrets workflow run $RUN_ID: ${RUN_VIEW_ERR}"
+        else
+          JOBS_JSON="${JOBS_JSON//$'\r'/}"
+          ALL_OK=true
+          if [[ -n "$JOBS_JSON" ]]; then
+            while IFS='|' read -r job_name job_result; do
+              if [[ "$job_result" == "success" ]]; then
+                pass "$job_name"
+              elif [[ "$job_result" == "failure" ]]; then
+                fail "$job_name"
+                ALL_OK=false
+              else
+                warn "$job_name ($job_result)"
+              fi
+            done <<< "$JOBS_JSON"
+          fi
+
+          if [[ "$ALL_OK" != "true" ]]; then
+            echo "       Details: gh run view $RUN_ID --log"
+          fi
+        fi
+      else
+        warn "Could not find workflow run — check manually: gh run list --workflow=validate-secrets.yml"
+      fi
     fi
   else
     warn "Could not trigger validate-secrets workflow (push .github/workflows/validate-secrets.yml first)"
@@ -299,6 +401,54 @@ if grep -q 'resolve-workspace-deps' .github/workflows/release.yml && [[ -f scrip
   pass "release.yml resolves workspace: deps before publish"
 else
   fail "release.yml missing workspace-dep resolution — published packages would carry uninstallable workspace:* deps"
+fi
+
+# workflow_dispatch must declare no `inputs:` (quoted or unquoted) and release.yml
+# must never reference `github.event.inputs` (an input lets `--ref main -f ref=...`
+# run with `github.ref_type == branch` and `github.ref_name == main`, #1055/#1273).
+if grep -q 'github\.event\.inputs' .github/workflows/release.yml; then
+  fail "release.yml must not reference github.event.inputs"
+else
+  pass "release.yml does not reference github.event.inputs"
+fi
+
+WD_INPUTS_CHECK=$(awk '
+  /^  ["\047]?workflow_dispatch["\047]?[[:space:]]*:/ {
+    found_wd=1
+    if ($0 ~ /["\047]?inputs["\047]?[[:space:]]*:/) { has_inputs=1 }
+    in_wd=1
+    next
+  }
+  in_wd {
+    if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+    if ($0 ~ /^    /) {
+      if ($0 ~ /^[[:space:]]*["\047]?inputs["\047]?[[:space:]]*:([[:space:]]|$)/) { has_inputs=1 }
+      next
+    }
+    in_wd=0
+  }
+  END {
+    if (!found_wd) {
+      print "missing-workflow_dispatch"
+    } else if (has_inputs) {
+      print "has-inputs"
+    } else {
+      print "ok"
+    }
+  }
+' .github/workflows/release.yml 2>/dev/null || echo "unreadable")
+if [[ "$WD_INPUTS_CHECK" == "ok" ]]; then
+  pass "release.yml workflow_dispatch declares no inputs:"
+elif [[ "$WD_INPUTS_CHECK" == "has-inputs" ]]; then
+  fail "release.yml workflow_dispatch must not declare inputs:"
+else
+  fail "release.yml workflow_dispatch block missing or unreadable ($WD_INPUTS_CHECK)"
+fi
+
+if grep -Eq '^ *run: node scripts/check-release-ref\.mjs "\$RELEASE_REF" "\$RELEASE_REF_TYPE"[[:space:]]*$' .github/workflows/release.yml && [[ -f scripts/check-release-ref.mjs ]]; then
+  pass "release.yml guards release ref with scripts/check-release-ref.mjs"
+else
+  fail "release.yml missing scripts/check-release-ref.mjs tag guard"
 fi
 
 # --- 8. Git state ---
