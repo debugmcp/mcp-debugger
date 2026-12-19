@@ -65,6 +65,24 @@ describe('cobol shim lifecycle', () => {
     expect(h.engine.received('threads')).toHaveLength(1);
   });
 
+  it('rejects a connection to itself and retries until the engine accepts', async () => {
+    let attempts = 0;
+    let selfSocket: net.Socket | undefined;
+    h = await startShim({
+      connect: (port, host) => {
+        attempts += 1;
+        if (attempts === 1) {
+          selfSocket = net.connect({ port, host, localPort: port });
+          return selfSocket;
+        }
+        return net.connect({ port, host });
+      }
+    });
+    expect(attempts).toBeGreaterThanOrEqual(2);
+    expect(selfSocket?.destroyed).toBe(true);
+    expect(h.engine.connected).toBe(true);
+  });
+
   it('gives up on an engine that never listens: client ended, exit 1', async () => {
     h = await startShim({ delayEngineListenMs: 60_000, timing: { connectTimeoutMs: 200, connectRetryMs: 20 } });
     await waitFor(() => h!.exitCodes.length > 0, 3000, 'exit');

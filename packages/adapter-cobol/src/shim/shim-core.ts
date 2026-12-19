@@ -246,9 +246,16 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
       const deadline = now() + timing.connectTimeoutMs;
       const attempt = (): void => {
         if (childExit) {
-          reject(new Error(`engine exited (code ${childExit.code ?? 'null'}, signal ${childExit.signal ?? 'none'}) before accepting a connection`));
+          reject(new Error(`engine exited (code ${childExit.code ?? 'null'}, signal ${childExit.signal ?? 'none'}) before accepting a connection on port ${port} (another process may have taken the port)`));
           return;
         }
+        const retry = (message: string): void => {
+          if (now() >= deadline) {
+            reject(new Error(`engine did not accept a connection on port ${port} within ${timing.connectTimeoutMs} ms: ${message}`));
+            return;
+          }
+          setTimeout(attempt, timing.connectRetryMs);
+        };
         const socket = connect(port, '127.0.0.1');
         // A DAP turn is a response then an event in two small writes. With Nagle on,
         // the second waits for the peer's delayed ACK (~40 ms on Linux) — once per
@@ -256,15 +263,21 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
         socket.setNoDelay(true);
         const onError = (error: Error): void => {
           socket.destroy();
-          if (now() >= deadline) {
-            reject(new Error(`engine did not accept a connection on port ${port} within ${timing.connectTimeoutMs} ms: ${error.message}`));
-            return;
-          }
-          setTimeout(attempt, timing.connectRetryMs);
+          retry(error.message);
         };
         socket.once('error', onError);
         socket.once('connect', () => {
           socket.removeListener('error', onError);
+          // Before the engine listens, the OS can hand the selected port to our
+          // outgoing socket. Reject that self-connection and retry instead of
+          // routing DAP traffic back into the shim.
+          if (socket.localPort !== undefined && socket.localPort === socket.remotePort &&
+              socket.localAddress !== undefined && socket.localAddress === socket.remoteAddress) {
+            socket.on('error', () => undefined);
+            socket.resetAndDestroy();
+            retry(`connected to itself at 127.0.0.1:${port}`);
+            return;
+          }
           resolve(socket);
         });
       };
