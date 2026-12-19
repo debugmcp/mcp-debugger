@@ -1,6 +1,7 @@
 /** The bridge's real launch keeps the debuggee's JDWP endpoint on loopback. */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { BRIDGE_READY, JVM_STARTUP_TIMEOUT_MS, startJvm, StartupExitError } from '../../../e2e/java-startup.js';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -9,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { TcpDapClient } from '../../../test-utils/helpers/dap-test-client.js';
 
+// Allow the original test budget for DAP operations after JVM startup.
+const TEST_TIMEOUT_MS = JVM_STARTUP_TIMEOUT_MS + 30_000;
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const APP = [
   'public class LaunchLoopback {',
@@ -18,8 +21,6 @@ const APP = [
   '}',
   ''
 ].join('\n');
-
-class StartupExitError extends Error {}
 
 /** End only the child whose handle this test retained. */
 async function stopChild(child: ChildProcess | undefined): Promise<void> {
@@ -38,33 +39,13 @@ async function startBridge(work: string): Promise<{ child: ChildProcess; port: n
     const port = (reservation.address() as net.AddressInfo).port;
     await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
 
-    const child = spawn('java', [
+    const { child, ready } = startJvm([
       '-cp', work, 'JdiDapServer', '--port', String(port), '--owner-pid', String(process.pid), '--debug'
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    ], BRIDGE_READY);
     let stderr = '';
-    child.stdout!.resume();
+    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
     try {
-      await new Promise<void>((resolve, reject) => {
-        const cleanup = (): void => {
-          clearTimeout(timer);
-          child.off('error', fail);
-          child.off('exit', exited);
-        };
-        const fail = (error: Error): void => { cleanup(); reject(error); };
-        const exited = (code: number | null): void => fail(new StartupExitError(`Bridge exited (${code}): ${stderr}`));
-        const timer = setTimeout(() => fail(new Error(`Bridge startup timed out: ${stderr}`)), 10_000);
-        // Keep this reader for the child's lifetime: --debug continues writing
-        // after readiness, and the launch assertion reads the accumulated log.
-        child.stderr!.on('data', (chunk: Buffer) => {
-          stderr += chunk.toString();
-          if (stderr.includes('JdiDapServer listening on port')) {
-            cleanup();
-            resolve();
-          }
-        });
-        child.once('error', fail);
-        child.once('exit', exited);
-      });
+      await ready;
       return { child, port, stderr: () => stderr };
     } catch (error) {
       await stopChild(child);
@@ -149,5 +130,5 @@ describe('Java launch JDWP address @requires-java', () => {
         }
       }
     }
-  }, 30_000);
+  }, TEST_TIMEOUT_MS);
 });

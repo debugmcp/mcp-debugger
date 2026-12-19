@@ -16,7 +16,8 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import path from 'path';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { execSync, spawn, ChildProcess } from 'child_process';
+import { execSync, ChildProcess } from 'child_process';
+import { JDWP_PORT, startJvm } from './java-startup.js';
 import fs from 'fs';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
@@ -129,36 +130,13 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
       const jdwpPort = await getFreePort();
       console.log(`[Redefine] Using JDWP port: ${jdwpPort}`);
 
-      jvmProcess = spawn('java', [
+      const { child, ready } = startJvm([
         `-agentlib:jdwp=transport=dt_socket,server=y,address=${jdwpPort},suspend=y`,
         '-cp', testJavaDir,
         'RedefineTarget'
-      ], {
-        cwd: testJavaDir,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-
-      // Wait for JDWP ready
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Timeout waiting for JDWP agent')), 15000);
-        let outputData = '';
-        let resolved = false;
-
-        const checkOutput = (chunk: Buffer) => {
-          if (resolved) return;
-          outputData += chunk.toString();
-          if (outputData.includes('Listening for transport')) {
-            resolved = true;
-            clearTimeout(timeout);
-            resolve();
-          }
-        };
-
-        jvmProcess!.stdout!.on('data', checkOutput);
-        jvmProcess!.stderr!.on('data', checkOutput);
-        jvmProcess!.on('error', (err) => { if (!resolved) { clearTimeout(timeout); reject(err); } });
-        jvmProcess!.on('exit', (code) => { if (!resolved) { clearTimeout(timeout); reject(new Error(`JVM exited ${code}`)); } });
-      });
+      ], JDWP_PORT, { cwd: testJavaDir });
+      jvmProcess = child;
+      await ready;
 
       console.log('[Redefine] JVM is waiting for debugger');
 
@@ -307,36 +285,13 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
       const jdwpPort = await getFreePort();
       console.log(`[Redefine #370] Using JDWP port: ${jdwpPort}`);
 
-      jvmProcess = spawn('java', [
+      const { child, ready } = startJvm([
         `-agentlib:jdwp=transport=dt_socket,server=y,address=${jdwpPort},suspend=y`,
         '-cp', testJavaDir,
         'RedefineTarget'
-      ], {
-        cwd: testJavaDir,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-
-      // Wait for JDWP ready
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Timeout waiting for JDWP agent')), 15000);
-        let outputData = '';
-        let resolved = false;
-
-        const checkOutput = (chunk: Buffer) => {
-          if (resolved) return;
-          outputData += chunk.toString();
-          if (outputData.includes('Listening for transport')) {
-            resolved = true;
-            clearTimeout(timeout);
-            resolve();
-          }
-        };
-
-        jvmProcess!.stdout!.on('data', checkOutput);
-        jvmProcess!.stderr!.on('data', checkOutput);
-        jvmProcess!.on('error', (err) => { if (!resolved) { clearTimeout(timeout); reject(err); } });
-        jvmProcess!.on('exit', (code) => { if (!resolved) { clearTimeout(timeout); reject(new Error(`JVM exited ${code}`)); } });
-      });
+      ], JDWP_PORT, { cwd: testJavaDir });
+      jvmProcess = child;
+      await ready;
 
       // 1. Create session
       const createResult = parseSdkToolResult(await mcpClient!.callTool({

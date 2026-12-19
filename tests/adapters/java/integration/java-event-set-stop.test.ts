@@ -1,6 +1,7 @@
 /** A step landing on a breakpoint is one JDI suspension (issue #1383). */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { BRIDGE_READY, JDWP_PORT, JVM_STARTUP_TIMEOUT_MS, startJvm, StartupExitError } from '../../../e2e/java-startup.js';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -10,6 +11,8 @@ import { setTimeout as settle } from 'node:timers/promises';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { TcpDapClient } from '../../../test-utils/helpers/dap-test-client.js';
 
+// Allow the original test budget for DAP operations after JVM startup.
+const TEST_TIMEOUT_MS = 2 * JVM_STARTUP_TIMEOUT_MS + 30_000;
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const FIXTURE = [
   'public class EventSetStop {',
@@ -55,37 +58,6 @@ const THREAD_FIXTURE = [
   ''
 ].join('\n');
 
-class StartupExitError extends Error {}
-
-/** Wait on this child's output, without probing the bridge's single-client socket. */
-function announced(child: ChildProcess, pattern: RegExp): Promise<RegExpExecArray> {
-  return new Promise((resolve, reject) => {
-    let output = '';
-    const cleanup = (): void => {
-      clearTimeout(timer);
-      child.stdout?.off('data', read);
-      child.stderr?.off('data', read);
-      // --debug keeps writing after startup; drain both pipes until exit.
-      child.stdout?.resume();
-      child.stderr?.resume();
-      child.off('error', fail);
-      child.off('exit', exited);
-    };
-    const fail = (error: Error): void => { cleanup(); reject(error); };
-    const exited = (code: number | null): void => fail(new StartupExitError(`Child exited (${code}): ${output}`));
-    const read = (chunk: Buffer): void => {
-      output += chunk.toString();
-      const match = pattern.exec(output);
-      if (match) { cleanup(); resolve(match); }
-    };
-    const timer = setTimeout(() => fail(new Error(`Child startup timed out: ${output}`)), 10_000);
-    child.stdout?.on('data', read);
-    child.stderr?.on('data', read);
-    child.once('error', fail);
-    child.once('exit', exited);
-  });
-}
-
 /** Only the retained handle of a child we started may be terminated. */
 async function stopChild(child: ChildProcess | undefined): Promise<void> {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -102,11 +74,11 @@ async function startBridge(work: string): Promise<{ child: ChildProcess; port: n
     await once(reservation, 'listening');
     const port = (reservation.address() as net.AddressInfo).port;
     await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
-    const child = spawn('java', [
+    const { child, ready } = startJvm([
       '-Djava.net.preferIPv4Stack=true', '-cp', work, 'JdiDapServer', '--port', String(port), '--debug'
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    ], BRIDGE_READY);
     try {
-      await announced(child, /JdiDapServer listening on port/);
+      await ready;
       return { child, port };
     } catch (error) {
       await stopChild(child);
@@ -187,11 +159,12 @@ describe('One Java stopped event per event set @requires-java', () => {
     if (functionBreakpoints.length) {
       expect(await client.request('setFunctionBreakpoints', { breakpoints: functionBreakpoints })).toMatchObject({ success: true });
     }
-    jvm = spawn('java', [
+    const target = startJvm([
       '-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0',
       '-cp', work, mainClass
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const jdwp = await announced(jvm, /Listening for transport dt_socket at address: (\d+)/);
+    ], JDWP_PORT);
+    jvm = target.child;
+    const jdwp = await target.ready;
     expect(await client.request('attach', { host: '127.0.0.1', port: Number(jdwp[1]) })).toMatchObject({ success: true });
     expect(await client.request('configurationDone')).toMatchObject({ success: true });
     expect(await client.request('continue', { threadId: 1 })).toMatchObject({ success: true });
@@ -211,7 +184,7 @@ describe('One Java stopped event per event set @requires-java', () => {
     const step = await stoppedAfter(client, 'next', threadId);
     expect(step.body).toMatchObject({ reason: 'step', threadId, allThreadsStopped: true });
     await expectLine(client, threadId, 5);
-  }, 30_000);
+  }, TEST_TIMEOUT_MS);
 
   it('next onto a false conditional breakpoint emits exactly one step stop', async () => {
     const initial = await attach('EventSetStop', [{ line: 3 }, { line: 4, condition: 'n < 0' }]);
@@ -219,7 +192,7 @@ describe('One Java stopped event per event set @requires-java', () => {
     const step = await stoppedAfter(client, 'next', threadId);
     expect(step.body).toMatchObject({ reason: 'step', threadId, allThreadsStopped: true });
     await expectLine(client, threadId, 4);
-  }, 30_000);
+  }, TEST_TIMEOUT_MS);
 
   it('stepIn onto a function breakpoint emits exactly one function breakpoint stop', async () => {
     const initial = await attach('EventSetFunction', [{ line: 3 }], [{ name: 'EventSetFunction.compute' }]);
@@ -227,7 +200,7 @@ describe('One Java stopped event per event set @requires-java', () => {
     const step = await stoppedAfter(client, 'stepIn', threadId);
     expect(step.body).toMatchObject({ reason: 'function breakpoint', threadId, allThreadsStopped: true });
     await expectLine(client, threadId, 7);
-  }, 30_000);
+  }, TEST_TIMEOUT_MS);
 
   it('next onto a thread-policy breakpoint reports all threads stopped and continue finishes both threads', async () => {
     const initial = await attach('EventSetThreads', [
@@ -250,5 +223,5 @@ describe('One Java stopped event per event set @requires-java', () => {
     // main releases the worker and joins it. Resuming only main leaves the
     // worker suspended forever, so the VM cannot terminate.
     await client.waitForEvent('terminated', 3_000);
-  }, 30_000);
+  }, TEST_TIMEOUT_MS);
 });

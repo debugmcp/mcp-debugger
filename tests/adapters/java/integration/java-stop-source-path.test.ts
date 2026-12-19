@@ -26,7 +26,8 @@
  *   flat/{Solo,Duo}.java in the default package.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { JDWP_PORT, startJvm } from '../../../e2e/java-startup.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -197,31 +198,16 @@ describe('The file a Java stop reports (issue #1138) @requires-java', () => {
   });
 
   /** A fixture program under a JDWP agent on a port the JVM picks; resolves with that port. */
-  function startJvmWaitingForDebugger(mainClass = 'com.acme.App'): Promise<number> {
-    const child = spawn(
-      'java',
+  async function startJvmWaitingForDebugger(mainClass = 'com.acme.App'): Promise<number> {
+    const { child, ready } = startJvm(
       ['-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:0', '-cp', classes, mainClass],
+      JDWP_PORT,
       // Its own working directory, away from the sources: the attach must not
       // find them by where the JVM happens to run.
-      { cwd: classes, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }
+      { cwd: classes }
     );
     jvm = child;
-    return new Promise<number>((resolve, reject) => {
-      let seen = '';
-      const timer = setTimeout(() => reject(new Error(`the JVM never announced its JDWP port: ${seen}`)), 30_000);
-      const read = (chunk: Buffer): void => {
-        seen += chunk.toString();
-        const match = /Listening for transport dt_socket at address: (\d+)/.exec(seen);
-        if (match) {
-          clearTimeout(timer);
-          resolve(Number(match[1]));
-        }
-      };
-      child.stdout?.on('data', read);
-      child.stderr?.on('data', read);
-      child.once('error', (error) => { clearTimeout(timer); reject(error); });
-      child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`the JVM exited (${code}) before announcing its port: ${seen}`)); });
-    });
+    return Number((await ready)[1]);
   }
 
   async function connect(name: string): Promise<StdioClientHandle> {
