@@ -1,6 +1,6 @@
 # Dynamic Loading Architecture
 
-Status: current as of v0.27.1 (refreshed at each release)
+Status: current as of v0.27.2 (refreshed at each release)
 Scope: Adapter discovery, lazy loading, caching, error handling, and container considerations
 
 ## Overview
