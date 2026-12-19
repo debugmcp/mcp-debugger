@@ -121,12 +121,19 @@ function assertWorkflowDispatchAndGuard(source: string): void {
   expect(source).not.toContain('github.event.inputs');
 
   const build = jobIn(source, 'build-and-test');
-  const steps = [...build.matchAll(/^    - name: ([^\n]+)\n([\s\S]*?)(?=^    - name: |$(?![\s\S]))/gm)];
-  expect(steps.length).toBeGreaterThanOrEqual(3);
-  expect(steps[0][1].trim()).toBe('Checkout code');
-  expect(steps[1][1].trim()).toMatch(/release ref/i);
+  const steps = build.split(/^    - /m).slice(1);
+  const guard = steps.findIndex((step) => /^      run: node scripts\/check-release-ref\.mjs /m.test(step));
+  expect(guard).toBeGreaterThan(0);
+  const beforeGuard = steps.slice(0, guard);
+  expect(beforeGuard.some((step) => /^      uses: actions\/checkout@/m.test(step))).toBe(true);
+  expect(beforeGuard.at(-1)).toMatch(/^      uses: actions\/setup-node@/m);
+  // Only bootstrap actions may precede the guard, including for unnamed steps.
+  for (const step of beforeGuard) {
+    expect(step).toMatch(/^      uses: (?:actions\/checkout|pnpm\/action-setup|actions\/setup-node)@/m);
+    expect(step).not.toMatch(/GITHUB_OUTPUT|^ +run_install:(?! *false *$)/m);
+  }
 
-  const guardStepBlock = steps[1][0];
+  const guardStepBlock = steps[guard];
   expect(guardStepBlock).toContain('RELEASE_REF: ${{ github.ref }}');
   expect(guardStepBlock).toContain('RELEASE_REF_TYPE: ${{ github.ref_type }}');
   expect(guardStepBlock).toMatch(
@@ -176,7 +183,16 @@ describe('release.yml no-input workflow_dispatch and tag guard (issue #1273)', (
     expect(() => assertWorkflowDispatchAndGuard(bracketInputsExpr)).toThrow();
   });
 
-  it('every publishing and release-creating job depends on build-and-test without always() or failure()', () => {
+  function assertNoFailureBypass(body: string): void {
+    expect(body).not.toMatch(/^    if:.*\b(always|failure|cancelled)\s*\(/im);
+  }
+
+  it('rejects a publishing job that can run after a failure via !cancelled()', () => {
+    const mutant = "    if: ${{ !cancelled() && github.ref_type == 'tag' }}\n" + job('pypi-publish');
+    expect(() => assertNoFailureBypass(mutant)).toThrow();
+  });
+
+  it('every publishing and release-creating job requires a successful build-and-test', () => {
     const jobsSection = yml.slice(yml.indexOf('\njobs:\n'));
     const allJobNames = [...jobsSection.matchAll(/^  ([a-z-]+):\n/gm)].map((m) => m[1]);
     expect(allJobNames[0]).toBe('build-and-test');
@@ -193,9 +209,7 @@ describe('release.yml no-input workflow_dispatch and tag guard (issue #1273)', (
       const body = job(name);
       needsByJob.set(name, parseNeeds(body));
       if (name !== 'build-and-test') {
-        expect(body, `${name} must not bypass failed upstream jobs`).not.toMatch(
-          /^\s{4}if:.*\b(always|failure)\s*\(/m
-        );
+        assertNoFailureBypass(body);
       }
     }
 

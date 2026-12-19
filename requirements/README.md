@@ -32,8 +32,12 @@ generate its file with `pip-compile --generate-hashes` instead — with
 `--require-hashes`, pip refuses to install anything whose transitive
 closure is not fully hashed.
 
-`pytest.txt` and `release-tools.txt` (the release job's build and upload tools, compiled on Python 3.11 from `release-tools.in`, which pins the 3.11-only `backports-tarfile` for the same reason as `colorama` below) are such files. `pytest.txt` (issue #985: the pytest-preset integration test
-runs a real pytest under debugpy). Regenerate it with
+The release workflow uses `release-tools.txt` for `tomlkit` to set the launcher
+version and `build` to build the distributions. Regenerate it on Linux with
+Python 3.11 using the command in `release-tools.in`. The PyPI action handles uploads.
+
+`pytest.txt` lets the pytest-preset integration test run a real pytest under
+debugpy (issue #985). Regenerate it with
 
 ```bash
 pip-compile --generate-hashes --no-header --no-annotate --strip-extras -o requirements/pytest.txt pytest.in

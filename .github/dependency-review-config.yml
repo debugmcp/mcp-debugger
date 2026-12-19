@@ -49,32 +49,17 @@ allow-licenses:
   - Unicode-DFS-2016
   - CC-BY-3.0
   - CC-BY-4.0
-# Accepted by name, with the reason.
+# Dependency review matches these names against any copy, in any manifest,
+# regardless of version.
 allow-dependencies-licenses:
   # @opentelemetry/api 1.9.1 declares Apache-2.0 and ships the Apache-2.0 text. GitHub's scan
   # concludes "Apache-2.0 OR (Apache-2.0 AND LGPL-3.0-only)" for it; the published package
   # contains no LGPL text (searched, 2026-12-18), and the choice GitHub offers includes plain
-  # Apache-2.0. The version is named so that the next one is looked at again.
+  # Apache-2.0. The version limits the baseline exception to the copy reviewed.
   - pkg:npm/%40opentelemetry/api@1.9.1
-  # Tools of the release job, accepted by name on 2026-12-19. The copies named here run on the
-  # release runner only and are in no package this repository publishes. Dependency review
-  # counts them as runtime, so without these entries an update of any of them would stop at
-  # the required check. The entries carry no version: dependency review matches by name
-  # whatever the version, and without one the baseline report also shows a later version as
-  # accepted.
-  #
-  # npm, the pinned npm program the release job publishes with (ci/pinned/npm): Artistic-2.0.
-  # (The container image holds another copy of npm, the one that comes with its Node base
-  # image; the image scan lists it.)
+  # The release workflow publishes with npm pinned in ci/pinned/npm (Artistic-2.0).
+  # Accepted on 2026-12-19 because dependency review counts this tool as runtime.
+  # Omitting the version also covers future versions in the baseline report.
+  # The image scan's package list includes the container's own npm from the Node
+  # base image. The summary lists only copyleft or restricted packages.
   - pkg:npm/npm
-  # certifi, the certificate bundle of the Python upload tools
-  # (requirements/release-tools.txt): MPL-2.0.
-  - pkg:pypi/certifi
-  # backports-tarfile, a Python 3.11 dependency of the upload tools
-  # (requirements/release-tools.txt): GitHub has no license data for it; the package declares
-  # the MIT License and ships the MIT text (checked in 1.2.0).
-  - pkg:pypi/backports-tarfile
-  #
-  # NOT accepted, on purpose: docutils (requirements/release-tools.txt, through twine and
-  # readme-renderer). Its license data includes the GPL, so an update of it stops at the
-  # check until the release job no longer needs it.
