@@ -56,3 +56,21 @@ allow-dependencies-licenses:
   # contains no LGPL text (searched, 2026-12-18), and the choice GitHub offers includes plain
   # Apache-2.0. The version is named so that the next one is looked at again.
   - pkg:npm/%40opentelemetry/api@1.9.1
+  # Tools of the release job, accepted by name on 2026-12-19. None is in a package or image
+  # this repository publishes: they run on the release runner only. Dependency review counts
+  # them as runtime, so without these entries an update of any of them would stop at the
+  # required check. Every version is accepted (no `@version`), so that routine updates pass.
+  #
+  # npm, the pinned npm program the release job publishes with (ci/pinned/npm): Artistic-2.0.
+  - pkg:npm/npm
+  # certifi, the certificate bundle of the Python upload tools
+  # (requirements/release-tools.txt): MPL-2.0.
+  - pkg:pypi/certifi
+  # backports-tarfile, a Python 3.11 dependency of the upload tools
+  # (requirements/release-tools.txt): GitHub has no license data for it; the package declares
+  # the MIT License and ships the MIT text (checked in 1.2.0).
+  - pkg:pypi/backports-tarfile
+  #
+  # NOT accepted, on purpose: docutils (requirements/release-tools.txt, through twine and
+  # readme-renderer). Its license data includes the GPL, so an update of it stops at the
+  # check until the release job no longer needs it.
