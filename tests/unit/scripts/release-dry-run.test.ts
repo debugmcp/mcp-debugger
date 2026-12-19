@@ -385,7 +385,7 @@ esac
     });
   });
 
-  describe('Version consistency for release.yml and pyproject.toml (issue #1273)', () => {
+  describe('Version consistency and release.yml no-default check (issue #1273)', () => {
     const REPO_VERSIONED_PACKAGES = [
       'shared',
       'adapter-mock',
@@ -410,13 +410,40 @@ esac
       'codelldb-linux-arm64'
     ];
 
+    function validReleaseYmlStub(refInputExtraLines: string[] = []): string {
+      return [
+        'name: Release',
+        '',
+        'on:',
+        '  push:',
+        '    tags:',
+        "      - 'v*.*.*'",
+        '  workflow_dispatch:',
+        '    inputs:',
+        '      ref:',
+        "        description: 'The tag to release as refs/tags/vX.Y.Z; when empty, the ref the workflow was dispatched on (gh workflow run release.yml --ref vX.Y.Z)'",
+        '        required: false',
+        ...refInputExtraLines,
+        '',
+        'jobs:',
+        '  build-and-test:',
+        '    steps:',
+        '    - uses: actions/setup-java@v6',
+        '    - uses: actions/setup-go@v7',
+        '    - run: node scripts/check-release-ref.mjs "$RELEASE_REF"',
+        '    - run: VERSION=${RELEASE_REF#refs/tags/v}',
+        '    - run: node scripts/resolve-workspace-deps.cjs',
+        ''
+      ].join('\n');
+    }
+
     function createVersionFixture(options: {
       rootVersion: string;
-      dispatchDefaultRef: string;
       pyprojectVersion: string;
+      refInputExtraLines?: string[];
     }) {
       const dir = makeTempDir('dry-run-versions-');
-      const { rootVersion, dispatchDefaultRef, pyprojectVersion } = options;
+      const { rootVersion, pyprojectVersion, refInputExtraLines = [] } = options;
       const serverName = 'io.github.debugmcp/mcp-debugger';
 
       fs.writeFileSync(
@@ -478,43 +505,32 @@ esac
         `FROM node:22\nLABEL io.modelcontextprotocol.server.name="${serverName}"\n`
       );
 
-      // Copy scripts needed by Section 1
+      // Copy scripts needed by Sections 1 and 7
       fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
-      fs.copyFileSync(
-        path.join(ROOT, 'scripts', 'check-mcp-registry-metadata.mjs'),
-        path.join(dir, 'scripts', 'check-mcp-registry-metadata.mjs')
-      );
-      fs.copyFileSync(
-        path.join(ROOT, 'scripts', 'sync-versions.cjs'),
-        path.join(dir, 'scripts', 'sync-versions.cjs')
-      );
+      for (const rel of [
+        'check-mcp-registry-metadata.mjs',
+        'sync-versions.cjs',
+        'resolve-workspace-deps.cjs'
+      ]) {
+        fs.copyFileSync(path.join(ROOT, 'scripts', rel), path.join(dir, 'scripts', rel));
+      }
+      if (fs.existsSync(path.join(ROOT, 'scripts', 'check-release-ref.mjs'))) {
+        fs.copyFileSync(
+          path.join(ROOT, 'scripts', 'check-release-ref.mjs'),
+          path.join(dir, 'scripts', 'check-release-ref.mjs')
+        );
+      }
       fs.copyFileSync(
         path.join(ROOT, 'scripts', 'lib', 'is-main.mjs'),
         path.join(dir, 'scripts', 'lib', 'is-main.mjs')
       );
 
-      // .github/workflows/release.yml
       fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
       fs.writeFileSync(
         path.join(dir, '.github', 'workflows', 'release.yml'),
-        [
-          'name: Release',
-          '',
-          'on:',
-          '  push:',
-          '    tags:',
-          "      - 'v*.*.*'",
-          '  workflow_dispatch:',
-          '    inputs:',
-          '      ref:',
-          "        description: 'Git ref (tag or branch) to release from'",
-          '        required: true',
-          `        default: '${dispatchDefaultRef}'`,
-          ''
-        ].join('\n')
+        validReleaseYmlStub(refInputExtraLines)
       );
 
-      // mcp_debugger_launcher/pyproject.toml
       fs.mkdirSync(path.join(dir, 'mcp_debugger_launcher'), { recursive: true });
       fs.writeFileSync(
         path.join(dir, 'mcp_debugger_launcher', 'pyproject.toml'),
@@ -527,16 +543,22 @@ esac
         ].join('\n')
       );
 
-      const snippetPath = path.join(dir, 'version-section.sh');
+      const versionSnippetPath = path.join(dir, 'version-section.sh');
       fs.writeFileSync(
-        snippetPath,
+        versionSnippetPath,
         sliceDryRunSection('# --- 1. Version consistency ---', '# --- 2. CHANGELOG')
       );
 
-      return { dir, snippetPath };
+      const workflowSnippetPath = path.join(dir, 'workflow-section.sh');
+      fs.writeFileSync(
+        workflowSnippetPath,
+        sliceDryRunSection('# --- 7. release.yml sanity checks ---', '# --- 8. Git state ---')
+      );
+
+      return { dir, versionSnippetPath, workflowSnippetPath };
     }
 
-    function runVersionSection(cwd: string, snippetPath: string) {
+    function runSnippet(cwd: string, snippetPath: string) {
       return spawnSync(BASH, [snippetPath], {
         cwd,
         env: { ...cleanGitEnv(), NODE_PATH: path.join(ROOT, 'node_modules') },
@@ -545,110 +567,65 @@ esac
       });
     }
 
-    it('fails naming .github/workflows/release.yml and both values when workflow_dispatch default ref is stale', () => {
-      const { dir, snippetPath } = createVersionFixture({
+    it('fails Section 7 when release.yml workflow_dispatch.inputs.ref has a default: again', () => {
+      const { dir, workflowSnippetPath } = createVersionFixture({
         rootVersion: '0.28.0-beta.1',
-        dispatchDefaultRef: 'refs/tags/v0.27.0',
-        pyprojectVersion: '0.28.0-beta.1'
+        pyprojectVersion: '0.28.0-beta.1',
+        refInputExtraLines: ["        default: 'refs/tags/v0.28.0-beta.1'"]
       });
 
-      const res = runVersionSection(dir, snippetPath);
+      const res = runSnippet(dir, workflowSnippetPath);
       expect(res.status, res.stdout).toBe(1);
-      expect(res.stdout).toContain('.github/workflows/release.yml');
-      expect(res.stdout).toContain('refs/tags/v0.27.0');
-      expect(res.stdout).toContain('refs/tags/v0.28.0-beta.1');
+      expect(res.stdout).toMatch(/default/i);
+    });
+
+    it('passes Section 7 when release.yml ref input has no default (even if a sibling input has one)', () => {
+      const { dir, workflowSnippetPath } = createVersionFixture({
+        rootVersion: '0.28.0-beta.1',
+        pyprojectVersion: '0.28.0-beta.1',
+        refInputExtraLines: ['      other_input:', "        default: 'allowed-on-sibling'"]
+      });
+
+      const res = runSnippet(dir, workflowSnippetPath);
+      expect(res.status, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`).toBe(0);
     });
 
     it('fails naming mcp_debugger_launcher/pyproject.toml and both values when pyproject version is stale', () => {
-      const { dir, snippetPath } = createVersionFixture({
+      const { dir, versionSnippetPath } = createVersionFixture({
         rootVersion: '0.28.0-beta.1',
-        dispatchDefaultRef: 'refs/tags/v0.28.0-beta.1',
         pyprojectVersion: '0.27.0'
       });
 
-      const res = runVersionSection(dir, snippetPath);
+      const res = runSnippet(dir, versionSnippetPath);
       expect(res.status, res.stdout).toBe(1);
       expect(res.stdout).toContain('mcp_debugger_launcher/pyproject.toml');
       expect(res.stdout).toContain('0.27.0');
       expect(res.stdout).toContain('0.28.0-beta.1');
     });
 
-    it('rejects 4-space sibling-input spoofing in release.yml and multiline-string spoofing in pyproject.toml', () => {
-      const { dir, snippetPath } = createVersionFixture({
-        rootVersion: '0.28.0-beta.1',
-        dispatchDefaultRef: 'refs/tags/v0.27.0',
-        pyprojectVersion: '0.27.0'
-      });
-
-      // 4-space release.yml where ref.default is stale (0.27.0) and a sibling input carries 0.28.0-beta.1
-      fs.writeFileSync(
-        path.join(dir, '.github', 'workflows', 'release.yml'),
-        [
-          'name: Release',
-          'on:',
-          '    workflow_dispatch:',
-          '        inputs:',
-          '            ref:',
-          '                description: "Git ref"',
-          '                default: "refs/tags/v0.27.0"',
-          '            other:',
-          '                default: "refs/tags/v0.28.0-beta.1"',
-          ''
-        ].join('\n')
-      );
-
-      // pyproject.toml where multiline description carries 0.28.0-beta.1 while [project].version is stale (0.27.0)
-      fs.writeFileSync(
-        path.join(dir, 'mcp_debugger_launcher', 'pyproject.toml'),
-        [
-          '[project]',
-          'name = "debug-mcp-server-launcher"',
-          'description = """',
-          'version = "0.28.0-beta.1"',
-          '"""',
-          'version = "0.27.0"',
-          ''
-        ].join('\n')
-      );
-
-      const res = runVersionSection(dir, snippetPath);
-      expect(res.status, res.stdout).toBe(1);
-      expect(res.stdout).toContain(
-        '.github/workflows/release.yml workflow_dispatch.inputs.ref.default is refs/tags/v0.27.0, expected refs/tags/v0.28.0-beta.1'
-      );
-      expect(res.stdout).toContain(
-        'mcp_debugger_launcher/pyproject.toml version is 0.27.0, expected 0.28.0-beta.1'
-      );
-    });
-
-    it('passes when release.yml default ref and pyproject.toml version match root package.json', () => {
-      const { dir, snippetPath } = createVersionFixture({
-        rootVersion: '0.28.0-beta.1',
-        dispatchDefaultRef: 'refs/tags/v0.28.0-beta.1',
-        pyprojectVersion: '0.28.0-beta.1'
-      });
-
-      const res = runVersionSection(dir, snippetPath);
-      expect(res.status, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`).toBe(0);
-    });
-
-    it('passes on the checked-in repository tree', () => {
+    it('passes Sections 1 and 7 on the checked-in repository tree', () => {
       const tmp = makeTempDir('dry-run-real-check-');
-      const snippetPath = path.join(tmp, 'version-section.sh');
+      const versionSnippetPath = path.join(tmp, 'version-section.sh');
+      const workflowSnippetPath = path.join(tmp, 'workflow-section.sh');
       fs.writeFileSync(
-        snippetPath,
+        versionSnippetPath,
         sliceDryRunSection('# --- 1. Version consistency ---', '# --- 2. CHANGELOG')
       );
+      fs.writeFileSync(
+        workflowSnippetPath,
+        sliceDryRunSection('# --- 7. release.yml sanity checks ---', '# --- 8. Git state ---')
+      );
 
-      const res = runVersionSection(ROOT, snippetPath);
-      expect(res.status, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`).toBe(0);
+      const res1 = runSnippet(ROOT, versionSnippetPath);
+      expect(res1.status, `stdout:\n${res1.stdout}\nstderr:\n${res1.stderr}`).toBe(0);
+
+      const res7 = runSnippet(ROOT, workflowSnippetPath);
+      expect(res7.status, `stdout:\n${res7.stdout}\nstderr:\n${res7.stderr}`).toBe(0);
     });
 
-    it('holds across the full cut sequence: sync-versions -> prepare/restore pack cycle -> dry-run checks', () => {
-      // Start at 0.27.0 with a CLI manifest lacking a trailing newline, then cut 9.9.9-beta.1
-      const { dir, snippetPath } = createVersionFixture({
+    it('holds across the full cut sequence: sync-versions -> prepare/restore pack cycle -> dry-run Sections 1 & 7', () => {
+      const { dir, versionSnippetPath, workflowSnippetPath } = createVersionFixture({
         rootVersion: '0.27.0',
-        dispatchDefaultRef: 'refs/tags/v0.27.0',
         pyprojectVersion: '0.27.0'
       });
       fs.writeFileSync(path.join(dir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
@@ -664,7 +641,6 @@ esac
         optionalDependencies: { '@debugmcp/codelldb-linux-x64': 'workspace:*' },
         devDependencies: { '@debugmcp/shared': 'workspace:*' }
       };
-      // Write without trailing newline, reproducing pre-#1270 main
       fs.writeFileSync(cliPkgPath, JSON.stringify(initialCliPkg, null, 2));
       for (const pkg of PLATFORM_PACKAGES) {
         const p = path.join(dir, 'packages', pkg, 'package.json');
@@ -702,13 +678,13 @@ esac
       expect(restRes.status, restRes.stderr).toBe(0);
       expect(fs.readFileSync(cliPkgPath)).toEqual(syncedCliBytes);
 
-      // 3. release-dry-run.sh version consistency check passes on 9.9.9-beta.1
-      const dryRunRes = runVersionSection(dir, snippetPath);
-      expect(dryRunRes.status, `stdout:\n${dryRunRes.stdout}\nstderr:\n${dryRunRes.stderr}`).toBe(0);
-      expect(dryRunRes.stdout).toContain('mcp_debugger_launcher/pyproject.toml version matches (9.9.9-beta.1)');
-      expect(dryRunRes.stdout).toContain(
-        '.github/workflows/release.yml workflow_dispatch.inputs.ref.default matches (refs/tags/v9.9.9-beta.1)'
-      );
+      // 3. release-dry-run.sh Sections 1 and 7 both pass on 9.9.9-beta.1 without touching release.yml
+      const dryRun1 = runSnippet(dir, versionSnippetPath);
+      expect(dryRun1.status, `stdout:\n${dryRun1.stdout}\nstderr:\n${dryRun1.stderr}`).toBe(0);
+      expect(dryRun1.stdout).toContain('mcp_debugger_launcher/pyproject.toml version matches (9.9.9-beta.1)');
+
+      const dryRun7 = runSnippet(dir, workflowSnippetPath);
+      expect(dryRun7.status, `stdout:\n${dryRun7.stdout}\nstderr:\n${dryRun7.stderr}`).toBe(0);
     });
   });
 });

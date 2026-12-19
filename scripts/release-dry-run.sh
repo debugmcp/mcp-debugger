@@ -124,8 +124,8 @@ else
   fail "MCP Registry metadata: $REGISTRY_CHECK"
 fi
 
-# PyPI launcher (mcp_debugger_launcher/pyproject.toml) and release.yml's
-# workflow_dispatch default ref must match the root package.json version (#1273).
+# PyPI launcher (mcp_debugger_launcher/pyproject.toml) stays tidy at the root
+# package.json version (#1273; pypi-publish stamps the published wheel from the tag).
 if ! PYPROJECT_VER=$(node -e "
   const fs = require('fs');
   const { readPyprojectVersion } = require('./scripts/sync-versions.cjs');
@@ -143,27 +143,6 @@ else
     pass "mcp_debugger_launcher/pyproject.toml version matches ($PYPROJECT_VER)"
   else
     fail "mcp_debugger_launcher/pyproject.toml version is $PYPROJECT_VER, expected $ROOT_VER"
-  fi
-fi
-
-EXPECTED_DISPATCH_REF="refs/tags/v${ROOT_VER}"
-if ! DISPATCH_REF=$(node -e "
-  const fs = require('fs');
-  const { readWorkflowDispatchRef } = require('./scripts/sync-versions.cjs');
-  console.log(readWorkflowDispatchRef(
-    fs.readFileSync('.github/workflows/release.yml', 'utf8'),
-    '.github/workflows/release.yml'
-  ));
-" 2>&1); then
-  DISPATCH_ERR="${DISPATCH_REF//$'\r'/}"
-  DISPATCH_ERR="${DISPATCH_ERR//$'\n'/ }"
-  fail ".github/workflows/release.yml workflow_dispatch.inputs.ref.default unreadable (${DISPATCH_ERR}), expected $EXPECTED_DISPATCH_REF"
-else
-  DISPATCH_REF="${DISPATCH_REF//$'\r'/}"
-  if [[ "$DISPATCH_REF" == "$EXPECTED_DISPATCH_REF" ]]; then
-    pass ".github/workflows/release.yml workflow_dispatch.inputs.ref.default matches ($DISPATCH_REF)"
-  else
-    fail ".github/workflows/release.yml workflow_dispatch.inputs.ref.default is $DISPATCH_REF, expected $EXPECTED_DISPATCH_REF"
   fi
 fi
 
@@ -422,6 +401,49 @@ if grep -q 'resolve-workspace-deps' .github/workflows/release.yml && [[ -f scrip
   pass "release.yml resolves workspace: deps before publish"
 else
   fail "release.yml missing workspace-dep resolution — published packages would carry uninstallable workspace:* deps"
+fi
+
+# workflow_dispatch.inputs.ref must carry no `default:` (a stale default silently
+# releases the previous tag on a bare dispatch, #1273). Match `      ref:` under
+# `  workflow_dispatch:` and inspect its >=8-space-indented lines up to the next
+# non-blank/non-comment line at <=6 spaces for any `default:` key.
+REF_DEFAULT_CHECK=$(awk '
+  /^  workflow_dispatch:[[:space:]]*(#.*)?$/ { in_wd=1; next }
+  in_wd && /^  [^[:space:]#]/ { in_wd=0 }
+  in_wd && /^[^[:space:]#]/ { in_wd=0 }
+  in_wd && /^      ref:[[:space:]]*(#.*)?$/ { found_ref=1; in_ref=1; next }
+  in_ref {
+    if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+    if ($0 ~ /^        /) {
+      if ($0 ~ /^[[:space:]]*default:[[:space:]]*/) { found_default=$0 }
+      next
+    }
+    in_ref=0
+  }
+  END {
+    if (found_default != "") {
+      sub(/^[[:space:]]+/, "", found_default)
+      sub(/\r$/, "", found_default)
+      print "has-default:" found_default
+    } else if (!found_ref) {
+      print "missing-ref"
+    } else {
+      print "ok"
+    }
+  }
+' .github/workflows/release.yml 2>/dev/null || echo "unreadable")
+if [[ "$REF_DEFAULT_CHECK" == "ok" ]]; then
+  pass "release.yml workflow_dispatch.inputs.ref has no default:"
+elif [[ "$REF_DEFAULT_CHECK" == has-default:* ]]; then
+  fail "release.yml workflow_dispatch.inputs.ref must not have a default: (found '${REF_DEFAULT_CHECK#has-default:}')"
+else
+  fail "release.yml workflow_dispatch.inputs.ref block missing or unreadable ($REF_DEFAULT_CHECK)"
+fi
+
+if grep -q 'check-release-ref.mjs' .github/workflows/release.yml && [[ -f scripts/check-release-ref.mjs ]]; then
+  pass "release.yml guards release ref with scripts/check-release-ref.mjs"
+else
+  fail "release.yml missing scripts/check-release-ref.mjs tag guard"
 fi
 
 # --- 8. Git state ---

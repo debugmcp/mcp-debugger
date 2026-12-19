@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Git ref (tag or branch) to release from'
-        required: true
-        default: 'refs/tags/v0.27.0'
+        description: 'The tag to release as refs/tags/vX.Y.Z; when empty, the ref the workflow was dispatched on (gh workflow run release.yml --ref vX.Y.Z)'
+        required: false
 
 permissions: {}
 
@@ -28,6 +27,11 @@ jobs:
       with:
         fetch-depth: 0
         ref: ${{ github.event.inputs.ref || github.ref }}
+
+    - name: Check release ref is a tag
+      env:
+        RELEASE_REF: ${{ github.event.inputs.ref || github.ref }}
+      run: node scripts/check-release-ref.mjs "$RELEASE_REF"
 
     # One answer to "is this a prerelease?" for every job below (issue #1055). The
     # four publishing jobs used to decide it four ways — docker-publish withheld

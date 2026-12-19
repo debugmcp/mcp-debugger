@@ -2,7 +2,7 @@
 /**
  * Version synchronization script for monorepo packages
  * Dynamically discovers and syncs all workspace packages, server.json,
- * mcp_debugger_launcher/pyproject.toml, and .github/workflows/release.yml.
+ * and mcp_debugger_launcher/pyproject.toml.
  */
 
 const fs = require('fs');
@@ -11,274 +11,44 @@ const { glob } = require('glob');
 
 const DEFAULT_ROOT = path.join(__dirname, '..');
 const DEFAULT_PYPROJECT_FILE = 'mcp_debugger_launcher/pyproject.toml';
-const DEFAULT_RELEASE_WORKFLOW_FILE = '.github/workflows/release.yml';
 
-/**
- * Split text into lines while recording exact character offsets and line endings.
- *
- * @param {string} content
- * @returns {Array<{ text: string, eol: string, start: number, end: number }>}
- */
-function splitLinesWithOffsets(content) {
-  const lines = [];
-  let offset = 0;
-  const re = /[^\r\n]*(\r?\n|$)/g;
-  while (offset < content.length) {
-    re.lastIndex = offset;
-    const match = re.exec(content);
-    const full = match[0];
-    const eol = match[1];
-    const text = full.slice(0, full.length - eol.length);
-    lines.push({ text, eol, start: offset, end: offset + full.length });
-    offset += full.length;
-    if (full.length === 0) break;
+// The published PyPI wheel version is stamped from the git tag at release time by
+// `.github/workflows/release.yml` (`pypi-publish`, using tomlkit). To keep the
+// committed `pyproject.toml` tidy without parsing TOML here, we require exactly one
+// top-level `version = "<no quote>"` line in the file (#1273).
+const PYPROJECT_VERSION_LINE_RE = /^version = "([^"\r\n]+)"(\r?)$/;
+
+function matchSinglePyprojectVersionLine(content, filePath = DEFAULT_PYPROJECT_FILE) {
+  const lines = content.split('\n');
+  const matches = [];
+  for (let index = 0; index < lines.length; index++) {
+    const match = PYPROJECT_VERSION_LINE_RE.exec(lines[index]);
+    if (match) {
+      matches.push({ index, version: match[1], cr: match[2] });
+    }
   }
-  return lines;
-}
-
-// ---------------------------------------------------------------------------
-// pyproject.toml ([project].version) — line-by-line TOML walk
-// ---------------------------------------------------------------------------
-
-/**
- * Advance TOML lexical state across one line (tracking `"""`, `'''`, `"`, `'`, `#`, `[]`, `{}`).
- */
-function advanceTomlLineState(lineText, state, filePath, lineNumber) {
-  let i = 0;
-  while (i < lineText.length) {
-    if (state.multiline === '"""') {
-      if (lineText[i] === '\\') {
-        i += 2;
-        continue;
-      }
-      if (lineText[i] === '"') {
-        let run = 0;
-        while (lineText[i + run] === '"') run++;
-        if (run >= 3) {
-          if (run > 5) {
-            throw new Error(`Malformed multiline basic string in ${filePath} at line ${lineNumber}`);
-          }
-          state.multiline = null;
-          i += run;
-          if (state.bracketDepth === 0 && state.braceDepth === 0) {
-            if (!/^[ \t]*(?:#.*)?$/.test(lineText.slice(i))) {
-              throw new Error(`Unexpected tokens after multiline string in ${filePath} at line ${lineNumber}`);
-            }
-          }
-          continue;
-        }
-        i += run;
-        continue;
-      }
-      i++;
-      continue;
-    }
-
-    if (state.multiline === "'''") {
-      if (lineText[i] === "'") {
-        let run = 0;
-        while (lineText[i + run] === "'") run++;
-        if (run >= 3) {
-          if (run > 5) {
-            throw new Error(`Malformed multiline literal string in ${filePath} at line ${lineNumber}`);
-          }
-          state.multiline = null;
-          i += run;
-          if (state.bracketDepth === 0 && state.braceDepth === 0) {
-            if (!/^[ \t]*(?:#.*)?$/.test(lineText.slice(i))) {
-              throw new Error(`Unexpected tokens after multiline string in ${filePath} at line ${lineNumber}`);
-            }
-          }
-          continue;
-        }
-        i += run;
-        continue;
-      }
-      i++;
-      continue;
-    }
-
-    const ch = lineText[i];
-    if (ch === '#') {
-      break;
-    }
-    if (ch === '"') {
-      if (lineText.startsWith('"""', i)) {
-        state.multiline = '"""';
-        i += 3;
-        continue;
-      }
-      i++;
-      let closed = false;
-      while (i < lineText.length) {
-        if (lineText[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (lineText[i] === '"') {
-          closed = true;
-          i++;
-          break;
-        }
-        i++;
-      }
-      if (!closed) {
-        throw new Error(`Unclosed basic string in ${filePath} at line ${lineNumber}`);
-      }
-      continue;
-    }
-    if (ch === "'") {
-      if (lineText.startsWith("'''", i)) {
-        state.multiline = "'''";
-        i += 3;
-        continue;
-      }
-      i++;
-      const closeIdx = lineText.indexOf("'", i);
-      if (closeIdx === -1) {
-        throw new Error(`Unclosed literal string in ${filePath} at line ${lineNumber}`);
-      }
-      i = closeIdx + 1;
-      continue;
-    }
-    if (ch === '[') {
-      state.bracketDepth++;
-      i++;
-      continue;
-    }
-    if (ch === ']') {
-      if (state.bracketDepth === 0) {
-        throw new Error(`Unmatched ']' in ${filePath} at line ${lineNumber}`);
-      }
-      state.bracketDepth--;
-      i++;
-      continue;
-    }
-    if (ch === '{') {
-      state.braceDepth++;
-      i++;
-      continue;
-    }
-    if (ch === '}') {
-      if (state.braceDepth === 0) {
-        throw new Error(`Unmatched '}' in ${filePath} at line ${lineNumber}`);
-      }
-      state.braceDepth--;
-      i++;
-      continue;
-    }
-    i++;
+  if (matches.length !== 1) {
+    throw new Error(
+      `Expected exactly one 'version = "..."' line in ${filePath}, found ${matches.length}`
+    );
   }
+  return { lines, match: matches[0] };
 }
 
 /**
- * Locate the single top-level `version = "..."` / `version = '...'` entry inside `[project]`.
- *
- * @param {string} content
- * @param {string} [filePath]
- * @returns {{ value: string, quote: '"' | "'", valueStart: number, valueEnd: number }}
- */
-function locatePyprojectVersion(content, filePath = DEFAULT_PYPROJECT_FILE) {
-  const lines = splitLinesWithOffsets(content);
-  const state = { multiline: null, bracketDepth: 0, braceDepth: 0 };
-  let inProjectTable = false;
-  let projectTableCount = 0;
-  let versionMatch = null;
-
-  for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
-    const lineNumber = idx + 1;
-
-    if (state.multiline === null && state.bracketDepth === 0 && state.braceDepth === 0) {
-      if (/^[ \t]*(?:#.*)?$/.test(line.text)) {
-        continue;
-      }
-
-      if (/^[ \t]*\[/.test(line.text)) {
-        if (/^[ \t]*\[[ \t]*(?:project|"project"|'project')[ \t]*\][ \t]*(?:#.*)?$/.test(line.text)) {
-          projectTableCount++;
-          if (projectTableCount > 1) {
-            throw new Error(`Duplicate [project] table in ${filePath}`);
-          }
-          inProjectTable = true;
-          continue;
-        }
-        inProjectTable = false;
-        advanceTomlLineState(line.text, state, filePath, lineNumber);
-        if (state.multiline !== null || state.bracketDepth !== 0 || state.braceDepth !== 0) {
-          throw new Error(`Malformed table header in ${filePath} at line ${lineNumber}`);
-        }
-        continue;
-      }
-
-      if (inProjectTable) {
-        if (/^[ \t]*(?:version|"version"|'version')[ \t]*\./.test(line.text)) {
-          throw new Error(`Malformed [project] version key in ${filePath} at line ${lineNumber}`);
-        }
-        const keyMatch =
-          /^([ \t]*(?:([A-Za-z0-9_-]+)|"([^"\\\r\n]+)"|'([^'\r\n]+)')[ \t]*=[ \t]*)/.exec(line.text);
-        const keyName = keyMatch ? (keyMatch[2] ?? keyMatch[3] ?? keyMatch[4]) : null;
-        if (keyName === 'version') {
-          if (versionMatch !== null) {
-            throw new Error(`Duplicate [project] version key in ${filePath}`);
-          }
-          const valOffset = keyMatch[1].length;
-          const valRest = line.text.slice(valOffset);
-          if (valRest.startsWith('"""') || valRest.startsWith("'''")) {
-            throw new Error(`Multiline [project] version is not supported in ${filePath}`);
-          }
-          const dq = /^"([^"\\\r\n]+)"[ \t]*(?:#.*)?$/.exec(valRest);
-          const sq = !dq ? /^'([^'\r\n]+)'[ \t]*(?:#.*)?$/.exec(valRest) : null;
-          if (!dq && !sq) {
-            throw new Error(`Malformed [project] version value in ${filePath} at line ${lineNumber}`);
-          }
-          const quote = dq ? '"' : "'";
-          const value = (dq ? dq[1] : sq[1]).trim();
-          if (!value) {
-            throw new Error(`Empty [project] version value in ${filePath} at line ${lineNumber}`);
-          }
-          const rawInner = dq ? dq[1] : sq[1];
-          const valueStart = line.start + valOffset;
-          const valueEnd = valueStart + 1 + rawInner.length + 1;
-          versionMatch = { value, quote, valueStart, valueEnd };
-        }
-      }
-    }
-
-    advanceTomlLineState(line.text, state, filePath, lineNumber);
-  }
-
-  if (state.multiline !== null) {
-    throw new Error(`Unclosed multiline string in ${filePath}`);
-  }
-  if (state.bracketDepth !== 0 || state.braceDepth !== 0) {
-    throw new Error(`Unclosed bracket or brace in ${filePath}`);
-  }
-  if (projectTableCount === 0) {
-    throw new Error(`Could not find [project] version in ${filePath} (missing [project] table)`);
-  }
-  if (!versionMatch) {
-    throw new Error(`Could not find [project] version in ${filePath}`);
-  }
-
-  return versionMatch;
-}
-
-/**
- * Read `[project].version` from `pyproject.toml` text.
- * Throws naming `filePath` when missing, duplicated, or malformed.
+ * Read the single `^version = "<no quote>"` line from `pyproject.toml`.
  *
  * @param {string} content
  * @param {string} [filePath]
  * @returns {string}
  */
 function readPyprojectVersion(content, filePath = DEFAULT_PYPROJECT_FILE) {
-  return locatePyprojectVersion(content, filePath).value;
+  return matchSinglePyprojectVersionLine(content, filePath).match.version;
 }
 
 /**
- * Update `[project].version` in `pyproject.toml` text to `targetVersion`,
- * preserving line endings and existing single/double quote style.
+ * Replace the value on the single `^version = "<no quote>"` line in `pyproject.toml`,
+ * preserving line endings (`\n` or `\r\n`) and every other byte of the file.
  *
  * @param {string} content
  * @param {string} targetVersion
@@ -286,372 +56,15 @@ function readPyprojectVersion(content, filePath = DEFAULT_PYPROJECT_FILE) {
  * @returns {{ content: string, oldVersion: string, changed: boolean }}
  */
 function updatePyprojectVersion(content, targetVersion, filePath = DEFAULT_PYPROJECT_FILE) {
-  const located = locatePyprojectVersion(content, filePath);
-  const replacement = `${located.quote}${targetVersion}${located.quote}`;
-  const next =
-    content.slice(0, located.valueStart) + replacement + content.slice(located.valueEnd);
+  const { lines, match } = matchSinglePyprojectVersionLine(content, filePath);
+  lines[match.index] = `version = "${targetVersion}"${match.cr}`;
+  const next = lines.join('\n');
   return {
     content: next,
-    oldVersion: located.value,
+    oldVersion: match.version,
     changed: next !== content
   };
 }
-
-// ---------------------------------------------------------------------------
-// release.yml (workflow_dispatch.inputs.ref.default) — indentation-scoped walk
-// ---------------------------------------------------------------------------
-
-function isBlankOrCommentYaml(lineText) {
-  return /^[ \t]*(?:#.*)?$/.test(lineText);
-}
-
-function yamlIndent(lineText, filePath, lineNumber) {
-  const ws = /^[ \t]*/.exec(lineText)[0];
-  if (ws.includes('\t')) {
-    throw new Error(`Tab indentation is not allowed in ${filePath} at line ${lineNumber}`);
-  }
-  return ws.length;
-}
-
-function parseYamlMappingKey(trimmedLine) {
-  const bare = /^([A-Za-z0-9_-]+):(?:[ \t]+(.*)|[ \t]*)$/.exec(trimmedLine);
-  if (bare) return { key: bare[1], rest: bare[2] ?? '' };
-  const sq = /^'([^'\r\n]+)':(?:[ \t]+(.*)|[ \t]*)$/.exec(trimmedLine);
-  if (sq) return { key: sq[1], rest: sq[2] ?? '' };
-  const dq = /^"([^"\\\r\n]+)":(?:[ \t]+(.*)|[ \t]*)$/.exec(trimmedLine);
-  if (dq) return { key: dq[1], rest: dq[2] ?? '' };
-  return null;
-}
-
-function stripYamlComment(rest) {
-  return rest.replace(/^[ \t]*#.*$/, '').trim();
-}
-
-/**
- * Check whether an inline YAML quoted scalar (`'...'` or `"..."`) starting at `text[0]`
- * closes on the same line or continues onto subsequent lines.
- *
- * @param {string} text
- * @param {"'" | '"' | null} openQuote current open quote (`null` on the opening line)
- * @returns {"'" | '"' | null} remaining open quote at end of line, or `null` if closed
- */
-function scanYamlQuotedContinuation(text, openQuote) {
-  let i = 0;
-  let quote = openQuote;
-  if (quote === null) {
-    const trimmed = text.trimStart();
-    if (trimmed.startsWith("'")) {
-      quote = "'";
-      i = text.indexOf("'") + 1;
-    } else if (trimmed.startsWith('"')) {
-      quote = '"';
-      i = text.indexOf('"') + 1;
-    } else {
-      return null;
-    }
-  }
-  while (i < text.length) {
-    if (quote === "'") {
-      if (text[i] === "'") {
-        if (text[i + 1] === "'") {
-          i += 2;
-          continue;
-        }
-        return null;
-      }
-      i++;
-    } else {
-      if (text[i] === '\\') {
-        i += 2;
-        continue;
-      }
-      if (text[i] === '"') {
-        return null;
-      }
-      i++;
-    }
-  }
-  return quote;
-}
-
-/**
- * Collect direct entries of an indented YAML block mapping over `lines[startIdx..endIdx)`,
- * where the mapping's parent key sits at `parentIndent` (`-1` for the document root).
- */
-function collectDirectMappingEntries(lines, startIdx, endIdx, parentIndent, filePath) {
-  let firstIdx = -1;
-  for (let i = startIdx; i < endIdx; i++) {
-    if (!isBlankOrCommentYaml(lines[i].text)) {
-      firstIdx = i;
-      break;
-    }
-  }
-  if (firstIdx === -1) return [];
-
-  const childIndent = yamlIndent(lines[firstIdx].text, filePath, firstIdx + 1);
-  if (childIndent <= parentIndent) return [];
-
-  const entries = [];
-  let i = firstIdx;
-  while (i < endIdx) {
-    if (isBlankOrCommentYaml(lines[i].text)) {
-      i++;
-      continue;
-    }
-    const indent = yamlIndent(lines[i].text, filePath, i + 1);
-    if (indent < childIndent) {
-      throw new Error(`Inconsistent indentation in ${filePath} at line ${i + 1}`);
-    }
-
-    const parsed = parseYamlMappingKey(lines[i].text.slice(childIndent));
-    let openQuote = parsed ? scanYamlQuotedContinuation(parsed.rest, null) : null;
-
-    let j = i + 1;
-    const deeperPrefix = ' '.repeat(childIndent + 1);
-    while (j < endIdx) {
-      if (openQuote !== null) {
-        if (lines[j].text.trim() !== '') {
-          const contIndent = yamlIndent(lines[j].text, filePath, j + 1);
-          if (contIndent <= parentIndent) {
-            throw new Error(`Unclosed quoted scalar in ${filePath} at line ${i + 1}`);
-          }
-        }
-        openQuote = scanYamlQuotedContinuation(lines[j].text, openQuote);
-        j++;
-        continue;
-      }
-      if (isBlankOrCommentYaml(lines[j].text)) {
-        j++;
-        continue;
-      }
-      if (lines[j].text.startsWith(deeperPrefix)) {
-        j++;
-        continue;
-      }
-      const nextIndent = yamlIndent(lines[j].text, filePath, j + 1);
-      if (nextIndent <= childIndent) {
-        break;
-      }
-      j++;
-    }
-    if (openQuote !== null) {
-      throw new Error(`Unclosed quoted scalar in ${filePath} at line ${i + 1}`);
-    }
-
-    entries.push({
-      key: parsed ? parsed.key : null,
-      rest: parsed ? parsed.rest : '',
-      indent: childIndent,
-      lineIdx: i,
-      childEnd: j
-    });
-    i = j;
-  }
-
-  return entries;
-}
-
-function requireUniqueMappingEntry(entries, keyName, label, filePath) {
-  const matches = entries.filter(e => e.key === keyName);
-  if (matches.length === 0) {
-    throw new Error(
-      `Could not find workflow_dispatch.inputs.ref.default in ${filePath} (missing ${label})`
-    );
-  }
-  if (matches.length > 1) {
-    throw new Error(`Duplicate ${label} in ${filePath}`);
-  }
-  return matches[0];
-}
-
-/**
- * Locate `workflow_dispatch.inputs.ref.default` by scoping strictly to each mapping's
- * own indentation level.
- *
- * @param {string} content
- * @param {string} [filePath]
- * @returns {{ value: string, quote: "'" | '"' | '', valueStart: number, valueEnd: number }}
- */
-function locateWorkflowDispatchRefDefault(content, filePath = DEFAULT_RELEASE_WORKFLOW_FILE) {
-  const lines = splitLinesWithOffsets(content);
-  const rootEntries = collectDirectMappingEntries(lines, 0, lines.length, -1, filePath);
-
-  const onMatches = rootEntries.filter(e => e.key === 'on');
-  const rootWdMatches = rootEntries.filter(e => e.key === 'workflow_dispatch');
-
-  if (onMatches.length > 1) {
-    throw new Error(`Duplicate 'on' block in ${filePath}`);
-  }
-  if (onMatches.length === 1 && rootWdMatches.length > 0) {
-    throw new Error(`Ambiguous workflow_dispatch at root and under 'on' in ${filePath}`);
-  }
-
-  let wdParentEntries;
-  if (onMatches.length === 1) {
-    const onEntry = onMatches[0];
-    if (stripYamlComment(onEntry.rest) !== '') {
-      throw new Error(
-        `Could not find workflow_dispatch.inputs.ref.default in ${filePath} ('on' is not a block mapping)`
-      );
-    }
-    wdParentEntries = collectDirectMappingEntries(
-      lines,
-      onEntry.lineIdx + 1,
-      onEntry.childEnd,
-      onEntry.indent,
-      filePath
-    );
-  } else {
-    wdParentEntries = rootEntries;
-  }
-
-  const wdEntry = requireUniqueMappingEntry(
-    wdParentEntries,
-    'workflow_dispatch',
-    'workflow_dispatch',
-    filePath
-  );
-  if (stripYamlComment(wdEntry.rest) !== '') {
-    throw new Error(`Expected workflow_dispatch to be a block mapping in ${filePath}`);
-  }
-
-  const wdChildren = collectDirectMappingEntries(
-    lines,
-    wdEntry.lineIdx + 1,
-    wdEntry.childEnd,
-    wdEntry.indent,
-    filePath
-  );
-  const inputsEntry = requireUniqueMappingEntry(
-    wdChildren,
-    'inputs',
-    'workflow_dispatch.inputs',
-    filePath
-  );
-  if (stripYamlComment(inputsEntry.rest) !== '') {
-    throw new Error(`Expected workflow_dispatch.inputs to be a block mapping in ${filePath}`);
-  }
-
-  const inputsChildren = collectDirectMappingEntries(
-    lines,
-    inputsEntry.lineIdx + 1,
-    inputsEntry.childEnd,
-    inputsEntry.indent,
-    filePath
-  );
-  const refEntry = requireUniqueMappingEntry(
-    inputsChildren,
-    'ref',
-    'workflow_dispatch.inputs.ref',
-    filePath
-  );
-  if (stripYamlComment(refEntry.rest) !== '') {
-    throw new Error(`Expected workflow_dispatch.inputs.ref to be a block mapping in ${filePath}`);
-  }
-
-  // Scope strictly to lines indented deeper than `ref:` up to the first line at
-  // `ref:`'s indentation or less (`refEntry.childEnd`).
-  const refChildren = collectDirectMappingEntries(
-    lines,
-    refEntry.lineIdx + 1,
-    refEntry.childEnd,
-    refEntry.indent,
-    filePath
-  );
-  const defaultEntry = requireUniqueMappingEntry(
-    refChildren,
-    'default',
-    'workflow_dispatch.inputs.ref.default',
-    filePath
-  );
-
-  for (let k = defaultEntry.lineIdx + 1; k < defaultEntry.childEnd; k++) {
-    if (!isBlankOrCommentYaml(lines[k].text)) {
-      throw new Error(
-        `Multiline value for workflow_dispatch.inputs.ref.default is not supported in ${filePath}`
-      );
-    }
-  }
-
-  const defLine = lines[defaultEntry.lineIdx];
-  const prefixMatch = /^([ \t]*(?:default|'default'|"default"):[ \t]*)/.exec(defLine.text);
-  if (!prefixMatch) {
-    throw new Error(`Malformed workflow_dispatch.inputs.ref.default key in ${filePath}`);
-  }
-  const valOffset = prefixMatch[1].length;
-  const rawRest = defLine.text.slice(valOffset);
-
-  if (rawRest.startsWith("'")) {
-    const sq = /^'([^'\r\n]+)'(?:[ \t]+#.*|[ \t]*)$/.exec(rawRest);
-    if (!sq || !sq[1].trim()) {
-      throw new Error(`Malformed workflow_dispatch.inputs.ref.default value in ${filePath}`);
-    }
-    const valueStart = defLine.start + valOffset;
-    const valueEnd = valueStart + 1 + sq[1].length + 1;
-    return { value: sq[1].trim(), quote: "'", valueStart, valueEnd };
-  }
-
-  if (rawRest.startsWith('"')) {
-    const dq = /^"([^"\\\r\n]+)"(?:[ \t]+#.*|[ \t]*)$/.exec(rawRest);
-    if (!dq || !dq[1].trim()) {
-      throw new Error(`Malformed workflow_dispatch.inputs.ref.default value in ${filePath}`);
-    }
-    const valueStart = defLine.start + valOffset;
-    const valueEnd = valueStart + 1 + dq[1].length + 1;
-    return { value: dq[1].trim(), quote: '"', valueStart, valueEnd };
-  }
-
-  const plain = /^(?![|>\[\]{}'"#!&*?%@`])([^\s]+)(?:[ \t]+#.*|[ \t]*)$/.exec(rawRest);
-  if (!plain || !plain[1].trim()) {
-    throw new Error(`Malformed workflow_dispatch.inputs.ref.default value in ${filePath}`);
-  }
-  const valueStart = defLine.start + valOffset;
-  const valueEnd = valueStart + plain[1].length;
-  return { value: plain[1].trim(), quote: '', valueStart, valueEnd };
-}
-
-/**
- * Read `workflow_dispatch.inputs.ref.default` from `release.yml` text.
- * Throws naming `filePath` when missing, duplicated, or malformed.
- *
- * @param {string} content
- * @param {string} [filePath]
- * @returns {string}
- */
-function readWorkflowDispatchRef(content, filePath = DEFAULT_RELEASE_WORKFLOW_FILE) {
-  return locateWorkflowDispatchRefDefault(content, filePath).value;
-}
-
-/**
- * Update `workflow_dispatch.inputs.ref.default` in `release.yml` text to `refs/tags/v<targetVersion>`,
- * preserving line endings and existing quoting style.
- *
- * @param {string} content
- * @param {string} targetVersion
- * @param {string} [filePath]
- * @returns {{ content: string, oldRef: string, expectedRef: string, changed: boolean }}
- */
-function updateWorkflowDispatchRef(
-  content,
-  targetVersion,
-  filePath = DEFAULT_RELEASE_WORKFLOW_FILE
-) {
-  const located = locateWorkflowDispatchRefDefault(content, filePath);
-  const expectedRef = `refs/tags/v${targetVersion}`;
-  const replacement = `${located.quote}${expectedRef}${located.quote}`;
-  const next =
-    content.slice(0, located.valueStart) + replacement + content.slice(located.valueEnd);
-  return {
-    content: next,
-    oldRef: located.value,
-    expectedRef,
-    changed: next !== content
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Workspace discovery and full sync
-// ---------------------------------------------------------------------------
 
 async function discoverWorkspacePackages(rootDir = DEFAULT_ROOT) {
   const workspacePath = path.join(rootDir, 'pnpm-workspace.yaml');
@@ -854,7 +267,8 @@ async function syncVersions({ rootDir = DEFAULT_ROOT, targetVersion } = {}) {
     }
   }
 
-  // PyPI launcher version (issue #1273): required on every cut.
+  // Keep committed mcp_debugger_launcher/pyproject.toml in sync (issue #1273);
+  // the published wheel version is stamped from the tag in release.yml.
   const pyprojectPath = path.join(rootDir, 'mcp_debugger_launcher', 'pyproject.toml');
   if (!fs.existsSync(pyprojectPath)) {
     const msg = `Missing required release file ${DEFAULT_PYPROJECT_FILE}`;
@@ -875,34 +289,6 @@ async function syncVersions({ rootDir = DEFAULT_ROOT, targetVersion } = {}) {
       }
     } catch (err) {
       const msg = `Error updating ${DEFAULT_PYPROJECT_FILE}: ${err.message}`;
-      console.error(`  ❌ ${msg}`);
-      errors.push(msg);
-    }
-  }
-
-  // Release workflow dispatch default ref (issue #1273): required on every cut.
-  const releaseYmlPath = path.join(rootDir, '.github', 'workflows', 'release.yml');
-  if (!fs.existsSync(releaseYmlPath)) {
-    const msg = `Missing required release file ${DEFAULT_RELEASE_WORKFLOW_FILE}`;
-    console.error(`  ❌ ${msg}`);
-    errors.push(msg);
-  } else {
-    try {
-      const raw = fs.readFileSync(releaseYmlPath, 'utf8');
-      const updated = updateWorkflowDispatchRef(raw, resolvedTarget, DEFAULT_RELEASE_WORKFLOW_FILE);
-      if (updated.changed) {
-        fs.writeFileSync(releaseYmlPath, updated.content);
-        versionChanges.push(
-          `  ✅ ${DEFAULT_RELEASE_WORKFLOW_FILE} (workflow_dispatch ref): ${updated.oldRef} → ${updated.expectedRef}`
-        );
-        updatedCount++;
-      } else {
-        versionChanges.push(
-          `  ⏩ ${DEFAULT_RELEASE_WORKFLOW_FILE} (workflow_dispatch ref): already at ${updated.expectedRef}`
-        );
-      }
-    } catch (err) {
-      const msg = `Error updating ${DEFAULT_RELEASE_WORKFLOW_FILE}: ${err.message}`;
       console.error(`  ❌ ${msg}`);
       errors.push(msg);
     }
@@ -931,8 +317,6 @@ module.exports = {
   discoverWorkspacePackages,
   readPyprojectVersion,
   updatePyprojectVersion,
-  readWorkflowDispatchRef,
-  updateWorkflowDispatchRef,
   syncVersions
 };
 

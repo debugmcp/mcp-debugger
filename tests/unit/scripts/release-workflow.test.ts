@@ -104,3 +104,64 @@ describe('release.yml prerelease predicate (issue #1055)', () => {
     expect(yml).not.toMatch(/"\$\{PRERELEASE\}" == "true"/);
   });
 });
+
+describe('release.yml dispatch ref input and tag guard (issue #1273)', () => {
+  it('declares workflow_dispatch.inputs.ref with no default and required: false', () => {
+    const refBlock =
+      /workflow_dispatch:\n\s+inputs:\n\s+ref:\n((?:\s{8}[^\n]+\n)+)/.exec(yml)?.[1] ?? '';
+    expect(refBlock).not.toBe('');
+    expect(refBlock).not.toMatch(/^\s*default:/m);
+    expect(refBlock).toMatch(/^\s*required:\s*false\s*$/m);
+    expect(refBlock).toContain('refs/tags/vX.Y.Z');
+    expect(refBlock).toContain('gh workflow run release.yml --ref vX.Y.Z');
+  });
+
+  it('runs check-release-ref.mjs as the first step after Checkout code in build-and-test', () => {
+    const build = job('build-and-test');
+    const stepNames = [...build.matchAll(/^    - name: (.+)$/gm)].map((m) => m[1].trim());
+    expect(stepNames[0]).toBe('Checkout code');
+    expect(stepNames[1]).toMatch(/release ref/i);
+
+    const firstTwoSteps = build.slice(0, build.indexOf(`    - name: ${stepNames[2]}`));
+    expect(firstTwoSteps).toContain('RELEASE_REF: ${{ github.event.inputs.ref || github.ref }}');
+    expect(firstTwoSteps).toContain('node scripts/check-release-ref.mjs "$RELEASE_REF"');
+  });
+
+  it('every publishing and release-creating job depends on build-and-test without always() or failure()', () => {
+    const jobsSection = yml.slice(yml.indexOf('\njobs:\n'));
+    const allJobNames = [...jobsSection.matchAll(/^  ([a-z-]+):\n/gm)].map((m) => m[1]);
+    expect(allJobNames[0]).toBe('build-and-test');
+
+    const parseNeeds = (jobBody: string): string[] => {
+      const list = /^\s{4}needs:\s*\[([^\]]+)\]/m.exec(jobBody);
+      if (list) return list[1].split(',').map((s) => s.trim()).filter(Boolean);
+      const single = /^\s{4}needs:\s*([a-z-]+)\s*$/m.exec(jobBody);
+      return single ? [single[1]] : [];
+    };
+
+    const needsByJob = new Map<string, string[]>();
+    for (const name of allJobNames) {
+      const body = job(name);
+      needsByJob.set(name, parseNeeds(body));
+      if (name !== 'build-and-test') {
+        expect(body, `${name} must not bypass failed upstream jobs`).not.toMatch(
+          /^\s{4}if:.*\b(always|failure)\s*\(/m
+        );
+      }
+    }
+
+    const dependsOnBuildAndTest = (name: string, seen = new Set<string>()): boolean => {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      const deps = needsByJob.get(name) ?? [];
+      return deps.includes('build-and-test') || deps.some((d) => dependsOnBuildAndTest(d, seen));
+    };
+
+    for (const name of allJobNames.slice(1)) {
+      expect(
+        dependsOnBuildAndTest(name),
+        `job ${name} must depend directly or transitively on build-and-test`
+      ).toBe(true);
+    }
+  });
+});
