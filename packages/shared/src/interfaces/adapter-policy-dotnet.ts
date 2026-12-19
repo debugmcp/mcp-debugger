@@ -39,6 +39,7 @@ import type { AdapterPolicy, AdapterSpecificState, CommandHandling, GeneratedFil
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
+import { resolveCommand } from '../utils/tool-lookup.js';
 
 /** The sources netcoredbg binds through the launched DLL's Portable PDB (issue #950). */
 const DOTNET_SOURCE_EXTENSIONS: ReadonlySet<string> = new Set(['.cs', '.fs', '.vb']);
@@ -273,7 +274,7 @@ export const DotnetAdapterPolicy = {
     const { spawn } = await import('child_process');
 
     return new Promise((resolve) => {
-      const child = spawn(netcoredbgCmd, ['--version'], {
+      const child = spawn(resolveCommand(netcoredbgCmd), ['--version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });

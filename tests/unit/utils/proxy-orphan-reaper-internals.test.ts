@@ -31,6 +31,7 @@ import {
   listWindowsProxies,
 } from '../../../src/utils/proxy-orphan-reaper.js';
 import { PROC_SCAN_CONCURRENCY } from '../../../src/utils/proc-scan-concurrency.js';
+import { commandNamed } from '../../test-utils/helpers/command-name.js';
 
 const mockExecFile = execFile as unknown as Mock<
   (
@@ -277,7 +278,7 @@ describe('killWindows', () => {
     respondWith({ stdout: 'SUCCESS' });
     expect(await killWindows(9001)).toBe(true);
     const [cmd, args] = mockExecFile.mock.calls[0];
-    expect(cmd).toBe('taskkill');
+    expect(cmd).toEqual(commandNamed('taskkill'));
     expect(args).toEqual(['/PID', '9001', '/T', '/F']);
   });
 

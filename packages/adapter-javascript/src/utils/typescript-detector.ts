@@ -8,7 +8,7 @@
  * @since 0.1.0
  */
 import * as path from 'path';
-import { FileSystem, NodeFileSystem } from '@debugmcp/shared';
+import { FileSystem, NodeFileSystem, whyNotOwnDirectory } from '@debugmcp/shared';
 import { whichInPath, isWindows } from './executable-resolver.js';
 
 export type TsRunnerDetection = { tsx?: string; tsNode?: string };
@@ -43,13 +43,26 @@ function toAbs(p: string): string {
 export function detectBinary(
   name: 'tsx' | 'ts-node',
   cwd: string,
-  fileSystem: FileSystem = defaultFileSystem
+  fileSystem: FileSystem = defaultFileSystem,
+  // The runner is run. A node_modules next to the program is used only when it is this
+  // account's own: the program may sit in a directory everyone can write to, where another
+  // account could have put a node_modules first. A test double's file system has no owners.
+  isOwnDirectory: (dir: string) => boolean = fileSystem instanceof NodeFileSystem
+    ? (dir) => whyNotOwnDirectory(dir, { onTheWay: true }) === undefined
+    : () => true
 ): string | undefined {
   const candidates = isWindows() ? [`${name}.cmd`, `${name}.exe`, `${name}`] : [name];
 
   // Local-first: <cwd>/node_modules/.bin/<candidate>
   const localBinDir = path.join(cwd, 'node_modules', '.bin');
-  for (const n of candidates) {
+  const localIsOurs = (() => {
+    try {
+      return isOwnDirectory(path.join(cwd, 'node_modules')) && isOwnDirectory(localBinDir);
+    } catch {
+      return false;
+    }
+  })();
+  for (const n of localIsOurs ? candidates : []) {
     const localPath = path.join(localBinDir, n);
     try {
       if (fileSystem.existsSync(localPath)) {

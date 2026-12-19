@@ -8,9 +8,11 @@
  * users prebuild those and pass the executable.
  */
 import { spawn } from 'child_process';
+import { resolveCommand } from '@debugmcp/shared';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { runVersionProbe, sanitizeStderrTail } from '@debugmcp/shared';
+import { createHash } from 'crypto';
+import { ensureOwnDirectoryChain, privateStatePath, runVersionProbe, sanitizeStderrTail, stemForDerivedName, whyNotOwnFile, type OwnershipOptions } from '@debugmcp/shared';
 
 export type SourceDialect = 'c' | 'cpp';
 
@@ -46,6 +48,8 @@ interface ArtifactFileSystem {
   readdir(directoryPath: string): Promise<string[]>;
   rename(oldPath: string, newPath: string): Promise<unknown>;
   stat(filePath: string): Promise<{ mtimeMs: number }>;
+  /** Optional in a test double; the real one says whether a file is this account's own plain file that nobody else can change. */
+  isOwnFile?(filePath: string): boolean;
   unlink(filePath: string): Promise<unknown>;
 }
 
@@ -54,6 +58,7 @@ const artifactFileSystem: ArtifactFileSystem = {
   readdir: (directoryPath) => fs.readdir(directoryPath),
   rename: (oldPath, newPath) => fs.rename(oldPath, newPath),
   stat: (filePath) => fs.stat(filePath),
+  isOwnFile: (filePath) => whyNotOwnFile(filePath) === undefined,
   unlink: (filePath) => fs.unlink(filePath)
 };
 
@@ -137,9 +142,40 @@ async function captureVersionLine(command: string): Promise<string | null> {
  */
 export function getDefaultOutputPath(sourcePath: string, platform: NodeJS.Platform = process.platform): string {
   const dir = path.dirname(sourcePath);
-  const base = path.basename(sourcePath, path.extname(sourcePath));
+  const base = stemForDerivedName(sourcePath);
   const ext = platform === 'win32' ? '.exe' : '';
   return path.join(dir, '.debug-mcp', `${base}${ext}`);
+}
+
+export interface ChooseOutputOptions {
+  logger?: CompileLogger;
+  /** Test seams: whose directories count as this account's, and where the state directory is. */
+  ownership?: OwnershipOptions;
+  statePath?: (...segments: string[]) => string;
+}
+
+/**
+ * Where a single-source build goes, with its directory created.
+ *
+ * `getDefaultOutputPath` when `.debug-mcp` next to the source is this account's own
+ * directory. A compiled program is reused and run from there, and the source may sit in
+ * a directory every account can write to (a scratch file in /tmp), where whoever creates
+ * `.debug-mcp` first owns it. So a `.debug-mcp` that is a link, that another account
+ * owns or that everyone can write into is not used, and neither is one that cannot be
+ * created (a read-only source directory): the build then goes to this account's state
+ * directory, one folder per source directory.
+ */
+export function chooseOutputPath(sourcePath: string, platform: NodeJS.Platform = process.platform, options: ChooseOutputOptions = {}): string {
+  const sourceDir = path.dirname(sourcePath);
+  const beside = getDefaultOutputPath(sourcePath, platform);
+  const chain = ensureOwnDirectoryChain(sourceDir, ['.debug-mcp'], options.ownership);
+  if ('dir' in chain) {
+    return beside;
+  }
+  const digest = createHash('sha256').update(path.resolve(sourceDir)).digest('hex').slice(0, 12);
+  const fallback = path.join((options.statePath ?? privateStatePath)('cpp', digest), path.basename(beside));
+  options.logger?.warn?.(`[compile-utils] ${chain.refused}; building ${sourcePath} into ${path.dirname(fallback)} instead`);
+  return fallback;
 }
 
 /**
@@ -184,6 +220,11 @@ async function findNewestCompiledOutput(
   const existing: Array<{ filePath: string; mtimeMs: number }> = [];
   for (const filePath of candidates) {
     try {
+      // Only this account's own plain file is a build of ours: a link, a directory, or a
+      // file someone else owns or could change in place is not run.
+      if (fileSystem.isOwnFile && !fileSystem.isOwnFile(filePath)) {
+        continue;
+      }
       existing.push({ filePath, mtimeMs: (await fileSystem.stat(filePath)).mtimeMs });
     } catch {
       // The candidate disappeared between readdir and stat.
@@ -352,9 +393,15 @@ async function buildRecordMatches(
 }
 
 async function writeBuildRecord(outputPath: string, record: BuildRecord, logger?: CompileLogger): Promise<void> {
+  const target = buildRecordPath(outputPath);
+  // A short name of its own: the record's name plus a suffix can be too long for the file system.
+  const temporary = path.join(path.dirname(target), `.${process.pid}-${++managedArtifactSequence}.record.tmp`);
   try {
-    await fs.writeFile(buildRecordPath(outputPath), JSON.stringify(record, null, 2));
+    // Renamed into place, so a link at the record's name is replaced and not written through.
+    await fs.writeFile(temporary, JSON.stringify(record, null, 2), { flag: 'wx' });
+    await fs.rename(temporary, target);
   } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
     // A record that cannot be written costs one rebuild next time, nothing more.
     logger?.warn?.(
       `[compile-utils] Could not write the build record for ${outputPath}: ${error instanceof Error ? error.message : String(error)}`
@@ -528,7 +575,7 @@ export async function compileSourceFile(options: CompileOptions): Promise<Compil
   const compilerVersion = found?.version ?? undefined;
 
   return new Promise((resolve) => {
-    const child = spawn(compiler, args, {
+    const child = spawn(resolveCommand(compiler), args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });

@@ -17,7 +17,7 @@
 import type { CobolDataItem } from '../manifest/schema.js';
 import { EngineTimeoutError, type EngineRequester } from './engine-client.js';
 import type { ShimLogger } from './logger.js';
-import type { ProgramEntry } from './manifest-registry.js';
+import { isByteOffset, isStorageSymbol, type ProgramEntry } from './manifest-registry.js';
 import type { SessionState } from './session-state.js';
 
 export const MAX_RECORD_READ_BYTES = 1 << 20;
@@ -31,9 +31,17 @@ interface ReadMemoryBody {
   unreadableBytes?: number;
 }
 
-/** The C expression whose value is the record's address; `&b_N` for special registers (a scalar, not an array). */
-export function addressExpression(root: CobolDataItem): string {
-  const { symbol, kind } = root.storage;
+/**
+ * The C expression whose value is the record's address; `&b_N` for special registers (a
+ * scalar, not an array). Undefined when the symbol or the offset does not have the shape the
+ * builder writes: text from a symbol file never reaches the engine in any other shape.
+ */
+export function addressExpression(root: CobolDataItem): string | undefined {
+  const symbol: unknown = root.storage?.symbol;
+  const kind = root.storage?.kind;
+  if (!isStorageSymbol(symbol) || !isByteOffset(root.offset)) {
+    return undefined;
+  }
   const offset = root.offset > 0 ? ` + ${root.offset}` : '';
   if (kind === 'register') {
     // `&b_N + 24` would scale by sizeof(b_N); add after the integer cast instead.
@@ -181,6 +189,9 @@ export class MemoryReader {
 
   private async evaluateAddress(frameId: number, root: CobolDataItem): Promise<AddressResult> {
     const expression = addressExpression(root);
+    if (expression === undefined) {
+      return { ok: false, error: `the symbol file gives ${root.name} a storage symbol or offset that cannot be used` };
+    }
     let response;
     try {
       response = await this.engine.request('evaluate', { expression, frameId, context: 'variables' });

@@ -15,6 +15,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { discoveryDirectories, type DiscoveryOptions } from '../utils/discovery-walk.js';
 
 export const JS_NODE_INTERNALS_SKIP = '<node_internals>/**';
 export const JS_NODE_MODULES_SKIP = '**/node_modules/**';
@@ -79,16 +80,17 @@ const nonEmptyString = (value: unknown): value is string => typeof value === 'st
  * (launch cwd). Walk with the host's ordinary path handling, without resolving
  * symlinks or interpreting paths for a different OS.
  */
-export function jsRunnerProjectRoot(program: unknown): string | undefined {
+export function jsRunnerProjectRoot(program: unknown, options: DiscoveryOptions = {}): string | undefined {
   if (!nonEmptyString(program)) return undefined;
+  // The answer is the directory that HOLDS a node_modules, so it has to be one the walk was
+  // allowed into: a node_modules lying directly in a shared drop has no project root.
   let root: string | undefined;
-  let dir = path.dirname(program);
-  for (;;) {
-    const parent = path.dirname(dir);
-    if (path.basename(dir) === 'node_modules') root = parent;
-    if (parent === dir) return root;
-    dir = parent;
+  let below: string | undefined;
+  for (const dir of discoveryDirectories(path.dirname(program), options)) {
+    if (below !== undefined && path.basename(below) === 'node_modules') root = dir;
+    below = dir;
   }
+  return root;
 }
 
 /** Whether a launch program is TypeScript (`.ts`/`.tsx`/`.mts`/`.cts`), i.e. run through a transpiler. */
@@ -121,17 +123,14 @@ export function resolveJsLaunchWorkspaceFolder(
   }
   const fileExists = options.fileExists ?? fs.existsSync;
   const programDir = path.dirname(cfg.program);
-  let dir = programDir;
-  for (;;) {
+  // Up to the filesystem root, or as far as other accounts cannot have put a package.json
+  // (utils/discovery-walk.ts).
+  for (const dir of discoveryDirectories(programDir)) {
     if (fileExists(path.join(dir, 'package.json'))) {
       return dir;
     }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      return programDir;
-    }
-    dir = parent;
   }
+  return programDir;
 }
 
 /**

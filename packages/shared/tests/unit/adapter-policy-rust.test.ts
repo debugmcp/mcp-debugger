@@ -471,7 +471,8 @@ describe('RustAdapterPolicy', () => {
     // executablePath still selects the vendored adapter, and scriptPath is
     // never consulted.
     const basePayload: AdapterSpawnPayload = {
-      executablePath: '',
+      // The CodeLLDB the adapter resolved; the policy guesses none.
+      executablePath: '/opt/codelldb/adapter/codelldb',
       scriptPath: '',
       adapterHost: '127.0.0.1',
       adapterPort: 9000,
@@ -503,12 +504,13 @@ describe('RustAdapterPolicy', () => {
     });
 
     it('builds vendored codelldb command per platform', () => {
+      const resolved = 'C:\\pkg\\vendor\\codelldb\\win32-x64\\adapter\\codelldb.exe';
       const config = asSpawn(
-        RustAdapterPolicy.getAdapterSpawnConfig(basePayload, 'win32', 'x64')
+        RustAdapterPolicy.getAdapterSpawnConfig({ ...basePayload, executablePath: resolved }, 'win32', 'x64')
       );
 
-      const normalizedCommand = config.command.replace(/\\/g, '/');
-      expect(normalizedCommand).toMatch(/vendor\/codelldb\/win32-x64\/adapter\/codelldb\.exe$/);
+      expect(config.command).toBe(resolved);
+      expect(() => RustAdapterPolicy.getAdapterSpawnConfig({ ...basePayload, executablePath: '' }, 'win32', 'x64')).toThrow(/CodeLLDB executable path was not resolved/);
       expect(config.args).toEqual(['--port', '9000']);
       expect(config.env?.LLDB_USE_NATIVE_PDB_READER).toBe('1');
     });

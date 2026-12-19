@@ -27,11 +27,9 @@
  */
 import { spawn, spawnSync } from 'child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import which from 'which';
-import { runVersionProbe } from '@debugmcp/shared';
+import { insidePackage, isBareCommandName, knownDir, privateStatePath, resolveCommand, runVersionProbe, unusedInstallHint, whichOnPath as which } from '@debugmcp/shared';
 
 interface Logger {
   error: (message: string) => void;
@@ -103,8 +101,9 @@ export async function findNetcoredbgExecutable(
     logger.debug?.(`[Dotnet Detection] NETCOREDBG_PATH set but not found: ${envPath}`);
   }
 
-  // 3. User-specified path
-  if (preferredPath && fs.existsSync(preferredPath)) {
+  // 3. User-specified path. A bare name is not a path: testing it would ask about the
+  // working directory (PATH is searched in the next step).
+  if (preferredPath && !isBareCommandName(preferredPath) && fs.existsSync(preferredPath)) {
     if (targetArch === 'x86') {
       const arch = getExeArchitecture(preferredPath);
       if (arch === 'x86') {
@@ -152,8 +151,9 @@ export async function findNetcoredbgExecutable(
     return findNetcoredbgExecutable(preferredPath, logger);
   }
 
+  const unused = unusedInstallHint('netcoredbg', { variable: 'NETCOREDBG_PATH' });
   throw new CommandNotFoundError(
-    'netcoredbg not found. Set NETCOREDBG_PATH environment variable or add netcoredbg to PATH.'
+    'netcoredbg not found. Set NETCOREDBG_PATH environment variable or add netcoredbg to PATH.' + (unused ? ` ${unused}` : '')
   );
 }
 
@@ -162,22 +162,22 @@ export async function findNetcoredbgExecutable(
  */
 function getNetcoredbgSearchPaths(targetArch?: 'x86' | 'x64'): string[] {
   const paths: string[] = [];
-  const home = process.env.HOME || process.env.USERPROFILE || '';
+  // A location under the home directory counts only when that is an absolute path, and no
+  // folder at the root of a drive is searched: see tool-lookup.ts in the shared package.
+  const home = process.env.HOME || process.env.USERPROFILE;
 
   if (process.platform === 'win32') {
     // When targeting x86, prioritize x86 build directories
     if (targetArch === 'x86') {
       paths.push(
-        path.join(home, 'documents', 'github', 'netcoredbg', 'bin-x86', 'netcoredbg.exe'),
-        'C:\\netcoredbg-x86\\netcoredbg.exe',
-        path.join(home, 'netcoredbg-x86', 'netcoredbg.exe'),
+        ...knownDir(home, 'documents', 'github', 'netcoredbg', 'bin-x86', 'netcoredbg.exe'),
+        ...knownDir(home, 'netcoredbg-x86', 'netcoredbg.exe'),
         'C:\\Program Files (x86)\\netcoredbg\\netcoredbg.exe'
       );
     }
     paths.push(
-      path.join(home, 'documents', 'github', 'netcoredbg', 'bin', 'netcoredbg.exe'),
-      'C:\\netcoredbg\\netcoredbg.exe',
-      path.join(home, 'netcoredbg', 'netcoredbg.exe'),
+      ...knownDir(home, 'documents', 'github', 'netcoredbg', 'bin', 'netcoredbg.exe'),
+      ...knownDir(home, 'netcoredbg', 'netcoredbg.exe'),
       'C:\\Program Files\\netcoredbg\\netcoredbg.exe'
     );
   } else {
@@ -185,7 +185,7 @@ function getNetcoredbgSearchPaths(targetArch?: 'x86' | 'x64'): string[] {
       '/usr/local/bin/netcoredbg',
       '/usr/bin/netcoredbg',
       '/opt/netcoredbg/netcoredbg',
-      path.join(home, 'netcoredbg', 'netcoredbg')
+      ...knownDir(home, 'netcoredbg', 'netcoredbg')
     );
   }
 
@@ -265,7 +265,7 @@ export async function listDotnetProcesses(
   }
 
   return new Promise((resolve) => {
-    const child = spawn('tasklist', ['/FO', 'CSV', '/NH'], {
+    const child = spawn(resolveCommand('tasklist'), ['/FO', 'CSV', '/NH'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
@@ -326,7 +326,7 @@ export function getProcessExecutablePath(pid: number | string, platform: NodeJS.
 
   try {
     const result = spawnSync(
-      'wmic',
+      resolveCommand('wmic'),
       ['process', 'where', `ProcessId=${pid}`, 'get', 'ExecutablePath', '/VALUE'],
       { timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
     );
@@ -440,7 +440,9 @@ export function isPortablePdb(pdbPath: string): boolean {
  * Priority:
  * 1. PDB2PDB_PATH environment variable
  * 2. Bundled with this package at tools/pdb2pdb/Pdb2Pdb.exe
- * 3. Fallback at /tmp/pdb2pdb-tool/Pdb2Pdb.exe
+ *
+ * Nowhere else: the converter is an executable, and it is run only from a
+ * place the user configured or this package shipped.
  *
  * @returns Absolute path to Pdb2Pdb.exe, or null if not found
  */
@@ -453,16 +455,11 @@ export function findPdb2PdbExecutable(): string | null {
   }
 
   // 2. Bundled with this package
-  const thisFile = fileURLToPath(import.meta.url);
-  const bundled = path.resolve(path.dirname(thisFile), '..', '..', 'tools', 'pdb2pdb', 'Pdb2Pdb.exe');
-  if (fs.existsSync(bundled)) {
+  // Inside the package this code runs from, never above it.
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const [bundled] = insidePackage(here, [path.resolve(here, '..', '..', 'tools', 'pdb2pdb', 'Pdb2Pdb.exe')]);
+  if (bundled && fs.existsSync(bundled)) {
     return bundled;
-  }
-
-  // 3. Fallback temp location
-  const fallback = '/tmp/pdb2pdb-tool/Pdb2Pdb.exe';
-  if (fs.existsSync(fallback)) {
-    return fallback;
   }
 
   return null;
@@ -479,7 +476,8 @@ export function findPdb2PdbExecutable(): string | null {
  * @returns Temp directory containing converted PDBs, or null if no conversions were made
  */
 export function convertPdbsToTemp(sourceDirs: string[], pdb2pdbPath: string): string | null {
-  const tempDir = path.join(os.tmpdir(), `mcp-debugger-pdbs-${Date.now()}`);
+  // Made on first use, with a random name inside this account's state directory.
+  let tempDir: string | undefined;
   let converted = 0;
 
   for (const dir of sourceDirs) {
@@ -512,10 +510,7 @@ export function convertPdbsToTemp(sourceDirs: string[], pdb2pdbPath: string): st
         continue;
       }
 
-      // Ensure temp dir exists
-      if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true });
-      }
+      tempDir ??= fs.mkdtempSync(path.join(privateStatePath('pdbs'), 'mcp-debugger-pdbs-'));
 
       // Copy both DLL and PDB to temp
       try {
@@ -526,7 +521,7 @@ export function convertPdbsToTemp(sourceDirs: string[], pdb2pdbPath: string): st
       }
 
       // Convert: Pdb2Pdb.exe <dll> -- auto-finds the adjacent PDB
-      const result = spawnSync(pdb2pdbPath, [path.join(tempDir, dllFile)], {
+      const result = spawnSync(resolveCommand(pdb2pdbPath), [path.join(tempDir, dllFile)], {
         timeout: 30000,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
@@ -548,5 +543,5 @@ export function convertPdbsToTemp(sourceDirs: string[], pdb2pdbPath: string): st
     }
   }
 
-  return converted > 0 ? tempDir : null;
+  return converted > 0 && tempDir ? tempDir : null;
 }

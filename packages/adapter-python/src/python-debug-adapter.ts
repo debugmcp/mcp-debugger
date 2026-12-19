@@ -34,7 +34,8 @@ import {
 } from '@debugmcp/shared';
 import { DebugLanguage, PythonAdapterPolicy, launchTargetKeysOf, namesLaunchTarget } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
-import { sanitizeStderrTail } from '@debugmcp/shared';
+import { isSharedDrop, knownDir, pathDirectories, resolveCommand, sanitizeStderrTail } from '@debugmcp/shared';
+import { directoryAbovePackage } from './utils/package-root.js';
 import { findPythonExecutable, getPythonVersion } from './utils/python-utils.js';
 import { expandPytestLaunch, PYTHON_TEST_RUNNERS } from './test-runners.js';
 
@@ -373,14 +374,8 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
     
     // Add common Python installation paths
     if (process.platform === 'win32') {
+      // Under Program Files and the user's own profile; not the old `C:\PythonNN` at the root of the drive.
       paths.push(
-        'C:\\Python313',
-        'C:\\Python312',
-        'C:\\Python311',
-        'C:\\Python310',
-        'C:\\Python39',
-        'C:\\Python38',
-        'C:\\Python37',
         'C:\\Program Files\\Python313',
         'C:\\Program Files\\Python312',
         'C:\\Program Files\\Python311',
@@ -388,13 +383,13 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
         'C:\\Program Files\\Python39',
         'C:\\Program Files\\Python38',
         'C:\\Program Files\\Python37',
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python313`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python312`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python311`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python310`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python39`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python38`,
-        `${process.env.LOCALAPPDATA}\\Programs\\Python\\Python37`
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python313'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python312'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python311'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python310'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python39'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python38'),
+        ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Python', 'Python37')
       );
     } else if (process.platform === 'darwin') {
       paths.push(
@@ -411,9 +406,8 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
     }
     
     // Add PATH directories
-    if (process.env.PATH) {
-      paths.push(...process.env.PATH.split(path.delimiter));
-    }
+    // PATH's absolute entries: a relative or empty one is the working directory.
+    paths.push(...pathDirectories());
     
     return paths;
   }
@@ -524,13 +518,27 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
     // with "No module named modpkg". Default to the directory above the
     // top-most package the stand-in file is in; a caller's cwd wins.
     if (withoutProgram.cwd === undefined && typeof standIn === 'string' && standIn.length > 0) {
-      const cwd = this.directoryAbovePackage(path.dirname(standIn));
-      withoutProgram.cwd = cwd;
-      this.launchDiagnostics.push({
-        key: 'cwd',
-        scope: 'launch',
-        message: `cwd: ${cwd} — the directory above the top-most package containing scriptPath, where python -m resolves the module from; pass cwd to run from elsewhere`
-      });
+      const standInDir = path.dirname(standIn);
+      const cwd = directoryAbovePackage(standInDir, (file) => this.dependencies.fileSystem.existsSync(file));
+      if (cwd !== undefined) {
+        withoutProgram.cwd = cwd;
+        this.launchDiagnostics.push({
+          key: 'cwd',
+          scope: 'launch',
+          message: `cwd: ${cwd} — the directory above the top-most package containing scriptPath, where python -m resolves the module from; pass cwd to run from elsewhere`
+        });
+      } else {
+        // The directory above the package is one other accounts can add files to, and
+        // python -m puts the working directory first on its module path. Left unset, the
+        // launch would run wherever the debug adapter was started, so the script's own
+        // directory is named: the import then fails by name instead of reading that place.
+        withoutProgram.cwd = standInDir;
+        this.launchDiagnostics.push({
+          key: 'cwd',
+          scope: 'launch',
+          message: `cwd: not set to the directory above the top-most package containing scriptPath, because other accounts can add files to that directory and python -m imports from the working directory first; the launch runs from scriptPath's own directory, ${standInDir}${isSharedDrop(standInDir) ? ', which other accounts can add files to as well' : ''}. Pass cwd to choose where it runs`
+        });
+      }
     }
     return withoutProgram as LanguageSpecificLaunchConfig;
   }
@@ -583,26 +591,6 @@ export class PythonDebugAdapter extends EventEmitter implements IDebugAdapter {
       scope: 'launch',
       message: `testRunner: ${runner} → python -m pytest ${expansion.args.join(' ')} (cwd ${expansion.cwd}: ${expansion.cwdReason})`
     });
-  }
-
-  /**
-   * Walk up while the directory is a package (holds an `__init__.py`): a
-   * package's module resolves from the directory above its top-most package.
-   * A file outside any package stays in its own directory.
-   */
-  private directoryAbovePackage(dir: string): string {
-    let current = dir;
-    for (let depth = 0; depth < 64; depth++) {
-      if (!this.dependencies.fileSystem.existsSync(path.join(current, '__init__.py'))) {
-        return current;
-      }
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return current;
-      }
-      current = parent;
-    }
-    return current;
   }
 
   consumeLaunchConfigDiagnostics(): readonly LaunchConfigDiagnostic[] {
@@ -967,7 +955,7 @@ You can also specify the Python path explicitly in your debug configuration.`;
     }
     
     return new Promise((resolve) => {
-      const child = spawn(pythonPath, ['-c', 'import debugpy; print(debugpy.__version__)'], {
+      const child = spawn(resolveCommand(pythonPath), ['-c', 'import debugpy; print(debugpy.__version__)'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
       });
@@ -996,7 +984,7 @@ You can also specify the Python path explicitly in your debug configuration.`;
    */
   private async detectVirtualEnv(pythonPath: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const child = spawn(pythonPath, ['-c', 'import sys; print(hasattr(sys, "real_prefix") or (hasattr(sys, "base_prefix") and sys.base_prefix != sys.prefix))'], {
+      const child = spawn(resolveCommand(pythonPath), ['-c', 'import sys; print(hasattr(sys, "real_prefix") or (hasattr(sys, "base_prefix") and sys.base_prefix != sys.prefix))'], {
         stdio: ['ignore', 'pipe', 'ignore'],
         windowsHide: true
       });

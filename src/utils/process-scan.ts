@@ -10,6 +10,7 @@
  * two filtered ones.
  */
 import { execFile } from 'node:child_process';
+import { resolveCommand } from '@debugmcp/shared';
 import { promisify } from 'node:util';
 import * as fs from 'node:fs/promises';
 import { forEachBounded } from './bounded-concurrency.js';
@@ -80,7 +81,7 @@ export async function scanDarwin({ timeoutMs = LIST_TIMEOUT_MS }: { timeoutMs?: 
   // -ww disables column truncation; otherwise long cmdlines lose the marker
   // args the reapers depend on. -A lists all users' processes (matchers
   // filter by owner_pid liveness anyway).
-  const { stdout } = await execFileAsync('ps', ['-ww', '-A', '-o', 'pid=,command='], {
+  const { stdout } = await execFileAsync(resolveCommand('ps'), ['-ww', '-A', '-o', 'pid=,command='], {
     windowsHide: true,
     timeout: timeoutMs,
     maxBuffer: LIST_MAX_BUFFER,
@@ -111,7 +112,7 @@ export async function scanWindows(
     const ps = `Get-CimInstance Win32_Process -Filter "Name='${name}'" | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
     let stdout: string;
     try {
-      const r = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', ps], {
+      const r = await execFileAsync(resolveCommand('powershell.exe'), ['-NoProfile', '-Command', ps], {
         timeout: timeoutMs,
         maxBuffer: LIST_MAX_BUFFER,
         windowsHide: true,

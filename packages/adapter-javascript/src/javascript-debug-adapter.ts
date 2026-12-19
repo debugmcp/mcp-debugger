@@ -4,7 +4,6 @@
  * @since 0.1.0
  */
 import { EventEmitter } from 'events';
-import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { fileURLToPath } from 'url';
@@ -38,7 +37,7 @@ import {
   isJsTranspiledProgram,
   jsRunnerProjectRoot
 } from '@debugmcp/shared';
-import { DebugLanguage } from '@debugmcp/shared';
+import { DebugLanguage, containerPath, insidePackage, privateStatePath } from '@debugmcp/shared';
 import type { AdapterDependencies, AttachFootprint } from '@debugmcp/shared';
 import { findNode } from './utils/executable-resolver.js';
 import { detectBinary } from './utils/typescript-detector.js';
@@ -870,14 +869,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
 
   /** Where js-debug may keep its breakpoint-predictor cache; undefined when it cannot be created. */
   private predictorCacheDirectory(): string | undefined {
-    const fileSystem = this.dependencies.fileSystem;
-    if (!fileSystem?.ensureDirSync) {
-      return undefined;
-    }
-    const dir = path.join(os.tmpdir(), 'debug-mcp-server', 'js-debug-predictor');
     try {
-      fileSystem.ensureDirSync(dir);
-      return dir;
+      // js-debug reads this cache back, so it lives where only this account can write.
+      return privateStatePath('js-debug-predictor');
     } catch {
       return undefined;
     }
@@ -916,13 +910,17 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
     const __filename = fileURLToPath(import.meta.url);
     const __dirname = path.dirname(__filename);
     const candidates = [
-      path.resolve(__dirname, '../assets/exitcode-shim.cjs'),
-      path.resolve(__dirname, '../../assets/exitcode-shim.cjs'),
-      // In bundled npx distribution
-      path.resolve(__dirname, 'assets/exitcode-shim.cjs'),
-      // In container builds
-      '/app/packages/adapter-javascript/assets/exitcode-shim.cjs',
-      '/app/node_modules/@debugmcp/adapter-javascript/assets/exitcode-shim.cjs'
+      // Inside the package this code runs from, never above it: the file is preloaded into
+      // the debugged program.
+      ...insidePackage(__dirname, [
+        path.resolve(__dirname, '../assets/exitcode-shim.cjs'),
+        path.resolve(__dirname, '../../assets/exitcode-shim.cjs'),
+        // In bundled npx distribution
+        path.resolve(__dirname, 'assets/exitcode-shim.cjs'),
+      ]),
+      // In container builds (not on Windows, where /app is a folder at the root of a drive)
+      ...containerPath('/app/packages/adapter-javascript/assets/exitcode-shim.cjs'),
+      ...containerPath('/app/node_modules/@debugmcp/adapter-javascript/assets/exitcode-shim.cjs')
     ];
 
     let shimPath: string | undefined;
@@ -941,7 +939,16 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       return;
     }
 
-    env.MCP_DEBUGGER_EXITCODE_FILE = path.join(os.tmpdir(), `mcp-exitcode-${randomUUID()}.txt`);
+    let exitCodeDir: string;
+    try {
+      exitCodeDir = privateStatePath();
+    } catch (error) {
+      const message = `exit codes will not be captured: no private state directory (${error instanceof Error ? error.message : String(error)})`;
+      this.dependencies.logger?.warn?.(`[JavascriptDebugAdapter] ${message}`);
+      this.launchConfigDiagnostics.push({ key: 'exitcode-shim.cjs', scope: 'launch', message });
+      return;
+    }
+    env.MCP_DEBUGGER_EXITCODE_FILE = path.join(exitCodeDir, `mcp-exitcode-${randomUUID()}.txt`);
     // Double quotes survive NODE_OPTIONS parsing for paths with spaces;
     // forward slashes sidestep backslash-escape ambiguity on Windows
     const requireArg = `--require "${shimPath.replace(/\\/g, '/')}"`;

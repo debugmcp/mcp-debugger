@@ -7,14 +7,11 @@ vi.mock('child_process', async () => {
   return { ...actual, spawn: vi.fn(), spawnSync: vi.fn() };
 });
 
-// Mock which library
-vi.mock('which', () => ({
-  default: vi.fn()
-}));
 
 // Mock fs — source uses `import fs from 'node:fs'` (default import)
-const { existsSyncMock, readdirSyncMock, openSyncMock, readSyncMock, closeSyncMock, mkdirSyncMock, copyFileSyncMock, renameSyncMock } = vi.hoisted(() => ({
+const { existsSyncMock, readdirSyncMock, openSyncMock, readSyncMock, closeSyncMock, mkdirSyncMock, mkdtempSyncMock, copyFileSyncMock, renameSyncMock } = vi.hoisted(() => ({
   existsSyncMock: vi.fn(),
+  mkdtempSyncMock: vi.fn(),
   readdirSyncMock: vi.fn(),
   openSyncMock: vi.fn(),
   readSyncMock: vi.fn(),
@@ -38,6 +35,7 @@ vi.mock('node:fs', async (importOriginal) => {
       readSync: readSyncMock,
       closeSync: closeSyncMock,
       mkdirSync: mkdirSyncMock,
+      mkdtempSync: mkdtempSyncMock,
       copyFileSync: copyFileSyncMock,
       renameSync: renameSyncMock
     },
@@ -47,13 +45,25 @@ vi.mock('node:fs', async (importOriginal) => {
     readSync: readSyncMock,
     closeSync: closeSyncMock,
     mkdirSync: mkdirSyncMock,
+    mkdtempSync: mkdtempSyncMock,
     copyFileSync: copyFileSyncMock,
     renameSync: renameSyncMock
   };
 });
 
+// The conversion folder is made inside this account's state directory, which the shared package
+// decides over the real file system; here it is a fixed path.
+const PDB_STATE_DIR = '/state/pdbs';
+vi.mock('@debugmcp/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@debugmcp/shared')>()),
+  privateStatePath: (...segments: string[]) => ['/state', ...segments].join('/'),
+  // PATH is read by whichOnPath (the `which` package's call shape, without its look into the
+  // working directory); it is the seam these tests stand in for.
+  whichOnPath: vi.fn()
+}));
+
 import { spawn, spawnSync, type SpawnOptions } from 'child_process';
-import which from 'which';
+import { whichOnPath as which } from '@debugmcp/shared';
 import {
   findNetcoredbgExecutable,
   findDotnetBackend,
@@ -198,8 +208,9 @@ describe('getDotnetSdkVersion (issue #423)', () => {
     spawnMock.mockImplementation(() => createSpawn({ exitCode: 0, stdout: '8.0.301\n' }));
 
     await expect(getDotnetSdkVersion()).resolves.toBe('8.0.301');
+    // The resolved command: `dotnet` itself off Windows, a full path ending in it on Windows.
     expect(spawnMock).toHaveBeenCalledWith(
-      'dotnet',
+      expect.stringMatching(/(?:^|[\\/])dotnet(?:\.exe)?$/i),
       ['--version'],
       expect.objectContaining({ windowsHide: true })
     );
@@ -407,11 +418,14 @@ describe('findPdb2PdbExecutable', () => {
     expect(result).toBeNull();
   });
 
-  it('finds fallback at /tmp/pdb2pdb-tool/Pdb2Pdb.exe', () => {
-    existsSyncMock.mockImplementation((p: string) => p === '/tmp/pdb2pdb-tool/Pdb2Pdb.exe');
+  it('never looks for the converter in a shared temp location: an executable is run only from where the user or the package put it', () => {
+    existsSyncMock.mockImplementation((p: string) => /[\\/]tmp[\\/]/.test(p));
 
     const result = findPdb2PdbExecutable();
-    expect(result).toBe('/tmp/pdb2pdb-tool/Pdb2Pdb.exe');
+    expect(result).toBeNull();
+    for (const [checked] of existsSyncMock.mock.calls) {
+      expect(String(checked)).not.toMatch(/pdb2pdb-tool/);
+    }
   });
 });
 
@@ -438,7 +452,7 @@ describe('findNetcoredbgExecutable (additional coverage)', () => {
 
   it('finds netcoredbg in common install location', async () => {
     const commonPath = process.platform === 'win32'
-      ? 'C:\\netcoredbg\\netcoredbg.exe'
+      ? 'C:\\Program Files\\netcoredbg\\netcoredbg.exe'
       : '/usr/local/bin/netcoredbg';
 
     existsSyncMock.mockImplementation((p: string) => p === commonPath);
@@ -453,6 +467,41 @@ describe('findNetcoredbgExecutable (additional coverage)', () => {
     whichMock.mockRejectedValue(new Error('not found'));
 
     await expect(findNetcoredbgExecutable()).rejects.toBeInstanceOf(CommandNotFoundError);
+  });
+
+  // A folder at the root of a drive can be changed by any account unless it was closed: it is
+  // used when NETCOREDBG_PATH or PATH names it, and the message says that it is there.
+  it.skipIf(process.platform !== 'win32')('does not search the folder at the root of the drive, and says it is there', async () => {
+    existsSyncMock.mockImplementation((p: string) => p.toLowerCase() === 'c:\\netcoredbg\\netcoredbg.exe');
+    whichMock.mockRejectedValue(new Error('not found'));
+
+    const failure = await findNetcoredbgExecutable().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(CommandNotFoundError);
+    expect((failure as Error).message).toContain('C:\\netcoredbg\\netcoredbg.exe exists and was not used');
+    expect((failure as Error).message).toContain('NETCOREDBG_PATH');
+  });
+
+  // `netcoredbg` is a name, not a path: testing it for existence asks about the working
+  // directory, and the bridge would then be handed the bare name to start.
+  it('does not take a bare preferred name for a path', async () => {
+    existsSyncMock.mockImplementation((p: string) => p === 'netcoredbg');
+    whichMock.mockRejectedValue(new Error('not found'));
+
+    await expect(findNetcoredbgExecutable('netcoredbg')).rejects.toBeInstanceOf(CommandNotFoundError);
+    expect(existsSyncMock.mock.calls.map(([probed]) => probed)).not.toContain('netcoredbg');
+  });
+
+  // With HOME and USERPROFILE unset, a location "under the home directory" would be a relative
+  // path, which is the working directory.
+  it('asks for no relative path when the home directory is unknown', async () => {
+    vi.stubEnv('HOME', '');
+    vi.stubEnv('USERPROFILE', '');
+    const asked: string[] = [];
+    existsSyncMock.mockImplementation((p: string) => { asked.push(p); return false; });
+    whichMock.mockRejectedValue(new Error('not found'));
+
+    await expect(findNetcoredbgExecutable()).rejects.toBeInstanceOf(CommandNotFoundError);
+    expect(asked.filter((p) => !/^(?:[A-Za-z]:[\\/]|\/)/.test(p))).toEqual([]);
   });
 
   it('calls logger.debug when available', async () => {
@@ -514,6 +563,36 @@ describe('listDotnetProcesses (additional coverage)', () => {
 describe('convertPdbsToTemp', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // Creating the conversion folder counts as the directory creation the cases below script.
+    mkdtempSyncMock.mockImplementation((prefix: string) => {
+      mkdirSyncMock(prefix);
+      return `${prefix}Ab12Cd`;
+    });
+  });
+
+  it('makes its folder with a random name inside the private state directory, and only when a PDB needs converting', () => {
+    existsSyncMock.mockImplementation((p: string) => p === '/src/dir' || p.endsWith('App.dll') || p.endsWith('.pdb2'));
+    readdirSyncMock.mockReturnValue(['App.pdb', 'App.dll']);
+    openSyncMock.mockReturnValue(42);
+    readSyncMock.mockImplementation((_fd: number, buf: Buffer) => {
+      buf[0] = 0x4D; buf[1] = 0x69; buf[2] = 0x63; buf[3] = 0x72;
+      return 4;
+    });
+    spawnSyncMock.mockReturnValue({ status: 0, stdout: '', stderr: '' });
+
+    const result = convertPdbsToTemp(['/src/dir', '/src/dir'], '/path/to/Pdb2Pdb.exe');
+
+    expect(mkdtempSyncMock).toHaveBeenCalledTimes(1);
+    expect(String(mkdtempSyncMock.mock.calls[0][0]).replace(/\\/g, '/')).toBe(`${PDB_STATE_DIR}/mcp-debugger-pdbs-`);
+    expect(String(result).replace(/\\/g, '/')).toBe(`${PDB_STATE_DIR}/mcp-debugger-pdbs-Ab12Cd`);
+  });
+
+  it('makes no folder when there is nothing to convert', () => {
+    existsSyncMock.mockReturnValue(true);
+    readdirSyncMock.mockReturnValue(['readme.txt']);
+
+    expect(convertPdbsToTemp(['/src/dir'], '/path/to/Pdb2Pdb.exe')).toBeNull();
+    expect(mkdtempSyncMock).not.toHaveBeenCalled();
   });
 
   it('returns null when no source directories exist', () => {

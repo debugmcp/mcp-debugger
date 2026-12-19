@@ -157,7 +157,7 @@ describe('checkStaleContainers (issue #633)', () => {
   const at = (iso: string) => `${iso} +0000 UTC`;
 
   const makeProcessManager = (stdout: string): IProcessManager =>
-    ({ exec: vi.fn().mockResolvedValue({ stdout, stderr: '' }) }) as unknown as IProcessManager;
+    ({ exec: vi.fn(), execFile: vi.fn().mockResolvedValue({ stdout, stderr: '' }) }) as unknown as IProcessManager;
 
   it('is skipped when no process manager is available', async () => {
     const result = await checkStaleContainers(undefined, NOW);
@@ -168,13 +168,37 @@ describe('checkStaleContainers (issue #633)', () => {
 
   it('is skipped when docker is absent or the daemon is unreachable', async () => {
     const processManager = ({
-      exec: vi.fn().mockRejectedValue(new Error('docker: command not found'))
+      exec: vi.fn(),
+      execFile: vi.fn().mockRejectedValue(new Error('spawn docker ENOENT'))
     }) as unknown as IProcessManager;
 
     const result = await checkStaleContainers(processManager, NOW);
 
     expect(result.status).toBe('skipped');
     expect(result.detail).toContain('docker not available');
+  });
+
+  // A command line run through a shell is looked up by the shell, and cmd.exe looks in the
+  // working directory first: a `docker.bat` there would run. docker is started by name with
+  // its arguments, which Node looks up on PATH only.
+  it('starts docker without a shell', async () => {
+    const processManager = makeProcessManager('');
+
+    await checkStaleContainers(processManager, NOW);
+
+    expect(processManager.exec).not.toHaveBeenCalled();
+    expect(processManager.execFile).toHaveBeenCalledWith('docker', [
+      'ps', '--filter', 'ancestor=debugmcp/mcp-debugger:latest', '--format', '{{.Names}}\t{{.CreatedAt}}'
+    ]);
+  });
+
+  it('is skipped when the process manager cannot start a program without a shell', async () => {
+    const processManager = ({ exec: vi.fn().mockResolvedValue({ stdout: 'x\t2026-08-31 19:00:00 +0000 UTC', stderr: '' }) }) as unknown as IProcessManager;
+
+    const result = await checkStaleContainers(processManager, NOW);
+
+    expect(result.status).toBe('skipped');
+    expect(processManager.exec).not.toHaveBeenCalled();
   });
 
   it('is ok when nothing is running', async () => {

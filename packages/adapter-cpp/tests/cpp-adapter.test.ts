@@ -20,12 +20,17 @@ vi.mock('@debugmcp/codelldb-common', async (importOriginal) => ({
   deriveSourceMapFromBinary: vi.fn()
 }));
 
-vi.mock('../src/utils/compile-utils.js', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  findCompiler: vi.fn(),
-  findAnyCompiler: vi.fn(),
-  prepareSourceBinary: vi.fn()
-}));
+vi.mock('../src/utils/compile-utils.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/utils/compile-utils.js')>();
+  return {
+    ...actual,
+    findCompiler: vi.fn(),
+    findAnyCompiler: vi.fn(),
+    prepareSourceBinary: vi.fn(),
+    // These cases name sources that do not exist; the choice of directory has its own tests.
+    chooseOutputPath: vi.fn(actual.getDefaultOutputPath)
+  };
+});
 
 import {
   resolveCodeLLDBExecutable,

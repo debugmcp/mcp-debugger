@@ -3,9 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-vi.mock('which', () => ({ default: vi.fn() }));
+// PATH is read by the shared package's whichOnPath (the `which` package's call shape, without its
+// look into the working directory); it is the seam these tests stand in for.
+vi.mock('@debugmcp/shared', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@debugmcp/shared')>()),
+  whichOnPath: vi.fn()
+}));
 
-import which from 'which';
+import { whichOnPath as which } from '@debugmcp/shared';
 import {
   getRubySearchPaths,
   getRdbgSearchPaths,
@@ -22,11 +27,32 @@ import {
 const whichMock = vi.mocked(which);
 
 describe('search paths', () => {
-  it('includes RubyInstaller bin dirs for both ruby and rdbg on Windows', () => {
-    // Regression: rdbg search paths originally omitted the RubyInstaller dirs,
-    // so a standard install found ruby but not rdbg.
+  // RubyInstaller puts ruby and rdbg in a folder at the root of the drive and on PATH. The folder
+  // is searched because PATH names it, for ruby and rdbg alike (rdbg's list once omitted it), and
+  // not when PATH does not: any account can change such a folder unless the installer closed it.
+  it('searches the RubyInstaller folder on Windows only when PATH names it', () => {
+    // A relative entry is the working directory and is left out, here as everywhere.
+    vi.stubEnv('PATH', 'bin;C:\\Ruby34-x64\\bin;.');
     expect(getRubySearchPaths('win32')).toContain('C:\\Ruby34-x64\\bin');
     expect(getRdbgSearchPaths('win32')).toContain('C:\\Ruby34-x64\\bin');
+    expect(getRubySearchPaths('win32').filter((dir) => dir === 'bin' || dir === '.')).toEqual([]);
+    expect(getRdbgSearchPaths('win32').filter((dir) => dir === 'bin' || dir === '.')).toEqual([]);
+    vi.stubEnv('PATH', '');
+    expect(getRubySearchPaths('win32').filter((dir) => /^C:\\Ruby/i.test(dir))).toEqual([]);
+    expect(getRdbgSearchPaths('win32').filter((dir) => /^C:\\Ruby/i.test(dir))).toEqual([]);
+    vi.unstubAllEnvs();
+  });
+
+  // With HOME and USERPROFILE unset, a location "under the home directory" would be a relative
+  // path, which is the working directory.
+  it.each(['win32', 'darwin', 'linux'] as const)('lists nothing relative on %s when the home directory is unknown', (platform) => {
+    vi.stubEnv('PATH', '');
+    vi.stubEnv('HOME', '');
+    vi.stubEnv('USERPROFILE', '');
+    const relative = (dir: string): boolean => !/^(?:[A-Za-z]:[\\/]|\/)/.test(dir);
+    expect(getRubySearchPaths(platform).filter(relative)).toEqual([]);
+    expect(getRdbgSearchPaths(platform).filter(relative)).toEqual([]);
+    vi.unstubAllEnvs();
   });
 
   it('includes Homebrew paths on macOS', () => {

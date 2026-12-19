@@ -137,6 +137,13 @@ describe('lldbGeneratedFileCandidates (issue #950): the CodeLLDB family binds th
     const module = at('.debug-mcp', 'cobol', 'win32-x64', 'PAYROLL-module', 'a1b2c3', 'PAYROLL.dll');
     expect(CobolAdapterPolicy.generatedFileCandidates!({ sourcePath: at('common.cpy'), program: module, launchConfig: { program: module } })).toBeUndefined();
     // The container's environment root (issue #1035) is the adapter's build too.
+    // The same build when the cache next to the source could not be used: it lives in the state directory.
+    for (const stateDir of [['tmp', 'debug-mcp-server'], ['tmp', 'debug-mcp-server-tmp-Ab12Cd'], ['home', 'me', '.local', 'state', 'mcp-debugger'], ['xdg', 'mcp-debugger']]) {
+      const fallback = at(...stateDir, 'cobol', '0123456789ab', 'payroll', 'abcdef012345', 'payroll');
+      expect(CobolAdapterPolicy.generatedFileCandidates!({ sourcePath: at('payroll.cob'), program: fallback, launchConfig: { program: fallback } }), stateDir.join('/')).toBeUndefined();
+    }
+    const elsewhere = at('tmp', 'debug-mcp-server', 'cpp', '0123456789ab', 'payroll');
+    expect(CobolAdapterPolicy.generatedFileCandidates!({ sourcePath: at('payroll.cob'), program: elsewhere, launchConfig: { program: elsewhere } })).toEqual([launched(elsewhere)]);
     const inContainer = at('.debug-mcp', 'cobol', 'linux-x64-container', 'payroll', 'a1b2c3', 'payroll');
     expect(CobolAdapterPolicy.generatedFileCandidates!({ sourcePath: at('payroll.cob'), program: inContainer, launchConfig: { program: inContainer } })).toBeUndefined();
   });

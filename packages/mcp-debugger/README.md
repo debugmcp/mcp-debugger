@@ -96,7 +96,7 @@ All language adapters are bundled into the CLI package. No separate installation
 | `DEBUG_MCP_BP_ADDRESSING=line\|assert\|content` | Breakpoint addressing mode (default `content`: statement anchors + content assertions) |
 | `CODELLDB_PATH` | Path to a CodeLLDB binary when the platform packages are unavailable (see note above) |
 | `CPP_MSVC_BEHAVIOR=warn\|error\|continue` | What to do when a C/C++ target looks MSVC-built (partial PDB fidelity) |
-| `COBC_PATH` | Pin the GnuCOBOL compiler (`cobc`) when it is not on PATH or in a known install directory |
+| `COBC_PATH` | Pin the GnuCOBOL compiler (`cobc`) when it is not on PATH (on Windows an MSYS2 install is not searched for: put it on PATH or name it here) |
 | `DART_SDK` | Dart SDK root (or its `bin/dart`) when `dart` is not on PATH; `DART_PATH` is an alias |
 | `FLUTTER_ROOT` | Flutter SDK root when `flutter` is not on PATH — its bundled Dart is used when no standalone SDK is found; `FLUTTER_PATH` is an alias |
 | `MCP_HTTP_STALE_SESSION_MS` | HTTP mode: reap a crash-abandoned MCP session that never opened an SSE stream after this idle time (default 30 min) |

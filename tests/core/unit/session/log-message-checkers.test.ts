@@ -160,6 +160,23 @@ function fakeCheckers(child: { delayMs?: number; answers?: number }, bounds?: Pa
 }
 
 describe('LogMessageCheckers', () => {
+  it.runIf(process.platform === 'win32')('does not start a checker found only in the adapter working directory', async () => {
+    const checkers = new LogMessageCheckers({
+      logger: createMockLogger(), watch: () => () => undefined, runEnded: () => false, bounds: FAST
+    });
+    try {
+      // Use the real Node executable as the unwanted cwd candidate.
+      checkers.beginRun('s1', { runtime: {
+        command: path.basename(process.execPath), cwd: path.dirname(process.execPath), env: { PATH: '.' }
+      } });
+      expect(await checkers.checkerFor('s1')!.ask(spec('echo'), {})).toMatchObject({
+        ok: false, cause: expect.stringContaining('ENOENT')
+      });
+    } finally {
+      await checkers.closeAll();
+    }
+  });
+
   it('starts nothing until a policy asks, and a run with no question starts no process', async () => {
     const { checkers, spawned } = makeHarness();
     checkers.beginRun('s1', { runtime: NODE });

@@ -40,7 +40,7 @@ import {
   GenericAttachConfig,
   LanguageSpecificAttachConfig
 } from '@debugmcp/shared';
-import { DebugLanguage } from '@debugmcp/shared';
+import { DebugLanguage, pathDirectories, privateStatePath } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import {
   resolveCodeLLDBExecutable,
@@ -57,7 +57,7 @@ import {
   isCppSourceFile,
   findAnyCompiler,
   prepareSourceBinary,
-  getDefaultOutputPath,
+  chooseOutputPath,
   CPP_COMPILER_CANDIDATES,
   C_COMPILER_CANDIDATES
 } from './utils/compile-utils.js';
@@ -346,21 +346,16 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     const paths: string[] = [];
 
     if (this.platform === 'win32') {
-      paths.push(
-        'C:\\msys64\\mingw64\\bin',
-        'C:\\msys64\\ucrt64\\bin',
-        'C:\\MinGW\\bin',
-        'C:\\Program Files\\LLVM\\bin'
-      );
+      // MSYS2 and MinGW install to a folder at the root of the drive: used when PATH names it.
+      paths.push('C:\\Program Files\\LLVM\\bin');
     } else if (this.platform === 'darwin') {
       paths.push('/usr/bin', '/usr/local/bin', '/opt/homebrew/bin');
     } else {
       paths.push('/usr/bin', '/usr/local/bin');
     }
 
-    if (process.env.PATH) {
-      paths.push(...process.env.PATH.split(path.delimiter));
-    }
+    // PATH's absolute entries: a relative or empty one is the working directory.
+    paths.push(...pathDirectories());
 
     return paths;
   }
@@ -471,7 +466,7 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     }
 
     const codelldbPath =
-      prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger) ?? resolvedPath;
+      prepareCodelldbExecutablePath(resolvedPath, this.platform, this.dependencies.logger, privateStatePath) ?? resolvedPath;
 
     // Validate port - proxy infrastructure requires valid TCP port
     if (!config.adapterPort || config.adapterPort === 0) {
@@ -502,13 +497,10 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
   }
 
   private resolveCodeLLDBExecutableSync(): string | null {
-    // Shared candidate walk (issue #265). This file compiles one directory
-    // shallower than the resolver's package, so pass our own package root —
-    // the monorepo fallbacks land on packages/codelldb-common.
-    return resolveCodeLLDBExecutableSyncImpl({
-      platform: this.platform,
-      packageRoot: path.resolve(__dirname, '..')
-    });
+    // Shared candidate walk (issue #265). The vendored engine is in the resolver's own package
+    // (codelldb-common), which is the root it uses when none is given: nothing above a package
+    // is searched.
+    return resolveCodeLLDBExecutableSyncImpl({ platform: this.platform });
   }
 
   getAdapterModuleName(): string {
@@ -577,7 +569,7 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
       if (isCppSourceFile(programPath)) {
         // Convenience path: a lone source file, compiled on demand
         const sourcePath = path.resolve(cwd || process.cwd(), programPath);
-        const outputPath = getDefaultOutputPath(sourcePath, this.platform);
+        const outputPath = chooseOutputPath(sourcePath, this.platform, { logger: this.dependencies.logger });
 
         const result = await prepareSourceBinary({
           sourcePath,
