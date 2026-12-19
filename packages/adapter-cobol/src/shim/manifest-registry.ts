@@ -47,6 +47,44 @@ function isManifest(value: unknown): value is CobolManifest {
   return record.schemaVersion === 1 && Array.isArray(record.programs) && Array.isArray(record.sources);
 }
 
+/**
+ * `storage.symbol` and `offset` go into the expression the engine evaluates for a record's
+ * address (memory-reader's `addressExpression`), and a symbol file is JSON from the build
+ * cache or from a directory the user named. So both are used only in the shape the builder
+ * writes: a C identifier (`b_8`, `cob_local_ptr`) and a whole number of bytes from 0 up.
+ */
+export function isStorageSymbol(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z_]\w{0,254}$/.test(value);
+}
+
+export function isByteOffset(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * What is wrong with a symbol file's storage data, or undefined when every item has a
+ * usable symbol and offset. An empty symbol is the builder's own mark for an item without
+ * storage; no expression is ever built from it.
+ */
+function unusableStorage(manifest: CobolManifest): string | undefined {
+  for (const program of manifest.programs as unknown[]) {
+    const items = (program as { items?: unknown } | null)?.items;
+    if (!Array.isArray(items)) {
+      return 'a program has no item list';
+    }
+    for (const item of items as Array<{ name?: unknown; storage?: { symbol?: unknown }; offset?: unknown } | null>) {
+      const symbol = item?.storage?.symbol;
+      if (symbol !== '' && !isStorageSymbol(symbol)) {
+        return `item ${JSON.stringify(item?.name)} has a storage symbol that is not a C identifier`;
+      }
+      if (!isByteOffset(item?.offset)) {
+        return `item ${JSON.stringify(item?.name)} has an offset that is not a whole number from 0 up`;
+      }
+    }
+  }
+  return undefined;
+}
+
 export class ManifestRegistry {
   private readonly entries: ProgramEntry[] = [];
   private readonly byFunction = new Map<string, ProgramEntry>();
@@ -96,6 +134,11 @@ export class ManifestRegistry {
   }
 
   addManifest(manifest: CobolManifest, origin = '<memory>'): void {
+    const unusable = unusableStorage(manifest);
+    if (unusable) {
+      this.logger.warn(`symbol file not loaded (${unusable}): ${origin}`);
+      return;
+    }
     for (const source of manifest.sources) {
       this.sourceKeys.add(normalisePath(source.path));
     }

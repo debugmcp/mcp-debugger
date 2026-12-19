@@ -33,7 +33,7 @@ import path from 'path';
 import net from 'net';
 import http from 'http';
 import { fileURLToPath } from 'url';
-import os from 'os';
+import { privateStatePath } from '@debugmcp/shared';
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { spawn, ChildProcess } from 'child_process';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
@@ -494,7 +494,8 @@ describe('MCP Server JavaScript Attach-Mode Smoke Tests', () => {
     // out as a `launch` whose body said request: 'attach'). Read from disk:
     // the proxy-log resource serves a bounded tail, and js-debug's child
     // adoption has long scrolled the handshake out of it by now.
-    const sessionLogDir = path.join(os.tmpdir(), 'debug-mcp-server', 'sessions', sessionId);
+    // The server's own rule for its state directory, so the test finds what the server wrote.
+    const sessionLogDir = path.join(privateStatePath('sessions'), sessionId);
     expect(existsSync(sessionLogDir), `no session log directory at ${sessionLogDir}`).toBe(true);
     const runDir = readdirSync(sessionLogDir).filter(name => name.startsWith('run-')).sort().pop();
     expect(runDir, `no run directory under ${sessionLogDir}`).toBeTruthy();

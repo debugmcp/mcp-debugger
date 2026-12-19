@@ -21,6 +21,22 @@ function setup() {
   return { entry, request, engine, watch: new PerformEscapeWatch(engine, entry) };
 }
 
+describe('the generated-C file name in the engine expression', () => {
+  // The name comes from a symbol file. It goes into the `/py` expression as hex that Python
+  // decodes, so no character of it is ever part of the expression text.
+  it.each(['hello.c', 'hello (1).c', 'caf\u00e9.c', 'he$x.c', 'he${frame}.c', 'a"b.c', "a'b.c", 'a`b;c.c'])('sends %j as hex only, and still asks the engine', async (name) => {
+    const { entry, engine, request } = setup();
+    entry.program.generated.c = `/work/build/${name}`;
+    expect(await generatedLineAt(engine, entry, 1)).toBe(260);
+    const expression = String((request.mock.calls[0][1] as { expression: string }).expression);
+    const hex = Buffer.from(name.toLowerCase(), 'utf8').toString('hex');
+    expect(expression).toContain(`bytes.fromhex('${hex}').decode('utf-8')`);
+    for (const piece of ['$x', '${frame}', 'a"b', "a'b", 'a`b', 'hello (1)', 'caf\u00e9']) {
+      if (name.includes(piece)) expect(expression).not.toContain(piece);
+    }
+  });
+});
+
 describe('PERFORM range escape tracking', () => {
   it('uses the live THRU label when GCC attributes a shared return block to a different PERFORM', async () => {
     const { entry, watch } = setup();

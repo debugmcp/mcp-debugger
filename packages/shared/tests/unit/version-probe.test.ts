@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { EventEmitter } from 'events';
 import { runVersionProbe, VERSION_PROBE_KILL_GRACE_MS } from '../../src/utils/version-probe.js';
+import { commandNamed } from '../../../../tests/test-utils/helpers/command-name.js';
 
 const spawnMock: Mock = vi.fn();
 
@@ -50,7 +51,7 @@ describe('runVersionProbe', () => {
       timedOut: false
     });
     const [command, args, options] = spawnMock.mock.calls[0];
-    expect([command, args]).toEqual(['java', ['-version']]);
+    expect([command, args]).toEqual([commandNamed('java'), ['-version']]);
     expect(options).toMatchObject({ windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     expect(options.shell).toBeUndefined();
   });

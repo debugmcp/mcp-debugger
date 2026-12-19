@@ -52,6 +52,7 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { LRUCache } from 'lru-cache';
 import type { AdapterPolicy, GeneratedFileCandidate, GeneratedFileContext, IFileSystem } from '@debugmcp/shared';
+import { discoveryDirectories } from '@debugmcp/shared';
 import { samePath } from './hit-verification.js';
 
 /** What was compared when the source is newer than the compiled file it binds through. */
@@ -327,11 +328,12 @@ export class BuildStalenessChecker {
    * back to the nearest parsed config when none does.
    */
   private async gatherContext(start: string): Promise<DirectoryContext> {
-    let dir = start;
     let nearest: TsconfigSummary | undefined;
     let placing: TsconfigSummary | undefined;
     let packageDir: string | undefined;
-    for (let depth = 0; depth < this.options.maxWalkDepth; depth++) {
+    // Up to the top, or as far as other accounts cannot have put a tsconfig (discovery-walk.ts
+    // in the shared package).
+    for (const dir of discoveryDirectories(start, { limit: this.options.maxWalkDepth })) {
       if (!placing) {
         const file = path.join(dir, 'tsconfig.json');
         if (await this.fileSystem.pathExists(file)) {
@@ -345,11 +347,9 @@ export class BuildStalenessChecker {
       if (packageDir === undefined && (await this.fileSystem.pathExists(path.join(dir, 'package.json')))) {
         packageDir = dir;
       }
-      const parent = path.dirname(dir);
-      if ((placing && packageDir !== undefined) || parent === dir) {
+      if (placing && packageDir !== undefined) {
         break;
       }
-      dir = parent;
     }
     const tsconfig = placing ?? nearest;
     return { ...(tsconfig ? { tsconfig } : {}), ...(packageDir !== undefined ? { packageDir } : {}) };

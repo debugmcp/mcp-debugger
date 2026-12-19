@@ -63,8 +63,14 @@ export function getCodeLLDBExecutableName(platform: NodeJS.Platform): string {
  * tree. `packageRoot` is the first root probed — callers pass their own
  * package root computed from their module location (source files sit at
  * different depths, so a shared __dirname-relative walk would resolve
- * differently per caller); the monorepo fallbacks land on this package's
+ * differently per caller); the monorepo fallback lands on this package's
  * vendor tree, which is the single vendored copy (issue #324).
+ *
+ * Every candidate is relative to the package. Nothing is looked for under the
+ * working directory: another account may be able to write into it, a cloned
+ * repository can carry any path, and in an npm install (where CodeLLDB comes
+ * from the platform package, probed after these) such a candidate would be the
+ * first one found.
  */
 export function buildVendorCandidatePaths(
   packageRoot: string,
@@ -75,10 +81,9 @@ export function buildVendorCandidatePaths(
     // Package root (production install: vendor/ ships next to dist/)
     path.resolve(packageRoot, 'vendor', 'codelldb', platformDir, ...suffix),
     // Backward compatibility for older builds that expected vendor under dist/
-    path.resolve(packageRoot, 'dist', 'vendor', 'codelldb', platformDir, ...suffix),
-    // Monorepo source tree fallbacks
-    path.resolve(packageRoot, '..', '..', 'packages', 'codelldb-common', 'vendor', 'codelldb', platformDir, ...suffix),
-    path.resolve(process.cwd(), 'packages', 'codelldb-common', 'vendor', 'codelldb', platformDir, ...suffix)
+    path.resolve(packageRoot, 'dist', 'vendor', 'codelldb', platformDir, ...suffix)
+    // Nothing above the package root: from the bundled CLI that is the project the CLI was
+    // installed into, and the engine is run.
   ];
 }
 

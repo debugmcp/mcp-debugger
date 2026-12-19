@@ -5,6 +5,7 @@
  * ones — see docs/python/spike-notes-pytest.md.
  */
 import * as path from 'path';
+import { discoveryDirectories } from '@debugmcp/shared';
 
 export const PYTHON_TEST_RUNNERS = ['pytest'] as const;
 export type PythonTestRunner = (typeof PYTHON_TEST_RUNNERS)[number];
@@ -151,7 +152,12 @@ interface RootResolution {
   configFile?: string;
 }
 
-/** One walk from the test file's directory to the filesystem root, noting what pytest's rule and our fallback need. */
+/**
+ * One walk up from the test file's directory, noting what pytest's rule and our fallback need. It
+ * goes to the filesystem root, or as far as other accounts cannot have put a config file
+ * (discovery-walk.ts in the shared package). That bounds what this preset chooses; pytest then
+ * looks for its rootdir and conftest files by its own rules, as it does from a shell.
+ */
 async function resolveRoot(
   file: string,
   cwd: unknown,
@@ -164,7 +170,7 @@ async function resolveRoot(
   const start = path.dirname(file);
   let setupPyDir: string | undefined;
   let topConftest: string | undefined;
-  for (let dir = start; ; ) {
+  for (const dir of discoveryDirectories(start)) {
     for (const candidate of CONFIG_CANDIDATES) {
       const candidatePath = path.join(dir, candidate.name);
       if (!existsSync(candidatePath)) {
@@ -185,11 +191,6 @@ async function resolveRoot(
     if (existsSync(path.join(dir, 'conftest.py'))) {
       topConftest = dir;
     }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      break;
-    }
-    dir = parent;
   }
   if (setupPyDir !== undefined) {
     return { cwd: setupPyDir, cwdReason: "pytest's rootdir fallback: the nearest directory above the test file holding setup.py" };

@@ -61,7 +61,7 @@
  * reads EOF and exits by itself once its request returns).
  */
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
-import type { ILogger, LogMessageChecker, LogMessageCheckerReply, LogMessageCheckerSpec } from '@debugmcp/shared';
+import { resolveCommand, type ILogger, type LogMessageChecker, type LogMessageCheckerReply, type LogMessageCheckerSpec } from '@debugmcp/shared';
 
 /** Where a run's checkers run: the executable, environment and working directory of its adapter. */
 export interface CheckerRuntime {
@@ -112,7 +112,7 @@ export type CheckerSpawn = (
 ) => ChildProcess;
 
 const defaultSpawn: CheckerSpawn = (command, args, options) =>
-  nodeSpawn(command, [...args], {
+  nodeSpawn(resolveCommand(command, { env: options.env }), [...args], {
     cwd: options.cwd,
     env: options.env,
     stdio: ['pipe', 'pipe', 'pipe'],

@@ -23,6 +23,9 @@ import {
 
 const BANNER = 'cobc (GnuCOBOL) 3.2.0';
 
+/** An absolute path on the host: PATH entries that are not absolute are not searched. */
+const abs = (...parts: string[]): string => path.resolve(path.sep, ...parts);
+
 /**
  * Fake install dirs for the win32-platform cases. Derived from os.tmpdir() so a
  * value placed in PATH never contains the host's path.delimiter: a literal
@@ -38,11 +41,11 @@ function existsFor(...paths: string[]): (p: string) => boolean {
 }
 
 function location(overrides: Partial<CobcLocation> = {}): CobcLocation {
-  const binDir = path.join('/opt', 'gnucobol', 'bin');
+  const binDir = abs('opt', 'gnucobol', 'bin');
   return {
     path: path.join(binDir, 'cobc'),
     binDir,
-    prefix: path.join('/opt', 'gnucobol'),
+    prefix: abs('opt', 'gnucobol'),
     versionLine: BANNER,
     version: '3.2.0',
     ...overrides
@@ -50,13 +53,10 @@ function location(overrides: Partial<CobcLocation> = {}): CobcLocation {
 }
 
 describe('cobcCandidatePaths', () => {
-  it('lists the MSYS2 and GnuCOBOL install dirs on win32', () => {
-    expect(cobcCandidatePaths('win32')).toEqual([
-      'C:\\msys64\\mingw64\\bin\\cobc.exe',
-      'C:\\msys64\\ucrt64\\bin\\cobc.exe',
-      'C:\\msys64\\clang64\\bin\\cobc.exe',
-      'C:\\GnuCOBOL\\bin\\cobc.exe'
-    ]);
+  // GnuCOBOL installs on Windows under MSYS2, in a folder at the root of the drive that any
+  // account can change: it is used when PATH or COBC_PATH names it, and not searched for.
+  it('lists no install dir on win32', () => {
+    expect(cobcCandidatePaths('win32')).toEqual([]);
   });
 
   it('prefers Homebrew locations on darwin', () => {
@@ -84,13 +84,33 @@ describe('parseCobcVersion', () => {
 });
 
 describe('findCobc', () => {
+  it('does not search a folder at the root of the drive that PATH does not name', async () => {
+    const exists = vi.fn(() => true);
+    const found = await findCobc({ env: { PATH: '' }, platform: 'win32', exists, probeVersion: async () => BANNER });
+    expect(found).toBeNull();
+    expect(exists).not.toHaveBeenCalled();
+  });
+
+  // An empty or relative PATH entry is the working directory.
+  it('does not look for cobc under the working directory', async () => {
+    const asked: string[] = [];
+    const found = await findCobc({
+      env: { PATH: ['', '.', 'bin', abs('real')].join(path.delimiter) },
+      platform: 'linux',
+      exists: (candidate) => { asked.push(candidate); return candidate === path.join(abs('real'), 'cobc'); },
+      probeVersion: async () => BANNER
+    });
+    expect(found?.path).toBe(path.join(abs('real'), 'cobc'));
+    expect(asked.every((candidate) => path.isAbsolute(candidate))).toBe(true);
+  });
+
   it('uses COBC_PATH first when it exists and runs', async () => {
-    const explicit = path.join('/opt', 'cobol', 'bin', 'cobc');
-    const onPath = path.join('/usr', 'bin', 'cobc');
+    const explicit = abs('opt', 'cobol', 'bin', 'cobc');
+    const onPath = abs('usr', 'bin', 'cobc');
     const probe = vi.fn(async () => BANNER);
 
     const found = await findCobc({
-      env: { [COBC_ENV_PATH_VAR]: explicit, PATH: path.join('/usr', 'bin') },
+      env: { [COBC_ENV_PATH_VAR]: explicit, PATH: abs('usr', 'bin') },
       platform: 'linux',
       exists: existsFor(explicit, onPath),
       probeVersion: probe
@@ -98,8 +118,8 @@ describe('findCobc', () => {
 
     expect(found).toEqual({
       path: explicit,
-      binDir: path.join('/opt', 'cobol', 'bin'),
-      prefix: path.join('/opt', 'cobol'),
+      binDir: abs('opt', 'cobol', 'bin'),
+      prefix: abs('opt', 'cobol'),
       versionLine: BANNER,
       version: '3.2.0'
     });
@@ -108,11 +128,11 @@ describe('findCobc', () => {
   });
 
   it('ignores a COBC_PATH that does not exist and falls through to PATH', async () => {
-    const onPath = path.join('/usr', 'local', 'bin', 'cobc');
+    const onPath = abs('usr', 'local', 'bin', 'cobc');
     const probe = vi.fn(async () => BANNER);
 
     const found = await findCobc({
-      env: { [COBC_ENV_PATH_VAR]: '/nowhere/cobc', PATH: ['/nope', path.join('/usr', 'local', 'bin')].join(path.delimiter) },
+      env: { [COBC_ENV_PATH_VAR]: '/nowhere/cobc', PATH: [abs('nope'), abs('usr', 'local', 'bin')].join(path.delimiter) },
       platform: 'linux',
       exists: existsFor(onPath),
       probeVersion: probe
@@ -123,9 +143,9 @@ describe('findCobc', () => {
   });
 
   it('ignores a whitespace-only COBC_PATH', async () => {
-    const onPath = path.join('/usr', 'bin', 'cobc');
+    const onPath = abs('usr', 'bin', 'cobc');
     const found = await findCobc({
-      env: { [COBC_ENV_PATH_VAR]: '   ', PATH: path.join('/usr', 'bin') },
+      env: { [COBC_ENV_PATH_VAR]: '   ', PATH: abs('usr', 'bin') },
       platform: 'linux',
       exists: existsFor(onPath),
       probeVersion: async () => BANNER
@@ -134,10 +154,10 @@ describe('findCobc', () => {
   });
 
   it('walks PATH in order and takes the first cobc that exists', async () => {
-    const first = path.join('/first', 'cobc');
-    const second = path.join('/second', 'cobc');
+    const first = abs('first', 'cobc');
+    const second = abs('second', 'cobc');
     const found = await findCobc({
-      env: { PATH: ['/empty', '/first', '/second'].join(path.delimiter) },
+      env: { PATH: [abs('empty'), abs('first'), abs('second')].join(path.delimiter) },
       platform: 'linux',
       exists: existsFor(first, second),
       probeVersion: async () => BANNER
@@ -181,12 +201,12 @@ describe('findCobc', () => {
   });
 
   it('skips a candidate whose --version does not run and keeps looking', async () => {
-    const explicit = path.join('/broken', 'cobc');
-    const onPath = path.join('/usr', 'bin', 'cobc');
+    const explicit = abs('broken', 'cobc');
+    const onPath = abs('usr', 'bin', 'cobc');
     const probe = vi.fn(async (command: string) => (command === explicit ? null : BANNER));
 
     const found = await findCobc({
-      env: { [COBC_ENV_PATH_VAR]: explicit, PATH: path.join('/usr', 'bin') },
+      env: { [COBC_ENV_PATH_VAR]: explicit, PATH: abs('usr', 'bin') },
       platform: 'linux',
       exists: existsFor(explicit, onPath),
       probeVersion: probe
@@ -222,8 +242,8 @@ describe('findCobc', () => {
   });
 
   it('records configDir and copyDir only when the install has them', async () => {
-    const cobc = path.join('/opt', 'gnucobol', 'bin', 'cobc');
-    const prefix = path.join('/opt', 'gnucobol');
+    const cobc = abs('opt', 'gnucobol', 'bin', 'cobc');
+    const prefix = abs('opt', 'gnucobol');
     const configDir = path.join(prefix, 'share', 'gnucobol', 'config');
     const copyDir = path.join(prefix, 'share', 'gnucobol', 'copy');
 
@@ -247,7 +267,7 @@ describe('findCobc', () => {
   });
 
   it('keeps the raw banner and the parsed version side by side', async () => {
-    const cobc = path.join('/usr', 'bin', 'cobc');
+    const cobc = abs('usr', 'bin', 'cobc');
     const found = await findCobc({
       env: { [COBC_ENV_PATH_VAR]: cobc },
       platform: 'linux',
@@ -295,7 +315,7 @@ describe('cobcEnvironment', () => {
   });
 
   it('pins COB_CONFIG_DIR and COB_COPY_DIR from the install when the caller has not set them', () => {
-    const loc = location({ configDir: path.join('/opt', 'gnucobol', 'share', 'gnucobol', 'config'), copyDir: path.join('/opt', 'gnucobol', 'share', 'gnucobol', 'copy') });
+    const loc = location({ configDir: abs('opt', 'gnucobol', 'share', 'gnucobol', 'config'), copyDir: abs('opt', 'gnucobol', 'share', 'gnucobol', 'copy') });
 
     const env = cobcEnvironment(loc, { PATH: '' }, 'linux');
 

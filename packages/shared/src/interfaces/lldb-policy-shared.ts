@@ -20,6 +20,7 @@ import type {
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
+import { resolveCommand } from '../utils/tool-lookup.js';
 
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */
 export const LLDB_LOCAL_SCOPE_NAMES = ['Local', 'Locals'] as const;
@@ -564,7 +565,7 @@ export async function validateCodeLLDBExecutable(codelldbPath: string): Promise<
     await fs.access(codelldbPath, fs.constants.F_OK);
 
     return new Promise((resolve) => {
-      const child = spawn(codelldbPath, ['--version'], {
+      const child = spawn(resolveCommand(codelldbPath), ['--version'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -611,7 +612,7 @@ export function matchesLldbAdapterCommand(adapterCommand: { command: string; arg
 export function buildLldbSpawnConfig(
   payload: AdapterSpawnPayload,
   platform: NodeJS.Platform = process.platform,
-  arch: NodeJS.Architecture = process.arch
+  _arch: NodeJS.Architecture = process.arch
 ): AdapterSpawnConfig {
   const forwardStdio = platform === 'win32' ? { adapterOutlivesDebuggee: true } : undefined;
 
@@ -629,29 +630,17 @@ export function buildLldbSpawnConfig(
     };
   }
 
-  // Otherwise, use the vendored CodeLLDB
-  let platformDir = '';
-  if (platform === 'win32') {
-    platformDir = arch === 'arm64' ? 'win32-arm64' : 'win32-x64';
-  } else if (platform === 'darwin') {
-    platformDir = arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64';
-  } else if (platform === 'linux') {
-    platformDir = arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
-  } else {
+  // Otherwise, the CodeLLDB the adapter resolved
+  if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
     throw new Error(`Unsupported platform: ${platform}`);
   }
 
-  const codelldbPath = payload.executablePath ||
-    path.resolve(
-      process.cwd(),
-      'packages',
-      'codelldb-common',
-      'vendor',
-      'codelldb',
-      platformDir,
-      'adapter',
-      `codelldb${platform === 'win32' ? '.exe' : ''}`
-    );
+  // The adapter resolves CodeLLDB and hands the path in. There is no fallback to a path under
+  // the working directory: that directory may not be ours, and what is found is run.
+  const codelldbPath = payload.executablePath;
+  if (!codelldbPath) {
+    throw new Error('CodeLLDB executable path was not resolved for this launch');
+  }
 
   // CodeLLDB is spawned with TCP port for DAP communication
   return {

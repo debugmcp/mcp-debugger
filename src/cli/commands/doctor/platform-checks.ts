@@ -207,7 +207,7 @@ export async function checkStaleContainers(
 ): Promise<PlatformCheckResult> {
   const base = { id: 'stale-containers' as const, label: 'stale containers' };
 
-  if (!processManager) {
+  if (!processManager?.execFile) {
     return { ...base, status: 'skipped', detail: 'no process manager available' };
   }
 
@@ -215,9 +215,11 @@ export async function checkStaleContainers(
   try {
     // Name filter rather than an image filter: orphans from older builds show
     // up under bare image IDs, but every one of them runs the same binary.
-    ({ stdout } = await processManager.exec(
-      'docker ps --filter ancestor=debugmcp/mcp-debugger:latest --format "{{.Names}}\t{{.CreatedAt}}"'
-    ));
+    // Started by name with its arguments, not as a command line: a shell would look docker up
+    // itself, and cmd.exe looks in the working directory first.
+    ({ stdout } = await processManager.execFile('docker', [
+      'ps', '--filter', 'ancestor=debugmcp/mcp-debugger:latest', '--format', '{{.Names}}\t{{.CreatedAt}}'
+    ]));
   } catch {
     // Docker absent, daemon down, or no permission — none of which is a
     // finding about this installation.

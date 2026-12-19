@@ -10,6 +10,7 @@ import { checkPythonLogMessage } from './python-logpoint-check.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import type { ChildAdoptionContract, ChildReport } from './child-adoption.js';
+import { resolveCommand } from '../utils/tool-lookup.js';
 
 /**
  * A debugpy child report (issue #1081): a `startDebugging` whose configuration
@@ -274,7 +275,7 @@ export const PythonAdapterPolicy = {
     const { spawn } = await import('child_process');
     
     return new Promise((resolve) => {
-      const child = spawn(pythonCmd, ['-c', 'import sys; sys.exit(0)'], {
+      const child = spawn(resolveCommand(pythonCmd), ['-c', 'import sys; sys.exit(0)'], {
         stdio: ['ignore', 'ignore', 'pipe'],
         windowsHide: true,
       });

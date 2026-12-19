@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { discoveryDirectories } from '@debugmcp/shared';
 
 const SOURCE_FILE = /\.(cs|fs|vb)$/i;
 const PROJECT_FILE = /\.(cs|fs|vb)proj$/i;
@@ -40,8 +41,10 @@ function listDirectory(dir: string): fs.Dirent[] {
  * source resolves against `baseDir`, the launch's cwd, when given.
  */
 export function findBuiltAssembly(sourcePath: string, baseDir?: string): string | undefined {
-  let dir = path.dirname(baseDir ? path.resolve(baseDir, sourcePath) : path.resolve(sourcePath));
-  for (;;) {
+  const start = path.dirname(baseDir ? path.resolve(baseDir, sourcePath) : path.resolve(sourcePath));
+  // Up to the filesystem root, or as far as other accounts cannot have put a project file
+  // (discovery-walk.ts in the shared package).
+  for (const dir of discoveryDirectories(start)) {
     const projects = listDirectory(dir).filter((entry) => entry.isFile() && PROJECT_FILE.test(entry.name));
     if (projects.length > 0) {
       if (projects.length > 1) {
@@ -60,12 +63,8 @@ export function findBuiltAssembly(sourcePath: string, baseDir?: string): string 
       }
       return candidates.length === 1 ? candidates[0] : undefined;
     }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      return undefined;
-    }
-    dir = parent;
   }
+  return undefined;
 }
 
 /** The refusal for a source file passed as the program. */

@@ -11,7 +11,7 @@ import {
 } from '@debugmcp/shared';
 import type { AttachFootprint, Breakpoint, DapClientBehavior, FunctionBreakpoint, LogMessageChecker, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
 import { toInitialBreakpoint } from '@debugmcp/shared';
-import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS } from '@debugmcp/shared';
+import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS, privateStateNotice, privateStatePath } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
 import { StateShadow } from './machine/shadow.js';
 import type { StateWrite, TestSetupWrite } from './machine/transition-table.js';
@@ -31,8 +31,6 @@ import {
 } from './execution/pause-intent.js';
 import { describeTreeAnswer } from './execution/tree-settle.js';
 import { DebugProtocol } from '@vscode/debugprotocol'; 
-import path from 'path';
-import os from 'os';
 import { 
   IFileSystem, 
   INetworkManager, 
@@ -462,6 +460,12 @@ export interface SessionManagerDependencies {
  * Configuration for SessionManager
  */
 export interface SessionManagerConfig {
+  /**
+   * Where session logs go: the embedder's own choice, used as given (the server passes
+   * `sessions` next to `--log-file`). Without one, `sessions` in this account's private
+   * state directory, decided at each use: a server runs for days, and a directory that was
+   * lost must not be used on under its old name.
+   */
   logDirBase?: string;
   defaultDapLaunchArgs?: Partial<CustomLaunchRequestArguments>;
 }
@@ -475,7 +479,10 @@ export interface SessionManagerConfig {
  */
 export abstract class SessionManagerCore extends EventEmitter {
   protected sessionStore: SessionStore;
-  protected logDirBase: string;
+  private readonly configuredLogDirBase?: string;
+  protected get logDirBase(): string {
+    return this.configuredLogDirBase || privateStatePath('sessions');
+  }
   protected logger: ILogger;
   protected fileSystem: IFileSystem;
   protected networkManager: INetworkManager;
@@ -567,7 +574,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     this.adapterRegistry = dependencies.adapterRegistry;
     
     this.sessionStore = this.sessionStoreFactory.create();
-    this.logDirBase = config.logDirBase || path.join(os.tmpdir(), 'debug-mcp-server', 'sessions');
+    this.configuredLogDirBase = config.logDirBase;
     this.defaultDapLaunchArgs = config.defaultDapLaunchArgs || {
       stopOnEntry: false,
       justMyCode: true
@@ -590,6 +597,16 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
     });
     this.logger.info(`[SessionManager] Initialized. Session logs will be stored in: ${this.logDirBase}`);
+    // The adapters' caches and helpers live in the state directory whatever the log directory
+    // is: when it is not in its usual place, say which one is used and why.
+    try {
+      const notice = privateStateNotice();
+      if (notice) {
+        this.logger.warn(`[SessionManager] ${notice}`);
+      }
+    } catch {
+      // No state directory to be had: each user of it reports that when it needs one.
+    }
   }
 
   /**

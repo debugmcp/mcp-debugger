@@ -35,6 +35,7 @@ import {
   DeadlineExpired,
   invalidDeadlineBudget,
   isLoopbackHost,
+  resolveCommand,
   type Deadline,
   type MonotonicClock
 } from '@debugmcp/shared';
@@ -266,7 +267,7 @@ export async function isNodeProcessByPid(pid: number, platform: NodeJS.Platform 
       return NODE_EXECUTABLE.test(path.basename(executable).replace(/ \(deleted\)$/, ''));
     }
     if (platform === 'darwin') {
-      const { stdout } = await execFileAsync('ps', ['-o', 'comm=', '-p', String(pid)], { windowsHide: true, timeout: 3000 });
+      const { stdout } = await execFileAsync(resolveCommand('ps'), ['-o', 'comm=', '-p', String(pid)], { windowsHide: true, timeout: 3000 });
       const executable = stdout.trim();
       if (!executable) return undefined;
       return NODE_EXECUTABLE.test(path.basename(executable));
@@ -300,7 +301,7 @@ export async function inspectorSignalDisabledByPid(pid: number, platform: NodeJS
     }
     if (platform === 'darwin') {
       // -E appends the environment to the command line (own processes only).
-      const { stdout } = await execFileAsync('ps', ['-E', '-o', 'args=', '-p', String(pid)], { windowsHide: true, timeout: 3000 });
+      const { stdout } = await execFileAsync(resolveCommand('ps'), ['-E', '-o', 'args=', '-p', String(pid)], { windowsHide: true, timeout: 3000 });
       if (!stdout.trim()) return undefined;
       return DISABLE_SIGUSR1.test(stdout);
     }

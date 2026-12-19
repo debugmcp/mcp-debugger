@@ -14,6 +14,7 @@
 import { spawnCobc } from './cobc-spawn.js';
 import { existsSync, realpathSync } from 'fs';
 import * as path from 'path';
+import { pathDirectories, unusedInstallHint } from '@debugmcp/shared';
 
 /**
  * GnuCOBOL's module loader, which every install ships beside cobc (apt `gnucobol3`,
@@ -60,20 +61,28 @@ const PROBE_KILL_TIMEOUT_MS = 10_000;
 
 export const COBC_ENV_PATH_VAR = 'COBC_PATH';
 
-/** Well-known install locations, tried after `COBC_PATH` and PATH. */
+/**
+ * Well-known install locations, tried after `COBC_PATH` and PATH. None on Windows: GnuCOBOL
+ * installs there under MSYS2, in a folder at the root of the drive that any account can change
+ * (see tool-lookup.ts in the shared package), so it is used when PATH or `COBC_PATH` names it.
+ */
 export function cobcCandidatePaths(platform: NodeJS.Platform): string[] {
   if (platform === 'win32') {
-    return [
-      'C:\\msys64\\mingw64\\bin\\cobc.exe',
-      'C:\\msys64\\ucrt64\\bin\\cobc.exe',
-      'C:\\msys64\\clang64\\bin\\cobc.exe',
-      'C:\\GnuCOBOL\\bin\\cobc.exe'
-    ];
+    return [];
   }
   if (platform === 'darwin') {
     return ['/opt/homebrew/bin/cobc', '/usr/local/bin/cobc', '/usr/bin/cobc'];
   }
   return ['/usr/bin/cobc', '/usr/local/bin/cobc'];
+}
+
+/**
+ * For a "cobc not found" message: on Windows, the MSYS2 or GnuCOBOL copy at the root of the
+ * drive that was not used and how to use it, with a leading space; empty when there is none.
+ */
+export function cobcNotFoundHint(platform: NodeJS.Platform = process.platform, exists?: (candidate: string) => boolean): string {
+  const unused = unusedInstallHint('cobc', { platform, variable: COBC_ENV_PATH_VAR, ...(exists ? { exists } : {}) });
+  return unused ? ` ${unused}` : '';
 }
 
 /** Default `--version` probe: first stdout line, null on spawn failure / non-zero exit. */
@@ -143,9 +152,9 @@ function describeLocation(
 }
 
 function searchPath(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform, exists: (p: string) => boolean): string | null {
-  const pathVar = env.PATH ?? env.Path ?? '';
   const names = platform === 'win32' ? [`${command}.exe`, command] : [command];
-  for (const dir of pathVar.split(path.delimiter).filter((d) => d.length > 0)) {
+  // PATH's absolute entries only: an empty or relative one is the working directory.
+  for (const dir of pathDirectories({ env: { PATH: env.PATH ?? env.Path } })) {
     for (const name of names) {
       const candidate = path.join(dir, name);
       if (exists(candidate)) {

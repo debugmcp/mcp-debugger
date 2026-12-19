@@ -6,7 +6,7 @@
 
 import * as path from 'path';
 import * as fs from 'fs';
-import { runVersionProbe, sanitizeStderrTail } from '@debugmcp/shared';
+import { knownDir, pathDirectories, runVersionProbe, sanitizeStderrTail, unusedInstallHint } from '@debugmcp/shared';
 
 interface Logger {
   debug?(message: string): void;
@@ -54,7 +54,8 @@ export async function findGoExecutable(
     }
   }
 
-  throw new Error('Go executable not found. Please install Go from https://go.dev/dl/');
+  const unused = unusedInstallHint('go');
+  throw new Error('Go executable not found. Please install Go from https://go.dev/dl/' + (unused ? `. ${unused}` : ''));
 }
 
 /**
@@ -172,26 +173,27 @@ export function getGoSearchPaths(): string[] {
   const paths: string[] = [];
 
   if (process.platform === 'win32') {
+    // No folder at the root of a drive (the old `C:\Go`), and a location under the home
+    // directory only when that is an absolute path: see tool-lookup.ts in the shared package.
     paths.push(
-      'C:\\Go\\bin',
       'C:\\Program Files\\Go\\bin',
-      path.join(process.env.USERPROFILE || '', 'go', 'bin'),
-      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Go', 'bin')
+      ...knownDir(process.env.USERPROFILE, 'go', 'bin'),
+      ...knownDir(process.env.LOCALAPPDATA, 'Programs', 'Go', 'bin')
     );
   } else if (process.platform === 'darwin') {
     paths.push(
       '/usr/local/go/bin',
       '/opt/homebrew/bin',
       '/opt/homebrew/opt/go/bin',
-      path.join(process.env.HOME || '', 'go', 'bin'),
-      path.join(process.env.HOME || '', '.local', 'bin')
+      ...knownDir(process.env.HOME, 'go', 'bin'),
+      ...knownDir(process.env.HOME, '.local', 'bin')
     );
   } else {
     paths.push(
       '/usr/local/go/bin',
       '/usr/bin',
-      path.join(process.env.HOME || '', 'go', 'bin'),
-      path.join(process.env.HOME || '', '.local', 'bin')
+      ...knownDir(process.env.HOME, 'go', 'bin'),
+      ...knownDir(process.env.HOME, '.local', 'bin')
     );
   }
 
@@ -218,9 +220,12 @@ async function getGopathBin(): Promise<string | null> {
   }
 
   // Default GOPATH is ~/go
+  // Only from a home directory that is an absolute path: a relative one would be a place under
+  // the working directory.
   const home = process.env.HOME || process.env.USERPROFILE;
-  if (home) {
-    return path.join(home, 'go', 'bin');
+  const underHome = knownDir(home, 'go', 'bin')[0];
+  if (underHome) {
+    return underHome;
   }
 
   return null;
@@ -230,11 +235,8 @@ async function getGopathBin(): Promise<string | null> {
  * Find executable in PATH
  */
 async function findInPath(name: string): Promise<string | null> {
-  const pathEnv = process.env.PATH || '';
-  const pathSeparator = process.platform === 'win32' ? ';' : ':';
-  const paths = pathEnv.split(pathSeparator);
-
-  for (const dir of paths) {
+  // PATH's absolute entries only: an empty or relative one is the working directory.
+  for (const dir of pathDirectories()) {
     const fullPath = path.join(dir, name);
     if (await fileExists(fullPath)) {
       return fullPath;

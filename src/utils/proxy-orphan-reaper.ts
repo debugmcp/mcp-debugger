@@ -31,6 +31,7 @@
  * find; Java debuggees are covered separately by the JVM orphan reaper.
  */
 import { execFile } from 'node:child_process';
+import { resolveCommand } from '@debugmcp/shared';
 import { promisify } from 'node:util';
 import {
   PROXY_BOOTSTRAP_MARKER,
@@ -278,7 +279,7 @@ export async function killPosixWithEscalation(
  */
 export async function killWindows(pid: number): Promise<boolean> {
   try {
-    await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+    await execFileAsync(resolveCommand('taskkill'), ['/PID', String(pid), '/T', '/F'], {
       timeout: LIST_TIMEOUT_MS,
       windowsHide: true,
     });

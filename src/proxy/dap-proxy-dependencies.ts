@@ -3,6 +3,7 @@
  */
 
 import { spawn } from 'child_process';
+import { resolveCommand } from '@debugmcp/shared';
 import fs from 'fs-extra';
 import { MinimalDapClient } from './minimal-dap.js';
 import { DapMirrorServer } from './dap-mirror-server.js';
@@ -50,7 +51,8 @@ export function createProductionDependencies(
     processSpawner: {
       // Default windowsHide so no spawn from the proxy can allocate a visible
       // console window on Windows (#215); callers may still override.
-      spawn: (command, args, options) => spawn(command, args, { windowsHide: true, ...options })
+      // A bare name is resolved on PATH here: Node on Windows would look in the working directory first.
+      spawn: (command, args, options) => spawn(resolveCommand(command, { env: options?.env }), args, { windowsHide: true, ...options })
     },
     
     dapClientFactory: {

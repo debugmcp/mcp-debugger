@@ -132,6 +132,23 @@ describe('go-utils', () => {
           .rejects.toThrow('Delve (dlv) not found');
       });
 
+      // A relative HOME would make "the default GOPATH" a path under the working directory.
+      it('asks for no relative path when HOME is not an absolute path', async () => {
+        const asked: string[] = [];
+        vi.spyOn(fs.promises, 'access').mockImplementation(async (p) => { asked.push(String(p)); throw new Error('Not found'); });
+        vi.stubEnv('PATH', ['bin', '', '.'].join(platform === 'win32' ? ';' : ':'));
+        vi.stubEnv('DLV_PATH', undefined);
+        vi.stubEnv('GOPATH', undefined);
+        vi.stubEnv('GOBIN', undefined);
+        vi.stubEnv('HOME', 'data');
+        vi.stubEnv('USERPROFILE', 'data');
+        vi.stubEnv('LOCALAPPDATA', 'data');
+
+        await expect(findDelveExecutable(undefined, mockLogger)).rejects.toThrow();
+        await expect(findGoExecutable(undefined, mockLogger)).rejects.toThrow();
+        expect(asked.filter(p => !/^(?:[A-Za-z]:[\\/]|\/)/.test(p))).toEqual([]);
+      });
+
       it('honors DLV_PATH when no preferred path is given (#639)', async () => {
         const envPath = platform === 'win32' ? 'C:\\tools\\dlv.exe' : '/opt/tools/dlv';
         vi.stubEnv('DLV_PATH', envPath);
@@ -409,6 +426,20 @@ describe('go-utils', () => {
         } else {
           expect(paths.some(p => p.includes('/usr/'))).toBe(true);
         }
+      });
+
+      // A folder at the root of a drive (the old C:\\Go) can be changed by any account, and a
+      // location under an unset home directory is a relative path: the working directory.
+      it('lists no folder at the root of a drive and nothing relative', () => {
+        vi.stubEnv('HOME', '');
+        vi.stubEnv('USERPROFILE', '');
+        vi.stubEnv('LOCALAPPDATA', '');
+        vi.stubEnv('GOBIN', '');
+
+        const paths = getGoSearchPaths();
+        expect(paths).not.toContain('C:\\Go\\bin');
+        expect(paths.filter(p => !/^(?:[A-Za-z]:\\|\/)/.test(p))).toEqual([]);
+        expect(paths.length).toBeGreaterThan(0);
       });
 
       it('should include GOBIN if set', () => {

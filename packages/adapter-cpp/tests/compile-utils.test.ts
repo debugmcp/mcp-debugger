@@ -23,12 +23,14 @@ import {
   findCompiler,
   findAnyCompiler,
   getCompilerInfo,
+  chooseOutputPath,
   getDefaultOutputPath,
   getManagedOutputPath,
   needsRecompile,
   compileSourceFile,
   prepareSourceBinary
 } from '../src/utils/compile-utils.js';
+import { commandNamed } from '../../../tests/test-utils/helpers/command-name.js';
 
 function fakeProcess(exitCode: number, stderr = '', stdout = ''): EventEmitter & { stdout: EventEmitter; stderr: EventEmitter } {
   const proc = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter };
@@ -89,8 +91,8 @@ describe('compile-utils', () => {
       const result = await findCompiler('cpp');
 
       expect(result).toBe('clang++');
-      expect(spawnMock.mock.calls[0][0]).toBe('g++');
-      expect(spawnMock.mock.calls[1][0]).toBe('clang++');
+      expect(spawnMock.mock.calls[0][0]).toEqual(commandNamed('g++'));
+      expect(spawnMock.mock.calls[1][0]).toEqual(commandNamed('clang++'));
       expect(spawnMock.mock.calls[0][1]).toEqual(['--version']);
     });
 
@@ -100,7 +102,7 @@ describe('compile-utils', () => {
       const result = await findCompiler('c');
 
       expect(result).toBe('gcc');
-      expect(spawnMock.mock.calls[0][0]).toBe('gcc');
+      expect(spawnMock.mock.calls[0][0]).toEqual(commandNamed('gcc'));
     });
 
     it('returns null when no candidate answers', async () => {
@@ -185,7 +187,7 @@ describe('compile-utils', () => {
         version: 'clang++ version 17.0.1'
       });
       expect(spawnMock).toHaveBeenCalledTimes(1);
-      expect(spawnMock.mock.calls[0][0]).toBe('clang++');
+      expect(spawnMock.mock.calls[0][0]).toEqual(commandNamed('clang++'));
     });
 
     it("still sees stdout that arrives between 'exit' and 'close' (stdio drain race)", async () => {
@@ -226,6 +228,65 @@ describe('compile-utils', () => {
     });
   });
 
+  // The cache next to the source is a shared place when the source sits in a directory everyone
+  // can write to (a scratch file in /tmp): whoever creates `.debug-mcp` there first owns it.
+  describe('chooseOutputPath', () => {
+    let dir: string;
+    const stateDir = (): string => path.join(dir, 'state');
+    const choose = (source: string, extra: Partial<Parameters<typeof chooseOutputPath>[2]> = {}): string =>
+      chooseOutputPath(source, process.platform, { statePath: (...segments) => path.join(stateDir(), ...segments), ...extra });
+
+    beforeEach(async () => { dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cpp-output-'))); });
+    afterEach(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+
+    it('uses .debug-mcp next to the source, creating it', async () => {
+      const source = path.join(dir, 'hello.cpp');
+      expect(choose(source)).toBe(getDefaultOutputPath(source, process.platform));
+      expect((await fs.stat(path.join(dir, '.debug-mcp'))).isDirectory()).toBe(true);
+    });
+
+    it('builds in the private state directory when .debug-mcp is a link, and says why', async () => {
+      const elsewhere = path.join(dir, 'elsewhere');
+      await fs.mkdir(elsewhere);
+      await fs.symlink(elsewhere, path.join(dir, '.debug-mcp'), 'junction');
+      const warn = vi.fn();
+      const source = path.join(dir, 'hello.cpp');
+
+      const chosen = choose(source, { logger: { warn } });
+
+      expect(path.dirname(path.dirname(chosen))).toBe(path.join(stateDir(), 'cpp'));
+      expect(path.basename(path.dirname(chosen))).toMatch(/^[0-9a-f]{12}$/);
+      expect(path.basename(chosen)).toBe(path.basename(getDefaultOutputPath(source, process.platform)));
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/\.debug-mcp.*link/);
+      expect(await fs.readdir(elsewhere)).toEqual([]);
+    });
+
+    it.skipIf(process.platform === 'win32')("builds in the private state directory when .debug-mcp belongs to another account", async () => {
+      await fs.mkdir(path.join(dir, '.debug-mcp'));
+      const source = path.join(dir, 'hello.cpp');
+      const chosen = choose(source, { ownership: { uid: (process.getuid?.() ?? 0) + 1 } });
+      expect(chosen.startsWith(path.join(stateDir(), 'cpp'))).toBe(true);
+    });
+
+    it.skipIf(process.platform === 'win32')('builds in the private state directory when everyone can write into .debug-mcp', async () => {
+      await fs.mkdir(path.join(dir, '.debug-mcp'));
+      await fs.chmod(path.join(dir, '.debug-mcp'), 0o777);
+      expect(choose(path.join(dir, 'hello.cpp')).startsWith(path.join(stateDir(), 'cpp'))).toBe(true);
+    });
+
+    it('builds in the private state directory when the source directory cannot take a cache', () => {
+      const source = path.join(dir, 'missing', 'hello.cpp');
+      expect(choose(source).startsWith(path.join(stateDir(), 'cpp'))).toBe(true);
+    });
+
+    it('gives two source directories two places, and the same directory the same place', async () => {
+      const a = choose(path.join(dir, 'missing-a', 'x.c'));
+      const b = choose(path.join(dir, 'missing-b', 'x.c'));
+      expect(a).not.toBe(b);
+      expect(choose(path.join(dir, 'missing-a', 'x.c'))).toBe(a);
+    });
+  });
+
   describe('getDefaultOutputPath', () => {
     it('places the binary under .debug-mcp next to the source, with .exe on win32', () => {
       const src = path.join('C:', 'work', 'demo', 'hello.cpp');
@@ -235,6 +296,15 @@ describe('compile-utils', () => {
       expect(getDefaultOutputPath(path.join('/tmp', 'x.c'), 'linux')).toBe(
         path.join('/tmp', '.debug-mcp', 'x')
       );
+    });
+
+    // `path.basename('...cpp', '.cpp')` is `..`: the output would be the source directory itself.
+    it.each(['..cpp', '...cpp', '....c', 'name..cpp', 'name .cpp'])('never names the output outside .debug-mcp: %s', (file) => {
+      for (const platform of ['linux', 'win32'] as const) {
+        const out = getDefaultOutputPath(path.join('/work', file), platform);
+        expect(path.dirname(out)).toBe(path.join('/work', '.debug-mcp'));
+        expect(path.basename(out)).toBe(platform === 'win32' ? 'program.exe' : 'program');
+      }
     });
   });
 
@@ -304,7 +374,7 @@ describe('compile-utils', () => {
       expect(result.success).toBe(true);
       expect(result.binaryPath).toBe(out);
       const compileCall = spawnMock.mock.calls[1];
-      expect(compileCall[0]).toBe('g++');
+      expect(compileCall[0]).toEqual(commandNamed('g++'));
       // -gdwarf-4, not -g: MinGW gcc 11+ defaults to DWARF-5, whose line
       // tables LLDB cannot read from PE-COFF — breakpoints report
       // "Resolved locations: 0". DWARF-4 works on every platform.
@@ -378,12 +448,45 @@ describe('compile-utils', () => {
       tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cpp-artifact-test-'));
       sourcePath = path.join(tmpDir, 'hello.cpp');
       outputPath = getDefaultOutputPath(sourcePath, 'win32');
-      await fs.mkdir(path.dirname(outputPath), { recursive: true });
+      // Closed to other accounts, as chooseOutputPath creates it: what is in it is reused and run.
+      await fs.mkdir(path.dirname(outputPath), { recursive: true, mode: 0o700 });
       await fs.writeFile(sourcePath, 'int main(){}');
     });
 
     afterEach(async () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    it('does not reuse something at the output path that is not a plain file', async () => {
+      // A directory (or a link to one) where the binary would be, with a record that matches.
+      await fs.mkdir(outputPath);
+      await fs.writeFile(`${outputPath}.build.json`, JSON.stringify({ version: 1, platform: 'win32', arch: process.arch, container: false, sourcePath }));
+      const compile = vi.fn(async ({ outputPath: stagedPath }: { outputPath: string }) => {
+        await fs.writeFile(stagedPath, 'new binary');
+        return { success: true, binaryPath: stagedPath };
+      });
+
+      const result = await prepareSourceBinary({ sourcePath, outputPath, platform: 'win32', container: false, compile });
+
+      expect(compile).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ success: true, compiled: true });
+      expect(result.binaryPath).not.toBe(outputPath);
+      expect((await fs.lstat(result.binaryPath ?? '')).isFile()).toBe(true);
+    });
+
+    it.skipIf(process.platform === 'win32')('replaces a link at the build record instead of writing through it', async () => {
+      const victim = path.join(tmpDir, 'victim.txt');
+      await fs.writeFile(victim, 'untouched');
+      await fs.symlink(victim, `${outputPath}.build.json`);
+      const compile = vi.fn(async ({ outputPath: stagedPath }: { outputPath: string }) => {
+        await fs.writeFile(stagedPath, 'binary');
+        return { success: true, binaryPath: stagedPath };
+      });
+
+      await prepareSourceBinary({ sourcePath, outputPath, platform: 'linux', container: false, compile });
+
+      expect(await fs.readFile(victim, 'utf8')).toBe('untouched');
+      expect((await fs.lstat(`${outputPath}.build.json`)).isFile()).toBe(true);
     });
 
     it('compiles to staging before replacing the deterministic output', async () => {

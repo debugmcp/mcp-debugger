@@ -20,7 +20,7 @@ import {
   AdapterErrorCode,
   AdapterEvents
 } from '@debugmcp/shared';
-import { DebugLanguage, isLoopbackHost } from '@debugmcp/shared';
+import { DebugLanguage, isLoopbackHost, privateStatePath } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import type { LaunchConfigDiagnostic } from '@debugmcp/shared';
 import {
@@ -299,6 +299,15 @@ export class RubyDebugAdapter extends EventEmitter implements IDebugAdapter {
     };
   }
 
+  private syncHelperPath(): string | null {
+    try {
+      return ensureRubySyncHelper(privateStatePath('ruby'), this.dependencies.logger);
+    } catch (error) {
+      this.dependencies.logger?.warn?.(`[RubyDebugAdapter] no private state directory for the output helper: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
   private buildTargetCommand(config: AdapterConfig, launchConfig: RubyLaunchConfig): string[] {
     // Ruby block-buffers $stdout when it is a pipe, and rdbg -c hands the
     // debuggee the adapter process's piped stdio — without intervention,
@@ -306,8 +315,10 @@ export class RubyDebugAdapter extends EventEmitter implements IDebugAdapter {
     // (issue #317). Inject a tiny -r prelude enabling sync mode. A single
     // argv element is space-safe (spawn argv array; rdbg execs the command
     // after `--` verbatim), unlike RUBYOPT which splits on whitespace. On
-    // failure, launch proceeds with exit-only flushing.
-    const syncHelper = ensureRubySyncHelper(config.logDir, this.dependencies.logger);
+    // failure, launch proceeds with exit-only flushing. The helper is loaded
+    // into the debugged program, so it lives in this account's private state
+    // directory, never in a log directory whose place the user's --log-file chose.
+    const syncHelper = this.syncHelperPath();
     const rubyArgs = syncHelper ? [`-r${syncHelper}`] : [];
 
     if (launchConfig.useBundler) {

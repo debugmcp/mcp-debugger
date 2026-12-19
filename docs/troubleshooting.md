@@ -349,7 +349,7 @@ Every launch attempt gets its own directory. The base is the system temp folder 
 default, or a `sessions/` directory beside your `--log-file` when you set one:
 
 ```text
-<tmpdir>/debug-mcp-server/sessions/<sessionId>/run-<startedAt>/
+<state directory>/sessions/<sessionId>/run-<startedAt>/   # ~/.local/state/mcp-debugger on Linux, <tmpdir>/debug-mcp-server elsewhere
   proxy-<sessionId>.log          # proxy + DAP routing decisions
   <sessionId>.log                # the language adapter's own log
   dap-trace-<sessionId>.ndjson   # only with DAP_TRACE=1
@@ -402,7 +402,7 @@ above when you need the wire protocol rather than the summary.
 If you encounter an issue not covered in this guide, check:
 
 1. The server log: `--log-file <path>` if you set one, otherwise
-   `<os.tmpdir()>/debug-mcp-server/debug-mcp-server-<pid>.log`
+   `<os.tmpdir()>/debug-mcp-server/debug-mcp-server-<pid>.log` (on Linux: `~/.local/state/mcp-debugger/debug-mcp-server-<pid>.log`)
    (`/app/logs/debug-mcp-server.log` in the container image)
 2. The per-session proxy log — see
    [Reading the Logs for a Failed Session](#reading-the-logs-for-a-failed-session) above
