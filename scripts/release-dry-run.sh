@@ -13,6 +13,42 @@ pass() { echo -e "${GREEN}✓${NC} $1"; }
 fail() { echo -e "${RED}✗${NC} $1"; FAIL=1; }
 warn() { echo -e "${YELLOW}!${NC} $1"; }
 
+# Parse a GitHub remote URL (HTTPS, SSH, or SCP-like) into [HOST/]OWNER/REPO
+# (OWNER/REPO for github.com), matching what `gh --repo` expects (#1268).
+parse_gh_repo_url() {
+  local url="${1//$'\r'/}"
+  url="${url%/}"
+  url="${url%.git}"
+  local host="" slug=""
+  if [[ "$url" =~ ^(https?|ssh)://([^/@]+@)?([^/:]+)(:[0-9]+)?/([^/]+/[^/]+)$ ]]; then
+    host="${BASH_REMATCH[3]}"
+    slug="${BASH_REMATCH[5]}"
+  elif [[ "$url" =~ ^([^@/:]+@)?([^/:]+):([^/]+/[^/]+)$ ]]; then
+    host="${BASH_REMATCH[2]}"
+    slug="${BASH_REMATCH[3]}"
+  else
+    return 1
+  fi
+  if [[ "$host" == "github.com" ]]; then
+    printf '%s\n' "$slug"
+  else
+    printf '%s\n' "$host/$slug"
+  fi
+}
+
+# Repository to pass to `gh` commands: GH_REPO when set, else `origin`'s URL (#1268).
+resolve_gh_repo() {
+  if [[ -n "${GH_REPO:-}" ]]; then
+    printf '%s\n' "${GH_REPO//$'\r'/}"
+    return 0
+  fi
+  local origin_url
+  if origin_url=$(git remote get-url origin 2>/dev/null); then
+    parse_gh_repo_url "$origin_url" && return 0
+  fi
+  return 0
+}
+
 echo "═══════════════════════════════════════════"
 echo "  mcp-debugger release dry-run"
 echo "═══════════════════════════════════════════"
@@ -86,6 +122,37 @@ if REGISTRY_CHECK=$(node scripts/check-mcp-registry-metadata.mjs --version "$ROO
   pass "$REGISTRY_CHECK"
 else
   fail "MCP Registry metadata: $REGISTRY_CHECK"
+fi
+
+# PyPI launcher (mcp_debugger_launcher/pyproject.toml) and release.yml's
+# workflow_dispatch default ref must match the root package.json version (#1273).
+if ! PYPROJECT_VER=$(node -e "
+  const fs = require('fs');
+  const { readPyprojectVersion } = require('./scripts/sync-versions.cjs');
+  const v = readPyprojectVersion(fs.readFileSync('mcp_debugger_launcher/pyproject.toml', 'utf8'));
+  if (!v) process.exit(1);
+  console.log(v);
+" 2>/dev/null); then
+  fail "mcp_debugger_launcher/pyproject.toml version is <unreadable>, expected $ROOT_VER"
+elif [[ "$PYPROJECT_VER" == "$ROOT_VER" ]]; then
+  pass "mcp_debugger_launcher/pyproject.toml version matches ($PYPROJECT_VER)"
+else
+  fail "mcp_debugger_launcher/pyproject.toml version is $PYPROJECT_VER, expected $ROOT_VER"
+fi
+
+EXPECTED_DISPATCH_REF="refs/tags/v${ROOT_VER}"
+if ! DISPATCH_REF=$(node -e "
+  const fs = require('fs');
+  const { readWorkflowDispatchRef } = require('./scripts/sync-versions.cjs');
+  const ref = readWorkflowDispatchRef(fs.readFileSync('.github/workflows/release.yml', 'utf8'));
+  if (!ref) process.exit(1);
+  console.log(ref);
+" 2>/dev/null); then
+  fail ".github/workflows/release.yml workflow_dispatch.inputs.ref.default is <unreadable>, expected $EXPECTED_DISPATCH_REF"
+elif [[ "$DISPATCH_REF" == "$EXPECTED_DISPATCH_REF" ]]; then
+  pass ".github/workflows/release.yml workflow_dispatch.inputs.ref.default matches ($DISPATCH_REF)"
+else
+  fail ".github/workflows/release.yml workflow_dispatch.inputs.ref.default is $DISPATCH_REF, expected $EXPECTED_DISPATCH_REF"
 fi
 
 # --- 2. CHANGELOG has this version with a date ---
@@ -209,14 +276,30 @@ echo "── Publishing credentials ──"
 if command -v gh > /dev/null 2>&1; then
   # Check secrets exist. npm and PyPI need none: both publish through trusted
   # publishing (OIDC). Docker Hub has no OIDC publishing, so its login stays a secret.
-  SECRETS_LIST=$(gh secret list 2>/dev/null || echo "")
-  for secret in DOCKER_USERNAME DOCKER_PASSWORD; do
-    if echo "$SECRETS_LIST" | grep -q "^${secret}"; then
-      pass "GitHub secret $secret exists"
-    else
-      fail "GitHub secret $secret not found"
-    fi
-  done
+  # Name the repository explicitly (GH_REPO when set, else origin) so a checkout
+  # with multiple remotes does not fail `gh secret list`, and report listing
+  # failures directly instead of reporting each secret as missing (#1268).
+  GH_TARGET_REPO=$(resolve_gh_repo)
+  if [[ -n "$GH_TARGET_REPO" ]]; then
+    GH_SECRET_CMD=(gh secret list --repo "$GH_TARGET_REPO")
+    export GH_REPO="$GH_TARGET_REPO"
+  else
+    GH_SECRET_CMD=(gh secret list)
+  fi
+  if SECRETS_LIST=$("${GH_SECRET_CMD[@]}" 2>&1); then
+    SECRETS_LIST="${SECRETS_LIST//$'\r'/}"
+    for secret in DOCKER_USERNAME DOCKER_PASSWORD; do
+      if grep -Eq "^${secret}([[:space:]]|$)" <<< "$SECRETS_LIST"; then
+        pass "GitHub secret $secret exists"
+      else
+        fail "GitHub secret $secret not found"
+      fi
+    done
+  else
+    SECRETS_ERR="${SECRETS_LIST//$'\r'/}"
+    SECRETS_ERR="${SECRETS_ERR//$'\n'/ }"
+    fail "GitHub secret listing failed${GH_TARGET_REPO:+ for $GH_TARGET_REPO}: ${SECRETS_ERR}"
+  fi
 
   # Trigger the validate-secrets workflow to actually test tokens against live APIs
   echo ""
