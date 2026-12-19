@@ -105,26 +105,75 @@ describe('release.yml prerelease predicate (issue #1055)', () => {
   });
 });
 
+/** The text of one top-level job in `source`, from its `  name:` key to the next job. */
+function jobIn(source: string, name: string): string {
+  const match = new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z-]+:\\n|$(?![\\s\\S]))`, 'm').exec(
+    source
+  );
+  if (!match) throw new Error(`job ${name} not found in release.yml`);
+  return match[1];
+}
+
+function assertWorkflowDispatchAndGuard(source: string): void {
+  const onSection = source.slice(0, source.indexOf('\npermissions:'));
+  expect(onSection).toMatch(/^  workflow_dispatch:\s*$/m);
+  expect(onSection).not.toMatch(/^\s+['"]?inputs['"]?\s*:/m);
+  expect(source).not.toContain('github.event.inputs');
+
+  const build = jobIn(source, 'build-and-test');
+  const steps = [...build.matchAll(/^    - name: ([^\n]+)\n([\s\S]*?)(?=^    - name: |$(?![\s\S]))/gm)];
+  expect(steps.length).toBeGreaterThanOrEqual(3);
+  expect(steps[0][1].trim()).toBe('Checkout code');
+  expect(steps[1][1].trim()).toMatch(/release ref/i);
+
+  const guardStepBlock = steps[1][0];
+  expect(guardStepBlock).toContain('RELEASE_REF: ${{ github.ref }}');
+  expect(guardStepBlock).toContain('RELEASE_REF_TYPE: ${{ github.ref_type }}');
+  expect(guardStepBlock).toMatch(
+    /^ *run: node scripts\/check-release-ref\.mjs "\$RELEASE_REF" "\$RELEASE_REF_TYPE"[ \t]*$/m
+  );
+  expect(guardStepBlock).not.toMatch(/^\s*['"]?if['"]?\s*:/m);
+  expect(guardStepBlock).not.toMatch(/^\s*['"]?continue-on-error['"]?\s*:/m);
+}
+
 describe('release.yml no-input workflow_dispatch and tag guard (issue #1273)', () => {
-  it('declares workflow_dispatch with no inputs and never mentions inputs.ref anywhere', () => {
-    const onSection = yml.slice(0, yml.indexOf('\npermissions:'));
-    expect(onSection).toMatch(/^  workflow_dispatch:\s*$/m);
-    expect(onSection).not.toMatch(/^\s+inputs:/m);
-    expect(yml).not.toContain('inputs.ref');
+  it('declares workflow_dispatch with no inputs, no github.event.inputs, and an active anchored guard step', () => {
+    assertWorkflowDispatchAndGuard(yml);
   });
 
-  it('runs check-release-ref.mjs with github.ref and github.ref_type right after Checkout code in build-and-test', () => {
-    const build = job('build-and-test');
-    const stepNames = [...build.matchAll(/^    - name: (.+)$/gm)].map((m) => m[1].trim());
-    expect(stepNames[0]).toBe('Checkout code');
-    expect(stepNames[1]).toMatch(/release ref/i);
+  it('kills guard and input mutants (commented-out command, if: false, continue-on-error: true, quoted inputs, bracket inputs)', () => {
+    const guardRun = '      run: node scripts/check-release-ref.mjs "$RELEASE_REF" "$RELEASE_REF_TYPE"';
 
-    const firstTwoSteps = build.slice(0, build.indexOf(`    - name: ${stepNames[2]}`));
-    expect(firstTwoSteps).toContain('RELEASE_REF: ${{ github.ref }}');
-    expect(firstTwoSteps).toContain('RELEASE_REF_TYPE: ${{ github.ref_type }}');
-    expect(firstTwoSteps).toContain(
-      'node scripts/check-release-ref.mjs "$RELEASE_REF" "$RELEASE_REF_TYPE"'
+    const commentedGuard = yml.replace(
+      guardRun,
+      '      run: echo ok # node scripts/check-release-ref.mjs "$RELEASE_REF" "$RELEASE_REF_TYPE"'
     );
+    expect(commentedGuard).not.toBe(yml);
+    expect(() => assertWorkflowDispatchAndGuard(commentedGuard)).toThrow();
+
+    const ifFalseGuard = yml.replace(guardRun, `      if: false\n${guardRun}`);
+    expect(() => assertWorkflowDispatchAndGuard(ifFalseGuard)).toThrow();
+
+    const continueOnErrorGuard = yml.replace(guardRun, `      continue-on-error: true\n${guardRun}`);
+    expect(() => assertWorkflowDispatchAndGuard(continueOnErrorGuard)).toThrow();
+
+    const doubleQuotedInputs = yml.replace(
+      '  workflow_dispatch:\n',
+      '  workflow_dispatch:\n    "inputs":\n      ref:\n        required: false\n'
+    );
+    expect(() => assertWorkflowDispatchAndGuard(doubleQuotedInputs)).toThrow();
+
+    const singleQuotedInputs = yml.replace(
+      '  workflow_dispatch:\n',
+      "  workflow_dispatch:\n    'inputs':\n      ref:\n        required: false\n"
+    );
+    expect(() => assertWorkflowDispatchAndGuard(singleQuotedInputs)).toThrow();
+
+    const bracketInputsExpr = yml.replace(
+      'RELEASE_REF: ${{ github.ref }}',
+      "RELEASE_REF: ${{ github.event.inputs['ref'] || github.ref }}"
+    );
+    expect(() => assertWorkflowDispatchAndGuard(bracketInputsExpr)).toThrow();
   });
 
   it('every publishing and release-creating job depends on build-and-test without always() or failure()', () => {

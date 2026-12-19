@@ -403,26 +403,26 @@ else
   fail "release.yml missing workspace-dep resolution — published packages would carry uninstallable workspace:* deps"
 fi
 
-# workflow_dispatch must declare no `inputs:` and release.yml must never reference
-# `github.event.inputs.ref` (an input lets `--ref main -f ref=refs/tags/vX.Y.Z`
+# workflow_dispatch must declare no `inputs:` (quoted or unquoted) and release.yml
+# must never reference `github.event.inputs` (an input lets `--ref main -f ref=...`
 # run with `github.ref_type == branch` and `github.ref_name == main`, #1055/#1273).
-if grep -q 'inputs\.ref' .github/workflows/release.yml; then
-  fail "release.yml must not reference github.event.inputs.ref"
+if grep -q 'github\.event\.inputs' .github/workflows/release.yml; then
+  fail "release.yml must not reference github.event.inputs"
 else
-  pass "release.yml does not reference github.event.inputs.ref"
+  pass "release.yml does not reference github.event.inputs"
 fi
 
 WD_INPUTS_CHECK=$(awk '
-  /^  workflow_dispatch:/ {
+  /^  ["\047]?workflow_dispatch["\047]?[[:space:]]*:/ {
     found_wd=1
-    if ($0 ~ /inputs:/) { has_inputs=1 }
+    if ($0 ~ /["\047]?inputs["\047]?[[:space:]]*:/) { has_inputs=1 }
     in_wd=1
     next
   }
   in_wd {
     if ($0 ~ /^[[:space:]]*(#.*)?$/) next
     if ($0 ~ /^    /) {
-      if ($0 ~ /^[[:space:]]*inputs:([[:space:]]|$)/) { has_inputs=1 }
+      if ($0 ~ /^[[:space:]]*["\047]?inputs["\047]?[[:space:]]*:([[:space:]]|$)/) { has_inputs=1 }
       next
     }
     in_wd=0
@@ -445,7 +445,7 @@ else
   fail "release.yml workflow_dispatch block missing or unreadable ($WD_INPUTS_CHECK)"
 fi
 
-if grep -q 'check-release-ref.mjs' .github/workflows/release.yml && [[ -f scripts/check-release-ref.mjs ]]; then
+if grep -Eq '^ *run: node scripts/check-release-ref\.mjs "\$RELEASE_REF" "\$RELEASE_REF_TYPE"[[:space:]]*$' .github/workflows/release.yml && [[ -f scripts/check-release-ref.mjs ]]; then
   pass "release.yml guards release ref with scripts/check-release-ref.mjs"
 else
   fail "release.yml missing scripts/check-release-ref.mjs tag guard"

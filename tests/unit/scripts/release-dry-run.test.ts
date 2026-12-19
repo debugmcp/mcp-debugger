@@ -413,7 +413,11 @@ esac
     function validReleaseYmlStub(options: {
       wdExtraLines?: string[];
       extraStepLines?: string[];
+      guardRunLine?: string;
     } = {}): string {
+      const guardRun =
+        options.guardRunLine ??
+        '      run: node scripts/check-release-ref.mjs "$RELEASE_REF" "$RELEASE_REF_TYPE"';
       return [
         'name: Release',
         '',
@@ -429,7 +433,8 @@ esac
         '    steps:',
         '    - uses: actions/setup-java@v6',
         '    - uses: actions/setup-go@v7',
-        '    - run: node scripts/check-release-ref.mjs "$RELEASE_REF" "$RELEASE_REF_TYPE"',
+        '    - name: Check release ref is a tag',
+        guardRun,
         '    - run: VERSION=${RELEASE_REF#refs/tags/v}',
         '    - run: node scripts/resolve-workspace-deps.cjs',
         ...(options.extraStepLines ?? []),
@@ -442,9 +447,10 @@ esac
       pyprojectVersion: string;
       wdExtraLines?: string[];
       extraStepLines?: string[];
+      guardRunLine?: string;
     }) {
       const dir = makeTempDir('dry-run-versions-');
-      const { rootVersion, pyprojectVersion, wdExtraLines, extraStepLines } = options;
+      const { rootVersion, pyprojectVersion, wdExtraLines, extraStepLines, guardRunLine } = options;
       const serverName = 'io.github.debugmcp/mcp-debugger';
 
       fs.writeFileSync(
@@ -529,7 +535,7 @@ esac
       fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
       fs.writeFileSync(
         path.join(dir, '.github', 'workflows', 'release.yml'),
-        validReleaseYmlStub({ wdExtraLines, extraStepLines })
+        validReleaseYmlStub({ wdExtraLines, extraStepLines, guardRunLine })
       );
 
       fs.mkdirSync(path.join(dir, 'mcp_debugger_launcher'), { recursive: true });
@@ -568,24 +574,41 @@ esac
       });
     }
 
-    it('fails Section 7 when release.yml reintroduces inputs: on workflow_dispatch or mentions github.event.inputs.ref', () => {
-      const withInputs = createVersionFixture({
-        rootVersion: '0.28.0-beta.1',
-        pyprojectVersion: '0.28.0-beta.1',
-        wdExtraLines: ['    inputs:', '      ref:', '        required: false']
-      });
-      const resInputs = runSnippet(withInputs.dir, withInputs.workflowSnippetPath);
-      expect(resInputs.status, resInputs.stdout).toBe(1);
-      expect(resInputs.stdout).toMatch(/inputs/i);
+    it('fails Section 7 on unquoted/quoted inputs:, dot/bracket github.event.inputs, or a commented-out guard command', () => {
+      for (const inputsHeader of ['    inputs:', '    "inputs":', "    'inputs':"]) {
+        const withInputs = createVersionFixture({
+          rootVersion: '0.28.0-beta.1',
+          pyprojectVersion: '0.28.0-beta.1',
+          wdExtraLines: [inputsHeader, '      ref:', '        required: false']
+        });
+        const resInputs = runSnippet(withInputs.dir, withInputs.workflowSnippetPath);
+        expect(resInputs.status, `${inputsHeader} -> stdout:\n${resInputs.stdout}`).toBe(1);
+        expect(resInputs.stdout).toMatch(/inputs/i);
+      }
 
-      const withInputsRefExpr = createVersionFixture({
+      for (const exprLine of [
+        '    - run: echo "${{ github.event.inputs.ref }}"',
+        '    - run: echo "${{ github.event.inputs[\'ref\'] }}"'
+      ]) {
+        const withInputsExpr = createVersionFixture({
+          rootVersion: '0.28.0-beta.1',
+          pyprojectVersion: '0.28.0-beta.1',
+          extraStepLines: [exprLine]
+        });
+        const resExpr = runSnippet(withInputsExpr.dir, withInputsExpr.workflowSnippetPath);
+        expect(resExpr.status, `${exprLine} -> stdout:\n${resExpr.stdout}`).toBe(1);
+        expect(resExpr.stdout).toContain('github.event.inputs');
+      }
+
+      const commentedGuard = createVersionFixture({
         rootVersion: '0.28.0-beta.1',
         pyprojectVersion: '0.28.0-beta.1',
-        extraStepLines: ['    - run: echo "${{ github.event.inputs.ref }}"']
+        guardRunLine:
+          '      run: echo ok # node scripts/check-release-ref.mjs "$RELEASE_REF" "$RELEASE_REF_TYPE"'
       });
-      const resExpr = runSnippet(withInputsRefExpr.dir, withInputsRefExpr.workflowSnippetPath);
-      expect(resExpr.status, resExpr.stdout).toBe(1);
-      expect(resExpr.stdout).toContain('github.event.inputs.ref');
+      const resGuard = runSnippet(commentedGuard.dir, commentedGuard.workflowSnippetPath);
+      expect(resGuard.status, `commented guard -> stdout:\n${resGuard.stdout}`).toBe(1);
+      expect(resGuard.stdout).toContain('check-release-ref.mjs');
     });
 
     it('passes Section 7 when workflow_dispatch has no inputs, no inputs.ref, and calls check-release-ref.mjs', () => {

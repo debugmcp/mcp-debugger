@@ -12,27 +12,33 @@ const { glob } = require('glob');
 const DEFAULT_ROOT = path.join(__dirname, '..');
 const DEFAULT_PYPROJECT_FILE = 'mcp_debugger_launcher/pyproject.toml';
 
-// The published PyPI wheel version is stamped from the git tag at release time by
-// `.github/workflows/release.yml` (`pypi-publish`, using tomlkit). To keep the
-// committed `pyproject.toml` tidy without parsing TOML here, we require exactly one
-// top-level `version = "<no quote>"` line in the file (#1273).
+// The published PyPI wheel version comes from the git tag at release time
+// (`.github/workflows/release.yml`, `pypi-publish`), so this committed value is
+// informational. Keep it tidy with one rule: count every `^version\s*=` line
+// (any quote style), and accept only when exactly one exists and it uses the
+// double-quoted `^version = "<no quote>"` form (#1273).
+const PYPROJECT_ANY_VERSION_LINE_RE = /^version\s*=/;
 const PYPROJECT_VERSION_LINE_RE = /^version = "([^"\r\n]+)"(\r?)$/;
 
 function matchSinglePyprojectVersionLine(content, filePath = DEFAULT_PYPROJECT_FILE) {
   const lines = content.split('\n');
-  const matches = [];
+  const candidates = [];
   for (let index = 0; index < lines.length; index++) {
-    const match = PYPROJECT_VERSION_LINE_RE.exec(lines[index]);
-    if (match) {
-      matches.push({ index, version: match[1], cr: match[2] });
+    if (PYPROJECT_ANY_VERSION_LINE_RE.test(lines[index])) {
+      candidates.push(index);
     }
   }
-  if (matches.length !== 1) {
+  if (candidates.length !== 1) {
     throw new Error(
-      `Expected exactly one 'version = "..."' line in ${filePath}, found ${matches.length}`
+      `Expected exactly one 'version = "..."' line in ${filePath}, found ${candidates.length}`
     );
   }
-  return { lines, match: matches[0] };
+  const index = candidates[0];
+  const match = PYPROJECT_VERSION_LINE_RE.exec(lines[index]);
+  if (!match) {
+    throw new Error(`Expected double-quoted 'version = "<version>"' line in ${filePath}`);
+  }
+  return { lines, match: { index, version: match[1], cr: match[2] } };
 }
 
 /**

@@ -287,6 +287,24 @@ describe('scripts/sync-versions.cjs (issue #1273)', () => {
       expect(() => updatePyprojectVersion(twoMatchesInMultiline, '0.28.0')).toThrow(
         /mcp_debugger_launcher\/pyproject\.toml/
       );
+
+      // Single-quoted version under [project] + double-quoted version under [tool.example]
+      // must NOT rewrite [tool.example]'s line: both ^version\s*= lines are counted and refused.
+      const mixedQuoteAcrossTables = [
+        '[project]',
+        'name = "debug-mcp-server-launcher"',
+        "version = '0.27.0'",
+        '',
+        '[tool.example]',
+        'version = "1.0.0"',
+        ''
+      ].join('\n');
+      expect(() => readPyprojectVersion(mixedQuoteAcrossTables)).toThrow(
+        /mcp_debugger_launcher\/pyproject\.toml/
+      );
+      expect(() => updatePyprojectVersion(mixedQuoteAcrossTables, '0.28.0')).toThrow(
+        /mcp_debugger_launcher\/pyproject\.toml/
+      );
     });
 
     it('exits 1 naming pyproject.toml when missing or ambiguous, without printing "All packages already at version"', async () => {
