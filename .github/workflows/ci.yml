@@ -108,9 +108,6 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Verify CodeLLDB third-party notices against vendored payload
-      run: pnpm run check:codelldb-notices
-
     # Save immediately so later build/test failures do not discard a good download.
     - name: Save CodeLLDB release artifacts
       if: steps.vendor.outcome == 'success' && steps.codelldb-cache.outputs.cache-hit != 'true'
@@ -118,6 +115,9 @@ jobs:
       with:
         path: ${{ env.CODELLDB_CACHE_DIR }}
         key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
+
+    - name: Verify CodeLLDB notices against the host payload
+      run: node scripts/check-codelldb-notices.mjs --require-vendor --platform ${{ runner.os == 'Windows' && 'win32-x64' || 'linux-x64' }}
 
     - name: Build project
       run: pnpm run build:ci
@@ -475,6 +475,9 @@ jobs:
         path: ${{ env.CODELLDB_CACHE_DIR }}
         key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
 
+    - name: Verify CodeLLDB notices against the host payload
+      run: node scripts/check-codelldb-notices.mjs --require-vendor --platform ${{ runner.os == 'Windows' && 'win32-x64' || 'linux-x64' }}
+
     - name: Run linting
       run: pnpm run lint
 
@@ -609,6 +612,9 @@ jobs:
       with:
         path: ${{ env.CODELLDB_CACHE_DIR }}
         key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
+
+    - name: Verify CodeLLDB notices against the host payload
+      run: node scripts/check-codelldb-notices.mjs --require-vendor --platform ${{ runner.os == 'Windows' && 'win32-x64' || 'linux-x64' }}
 
     - name: Build project
       run: pnpm build
