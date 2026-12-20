@@ -351,7 +351,85 @@ describe('DapConnectionManager', () => {
       expect(await lastErrorFrom('')).not.toMatch(/last error:\s*\)/);
       expect(await lastErrorFrom('   ')).not.toMatch(/last error:\s*\)/);
       expect(await lastErrorFrom(new Error(''))).not.toMatch(/last error:\s*\)/);
+
+      // Nested AggregateError entries with non-string .message do not throw
+      const nonStringNested = new Error('ignored');
+      (nonStringNested as unknown as { message: unknown }).message = 42;
+      const mixedAggregate = Object.assign(
+        new AggregateError([nonStringNested, makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678')], ''),
+        { code: 'ECONNREFUSED' }
+      );
+      expect(await lastErrorFrom(mixedAggregate)).toContain('last error: connect ECONNREFUSED 127.0.0.1:5678)');
     });
+
+    it.each([
+      {
+        label: 'an Error with a non-string message (42)',
+        makeError: () => {
+          const err = new Error();
+          (err as unknown as { message: unknown }).message = 42;
+          return err;
+        },
+        expectedDetail: 'Error: 42'
+      },
+      {
+        label: 'a null-prototype object (Object.create(null))',
+        makeError: () => Object.create(null) as unknown,
+        expectedDetail: 'unknown connect error'
+      },
+      {
+        label: 'an object whose code getter throws',
+        makeError: () => ({
+          get code(): string {
+            throw new Error('code getter exploded');
+          }
+        }),
+        expectedDetail: 'unknown connect error'
+      },
+      {
+        label: "a plain object with a string message ({ message: 'failure' })",
+        makeError: () => ({ message: 'failure' }),
+        expectedDetail: 'failure'
+      }
+    ])(
+      'retries with a warning per attempt and throws only its non-empty summary when connect rejects with $label (issue #1145)',
+      async ({ makeError, expectedDetail }) => {
+        mockDapClient.connect.mockImplementation(() => Promise.reject(makeError()));
+
+        let thrown: Error | undefined;
+        const run = connectionManager
+          .connectWithRetry('localhost', 5678, { budgetMs: 800 })
+          .catch((err: Error) => {
+            thrown = err;
+          });
+
+        // 500 ms initial wait + 200 ms retry #1 + 100 ms remaining budget = 3 attempts (2 retry warnings)
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(100);
+        await run;
+
+        expect(mockDapClient.connect).toHaveBeenCalledTimes(3);
+        expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+        expect(mockLogger.warn).toHaveBeenNthCalledWith(
+          1,
+          expect.stringContaining(`DAP client connect attempt 1 failed: ${expectedDetail}`)
+        );
+        expect(mockLogger.warn).toHaveBeenNthCalledWith(
+          2,
+          expect.stringContaining(`DAP client connect attempt 2 failed: ${expectedDetail}`)
+        );
+        expect(mockLogger.error).not.toHaveBeenCalled();
+
+        expect(thrown).toBeInstanceOf(Error);
+        expect(thrown!.message).toMatch(
+          /^Failed to connect DAP client: nothing accepted a connection on localhost:5678 within 0\.8s \(0\.8s elapsed, 3 attempts; last error: .+\)$/
+        );
+        expect(thrown!.message).not.toMatch(/last error:\s*\)/);
+        expect(thrown!.message).toContain(`last error: ${expectedDetail})`);
+      }
+    );
 
     it('states the real elapsed time when a single attempt outlives the window (issue #963)', async () => {
       // One connect that only settles after 21 s, as a dropped SYN does.

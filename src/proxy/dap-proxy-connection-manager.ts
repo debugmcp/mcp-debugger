@@ -55,47 +55,61 @@ export const SLOW_CONNECT_WARN_AFTER_MS = 5_000;
 
 /** True when a connect attempt failed because nothing is listening on the port yet (#1145). */
 function isNothingListeningYet(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return code === 'ECONNREFUSED' || code === ERR_DAP_SELF_CONNECT;
+  try {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === 'ECONNREFUSED' || code === ERR_DAP_SELF_CONNECT;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Describe a failed connect attempt for logs and thrown summaries (#1145).
  * Dual-stack hostnames (`localhost`) fail in Node with an `AggregateError`
  * whose `.message` is `""` while `.code` is `'ECONNREFUSED'` and the
- * per-address errors live in `.errors`.
+ * per-address errors live in `.errors`. Total: malformed errors, null-prototype
+ * objects and throwing property getters never replace the connect failure.
  */
 function describeConnectError(err: unknown): string {
-  const rawCode = (err as { code?: unknown } | null)?.code;
-  const code = typeof rawCode === 'string' && rawCode.trim().length > 0 ? rawCode.trim() : undefined;
+  try {
+    const isObj = err !== null && typeof err === 'object';
+    const rawCode = isObj ? (err as { code?: unknown }).code : undefined;
+    const code = typeof rawCode === 'string' && rawCode.trim().length > 0 ? rawCode.trim() : undefined;
 
-  let text = err instanceof Error && err.message.trim().length > 0 ? err.message : '';
-  if (!text) {
-    const nested = (err as { errors?: unknown } | null)?.errors;
-    if (Array.isArray(nested)) {
-      const messages = Array.from(
-        new Set(
-          nested
-            .map((item) => (item instanceof Error && item.message.trim().length > 0 ? item.message.trim() : ''))
-            .filter((msg) => msg.length > 0)
-        )
-      );
-      text = messages.join(', ');
+    const rawMessage = isObj ? (err as { message?: unknown }).message : undefined;
+    let text = typeof rawMessage === 'string' && rawMessage.trim().length > 0 ? rawMessage : '';
+    if (!text && isObj) {
+      const nested = (err as { errors?: unknown }).errors;
+      if (Array.isArray(nested)) {
+        const messages = Array.from(
+          new Set(
+            nested
+              .map((item) => {
+                const msg = item !== null && typeof item === 'object' ? (item as { message?: unknown }).message : undefined;
+                return typeof msg === 'string' && msg.trim().length > 0 ? msg.trim() : '';
+              })
+              .filter((msg) => msg.length > 0)
+          )
+        );
+        text = messages.join(', ');
+      }
     }
-  }
-  if (!text) {
-    if (code) {
-      text = code;
-    } else {
-      const fallback = String(err);
-      text = fallback.trim().length > 0 ? fallback : 'unknown connect error';
+    if (!text) {
+      if (code) {
+        text = code;
+      } else {
+        const fallback = String(err);
+        text = fallback.trim().length > 0 ? fallback : 'unknown connect error';
+      }
     }
-  }
 
-  if (code && !text.includes(code)) {
-    text = `${text} (${code})`;
+    if (code && !text.includes(code)) {
+      text = `${text} (${code})`;
+    }
+    return text;
+  } catch {
+    return 'unknown connect error';
   }
-  return text;
 }
 
 /**
