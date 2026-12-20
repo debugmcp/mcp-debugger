@@ -181,6 +181,8 @@ export class DapProxyWorker {
   private shutdownPromise: Promise<void> | null = null;
   /** The init-failure report already sent to the parent, so it goes once. */
   private initFailureReported: string | null = null;
+  /** Whether the terminal init-failure line has already been written to the proxy log (#1145). */
+  private initFailureLogged = false;
   /**
    * The endpoint this worker dialed when it spawned no adapter (connect
    * mode: a debugpy or rdbg attach), with the policy's phrase for what
@@ -539,6 +541,8 @@ export class DapProxyWorker {
     
     this.state = ProxyState.INITIALIZING;
     this.currentInitPayload = validatedPayload;
+    this.initFailureReported = null;
+    this.initFailureLogged = false;
 
     try {
       // Create logger
@@ -604,7 +608,10 @@ export class DapProxyWorker {
       // and send a second, degraded copy (issue #966). Send it here otherwise.
       const alreadyReported = this.initFailureReported;
       const report = alreadyReported ?? this.describeInitFailure(payload, error);
-      this.logger?.error(`[Worker] ${report}`, error);
+      if (!this.initFailureLogged) {
+        this.initFailureLogged = true;
+        this.logger?.error(`[Worker] ${report}`, error);
+      }
       if (alreadyReported === null) {
         this.sendError(report);
       }
@@ -965,8 +972,12 @@ export class DapProxyWorker {
       // and discards the reason sent afterwards — Delve refusing a too-new Go
       // toolchain read as a bare exit code 0. A direct connection whose
       // socket died has reported already (reportDirectConnectDrop).
+      const report = this.initFailureReported ?? this.describeInitFailure(payload, error);
+      if (!this.initFailureLogged) {
+        this.initFailureLogged = true;
+        this.logger?.error(`[Worker] ${report}`, error);
+      }
       if (this.initFailureReported === null) {
-        const report = this.describeInitFailure(payload, error);
         this.initFailureReported = report;
         this.sendError(report);
       }
