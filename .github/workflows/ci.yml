@@ -108,6 +108,9 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+    - name: Verify CodeLLDB third-party notices against vendored payload
+      run: pnpm run check:codelldb-notices
+
     # Save immediately so later build/test failures do not discard a good download.
     - name: Save CodeLLDB release artifacts
       if: steps.vendor.outcome == 'success' && steps.codelldb-cache.outputs.cache-hit != 'true'
@@ -362,6 +365,9 @@ jobs:
     # "eight languages"). Everything else still needs a human reviewer.
     - name: Check documentation consistency
       run: pnpm run check:docs
+
+    - name: Check CodeLLDB third-party notices
+      run: pnpm run check:codelldb-notices
 
     - name: Validate changelog fragments
       run: pnpm run changelog:check

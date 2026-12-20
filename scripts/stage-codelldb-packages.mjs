@@ -28,6 +28,7 @@ import fs from 'fs/promises';
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { checkPlatformNotices } from './check-codelldb-notices.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -157,6 +158,17 @@ async function verifyPlatform(platformDir) {
     }
   } catch (error) {
     fail(`${platformDir}: unreadable ${versionFile}: ${error instanceof Error ? error.message : error}`);
+    ok = false;
+  }
+
+  const noticeProblems = checkPlatformNotices({
+    root: repoRoot,
+    platform: /** @type {any} */ (platformDir),
+    treeDir: packageDir,
+    requireTree: true
+  });
+  for (const problem of noticeProblems) {
+    fail(problem);
     ok = false;
   }
 

@@ -7,10 +7,11 @@ This package is an internal binary payload for [`@debugmcp/mcp-debugger`](https:
 ## Contents
 
 ```
-adapter/        codelldb executable + helper scripts
-lldb/           liblldb + embedded Python runtime
-lang_support/   language helpers (when shipped upstream)
-version.json    vendored CodeLLDB version marker
+adapter/              codelldb executable + helper scripts
+lldb/                 liblldb + embedded Python runtime
+lang_support/         language helpers (when shipped upstream)
+version.json          vendored CodeLLDB version marker
+THIRD-PARTY-NOTICES   third-party component inventory and license notices
 ```
 
 The payload is extracted unmodified from the upstream `codelldb-darwin-x64.vsix` release asset, whose sha256 digest is pinned in the repository's `packages/codelldb-common/vendor-manifest.json`.
@@ -19,4 +20,5 @@ The payload is extracted unmodified from the upstream `codelldb-darwin-x64.vsix`
 
 - CodeLLDB is MIT-licensed (© Vadim Chugunov).
 - The bundled LLDB/LLVM components are licensed under Apache-2.0 WITH LLVM-exception.
-- This package's own packaging files are MIT-licensed (see LICENSE).
+- The bundled Python runtime (PSF-2.0), pip and vendored Python libraries (including `certifi` under MPL-2.0), and native C libraries are inventoried with their notices and license texts in `THIRD-PARTY-NOTICES`.
+- This package's own packaging files are MIT-licensed (see `LICENSE`).
