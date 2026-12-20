@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import {
   SUPPORTED_PLATFORMS, checkPlatformNotices, nativeRows, checkBinary, renderThirdPartyNotices,
-  validateNotice, checkSources, checkPython, reviewVersions
+  compileSignatures, checkLicenses, validateNotice, checkSources, checkPython, reviewVersions
 } from '../../../scripts/check-codelldb-notices.mjs';
 
 const root = process.cwd();
@@ -12,14 +13,91 @@ const data = path.join(root, 'scripts/codelldb-notices');
 const tree = (platform: string) => path.join(root, 'packages/codelldb-common/vendor/codelldb', platform);
 
 describe('CodeLLDB notices', () => {
+  it('records a raw source, tag and digest for every upstream input', () => {
+    const sources = JSON.parse(fs.readFileSync(path.join(data, 'sources.json'), 'utf8'));
+    for (const file of fs.readdirSync(data, { recursive: true, encoding: 'utf8' })) {
+      if (file.endsWith('.json') || !fs.statSync(path.join(data, file)).isFile()) continue;
+      const source = sources[file.split(path.sep).join('/')];
+      expect(source.url).toMatch(/^https:\/\//);
+      expect(source.tag).toBeTruthy();
+      expect(source.sha256).toMatch(/^[a-f0-9]{64}$/);
+    }
+  });
+
+  it('rejects an empty signature configuration before scanning', () => {
+    expect(() => compileSignatures({})).toThrow(/empty signature/i);
+  });
+
+  it('rejects truncated Python versions even with the marker truncated too', () => {
+    const row = nativeRows('linux-x64').find(r => r.name === 'Python')!;
+    expect(checkBinary(row.file, Buffer.from('3.12.70'), [row]).join(' ')).toContain('Python');
+    expect(checkBinary(row.file, Buffer.from('other-3.12.7-release'), [row]).join(' ')).toContain('Python');
+    row.version = row.marker = '3';
+    expect(checkBinary(row.file, Buffer.from('3.12.7'), [row]).join(' ')).toContain('Python');
+  });
+
+  it.each([['OpenSSL','MPL-2.0.txt'], ['libexpat','zlib-1.2.13-LICENSE']])(
+    'rejects a license swap for %s', (name, file) => {
+      const row = nativeRows('linux-x64').find(r => r.name === name)!;
+      expect(checkLicenses([row])).toEqual([]);
+      row.files = [file];
+      expect(checkLicenses([row]).join(' ')).toContain(name);
+    });
+
+  it('checks the certifi license column against its recorded mapping', () => {
+    const row = { name: 'certifi', license: 'MIT', files: ['pip-vendor/certifi__LICENSE', 'MPL-2.0.txt'] };
+    expect(checkLicenses([row]).join(' ')).toContain('certifi');
+    expect(renderThirdPartyNotices('linux-x64')).toContain('| certifi | 2024.02.02 | MPL-2.0 |');
+  });
+
+  it('fails closed on unlisted DLLs', () => {
+    expect(checkBinary('lldb/bin/unlisted.dll', Buffer.from('unknown'), []).join(' ')).toContain('Unlisted DLL');
+  });
+
+  it('requires a vendor tree only when requested by the CLI', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'missing-vendor-'));
+    try {
+      for (const file of ['codelldb-common/vendor-manifest.json','codelldb-linux-x64/package.json','codelldb-linux-x64/THIRD-PARTY-NOTICES']) {
+        const dest = path.join(dir, 'packages', file);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.copyFileSync(path.join(root, 'packages', file), dest);
+      }
+      const run = (...args: string[]) => spawnSync(process.execPath,
+        ['scripts/check-codelldb-notices.mjs','--root',dir,'--platform','linux-x64',...args],
+        { encoding: 'utf8', windowsHide: true });
+      expect(run().status).toBe(0);
+      const strict = run('--require-vendor');
+      expect(strict.status).toBe(1);
+      expect(strict.stderr).toContain('Missing vendor');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(SUPPORTED_PLATFORMS)('checks %s against disk and independent native evidence', (platform) => {
     const text = renderThirdPartyNotices(platform);
     expect(checkPlatformNotices({ platform, root })).toEqual([]);
     expect(validateNotice(platform, text)).toEqual([]);
+    const doc = fs.readFileSync(path.join(data, 'cpython-3.12.7-Doc-license.rst'), 'utf8');
+    const appendix = doc.slice(doc.indexOf('Licenses and Acknowledgements for Incorporated Software'));
+    expect(text.includes(appendix)).toBe(true);
+    expect(text).toContain('consistent with release 20241016, exact release not established');
+    expect(text).toContain('bzip2/libbzip2 version 1.0.8');
+    expect(text).toContain('bzip2/libbzip2 version 1.0.6');
+    expect(text).toContain('LICENSE.cpython.txt');
+    const linux = platform.startsWith('linux');
+    expect(text.includes('target.py:13')).toBe(linux);
+    if (linux) expect(text).toContain('libc++abi');
+    expect(text.includes('zstd-1.4.8-LICENSE')).toBe(linux);
+    if (linux) {
+      const zstd = nativeRows(platform).filter(row => row.name === 'zstd');
+      expect(zstd.map(r => r.file).sort()).toEqual(['lldb/bin/lldb-server','lldb/lib/liblldb.so']);
+      expect(checkBinary('new.so', Buffer.from(zstd[0].marker), []).join(' ')).toContain('zstd');
+    }
     const rows = nativeRows(platform);
     const windows = platform === 'win32-x64';
     const python = platform.startsWith('linux') ? 'libpython312.so' : 'libpython312.dylib';
-    for (const [name, version] of [['OpenSSL','3.0.15'], ['bzip2','1.0.8'], ['libffi',''], ['liblzma',''], ['libexpat','2.6.3'], ['libxml2','2.10.4']]) {
+    for (const [name, version] of [['OpenSSL','3.0.15'], ['bzip2','1.0.8'], ['libffi','3.4.6'], ['liblzma','5.2.12'], ['libexpat','2.6.3'], ['libxml2','2.10.4']]) {
       const row = rows.find(r => r.name === name)!;
       expect(row.version).toContain(version);
       if (!windows && name !== 'libxml2') expect(row.file).toContain(python);
@@ -46,7 +124,7 @@ describe('CodeLLDB notices', () => {
   it('rejects changed native versions and missing or unexpected signatures', () => {
     const rows = nativeRows('linux-x64');
     const file = 'lldb/lib/libpython312.so';
-    const bytes = Buffer.from(rows.filter(r => r.file === file).map(r => r.marker).join(' '));
+    const bytes = Buffer.from(rows.filter(r => r.file === file).map(r => r.marker).concat('5.2.12').join('\0'));
     expect(checkBinary(file, bytes, rows)).toEqual([]);
     expect(checkBinary(file, bytes, rows.filter(r => r.name !== 'zlib')).join(' ')).toContain('zlib');
     expect(checkBinary(file, Buffer.from('bad'), rows).join(' ')).toContain('OpenSSL');

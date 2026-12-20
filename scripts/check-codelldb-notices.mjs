@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// Regenerate with --write after reviewing nativeRows, PIP_COMPONENTS and sources.json.
+// Scope: upstream build recipes plus fixed binary signatures. Statically linked
+// code named by neither is undetected. CodeLLDB's license covers its adapter,
+// whose Rust crates are not itemised. Review inventory.json, PIP_COMPONENTS
+// and sources.json before regenerating with --write.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,30 +13,35 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const DATA = path.join(ROOT, 'scripts/codelldb-notices');
 const read = (...parts) => fs.readFileSync(path.join(...parts), 'utf8');
 const sources = JSON.parse(read(DATA, 'sources.json'));
+const inventory = JSON.parse(read(DATA, 'inventory.json'));
+const doc = read(DATA, 'cpython-3.12.7-Doc-license.rst');
+const appendix = doc.slice(doc.indexOf('Licenses and Acknowledgements for Incorporated Software'));
 const CODELLDB = '1.12.3';
 export const SUPPORTED_PLATFORMS = ['win32-x64', 'linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64'];
 
 export function checkSources(dir = DATA) {
   const problems = [];
-  for (const [file, [tag, sha]] of Object.entries(sources)) {
+  for (const [file, { tag, sha256, url }] of Object.entries(sources)) {
     const source = path.join(dir, file);
-    if (!fs.existsSync(source) || createHash('sha256').update(fs.readFileSync(source)).digest('hex') !== sha) {
+    if (!url?.startsWith('https://') || !fs.existsSync(source) || createHash('sha256').update(fs.readFileSync(source)).digest('hex') !== sha256) {
       problems.push('sources.json: missing or changed ' + file + ' (' + tag + ')');
     }
   }
-  if (!problems.length && !read(dir, 'cpython-3.12.7-Doc-license.rst').includes(read(dir, 'licenses/cpython-3.12.7-libmpdec-LICENSE'))) {
-    problems.push('libmpdec excerpt differs from the CPython license appendix');
-  }
+  if (!problems.length && !appendix.includes(read(dir, 'licenses/cpython-3.12.7-libmpdec-LICENSE'))) problems.push('Wrong libmpdec excerpt');
+  if (!appendix.startsWith('Licenses and Acknowledgements')) problems.push('Missing CPython appendix');
   return problems;
 }
 
-// Independent signatures catch omitted components and new locations. Use implementation
-// strings where possible, not generic API names that also occur in debugger help.
+// These signatures cross-check selected components and locations only.
 const signatures = {
+  'libc++abi': /libc\+\+abi:/,
+  'libc++ and libunwind': /libunwind:/,
+  Clang: /clang::/,
   OpenSSL: /OpenSSL \d+\.\d+\.\d+|crypto\/evp\/\w+\.c|libssl-3-x64\.dll/,
   bzip2: /\d+\.\d+\.\d+, \d+-[A-Z][a-z]{2}-\d{4}|BZ2_bzlibVersion/,
   libffi: /ffi_prep_cif failed|LIBFFI_TMPDIR|ffi_prep_closure_loc/,
   liblzma: /Call to liblzma failed|lzma_version_string|XZ Utils/,
+  zstd: /Frame requires too much memory for decoding|Unknown frame descriptor|ZSTD_versionNumber/,
   zlib: /(?:deflate|inflate) \d+\.\d+|ZLIB_RUNTIME_VERSION|libz\.so\.1|\/usr\/lib\/libz\.1\.dylib/,
   libexpat: /expat_\d+\.\d+\.\d+/,
   SQLite: /SQLite format 3|sqlite3_libversion|sqlite3_open_v2/,
@@ -45,73 +53,64 @@ const signatures = {
   Tk: /Tk_MainLoop|Tk_Init\b/,
   'LLDB / LLVM': /lldb version \d+/
 };
-const scan = new RegExp(Object.values(signatures).map(r => r.source).join('|'), 'g');
+export function compileSignatures(patterns) {
+  const list = Object.values(patterns);
+  if (!list.length || list.some(pattern => pattern.test(''))) throw new Error('Empty signature configuration');
+  return new RegExp(list.map(pattern => pattern.source).join('|'), 'g');
+}
+const scan = compileSignatures(signatures);
 
+// Locations are [target OS, relative path, marker, optional presence-only or UTF-16 mode].
 export function nativeRows(platform) {
-  const win = platform.startsWith('win');
-  const mac = platform.startsWith('darwin');
-  const ext = mac ? 'dylib' : 'so';
-  const python = win ? 'lldb/bin/python312.dll' : 'lldb/lib/libpython312.' + ext;
-  const lldb = win ? 'lldb/bin/liblldb.dll' : 'lldb/lib/liblldb.' + ext;
-  const server = 'lldb/bin/lldb-server' + (win ? '.exe' : '');
-  const rows = [];
-  function add(name, file, version, marker, license, upstream, files = [], encoding = 'latin1') {
-    rows.push({ name, file, version, marker, license, upstream, files, encoding });
-  }
-  const xml = file => add('libxml2', file, '2.10.4', '21004', 'MIT (see exceptions)', 'https://gitlab.gnome.org/GNOME/libxml2', ['libxml2-2.10.4-Copyright']);
-  const zlib = file => add('zlib', file, '1.2.13', file === python ? (win ? '1.2.13' : 'deflate 1.2.13') : 'inflate 1.2.13',
-    'Zlib', 'https://zlib.net/', win && file === python ? ['zlib-1.2.13-LICENSE', 'zlib-1.3.1-LICENSE'] : ['zlib-1.2.13-LICENSE']);
-  const crypto = (file, marker, encoding) => add('OpenSSL', file, '3.0.15', marker, 'Apache-2.0', 'https://github.com/openssl/openssl', ['openssl-3.0.15-LICENSE.txt'], encoding);
-  const ffi = (file, marker) => add('libffi', file, win ? 'version not established (Windows pin 3.4.4)' : 'version not established (no release marker)',
-    marker, 'MIT (3.4.4 reference text)', 'https://github.com/libffi/libffi', ['libffi-3.4.4-LICENSE']);
-  for (const file of [lldb, server]) {
-    add('LLDB / LLVM', file, '22.1.8-codelldb', 'lldb version 22.1.8-codelldb', 'Apache-2.0 WITH LLVM-exception',
-      'https://github.com/llvm/llvm-project', ['llvm-22.1.8-llvm-LICENSE.TXT', 'llvm-22.1.8-lldb-LICENSE.TXT']);
-  }
-  if (!win) {
-    for (const file of [lldb, server, 'lldb/bin/lldb', 'lldb/bin/lldb-argdumper', 'lldb/lib/lldb-python/lldb/lldb-argdumper']) {
-      add('zlib', file, 'system library', mac ? '/usr/lib/libz.1.dylib' : 'libz.so.1', 'Zlib', 'https://zlib.net/');
+  const os = platform.split('-')[0];
+  return Object.values(inventory.components).flatMap(({ locations, windows = [], files, ...entry }) =>
+    locations.filter(([target]) => target === os).map(([, file, marker, mode]) => ({
+      ...entry, file, marker, corroboration: entry.corroboration?.[os], presenceOnly: mode === 'presence',
+      encoding: mode === 'utf16le' ? mode : 'latin1',
+      files: os === 'win32' ? [...files, ...windows] : [...files]
+    })));
+}
+
+export function checkLicenses(rows) {
+  const problems = [];
+  for (const { name, files, license } of rows) {
+    for (const file of files) {
+      const source = sources['licenses/' + file];
+      if (!source || ![source.component, ...(source.alsoCovers ?? [])].includes(name) || source.license !== license) {
+        problems.push(name + ': wrong license assignment in sources.json or inventory: ' + file);
+      }
     }
   }
-  xml(lldb);
-  add('Python', python, '3.12.7', '3.12.7', 'PSF-2.0', 'https://github.com/python/cpython', ['cpython-3.12.7-LICENSE']);
-  add('libexpat', win ? 'lldb/DLLs/pyexpat.pyd' : python, '2.6.3', 'expat_2.6.3', 'MIT', 'https://github.com/libexpat/libexpat', ['expat-2.6.3-COPYING']);
-  crypto(win ? 'lldb/DLLs/libcrypto-3-x64.dll' : python, 'OpenSSL 3.0.15 3 Sep 2024');
-  add('bzip2', win ? 'lldb/DLLs/_bz2.pyd' : python, '1.0.8', '1.0.8, 13-Jul-2019', 'bzip2', 'https://sourceware.org/bzip2/', ['bzip2-1.0.8-LICENSE']);
-  ffi(win ? 'lldb/DLLs/_ctypes.pyd' : python, 'ffi_prep_cif failed');
-  add('liblzma', win ? 'lldb/DLLs/_lzma.pyd' : python,
-    win ? 'version not established (Windows pin 5.2.5)' : 'version not established (unlabelled 5.2.12 string)',
-    'Call to liblzma failed', 'Public domain (XZ 5.2.5 reference)', 'https://tukaani.org/xz/', ['xz-5.2.5-COPYING']);
-  if (mac) add('zlib', python, 'system library', '/usr/lib/libz.1.dylib', 'Zlib', 'https://zlib.net/');
-  else zlib(python);
-  if (win) {
-    xml(server);
-    zlib('adapter/msdia140.dll');
-    ffi('lldb/DLLs/libffi-8.dll', 'ffi_prep_closure_loc');
-    crypto('lldb/DLLs/libssl-3-x64.dll', '3.0.15', 'utf16le');
-    add('OpenSSL', 'lldb/DLLs/_ssl.pyd', 'import via libssl-3-x64.dll', 'libssl-3-x64.dll', 'Apache-2.0', 'https://github.com/openssl/openssl', ['openssl-3.0.15-LICENSE.txt']);
-    add('mpdecimal', 'lldb/DLLs/_decimal.pyd', '2.5.1', '2.5.1', 'BSD-2-Clause', 'https://www.bytereef.org/mpdecimal/', ['cpython-3.12.7-libmpdec-LICENSE']);
-    const terms = 'https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution';
-    for (const file of ['msvcp140', 'vcruntime140', 'vcruntime140_1', 'vcruntime140_threads']) {
-      add('Microsoft Visual C++ Runtime', 'lldb/bin/' + file + '.dll', '14.51.36247.0', '14.51.36247.0', 'Microsoft terms', terms, [], 'utf16le');
-    }
-    add('Microsoft DIA SDK', 'adapter/msdia140.dll', '14.51.36256.0', '14.51.36256.0', 'Microsoft terms', terms, [], 'utf16le');
+  return problems;
+}
+
+function hasMarker(bytes, { marker, encoding, name, version, presenceOnly }) {
+  if (presenceOnly) return bytes.includes(marker);
+  if (!/^\d+\.\d+\.\d+(?:\.\d+|-codelldb)?$/.test(version)) return false;
+  const token = name === 'libxml2'
+    ? version.split('.').map((x, i) => x.padStart(i ? 2 : 1, '0')).join('')
+    : version;
+  if (!marker.includes(token)) return false;
+  const needle = Buffer.from(marker, encoding);
+  const width = encoding === 'utf16le' ? 2 : 1;
+  for (let pos = bytes.indexOf(needle); pos >= 0; pos = bytes.indexOf(needle, pos + width)) {
+    const start = pos + marker.indexOf(token) * width;
+    const end = start + token.length * width;
+    if (name === 'Python' && ((start && bytes[start - 1]) || (end < bytes.length && bytes[end]))) continue;
+    const adjacent = String.fromCharCode(bytes[start - width], bytes[end]);
+    if (!/[\d.]/.test(adjacent)) return true;
   }
-  return rows;
+  return false;
 }
 
 export function checkBinary(file, bytes, rows) {
   const problems = [];
   const expected = rows.filter(r => r.file === file);
-  for (const { name, marker, version, encoding } of expected) {
-    // libxml2's numeric string is major * 10000 + minor * 100 + patch.
-    const encoded = name === 'libxml2'
-      ? version.split('.').map((x, i) => x.padStart(i ? 2 : 1, '0')).join('')
-      : version;
-    const xmlMissing = name === 'libxml2' && !bytes.includes('xmlSAX2AttributeDecl(%s)');
-    const measured = marker.match(/[0-9]+(?:\.[0-9]+)*(?:-codelldb)?/g) ?? [];
-    if (!bytes.includes(marker, 0, encoding) || xmlMissing || (/^\d/.test(version) && !measured.includes(encoded))) {
-      problems.push(file + ': nativeRows expected ' + name + ' ' + version + ' (' + marker + ')');
+  if (/\.dll$/i.test(file) && file !== 'lldb/bin/python3.dll' && !expected.length) problems.push('Unlisted DLL ' + file);
+  for (const row of expected) {
+    const { name, marker, version } = row;
+    if (!hasMarker(bytes, row) || (row.corroboration && !bytes.includes(row.corroboration))) {
+      problems.push(file + ': inventory.json expected ' + name + ' ' + version + ' (' + marker + ')');
     }
   }
   const found = [...new Set(bytes.toString('latin1').match(scan))];
@@ -140,7 +139,6 @@ function checkNative(tree, platform) {
     const full = path.join(tree, file);
     if (!fs.existsSync(full)) problems.push('nativeRows missing ' + file);
     else problems.push(...checkBinary(file, fs.readFileSync(full), rows));
-    if (/\.dll$/i.test(file) && !file.endsWith('/python3.dll') && !rows.some(r => r.file === file)) problems.push('Unlisted DLL ' + file);
   }
   return problems;
 }
@@ -148,7 +146,7 @@ function checkNative(tree, platform) {
 const pins = Object.fromEntries(read(DATA, 'pip-24.1.2-vendor.txt').trim().split(/\r?\n/).map(line => line.trim().split('==')));
 // Name, observed version (or upstream pin), license and project.
 const PIP_COMPONENTS = [
-  ['pip', '24.1.2', 'MIT', 'https://github.com/pypa/pip'],
+  ['pip', inventory.pip.version, 'MIT', 'https://github.com/pypa/pip'],
   ['cachecontrol', '0.14.0', 'Apache-2.0', 'https://github.com/psf/cachecontrol'],
   ['certifi', '2024.02.02', 'MPL-2.0', 'https://github.com/certifi/python-certifi'],
   ['distlib', '0.3.8', 'PSF-2.0', 'https://github.com/pypa/distlib'],
@@ -228,13 +226,14 @@ const components = platform => [adapter, ...nativeRows(platform), ...PIP_COMPONE
 export function reviewVersions(version, platform) {
   if (version === CODELLDB) return [];
   return components(platform).map(row => 'CodeLLDB ' + version + ': review ' +
-    (row.file ? 'nativeRows ' + row.file : row === adapter ? 'CODELLDB' : 'PIP_COMPONENTS') +
-    ' ' + row.name + ' ' + row.version + ' and sources.json ' + row.files.join(', '));
+    (row.file ? 'nativeRows in inventory.json ' + row.file : row === adapter ? 'CODELLDB' : 'PIP_COMPONENTS') +
+    ' ' + row.name + ' ' + (row.version ?? 'unversioned') + (row.files.length ? ' and sources.json ' + row.files.join(', ') : ''));
 }
 
 function rowText(row) {
   const { name, version, license, upstream, file, marker } = row;
-  const evidence = file ? file + ' (' + marker + ')' :
+  const evidence = file ? file + ' (' + marker + ') ' + row.source :
+    name === 'pip' ? '__version__ and ' + inventory.pip.source :
     name === 'CodeLLDB' ? 'version.json' :
     name === 'certifi' ? '__version__ (pip pin ' + pins.certifi + ')' :
     pinOnly.includes(name) ? 'pip vendor.txt (' + (name === 'pkg_resources' ? 'setuptools' : name) + ')' :
@@ -251,11 +250,21 @@ function licenseText(dir, file) {
 export function renderThirdPartyNotices(platform, dir = DATA) {
   const lines = [
     '# Third-party notices for @debugmcp/codelldb-' + platform, '',
-    'The CodeLLDB release is redistributed unmodified. Individual Rust crate licenses are not established by Cargo.lock.',
+    "This inventory covers upstream build recipes and the fixed signatures checked in the binaries. Statically linked code named by neither is undetected. CodeLLDB's license covers its adapter binary. Its Rust crates are not itemised.",
+    'The LLDB recipe selects python-build-standalone archives labelled 3.12.7+20241016. The payload is consistent with release 20241016, exact release not established.',
+    'Python dependency versions come from downloads.py. A marker without a version confirms presence only. The CPython appendix covers the upstream distribution, including modules removed during packaging.',
+    ...(platform.startsWith('linux') ? [
+      'LLDB links zstd statically from the Debian Bullseye sysroot. Both binaries contain an unattributed 1.4.8 string. The 1.4.8 BSD license is supplied as a reference. The linked version is unconfirmed.'
+    ] : []),
+    inventory.flags[platform.split('-')[0]] ?? '',
+    ...(!platform.startsWith('win') ? ['The Python library also contains an unlabelled 5.2.12 string consistent with the XZ pin.'] : []),
+    'The standalone bzip2 license names 1.0.6. Its manifest and the payload identify 1.0.8, whose upstream license also follows.',
+    'Recipe references use vadimcn/lldb-build 9a553c683609976a11129fe0991b9e85d51f638d and python-build-standalone 20241016.',
     'LLDB identifies a CodeLLDB build. The license files are from the corresponding LLVM release. The fork revision is unconfirmed.',
     'libxml2 reports 21004 (2.10.4) alongside XML parser diagnostics. Reference texts for libraries without an established version do not identify the build.',
     ...(platform.startsWith('win') ? [
       'lldb/bin/python312.dll contains zlib 1.2.13. CPython PCbuild/get_externals.bat pins zlib 1.3.1. Both texts follow.',
+      'Standalone pins libffi 3.4.6 and XZ 5.2.12. CPython get_externals.bat pins 3.4.4 and 5.2.5 respectively. The Windows markers do not establish which versions were linked.',
       'SQLite 3.45.3.0 and Tcl/Tk 8.6.13.0 are build pins only. No corresponding modules were found. SQLite is public domain (https://sqlite.org/copyright.html).',
       'The Microsoft runtime and DIA DLLs are redistributable under the Microsoft terms linked below.'
     ] : []), '',
@@ -281,18 +290,22 @@ export function renderThirdPartyNotices(platform, dir = DATA) {
   for (const [body, { labels, files }] of blocks) {
     lines.push('## ' + [...labels].join(' / '), 'Source files ' + [...files].join(', '), '', body, '');
   }
+  lines.push('## CPython 3.12.7 Doc/license.rst', '', appendix);
   return lines.join('\n');
 }
 
 // Check the distribution guarantees independently of regeneration.
 export function validateNotice(platform, text) {
-  const errors = [];
+  const rows = components(platform);
+  const errors = checkLicenses(rows);
+  if (!text.includes(appendix)) errors.push('Missing CPython incorporated software section');
   const statement = text.split('## certifi\n')[1]?.split('\n## ')[0] ?? '';
   for (const term of ['Mozilla Public License 2.0', 'https://mozilla.org/MPL/2.0/', 'unmodified',
     'Source Code Form', certPath(platform), 'https://github.com/certifi/python-certifi']) {
     if (!statement.includes(term)) errors.push('Missing certifi statement: ' + term);
   }
-  for (const row of components(platform)) {
+  for (const row of rows) {
+    if (row.file && !row.presenceOnly && !hasMarker(Buffer.from(row.marker, row.encoding), row)) errors.push('Invalid version marker for ' + row.name);
     if (!text.includes(rowText(row))) errors.push('Missing row for ' + row.name + ' ' + row.version);
     for (const file of row.files) if (!text.includes(licenseText(DATA, file))) errors.push('Missing license ' + file);
   }

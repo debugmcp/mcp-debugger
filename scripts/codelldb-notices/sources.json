@@ -1,41 +1,338 @@
 {
-  "cpython-3.12.7-Doc-license.rst": ["v3.12.7","bad93f2d7f71f6729b12cf0080951ace371acaf5e3fd6835118d53cd4bfd9120"],
-  "cpython-3.12.7-get_externals.bat.txt": ["v3.12.7","680800f5f66e7064e5b6c3ae662c90730be6d8630ee674bb20239d15a7995b1e"],
-  "licenses/MPL-2.0.txt": ["MPL-2.0","3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04"],
-  "licenses/bzip2-1.0.8-LICENSE": ["1.0.8","c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3"],
-  "licenses/codelldb-1.12.3-LICENSE": ["v1.12.3","6eedaf734957b02e4bcc408ea0ecb55de0f6b2ab18e92339327e863fdad86aed"],
-  "licenses/cpython-3.12.7-LICENSE": ["v3.12.7","3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf"],
-  "licenses/cpython-3.12.7-libmpdec-LICENSE": ["v3.12.7","6649d2f9e2b1b8bd684b6441fc587998dc97db8ef4a47a613e382993a2476a83"],
-  "licenses/expat-2.6.3-COPYING": ["R_2_6_3","122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534"],
-  "licenses/libffi-3.4.4-LICENSE": ["v3.4.4","2c9c2acb9743e6b007b91350475308aee44691d96aa20eacef8e199988c8c388"],
-  "licenses/libxml2-2.10.4-Copyright": ["v2.10.4","c5c63674f8a83c4d2e385d96d1c670a03cb871ba2927755467017317878574bd"],
-  "licenses/llvm-22.1.8-lldb-LICENSE.TXT": ["llvmorg-22.1.8","76be4deddeef87f6fa9940f4992a9506c7bb222af60eb3b2a47cf65719528bbe"],
-  "licenses/llvm-22.1.8-llvm-LICENSE.TXT": ["llvmorg-22.1.8","8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee"],
-  "licenses/openssl-3.0.15-LICENSE.txt": ["openssl-3.0.15","7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"],
-  "licenses/pip-24.1.2-LICENSE.txt": ["24.1.2","634300a669d49aeae65b12c6c48c924c51a4cdf3d1ff086dc3456dc8bcaa2104"],
-  "licenses/pip-vendor/cachecontrol__LICENSE.txt": ["24.1.2","86eeee87be2a43f3ff1f56496f451f69243926f025fedbb033666c304c4c161b"],
-  "licenses/pip-vendor/certifi__LICENSE": ["24.1.2","e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7"],
-  "licenses/pip-vendor/distlib__LICENSE.txt": ["24.1.2","808e10c8a6ab8deb149ff9b3fb19f447a808094606d712a9ca57fead3552599d"],
-  "licenses/pip-vendor/distro__LICENSE": ["24.1.2","cb5e8e7e5f4a3988e1063c142c60dc2df75605f4c46515e776e3aca6df976e14"],
-  "licenses/pip-vendor/idna__LICENSE.md": ["24.1.2","a59f0b0ef3635874109a4461ca44ff7a70d50696e814767bfaf721d4c9b0db0f"],
-  "licenses/pip-vendor/msgpack__COPYING": ["24.1.2","492dedba85da5872f78e6091bcd1fea474d660d35acb4dee964b8aab3f007427"],
-  "licenses/pip-vendor/packaging__LICENSE": ["24.1.2","cad1ef5bd340d73e074ba614d26f7deaca5c7940c3d8c34852e65c4909686c48"],
-  "licenses/pip-vendor/packaging__LICENSE.APACHE": ["24.1.2","0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"],
-  "licenses/pip-vendor/packaging__LICENSE.BSD": ["24.1.2","b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5"],
-  "licenses/pip-vendor/pkg_resources__LICENSE": ["24.1.2","86da0f01aeae46348a3c3d465195dc1ceccde79f79e87769a64b8da04b2a4741"],
-  "licenses/pip-vendor/platformdirs__LICENSE": ["24.1.2","29e0fd62e929850e86eb28c3fdccf0cefdf4fa94879011cffb3d0d4bed6d4db6"],
-  "licenses/pip-vendor/pygments__LICENSE": ["24.1.2","a9d66f1d526df02e29dce73436d34e56e8632f46c275bbdffc70569e882f9f17"],
-  "licenses/pip-vendor/pyproject_hooks__LICENSE": ["24.1.2","1b22b049b5267d6dfc23a67bf4a84d8ec04b9fdfb1a51d360e42b4342c8b4154"],
-  "licenses/pip-vendor/requests__LICENSE": ["24.1.2","09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b"],
-  "licenses/pip-vendor/resolvelib__LICENSE": ["24.1.2","f388fd38cad13112c1dc0f669bbe80e7f84541edbafb72f3030d2ca7642c3c9d"],
-  "licenses/pip-vendor/rich__LICENSE": ["24.1.2","deed7c17a4318158190a3ea239cc879a5a50271cebb98ae7025f48fbe58dca15"],
-  "licenses/pip-vendor/tenacity__LICENSE": ["24.1.2","58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"],
-  "licenses/pip-vendor/tomli__LICENSE": ["24.1.2","b80816b0d530b8accb4c2211783790984a6e3b61922c2b5ee92f3372ab2742fe"],
-  "licenses/pip-vendor/truststore__LICENSE": ["24.1.2","33be7b7e8fa4fd19b1760e1a8ed8a668bdab852c91b692dd41424bcb725a9fca"],
-  "licenses/pip-vendor/typing_extensions.LICENSE": ["24.1.2","3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf"],
-  "licenses/pip-vendor/urllib3__LICENSE.txt": ["24.1.2","c37bf186e27cf9dbe9619e55edfe3cea7b30091ceb3da63c7dacbe0e6d77907b"],
-  "licenses/xz-5.2.5-COPYING": ["v5.2.5","bcb02973ef6e87ea73d331b3a80df7748407f17efdb784b61b47e0e610d3bb5c"],
-  "licenses/zlib-1.2.13-LICENSE": ["v1.2.13","845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243"],
-  "licenses/zlib-1.3.1-LICENSE": ["v1.3.1","845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243"],
-  "pip-24.1.2-vendor.txt": ["24.1.2","7a26149221d1537e6779d2fb63f1627c3b83155bc292d16b4782d0ce842997b9"]
+  "cpython-3.12.7-Doc-license.rst": {
+    "tag": "v3.12.7",
+    "sha256": "bad93f2d7f71f6729b12cf0080951ace371acaf5e3fd6835118d53cd4bfd9120",
+    "url": "https://raw.githubusercontent.com/python/cpython/v3.12.7/Doc/license.rst"
+  },
+  "cpython-3.12.7-get_externals.bat.txt": {
+    "tag": "v3.12.7",
+    "sha256": "680800f5f66e7064e5b6c3ae662c90730be6d8630ee674bb20239d15a7995b1e",
+    "url": "https://raw.githubusercontent.com/python/cpython/v3.12.7/PCbuild/get_externals.bat"
+  },
+  "licenses/MPL-2.0.txt": {
+    "tag": "MPL-2.0",
+    "sha256": "3f3d9e0024b1921b067d6f7f88deb4a60cbe7a78e76c64e3f1d7fc3b779b9d04",
+    "url": "https://www.mozilla.org/media/MPL/2.0/index.f75d2927d3c1.txt",
+    "component": "certifi",
+    "license": "MPL-2.0"
+  },
+  "licenses/codelldb-1.12.3-LICENSE": {
+    "tag": "v1.12.3",
+    "sha256": "6eedaf734957b02e4bcc408ea0ecb55de0f6b2ab18e92339327e863fdad86aed",
+    "url": "https://raw.githubusercontent.com/vadimcn/codelldb/v1.12.3/LICENSE",
+    "component": "CodeLLDB",
+    "license": "MIT"
+  },
+  "licenses/cpython-3.12.7-LICENSE": {
+    "tag": "v3.12.7",
+    "sha256": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf",
+    "url": "https://raw.githubusercontent.com/python/cpython/v3.12.7/LICENSE",
+    "component": "Python",
+    "license": "Python-2.0 AND CNRI-Python"
+  },
+  "licenses/expat-2.6.3-COPYING": {
+    "tag": "R_2_6_3",
+    "sha256": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534",
+    "url": "https://raw.githubusercontent.com/libexpat/libexpat/R_2_6_3/expat/COPYING",
+    "component": "libexpat",
+    "license": "MIT"
+  },
+  "licenses/libffi-3.4.4-LICENSE": {
+    "tag": "v3.4.4",
+    "sha256": "2c9c2acb9743e6b007b91350475308aee44691d96aa20eacef8e199988c8c388",
+    "url": "https://raw.githubusercontent.com/libffi/libffi/v3.4.4/LICENSE",
+    "component": "libffi",
+    "license": "MIT"
+  },
+  "licenses/libxml2-2.10.4-Copyright": {
+    "tag": "v2.10.4",
+    "sha256": "c5c63674f8a83c4d2e385d96d1c670a03cb871ba2927755467017317878574bd",
+    "url": "https://raw.githubusercontent.com/GNOME/libxml2/v2.10.4/Copyright",
+    "component": "libxml2",
+    "license": "MIT (see exceptions)"
+  },
+  "licenses/llvm-22.1.8-lldb-LICENSE.TXT": {
+    "tag": "llvmorg-22.1.8",
+    "sha256": "76be4deddeef87f6fa9940f4992a9506c7bb222af60eb3b2a47cf65719528bbe",
+    "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-22.1.8/lldb/LICENSE.TXT",
+    "component": "LLDB / LLVM",
+    "license": "Apache-2.0 WITH LLVM-exception"
+  },
+  "licenses/llvm-22.1.8-llvm-LICENSE.TXT": {
+    "tag": "llvmorg-22.1.8",
+    "sha256": "8d85c1057d742e597985c7d4e6320b015a9139385cff4cbae06ffc0ebe89afee",
+    "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-22.1.8/llvm/LICENSE.TXT",
+    "component": "LLDB / LLVM",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "alsoCovers": [
+      "Clang",
+      "libc++ and libunwind",
+      "libc++abi"
+    ]
+  },
+  "licenses/openssl-3.0.15-LICENSE.txt": {
+    "tag": "openssl-3.0.15",
+    "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+    "url": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.0.15/LICENSE.txt",
+    "component": "OpenSSL",
+    "license": "Apache-2.0"
+  },
+  "licenses/pip-24.1.2-LICENSE.txt": {
+    "tag": "24.1.2",
+    "sha256": "634300a669d49aeae65b12c6c48c924c51a4cdf3d1ff086dc3456dc8bcaa2104",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/LICENSE.txt",
+    "component": "pip",
+    "license": "MIT"
+  },
+  "licenses/pip-vendor/cachecontrol__LICENSE.txt": {
+    "tag": "24.1.2",
+    "sha256": "86eeee87be2a43f3ff1f56496f451f69243926f025fedbb033666c304c4c161b",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/cachecontrol/LICENSE.txt",
+    "component": "cachecontrol",
+    "license": "Apache-2.0"
+  },
+  "licenses/pip-vendor/certifi__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/certifi/LICENSE",
+    "component": "certifi",
+    "license": "MPL-2.0"
+  },
+  "licenses/pip-vendor/distlib__LICENSE.txt": {
+    "tag": "24.1.2",
+    "sha256": "808e10c8a6ab8deb149ff9b3fb19f447a808094606d712a9ca57fead3552599d",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/distlib/LICENSE.txt",
+    "component": "distlib",
+    "license": "PSF-2.0"
+  },
+  "licenses/pip-vendor/distro__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "cb5e8e7e5f4a3988e1063c142c60dc2df75605f4c46515e776e3aca6df976e14",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/distro/LICENSE",
+    "component": "distro",
+    "license": "Apache-2.0"
+  },
+  "licenses/pip-vendor/idna__LICENSE.md": {
+    "tag": "24.1.2",
+    "sha256": "a59f0b0ef3635874109a4461ca44ff7a70d50696e814767bfaf721d4c9b0db0f",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/idna/LICENSE.md",
+    "component": "idna",
+    "license": "BSD-3-Clause"
+  },
+  "licenses/pip-vendor/msgpack__COPYING": {
+    "tag": "24.1.2",
+    "sha256": "492dedba85da5872f78e6091bcd1fea474d660d35acb4dee964b8aab3f007427",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/msgpack/COPYING",
+    "component": "msgpack",
+    "license": "Apache-2.0"
+  },
+  "licenses/pip-vendor/packaging__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "cad1ef5bd340d73e074ba614d26f7deaca5c7940c3d8c34852e65c4909686c48",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/packaging/LICENSE",
+    "component": "packaging",
+    "license": "Apache-2.0 OR BSD-2-Clause"
+  },
+  "licenses/pip-vendor/packaging__LICENSE.APACHE": {
+    "tag": "24.1.2",
+    "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/packaging/LICENSE.APACHE",
+    "component": "packaging",
+    "license": "Apache-2.0 OR BSD-2-Clause"
+  },
+  "licenses/pip-vendor/packaging__LICENSE.BSD": {
+    "tag": "24.1.2",
+    "sha256": "b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/packaging/LICENSE.BSD",
+    "component": "packaging",
+    "license": "Apache-2.0 OR BSD-2-Clause"
+  },
+  "licenses/pip-vendor/pkg_resources__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "86da0f01aeae46348a3c3d465195dc1ceccde79f79e87769a64b8da04b2a4741",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/pkg_resources/LICENSE",
+    "component": "pkg_resources",
+    "license": "MIT"
+  },
+  "licenses/pip-vendor/platformdirs__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "29e0fd62e929850e86eb28c3fdccf0cefdf4fa94879011cffb3d0d4bed6d4db6",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/platformdirs/LICENSE",
+    "component": "platformdirs",
+    "license": "MIT"
+  },
+  "licenses/pip-vendor/pygments__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "a9d66f1d526df02e29dce73436d34e56e8632f46c275bbdffc70569e882f9f17",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/pygments/LICENSE",
+    "component": "pygments",
+    "license": "BSD-2-Clause"
+  },
+  "licenses/pip-vendor/pyproject_hooks__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "1b22b049b5267d6dfc23a67bf4a84d8ec04b9fdfb1a51d360e42b4342c8b4154",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/pyproject_hooks/LICENSE",
+    "component": "pyproject_hooks",
+    "license": "MIT"
+  },
+  "licenses/pip-vendor/requests__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/requests/LICENSE",
+    "component": "requests",
+    "license": "Apache-2.0"
+  },
+  "licenses/pip-vendor/resolvelib__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "f388fd38cad13112c1dc0f669bbe80e7f84541edbafb72f3030d2ca7642c3c9d",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/resolvelib/LICENSE",
+    "component": "resolvelib",
+    "license": "ISC"
+  },
+  "licenses/pip-vendor/rich__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "deed7c17a4318158190a3ea239cc879a5a50271cebb98ae7025f48fbe58dca15",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/rich/LICENSE",
+    "component": "rich",
+    "license": "MIT"
+  },
+  "licenses/pip-vendor/tenacity__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/tenacity/LICENSE",
+    "component": "tenacity",
+    "license": "Apache-2.0"
+  },
+  "licenses/pip-vendor/tomli__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "b80816b0d530b8accb4c2211783790984a6e3b61922c2b5ee92f3372ab2742fe",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/tomli/LICENSE",
+    "component": "tomli",
+    "license": "MIT"
+  },
+  "licenses/pip-vendor/truststore__LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "33be7b7e8fa4fd19b1760e1a8ed8a668bdab852c91b692dd41424bcb725a9fca",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/truststore/LICENSE",
+    "component": "truststore",
+    "license": "MIT"
+  },
+  "licenses/pip-vendor/typing_extensions.LICENSE": {
+    "tag": "24.1.2",
+    "sha256": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/typing_extensions.LICENSE",
+    "component": "typing_extensions",
+    "license": "PSF-2.0"
+  },
+  "licenses/pip-vendor/urllib3__LICENSE.txt": {
+    "tag": "24.1.2",
+    "sha256": "c37bf186e27cf9dbe9619e55edfe3cea7b30091ceb3da63c7dacbe0e6d77907b",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/urllib3/LICENSE.txt",
+    "component": "urllib3",
+    "license": "MIT"
+  },
+  "licenses/xz-5.2.5-COPYING": {
+    "tag": "v5.2.5",
+    "sha256": "bcb02973ef6e87ea73d331b3a80df7748407f17efdb784b61b47e0e610d3bb5c",
+    "url": "https://raw.githubusercontent.com/tukaani-project/xz/v5.2.5/COPYING",
+    "component": "liblzma",
+    "license": "Public domain"
+  },
+  "licenses/zlib-1.2.13-LICENSE": {
+    "tag": "v1.2.13",
+    "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
+    "url": "https://raw.githubusercontent.com/madler/zlib/v1.2.13/LICENSE",
+    "component": "zlib",
+    "license": "Zlib"
+  },
+  "licenses/zlib-1.3.1-LICENSE": {
+    "tag": "v1.3.1",
+    "sha256": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
+    "url": "https://raw.githubusercontent.com/madler/zlib/v1.3.1/LICENSE",
+    "component": "zlib",
+    "license": "Zlib"
+  },
+  "pip-24.1.2-vendor.txt": {
+    "tag": "24.1.2",
+    "sha256": "7a26149221d1537e6779d2fb63f1627c3b83155bc292d16b4782d0ce842997b9",
+    "url": "https://raw.githubusercontent.com/pypa/pip/24.1.2/src/pip/_vendor/vendor.txt"
+  },
+  "licenses/LICENSE.cpython.txt": {
+    "tag": "20241016",
+    "sha256": "86e61415828a8b5b06ec8d024e6f086ce155a8b85fd0c419c0ba4dc004e74fdd",
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/LICENSE.cpython.txt",
+    "component": "Python",
+    "license": "Python-2.0 AND CNRI-Python"
+  },
+  "licenses/LICENSE.expat.txt": {
+    "tag": "20241016",
+    "sha256": "122f2c27000472a201d337b9b31f7eb2b52d091b02857061a8880371612d9534",
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/LICENSE.expat.txt",
+    "component": "libexpat",
+    "license": "MIT"
+  },
+  "licenses/LICENSE.bzip2.txt": {
+    "tag": "20241016",
+    "sha256": "1f38bbc7caacafd65169276d759c0d88c991b753b643ce35d0e45ea1971dd441",
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/LICENSE.bzip2.txt",
+    "component": "bzip2",
+    "license": "bzip2-1.0.6"
+  },
+  "licenses/LICENSE.openssl-3.txt": {
+    "tag": "20241016",
+    "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a",
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/LICENSE.openssl-3.txt",
+    "component": "OpenSSL",
+    "license": "Apache-2.0"
+  },
+  "licenses/LICENSE.liblzma.txt": {
+    "tag": "20241016",
+    "sha256": "828d5b508798d6a95c1c08ce5eee517a84ed1bda14eac58c440b6bce2c5cf1ca",
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/LICENSE.liblzma.txt",
+    "component": "liblzma",
+    "license": "Public domain"
+  },
+  "licenses/LICENSE.libffi.txt": {
+    "tag": "20241016",
+    "sha256": "deaf3a42effb551a5b140fa9afefed183a27f1341c6d1bf430d106a5e6931fc0",
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/LICENSE.libffi.txt",
+    "component": "libffi",
+    "license": "MIT"
+  },
+  "licenses/LICENSE.zlib.txt": {
+    "tag": "20241016",
+    "sha256": "818922b2620f12801a12bf78e399644a30990e66824abd8ca8ec24d451d6f92c",
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/LICENSE.zlib.txt",
+    "component": "zlib",
+    "license": "Zlib"
+  },
+  "licenses/LICENSE.mpdecimal.txt": {
+    "tag": "20241016",
+    "sha256": "669512af7219f58be03a398766d7c9da11a3b3df9d3f05cb74c5ceca25c8da3b",
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/LICENSE.mpdecimal.txt",
+    "component": "mpdecimal",
+    "license": "BSD-2-Clause"
+  },
+  "licenses/zstd-1.4.8-LICENSE": {
+    "tag": "v1.4.8",
+    "sha256": "2c1a7fa704df8f3a606f6fc010b8b5aaebf403f3aeec339a12048f1ba7331a0b",
+    "url": "https://raw.githubusercontent.com/facebook/zstd/v1.4.8/LICENSE",
+    "component": "zstd",
+    "license": "BSD-3-Clause"
+  },
+  "licenses/bzip2-1.0.8-LICENSE": {
+    "tag": "bzip2-1.0.8",
+    "sha256": "c6dbbf828498be844a89eaa3b84adbab3199e342eb5cb2ed2f0d4ba7ec0f38a3",
+    "url": "https://raw.githubusercontent.com/libarchive/bzip2/bzip2-1.0.8/LICENSE",
+    "component": "bzip2",
+    "license": "bzip2-1.0.6"
+  },
+  "licenses/cpython-3.12.7-libmpdec-LICENSE": {
+    "tag": "v3.12.7",
+    "sha256": "6649d2f9e2b1b8bd684b6441fc587998dc97db8ef4a47a613e382993a2476a83",
+    "url": "https://raw.githubusercontent.com/python/cpython/v3.12.7/Doc/license.rst",
+    "excerpt": "libmpdec copyright and disclaimer, indented as in Doc/license.rst",
+    "component": "mpdecimal",
+    "license": "BSD-2-Clause"
+  }
 }

@@ -4,6 +4,7 @@ interface NativeRow {
   file: string;
   version: string;
   marker: string;
+  license: string;
   encoding: BufferEncoding;
   files: string[];
 }
@@ -20,3 +21,5 @@ export function checkPlatformNotices(options: {
   treeDir?: string;
   requireTree?: boolean;
 }): string[];
+export function compileSignatures(patterns: Record<string, RegExp>): RegExp;
+export function checkLicenses(rows: Pick<NativeRow, "name" | "files" | "license">[]): string[];
