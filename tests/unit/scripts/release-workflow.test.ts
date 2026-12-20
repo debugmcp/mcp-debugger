@@ -68,7 +68,7 @@ describe('release.yml prerelease predicate (issue #1055)', () => {
     }
   );
 
-  it.each(['mcp-registry-publish', 'create-release'])(
+  it.each(['docker-latest', 'mcp-registry-publish', 'create-release'])(
     '%s lists build-and-test in needs, or the output is invisible to it',
     (name) => {
       const needs = /needs: \[([^\]]*)\]/.exec(job(name))?.[1] ?? '';
@@ -100,14 +100,28 @@ describe('release.yml prerelease predicate (issue #1055)', () => {
     for (const path of ['README.md', 'docker/SOURCES.md']) {
       const doc = readFileSync(new URL('../../../' + path, import.meta.url), 'utf8');
       expect(doc).toMatch(/docker create --platform linux\/amd64 .*?-sources" \/unused/);
-      expect(doc).toContain('docker cp "$id:/sources"');
+      expect(doc).toContain('docker cp "$id:/sources/."');
+      expect(doc).toContain('GPL-3');
+      expect(doc).toContain('backfill');
       expect(doc).toContain('docker rm "$id"');
     }
   });
 
-  it('passes the token by environment and checks free disk before collecting', () => {
+  it('defaults dispatch to a dry run and gates login and push after collection', () => {
     const source = readFileSync(new URL('../../../.github/workflows/image-sources.yml', import.meta.url), 'utf8');
-    expect(source).toContain('GITHUB_TOKEN: ${{ github.token }}');
+    expect(source).toMatch(/workflow_dispatch:[^]*?push:\s+[^]*?default: false/);
+    expect(source).toMatch(/workflow_call:[^]*?push:\s+[^]*?default: true/);
+    expect(source.indexOf('docker/login-action')).toBeGreaterThan(source.indexOf('docker build --platform'));
+    expect(source.match(/if: .*inputs\.push.*steps\.publication\.outputs\.decision == 'push'/g)).toHaveLength(2);
+    expect(source).toContain('io.debugmcp.runtime.digest');
+    expect(source.match(/node scripts\/image-sources.mjs --publication/g)).toHaveLength(2);
+    expect(source).toContain("steps.preflight.outputs.decision != 'skip'");
+    const release = job('create-release');
+    expect(release).toMatch(/needs: \[.*docker-latest/);
+    expect(release).toContain("needs.docker-latest.result == 'success'");
+    expect(release).toContain("needs.docker-latest.result == 'skipped'");
+    expect(release).toContain("needs.build-and-test.outputs.prerelease == 'true'");
+    expect(release).toContain("needs.image-sources.result == 'success'");
     expect(source).toMatch(/df -Pk[^]*node scripts\/image-sources/);
   });
 

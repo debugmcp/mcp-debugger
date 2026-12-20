@@ -647,7 +647,18 @@ jobs:
   create-release:
     name: Create GitHub Release
     # build-and-test is listed for its prerelease output (needs.*.outputs reach direct dependents only).
-    needs: [build-and-test, docker-publish, image-sources, pypi-publish, npm-publish, provenance]
+    needs: [build-and-test, docker-publish, image-sources, docker-latest, pypi-publish, npm-publish, provenance]
+    # An explicit status check allows only the intended prerelease skip.
+    if: >-
+      !cancelled() && !failure() &&
+      needs.build-and-test.result == 'success' &&
+      needs.docker-publish.result == 'success' &&
+      needs.image-sources.result == 'success' &&
+      needs.pypi-publish.result == 'success' &&
+      needs.npm-publish.result == 'success' &&
+      needs.provenance.result == 'success' &&
+      (needs.docker-latest.result == 'success' ||
+       (needs.build-and-test.outputs.prerelease == 'true' && needs.docker-latest.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write  # Grant permission to create releases

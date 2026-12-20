@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
@@ -32,6 +33,92 @@ describe('Pebble Go build information', () => {
       Buffer.from([(info.length & 127) | 128, info.length >> 7]), info, Buffer.from('junk')]);
   }
 
+  it.each(['ok', 'bad payload', 'wrong version', 'missing vendor', 'missing package'])(
+    'runs the collector through injected Docker and HTTP: %s', async scenario => {
+      const root = await mkdtemp(join(tmpdir(), 'source-main-'));
+      const out = join(root, 'out');
+      const sha = 'f5da9476802a1b58b6566d3e7f4cd37debc29fec';
+      const builds = ['f036f355de3580c85ce04b30d4cf284e928b8afb', 'aa4f38dbfabd329a0b7367bd9768c035be790786'];
+      const manifests = ['amd64', 'arm64'].map((architecture, i) => ({
+        digest: 'sha256:' + String(i).repeat(64), platform: { os: 'linux', architecture }
+      }));
+      const docker = (...args: string[]) => {
+        if (args[0] === 'buildx') return JSON.stringify({ manifests });
+        if (args[0] === 'create') {
+          if (args.includes('--user')) {
+            expect(args).toContain('--memory');
+            expect(args).toContain('--pids-limit');
+            return 'go';
+          }
+          return args[2] === 'linux/amd64' ? '0' : '1';
+        }
+        if (args[0] === 'inspect') return '0';
+        if (args[0] === 'cp') {
+          const from = args.at(-2)!;
+          const dest = args.at(-1)!;
+          const id = Number(from[0]);
+          if (from.endsWith('/status')) writeFileSync(dest, 'Package: foo\nVersion: 1\nStatus: install ok installed\n' +
+            (id ? 'Built-Using: extra (= 2)\n' : ''));
+          if (from.endsWith('/bin/pebble')) writeFileSync(dest, fixture(
+            pseudo.replace('f036f1234567', builds[id].slice(0, 12)), 'build\tvcs.revision=' + builds[id]));
+          if (from.endsWith('modules.txt')) writeFileSync(dest, scenario === 'missing vendor' ? '' :
+            '# github.com/canonical/x-go v0.0.0-20230522092633-7947a758abcd\ngithub.com/canonical/x-go/pkg\n' +
+            '# github.com/gorilla/websocket v1.5.3\ngithub.com/gorilla/websocket\n');
+          if (from.endsWith('output.tar.gz')) writeFileSync(dest, 'vendored');
+        }
+        return '';
+      };
+      const body = (s: string) => Readable.from([Buffer.from(s)]);
+      const get = async (url: string) => {
+        if (url.startsWith('https://codeload.')) return url.endsWith(sha) ? body('source') : null;
+        if (url.includes('archive.ubuntu.com')) return null;
+        if (url.includes('getPublishedSources')) {
+          const name = new URL(url).searchParams.get('source_name')!;
+          const version = name === 'foo' ? '1' : '2';
+          return body(JSON.stringify({ entries: scenario === 'missing package' && name === 'extra' ? [] : [{
+            source_package_name: name, source_package_version: scenario === 'wrong version' ? '9' : version,
+            self_link: 'https://api.launchpad.net/' + name
+          }] }));
+        }
+        const name = url.includes('foo') ? 'foo' : 'extra';
+        const v = name === 'foo' ? '1' : '2';
+        const base = 'https://launchpad.net/' + name;
+        if (url.includes('sourceFileUrls')) return body(JSON.stringify([base + '_' + v + '.dsc', base + '.tar']));
+        if (url.endsWith('.dsc')) return body('Source: ' + name + '\nVersion: ' + v +
+          '\nChecksums-Sha256:\n ' + createHash('sha256').update('abc').digest('hex') +
+          ' 3 ' + name + '.tar\nFiles:\n ' + 'a'.repeat(32) + ' 3 ' + name + '.tar\n');
+        return body(scenario === 'bad payload' ? 'abd' : 'abc');
+      };
+      try {
+        const run = sources.main('repo@sha256:' + 'f'.repeat(64), out, { docker, get });
+        if (scenario !== 'ok') {
+          const message = await run.then(() => '', err => String(err));
+          if (scenario === 'missing vendor') expect(message).toMatch(/vendor\/modules.txt/);
+          else {
+            expect(message).toContain('extra=2');
+            if (scenario !== 'missing package') expect(message).toContain('foo=1');
+            if (scenario === 'bad payload') expect(message).toContain('Checksum mismatch');
+          }
+          await expect(readFile(join(out, 'manifest.json'))).rejects.toThrow();
+          return;
+        }
+        await run;
+        const manifest = JSON.parse(await readFile(join(out, 'manifest.json'), 'utf8'));
+        expect(manifest.packages.map((p: {package: string}) => p.package)).toEqual(['extra', 'foo', 'pebble']);
+        const pkg = manifest.packages[2];
+        expect(pkg).toMatchObject({ commit: sha, identity: 'published-commit', directory: 'pebble_' + sha });
+        expect(pkg.files[0].name).toBe('pebble_' + sha + '.tar.gz');
+        expect(pkg.builds.map((b: {buildCommit: string}) => b.buildCommit)).toEqual(builds);
+        for (const [index, buildCommit] of builds.entries()) {
+          expect(manifest.platforms[index].pebble).toMatchObject({ buildCommit, commit: sha, identity: 'published-commit' });
+        }
+        const readme = await readFile(join(out, 'README.md'), 'utf8');
+        for (const build of builds) expect(readme).toContain(build);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
   it('reads the ELF .go.buildinfo section even after an aligned decoy', () => {
     const elf = Buffer.alloc(2048);
     elf.write('\x7fELF\x02\x01', 'latin1');
@@ -49,6 +136,11 @@ describe('Pebble Go build information', () => {
     fixture('v1.0.0').copy(elf, 320);
     real.copy(elf, 1024);
     expect(sources.parsePebble(elf).moduleVersion).toBe(pseudo);
+    for (const [offset, value] of [[4, 1], [5, 2]]) {
+      const invalid = Buffer.from(elf);
+      invalid[offset] = value;
+      expect(() => sources.parsePebble(invalid)).toThrow(/ELF64/);
+    }
     expect(() => sources.parsePebble(elf.subarray(0, 1024))).toThrow(/Pebble/);
   });
 
@@ -94,6 +186,7 @@ describe('Pebble Go build information', () => {
   it('requires an imported package under every linked module', () => {
     const header = '# github.com/gorilla/websocket v1.5.3\n## explicit\n';
     expect(() => sources.checkVendor([dep], header + '# other v1.0.0\nother\n')).toThrow(/websocket/);
+    expect(() => sources.checkVendor([dep], header + dep.module + '-fork')).toThrow(/websocket/);
     const second = { module: 'other', version: 'v1.0.0' };
     expect(() => sources.checkVendor([dep, second], header + dep.module + '/sub\n')).toThrow(/other/);
   });
@@ -113,18 +206,6 @@ describe('Pebble upstream source', () => {
   const pseudo = 'v1.33.3-0.20261021134118-f036f355de35';
   const noBase = 'v1.0.0-20261021134118-f036f355de35';
   const archive = 'https://codeload.github.com/canonical/pebble/tar.gz/';
-  const lookup = 'https://api.github.com/repos/canonical/pebble/commits/v1.33.2';
-
-  it.each([
-    [pseudo, 'v1.33.2'],
-    ['v1.2.0-pre.1.0.20261021134118-f036f355de35', 'v1.2.0-pre.1'],
-    [noBase, null],
-    ['v1.33.2', null],
-    ['v1.2.0-0.20261021134118-f036f355de35', null]
-  ])('derives the base of %s only from a pseudo-version', (version, expected) => {
-    expect(sources.baseTag(version!)).toBe(expected);
-  });
-
   it('uses an available build before considering a tag', async () => {
     const urls: string[] = [];
     const result = await sources.pebbleSource({ commit, moduleVersion: pseudo }, async url => {
@@ -135,35 +216,25 @@ describe('Pebble upstream source', () => {
     expect(result.fallback).toBeUndefined();
   });
 
-  it('resolves the base and downloads by SHA, disclosing the unverified difference', async () => {
+  it('downloads the reviewed commit by SHA and discloses the unverified difference', async () => {
     const urls: string[] = [];
     const result = await sources.pebbleSource({ commit, moduleVersion: pseudo }, async url => {
       urls.push(url);
       if (url === archive + commit) return null;
-      return Readable.from([url === lookup ? JSON.stringify({ sha }) : 'source']);
+      return Readable.from(['source']);
     });
-    expect(urls).toEqual([archive + commit, lookup, archive + sha]);
+    expect(urls).toEqual([archive + commit, archive + sha]);
     expect(result.fallback).toMatchObject({ tag: 'v1.33.2', tagCommit: sha, buildCommit: commit });
     expect(result.fallback?.note).toMatch(/cmd\/VERSION.*not confirmed by a rebuild/);
   });
 
-  it.each([noBase, 'v1.33.2', pseudo])('fails when no upstream source exists for %s', async moduleVersion => {
-    const urls: string[] = [];
-    await expect(sources.pebbleSource({ commit, moduleVersion }, async url => {
-      urls.push(url);
-      return null;
-    })).rejects.toThrow(/Pebble: missing source/);
-    expect(urls).toHaveLength(moduleVersion === pseudo ? 2 : 1);
+  it.each([noBase, 'v1.33.2', pseudo])('rejects an unlisted missing build for %s', async moduleVersion => {
+    await expect(sources.pebbleSource({ commit: 'c'.repeat(40), moduleVersion }, async () => null))
+      .rejects.toThrow(/verify.*add/i);
   });
 
-  it('rejects a non-commit result from the tag API', async () => {
-    await expect(sources.pebbleSource({ commit, moduleVersion: pseudo }, async url =>
-      url === lookup ? Readable.from(['{"sha":"main"}']) : null)).rejects.toThrow(/missing source for tag/);
-  });
-
-  it('fails if the resolved tag archive is missing', async () => {
-    await expect(sources.pebbleSource({ commit, moduleVersion: pseudo }, async url =>
-      url === lookup ? Readable.from([JSON.stringify({ sha })]) : null)).rejects.toThrow(/Pebble: missing source/);
+  it('fails if the reviewed archive is missing', async () => {
+    await expect(sources.pebbleSource({ commit, moduleVersion: pseudo }, async () => null)).rejects.toThrow(/missing source/);
   });
 
   it('does not treat transport errors as unpublished commits', async () => {
@@ -246,6 +317,8 @@ describe('image sources', () => {
   it('reads Debian fields only inside the clear-signed body', () => {
     const signed = '-----BEGIN PGP SIGNED MESSAGE-----\nVersion: GnuPG v1\nHash: SHA256\n\n' +
       dsc + '-----BEGIN PGP SIGNATURE-----\nabc\n-----END PGP SIGNATURE-----\n';
+    expect(sources.parseDsc('\n' + signed, 'foo=1')).toEqual(sources.parseDsc(dsc, 'foo=1'));
+    expect(() => sources.parseDsc('junk\n' + signed, 'foo=1')).toThrow();
     expect(sources.parseDsc(signed, 'foo=1')).toEqual(sources.parseDsc(dsc, 'foo=1'));
     expect(() => sources.parseDsc(signed.split('-----END')[0], 'foo=1')).toThrow(/foo=1/);
   });
@@ -272,11 +345,56 @@ describe('image sources', () => {
     }
   });
 
-  it('sends credentials only to the GitHub API and refuses downgrade redirects', () => {
+  it('includes folded Built-Using and Static-Built-Using and fails closed on unknown states', () => {
+    const status = 'Package: tini\nVersion: 1\nStatus: install ok installed\n';
+    expect(sources.parseStatus(status + 'Built-Using: glibc (= 2.42-2ubuntu2),\n other (= 1:2)\nStatic-Built-Using: libfoo (= 3)'))
+      .toEqual(['tini=1', 'glibc=2.42-2ubuntu2', 'other=1:2', 'libfoo=3']);
+    expect(() => sources.parseStatus(status + 'Built-Using: broken')).toThrow(/broken/);
+    expect(() => sources.parseStatus(status + '\nPackage: old\nStatus: install ok bogus')).toThrow(/Unknown dpkg/);
+  });
+
+  it('limits Launchpad links, pages and JSON bytes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'lp-'));
+    try {
+      for (const [next, pattern] of [['http://bad/', /HTTPS/], ['https://loop/', /page limit/]] as const) {
+        let calls = 0;
+        await expect(sources.collect('foo=1', dir, async url => {
+          if (++calls > 110) throw Error('loop');
+          return url.includes('archive.ubuntu') ? null :
+            Readable.from([Buffer.from(JSON.stringify({ entries: [], next_collection_link: next }))]);
+        })).rejects.toThrow(pattern);
+      }
+      await expect(sources.collect('foo=1', dir, async url => url.includes('archive.ubuntu') ? null :
+        Readable.from([Buffer.alloc(5 << 20)]))).rejects.toThrow(/JSON size/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads remote labels for both image and index and fails closed on registry errors', async () => {
+    const image = { config: { Labels: { 'io.debugmcp.runtime.digest': 'a' } } };
+    const env = { REPO: 'owner/repo', VERSION: '1.2.3', DIGEST: 'a' };
+    const check = (status: number, config: unknown, current = 'a') => sources.checkPublication(env,
+      (...args) => args.includes('owner/repo:1.2.3') ? 'Digest: ' + current : JSON.stringify(config),
+      async url => url.includes('auth.docker.io') ? Response.json({ token: 'test' }) : new Response(null, { status }));
+    expect(await check(200, image)).toBe('skip');
+    expect(await check(200, { 'linux/amd64': image })).toBe('skip');
+    expect(await check(404, null)).toBe('push');
+    await expect(check(200, {})).rejects.toThrow(/overwrite/);
+    await expect(check(403, null)).rejects.toThrow(/403/);
+    await expect(check(200, image, 'b')).rejects.toThrow(/changed/);
+  });
+
+  it('checks the runtime digest and safely resumes an existing publication', () => {
+    expect(sources.publication('a', 'a', null, false)).toBe('push');
+    expect(sources.publication('a', 'a', 'a', false)).toBe('skip');
+    expect(() => sources.publication('a', 'a', 'b', false)).toThrow(/overwrite/);
+    expect(sources.publication('a', 'a', 'b', true)).toBe('push');
+    expect(() => sources.publication('a', 'b', 'a', true)).toThrow(/changed/);
+  });
+
+  it('refuses downgrade redirects', () => {
     const api = new URL('https://api.github.com/');
-    expect(sources.downloadHeaders(api, 'test').Authorization).toBe('Bearer test');
-    expect(sources.downloadHeaders(api, '').Authorization).toBeUndefined();
-    expect(sources.downloadHeaders(new URL('https://codeload.github.com'), 'test').Authorization).toBeUndefined();
     expect(() => sources.redirectTarget(api, 'http://api.github.com/')).toThrow(/Insecure redirect/);
   });
 
@@ -285,6 +403,10 @@ describe('image sources', () => {
     const attestation = { annotations: { 'vnd.docker.reference.type': 'attestation-manifest' } };
     expect(sources.runtimePlatforms([child('amd64'), attestation, child('riscv64')]).map(p => p.platform))
       .toEqual(['linux/amd64', 'linux/riscv64']);
+    for (const bad of [child('unknown'), { ...child('amd64'), digest: '' },
+      { ...child('amd64'), platform: { os: 'windows', architecture: 'amd64' } }]) {
+      expect(() => sources.runtimePlatforms([bad])).toThrow(/platform/);
+    }
     expect(() => sources.runtimePlatforms([attestation])).toThrow(/platform/);
     expect(() => sources.runtimePlatforms([child('amd64'), {}])).toThrow(/platform/);
   });

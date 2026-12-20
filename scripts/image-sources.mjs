@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import { finished, pipeline } from 'node:stream/promises';
-import { json } from 'node:stream/consumers';
 import { get as httpGet } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { createHash } from 'node:crypto';
@@ -14,7 +13,7 @@ const GO_IMAGE = 'golang:' + GO_VERSION + '-bookworm@sha256:dc0963f32053e4bc451d
 export function parseStatus(text) {
   const packages = [];
   for (const block of text.split(/\r?\n[ \t]*\r?\n/)) {
-    const fields = Object.fromEntries([...block.matchAll(/^([\w-]+): (.*)$/gm)].map(m => m.slice(1)));
+    const fields = Object.fromEntries([...block.replace(/\r?\n[ \t]+/g, ' ').matchAll(/^([\w-]+): (.*)$/gm)].map(m => m.slice(1)));
     if (!block.trim()) continue;
     const state = fields.Status?.trim().split(/\s+/)[2];
     if (state === 'config-files' || state === 'not-installed') continue;
@@ -27,6 +26,14 @@ export function parseStatus(text) {
       throw Error('Invalid installed package ' + fields.Package);
     }
     packages.push(match[1] + '=' + version);
+    for (const field of ['Built-Using', 'Static-Built-Using']) {
+      if (!(field in fields)) continue;
+      for (const item of fields[field].split(',')) {
+        const pinned = /^([a-z0-9][a-z0-9+.-]*)\s*\(=\s*([0-9][\w.+:~-]*)\)$/.exec(item.trim());
+        if (!pinned) throw Error(fields.Package + ': invalid ' + field + ' entry ' + item);
+        packages.push(pinned[1] + '=' + pinned[2]);
+      }
+    }
   }
   if (!packages.length) throw Error('Empty dpkg inventory');
   return packages;
@@ -43,12 +50,12 @@ export function requireComplete(expected, found) {
 
 export function parseDsc(text, key) {
   const invalid = () => Error('Invalid descriptor for ' + key);
-  let fields = text.replaceAll('\r', '');
+  let fields = text.replaceAll('\r', '').trimStart();
   if (fields.startsWith('-----BEGIN PGP SIGNED MESSAGE-----')) {
     const body = fields.match(/^-----BEGIN PGP SIGNED MESSAGE-----\n[^\n]*(?:\n[^\n]+)*?\n\n([\s\S]*?)\n-----BEGIN PGP SIGNATURE-----\n[\s\S]*\n-----END PGP SIGNATURE-----\s*$/);
     if (!body) throw invalid();
     fields = body[1].replace(/^- /gm, '');
-  }
+  } else if (/^-----BEGIN PGP /m.test(fields)) throw invalid();
   if (fields.match(/^Source: (.+)$/m)?.[1] + '=' + fields.match(/^Version: (.+)$/m)?.[1] !== key) throw invalid();
   const rows = fields.match(/^Checksums-Sha256:[ \t]*((?:\n[ \t]+.+)+)/m);
   if (!rows) throw invalid();
@@ -86,7 +93,7 @@ function buildInfoSection(elf) {
   const names = section(elf.readUInt16LE(62));
   for (let i = 1; i < count; i++) {
     const name = elf.readUInt32LE(table + i * stride);
-    if (names.toString('ascii', name, name + 14) === '.go.buildinfo\0') return section(i);
+    if (names.toString('latin1', name, name + 14) === '.go.buildinfo\0') return section(i);
   }
   throw invalid();
 }
@@ -203,7 +210,7 @@ export async function savePayload(body, path, expected, limit = expected?.size) 
   }
 }
 
-function docker(...args) {
+function runDocker(...args) {
   return execFileSync('docker', args, { windowsHide: true, encoding: 'utf8', maxBuffer: 16 << 20 }).trim();
 }
 
@@ -219,7 +226,7 @@ export function runtimePlatforms(manifests) {
   });
 }
 
-function inventory(image, work) {
+function inventory(image, work, docker) {
   const digest = image.includes('@') ? image.split('@')[1] :
     docker('buildx', 'imagetools', 'inspect', image).match(/^Digest:\s+(sha256:\w+)/m)?.[1];
   if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw Error('Expected image index digest');
@@ -242,12 +249,6 @@ function inventory(image, work) {
   return { image, digest, platforms };
 }
 
-export function downloadHeaders(target, token) {
-  const headers = { 'User-Agent': 'debugmcp-image-sources', 'Accept-Encoding': 'identity' };
-  if (token && target.origin === 'https://api.github.com') headers.Authorization = 'Bearer ' + token;
-  return headers;
-}
-
 export function redirectTarget(target, location) {
   const next = new URL(location, target);
   if (target.protocol === 'https:' && next.protocol !== 'https:') throw Error('Insecure redirect from ' + target);
@@ -264,7 +265,7 @@ async function rawDownload(url) {
       get(target, {
         agent: false,
         signal: AbortSignal.timeout(300000),
-        headers: downloadHeaders(target, process.env.GITHUB_TOKEN)
+        headers: { 'User-Agent': 'debugmcp-image-sources', 'Accept-Encoding': 'identity' }
       }, resolve).on('error', reject);
     });
     const status = response.statusCode;
@@ -291,7 +292,21 @@ export async function request(url) {
   }
 }
 
-async function* locations(name, version, descriptor) {
+async function launchpadJson(url, get) {
+  if (new URL(url).protocol !== 'https:') throw Error('Launchpad requires HTTPS');
+  const body = await get(url);
+  if (!body) throw Error('Launchpad missing ' + url);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of body) {
+    size += chunk.length;
+    if (size > (4 << 20)) throw Error('Launchpad JSON size exceeded');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString());
+}
+
+async function* locations(name, version, descriptor, get) {
   const prefix = name.startsWith('lib') ? name.slice(0, 4) : name[0];
   for (const component of ['main', 'universe', 'restricted', 'multiverse']) {
     const base = ['https://archive.ubuntu.com/ubuntu/pool', component, prefix, name, ''].join('/');
@@ -299,11 +314,12 @@ async function* locations(name, version, descriptor) {
   }
   const query = new URLSearchParams({ 'ws.op': 'getPublishedSources', exact_match: 'true', source_name: name, version });
   let page = 'https://api.launchpad.net/1.0/ubuntu/+archive/primary?' + query;
-  while (page) {
-    const result = await json(await request(page));
+  for (let count = 0; page; count++) {
+    if (count >= 100) throw Error('Launchpad page limit exceeded');
+    const result = await launchpadJson(page, get);
     for (const entry of result.entries) {
       if (entry.source_package_name !== name || entry.source_package_version !== version) continue;
-      const urls = await json(await request(entry.self_link + '?ws.op=sourceFileUrls'));
+      const urls = await launchpadJson(entry.self_link + '?ws.op=sourceFileUrls', get);
       const lookup = file => urls.find(url => new URL(url).protocol === 'https:' &&
         decodeURIComponent(new URL(url).pathname.split('/').pop()) === file);
       if (lookup(descriptor)) yield lookup;
@@ -318,12 +334,15 @@ export async function collect(key, root, get = request) {
   const directory = name + '_' + version.replace(':', '_');
   const dir = join(root, directory);
   let failure;
-  for await (const locate of locations(name, version, descriptor)) {
+  for await (const locate of locations(name, version, descriptor, get)) {
     mkdirSync(dir);
     try {
       const url = locate(descriptor);
       const response = await get(url);
-      if (!response) throw Error('Missing ' + descriptor);
+      if (!response) {
+        rmSync(dir, { recursive: true, force: true });
+        continue;
+      }
       const path = join(dir, descriptor);
       const metadata = await savePayload(response, path, undefined, 8 << 20);
       const listed = parseDsc(readFileSync(path, 'utf8'), key);
@@ -344,13 +363,17 @@ export async function collect(key, root, get = request) {
   throw failure ?? Error('No exact descriptor');
 }
 
-export function baseTag(version) {
-  const match = /^(v\d+\.\d+\.)(\d+)-(?:([0-9A-Za-z.-]+)\.)?0\.\d{14}-[a-f0-9]{12}(?:\+incompatible)?$/.exec(version);
-  if (!match) return null;
-  const [, prefix, patch, pre] = match;
-  if (pre) return prefix + patch + '-' + pre;
-  return patch === '0' ? null : prefix + (BigInt(patch) - 1n);
-}
+// 0.27.2 binaries record local snap builds. Never infer equivalence from
+// version arithmetic or matching dependencies.
+const SNAP_SOURCE = 'f5da9476802a1b58b6566d3e7f4cd37debc29fec';
+const UNPUBLISHED_BUILDS = new Map([
+  ['f036f355de3580c85ce04b30d4cf284e928b8afb', {
+    tag: 'v1.33.2', tagCommit: SNAP_SOURCE, evidence: '0.27.2 linux/amd64 Go build metadata and the v1.33.2 snap recipe'
+  }],
+  ['aa4f38dbfabd329a0b7367bd9768c035be790786', {
+    tag: 'v1.33.2', tagCommit: SNAP_SOURCE, evidence: '0.27.2 linux/arm64 Go build metadata and the v1.33.2 snap recipe'
+  }]
+]);
 
 export async function pebbleSource({ commit, moduleVersion }, get = request) {
   const archive = 'https://codeload.github.com/canonical/pebble/tar.gz/';
@@ -358,34 +381,59 @@ export async function pebbleSource({ commit, moduleVersion }, get = request) {
   const download = await get(url);
   if (download) return { url, download };
 
-  // Only a 404 on a build commit permits this exception. Network failures,
-  // rate limits and dependency mismatches must never select a different tree.
-  const tag = commit && baseTag(moduleVersion);
-  if (!tag) throw Error('Pebble: missing source at ' + url);
-  const metadata = await get('https://api.github.com/repos/canonical/pebble/commits/' + tag);
-  const tagCommit = metadata && (await json(metadata)).sha;
-  if (!/^[0-9a-f]{40}$/.test(tagCommit)) throw Error('Pebble: missing source for tag ' + tag);
+  const mapping = UNPUBLISHED_BUILDS.get(commit);
+  if (!mapping) {
+    throw Error('Pebble: missing source at ' + url +
+      '. Verify the binary revision, published source and build recipe before adding an evidenced mapping to UNPUBLISHED_BUILDS.');
+  }
+  const { tag, tagCommit, evidence } = mapping;
   const recipe = 'https://github.com/canonical/pebble/blob/' + tagCommit + '/.github/workflows/snap.yml';
   const note = 'Pebble records build commit ' + commit + ', which is not published upstream (HTTP 404). ' +
-    'This archive uses tag ' + tag + ' at commit ' + tagCommit + '. ' +
-    'According to the upstream snap recipe, the difference is the generated cmd/VERSION file. ' +
+    'This archive uses tag ' + tag + ' at commit ' + tagCommit + '. Evidence comes from ' + evidence + '. ' +
+    'According to the recipe, the difference is the generated cmd/VERSION file. ' +
     'This was not confirmed by a rebuild. See ' + recipe;
   const source = await get(archive + tagCommit);
   if (!source) throw Error('Pebble: missing source at ' + archive + tagCommit);
   return { url: archive + tagCommit, download: source, fallback: { buildCommit: commit, tag, tagCommit, recipe, note } };
 }
 
-async function pebble(builds, root, work) {
-  const { moduleVersion: version, commit, identity } = builds[0];
+async function pebble(builds, root, work, docker, get, archives) {
+  const build = builds[0];
+  const { url, download, fallback } = await pebbleSource(build, get);
+  const commit = fallback?.tagCommit ?? build.commit;
+  const version = fallback?.tag ?? build.moduleVersion;
+  const identity = fallback ? 'published-commit' : build.identity;
+  const record = { buildCommit: build.commit, moduleVersion: build.moduleVersion, fallback };
   const directory = 'pebble_' + (commit ?? version);
+  const modules = join(work, directory + '.txt');
+  const existing = archives.get(directory);
+  if (existing) {
+    download.destroy();
+    existing.builds.push(record);
+  } else {
+    const file = await vendorArchive(directory, root, work, docker, url, download, modules);
+    archives.set(directory, { package: 'pebble', version, commit, identity, builds: [record],
+      goImage: GO_IMAGE, directory, files: [file] });
+  }
+  const vendored = readFileSync(modules, 'utf8');
+  for (const binary of builds) {
+    checkVendor(binary.dependencies, vendored);
+    // These records become the per-platform entries in manifest.json.
+    binary.buildCommit = binary.commit;
+    binary.buildIdentity = binary.identity;
+    binary.commit = commit;
+    binary.identity = identity;
+  }
+}
+
+async function vendorArchive(directory, root, work, docker, url, download, modules) {
   const dir = join(root, directory);
   mkdirSync(dir);
   const name = directory + '.tar.gz';
   const input = join(work, name);
-  const { url, download, fallback } = await pebbleSource(builds[0]);
   const upstream = await savePayload(download, input, undefined, 512 << 20);
   // No host mounts, credentials, VCS commands, module toolchain downloads or builds.
-  const id = docker('create', '--user', '65534:65534', '--cap-drop=ALL',
+  const id = docker('create', '--memory', '2g', '--pids-limit', '256', '--user', '65534:65534', '--cap-drop=ALL',
     '--security-opt=no-new-privileges', '-e', 'GOTOOLCHAIN=local', '-e', 'GOWORK=off',
     '-e', 'GOPROXY=https://proxy.golang.org', '-e', 'GOPATH=/tmp/go', '-e', 'HOME=/tmp',
     GO_IMAGE, 'sh', '-ec', [
@@ -402,43 +450,75 @@ async function pebble(builds, root, work) {
     docker('cp', input, id + ':/tmp/input.tar.gz');
     docker('start', '-a', id);
     if (docker('inspect', '-f', '{{.State.ExitCode}}', id) !== '0') throw Error('pebble vendoring failed');
-    const modules = join(work, directory + '.txt');
     docker('cp', id + ':/tmp/pebble/vendor/modules.txt', modules);
-    const vendored = readFileSync(modules, 'utf8');
-    for (const build of builds) checkVendor(build.dependencies, vendored);
     docker('cp', id + ':/tmp/output.tar.gz', output);
   } finally {
     docker('rm', '-v', id);
   }
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(output)) hash.update(chunk);
-  return { package: 'pebble', version, commit, identity, fallback, goImage: GO_IMAGE, directory, files: [{
+  return {
     name, url, upstreamSha256: upstream.sha256,
     dependencies: 'https://proxy.golang.org (see vendor/modules.txt and go.sum)',
     size: statSync(output).size, sha256: hash.digest('hex')
-  }] };
+  };
 }
 
-async function main(image, destination) {
+export function publication(expected, current, existing, overwrite) {
+  if (!expected || expected !== current) throw Error('Runtime digest changed during collection');
+  if (existing === expected) return 'skip';
+  if (existing !== null && !overwrite) throw Error('Existing companion has a different runtime digest. Refusing to overwrite.');
+  return 'push';
+}
+
+export async function checkPublication(env, docker = runDocker, http = fetch) {
+  const { REPO, VERSION, DIGEST, OVERWRITE } = env;
+  const runtime = REPO + ':' + VERSION;
+  const inspect = (...args) => docker('buildx', 'imagetools', 'inspect', ...args);
+  const current = inspect(runtime).match(/^Digest:\s+(\S+)/m)?.[1];
+  const auth = await http('https://auth.docker.io/token?service=registry.docker.io&scope=repository:' + REPO + ':pull');
+  if (!auth.ok) throw Error('Registry authentication failed: ' + auth.status);
+  const { token } = await auth.json();
+  if (!token) throw Error('Missing Docker Hub pull token');
+  const { status } = await http('https://registry-1.docker.io/v2/' + REPO + '/manifests/' + VERSION + '-sources', {
+    method: 'HEAD',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      Accept: ['application/vnd.oci.image.index.v1+json', 'application/vnd.oci.image.manifest.v1+json',
+        'application/vnd.docker.distribution.manifest.list.v2+json', 'application/vnd.docker.distribution.manifest.v2+json'].join(', ')
+    }
+  });
+  let label = null;
+  if (status === 200) {
+    const image = JSON.parse(inspect(runtime + '-sources', '--format', '{{json .Image}}'));
+    label = (image['linux/amd64'] ?? image).config?.Labels?.['io.debugmcp.runtime.digest'] ?? '';
+  } else if (status !== 404) {
+    throw Error('Cannot inspect companion: HTTP ' + status);
+  }
+  return publication(DIGEST, current, label, OVERWRITE === 'true');
+}
+
+export async function main(image, destination, { docker = runDocker, get = request } = {}) {
   if (!destination || !image || image.startsWith('-')) throw Error('Usage: node scripts/image-sources.mjs IMAGE NEW_DIRECTORY');
   const root = resolve(destination);
   const work = mkdtempSync(root + '-work-');
   try {
-    const manifest = inventory(image, work);
+    const manifest = inventory(image, work, docker);
     mkdirSync(root);
     const expected = union(manifest.platforms.map(p => p.packages));
-    const packages = [];
+    const archives = new Map();
     const groups = Map.groupBy(manifest.platforms.map(p => p.pebble), p => p.commit ?? p.moduleVersion);
     for (const builds of groups.values()) {
-      packages.push(await pebble(builds, root, work));
+      await pebble(builds, root, work, docker, get, archives);
     }
+    const packages = [...archives.values()];
     const queue = [...expected];
     const failures = [];
     async function worker() {
       while (queue.length) {
         const key = queue.shift();
         try {
-          const pkg = await collect(key, root);
+          const pkg = await collect(key, root, get);
           console.log(key, pkg.files[0].url);
           packages.push(pkg);
         } catch (error) {
@@ -456,7 +536,7 @@ async function main(image, destination) {
       'manifest.json maps each Linux platform digest to installed source versions.',
       'Each Ubuntu directory contains the .dsc and its SHA-256 checked source files.',
       'Pebble archives include Go dependencies under vendor/.', '',
-      ...packages.flatMap(pkg => pkg.fallback ? [pkg.fallback.note, ''] : [])
+      ...packages.flatMap(pkg => (pkg.builds ?? []).flatMap(b => b.fallback ? [b.fallback.note, ''] : []))
     ].join('\n'));
     const files = packages.flatMap(pkg => pkg.files);
     console.log(expected.length, 'Ubuntu sources plus Pebble;', files.length, 'files;',
@@ -468,7 +548,13 @@ async function main(image, destination) {
 
 if (isMain(import.meta.url)) {
   try {
-    await main(...process.argv.slice(2));
+    if (process.argv[2] === '--publication') {
+      const decision = await checkPublication(process.env);
+      if (decision === 'skip') console.error('Companion already matches the runtime digest. Skipping publication.');
+      console.log(decision);
+    } else {
+      await main(process.argv[2], process.argv[3]);
+    }
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
