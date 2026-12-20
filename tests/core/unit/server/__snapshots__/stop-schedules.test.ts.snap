@@ -1,0 +1,590 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`A1 real mock TODAY: wait_for_stop combines entry stack and step reason 1`] = `"{"success":true,"message":"Stepped over","state":"paused","snapshot":{"frames":[{"name":"main","file":"<root>/main.mock","line":2},{"name":"mockFunction","file":"<root>/lib.mock","line":42}],"locals":{"x":"10","y":"20","result":"30"}},"location":{"file":"<root>/main.mock","line":2,"column":0}}"`;
+
+exports[`A1 real mock TODAY: wait_for_stop combines entry stack and step reason 2`] = `"{"success":true,"state":"paused","message":"Paused (step) at <root>/main.mock:1","sessionId":"session-0","lastStop":{"reason":"step","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"main","file":"<root>/main.mock","line":1},{"name":"mockFunction","file":"<root>/lib.mock","line":42}],"locals":{"x":"10","y":"20","result":"30"}},"location":{"file":"<root>/main.mock","line":1,"column":0}}"`;
+
+exports[`A4 child launch TODAY: mixed A frame and B locals=false 1`] = `"{"success":true,"state":"running","message":"Debugging started for <program>. Current state: running. The launched process is running, and child session 'Child' (session-0) is already paused (breakpoint) at app.mock:1. Inspect, step, or continue session session-0 directly (pausedChild carries its stop snapshot).","data":{"message":"Debugging started for <program>. Current state: running. The launched process is running, and child session 'Child' (session-0) is already paused (breakpoint) at app.mock:1. Inspect, step, or continue session session-0 directly (pausedChild carries its stop snapshot).","pending":true,"stopOnEntrySuccessful":false,"children":[{"sessionId":"session-0","name":"Child","state":"paused","parentSessionId":"session-1"}],"pausedChild":{"sessionId":"session-0","name":"Child","state":"paused","reason":"breakpoint","location":{"file":"app.mock","line":1,"column":1}}},"pending":true,"children":[{"sessionId":"session-0","name":"Child","state":"paused","parentSessionId":"session-1"}],"pausedChild":{"sessionId":"session-0","name":"Child","state":"paused","reason":"breakpoint","location":{"file":"app.mock","line":1,"column":1},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}}}}"`;
+
+exports[`A4 child launch TODAY: mixed A frame and B locals=true 1`] = `"{"success":true,"state":"running","message":"Debugging started for <program>. Current state: running. The launched process is running, and child session 'Child' (session-0) is already paused (step) at app.mock:1. Inspect, step, or continue session session-0 directly (pausedChild carries its stop snapshot).","data":{"message":"Debugging started for <program>. Current state: running. The launched process is running, and child session 'Child' (session-0) is already paused (step) at app.mock:1. Inspect, step, or continue session session-0 directly (pausedChild carries its stop snapshot).","pending":true,"stopOnEntrySuccessful":false,"children":[{"sessionId":"session-0","name":"Child","state":"paused","parentSessionId":"session-1"}],"pausedChild":{"sessionId":"session-0","name":"Child","state":"paused","reason":"step","location":{"file":"app.mock","line":1,"column":1}}},"pending":true,"children":[{"sessionId":"session-0","name":"Child","state":"paused","parentSessionId":"session-1"}],"pausedChild":{"sessionId":"session-0","name":"Child","state":"paused","reason":"step","location":{"file":"app.mock","line":1,"column":1},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}}}}"`;
+
+exports[`A5 TODAY: wait across failure 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`A5 TODAY: wait across failure 2`] = `"{"success":true,"state":"paused","message":"Paused (step) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"step","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`A5 TODAY: wait across scopes 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`A5 TODAY: wait across scopes 2`] = `"{"success":true,"state":"paused","message":"Paused (step) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"step","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`A5 TODAY: wait across timeout 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"note":"locals omitted: the locals read exceeded 2000ms; get_local_variables reads them"},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`A5 TODAY: wait across timeout 2`] = `"{"success":true,"state":"paused","message":"Paused (step) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"step","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`A5 TODAY: wait across variables 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`A5 TODAY: wait across variables 2`] = `"{"success":true,"state":"paused","message":"Paused (step) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"step","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`A6 M3 M6 TODAY: discovery returns B frames under entry 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0},"note":"The stop was reported on thread 2; inspection is anchored on thread 1."}"`;
+
+exports[`A6 M3 M6 TODAY: discovery returns B frames under entry 2`] = `
+{
+  "anchor": 2,
+  "listed": 2,
+}
+`;
+
+exports[`A6 M3 M6 TODAY: explicit returns B frames under entry 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":2,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`A6 M3 M6 TODAY: explicit returns B frames under entry 2`] = `
+{
+  "anchor": 1,
+  "listed": 2,
+}
+`;
+
+exports[`A7 TODAY: wait settle selects B consistently 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"B","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`B1 B3 C3 C4 TODAY: Java publication order 1`] = `
+{
+  "events": [
+    "entry/1",
+    "breakpoint/2",
+    "pause/1",
+  ],
+  "mirror": [
+    "stopped",
+    "stopped",
+  ],
+  "replay": {
+    "allThreadsStopped": true,
+    "reason": "pause",
+    "threadId": 1,
+  },
+  "thread": 1,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: Java publication order 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"pause","lastStop":{"reason":"pause","threadId":1,"timestamp":0}}"`;
+
+exports[`B1 B3 C3 C4 TODAY: Java publication order 3`] = `
+{
+  "threadId": 1,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: all threads publication order 1`] = `
+{
+  "events": [
+    "entry/1",
+    "breakpoint/2",
+    "pause/1",
+  ],
+  "mirror": [
+    "stopped",
+    "stopped",
+  ],
+  "replay": {
+    "allThreadsStopped": true,
+    "reason": "pause",
+    "threadId": 1,
+  },
+  "thread": 1,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: all threads publication order 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"pause","lastStop":{"reason":"pause","threadId":1,"timestamp":0}}"`;
+
+exports[`B1 B3 C3 C4 TODAY: all threads publication order 3`] = `
+{
+  "threadId": 1,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: control publication order 1`] = `
+{
+  "events": [
+    "entry/1",
+    "breakpoint/2",
+    "continued",
+  ],
+  "mirror": [
+    "stopped",
+    "continued",
+  ],
+  "replay": null,
+  "thread": 2,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: control publication order 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":2,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0}}"`;
+
+exports[`B1 B3 C3 C4 TODAY: control publication order 3`] = `
+{
+  "threadId": 2,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: missing id publication order 1`] = `
+{
+  "events": [
+    "entry/1",
+    "continued",
+    "pause/1",
+  ],
+  "mirror": [
+    "continued",
+    "stopped",
+  ],
+  "replay": {
+    "allThreadsStopped": true,
+    "reason": "pause",
+    "threadId": 1,
+  },
+  "thread": 1,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: missing id publication order 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"pause","lastStop":{"reason":"pause","threadId":1,"timestamp":0}}"`;
+
+exports[`B1 B3 C3 C4 TODAY: missing id publication order 3`] = `
+{
+  "threadId": 1,
+}
+`;
+
+exports[`B1 TODAY: no cap at 250ms, response passes backfill 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B1 TODAY: no cap at 250ms, response passes backfill 2`] = `
+[
+  "entry/1",
+]
+`;
+
+exports[`B1 TODAY: no cap at 250ms, response passes backfill 3`] = `
+[
+  "entry/1",
+  "breakpoint/2",
+]
+`;
+
+exports[`B2 TODAY: bridge holds B and output while B frames answer under A 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B2 TODAY: bridge holds B and output while B frames answer under A 2`] = `
+[
+  "entry/1",
+]
+`;
+
+exports[`B2 TODAY: bridge holds B and output while B frames answer under A 3`] = `
+{
+  "anchor": 2,
+  "events": [
+    "entry/1",
+    "breakpoint/2",
+    "output",
+  ],
+  "replay": {
+    "reason": "breakpoint",
+    "threadId": 2,
+  },
+}
+`;
+
+exports[`B4 C2 M1 TODAY: continue B after refusal 1`] = `"{"success":false,"error":"refused"}"`;
+
+exports[`B4 C2 M1 TODAY: continue B after refusal 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":1,"column":1}],"count":1,"threadId":2,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue B after refusal 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":1,"column":1}],"count":1,"threadId":2,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue B before refusal 1`] = `"{"success":false,"error":"refused"}"`;
+
+exports[`B4 C2 M1 TODAY: continue B before refusal 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":1,"column":1}],"count":1,"threadId":2,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue B before refusal 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":1,"column":1}],"count":1,"threadId":2,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue B held before write mixes entry and B frames 1`] = `"{"success":false,"error":"refused"}"`;
+
+exports[`B4 C2 M1 TODAY: continue B held before write mixes entry and B frames 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue B held before write mixes entry and B frames 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":1,"column":1}],"count":1,"threadId":2,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue continued 1`] = `"{"success":false,"error":"refused"}"`;
+
+exports[`B4 C2 M1 TODAY: continue continued 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue continued 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue dropped 1`] = `"{"success":false,"error":"DAP request 'continue' (seq 6) timed out"}"`;
+
+exports[`B4 C2 M1 TODAY: continue dropped 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue dropped 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue refused 1`] = `"{"success":false,"error":"refused"}"`;
+
+exports[`B4 C2 M1 TODAY: continue refused 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue refused 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue write failure 1`] = `"{"success":false,"error":"local write failed"}"`;
+
+exports[`B4 C2 M1 TODAY: continue write failure 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 C2 M1 TODAY: continue write failure 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 TODAY: restart_debugging refused after continued 1`] = `"{"success":false,"state":"paused","message":"The adapter refused the restart request: refused","error":"The adapter refused the restart request: refused"}"`;
+
+exports[`B4 TODAY: restart_debugging refused after continued 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B4 TODAY: step_over refused after continued 1`] = `"{"success":false,"error":"refused","state":"error"}"`;
+
+exports[`B4 TODAY: step_over refused after continued 2`] = `"{"success":true,"stackFrames":[],"count":0,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0},"note":"Session is not paused (state: error); stack traces are only available while paused."}"`;
+
+exports[`B5 TODAY: ordered early stop still has a duplicate replay 1`] = `"{"success":true,"state":"paused","message":"Debugging started for <program>. Current state: paused","data":{"message":"Debugging started for <program>. Current state: paused","reason":"breakpoint","stopOnEntrySuccessful":true,"location":{"file":"app.mock","line":1,"column":1}},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`B5 TODAY: ordered early stop still has a duplicate replay 2`] = `
+{
+  "events": [
+    "breakpoint/1",
+  ],
+  "statuses": [
+    {
+      "reason": "breakpoint",
+      "threadId": 1,
+    },
+  ],
+}
+`;
+
+exports[`B6 M4 TODAY: stack overtakes terminal drain and synthetic exit 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`B6 M4 TODAY: stack overtakes terminal drain and synthetic exit 2`] = `
+{
+  "events": [
+    "entry/1",
+    "output",
+  ],
+  "replay": null,
+}
+`;
+
+exports[`B6 M4 TODAY: stack overtakes terminal drain and synthetic exit 3`] = `
+{
+  "events": [
+    "entry/1",
+    "output",
+    "exited",
+  ],
+  "sent": [
+    "exited",
+    "terminated",
+  ],
+}
+`;
+
+exports[`C1 #720 TODAY: response first under entry reason 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`C1 #720 TODAY: response first under entry reason 2`] = `"{"success":true,"message":"Continued execution","state":"running"}"`;
+
+exports[`C1 #720 TODAY: unsupported F mixes B frames under entry reason 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":2,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`C1 #720 TODAY: unsupported F mixes B frames under entry reason 2`] = `"{"success":true,"message":"Continued execution","state":"running"}"`;
+
+exports[`C1 #720 TODAY: write first under entry reason 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`C1 #720 TODAY: write first under entry reason 2`] = `"{"success":true,"message":"Continued execution","state":"running"}"`;
+
+exports[`C2 TODAY: step without warning after held B 1`] = `
+{
+  "threadId": 1,
+}
+`;
+
+exports[`C2 TODAY: step without warning after held B 2`] = `"{"success":true,"message":"Stepped over","state":"paused","snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`C2 TODAY: step without warning after reload 1`] = `
+{
+  "threadId": 1,
+}
+`;
+
+exports[`C2 TODAY: step without warning after reload 2`] = `
+"{
+  "success": true,
+  "state": "running",
+  "note": "The program is paused: the reloaded code runs when it resumes (continue_execution). A breakpoint the reassemble reaches is then reported as a stop."
+}"
+`;
+
+exports[`C2 TODAY: step without warning after reload 3`] = `"{"success":true,"message":"Stepped over","state":"paused","snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`M1 paused Flutter reload has no stop and both reads work 1`] = `
+"{
+  "success": true,
+  "state": "paused",
+  "note": "The program is paused: the reloaded code runs when it resumes (continue_execution). A breakpoint the reassemble reaches is then reported as a stop."
+}"
+`;
+
+exports[`M1 paused Flutter reload has no stop and both reads work 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`M1 paused Flutter reload has no stop and both reads work 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`M2 evaluate once, motion=false 1`] = `"{"success":true,"result":"1","variablesReference":0}"`;
+
+exports[`M2 evaluate once, motion=true 1`] = `"{"success":true,"result":"1","variablesReference":0}"`;
+
+exports[`M2 reused reference 7 reads the current value 1`] = `"{"success":true,"variables":[{"name":"who","value":"A","type":"<unknown_type>","variablesReference":0,"expandable":false}],"count":1,"variablesReference":7}"`;
+
+exports[`M2 reused reference 7 reads the current value 2`] = `"{"success":true,"variables":[{"name":"who","value":"B","type":"<unknown_type>","variablesReference":0,"expandable":false}],"count":1,"variablesReference":7}"`;
+
+exports[`M3 TODAY: wait after prepare then cancel 1`] = `
+{
+  "base": {
+    "who": "A",
+  },
+  "hints": [],
+  "provenance": undefined,
+  "thread": 1,
+}
+`;
+
+exports[`M3 TODAY: wait after prepare then cancel 2`] = `"{"success":true,"state":"running","pending":true,"message":"The program is still running after 3s, and no breakpoint or caught-exception filter is armed to stop it: unless a step or a pause is still in flight, it will stop only for an uncaught exception the debugger catches by default, or report its exit. Call wait_for_stop again to wait for either, or pause_execution to interrupt it.","sessionId":"session-0","children":[{"sessionId":"session-1","name":"Child","state":"running","parentSessionId":"session-0"}]}"`;
+
+exports[`M3 TODAY: wait after prepare then cancel 3`] = `
+{
+  "base": {
+    "who": "A",
+  },
+  "hints": [],
+  "provenance": undefined,
+  "thread": 1,
+}
+`;
+
+exports[`M3 TODAY: wait after prepare then cancel 4`] = `"{"success":true,"state":"paused","message":"Paused (step) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"step","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"changedVariables":{}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`M3 TODAY: wait after prepare then deadline 1`] = `
+{
+  "base": {
+    "who": "A",
+  },
+  "hints": [],
+  "provenance": undefined,
+  "thread": 1,
+}
+`;
+
+exports[`M3 TODAY: wait after prepare then deadline 2`] = `"{"success":true,"state":"running","pending":true,"message":"The program is still running after 3s, and no breakpoint or caught-exception filter is armed to stop it: unless a step or a pause is still in flight, it will stop only for an uncaught exception the debugger catches by default, or report its exit. Call wait_for_stop again to wait for either, or pause_execution to interrupt it.","sessionId":"session-0","children":[{"sessionId":"session-1","name":"Child","state":"running","parentSessionId":"session-0"}]}"`;
+
+exports[`M3 TODAY: wait after prepare then deadline 3`] = `
+{
+  "base": {
+    "who": "A",
+  },
+  "hints": [],
+  "provenance": undefined,
+  "thread": 1,
+}
+`;
+
+exports[`M3 TODAY: wait after prepare then deadline 4`] = `"{"success":true,"state":"paused","message":"Paused (step) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"step","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"changedVariables":{}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`M3 TODAY: wait after prepare then release 1`] = `
+{
+  "base": {
+    "who": "A",
+  },
+  "hints": [],
+  "provenance": undefined,
+  "thread": 1,
+}
+`;
+
+exports[`M3 TODAY: wait after prepare then release 2`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`M3 TODAY: wait after prepare then release 3`] = `
+{
+  "base": {
+    "who": "A",
+  },
+  "hints": [],
+  "provenance": undefined,
+  "thread": undefined,
+}
+`;
+
+exports[`M3 TODAY: wait after prepare then reselect 1`] = `
+{
+  "base": {
+    "who": "A",
+  },
+  "hints": [],
+  "provenance": undefined,
+  "thread": 1,
+}
+`;
+
+exports[`M3 TODAY: wait after prepare then reselect 2`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1},"children":[{"sessionId":"session-1","name":"Child","state":"running","parentSessionId":"session-0"}]}"`;
+
+exports[`M3 TODAY: wait after prepare then reselect 3`] = `
+{
+  "base": {
+    "who": "A",
+  },
+  "hints": [],
+  "provenance": undefined,
+  "thread": 1,
+}
+`;
+
+exports[`M3 TODAY: wait after prepare then reselect 4`] = `"{"success":true,"state":"paused","message":"Paused (step) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"step","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"changedVariables":{}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`M4 TODAY: Dart entry matched 1`] = `
+{
+  "events": [
+    "breakpoint/1",
+    "output",
+  ],
+  "replay": {
+    "reason": "breakpoint",
+    "threadId": 1,
+  },
+  "thread": 1,
+}
+`;
+
+exports[`M4 TODAY: Dart entry matched 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0}}"`;
+
+exports[`M4 TODAY: Dart entry omitted 1`] = `
+{
+  "events": [
+    "breakpoint/1",
+    "continued",
+    "output",
+    "entry/1",
+  ],
+  "replay": {
+    "reason": "entry",
+    "threadId": 1,
+  },
+  "thread": 1,
+}
+`;
+
+exports[`M4 TODAY: Dart entry omitted 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`M4 TODAY: Dart entry superseded 1`] = `
+{
+  "events": [
+    "breakpoint/1",
+    "output",
+    "step/2",
+  ],
+  "replay": {
+    "reason": "step",
+    "threadId": 2,
+  },
+  "thread": 2,
+}
+`;
+
+exports[`M4 TODAY: Dart entry superseded 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":2,"includeInternals":false,"stopReason":"step","lastStop":{"reason":"step","threadId":2,"timestamp":0}}"`;
+
+exports[`M4 TODAY: stepper cancellation discards the held stop and resume 1`] = `
+{
+  "delivered": [],
+  "events": [
+    "entry/1",
+    "output",
+  ],
+  "held": [],
+}
+`;
+
+exports[`M4 TODAY: stepper cancellation discards the held stop and resume 2`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`M5 TODAY: root stack during child motion, wrong tag=false 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`M5 TODAY: root stack during child motion, wrong tag=true 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"wrong tag","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`M5 TODAY: wait mixes old stack and new locals across proxy replacement 1`] = `"{"success":true,"state":"paused","message":"Debugging started for <program>. Current state: paused","data":{"message":"Debugging started for <program>. Current state: paused","reason":"breakpoint","stopOnEntrySuccessful":true,"location":{"file":"app.mock","line":1,"column":1},"breakpointsReapplied":0,"outputReset":true},"snapshot":{"frames":[{"name":"B","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`M5 TODAY: wait mixes old stack and new locals across proxy replacement 2`] = `false`;
+
+exports[`M5 TODAY: wait mixes old stack and new locals across proxy replacement 3`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`TODAY: attach_to_process mixes A and B across a stack read 1`] = `"{"success":true,"state":"paused","message":"Attached to process PID 4242","data":{"message":"Attached to process PID 4242","location":{"file":"app.mock","line":1,"column":1}},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`TODAY: get_stack_trace mixes A and B across a stack read 1`] = `"{"success":true,"stackFrames":[{"id":11,"name":"B","file":"app.mock","line":2,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`TODAY: hot_reload mixes A and B across a stack read 1`] = `
+"{
+  "success": true,
+  "state": "paused",
+  "reason": "breakpoint",
+  "location": {
+    "file": "app.mock",
+    "line": 1,
+    "column": 1
+  },
+  "snapshot": {
+    "frames": [
+      {
+        "name": "A",
+        "file": "app.mock",
+        "line": 1
+      }
+    ],
+    "locals": {
+      "who": "B"
+    }
+  }
+}"
+`;
+
+exports[`TODAY: pause_execution mixes A and B across a stack read 1`] = `"{"success":true,"state":"paused","data":{"message":"Paused","stopReason":"breakpoint","location":{"file":"app.mock","line":1,"column":1}},"message":"Paused","stopReason":"breakpoint","snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`TODAY: restart_debugging mixes A and B across a stack read 1`] = `"{"success":true,"state":"paused","message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","data":{"message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","hotRestart":true,"breakpointsReapplied":0,"reason":"breakpoint","location":{"file":"app.mock","line":1,"column":1}},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`TODAY: start_debugging mixes A and B across a stack read 1`] = `"{"success":true,"state":"paused","message":"Debugging started for <program>. Current state: paused","data":{"message":"Debugging started for <program>. Current state: paused","reason":"breakpoint","stopOnEntrySuccessful":true,"location":{"file":"app.mock","line":1,"column":1}},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`TODAY: step_into mixes A and B across a stack read 1`] = `"{"success":true,"message":"Stepped into; stopped on 'breakpoint' rather than on the step itself (see stopReason). The program is back at the line the step was issued from.","state":"paused","stopReason":"breakpoint","snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`TODAY: step_out mixes A and B across a stack read 1`] = `"{"success":true,"message":"Stepped out; stopped on 'breakpoint' rather than on the step itself (see stopReason). The program is back at the line the step was issued from.","state":"paused","stopReason":"breakpoint","snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`TODAY: step_over mixes A and B across a stack read 1`] = `"{"success":true,"message":"Stepped over; stopped on 'breakpoint' rather than on the step itself (see stopReason). The program is back at the line the step was issued from.","state":"paused","stopReason":"breakpoint","snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`TODAY: wait_for_stop mixes A and B across a stack read 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"B"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`ordinary attach 1`] = `"{"success":true,"state":"paused","message":"Attached to process PID 4242","data":{"message":"Attached to process PID 4242","location":{"file":"app.mock","line":1,"column":1}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`ordinary child closure leaves root usable 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:1","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`ordinary child closure leaves root usable 2`] = `"{"success":true,"message":"Closed debug session: session-0","processEnded":true}"`;
+
+exports[`ordinary child closure leaves root usable 3`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":1,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end > step_into 1`] = `"{"success":true,"message":"Stepped into","state":"paused","note":"The stop is in 'A' at the same visible call-stack depth as before step_into.","snapshot":{"frames":[{"name":"A","file":"app.mock","line":4}],"changedVariables":{}},"location":{"file":"app.mock","line":4,"column":1}}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end > step_out 1`] = `"{"success":true,"message":"Stepped out","state":"paused","note":"The stop is in 'A' at the same visible call-stack depth as before step_out (the same call, or another call of 'A').","snapshot":{"frames":[{"name":"A","file":"app.mock","line":5}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":5,"column":1}}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end > step_over 1`] = `"{"success":true,"message":"Stepped over","state":"paused","snapshot":{"frames":[{"name":"A","file":"app.mock","line":3}],"changedVariables":{}},"location":{"file":"app.mock","line":3,"column":1}}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end 1`] = `"{"success":true,"state":"paused","message":"Debugging started for <program>. Current state: paused","data":{"message":"Debugging started for <program>. Current state: paused","reason":"entry","stopOnEntrySuccessful":true,"location":{"file":"app.mock","line":1,"column":1}},"location":{"file":"app.mock","line":1,"column":1}}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end 2`] = `"{"success":true,"message":"Continued execution","state":"running"}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end 3`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:2","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":2}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":2,"column":1}}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end 4`] = `"{"success":true,"stackFrames":[{"id":11,"name":"A","file":"app.mock","line":2,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0}}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end 5`] = `"{"success":true,"message":"Continued execution","state":"running"}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end 6`] = `"{"success":true,"state":"paused","data":{"message":"Paused","stopReason":"pause","location":{"file":"app.mock","line":5,"column":1}},"message":"Paused","stopReason":"pause","snapshot":{"frames":[{"name":"A","file":"app.mock","line":5}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":5,"column":1}}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end 7`] = `"{"success":true,"message":"Continued execution","state":"running"}"`;
+
+exports[`ordinary entry, breakpoint, two threads, step diff and end 8`] = `"{"success":true,"state":"stopped","message":"The program ran to completion (exit code 0).","sessionId":"session-0","exitCode":0}"`;
+
+exports[`ordinary restart 1`] = `"{"success":true,"state":"paused","message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","data":{"message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","hotRestart":true,"breakpointsReapplied":0,"reason":"breakpoint","location":{"file":"app.mock","line":1,"column":1}},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":1}],"locals":{"who":"A"}},"location":{"file":"app.mock","line":1,"column":1}}"`;
