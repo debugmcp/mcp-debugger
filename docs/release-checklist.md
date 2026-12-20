@@ -6,7 +6,7 @@ Pre-release validation for mcp-debugger. Run `npm run release:dry-run` to automa
 
 ### Automated (via `npm run release:dry-run`)
 - [ ] Package versions match (the dry-run script checks root plus **all 19** workspace packages, including the private/bundle-only `adapter-rust`, `adapter-cpp`, `adapter-cobol`, and `codelldb-common`, plus `server.json` and `mcp_debugger_launcher/pyproject.toml`; the five `codelldb-<platform>` payload packages are checked against the **CodeLLDB pin**, not the repo version)
-- [ ] `release.yml` `workflow_dispatch` declares no `inputs:`, never references `github.event.inputs.ref`, and guards `github.ref` / `github.ref_type` in `build-and-test` with `scripts/check-release-ref.mjs` so a release only runs on a tag `refs/tags/vX.Y.Z[-prerelease]` (#1055, #1273). Prefer `gh run rerun <run-id> --failed` after a partial publish. A full dispatch with `gh workflow run release.yml --ref vX.Y.Z` rebuilds and re-pushes the Docker tags, then fails at release creation if the GitHub Release already exists.
+- [ ] `release.yml` `workflow_dispatch` declares no `inputs:`, never references `github.event.inputs.ref`, and guards `github.ref` / `github.ref_type` in `build-and-test` with `scripts/check-release-ref.mjs` so a release only runs on a tag `refs/tags/vX.Y.Z[-prerelease]` (#1055, #1273). Retry failed jobs only. A full dispatch rebuilds the runtime and can change its digest. See Docker recovery below.
 - [ ] `CHANGELOG.md` has `[x.y.z] - YYYY-MM-DD` entry with date
 - [ ] `CHANGELOG.md` has empty `[Unreleased]` section at top
 - [ ] Release notes fit (`node scripts/release-notes.mjs <version> --check`): GitHub rejects release bodies over 125,000 characters, so a section over 100,000 must open with a `### Highlights` block, which the release then posts with a link to the full section. `release.yml` runs the same check in `build-and-test`, before anything publishes
@@ -42,6 +42,14 @@ A release is two cut PRs — the beta rehearsal (`x.y.z-beta.1`), then the final
 5. Merge. Then, within 48 hours **before** the tag, recreate any trusted-publisher configuration that no publish has validated yet (the Manual item above; #887 has the sequence). The beta tag validates them for the final.
 6. Tag. Retry failed jobs with `gh run rerun <run-id> --failed` (a dispatch on `main` is refused by `scripts/check-release-ref.mjs` before anything builds, #1055, #1273).
 
+## Docker recovery
+
+The runtime tags `X.Y.Z`, `vX.Y.Z` and, for stable releases, floating `X.Y` publish before image-sources. The floating tag has no `X.Y-sources` twin. Use the full version. npm (including stable npm latest) and PyPI publish independently. If collection fails these artifacts can remain public. Docker latest, the MCP Registry listing and the GitHub Release wait for sources. A stable GitHub Release also waits for latest promotion.
+
+1. Check the runtime index digest against the docker-publish output. For a transient failure, run `gh run rerun <run-id> --failed`. An existing companion labelled with the same digest counts as success.
+2. For a collector fix, run `image-sources.yml` on the corrected ref with the full Docker version (no v). Manual runs default to `push=false` for verification. After checking the manifest, rerun with `push=true` to publish. For a different or missing digest label, investigate the mismatch first. Only set `overwrite=true` with `push=true` after confirming the intended runtime digest and preserving the prior sources.
+3. Retry the original failed release jobs to finish promotion and release creation. If the runtime version changed since that run, its digest guard will refuse to proceed. Restore the intended index and matching companion before retrying. Avoid rebuilding a released tag to recover a source failure.
+
 ## Common Failures
 
 | Symptom | Cause | Fix |
@@ -59,7 +67,8 @@ A release is two cut PRs — the beta rehearsal (`x.y.z-beta.1`), then the final
 
 ## After Tagging
 
-- [ ] Monitor GitHub Actions → Release workflow (all **7** jobs: build-and-test, docker-publish, npm-publish, pypi-publish, **provenance**, **mcp-registry-publish** (skipped for prerelease tags — any version with a `-`, as `build-and-test`'s `prerelease` output decides for every job, #1055), create-release)
+- [ ] Monitor all **9** Release jobs. These are build-and-test, docker-publish, image-sources, docker-latest, npm-publish, pypi-publish, provenance, mcp-registry-publish and create-release. Prereleases skip docker-latest and mcp-registry-publish.
+- [ ] On the first stable run and subsequent releases, compare the top-level `Digest:` from `docker buildx imagetools inspect debugmcp/mcp-debugger:latest` with the same command for `:X.Y.Z`. They must match. Check the `:X.Y.Z-sources` label `io.debugmcp.runtime.digest` against that digest too.
 - [ ] GitHub Release has all expected assets: one `.tgz` per published package, `multiple.intoto.jsonl`, `multiple.sigstore.json`, `sbom.spdx.json`, `sbom.cyclonedx.json`
 - [ ] GitHub Release body has the correct changelog content
 - [ ] Verify provenance: `gh attestation verify debugmcp-mcp-debugger-x.y.z.tgz --repo debugmcp/mcp-debugger` (download the asset first)
