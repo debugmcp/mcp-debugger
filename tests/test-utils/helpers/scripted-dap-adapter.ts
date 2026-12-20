@@ -12,8 +12,9 @@ export const response = (r: Request, body: object = {}, message?: string): Frame
 });
 
 export const threads = { threads: [{ id: 1, name: 'main' }, { id: 2, name: 'other' }] };
-export function stack(name: string, line: number) {
-  return { stackFrames: [{ name, line, id: 11, column: 1, source: { path: 'app.mock' } }] };
+export function stack(name: string, stop: number, thread = 1) {
+  const line = stop * 10 + thread;
+  return { stackFrames: [{ name, line, id: line * 10, column: 1, source: { path: 'app.mock' } }] };
 }
 
 // A hold consumes exactly one matching request. The script owns its response
@@ -24,7 +25,12 @@ export class ScriptedDapAdapter {
   private holds: Array<{ command: string; resolve: (r: Request) => void }> = [];
   readonly requests: Request[] = [];
   name = 'A';
-  line = 1;
+  private stop = 0;
+  reuseReference = false;
+
+  frame(thread = 1) {
+    return stack(this.name, this.stop, thread);
+  }
   initial = 'entry';
 
   child?: ScriptedDapAdapter;
@@ -71,6 +77,9 @@ export class ScriptedDapAdapter {
   }
 
   send(...frames: Frame[]) {
+    for (const frame of frames) {
+      if ('event' in frame && frame.event === 'stopped') this.stop++;
+    }
     this.socket.write(Buffer.concat(frames.map(frame => encodeDapMessage({ ...frame, seq: ++this.seq }))));
   }
 
@@ -87,9 +96,16 @@ export class ScriptedDapAdapter {
       case 'configurationDone':
         return this.send(response(r), ...(this.initial ? [stopped(this.initial)] : []));
       case 'threads': return this.send(response(r, threads));
-      case 'stackTrace': return this.send(response(r, stack(this.name, this.line)));
-      case 'scopes': return this.send(response(r, { scopes: [{ name: 'Locals', variablesReference: 7, expensive: false }] }));
-      case 'variables': return this.send(response(r, { variables: [{ name: 'who', value: this.name, variablesReference: 0 }] }));
+      case 'stackTrace': return this.send(response(r, this.frame(r.arguments.threadId)));
+      case 'scopes': {
+        const thread = Math.floor(r.arguments.frameId / 10) % 10;
+        const variablesReference = this.reuseReference ? 7 : this.stop * 100 + thread * 10 + 1;
+        return this.send(response(r, { scopes: [{ name: 'Locals', variablesReference, expensive: false }] }));
+      }
+      case 'variables': return this.send(response(r, { variables: [
+        { name: 'who', value: this.name, variablesReference: 0 },
+        { name: 'origin', value: 'stop ' + this.stop + ' ref ' + r.arguments.variablesReference, variablesReference: 0 }
+      ] }));
       default: return this.send(response(r));
     }
   }

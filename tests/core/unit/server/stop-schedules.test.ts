@@ -1,21 +1,46 @@
 import { once } from 'node:events';
 import { JsStepper } from '../../../../src/proxy/js-stepper.js';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { DartAdapterPolicy, MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
-import { StopSchedule } from '../../../test-utils/helpers/stop-schedule.js';
+import { requireScheduleBuild, StopSchedule, today } from '../../../test-utils/helpers/stop-schedule.js';
 import { event, response, stack, stopped, threads } from '../../../test-utils/helpers/scripted-dap-adapter.js';
 import { overridePolicy } from '../session/session-manager-test-utils.js';
 
-const REAL_MOCK = 'A1 real mock TODAY: wait_for_stop combines entry stack and step reason';
+// Keep production dispatch and transport, without piping the in-process
+// worker and every per-session logger to the same console/file transport.
+vi.mock('../../../../src/utils/logger.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/utils/logger.js')>(),
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
+}));
+beforeAll(requireScheduleBuild);
 let s: StopSchedule;
-beforeEach(async context => {
+beforeEach(() => {
   s = new StopSchedule();
-  await s.open(context.task.name !== REAL_MOCK);
 });
 afterEach(async () => {
   vi.useRealTimers();
   await s.close();
+});
+
+// Plain root, no backfill request or artificial hold. Required: described
+// in receipt order. A single socket write feeds all the frames together.
+it.each([
+  { label: 'stop, continue, output', tail: [event('continued', { threadId: 2 }), event('output', { output: 'after' })] },
+  { label: 'stop, output', tail: [event('output', { output: 'after' })] },
+  { label: 'stop, other thread continues', tail: [event('continued', { threadId: 1, allThreadsContinued: false })] },
+  { label: 'two stops', tail: [stopped('step', 1)] }
+])('TODAY: ordinary root in one chunk without a hold, $label', async ({ tail }) => {
+  await s.open();
+  await s.launch();
+  const all = s.observe(1 + tail.length);
+  s.dap.send(stopped('breakpoint', 2), ...tail);
+  await all;
+  expect({
+    events: s.events.slice(1), state: s.manager.getSession(s.id)?.state,
+    anchor: s.proxy.getCurrentThreadId(), replay: s.lastStop
+  }).toMatchSnapshot();
+  expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
 });
 
 function policy(overrides: Partial<AdapterPolicy>) {
@@ -48,10 +73,10 @@ async function attach() {
 
 // Required: unchanged. The raw tools/call text is the compatibility fixture.
 it('ordinary entry, breakpoint, two threads, step diff and end', async () => {
+  await s.open();
   expect(await s.launch()).toMatchSnapshot();
   expect(s.events).toEqual(['entry/1']);
   expect(await s.call('continue_execution')).toMatchSnapshot();
-  s.dap.line = 2;
   await s.stop('breakpoint', 2);
   expect(await s.call('wait_for_stop')).toMatchSnapshot();
   expect(await s.call('get_stack_trace', { threadId: 1 })).toMatchSnapshot();
@@ -59,7 +84,6 @@ it('ordinary entry, breakpoint, two threads, step diff and end', async () => {
     const sent = s.dap.hold(command);
     const answer = s.call(tool);
     const request = await sent;
-    s.dap.line++;
     s.dap.send(response(request), stopped('step', 2));
     expect(await answer).toMatchSnapshot(tool);
   }
@@ -72,10 +96,12 @@ it('ordinary entry, breakpoint, two threads, step diff and end', async () => {
 });
 
 it('ordinary attach', async () => {
+  await s.open();
   expect(await attach()).toMatchSnapshot();
 });
 
 it('ordinary restart', async () => {
+  await s.open();
   policy({ restartViaDapRequest: true });
   await s.launch();
   expect(await move('restart_debugging', 'restart', 'breakpoint')).toMatchSnapshot();
@@ -83,6 +109,7 @@ it('ordinary restart', async () => {
 
 // Required: described on both reads.
 it('M1 paused Flutter reload has no stop and both reads work', async () => {
+  await s.open();
   await flutter();
   expect(await s.call('hot_reload')).toMatchSnapshot();
   expect(await s.call('get_stack_trace')).toMatchSnapshot();
@@ -92,6 +119,7 @@ it('M1 paused Flutter reload has no stop and both reads work', async () => {
 // Required: described for response first. With a write first, changed or
 // re-read. F deliberately violates the adapter assumption and is unchanged.
 it.each(['response first', 'write first', 'unsupported F mixes B frames'])('C1 #720 TODAY: %s under entry reason', async order => {
+  await s.open();
   await s.launch();
   const accepted = gate(), held = gate();
   if (order === 'response first') {
@@ -117,9 +145,9 @@ it.each(['response first', 'write first', 'unsupported F mixes B frames'])('C1 #
     s.dap.send(response(r, order.startsWith('unsupported') ? stack('B', 2) : stack('A', 1)));
   }
   held.release();
-  expect(await answer).toMatchSnapshot();
   s.dap.send(response(c));
-  expect(await resume).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
+  expect(today(await resume)).toMatchSnapshot();
 });
 
 async function delayedStop() {
@@ -127,9 +155,9 @@ async function delayedStop() {
   s.dap.send(event('stopped', { reason: 'breakpoint' }));
   const r = await pending;
   return async () => {
-    const seen = once(s.proxy, 'stopped');
+    const decoded = s.decoded('threads');
     s.dap.send(response(r, { threads: [...threads.threads].reverse() }));
-    await seen;
+    await decoded;
   };
 }
 
@@ -137,8 +165,10 @@ async function delayedStop() {
 // first stable stack, changed/rebind after motion, no stale rollback.
 it.each(['refused', 'dropped', 'write failure', 'continued', 'B held before write mixes entry and B frames', 'B before refusal', 'B after refusal'])
 ('B4 C2 M1 TODAY: continue %s', async mode => {
+  await s.open();
   await s.launch();
   const release = mode.startsWith('B held') && await delayedStop();
+  const refused = release && s.decoded('continue');
   const write = s.dap.hold('continue');
   if (mode === 'write failure') {
     const { socket } = s.client as unknown as { socket: import('node:net').Socket };
@@ -159,49 +189,68 @@ it.each(['refused', 'dropped', 'write failure', 'continued', 'B held before writ
     if (mode === 'dropped') s.expire!();
     else s.dap.send(response(r, {}, 'refused'));
   }
-  expect(await answer).toMatchSnapshot();
+  if (refused) await refused;
+  else await answer;
   if (mode === 'B after refusal') await s.stop('breakpoint', 2);
   if (mode.startsWith('B')) s.dap.name = 'B';
-  expect(await s.call('get_stack_trace')).toMatchSnapshot();
+  // A withheld refusal can leave the parent running, with no read sent.
+  const decoded = release && s.manager.getSession(s.id)?.state === 'paused' && s.decoded('stackTrace');
+  const first = s.call('get_stack_trace');
+  if (decoded) await decoded;
   if (release) await release();
-  expect(await s.call('get_stack_trace')).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
+  expect(today(await first)).toMatchSnapshot();
+  expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
 });
 
 // Required: changed (uncertified action origin) on overlap, unchanged otherwise.
 it.each([false, true])('M2 evaluate once, motion=%s', async motion => {
+  await s.open();
   await s.launch();
   const sent = s.dap.hold('evaluate');
-  const answer = s.call('evaluate_expression', { expression: 'increment()', frameId: 11 });
+  const answer = s.call('evaluate_expression', { expression: 'increment()', frameId: 110 });
   const r = await sent;
   if (motion) await s.stop('breakpoint', 2);
   s.dap.send(response(r, { result: '1', variablesReference: 0 }));
-  expect(await answer).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
   expect(s.dap.requests.filter(r => r.command === 'evaluate')).toHaveLength(1);
 });
 
 it.each(['held B', 'reload'])('C2 TODAY: step without warning after %s', async mode => {
+  await s.open();
   // Required: changed origin for held B, unchanged for a write marker alone.
   if (mode === 'reload') await flutter();
   else await s.launch();
-  const release = mode === 'held B' && await delayedStop();
+  // Introduce B after the origin read. A future ordered worker could
+  // otherwise hold the origin response and never see the step.
+  let release: (() => Promise<void>) | undefined;
+  if (mode === 'held B') {
+    const send = s.proxy.sendDapRequest.bind(s.proxy);
+    vi.spyOn(s.proxy, 'sendDapRequest').mockImplementation(async (...args) => {
+      if (args[0] === 'next') release = await delayedStop();
+      return send(...args);
+    });
+  }
   const reload = mode === 'reload' && s.dap.hold('hotReload');
   const updating = reload && s.call('hot_reload');
   const update = await reload;
   const sent = s.dap.hold('next');
   const answer = s.call('step_over');
   const r = await sent;
+  if (mode === 'held B') expect(release).toBeDefined();
   expect(r.arguments).toMatchSnapshot();
   if (update) s.dap.send(response(update));
-  if (updating) expect(await updating).toMatchSnapshot();
+  if (updating) expect(today(await updating)).toMatchSnapshot();
   if (release) await release();
   s.dap.send(response(r), stopped('step', 2));
-  expect(await answer).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
   expect(s.dap.requests.filter(r => r.command === 'next')).toHaveLength(1);
 });
 
 // Required: described in observation order. The same lastStop feeds the
 // mirror's getLastStop and the configured status replay.
 it.each(['control', 'missing id', 'Java', 'all threads'])('B1 B3 C3 C4 TODAY: %s publication order', async mode => {
+  await s.open();
   if (mode === 'Java') policy({ name: 'java' });
   await s.launch();
   const mirror = { broadcastEvent: (name: string) => s.mirror.push(name), close: async () => {} };
@@ -214,25 +263,23 @@ it.each(['control', 'missing id', 'Java', 'all threads'])('B1 B3 C3 C4 TODAY: %s
     await seen;
   } else {
     const java = mode === 'Java';
-    const seen = once(s.proxy, mode === 'missing id' ? 'continued' : 'stopped');
+    const both = s.observe(2);
     s.dap.send(event('stopped', { reason: 'pause', threadId: java ? 1 : undefined, allThreadsStopped: true }),
       mode === 'missing id' ? event('continued', { threadId: 2 }) : stopped('breakpoint', 2));
     const r = await first;
     if (!r) throw Error('missing backfill');
-    await seen;
-    const late = once(s.proxy, 'stopped');
     s.dap.send(response(r, threads));
-    await late;
+    await both;
   }
   expect({ events: s.events, mirror: s.mirror, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
-  expect(await s.call('get_stack_trace')).toMatchSnapshot();
+  expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
   const sent = s.dap.hold('continue');
   const answer = s.call('continue_execution');
   const request = await sent;
-  expect(request.arguments).toMatchSnapshot();
   s.dap.send(response(request));
   await answer;
   Object.assign(s.worker, { mirrorServer: undefined });
+  expect(request.arguments).toMatchSnapshot();
 });
 
 function gate() {
@@ -243,6 +290,7 @@ function gate() {
 
 // Required: changed or described at B. No response should pass this stop.
 it('B2 TODAY: bridge holds B and output while B frames answer under A', async () => {
+  await s.open();
   const childRoutedCommands = new Set<string>();
   policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
     ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands
@@ -250,6 +298,7 @@ it('B2 TODAY: bridge holds B and output while B frames answer under A', async ()
   await s.launch();
   const { manager, child, target } = await s.target();
   const entered = gate(), held = gate();
+  // Harness-dependent bridge gate. PR 3 must move it to the ordered child path.
   manager.cdpBridge = {
     hasArmedOrPending: () => true,
     processStoppedEvent: async (e: unknown) => {
@@ -263,11 +312,15 @@ it('B2 TODAY: bridge holds B and output while B frames answer under A', async ()
     child.name = 'B';
     child.send(stopped('breakpoint', 2), event('output', { output: 'after' }));
     await entered.wait;
-    expect(await s.call('get_stack_trace')).toMatchSnapshot();
-    expect([...s.events]).toMatchSnapshot();
-    const output = once(s.proxy, 'output');
+    const decoded = s.decoded('stackTrace', target);
+    const answer = s.call('get_stack_trace');
+    const both = s.observe(2);
+    await decoded;
+    const before = [...s.events];
     held.release();
-    await output;
+    await both;
+    expect(today(await answer)).toMatchSnapshot();
+    expect(before).toMatchSnapshot();
     expect({ events: s.events, anchor: s.proxy.getCurrentThreadId(), replay: s.lastStop }).toMatchSnapshot();
   } finally {
     held.release();
@@ -278,6 +331,7 @@ it('B2 TODAY: bridge holds B and output while B frames answer under A', async ()
 // Required: described at B. A7's settle reads the slot once. Force B
 // before that read, rather than making the stack race another replacement.
 it('A7 TODAY: wait settle selects B consistently', async () => {
+  await s.open();
   await s.launch();
   const session = s.manager.getSession(s.id)!;
   const original = session.lastStop;
@@ -287,14 +341,16 @@ it('A7 TODAY: wait settle selects B consistently', async () => {
   s.dap.name = 'B';
   await s.stop('breakpoint', 2);
   expect(session.lastStop).not.toBe(original);
-  await vi.advanceTimersByTimeAsync(10);
+  await vi.advanceTimersToNextTimerAsync();
   vi.useRealTimers();
-  expect(await answer).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
 });
 
 // Required: changed or described. Both the root and the child are real
 // connections. Hold the root's first motion until adoption has completed.
-it.each([false, true])('A4 child launch TODAY: mixed A frame and B locals=%s', async overlap => {
+it.each(['ordinary', 'A frame with B locals'])('A4 child launch: %s', async mode => {
+  const overlap = mode !== 'ordinary';
+  await s.open();
   policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
   const ready = s.dap.hold('configurationDone');
   const answer = s.launch();
@@ -311,7 +367,7 @@ it.each([false, true])('A4 child launch TODAY: mixed A frame and B locals=%s', a
   const running = once(s.proxy, 'continued');
   s.dap.send(event('continued', { threadId: 1 }));
   await running;
-  await vi.advanceTimersByTimeAsync(1100);
+  await vi.advanceTimersByTimeAsync((s.manager as unknown as { launchHoldMs: number }).launchHoldMs);
   vi.useRealTimers();
   const r = await read;
   if (overlap) {
@@ -321,11 +377,12 @@ it.each([false, true])('A4 child launch TODAY: mixed A frame and B locals=%s', a
     await seen;
   }
   child.send(response(r, stack('A', 1)));
-  expect(await answer).toMatchSnapshot();
+  expect(overlap ? today(await answer) : await answer).toMatchSnapshot();
 });
 
 // Required: changed after motion. Characterize each independent refusal path.
 it.each(['step_over', 'restart_debugging'])('B4 TODAY: %s refused after continued', async tool => {
+  await s.open();
   policy({ restartViaDapRequest: true });
   await s.launch();
   const write = s.dap.hold(tool === 'step_over' ? 'next' : 'restart');
@@ -335,12 +392,13 @@ it.each(['step_over', 'restart_debugging'])('B4 TODAY: %s refused after continue
   s.dap.send(event('continued', { threadId: 1 }));
   await moved;
   s.dap.send(response(r, {}, 'refused'));
-  expect(await answer).toMatchSnapshot();
-  expect(await s.call('get_stack_trace')).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
+  expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
 });
 
 // Required: changed after termination, ordered behind the terminal event.
 it('B6 M4 TODAY: stack overtakes terminal drain and synthetic exit', async () => {
+  await s.open();
   policy({ debuggeeExitCodeFromOutput: () => 9 });
   await s.launch();
   const entered = gate(), held = gate();
@@ -349,12 +407,14 @@ it('B6 M4 TODAY: stack overtakes terminal drain and synthetic exit', async () =>
   const read = s.dap.hold('stackTrace');
   const answer = s.call('get_stack_trace');
   const r = await read;
+  const decoded = s.decoded('stackTrace');
   s.dap.send(event('output', { output: 'exit 9' }), event('terminated'), response(r, stack('A', 1)));
-  await entered.wait;
-  expect(await answer).toMatchSnapshot();
-  expect({ events: [...s.events], replay: s.lastStop }).toMatchSnapshot();
+  await Promise.all([entered.wait, decoded]);
+  const before = { events: [...s.events], replay: s.lastStop };
   // The first terminal event starts proxy teardown. Observe the second
   // envelope on IPC, where the worker actually publishes it.
+  // Harness-dependent third snapshot. The IPC double emits exit without
+  // waiting for close. PR 3 must recheck this against the terminal outbox.
   const terminal = gate();
   const sent: string[] = [];
   s.ipc.on('message', m => {
@@ -363,12 +423,15 @@ it('B6 M4 TODAY: stack overtakes terminal drain and synthetic exit', async () =>
   });
   held.release();
   await terminal.wait;
+  expect(today(await answer)).toMatchSnapshot();
+  expect(before).toMatchSnapshot();
   expect({ sent, events: s.events }).toMatchSnapshot();
 });
 
 // Required: unchanged single delivery. Force the event *before* the
 // configuration response, so the readiness status actually carries a stop.
 it('B5 TODAY: ordered early stop still has a duplicate replay', async () => {
+  await s.open();
   const ready = s.dap.hold('configurationDone');
   const launch = s.launch();
   const request = await ready;
@@ -378,13 +441,14 @@ it('B5 TODAY: ordered early stop still has a duplicate replay', async () => {
   });
   await s.stop('breakpoint');
   s.dap.send(response(request));
-  expect(await launch).toMatchSnapshot();
+  expect(today(await launch)).toMatchSnapshot();
   expect({ statuses, events: s.events }).toMatchSnapshot();
 });
 
 // Required: changed for omitted allThreadsContinued. Supersession's
 // genuine all-thread resume cannot be identified by thread id alone.
 it.each(['omitted', 'superseded', 'matched'])('M4 TODAY: Dart entry %s', async mode => {
+  await s.open();
   policy({ suppressesAdapterEntryStop: true });
   s.dap.initial = 'breakpoint';
   await s.launch();
@@ -394,30 +458,60 @@ it.each(['omitted', 'superseded', 'matched'])('M4 TODAY: Dart entry %s', async m
     event('continued', mode === 'omitted' ? { threadId: 2 } : { threadId: 1, allThreadsContinued: mode === 'superseded' }),
     event('output', { output: 'barrier' }));
   await seen;
-  const promoted = mode === 'omitted' && once(s.proxy, 'stopped');
-  await vi.advanceTimersByTimeAsync(201);
-  await promoted;
+  // PR 3 may move the private promotion timer. Flush queued IPC too,
+  // even if the entry was discarded and no stopped event was emitted.
+  await vi.advanceTimersByTimeAsync((s.worker.constructor as unknown as { ENTRY_STOP_HOLD_MS: number }).ENTRY_STOP_HOLD_MS);
+  await new Promise<void>(resolve => setImmediate(resolve));
   vi.useRealTimers();
   expect({ events: s.events, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
-  expect(await s.call('get_stack_trace')).toMatchSnapshot();
+  expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
 });
 
 // Required: described as received at the candidate H, no late amendment.
 it('B1 TODAY: no cap at 250ms, response passes backfill', async () => {
+  await s.open();
   await s.launch();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const release = await delayedStop();
   await vi.advanceTimersByTimeAsync(250);
-  expect(await s.call('get_stack_trace')).toMatchSnapshot();
-  expect([...s.events]).toMatchSnapshot();
+  const decoded = s.decoded('stackTrace');
+  const answer = s.call('get_stack_trace');
+  await decoded;
+  const before = [...s.events];
   await release();
   vi.useRealTimers();
+  expect(today(await answer)).toMatchSnapshot();
+  expect(before).toMatchSnapshot();
   expect(s.events).toMatchSnapshot();
 });
 
-// Required: described or changed. Successful locals normally trip the
-// identity guard. A failed or timed-out read skips it.
+// A variables refusal is usually folded into incomplete locals. Exercise
+// both that path and FAILED by rejecting extraction after the wire refusal.
+// Required: unchanged (no motion).
+it.each(['incomplete', 'rejected extraction'])('A5 TODAY: refused variables without overlap, %s', async mode => {
+  await s.open();
+  await s.launch();
+  await s.stop('breakpoint');
+  if (mode === 'rejected extraction') {
+    // PR 4 must retarget this boundary when snapshot composition moves.
+    const manager = s.manager as unknown as { extractLocalsFromResolved(...args: unknown[]): Promise<{ incomplete?: boolean }> };
+    const extract = manager.extractLocalsFromResolved.bind(manager);
+    vi.spyOn(manager, 'extractLocalsFromResolved').mockImplementationOnce(async (...args) => {
+      const result = await extract(...args);
+      if (result.incomplete) throw Error('locals extraction failed');
+      return result;
+    });
+  }
+  const read = s.dap.hold('variables');
+  const answer = s.call('wait_for_stop');
+  s.dap.send(response(await read, {}, 'refused'));
+  expect(today(await answer)).toMatchSnapshot();
+});
+
+// Required: described or changed. A refusal absorbed by extraction still
+// hits the identity guard. A timeout or rejected extraction bypasses it.
 it.each(['scopes', 'variables', 'failure', 'timeout'])('A5 TODAY: wait across %s', async mode => {
+  await s.open();
   await s.launch();
   await s.stop('breakpoint');
   const read = s.dap.hold(mode === 'scopes' ? 'scopes' : 'variables');
@@ -426,33 +520,37 @@ it.each(['scopes', 'variables', 'failure', 'timeout'])('A5 TODAY: wait across %s
   if (stackRead) {
     const request = await stackRead;
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    s.dap.send(response(request, stack('A', 1)));
+    s.dap.send(response(request, s.dap.frame(request.arguments.threadId)));
   }
   const r = await read;
+  s.dap.name = 'B';
   await s.stop('step', 2);
   if (mode === 'timeout') {
-    await vi.advanceTimersByTimeAsync(2001);
+    await vi.advanceTimersByTimeAsync((s.manager as unknown as { snapshotLocalsTimeoutMs: number }).snapshotLocalsTimeoutMs);
     vi.useRealTimers();
   }
-  if (mode === 'scopes') s.dap.send(response(r, { scopes: [{ name: 'Locals', variablesReference: 7 }] }));
+  if (mode === 'scopes') s.dap.send(response(r, { scopes: [{ name: 'Locals', variablesReference: 311 }] }));
   else if (mode !== 'timeout') s.dap.send(response(r, { variables: [] }, mode === 'failure' ? 'lost' : undefined));
-  expect(await answer).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
   if (mode === 'timeout') s.dap.send(response(r, { variables: [] }));
-  expect(await s.call('wait_for_stop')).toMatchSnapshot();
+  expect(today(await s.call('wait_for_stop'))).toMatchSnapshot();
 });
 
 // Required: unchanged. A raw id has no stop provenance.
 it('M2 reused reference 7 reads the current value', async () => {
+  await s.open();
   await s.launch();
+  s.dap.reuseReference = true;
   for (const name of ['A', 'B']) {
     s.dap.name = name;
     await s.stop('breakpoint');
-    expect(await s.call('get_variables', { scope: 7 })).toMatchSnapshot();
+    expect(today(await s.call('get_variables', { scope: 7 }))).toMatchSnapshot();
   }
 });
 
 // Required: changed or described at re-selection. No speculative effects.
 it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after prepare then %s', async mode => {
+  await s.open();
   policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
   await s.launch();
   await s.call('continue_execution');
@@ -461,6 +559,7 @@ it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after pre
   const [id] = await adopted;
   const child = s.manager.getSession(id)!;
   const entered = gate(), held = gate();
+  // PR 4 should gate between prepare and finalize instead of settlement.
   const operations = s.manager as unknown as { settleInFlightChildReleases(): Promise<void> };
   vi.spyOn(operations, 'settleInFlightChildReleases').mockImplementationOnce(() => {
     entered.release();
@@ -483,7 +582,7 @@ it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after pre
   }
   if (mode === 'reselect' || mode === 'release') await s.stop('breakpoint', 2);
   held.release();
-  expect(await answer).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
   if (mode === 'deadline') vi.mocked(Date.now).mockRestore();
   expect(effects()).toMatchSnapshot();
   if (mode !== 'release') {
@@ -491,7 +590,7 @@ it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after pre
     const stoppedAgain = once(child.proxyManager!, 'stopped');
     next.send(stopped('step'));
     await stoppedAgain;
-    expect(await s.call('wait_for_stop', { sessionId: id })).toMatchSnapshot();
+    expect(today(await s.call('wait_for_stop', { sessionId: id }))).toMatchSnapshot();
   }
 });
 
@@ -499,6 +598,7 @@ it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after pre
 // the IPC boundary separately exercises the shared pending-request map
 // (required: changed if the answer has another session's tag).
 it.each([false, true])('M5 TODAY: root stack during child motion, wrong tag=%s', async wrong => {
+  await s.open();
   policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
   await s.launch();
   const adopted = once(s.manager, 'child-session-adopted');
@@ -514,14 +614,16 @@ it.each([false, true])('M5 TODAY: root stack during child motion, wrong tag=%s',
     if (m.type === 'dapResponse' && m.response?.command === 'stackTrace') m.sessionId = id;
   });
   s.dap.send(response(r, stack(wrong ? 'wrong tag' : 'A', 1)));
-  expect(await answer).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
 });
 
 // Required: described or changed. The listing projection itself is
 // unchanged. A type fence (M6) has no runtime interleaving.
 it.each(['discovery', 'explicit'])('A6 M3 M6 TODAY: %s returns B frames under entry', async mode => {
+  await s.open();
   await s.launch();
   const discovery = mode === 'discovery';
+  // Harness-dependent missing anchor. PR 4 must revisit this resolver setup.
   if (discovery) Object.assign(s.proxy, { currentThreadId: null });
   const read = s.dap.hold(discovery ? 'threads' : 'stackTrace');
   const answer = s.call('get_stack_trace', discovery ? {} : { threadId: 1 });
@@ -529,7 +631,7 @@ it.each(['discovery', 'explicit'])('A6 M3 M6 TODAY: %s returns B frames under en
   await s.stop('breakpoint', 2);
   s.dap.name = 'B';
   s.dap.send(response(request, discovery ? threads : stack('B', 2)));
-  expect(await answer).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
   const listed = s.manager.getAllSessions().find(row => row.id === s.id);
   expect({ anchor: s.proxy.getCurrentThreadId(), listed: listed?.lastStop?.threadId }).toMatchSnapshot();
 });
@@ -537,6 +639,7 @@ it.each(['discovery', 'explicit'])('A6 M3 M6 TODAY: %s returns B frames under en
 // Required: changed. Hold after acceptance so the old worker can finish
 // shutdown normally and a new proxy can start for the same session id.
 it('M5 TODAY: wait mixes old stack and new locals across proxy replacement', async () => {
+  await s.open();
   await s.launch();
   const previous = s.proxy;
   const accepted = gate(), held = gate();
@@ -553,14 +656,15 @@ it('M5 TODAY: wait mixes old stack and new locals across proxy replacement', asy
   s.dap.name = 'B';
   const restart = await s.call('restart_debugging');
   held.release();
-  expect(restart).toMatchSnapshot();
+  expect(today(restart)).toMatchSnapshot();
   expect(s.proxy === previous).toMatchSnapshot();
-  expect(await answer).toMatchSnapshot();
+  expect(today(await answer)).toMatchSnapshot();
 });
 
 // Required: unchanged. Begin inside the stepper's afterLeaving window,
 // after the CDP write. Drive the actual queue from the target socket.
 it('M4 TODAY: stepper cancellation discards the held stop and resume', async () => {
+  await s.open();
   policy({ supportsReverseStartDebugging: true });
   await s.launch();
   const { manager, child, target } = await s.target();
@@ -569,6 +673,8 @@ it('M4 TODAY: stepper cancellation discards the held stop and resume', async () 
     target: { sendRequest: async () => { throw Error('No engine requests during cancellation'); } },
     deliver: e => delivered.push(e.event)
   });
+  // Harness-dependent mid-step state. PR 3 must revisit chain/finish when
+  // the stepper publishes through the ordered path.
   const chain = { leaving: true, stoppedSeen: 0, kept: 0, afterLeaving: [], commands: [] };
   Object.assign(stepper, { chain });
   Object.assign(manager, { stepper });
@@ -580,7 +686,7 @@ it('M4 TODAY: stepper cancellation discards the held stop and resume', async () 
     stepper.detachCdp();
     await (stepper as unknown as { finish(chain: object, reason: string): Promise<void> }).finish(chain, 'cancelled');
     expect({ events: s.events, delivered, held: chain.afterLeaving }).toMatchSnapshot();
-    expect(await s.call('get_stack_trace')).toMatchSnapshot();
+    expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
   } finally {
     target.shutdown('test complete');
   }
@@ -588,7 +694,9 @@ it('M4 TODAY: stepper cancellation discards the held stop and resume', async () 
 
 // Required: described (A) or retry at B. The hand reproduction, with
 // production process creation, adapter and unchanged accepted response.
-it(REAL_MOCK, async () => {
+it('A1 real mock TODAY: wait_for_stop combines entry stack and step reason', async () => {
+  vi.spyOn(console, 'log').mockImplementation(() => {}); // ProxyProcessLauncher environment dump
+  await s.open(false);
   await s.launch();
   const send = s.proxy.sendDapRequest.bind(s.proxy);
   let armed = true;
@@ -602,14 +710,15 @@ it(REAL_MOCK, async () => {
     return reply;
   });
   const wait = await s.call('wait_for_stop', { timeout: 1500 });
-  expect(step).toMatchSnapshot();
-  expect(wait).toMatchSnapshot();
+  expect(today(step!)).toMatchSnapshot();
+  expect(today(wait)).toMatchSnapshot();
 });
 
 // Required: described or changed, never A frames with B reason/locals.
 it.each(['wait_for_stop', 'get_stack_trace', 'step_over', 'step_into', 'step_out',
   'pause_execution', 'start_debugging', 'restart_debugging', 'attach_to_process', 'hot_reload'])
 ('TODAY: %s mixes A and B across a stack read', async tool => {
+  await s.open();
   if (tool === 'restart_debugging') policy({ restartViaDapRequest: true });
   const launching = tool === 'start_debugging' || tool === 'attach_to_process';
   if (launching) s.dap.initial = 'breakpoint';
@@ -642,15 +751,17 @@ it.each(['wait_for_stop', 'get_stack_trace', 'step_over', 'step_into', 'step_out
   }
   const request = await read;
   if (!request) throw Error('missing stack read');
+  const prior = s.dap.frame(request.arguments.threadId);
   s.dap.name = 'B';
   await s.stop('breakpoint', 2);
-  s.dap.send(response(request, tool === 'get_stack_trace' ? stack('B', 2) : stack('A', 1)));
-  expect(await answer).toMatchSnapshot();
+  s.dap.send(response(request, tool === 'get_stack_trace' ? s.dap.frame(request.arguments.threadId) : prior));
+  expect(today(await answer)).toMatchSnapshot();
   if (reload) s.dap.send(response(reload));
 });
 
 // Required: unchanged. The reverse request opens a second DAP connection.
 it('ordinary child closure leaves root usable', async () => {
+  await s.open();
   policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
   await s.launch();
   const adopted = once(s.manager, 'child-session-adopted');
