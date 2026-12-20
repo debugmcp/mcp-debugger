@@ -13,9 +13,14 @@ const GO_IMAGE = 'golang:' + GO_VERSION + '-bookworm@sha256:dc0963f32053e4bc451d
 
 export function parseStatus(text) {
   const packages = [];
-  for (const block of text.split(/\r?\n\r?\n/)) {
+  for (const block of text.split(/\r?\n[ \t]*\r?\n/)) {
     const fields = Object.fromEntries([...block.matchAll(/^([\w-]+): (.*)$/gm)].map(m => m.slice(1)));
-    if (!/ ok installed$/.test(fields.Status)) continue;
+    if (!block.trim()) continue;
+    const state = fields.Status?.trim().split(/\s+/)[2];
+    if (state === 'config-files' || state === 'not-installed') continue;
+    if (!['installed', 'unpacked', 'half-installed', 'half-configured', 'triggers-awaited', 'triggers-pending'].includes(state)) {
+      throw Error('Unknown dpkg state for ' + fields.Package);
+    }
     const match = /^([a-z0-9][a-z0-9+.-]*)(?: \(([^)]+)\))?$/.exec(fields.Source ?? fields.Package);
     const version = match?.[2] ?? fields.Version;
     if (!match || !version || !/^[0-9][\w.+:~-]*$/.test(version)) {
@@ -38,7 +43,12 @@ export function requireComplete(expected, found) {
 
 export function parseDsc(text, key) {
   const invalid = () => Error('Invalid descriptor for ' + key);
-  const fields = text.replaceAll('\r', '').split('-----BEGIN PGP SIGNATURE-----')[0];
+  let fields = text.replaceAll('\r', '');
+  if (fields.startsWith('-----BEGIN PGP SIGNED MESSAGE-----')) {
+    const body = fields.match(/^-----BEGIN PGP SIGNED MESSAGE-----\n[^\n]*(?:\n[^\n]+)*?\n\n([\s\S]*?)\n-----BEGIN PGP SIGNATURE-----\n[\s\S]*\n-----END PGP SIGNATURE-----\s*$/);
+    if (!body) throw invalid();
+    fields = body[1].replace(/^- /gm, '');
+  }
   if (fields.match(/^Source: (.+)$/m)?.[1] + '=' + fields.match(/^Version: (.+)$/m)?.[1] !== key) throw invalid();
   const rows = fields.match(/^Checksums-Sha256:[ \t]*((?:\n[ \t]+.+)+)/m);
   if (!rows) throw invalid();
@@ -49,12 +59,36 @@ export function parseDsc(text, key) {
   });
   // A truncated SHA256 section must not silently lose a Files entry.
   const legacy = fields.match(/^Files:[ \t]*((?:\n[ \t]+.+)+)/m);
-  if (legacy) {
-    const names = legacy[1].trim().split('\n').map(line => line.trim().split(/\s+/).at(-1));
-    if (names.length !== files.length || files.some(f => !names.includes(f.name))) throw invalid();
-  }
+  if (!legacy) throw invalid();
+  const names = legacy[1].trim().split('\n').map(line => line.trim().split(/\s+/).at(-1));
+  if (names.length !== files.length || files.some(f => !names.includes(f.name))) throw invalid();
   if (new Set(files.map(f => f.name)).size !== files.length) throw invalid();
   return files;
+}
+
+// Linux runtime binaries are ELF64. Section names index the section-name
+// string table. Never use a matching string from .rodata as build metadata.
+function buildInfoSection(elf) {
+  const invalid = () => Error('Pebble: missing or invalid ELF64 .go.buildinfo');
+  if (elf.length < 64 || elf[4] !== 2 || elf[5] !== 1) throw invalid();
+  const table = Number(elf.readBigUInt64LE(40));
+  const stride = elf.readUInt16LE(58);
+  const count = elf.readUInt16LE(60);
+  if (stride < 64 || table + stride * count > elf.length) throw invalid();
+  function section(index) {
+    if (index >= count) throw invalid();
+    const header = table + stride * index;
+    const start = Number(elf.readBigUInt64LE(header + 24));
+    const end = start + Number(elf.readBigUInt64LE(header + 32));
+    if (end > elf.length) throw invalid();
+    return elf.subarray(start, end);
+  }
+  const names = section(elf.readUInt16LE(62));
+  for (let i = 1; i < count; i++) {
+    const name = elf.readUInt32LE(table + i * stride);
+    if (names.toString('ascii', name, name + 14) === '.go.buildinfo\0') return section(i);
+  }
+  throw invalid();
 }
 
 // Go 1.18+ inline .go.buildinfo format: 32-byte header, two uvarint-length
@@ -88,7 +122,8 @@ function buildStrings(binary) {
 }
 
 export function parsePebble(binary) {
-  const { toolchain, lines } = buildStrings(binary);
+  const section = binary.toString('latin1', 0, 4) === '\x7fELF' ? buildInfoSection(binary) : binary;
+  const { toolchain, lines } = buildStrings(section);
   const go = /^go(\d+)\.(\d+)\.(\d+)$/.exec(toolchain);
   if (!go || toolchain.slice(2).localeCompare(GO_VERSION, 'en', { numeric: true }) > 0) {
     throw Error('Pebble: need a compatible Go image for ' + toolchain);
@@ -127,7 +162,15 @@ export function parsePebble(binary) {
 }
 
 export function checkVendor(dependencies, text) {
-  const headers = new Set(text.split(/\r?\n/));
+  const headers = new Set();
+  let header;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('# ')) header = line;
+    else if (header && line && !line.startsWith('#')) {
+      const module = header.split(' ')[1];
+      if (line === module || line.startsWith(module + '/')) headers.add(header);
+    }
+  }
   for (const { module, version } of dependencies) {
     if (!headers.has('# ' + module + ' ' + version)) {
       throw Error('Pebble: vendor/modules.txt missing exact dependency ' + module + ' ' + version);
@@ -135,15 +178,15 @@ export function checkVendor(dependencies, text) {
   }
 }
 
-export async function savePayload(body, path, expected) {
+export async function savePayload(body, path, expected, limit = expected?.size) {
   const hash = createHash('sha256');
   let size = 0;
   try {
     await pipeline(body, async function* (chunks) {
       for await (const chunk of chunks) {
         size += chunk.length;
-        if (expected && size > expected.size) {
-          throw Error('Oversize payload: ' + expected.name + ' exceeds .dsc size ' + expected.size);
+        if (size > limit) {
+          throw Error('Oversize payload: ' + (expected?.name ?? path) + ' exceeds ' + limit);
         }
         hash.update(chunk);
         yield chunk;
@@ -161,7 +204,19 @@ export async function savePayload(body, path, expected) {
 }
 
 function docker(...args) {
-  return execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 16 << 20 }).trim();
+  return execFileSync('docker', args, { windowsHide: true, encoding: 'utf8', maxBuffer: 16 << 20 }).trim();
+}
+
+export function runtimePlatforms(manifests) {
+  const images = manifests.filter(m => m.annotations?.['vnd.docker.reference.type'] !== 'attestation-manifest');
+  if (!images.length) throw Error('No runtime platforms');
+  return images.map(({ platform, digest }) => {
+    const { os, architecture, variant } = platform ?? {};
+    if (os !== 'linux' || !architecture || architecture === 'unknown' || !digest) {
+      throw Error('Unreadable image platform ' + digest);
+    }
+    return { digest, platform: [os, architecture, variant].filter(Boolean).join('/') };
+  });
 }
 
 function inventory(image, work) {
@@ -170,22 +225,33 @@ function inventory(image, work) {
   if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw Error('Expected image index digest');
   const repo = image.split('@')[0].replace(/:[^/]+$/, '');
   const index = JSON.parse(docker('buildx', 'imagetools', 'inspect', '--raw', repo + '@' + digest));
-  const platforms = ['amd64', 'arm64'].map(arch => {
-    const platform = 'linux/' + arch;
-    const child = index.manifests.find(m => m.platform?.os === 'linux' && m.platform.architecture === arch);
-    if (!child) throw Error('Missing ' + platform);
+  const platforms = runtimePlatforms(index.manifests).map((child, index) => {
+    const { platform } = child;
+    const arch = String(index);
     const id = docker('create', '--platform', platform, repo + '@' + child.digest);
     try {
-      docker('cp', id + ':/var/lib/dpkg/status', join(work, arch));
+      docker('cp', '-L', id + ':/var/lib/dpkg/status', join(work, arch));
       docker('cp', '-L', id + ':/usr/bin/pebble', join(work, arch + '.bin'));
       const packages = parseStatus(readFileSync(join(work, arch), 'utf8'));
       const pebble = parsePebble(readFileSync(join(work, arch + '.bin')));
-      return { platform, digest: child.digest, packages, pebble };
+      return { platform, digest: child.digest, packages: union([packages]), pebble };
     } finally {
       docker('rm', '-v', id);
     }
   });
   return { image, digest, platforms };
+}
+
+export function downloadHeaders(target, token) {
+  const headers = { 'User-Agent': 'debugmcp-image-sources', 'Accept-Encoding': 'identity' };
+  if (token && target.origin === 'https://api.github.com') headers.Authorization = 'Bearer ' + token;
+  return headers;
+}
+
+export function redirectTarget(target, location) {
+  const next = new URL(location, target);
+  if (target.protocol === 'https:' && next.protocol !== 'https:') throw Error('Insecure redirect from ' + target);
+  return next;
 }
 
 // fetch transparently inflates Content-Encoding: gzip. The descriptor hashes
@@ -198,7 +264,7 @@ async function rawDownload(url) {
       get(target, {
         agent: false,
         signal: AbortSignal.timeout(300000),
-        headers: { 'User-Agent': 'debugmcp-image-sources', 'Accept-Encoding': 'identity' }
+        headers: downloadHeaders(target, process.env.GITHUB_TOKEN)
       }, resolve).on('error', reject);
     });
     const status = response.statusCode;
@@ -209,9 +275,7 @@ async function rawDownload(url) {
     if (![301, 302, 303, 307, 308].includes(status) || !response.headers.location) {
       throw Error(url + ' HTTP ' + status);
     }
-    const next = new URL(response.headers.location, target);
-    if (target.protocol === 'https:' && next.protocol !== 'https:') throw Error('Insecure redirect from ' + url);
-    target = next;
+    target = redirectTarget(target, response.headers.location);
   }
   throw Error('Too many redirects for ' + url);
 }
@@ -248,31 +312,32 @@ async function* locations(name, version, descriptor) {
   }
 }
 
-async function collect(key, root) {
+export async function collect(key, root, get = request) {
   const [name, version] = key.split('=');
   const descriptor = name + '_' + version.replace(/^\d+:/, '') + '.dsc';
   const directory = name + '_' + version.replace(':', '_');
   const dir = join(root, directory);
-  mkdirSync(dir);
   let failure;
   for await (const locate of locations(name, version, descriptor)) {
+    mkdirSync(dir);
     try {
       const url = locate(descriptor);
-      const response = await request(url);
-      if (!response) continue;
+      const response = await get(url);
+      if (!response) throw Error('Missing ' + descriptor);
       const path = join(dir, descriptor);
-      const metadata = await savePayload(response, path);
+      const metadata = await savePayload(response, path, undefined, 8 << 20);
       const listed = parseDsc(readFileSync(path, 'utf8'), key);
       const files = [{ name: descriptor, url, ...metadata }];
       for (const file of listed) {
         const source = locate(file.name);
-        const download = source && await request(source);
+        const download = source && await get(source);
         if (!download) throw Error('Missing ' + file.name);
         await savePayload(download, join(dir, file.name), file);
         files.push({ ...file, url: source });
       }
       return { package: name, version, directory, files };
     } catch (error) {
+      rmSync(dir, { recursive: true, force: true });
       failure = error;
     }
   }
@@ -318,7 +383,7 @@ async function pebble(builds, root, work) {
   const name = directory + '.tar.gz';
   const input = join(work, name);
   const { url, download, fallback } = await pebbleSource(builds[0]);
-  const upstream = await savePayload(download, input);
+  const upstream = await savePayload(download, input, undefined, 512 << 20);
   // No host mounts, credentials, VCS commands, module toolchain downloads or builds.
   const id = docker('create', '--user', '65534:65534', '--cap-drop=ALL',
     '--security-opt=no-new-privileges', '-e', 'GOTOOLCHAIN=local', '-e', 'GOWORK=off',

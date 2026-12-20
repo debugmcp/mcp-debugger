@@ -43,19 +43,24 @@ jobs:
       VERSION: ${{ inputs.version }}
       EXPECTED: ${{ inputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
-      - name: Resolve published index and collect both platforms
+      - name: Resolve published index and collect runtime platforms
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
+          # Allow 10 GiB for the runtime images, Go, source tree and scratch build.
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+          (( available >= 10 * 1024 * 1024 )) || { echo "::error::Need 10 GiB free for image sources"; exit 1; }
           node scripts/check-release-ref.mjs "refs/tags/v$VERSION" tag
           digest=$(docker buildx imagetools inspect "$REPO:$VERSION" | awk '/^Digest:/ {print $2}')
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && ( -z "$EXPECTED" || "$EXPECTED" == "$digest" ) ]]
@@ -64,7 +69,7 @@ jobs:
       # One data-only layer contains the union. No platform-specific code runs.
       - name: Build companion
         run: |
-          docker build -f docker/Dockerfile.sources -t "$REPO:$VERSION-sources" \
+          docker build --platform linux/amd64 -f docker/Dockerfile.sources -t "$REPO:$VERSION-sources" \
             --label "io.debugmcp.runtime.digest=$DIGEST" \
             --label "io.debugmcp.runtime.version=$VERSION" "$RUNNER_TEMP/sources"
       - name: Publish only the companion tag

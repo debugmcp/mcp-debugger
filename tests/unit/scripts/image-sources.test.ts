@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
@@ -31,6 +31,26 @@ describe('Pebble Go build information', () => {
     return Buffer.concat([Buffer.alloc(64), header, Buffer.from([toolchain.length]), Buffer.from(toolchain),
       Buffer.from([(info.length & 127) | 128, info.length >> 7]), info, Buffer.from('junk')]);
   }
+
+  it('reads the ELF .go.buildinfo section even after an aligned decoy', () => {
+    const elf = Buffer.alloc(2048);
+    elf.write('\x7fELF\x02\x01', 'latin1');
+    elf.writeBigUInt64LE(64n, 40);
+    elf.writeUInt16LE(64, 58);
+    elf.writeUInt16LE(3, 60);
+    elf.writeUInt16LE(1, 62);
+    elf.writeBigUInt64LE(256n, 128 + 24);
+    elf.writeBigUInt64LE(15n, 128 + 32);
+    elf.write('\0.go.buildinfo\0', 256);
+    elf.writeUInt32LE(1, 192);
+    const real = fixture(pseudo).subarray(64);
+    elf.writeBigUInt64LE(1024n, 192 + 24);
+    elf.writeBigUInt64LE(BigInt(real.length), 192 + 32);
+    fixture('v1.0.0').copy(elf, 320);
+    real.copy(elf, 1024);
+    expect(sources.parsePebble(elf).moduleVersion).toBe(pseudo);
+    expect(() => sources.parsePebble(elf.subarray(0, 1024))).toThrow(/Pebble/);
+  });
 
   it('uses the pseudo-version commit despite the linker version', () => {
     expect(sources.parsePebble(fixture(pseudo))).toMatchObject({
@@ -67,11 +87,22 @@ describe('Pebble Go build information', () => {
     }
   });
 
+  it('rejects replaced dependencies', () => {
+    expect(() => sources.parsePebble(fixture(pseudo, '=>\tlocal\tv1.2.3'))).toThrow(/replacement/);
+  });
+
+  it('requires an imported package under every linked module', () => {
+    const header = '# github.com/gorilla/websocket v1.5.3\n## explicit\n';
+    expect(() => sources.checkVendor([dep], header + '# other v1.0.0\nother\n')).toThrow(/websocket/);
+    const second = { module: 'other', version: 'v1.0.0' };
+    expect(() => sources.checkVendor([dep, second], header + dep.module + '/sub\n')).toThrow(/other/);
+  });
+
   it('requires an exact vendor header for every linked module', () => {
     const header = '# github.com/gorilla/websocket v1.5.3';
     sources.checkVendor([dep], header + '\n## explicit; go 1.23\ngithub.com/gorilla/websocket\n');
     for (const bad of ['', header + '0', header + ' => ../local']) {
-      expect(() => sources.checkVendor([dep], bad)).toThrow(/github.com\/gorilla\/websocket/);
+      expect(() => sources.checkVendor([dep], bad + '\n' + dep.module)).toThrow(/github.com\/gorilla\/websocket/);
     }
   });
 });
@@ -123,6 +154,11 @@ describe('Pebble upstream source', () => {
       return null;
     })).rejects.toThrow(/Pebble: missing source/);
     expect(urls).toHaveLength(moduleVersion === pseudo ? 2 : 1);
+  });
+
+  it('rejects a non-commit result from the tag API', async () => {
+    await expect(sources.pebbleSource({ commit, moduleVersion: pseudo }, async url =>
+      url === lookup ? Readable.from(['{"sha":"main"}']) : null)).rejects.toThrow(/missing source for tag/);
   });
 
   it('fails if the resolved tag archive is missing', async () => {
@@ -183,20 +219,82 @@ describe('image sources', () => {
   });
 
   it('preserves distinct versions across architectures', () => {
-    expect(sources.union([['a=1'], ['a=1', 'a=2']])).toEqual(['a=1', 'a=2']);
+    expect(sources.union([['a=1'], ['a=2']])).toEqual(['a=1', 'a=2']);
   });
 
   it('names a missing exact version even when another version exists', () => {
+    expect(() => sources.requireComplete(['a=1', 'a=2'], ['a=1'])).toThrow(/a=2/);
     expect(() => sources.requireComplete(['a=1', 'a=2'], ['a=2'])).toThrow(/a=1/);
   });
 
   const hash = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
-  const dsc = 'Source: foo\nVersion: 1\nChecksums-Sha256:\n ' + hash + ' 3 foo.tar\n';
+  function descriptor(names: string[]) {
+    return ['Source: foo', 'Version: 1', 'Checksums-Sha256:',
+      ...names.map(n => ' ' + hash + ' 3 ' + n), 'Files:',
+      ...names.map(n => ' ' + 'a'.repeat(32) + ' 3 ' + n), ''].join('\n');
+  }
+  const dsc = descriptor(['foo.tar']);
+
+  it('requires matching unique nonempty Files and SHA256 lists', () => {
+    for (const bad of [dsc.split('Files:')[0], dsc.replace('Checksums-Sha256:', 'Other:'),
+      descriptor([]), descriptor(['foo.tar', 'foo.tar']), dsc.replace('foo.tar', 'bar.tar'),
+      descriptor(['foo.tar', 'patch']).replace(' ' + hash + ' 3 patch\n', '')]) {
+      expect(() => sources.parseDsc(bad, 'foo=1')).toThrow(/foo=1/);
+    }
+  });
+
+  it('reads Debian fields only inside the clear-signed body', () => {
+    const signed = '-----BEGIN PGP SIGNED MESSAGE-----\nVersion: GnuPG v1\nHash: SHA256\n\n' +
+      dsc + '-----BEGIN PGP SIGNATURE-----\nabc\n-----END PGP SIGNATURE-----\n';
+    expect(sources.parseDsc(signed, 'foo=1')).toEqual(sources.parseDsc(dsc, 'foo=1'));
+    expect(() => sources.parseDsc(signed.split('-----END')[0], 'foo=1')).toThrow(/foo=1/);
+  });
+
+  it('includes all payload states across whitespace-only separators', () => {
+    const states = ['installed', 'unpacked', 'half-installed', 'half-configured', 'triggers-awaited',
+      'triggers-pending', 'config-files', 'not-installed'];
+    const text = states.map((state, i) => 'Package: p' + i + '\r\nStatus: install ' +
+      (i === 2 ? 'reinstreq' : 'ok') + ' ' + state + '\r\nVersion: 1').join('\r\n \t\r\n');
+    expect(sources.parseStatus(text)).toEqual(states.slice(0, 6).map((_, i) => 'p' + i + '=1'));
+  });
+
+  it('discards the whole failed location before accepting another descriptor', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'image-sources-'));
+    try {
+      await sources.collect('foo=1', dir, async url => {
+        if (url.endsWith('.dsc')) return Readable.from([Buffer.from(descriptor(
+          url.includes('/main/') ? ['stale.tar', 'missing'] : ['foo.tar']))]);
+        return url.endsWith('missing') ? null : Readable.from([Buffer.from('abc')]);
+      });
+      expect((await readdir(join(dir, 'foo_1'))).sort()).toEqual(['foo.tar', 'foo_1.dsc']);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sends credentials only to the GitHub API and refuses downgrade redirects', () => {
+    const api = new URL('https://api.github.com/');
+    expect(sources.downloadHeaders(api, 'test').Authorization).toBe('Bearer test');
+    expect(sources.downloadHeaders(api, '').Authorization).toBeUndefined();
+    expect(sources.downloadHeaders(new URL('https://codeload.github.com'), 'test').Authorization).toBeUndefined();
+    expect(() => sources.redirectTarget(api, 'http://api.github.com/')).toThrow(/Insecure redirect/);
+  });
+
+  it('reads all runtime manifests and rejects unreadable platforms', () => {
+    const child = (architecture: string) => ({ platform: { architecture, os: 'linux' }, digest: 'sha256:' + 'a'.repeat(64) });
+    const attestation = { annotations: { 'vnd.docker.reference.type': 'attestation-manifest' } };
+    expect(sources.runtimePlatforms([child('amd64'), attestation, child('riscv64')]).map(p => p.platform))
+      .toEqual(['linux/amd64', 'linux/riscv64']);
+    expect(() => sources.runtimePlatforms([attestation])).toThrow(/platform/);
+    expect(() => sources.runtimePlatforms([child('amd64'), {}])).toThrow(/platform/);
+  });
   it('streams chunks and removes corrupt or incomplete downloads', async () => {
     const [file] = sources.parseDsc(dsc, 'foo=1');
     const dir = await mkdtemp(join(tmpdir(), 'image-sources-'));
     const path = join(dir, file.name);
     try {
+      await expect(sources.savePayload([Buffer.from('abcd')], path, file)).rejects.toThrow(/Oversize/);
+      await expect(sources.savePayload([Buffer.from('abcd')], path, undefined, 3)).rejects.toThrow(/Oversize/);
       const chunks = [Buffer.from('a'), Buffer.from('bc')];
       expect(await sources.savePayload(chunks, path, file)).toEqual({ size: 3, sha256: hash });
       expect(await readFile(path, 'utf8')).toBe('abc');

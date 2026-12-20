@@ -61,7 +61,7 @@ describe('release.yml prerelease predicate (issue #1055)', () => {
     }
   });
 
-  it.each(['docker-publish', 'npm-publish', 'mcp-registry-publish', 'create-release'])(
+  it.each(['docker-latest', 'npm-publish', 'mcp-registry-publish', 'create-release'])(
     '%s reads needs.build-and-test.outputs.prerelease',
     (name) => {
       expect(job(name)).toContain('needs.build-and-test.outputs.prerelease');
@@ -83,8 +83,32 @@ describe('release.yml prerelease predicate (issue #1055)', () => {
     expect(job('mcp-registry-publish')).toMatch(/if: \$\{\{ needs\.build-and-test\.outputs\.prerelease == 'false' \}\}/);
   });
 
-  it('docker moves latest for a tag only when the predicate reads false', () => {
-    expect(job('docker-publish')).toMatch(/"\$\{GITHUB_REF_TYPE\}" == "tag" && "\$\{PRERELEASE\}" == "false"/);
+  it('promotes the digest only after sources for stable tags', () => {
+    expect(job('docker-publish')).toContain('flavor: latest=false');
+    expect(job('docker-publish')).not.toContain('value=latest');
+    const latest = job('docker-latest');
+    expect(latest).toContain("github.ref_type == 'tag' && needs.build-and-test.outputs.prerelease == 'false'");
+    expect(latest).toContain('needs.docker-publish.outputs.digest');
+    expect(latest).toContain('docker buildx imagetools create');
+    for (const name of ['docker-latest', 'mcp-registry-publish', 'create-release']) {
+      expect(job(name)).toMatch(/needs: \[.*image-sources/);
+    }
+  });
+
+  it('pins source extraction to the data image architecture', () => {
+    expect(job('create-release')).toMatch(/docker pull --platform linux\/amd64 .*?-sources/);
+    for (const path of ['README.md', 'docker/SOURCES.md']) {
+      const doc = readFileSync(new URL('../../../' + path, import.meta.url), 'utf8');
+      expect(doc).toMatch(/docker create --platform linux\/amd64 .*?-sources" \/unused/);
+      expect(doc).toContain('docker cp "$id:/sources"');
+      expect(doc).toContain('docker rm "$id"');
+    }
+  });
+
+  it('passes the token by environment and checks free disk before collecting', () => {
+    const source = readFileSync(new URL('../../../.github/workflows/image-sources.yml', import.meta.url), 'utf8');
+    expect(source).toContain('GITHUB_TOKEN: ${{ github.token }}');
+    expect(source).toMatch(/df -Pk[^]*node scripts\/image-sources/);
   });
 
   it('npm picks the latest dist-tag only when the predicate reads false', () => {
