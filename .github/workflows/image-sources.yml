@@ -1,0 +1,100 @@
+name: Publish image sources
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Full Docker version without v
+        required: true
+        type: string
+      push:
+        description: Publish the companion to Docker Hub
+        type: boolean
+        default: false
+      overwrite:
+        description: Replace the existing sources tag
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      push:
+        type: boolean
+        default: true
+      digest:
+        required: true
+        type: string
+      overwrite:
+        type: boolean
+        default: false
+    secrets:
+      DOCKER_USERNAME:
+        required: false
+      DOCKER_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-sources-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      REPO: debugmcp/mcp-debugger
+      VERSION: ${{ inputs.version }}
+      OVERWRITE: ${{ inputs.overwrite }}
+      EXPECTED: ${{ inputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Resolve published index
+        run: |
+          node scripts/check-release-ref.mjs "refs/tags/v$VERSION" tag
+          digest=$(docker buildx imagetools inspect "$REPO:$VERSION" | awk '/^Digest:/ {print $2}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && ( -z "$EXPECTED" || "$EXPECTED" == "$digest" ) ]]
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+      - name: Resume an already published release
+        id: preflight
+        if: inputs.push
+        run: |
+          decision=$(node scripts/image-sources.mjs --publication)
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+      - name: Collect runtime platforms
+        if: steps.preflight.outputs.decision != 'skip'
+        run: |
+          # Allow 10 GiB for the runtime images, Go, source tree and scratch build.
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')
+          (( available >= 10 * 1024 * 1024 )) || { echo "::error::Need 10 GiB free for image sources"; exit 1; }
+          node scripts/image-sources.mjs "$REPO@$DIGEST" "$RUNNER_TEMP/sources"
+      # One data-only layer contains the union. No platform-specific code runs.
+      - name: Build companion
+        if: steps.preflight.outputs.decision != 'skip'
+        run: |
+          docker build --platform linux/amd64 -f docker/Dockerfile.sources -t "$REPO:$VERSION-sources" \
+            --label "io.debugmcp.runtime.digest=$DIGEST" \
+            --label "io.debugmcp.runtime.version=$VERSION" "$RUNNER_TEMP/sources"
+      - name: Check runtime digest and existing companion
+        id: publication
+        if: steps.preflight.outputs.decision != 'skip'
+        run: |
+          decision=$(node scripts/image-sources.mjs --publication)
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        if: inputs.push && steps.publication.outputs.decision == 'push'
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Publish only the companion tag
+        if: inputs.push && steps.publication.outputs.decision == 'push'
+        run: docker push "$REPO:$VERSION-sources"

@@ -24,6 +24,10 @@ function runCli(...args: string[]) {
 }
 
 describe('scripts/check-release-ref.mjs (issue #1273)', () => {
+  it.each(['v1.2.3-sources', 'v1.2.3-rc.1-sources'])('reserves companion tag %s', tag => {
+    expect(parseReleaseRef('refs/tags/' + tag, 'tag')).toBeNull();
+  });
+
   it.each([
     ['refs/tags/v0.27.0', '0.27.0'],
     ['refs/tags/v1.2.3', '1.2.3'],

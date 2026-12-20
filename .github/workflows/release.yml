@@ -130,6 +130,9 @@ jobs:
       run: pnpm run test:ci-no-python
 
   docker-publish:
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      version: ${{ steps.meta.outputs.version }}
     name: Build and Push Docker Image
     needs: build-and-test
     runs-on: ubuntu-latest
@@ -154,35 +157,16 @@ jobs:
         username: ${{ secrets.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_PASSWORD }}
     
-    - name: Determine Docker latest tag strategy
-      shell: bash
-      env:
-        GITHUB_REF_TYPE: ${{ github.ref_type }}
-        GITHUB_REF_NAME: ${{ github.ref_name }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        PRERELEASE: ${{ needs.build-and-test.outputs.prerelease }}
-      run: |
-        if [[ "${GITHUB_REF_TYPE}" == "branch" && "${GITHUB_REF_NAME}" == "${DEFAULT_BRANCH}" ]]; then
-          echo "PUBLISH_LATEST=true" >> "$GITHUB_ENV"
-          echo "latest will track default branch build (${GITHUB_REF_NAME})"
-        elif [[ "${GITHUB_REF_TYPE}" == "tag" && "${PRERELEASE}" == "false" ]]; then
-          echo "PUBLISH_LATEST=true" >> "$GITHUB_ENV"
-          echo "latest will point to release ${GITHUB_REF_NAME}"
-        else
-          echo "PUBLISH_LATEST=false" >> "$GITHUB_ENV"
-          echo "latest tag update skipped for ref ${GITHUB_REF_NAME}"
-        fi
-    
     - name: Extract metadata
       id: meta
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
       with:
         images: debugmcp/mcp-debugger
+        flavor: latest=false
         tags: |
           type=ref,event=tag
           type=semver,pattern={{version}}
           type=semver,pattern={{major}}.{{minor}}
-          type=raw,value=latest,enable=${{ env.PUBLISH_LATEST == 'true' }}
     
     - name: Build and push Docker image
       id: build
@@ -209,6 +193,35 @@ jobs:
         subject-name: index.docker.io/debugmcp/mcp-debugger
         subject-digest: ${{ steps.build.outputs.digest }}
         push-to-registry: true
+
+  image-sources:
+    needs: docker-publish
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/image-sources.yml
+    with:
+      version: ${{ needs.docker-publish.outputs.version }}
+      digest: ${{ needs.docker-publish.outputs.digest }}
+    secrets:
+      DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+      DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
+
+  docker-latest:
+    needs: [build-and-test, docker-publish, image-sources]
+    if: ${{ github.ref_type == 'tag' && needs.build-and-test.outputs.prerelease == 'false' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Promote the published runtime index without rebuilding
+        env:
+          DIGEST: ${{ needs.docker-publish.outputs.digest }}
+          REPO: debugmcp/mcp-debugger
+        run: docker buildx imagetools create --tag "$REPO:latest" "$REPO@$DIGEST"
 
   pypi-publish:
     name: Publish Python Launcher to PyPI
@@ -574,7 +587,7 @@ jobs:
     name: Publish to the MCP Registry
     # build-and-test is listed so its prerelease output is visible to this job's `if`
     # (needs.*.outputs reach direct dependents only).
-    needs: [build-and-test, npm-publish, docker-publish]
+    needs: [build-and-test, npm-publish, docker-publish, image-sources]
     if: ${{ needs.build-and-test.outputs.prerelease == 'false' }}
     runs-on: ubuntu-latest
     permissions:
@@ -634,7 +647,18 @@ jobs:
   create-release:
     name: Create GitHub Release
     # build-and-test is listed for its prerelease output (needs.*.outputs reach direct dependents only).
-    needs: [build-and-test, docker-publish, pypi-publish, npm-publish, provenance]
+    needs: [build-and-test, docker-publish, image-sources, docker-latest, pypi-publish, npm-publish, provenance]
+    # An explicit status check allows only the intended prerelease skip.
+    if: >-
+      !cancelled() && !failure() &&
+      needs.build-and-test.result == 'success' &&
+      needs.docker-publish.result == 'success' &&
+      needs.image-sources.result == 'success' &&
+      needs.pypi-publish.result == 'success' &&
+      needs.npm-publish.result == 'success' &&
+      needs.provenance.result == 'success' &&
+      (needs.docker-latest.result == 'success' ||
+       (needs.build-and-test.outputs.prerelease == 'true' && needs.docker-latest.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write  # Grant permission to create releases
@@ -717,6 +741,8 @@ jobs:
         **Docker:**
         ```bash
         docker pull debugmcp/mcp-debugger:${{ steps.changelog.outputs.VERSION }}
+        # Ubuntu and Pebble sources
+        docker pull --platform linux/amd64 debugmcp/mcp-debugger:${{ steps.changelog.outputs.VERSION }}-sources
         ```
         
         **npm (global install):**
