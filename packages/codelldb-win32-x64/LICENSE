@@ -22,7 +22,10 @@ SOFTWARE.
 
 ---
 
-This package redistributes unmodified binaries from the CodeLLDB project
-(https://github.com/vadimcn/codelldb), which is licensed under the MIT License,
-and bundled LLDB/LLVM components licensed under Apache-2.0 WITH LLVM-exception.
-See the upstream repository for the full third-party license texts.
+This package redistributes unmodified files from the CodeLLDB project
+(https://github.com/vadimcn/codelldb, MIT License), including bundled LLDB/LLVM
+components (Apache-2.0 WITH LLVM-exception), an embedded Python runtime
+(PSF-2.0) with pip and vendored Python libraries (including certifi under
+MPL-2.0), bzip2 (bzip2-1.0.6), OpenSSL and other native C libraries, and
+Microsoft Visual C++ / DIA runtime libraries. See THIRD-PARTY-NOTICES in this
+package for the component inventory, source-form notices, and license texts.

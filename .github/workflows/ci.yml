@@ -116,6 +116,9 @@ jobs:
         path: ${{ env.CODELLDB_CACHE_DIR }}
         key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
 
+    - name: Verify CodeLLDB notices against the host payload
+      run: node scripts/check-codelldb-notices.mjs --require-vendor --platform ${{ runner.os == 'Windows' && 'win32-x64' || 'linux-x64' }}
+
     - name: Build project
       run: pnpm run build:ci
 
@@ -363,6 +366,9 @@ jobs:
     - name: Check documentation consistency
       run: pnpm run check:docs
 
+    - name: Check CodeLLDB third-party notices
+      run: pnpm run check:codelldb-notices
+
     - name: Validate changelog fragments
       run: pnpm run changelog:check
 
@@ -468,6 +474,9 @@ jobs:
       with:
         path: ${{ env.CODELLDB_CACHE_DIR }}
         key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
+
+    - name: Verify CodeLLDB notices against the host payload
+      run: node scripts/check-codelldb-notices.mjs --require-vendor --platform ${{ runner.os == 'Windows' && 'win32-x64' || 'linux-x64' }}
 
     - name: Run linting
       run: pnpm run lint
@@ -603,6 +612,9 @@ jobs:
       with:
         path: ${{ env.CODELLDB_CACHE_DIR }}
         key: ${{ steps.codelldb-cache.outputs.cache-primary-key }}
+
+    - name: Verify CodeLLDB notices against the host payload
+      run: node scripts/check-codelldb-notices.mjs --require-vendor --platform ${{ runner.os == 'Windows' && 'win32-x64' || 'linux-x64' }}
 
     - name: Build project
       run: pnpm build

@@ -200,13 +200,12 @@ async function bundleCLI() {
         }
 
         const destDir = path.join(rustVendorDest, platform);
-        try {
-          fs.rmSync(destDir, { recursive: true, force: true });
-          fs.cpSync(srcDir, destDir, { recursive: true, force: true });
-          console.log(`Copied CodeLLDB payload for ${platform}.`);
-        } catch (err) {
-          console.warn(`Warning: Failed to copy CodeLLDB for ${platform}:`, err.message);
-        }
+        const noticesSrc = path.join(repoRoot, 'packages', `codelldb-${platform}`, 'THIRD-PARTY-NOTICES');
+        fs.rmSync(destDir, { recursive: true, force: true });
+        fs.mkdirSync(destDir, { recursive: true });
+        fs.copyFileSync(noticesSrc, path.join(destDir, 'THIRD-PARTY-NOTICES'));
+        fs.cpSync(srcDir, destDir, { recursive: true, force: true });
+        console.log('Copied CodeLLDB payload and THIRD-PARTY-NOTICES for ' + platform);
       }
     }
   } else {

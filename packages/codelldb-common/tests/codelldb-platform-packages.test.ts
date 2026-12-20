@@ -9,7 +9,7 @@
  * nothing else ties to SUPPORTED_CODELLDB_PLATFORM_DIRS.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   SUPPORTED_CODELLDB_PLATFORM_DIRS,
   getCodeLLDBPlatformDir
@@ -65,8 +65,20 @@ describe('codelldb platform packages', () => {
     expect(pkg.version).toBe(manifest.codelldb.version);
     expect(pkg.os).toEqual(EXPECTED_OS_CPU[dir].os);
     expect(pkg.cpu).toEqual(EXPECTED_OS_CPU[dir].cpu);
-    // The staged payload plus docs — nothing else may ship.
-    expect(pkg.files).toEqual(['adapter', 'lldb', 'lang_support', 'version.json', 'README.md', 'LICENSE']);
+    // The staged payload plus docs and third-party notices — nothing else may ship.
+    expect(pkg.files).toEqual([
+      'adapter',
+      'lldb',
+      'lang_support',
+      'version.json',
+      'README.md',
+      'LICENSE',
+      'THIRD-PARTY-NOTICES'
+    ]);
+    expect(
+      existsSync(new URL(`../../codelldb-${dir}/THIRD-PARTY-NOTICES`, import.meta.url)),
+      `packages/codelldb-${dir}/THIRD-PARTY-NOTICES`
+    ).toBe(true);
     // Payload shells: no lifecycle scripts (postinstall must skip them), no
     // deps, and no exports map — the resolver require.resolve()s
     // '<pkg>/package.json', which an exports field would break with
