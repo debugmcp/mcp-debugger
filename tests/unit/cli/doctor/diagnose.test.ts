@@ -31,6 +31,7 @@ interface FakeAdapterSpec {
   name: string;
   installed?: boolean;
   attach?: 'none' | 'direct-connect' | 'spawn';
+  attachBy?: readonly ('processId' | 'port' | 'adapterConfig')[];
   validate?: () => Promise<{ valid: boolean; errors: string[]; warnings: string[]; details?: Record<string, unknown> }>;
   /**
    * Adapter-owned doctor row (issue #435). Absent → a no-op modern factory;
@@ -50,7 +51,8 @@ function makeDeps(adapters: FakeAdapterSpec[], overrides: Partial<DiagnoseDeps> 
         name: a.name,
         packageName: `@debugmcp/adapter-${a.name}`,
         installed: a.installed ?? true,
-        attach: a.attach ?? 'none'
+        attach: a.attach ?? 'none',
+        ...(a.attachBy ? { attachBy: a.attachBy } : {})
       }))
     ),
     getFactory: vi.fn(async (language: string) => {
@@ -205,6 +207,29 @@ describe('diagnose', () => {
     const report = await diagnose([], deps);
 
     expect(report.languages[0].verdict).toBe('disabled');
+  });
+
+  it('preserves modes.attach.by from the manifest for disabled and uninstalled adapters (issue #1133)', async () => {
+    const deps = makeDeps(
+      [
+        { name: 'cpp', installed: true, attach: 'spawn', attachBy: ['processId'], validate: okValidate() },
+        { name: 'dotnet', installed: false, attach: 'spawn', attachBy: ['processId'] }
+      ],
+      { env: { DEBUG_MCP_DISABLE_LANGUAGES: 'cpp' } }
+    );
+
+    const report = await diagnose([], deps);
+
+    expect(report.languages[0]).toMatchObject({
+      language: 'cpp',
+      verdict: 'disabled',
+      modes: { attach: { supported: true, available: false, by: ['processId'] } }
+    });
+    expect(report.languages[1]).toMatchObject({
+      language: 'dotnet',
+      verdict: 'missing',
+      modes: { attach: { supported: true, available: false, by: ['processId'] } }
+    });
   });
 
   it('reports broken with probe.failed when validate throws, while modes fail open like the server', async () => {

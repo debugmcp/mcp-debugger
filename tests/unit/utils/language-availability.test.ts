@@ -7,6 +7,7 @@ import {
   checkLaunchToolchain,
   computeModeAvailability,
   probeLanguageEntry,
+  toLanguageAdapterEntry,
   ValidationResultCache
 } from '../../../src/utils/language-availability.js';
 import { ErrorMessages } from '../../../src/utils/error-messages.js';
@@ -207,6 +208,24 @@ describe('computeModeAvailability attach addressing forms (issue #903)', () => {
 });
 
 describe('probeLanguageEntry (issue #435)', () => {
+  it('maps every probe-consumed field of an AdapterManifestEntry via toLanguageAdapterEntry (issue #1133)', () => {
+    expect(
+      toLanguageAdapterEntry({
+        name: 'cpp',
+        packageName: '@debugmcp/adapter-cpp',
+        description: 'C/C++ debugger',
+        installed: false,
+        attach: 'spawn',
+        attachBy: ['processId']
+      })
+    ).toEqual({
+      language: 'cpp',
+      packageName: '@debugmcp/adapter-cpp',
+      installed: false,
+      attach: 'spawn',
+      attachBy: ['processId']
+    });
+  });
   const entry = (overrides: Record<string, unknown> = {}) => ({
     language: 'python',
     packageName: '@debugmcp/adapter-python',
