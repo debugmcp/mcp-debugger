@@ -1,9 +1,9 @@
 /**
  * Language tool: list_supported_languages.
  */
-import type { AttachAddressing } from '@debugmcp/shared';
+import type { AdapterManifestEntry } from '@debugmcp/shared';
 import { getDisabledLanguages } from '../../utils/language-config.js';
-import { probeLanguageEntry, LanguageModes } from '../../utils/language-availability.js';
+import { probeLanguageEntry, toLanguageAdapterEntry, LanguageModes } from '../../utils/language-availability.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { jsonResult, rethrowAsMcpError, type ToolResult } from '../tool-result.js';
 
@@ -27,18 +27,10 @@ export async function handleListSupportedLanguages(ctx: ToolContext): Promise<To
     const installed = await ctx.getSupportedLanguagesAsync();
 
     // Also surface known adapters with install status if available from registry
-    let baseEntries: Array<{
-      language: string;
-      package: string;
-      installed: boolean;
-      description?: string;
-      attach: 'none' | 'direct-connect' | 'spawn';
-      attachBy?: readonly AttachAddressing[];
-      testRunners?: readonly string[];
-    }> =
-      installed.map(lang => ({
-        language: lang,
-        package: `@debugmcp/adapter-${lang}`,
+    let baseEntries: AdapterManifestEntry[] =
+      installed.map((lang) => ({
+        name: lang,
+        packageName: `@debugmcp/adapter-${lang}`,
         installed: true,
         attach: 'none' as const
       }));
@@ -47,18 +39,7 @@ export async function handleListSupportedLanguages(ctx: ToolContext): Promise<To
     // part 4); the runtime guards stay for partial registry doubles.
     if (adapterRegistry && typeof adapterRegistry.listAvailableAdapters === 'function') {
       try {
-        const meta = await adapterRegistry.listAvailableAdapters();
-        baseEntries = meta.map(m => ({
-          language: m.name,
-          package: m.packageName,
-          installed: m.installed,
-          description: m.description,
-          attach: m.attach ?? 'none',
-          // The attach-addressing contract (issue #903): what attach_to_process may address
-          attachBy: m.attachBy,
-          // The test-runner presets start_debugging { testRunner } takes (issue #985)
-          testRunners: m.testRunners
-        }));
+        baseEntries = await adapterRegistry.listAvailableAdapters();
       } catch (e) {
         ctx.logger.warn('Failed to query detailed adapter metadata; returning installed list only', { error: (e as Error)?.message });
       }
@@ -73,13 +54,7 @@ export async function handleListSupportedLanguages(ctx: ToolContext): Promise<To
     const available: AvailableLanguage[] = await Promise.all(
       baseEntries.map(async (entry) => {
         const probe = await probeLanguageEntry(
-          {
-            language: entry.language,
-            packageName: entry.package,
-            installed: entry.installed,
-            attach: entry.attach,
-            attachBy: entry.attachBy
-          },
+          toLanguageAdapterEntry(entry),
           {
             registry: adapterRegistry,
             disabledSet,
@@ -88,8 +63,8 @@ export async function handleListSupportedLanguages(ctx: ToolContext): Promise<To
           }
         );
         return {
-          language: entry.language,
-          package: entry.package,
+          language: entry.name,
+          package: entry.packageName,
           installed: entry.installed,
           description: entry.description,
           // A package on disk whose import failed reports both modes
