@@ -1,7 +1,7 @@
 /** The bridge's real launch keeps the debuggee's JDWP endpoint on loopback. */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { BRIDGE_READY, JVM_STARTUP_TIMEOUT_MS, startJvm, StartupExitError } from '../../../e2e/java-startup.js';
+import { BRIDGE_READY, JVM_STARTUP_TIMEOUT_MS, StartupExitError, useJvmStartup } from '../../../test-utils/helpers/java-startup.js';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -10,8 +10,9 @@ import { fileURLToPath } from 'node:url';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { TcpDapClient } from '../../../test-utils/helpers/dap-test-client.js';
 
-// Allow the original test budget for DAP operations after JVM startup.
-const TEST_TIMEOUT_MS = JVM_STARTUP_TIMEOUT_MS + 30_000;
+const startJvm = useJvmStartup();
+// Three possible bridge binds, and 30 s for DAP operations.
+const TEST_TIMEOUT_MS = 3 * JVM_STARTUP_TIMEOUT_MS + 30_000;
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const APP = [
   'public class LaunchLoopback {',
@@ -48,7 +49,6 @@ async function startBridge(work: string): Promise<{ child: ChildProcess; port: n
       await ready;
       return { child, port, stderr: () => stderr };
     } catch (error) {
-      await stopChild(child);
       if (!(error instanceof StartupExitError) || attempt === 2) throw error;
     }
   }

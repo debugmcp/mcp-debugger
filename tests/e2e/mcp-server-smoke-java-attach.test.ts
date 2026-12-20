@@ -28,7 +28,7 @@ import path from 'path';
 import net from 'net';
 import { fileURLToPath } from 'url';
 import { execSync, ChildProcess } from 'child_process';
-import { JDWP_PORT, startJvm } from './java-startup.js';
+import { JDWP_PORT, stopJvm, useJvmStartup } from '../test-utils/helpers/java-startup.js';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
@@ -81,6 +81,11 @@ async function waitForPausedState(
   return null;
 }
 
+const startJvm = useJvmStartup();
+
+// Allow for JDK checks, compilation, target and bridge startup, then up to two pause polls.
+const TEST_TIMEOUT_MS = 120_000;
+
 describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
   let mcpClient: Client | null = null;
   let transport: StdioClientTransport | null = null;
@@ -126,9 +131,8 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       await transport.close();
     }
 
-    if (jvmProcess && !jvmProcess.killed) {
-      jvmProcess.kill('SIGKILL');
-    }
+    await stopJvm(jvmProcess);
+    jvmProcess = null;
 
     console.log('[Java Attach Test] Cleanup completed');
   });
@@ -143,10 +147,8 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       sessionId = null;
     }
 
-    if (jvmProcess && !jvmProcess.killed) {
-      jvmProcess.kill('SIGKILL');
-      jvmProcess = null;
-    }
+    await stopJvm(jvmProcess);
+    jvmProcess = null;
   });
 
   it('should attach to a running JVM and debug with verified stack and variables', async () => {
@@ -296,12 +298,10 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
 
     } finally {
       // Kill JVM if still running
-      if (jvmProcess && !jvmProcess.killed) {
-        jvmProcess.kill('SIGKILL');
-        jvmProcess = null;
-      }
+      await stopJvm(jvmProcess);
+      jvmProcess = null;
     }
-  }, 60000);
+  }, TEST_TIMEOUT_MS);
 
   it('should hit a breakpoint added while paused after attach', async () => {
     // Skip if java/javac not available
@@ -430,12 +430,10 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       console.log('[Attach BP-While-Paused] TEST PASSED — breakpoint added while paused was hit');
 
     } finally {
-      if (jvmProcess && !jvmProcess.killed) {
-        jvmProcess.kill('SIGKILL');
-        jvmProcess = null;
-      }
+      await stopJvm(jvmProcess);
+      jvmProcess = null;
     }
-  }, 60000);
+  }, TEST_TIMEOUT_MS);
 
   it('pause_execution after attach reports a thread with usable frames (issue #352)', async () => {
     // Skip if java/javac not available
@@ -501,10 +499,8 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
 
       console.log('[Attach Pause #352] TEST PASSED — pause after attach reported a usable thread');
     } finally {
-      if (jvmProcess && !jvmProcess.killed) {
-        jvmProcess.kill('SIGKILL');
-        jvmProcess = null;
-      }
+      await stopJvm(jvmProcess);
+      jvmProcess = null;
     }
-  }, 60000);
+  }, TEST_TIMEOUT_MS);
 });

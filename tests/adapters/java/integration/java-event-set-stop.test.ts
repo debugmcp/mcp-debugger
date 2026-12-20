@@ -1,7 +1,7 @@
 /** A step landing on a breakpoint is one JDI suspension (issue #1383). */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { BRIDGE_READY, JDWP_PORT, JVM_STARTUP_TIMEOUT_MS, startJvm, StartupExitError } from '../../../e2e/java-startup.js';
+import { BRIDGE_READY, JDWP_PORT, JVM_STARTUP_TIMEOUT_MS, StartupExitError, useJvmStartup } from '../../../test-utils/helpers/java-startup.js';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -11,8 +11,9 @@ import { setTimeout as settle } from 'node:timers/promises';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { TcpDapClient } from '../../../test-utils/helpers/dap-test-client.js';
 
-// Allow the original test budget for DAP operations after JVM startup.
-const TEST_TIMEOUT_MS = 2 * JVM_STARTUP_TIMEOUT_MS + 30_000;
+const startJvm = useJvmStartup();
+// Three possible bridge binds, one JDWP target, and 30 s for DAP operations.
+const TEST_TIMEOUT_MS = 4 * JVM_STARTUP_TIMEOUT_MS + 30_000;
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 const FIXTURE = [
   'public class EventSetStop {',
@@ -81,7 +82,6 @@ async function startBridge(work: string): Promise<{ child: ChildProcess; port: n
       await ready;
       return { child, port };
     } catch (error) {
-      await stopChild(child);
       if (!(error instanceof StartupExitError) || attempt === 2) throw error;
     }
   }

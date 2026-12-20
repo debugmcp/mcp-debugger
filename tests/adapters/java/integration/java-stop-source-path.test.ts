@@ -27,7 +27,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { JDWP_PORT, startJvm } from '../../../e2e/java-startup.js';
+import { JDWP_PORT, stopJvm, useJvmStartup } from '../../../test-utils/helpers/java-startup.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -144,6 +144,8 @@ function samePath(actual: string | undefined, expected: string): boolean {
   return fold(actual) === fold(expected);
 }
 
+const startJvm = useJvmStartup();
+
 describe('The file a Java stop reports (issue #1138) @requires-java', () => {
   let root: string;
   let sourceRoot: string;
@@ -189,7 +191,7 @@ describe('The file a Java stop reports (issue #1138) @requires-java', () => {
   afterEach(async () => {
     await server?.close();
     server = undefined;
-    jvm?.kill();
+    await stopJvm(jvm);
     jvm = undefined;
   });
 
