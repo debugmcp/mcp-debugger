@@ -5,6 +5,7 @@
 import { toDapSource } from '../utils/dap-source.js';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import {
+  ERR_DAP_SELF_CONNECT,
   IDapClient,
   IDapClientFactory,
   ILogger,
@@ -37,6 +38,79 @@ export const DEFAULT_CONNECT_BUDGET_MS = INITIAL_CONNECT_DELAY_MS + 60 * CONNECT
  * and ends promptly after it (the parent's stop() kills the worker anyway).
  */
 export const PARENT_DEADLINE_TIE_MS = 500;
+/**
+ * How far into a connect window the first "nothing is listening yet" failure
+ * logs one warn line before later retries go back to debug (issue #1145).
+ * On the development machine, 2,211 healthy launches of all eleven adapters
+ * over a month connected at most 3.2 s into the window, so 5 s is past every
+ * healthy start measured and a slow healthy start costs one true line. A
+ * launch whose connects were refused for 5 s or longer therefore has a warn
+ * line in its log even when something ends the worker before the window runs
+ * out (the parent's 30 s deadline wins against the 30.5 s spawned window by
+ * design). Two cases it does not cover: a worker ended before 5 s has nothing
+ * at warn (that long is an ordinary start), and an attempt that is itself
+ * still pending says nothing until the operating system fails it, as before.
+ */
+export const SLOW_CONNECT_WARN_AFTER_MS = 5_000;
+
+/** True when a connect attempt failed because nothing is listening on the port yet (#1145). */
+function isNothingListeningYet(err: unknown): boolean {
+  try {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    return code === 'ECONNREFUSED' || code === ERR_DAP_SELF_CONNECT;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Describe a failed connect attempt for logs and thrown summaries (#1145).
+ * Dual-stack hostnames (`localhost`) fail in Node with an `AggregateError`
+ * whose `.message` is `""` while `.code` is `'ECONNREFUSED'` and the
+ * per-address errors live in `.errors`. Total: malformed errors, null-prototype
+ * objects and throwing property getters never replace the connect failure.
+ */
+function describeConnectError(err: unknown): string {
+  try {
+    const isObj = err !== null && typeof err === 'object';
+    const rawCode = isObj ? (err as { code?: unknown }).code : undefined;
+    const code = typeof rawCode === 'string' && rawCode.trim().length > 0 ? rawCode.trim() : undefined;
+
+    const rawMessage = isObj ? (err as { message?: unknown }).message : undefined;
+    let text = typeof rawMessage === 'string' && rawMessage.trim().length > 0 ? rawMessage : '';
+    if (!text && isObj) {
+      const nested = (err as { errors?: unknown }).errors;
+      if (Array.isArray(nested)) {
+        const messages = Array.from(
+          new Set(
+            nested
+              .map((item) => {
+                const msg = item !== null && typeof item === 'object' ? (item as { message?: unknown }).message : undefined;
+                return typeof msg === 'string' && msg.trim().length > 0 ? msg.trim() : '';
+              })
+              .filter((msg) => msg.length > 0)
+          )
+        );
+        text = messages.join(', ');
+      }
+    }
+    if (!text) {
+      if (code) {
+        text = code;
+      } else {
+        const fallback = String(err);
+        text = fallback.trim().length > 0 ? fallback : 'unknown connect error';
+      }
+    }
+
+    if (code && !text.includes(code)) {
+      text = `${text} (${code})`;
+    }
+    return text;
+  } catch {
+    return 'unknown connect error';
+  }
+}
 
 /**
  * Why the adapter process ended while the connect loop was waiting for it to
@@ -170,7 +244,6 @@ export class DapConnectionManager {
     client.on('error', tempErrorHandler);
 
     const fail = (reason: string): never => {
-      this.logger.error(`[ConnectionManager] ${reason}`);
       client.off('error', tempErrorHandler);
       // The failed connects' sockets have destroyed themselves; this leaves the
       // client itself terminal so nothing can reuse it. Never let it mask the
@@ -180,6 +253,8 @@ export class DapConnectionManager {
       } catch (e) {
         this.logger.warn(`[ConnectionManager] client.disconnect() after a failed connect threw: ${e instanceof Error ? e.message : String(e)}`);
       }
+      // DapProxyWorker owns terminal init-failure error logging so the shared
+      // proxy log receives a single error line with process/endpoint context (#1145).
       throw new Error(`Failed to connect DAP client: ${reason}`);
     };
 
@@ -190,12 +265,14 @@ export class DapConnectionManager {
 
     let connectAttempts = 0;
     let lastError = 'none';
+    let slowConnectWarned = false;
 
     for (;;) {
       if (abort?.aborted) {
         failOnAdapterExit();
       }
       connectAttempts++;
+      let nothingListeningYet = false;
       try {
         this.logger.info(`[ConnectionManager] Attempting DAP client connect (attempt ${connectAttempts}, ${Date.now() - startedAt}ms into a ${budgetSeconds}s window) to ${host}:${port}`);
         await client.connect();
@@ -205,23 +282,39 @@ export class DapConnectionManager {
         client.off('error', tempErrorHandler);
         return client;
       } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
+        nothingListeningYet = isNothingListeningYet(err);
+        lastError = describeConnectError(err);
       }
 
       if (abort?.aborted) {
         failOnAdapterExit();
       }
-      const remainingMs = deadline - Date.now();
+      const now = Date.now();
+      const remainingMs = deadline - now;
       if (remainingMs <= 0) {
         // The elapsed time is stated beside the window: one attempt can
         // outlive it (a remote host that drops SYNs answers ETIMEDOUT after
         // the OS's own ~21 s), and the message must not read as if the loop
         // had stopped at the window.
-        const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1);
+        const elapsedSeconds = ((now - startedAt) / 1000).toFixed(1);
         fail(`nothing accepted a connection on ${host}:${port} within ${budgetSeconds}s (${elapsedSeconds}s elapsed, ${connectAttempts} attempts; last error: ${lastError})`);
       }
 
-      this.logger.warn(`[ConnectionManager] DAP client connect attempt ${connectAttempts} failed: ${lastError}. Retrying in ${CONNECT_RETRY_INTERVAL_MS}ms...`);
+      const retryMessage = `[ConnectionManager] DAP client connect attempt ${connectAttempts} failed: ${lastError}. Retrying in ${CONNECT_RETRY_INTERVAL_MS}ms...`;
+      if (nothingListeningYet) {
+        const elapsedMs = now - startedAt;
+        if (!slowConnectWarned && elapsedMs >= SLOW_CONNECT_WARN_AFTER_MS) {
+          slowConnectWarned = true;
+          const elapsedSeconds = (elapsedMs / 1000).toFixed(1);
+          this.logger.warn(
+            `[ConnectionManager] Nothing listening on ${host}:${port} yet after ${elapsedSeconds}s elapsed (${connectAttempts} attempts into a ${budgetSeconds}s window; last error: ${lastError}); still trying every ${CONNECT_RETRY_INTERVAL_MS}ms...`
+          );
+        } else {
+          this.logger.debug(retryMessage);
+        }
+      } else {
+        this.logger.warn(retryMessage);
+      }
       await sleep(Math.min(CONNECT_RETRY_INTERVAL_MS, remainingMs), abort);
     }
   }

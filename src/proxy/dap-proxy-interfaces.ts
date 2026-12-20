@@ -485,6 +485,12 @@ export interface ChildCloseArgs {
 export const IPC_HEARTBEAT = 'ipc-heartbeat';
 export const IPC_HEARTBEAT_TICK = 'ipc-heartbeat-tick';
 
+/**
+ * Error code stamped by `MinimalDapClient.connect` when an outgoing TCP connect
+ * loops back onto its own ephemeral port before the debug adapter listens (#963, #1145).
+ */
+export const ERR_DAP_SELF_CONNECT = 'ERR_DAP_SELF_CONNECT';
+
 // ===== DAP Types Extensions =====
 
 /**

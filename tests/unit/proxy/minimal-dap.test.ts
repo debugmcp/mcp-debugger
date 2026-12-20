@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 import net from 'net';
 import fs from 'fs';
 import { EventEmitter } from 'events';
-import { MinimalDapClient } from '../../../src/proxy/minimal-dap.js';
+import { ERR_DAP_SELF_CONNECT, MinimalDapClient } from '../../../src/proxy/minimal-dap.js';
 import { createChildSafePolicy } from '../../../src/proxy/child-safe-policy.js';
 import {
   ChildSessionManager,
@@ -161,10 +161,15 @@ describe('MinimalDapClient', () => {
       );
     });
 
-    it.each(['127.0.0.1', '::1'])('rejects a TCP connection to itself on %s and allows a retry', async address => {
+    it.each(['127.0.0.1', '::1'])('rejects a TCP connection to itself on %s with its own error code and allows a retry', async address => {
+      expect(ERR_DAP_SELF_CONNECT).not.toBe('ECONNREFUSED');
+
       const first = mockSocket;
       Object.assign(first, { localAddress: address, remoteAddress: address, localPort: 5678, remotePort: 5678 });
-      await expect(client.connect()).rejects.toThrow('connected to itself');
+      await expect(client.connect()).rejects.toMatchObject({
+        message: 'DAP client connected to itself at localhost:5678',
+        code: ERR_DAP_SELF_CONNECT
+      });
       expect(first.resetAndDestroy).toHaveBeenCalledOnce();
       expect(first.destroy).not.toHaveBeenCalled();
       await expect(client.sendRequest('initialize')).rejects.toThrow('Socket not connected');
@@ -212,6 +217,40 @@ describe('MinimalDapClient', () => {
       
       // Clean up
       client.off('error', errorHandler);
+    });
+
+    it('logs no warning or error before the connection is established when refused twice and connected on the third attempt (issue #1145)', async () => {
+      const logger = loggerInstances.at(-1)!;
+      logger.debug.mockClear();
+      logger.warn.mockClear();
+      logger.error.mockClear();
+
+      const sockets = [mockSocket, createMockSocket(), createMockSocket()];
+      let attempt = 0;
+      vi.mocked(net.createConnection).mockImplementation((_options: any, callback?: () => void) => {
+        const socket = sockets[attempt++];
+        if (attempt <= 2) {
+          setImmediate(() => {
+            socket.emit(
+              'error',
+              Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5678'), { code: 'ECONNREFUSED' })
+            );
+          });
+          return socket;
+        }
+        if (callback) {
+          setImmediate(callback);
+        }
+        return socket;
+      });
+
+      await expect(client.connect()).rejects.toThrow('ECONNREFUSED');
+      await expect(client.connect()).rejects.toThrow('ECONNREFUSED');
+      await expect(client.connect()).resolves.toBeUndefined();
+
+      expect(logger.debug).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
     });
 
     it('should emit close event when socket closes', async () => {

@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DapConnectionManager } from '../../../src/proxy/dap-proxy-connection-manager.js';
-import type {
-  IDapClientFactory,
-  ILogger
+import {
+  ERR_DAP_SELF_CONNECT,
+  type IDapClientFactory,
+  type ILogger
 } from '../../../src/proxy/dap-proxy-interfaces.js';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { DefaultAdapterPolicy, JsDebugAdapterPolicy, PythonAdapterPolicy } from '@debugmcp/shared';
@@ -29,10 +30,12 @@ describe('DapConnectionManager', () => {
     );
   };
 
-  const errorScenarios = [
-    { error: new Error('ECONNREFUSED'), description: 'connection refused' },
-    { error: new Error('ETIMEDOUT'), description: 'timeout' },
-    { error: new Error('ENOTFOUND'), description: 'host not found' },
+  const makeErrno = (code: string, message: string = code): NodeJS.ErrnoException =>
+    Object.assign(new Error(message), { code });
+
+  const nonRefusalScenarios = [
+    { error: makeErrno('ETIMEDOUT', 'connect ETIMEDOUT 127.0.0.1:5678'), description: 'timeout' },
+    { error: makeErrno('ENOTFOUND', 'getaddrinfo ENOTFOUND bad.host'), description: 'host not found' },
     { error: new Error('Unknown error'), description: 'unknown error' }
   ];
 
@@ -85,8 +88,8 @@ describe('DapConnectionManager', () => {
 
     it('should retry on connection failure', async () => {
       mockDapClient.connect
-        .mockRejectedValueOnce(new Error('ECONNREFUSED'))
-        .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+        .mockRejectedValueOnce(makeErrno('ECONNREFUSED'))
+        .mockRejectedValueOnce(makeErrno('ECONNREFUSED'))
         .mockResolvedValue(undefined);
 
       const resultPromise = connectionManager.connectWithRetry('localhost', 5678);
@@ -100,8 +103,103 @@ describe('DapConnectionManager', () => {
       const result = await resultPromise;
 
       expect(mockDapClient.connect).toHaveBeenCalledTimes(3);
-      expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+      expect(mockLogger.debug).toHaveBeenCalledTimes(2);
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+      expect(mockLogger.error).not.toHaveBeenCalled();
       expect(result).toBe(mockDapClient);
+    });
+
+    it('classifies a self-connection (ERR_DAP_SELF_CONNECT) as nothing listening yet and logs its retry at debug (issue #1145)', async () => {
+      expect(ERR_DAP_SELF_CONNECT).not.toBe('ECONNREFUSED');
+
+      mockDapClient.connect
+        .mockRejectedValueOnce(makeErrno(ERR_DAP_SELF_CONNECT, 'DAP client connected to itself at 127.0.0.1:5678'))
+        .mockResolvedValueOnce(undefined);
+
+      const resultPromise = connectionManager.connectWithRetry('127.0.0.1', 5678);
+      await vi.advanceTimersByTimeAsync(500);
+      await waitForRetries(1);
+      await expect(resultPromise).resolves.toBe(mockDapClient);
+
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+      expect(mockLogger.error).not.toHaveBeenCalled();
+      expect(mockLogger.debug).toHaveBeenCalledWith(
+        expect.stringContaining('DAP client connect attempt 1 failed: DAP client connected to itself at 127.0.0.1:5678')
+      );
+    });
+
+    it('logs one slow-connect warning at >=5s when refused until 6s or 12s, then connects with no error (issue #1145)', async () => {
+      // 1) Refused until 6 s, then connected
+      const start6s = Date.now();
+      mockDapClient.connect.mockImplementation(() =>
+        Date.now() - start6s < 6_000
+          ? Promise.reject(makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678'))
+          : Promise.resolve()
+      );
+
+      const connect6s = connectionManager.connectWithRetry('127.0.0.1', 5678);
+      await vi.advanceTimersByTimeAsync(500);
+      // 22 retries → 4,900 ms elapsed (< 5,000 ms): still silent at warn/error
+      await waitForRetries(22);
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+      // Advance past 6,000 ms (6 more retries → 6,100 ms): connects
+      await waitForRetries(6);
+      await expect(connect6s).resolves.toBe(mockDapClient);
+
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      const [warnLine] = vi.mocked(mockLogger.warn).mock.calls[0];
+      expect(warnLine).toContain('5.1s elapsed');
+      expect(warnLine).toContain('24 attempts');
+      expect(warnLine).toContain('12.5s window');
+      expect(warnLine).toContain('last error: connect ECONNREFUSED 127.0.0.1:5678');
+      expect(warnLine).toMatch(/still trying/i);
+      expect(mockLogger.error).not.toHaveBeenCalled();
+
+      // 2) Refused until 12 s, then connected: still exactly one warn
+      vi.mocked(mockLogger.warn).mockClear();
+      vi.mocked(mockLogger.error).mockClear();
+      vi.mocked(mockLogger.debug).mockClear();
+      const start12s = Date.now();
+      mockDapClient.connect.mockImplementation(() =>
+        Date.now() - start12s < 12_000
+          ? Promise.reject(makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678'))
+          : Promise.resolve()
+      );
+
+      const connect12s = connectionManager.connectWithRetry('127.0.0.1', 5678);
+      await vi.advanceTimersByTimeAsync(500);
+      await waitForRetries(58); // 500 + 58 × 200 = 12,100 ms
+      await expect(connect12s).resolves.toBe(mockDapClient);
+
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      expect(mockLogger.error).not.toHaveBeenCalled();
+
+      // 3) Exact 5,000 ms boundary with ERR_DAP_SELF_CONNECT: >= 5,000 ms warns once
+      vi.mocked(mockLogger.warn).mockClear();
+      vi.mocked(mockLogger.error).mockClear();
+      let calls = 0;
+      mockDapClient.connect.mockImplementation(() => {
+        calls++;
+        if (calls === 1) {
+          // 500 ms initial wait + 4,500 ms in-flight attempt = 5,000 ms exact
+          return new Promise((_resolve, reject) =>
+            setTimeout(
+              () => reject(makeErrno(ERR_DAP_SELF_CONNECT, 'DAP client connected to itself at 127.0.0.1:5678')),
+              4_500
+            )
+          );
+        }
+        return Promise.resolve();
+      });
+
+      const connectExact5s = connectionManager.connectWithRetry('127.0.0.1', 5678);
+      await vi.advanceTimersByTimeAsync(500 + 4_500);
+      await waitForRetries(1);
+      await expect(connectExact5s).resolves.toBe(mockDapClient);
+
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('5.0s elapsed (1 attempts'));
+      expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
     // The window is a wall-clock budget, not an attempt count (issue #963): a
@@ -125,13 +223,19 @@ describe('DapConnectionManager', () => {
     });
 
     it('gives up when the budget expires with nothing listening, saying what expired (issue #963)', async () => {
-      mockDapClient.connect.mockRejectedValue(new Error('connect ECONNREFUSED 127.0.0.1:5678'));
+      mockDapClient.connect.mockRejectedValue(
+        makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678')
+      );
 
-      // Create expectation immediately to attach rejection handler
+      // Create expectation immediately to attach rejection handler.
+      // The elapsed time is stated beside the window: one attempt can outlive
+      // the window (a remote attach host that drops SYNs answers ETIMEDOUT
+      // after the OS's own ~21 s), and the message must not read as if the
+      // loop had stopped at 12.5 s.
       const expectation = expect(
         connectionManager.connectWithRetry('127.0.0.1', 5678)
       ).rejects.toThrow(
-        'Failed to connect DAP client: nothing accepted a connection on 127.0.0.1:5678 within 12.5s'
+        'Failed to connect DAP client: nothing accepted a connection on 127.0.0.1:5678 within 12.5s (12.5s elapsed, 61 attempts; last error: connect ECONNREFUSED 127.0.0.1:5678)'
       );
 
       // Wait for initial delay, then out the default budget (today's 60-attempt equivalent).
@@ -143,14 +247,189 @@ describe('DapConnectionManager', () => {
       expect(mockDapClient.connect.mock.calls.length).toBeGreaterThanOrEqual(60);
       expect(mockDapClient.off).toHaveBeenCalledWith('error', expect.any(Function));
       expect(mockDapClient.disconnect).toHaveBeenCalledTimes(1);
-      // The elapsed time is stated beside the window: one attempt can outlive
-      // the window (a remote attach host that drops SYNs answers ETIMEDOUT
-      // after the OS's own ~21 s), and the message must not read as if the
-      // loop had stopped at 12.5 s.
-      expect(mockLogger.error).toHaveBeenCalledWith(
-        expect.stringContaining('within 12.5s (12.5s elapsed, 61 attempts; last error: connect ECONNREFUSED 127.0.0.1:5678)')
-      );
+      // One slow-connect warning past 5 s; terminal error logging is owned by
+      // DapProxyWorker so the shared proxy log receives a single error line (#1145).
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      expect(mockLogger.error).not.toHaveBeenCalled();
     });
+
+    it('describes a dual-stack localhost AggregateError across debug retries, the 5s warning and the thrown summary (issue #1145)', async () => {
+      const e1 = Object.assign(new Error('connect ECONNREFUSED ::1:5678'), {
+        code: 'ECONNREFUSED',
+        address: '::1',
+        port: 5678
+      });
+      const e2 = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5678'), {
+        code: 'ECONNREFUSED',
+        address: '127.0.0.1',
+        port: 5678
+      });
+      const dualStackRefused = Object.assign(new AggregateError([e1, e2], ''), {
+        code: 'ECONNREFUSED'
+      });
+      mockDapClient.connect.mockRejectedValue(dualStackRefused);
+
+      let thrown: Error | undefined;
+      const run = connectionManager.connectWithRetry('localhost', 5678).catch((err: Error) => {
+        thrown = err;
+      });
+
+      // (a) Before 5 s (500 ms + 22 × 200 ms = 4,900 ms): classified as nothing listening yet
+      await vi.advanceTimersByTimeAsync(500);
+      await waitForRetries(22);
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+      expect(mockLogger.error).not.toHaveBeenCalled();
+      expect(mockLogger.debug).toHaveBeenCalledTimes(23);
+
+      // Exhaust the remaining 12.5 s window
+      await waitForRetries(39);
+      await run;
+
+      // (b) Debug retry line, 5 s warn line and thrown summary each name ECONNREFUSED
+      // and the per-address failures, and never render an empty failure string.
+      const debugLine = String(vi.mocked(mockLogger.debug).mock.calls[0][0]);
+      expect(debugLine).toContain('ECONNREFUSED');
+      expect(debugLine).toContain('::1:5678');
+      expect(debugLine).toContain('127.0.0.1:5678');
+      expect(debugLine).not.toContain('failed: .');
+      expect(debugLine).not.toContain('last error: )');
+
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      const warnLine = String(vi.mocked(mockLogger.warn).mock.calls[0][0]);
+      expect(warnLine).toContain('ECONNREFUSED');
+      expect(warnLine).toContain('::1:5678');
+      expect(warnLine).toContain('127.0.0.1:5678');
+      expect(warnLine).not.toContain('failed: .');
+      expect(warnLine).not.toContain('last error: )');
+
+      expect(thrown).toBeDefined();
+      expect(thrown!.message).toContain('ECONNREFUSED');
+      expect(thrown!.message).toContain('::1:5678');
+      expect(thrown!.message).toContain('127.0.0.1:5678');
+      expect(thrown!.message).not.toContain('failed: .');
+      expect(thrown!.message).not.toContain('last error: )');
+    });
+
+    it('de-duplicates nested AggregateError messages, includes missing codes, and never renders an empty connect error (issue #1145)', async () => {
+      const lastErrorFrom = async (err: unknown): Promise<string> => {
+        mockDapClient.connect.mockRejectedValueOnce(err);
+        const attempt = connectionManager.connectWithRetry('localhost', 5678, { budgetMs: 100 }).then(
+          () => '',
+          (failure: Error) => failure.message
+        );
+        await vi.advanceTimersByTimeAsync(100);
+        return attempt;
+      };
+
+      // Duplicate nested messages are de-duplicated
+      const dup = Object.assign(
+        new AggregateError(
+          [
+            makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678'),
+            makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678')
+          ],
+          ''
+        ),
+        { code: 'ECONNREFUSED' }
+      );
+      expect(await lastErrorFrom(dup)).toContain('last error: connect ECONNREFUSED 127.0.0.1:5678)');
+
+      // Empty message and empty nested errors fall back to code
+      const codeOnly = Object.assign(new AggregateError([], ''), { code: 'ECONNREFUSED' });
+      expect(await lastErrorFrom(codeOnly)).toContain('last error: ECONNREFUSED)');
+
+      // Code not already present in the text is included
+      const codeMissingFromText = makeErrno(ERR_DAP_SELF_CONNECT, 'connected to itself at 127.0.0.1:5678');
+      const withCode = await lastErrorFrom(codeMissingFromText);
+      expect(withCode).toContain('connected to itself at 127.0.0.1:5678');
+      expect(withCode).toContain(ERR_DAP_SELF_CONNECT);
+
+      // (c) Error with a message (and no extra code) is described verbatim as before
+      expect(await lastErrorFrom(new Error('plain failure'))).toContain('last error: plain failure)');
+
+      // Never an empty string, even when an empty/whitespace string or message-less uncoded Error is thrown
+      expect(await lastErrorFrom('')).not.toMatch(/last error:\s*\)/);
+      expect(await lastErrorFrom('   ')).not.toMatch(/last error:\s*\)/);
+      expect(await lastErrorFrom(new Error(''))).not.toMatch(/last error:\s*\)/);
+
+      // Nested AggregateError entries with non-string .message do not throw
+      const nonStringNested = new Error('ignored');
+      (nonStringNested as unknown as { message: unknown }).message = 42;
+      const mixedAggregate = Object.assign(
+        new AggregateError([nonStringNested, makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678')], ''),
+        { code: 'ECONNREFUSED' }
+      );
+      expect(await lastErrorFrom(mixedAggregate)).toContain('last error: connect ECONNREFUSED 127.0.0.1:5678)');
+    });
+
+    it.each([
+      {
+        label: 'an Error with a non-string message (42)',
+        makeError: () => {
+          const err = new Error();
+          (err as unknown as { message: unknown }).message = 42;
+          return err;
+        },
+        expectedDetail: 'Error: 42'
+      },
+      {
+        label: 'a null-prototype object (Object.create(null))',
+        makeError: () => Object.create(null) as unknown,
+        expectedDetail: 'unknown connect error'
+      },
+      {
+        label: 'an object whose code getter throws',
+        makeError: () => ({
+          get code(): string {
+            throw new Error('code getter exploded');
+          }
+        }),
+        expectedDetail: 'unknown connect error'
+      },
+      {
+        label: "a plain object with a string message ({ message: 'failure' })",
+        makeError: () => ({ message: 'failure' }),
+        expectedDetail: 'failure'
+      }
+    ])(
+      'retries with a warning per attempt and throws only its non-empty summary when connect rejects with $label (issue #1145)',
+      async ({ makeError, expectedDetail }) => {
+        mockDapClient.connect.mockImplementation(() => Promise.reject(makeError()));
+
+        let thrown: Error | undefined;
+        const run = connectionManager
+          .connectWithRetry('localhost', 5678, { budgetMs: 800 })
+          .catch((err: Error) => {
+            thrown = err;
+          });
+
+        // 500 ms initial wait + 200 ms retry #1 + 100 ms remaining budget = 3 attempts (2 retry warnings)
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(100);
+        await run;
+
+        expect(mockDapClient.connect).toHaveBeenCalledTimes(3);
+        expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+        expect(mockLogger.warn).toHaveBeenNthCalledWith(
+          1,
+          expect.stringContaining(`DAP client connect attempt 1 failed: ${expectedDetail}`)
+        );
+        expect(mockLogger.warn).toHaveBeenNthCalledWith(
+          2,
+          expect.stringContaining(`DAP client connect attempt 2 failed: ${expectedDetail}`)
+        );
+        expect(mockLogger.error).not.toHaveBeenCalled();
+
+        expect(thrown).toBeInstanceOf(Error);
+        expect(thrown!.message).toMatch(
+          /^Failed to connect DAP client: nothing accepted a connection on localhost:5678 within 0\.8s \(0\.8s elapsed, 3 attempts; last error: .+\)$/
+        );
+        expect(thrown!.message).not.toMatch(/last error:\s*\)/);
+        expect(thrown!.message).toContain(`last error: ${expectedDetail})`);
+      }
+    );
 
     it('states the real elapsed time when a single attempt outlives the window (issue #963)', async () => {
       // One connect that only settles after 21 s, as a dropped SYN does.
@@ -297,21 +576,29 @@ describe('DapConnectionManager', () => {
       );
     });
 
-    it.each(errorScenarios)('should handle $description error', async ({ error }) => {
+    it.each(nonRefusalScenarios)('logs a retry warning per attempt for non-refusal $description error (issue #1145)', async ({ error }) => {
       mockDapClient.connect
+        .mockRejectedValueOnce(error)
         .mockRejectedValueOnce(error)
         .mockResolvedValue(undefined);
 
       const resultPromise = connectionManager.connectWithRetry('localhost', 5678);
       
       await vi.advanceTimersByTimeAsync(500);
-      await waitForRetries(1);
+      await waitForRetries(2);
       
       const result = await resultPromise;
 
-      expect(mockLogger.warn).toHaveBeenCalledWith(
+      expect(mockLogger.warn).toHaveBeenCalledTimes(2);
+      expect(mockLogger.warn).toHaveBeenNthCalledWith(
+        1,
         expect.stringContaining(`DAP client connect attempt 1 failed: ${error.message}`)
       );
+      expect(mockLogger.warn).toHaveBeenNthCalledWith(
+        2,
+        expect.stringContaining(`DAP client connect attempt 2 failed: ${error.message}`)
+      );
+      expect(mockLogger.error).not.toHaveBeenCalled();
       expect(result).toBe(mockDapClient);
     });
 

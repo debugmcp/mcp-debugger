@@ -5157,6 +5157,304 @@ describe('DapProxyWorker', () => {
       }
     });
 
+    it('logs no warn and no error when refused twice and connected inside 1s on a healthy launch (issue #1145)', async () => {
+      vi.useFakeTimers();
+
+      vi.mocked(dependencies.dapClientFactory.create).mockReturnValue(mockDapClient);
+      const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:9229'), {
+        code: 'ECONNREFUSED'
+      });
+      mockDapClient.connect
+        .mockRejectedValueOnce(refused)
+        .mockRejectedValueOnce(refused)
+        .mockResolvedValueOnce(undefined);
+
+      const payload: ProxyInitPayload = {
+        cmd: 'init',
+        sessionId: 'healthy-js-1145',
+        language: 'javascript',
+        executablePath: 'node',
+        adapterHost: '127.0.0.1',
+        adapterPort: 9229,
+        logDir: '/logs',
+        scriptPath: '/path/to/app.js',
+        adapterCommand: { command: 'node', args: ['dapDebugServer.js', '9229'] }
+      };
+
+      try {
+        const startedAt = Date.now();
+        const initPromise = worker.handleCommand(payload);
+        // 500 ms initial wait + 2 × 200 ms retries = 900 ms (< 1,000 ms)
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(200);
+        await initPromise;
+
+        expect(Date.now() - startedAt).toBe(900);
+        expect(mockDapClient.connect).toHaveBeenCalledTimes(3);
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+        expect(mockLogger.error).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('holds the 5s slow-connect warning in the log when the parent ends a 30.5s spawned window at 30.0s with terminate (issue #1145)', async () => {
+      vi.useFakeTimers();
+
+      vi.mocked(dependencies.dapClientFactory.create).mockReturnValue(mockDapClient);
+      mockDapClient.connect.mockRejectedValue(
+        Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5678'), { code: 'ECONNREFUSED' })
+      );
+
+      const payload: ProxyInitPayload = {
+        cmd: 'init',
+        sessionId: 'parent-wins-1145',
+        scriptPath: '/path/to/script.py',
+        adapterHost: '127.0.0.1',
+        adapterPort: 5678,
+        logDir: '/logs',
+        executablePath: 'python',
+        initializationTimeoutMs: 30_000, // 30.5 s spawned connect window
+        adapterCommand: { command: 'python', args: ['-m', 'debugpy.adapter'] }
+      };
+
+      try {
+        const initPromise = worker.handleCommand(payload);
+        // Advance to 30.0 s (500 ms initial delay + 147 × 200 ms + 100 ms = 30,000 ms),
+        // when ProxyManager's initializationTimeoutMs fires and ProxyManager.stop()
+        // sends `{ cmd: 'terminate', sessionId }` over IPC.
+        await vi.advanceTimersByTimeAsync(500);
+        for (let i = 0; i < 147; i++) {
+          await vi.advanceTimersByTimeAsync(200);
+          await Promise.resolve();
+        }
+        await vi.advanceTimersByTimeAsync(100);
+
+        // At the moment the parent's 30.0 s deadline fires (before terminate runs),
+        // the proxy log already holds the single 5 s slow-connect warning and no error.
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.error).not.toHaveBeenCalled();
+        const [warnBeforeTerminate] = vi.mocked(mockLogger.warn).mock.calls[0];
+        expect(warnBeforeTerminate).toContain('5.1s elapsed');
+        expect(warnBeforeTerminate).toContain('24 attempts');
+        expect(warnBeforeTerminate).toContain('30.5s window');
+        expect(warnBeforeTerminate).toContain('last error: connect ECONNREFUSED 127.0.0.1:5678');
+        expect(warnBeforeTerminate).toMatch(/still trying/i);
+
+        // Drive the worker with what ProxyManager.stop() sends (`proxy-manager.ts:662`).
+        const terminatePromise = worker.handleCommand({
+          cmd: 'terminate',
+          sessionId: payload.sessionId
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+        await Promise.all([terminatePromise, initPromise]);
+
+        // The 5 s slow-connect warning remains the only warning; during
+        // performShutdown()'s 500 ms launch grace wait (30.0 s -> 30.5 s), the
+        // uncancelled 30.5 s connect loop also reaches its own deadline and
+        // writes its single terminal init-failure error line.
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('30.5s window; last error: connect ECONNREFUSED 127.0.0.1:5678')
+        );
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
+        expect(mockLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining('nothing accepted a connection on 127.0.0.1:5678 within 30.5s'),
+          expect.any(Error)
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('logs one 5s slow-connect warning and one terminal error line across ConnectionManager and Worker when a 12.5s connect window expires, before teardown (issue #1145)', async () => {
+      vi.useFakeTimers();
+
+      vi.mocked(dependencies.dapClientFactory.create).mockReturnValue(mockDapClient);
+      const refused = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:12345'), {
+        code: 'ECONNREFUSED'
+      });
+      mockDapClient.connect.mockRejectedValue(refused);
+
+      let errorsLoggedBeforeShutdown = -1;
+      const shutdownSpy = vi
+        .spyOn(worker as unknown as { shutdown: () => Promise<void> }, 'shutdown')
+        .mockImplementation(async () => {
+          if (errorsLoggedBeforeShutdown === -1) {
+            errorsLoggedBeforeShutdown = (mockLogger.error as Mock).mock.calls.length;
+          }
+        });
+
+      const payload: ProxyInitPayload = {
+        cmd: 'init',
+        sessionId: 'ruby-exhausted-1145',
+        language: 'ruby',
+        executablePath: 'ruby',
+        adapterHost: '127.0.0.1',
+        adapterPort: 8124,
+        logDir: '/logs',
+        scriptPath: 'attach://remote',
+        launchConfig: { request: 'attach', host: '127.0.0.1', port: 12345 }
+      };
+
+      try {
+        const initPromise = worker.handleCommand(payload);
+        // Advance past the 500 ms initial delay + 61 × 200 ms retry window + 200 ms exit flush
+        await vi.advanceTimersByTimeAsync(500);
+        for (let i = 0; i < 61; i++) {
+          await vi.advanceTimersByTimeAsync(200);
+          await Promise.resolve();
+        }
+        await initPromise;
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
+        expect(errorsLoggedBeforeShutdown).toBe(1);
+        expect(mockLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'nothing accepted a connection on 127.0.0.1:12345 within 12.5s (12.5s elapsed, 61 attempts; last error: connect ECONNREFUSED 127.0.0.1:12345)'
+          ),
+          expect.any(Error)
+        );
+        expect(mockLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining('[direct connect to 127.0.0.1:12345; no adapter process was started]'),
+          expect.any(Error)
+        );
+
+        const ipcErrors = mockMessageSender.send.mock.calls
+          .map(([message]) => message as { type: string; message?: string })
+          .filter((message) => message.type === 'error');
+        expect(ipcErrors).toHaveLength(1);
+        expect(ipcErrors[0].message).toContain(
+          'Critical initialization error: Failed to connect DAP client: nothing accepted a connection on 127.0.0.1:12345 within 12.5s'
+        );
+        expect(workerExitSpy).toHaveBeenCalledWith(1);
+      } finally {
+        shutdownSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('logs one terminal error line before teardown when the spawned adapter exits before listening (issue #1145)', async () => {
+      vi.useFakeTimers();
+
+      const adapterProcess = Object.assign(new EventEmitter(), {
+        pid: 4321,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        killed: false,
+        kill: vi.fn(),
+        unref: vi.fn()
+      }) as unknown as ChildProcess;
+      vi.mocked(dependencies.processSpawner.spawn).mockReturnValue(adapterProcess);
+      vi.mocked(dependencies.dapClientFactory.create).mockReturnValue(mockDapClient);
+      mockDapClient.connect.mockRejectedValue(
+        Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5678'), { code: 'ECONNREFUSED' })
+      );
+
+      let errorsLoggedBeforeShutdown = -1;
+      const shutdownSpy = vi
+        .spyOn(worker as unknown as { shutdown: () => Promise<void> }, 'shutdown')
+        .mockImplementation(async () => {
+          if (errorsLoggedBeforeShutdown === -1) {
+            errorsLoggedBeforeShutdown = (mockLogger.error as Mock).mock.calls.length;
+          }
+          (worker as unknown as { adapterProcess: unknown }).adapterProcess = null;
+        });
+
+      const payload: ProxyInitPayload = {
+        cmd: 'init',
+        sessionId: 'adapter-exit-1145',
+        scriptPath: '/path/to/script.py',
+        adapterHost: '127.0.0.1',
+        adapterPort: 5678,
+        logDir: '/logs',
+        executablePath: 'python',
+        adapterCommand: { command: 'python', args: ['-m', 'debugpy.adapter'] }
+      };
+
+      try {
+        const initPromise = worker.handleCommand(payload);
+        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(200);
+        await Promise.resolve();
+
+        (adapterProcess as unknown as { exitCode: number }).exitCode = 1;
+        adapterProcess.emit('exit', 1, null);
+        await initPromise;
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
+        expect(errorsLoggedBeforeShutdown).toBe(1);
+        expect(mockLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining('the adapter process exited (code 1) before it started listening on 127.0.0.1:5678'),
+          expect.any(Error)
+        );
+      } finally {
+        shutdownSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it('logs one terminal error line before teardown when a spawned adapter never listens (issue #1145)', async () => {
+      vi.useFakeTimers();
+
+      vi.mocked(dependencies.dapClientFactory.create).mockReturnValue(mockDapClient);
+      mockDapClient.connect.mockRejectedValue(
+        Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5678'), { code: 'ECONNREFUSED' })
+      );
+
+      let errorsLoggedBeforeShutdown = -1;
+      const shutdownSpy = vi
+        .spyOn(worker as unknown as { shutdown: () => Promise<void> }, 'shutdown')
+        .mockImplementation(async () => {
+          if (errorsLoggedBeforeShutdown === -1) {
+            errorsLoggedBeforeShutdown = (mockLogger.error as Mock).mock.calls.length;
+          }
+          (worker as unknown as { adapterProcess: unknown }).adapterProcess = null;
+        });
+
+      const payload: ProxyInitPayload = {
+        cmd: 'init',
+        sessionId: 'spawn-exhausted-1145',
+        scriptPath: '/path/to/script.py',
+        adapterHost: '127.0.0.1',
+        adapterPort: 5678,
+        logDir: '/logs',
+        executablePath: 'python',
+        initializationTimeoutMs: 1000, // 1.5s connect budget (1000 + 500 tie)
+        adapterCommand: { command: 'python', args: ['-m', 'debugpy.adapter'] }
+      };
+
+      try {
+        const initPromise = worker.handleCommand(payload);
+        await vi.advanceTimersByTimeAsync(500);
+        for (let i = 0; i < 6; i++) {
+          await vi.advanceTimersByTimeAsync(200);
+          await Promise.resolve();
+        }
+        await initPromise;
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(mockLogger.warn).not.toHaveBeenCalled();
+        expect(mockLogger.error).toHaveBeenCalledTimes(1);
+        expect(errorsLoggedBeforeShutdown).toBe(1);
+        expect(mockLogger.error).toHaveBeenCalledWith(
+          expect.stringMatching(
+            /nothing accepted a connection on 127\.0\.0\.1:5678 within 1\.5s \(1\.5s elapsed, 6 attempts; last error: connect ECONNREFUSED 127\.0\.0\.1:5678\).*adapter PID=\d+/
+          ),
+          expect.any(Error)
+        );
+      } finally {
+        shutdownSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
     it('should handle DAP command errors', async () => {
       // Setup connected state
       const initPayload: ProxyInitPayload = {

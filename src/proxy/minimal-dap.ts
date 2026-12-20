@@ -24,7 +24,8 @@ import {
 } from '@debugmcp/shared';
 import { ChildSessionManager, type ChildSessionOptions } from './child-session-manager.js';
 import { sendSetBreakpointsStamping } from './breakpoint-condition-errors.js';
-import type { IDapClient } from './dap-proxy-interfaces.js';
+import { ERR_DAP_SELF_CONNECT, type IDapClient } from './dap-proxy-interfaces.js';
+export { ERR_DAP_SELF_CONNECT };
 import { markChildMirrorUnanswered, markChildOrigin, markChildSourced } from '../utils/child-origin-events.js';
 import { getErrorMessage } from '../errors/debug-errors.js';
 import { DapFrameDecoder, encodeDapMessage } from './dap-framing.js';
@@ -511,7 +512,11 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
             socket.localAddress !== undefined && socket.localAddress === socket.remoteAddress) {
           connectionRejected = true;
           this.socket = null;
-          reject(new Error(`DAP client connected to itself at ${this.host}:${this.port}`));
+          const selfConnectError: NodeJS.ErrnoException = new Error(
+            `DAP client connected to itself at ${this.host}:${this.port}`
+          );
+          selfConnectError.code = ERR_DAP_SELF_CONNECT;
+          reject(selfConnectError);
           // A normal close can leave the adapter's port in TIME_WAIT on Linux.
           // Reset this self-connection so the adapter can bind immediately.
           socket.resetAndDestroy();
@@ -529,7 +534,12 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       });
       
       socket.on('error', (err) => {
-        logger.error('[MinimalDapClient] Socket error:', err);
+        // Before `connected` flips true in the createConnection callback, the
+        // failure is returned via `reject(err)` so the caller owns logging
+        // without duplicating diagnostics or writing a pre-listen error+stack (#1145).
+        if (connected) {
+          logger.error('[MinimalDapClient] Socket error:', err);
+        }
 
         // After shutdown, all listeners are stripped — emitting 'error' would
         // crash the child process with an uncaught exception. Bail out early.
