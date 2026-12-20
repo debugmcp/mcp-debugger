@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Server } from '@modelcontextprotocol/server';
 import type { AdapterMetadata, IAdapterFactory, IAdapterRegistry } from '@debugmcp/shared';
 import { DebugMcpServer } from '../../../../src/server.js';
+import { AdapterLoader } from '../../../../src/adapters/adapter-loader.js';
 import { SessionManager } from '../../../../src/session/session-manager.js';
 import { createProductionDependencies } from '../../../../src/container/dependencies.js';
 import { diagnose, type DiagnoseDeps } from '../../../../src/cli/commands/doctor/diagnose.js';
@@ -163,5 +164,68 @@ describe('doctor / list_supported_languages availability parity (issue #435)', (
     expect((serverModes.get('java') as { attach: { supported: boolean } }).attach.supported).toBe(true); // metadata attach won
     expect((serverModes.get('ruby') as { launch: { available: boolean } }).launch.available).toBe(true); // fail-open
     expect((serverModes.get('go') as { launch: { available: boolean } }).launch.available).toBe(false);
+  });
+
+  it('preserves modes.attach.by parity for disabled and uninstalled adapters from the known-adapters list (issue #1133)', async () => {
+    vi.stubEnv('DEBUG_MCP_DISABLE_LANGUAGES', 'cpp');
+
+    // Use the real AdapterLoader known-adapters list (cpp installed + disabled;
+    // every other adapter uninstalled) so no factory is loaded and both callers
+    // must forward the manifest's static attachBy declaration to the shared probe.
+    const loader = new AdapterLoader(undefined, undefined, {
+      isInstalled: async (packageName) => packageName === '@debugmcp/adapter-cpp'
+    });
+    const knownEntries = await loader.listAvailableAdapters();
+
+    const makeKnownRegistry = (): IAdapterRegistry => {
+      const installed = knownEntries.filter((e) => e.installed).map((e) => e.name);
+      const registry = createMockAdapterRegistry();
+      vi.mocked(registry.listLanguages).mockResolvedValue(installed);
+      vi.mocked(registry.getSupportedLanguages).mockReturnValue(installed);
+      vi.mocked(registry.listAvailableAdapters).mockResolvedValue(knownEntries);
+      vi.mocked(registry.getFactory).mockRejectedValue(new Error('must not load disabled/uninstalled factory'));
+      registry.getFactoryResult = vi.fn().mockRejectedValue(new Error('must not load disabled/uninstalled factory'));
+      vi.mocked(registry.isLanguageSupported).mockReturnValue(true);
+      return registry;
+    };
+
+    const mockSessionManager = createMockSessionManager(makeKnownRegistry());
+    vi.mocked(SessionManager).mockImplementation(function () {
+      return mockSessionManager as never;
+    });
+
+    createDebugServerWithFacade();
+    const { callToolHandler } = getToolHandlers(mockServer);
+    const serverResult = await callToolHandler({
+      method: 'tools/call',
+      params: { name: 'list_supported_languages', arguments: {} }
+    });
+    const serverPayload = JSON.parse(serverResult.content[0].text);
+    const serverModes = new Map<string, { attach: { by?: string[] } }>(
+      serverPayload.available.map((a: { language: string; modes: { attach: { by?: string[] } } }) => [a.language, a.modes])
+    );
+
+    const fileSystem = createMockFileSystem();
+    vi.mocked(fileSystem.readFile).mockRejectedValue(new Error('ENOENT'));
+    vi.mocked(fileSystem.stat).mockRejectedValue(new Error('ENOENT'));
+    vi.mocked(fileSystem.readdir).mockRejectedValue(new Error('ENOENT'));
+    const report = await diagnose([], {
+      registry: makeKnownRegistry(),
+      environment: createMockEnvironment(),
+      fileSystem,
+      env: { DEBUG_MCP_DISABLE_LANGUAGES: 'cpp' },
+      platform: 'linux',
+      timeoutMs: 5000,
+      version: '0.0.0-test'
+    });
+    const doctorModes = new Map(report.languages.map((l) => [l.language, l.modes]));
+
+    // Disabled cpp and uninstalled dotnet both declare processId attach in the known list
+    expect(serverModes.get('cpp')?.attach.by).toEqual(['processId']);
+    expect(doctorModes.get('cpp')).toEqual(serverModes.get('cpp'));
+    expect(serverModes.get('dotnet')?.attach.by).toEqual(['processId']);
+    for (const [language, modes] of serverModes) {
+      expect(doctorModes.get(language), `modes for ${language}`).toEqual(modes);
+    }
   });
 });

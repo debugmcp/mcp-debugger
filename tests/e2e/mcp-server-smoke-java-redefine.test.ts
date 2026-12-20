@@ -16,7 +16,8 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import path from 'path';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { execSync, spawn, ChildProcess } from 'child_process';
+import { execSync, ChildProcess } from 'child_process';
+import { JDWP_PORT, stopJvm, useJvmStartup } from '../test-utils/helpers/java-startup.js';
 import fs from 'fs';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
@@ -62,6 +63,11 @@ async function waitForPausedState(
   return null;
 }
 
+const startJvm = useJvmStartup();
+
+// Allow for JDK checks, compilation, target and bridge startup, then recompilation and two pause polls.
+const TEST_TIMEOUT_MS = 150_000;
+
 describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
   let mcpClient: Client | null = null;
   let transport: StdioClientTransport | null = null;
@@ -93,7 +99,8 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
     }
     if (mcpClient) await mcpClient.close();
     if (transport) await transport.close();
-    if (jvmProcess && !jvmProcess.killed) jvmProcess.kill('SIGKILL');
+    await stopJvm(jvmProcess);
+    jvmProcess = null;
   });
 
   afterEach(async () => {
@@ -101,10 +108,8 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
       try { await callToolSafely(mcpClient, 'close_debug_session', { sessionId }); } catch { /* */ }
       sessionId = null;
     }
-    if (jvmProcess && !jvmProcess.killed) {
-      jvmProcess.kill('SIGKILL');
-      jvmProcess = null;
-    }
+    await stopJvm(jvmProcess);
+    jvmProcess = null;
   });
 
   it('should hot-swap a class and observe changed behavior via redefine_classes', async () => {
@@ -129,36 +134,13 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
       const jdwpPort = await getFreePort();
       console.log(`[Redefine] Using JDWP port: ${jdwpPort}`);
 
-      jvmProcess = spawn('java', [
+      const { child, ready } = startJvm([
         `-agentlib:jdwp=transport=dt_socket,server=y,address=${jdwpPort},suspend=y`,
         '-cp', testJavaDir,
         'RedefineTarget'
-      ], {
-        cwd: testJavaDir,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-
-      // Wait for JDWP ready
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Timeout waiting for JDWP agent')), 15000);
-        let outputData = '';
-        let resolved = false;
-
-        const checkOutput = (chunk: Buffer) => {
-          if (resolved) return;
-          outputData += chunk.toString();
-          if (outputData.includes('Listening for transport')) {
-            resolved = true;
-            clearTimeout(timeout);
-            resolve();
-          }
-        };
-
-        jvmProcess!.stdout!.on('data', checkOutput);
-        jvmProcess!.stderr!.on('data', checkOutput);
-        jvmProcess!.on('error', (err) => { if (!resolved) { clearTimeout(timeout); reject(err); } });
-        jvmProcess!.on('exit', (code) => { if (!resolved) { clearTimeout(timeout); reject(new Error(`JVM exited ${code}`)); } });
-      });
+      ], JDWP_PORT, { cwd: testJavaDir });
+      jvmProcess = child;
+      await ready;
 
       console.log('[Redefine] JVM is waiting for debugger');
 
@@ -271,6 +253,8 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
       console.log('[Redefine] TEST PASSED — hot-reload changed getValue() from 42 to 99');
 
     } finally {
+      await stopJvm(jvmProcess);
+      jvmProcess = null;
       // Cleanup compiled classes
       for (const cls of ['RedefineTarget.class']) {
         try {
@@ -278,13 +262,8 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
           if (fs.existsSync(f)) fs.unlinkSync(f);
         } catch { /* ignore */ }
       }
-
-      if (jvmProcess && !jvmProcess.killed) {
-        jvmProcess.kill('SIGKILL');
-        jvmProcess = null;
-      }
     }
-  }, 90000);
+  }, TEST_TIMEOUT_MS);
 
   it('re-plants pre-existing breakpoints after redefine_classes (issue #370)', async () => {
     // Check JDK availability
@@ -307,36 +286,13 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
       const jdwpPort = await getFreePort();
       console.log(`[Redefine #370] Using JDWP port: ${jdwpPort}`);
 
-      jvmProcess = spawn('java', [
+      const { child, ready } = startJvm([
         `-agentlib:jdwp=transport=dt_socket,server=y,address=${jdwpPort},suspend=y`,
         '-cp', testJavaDir,
         'RedefineTarget'
-      ], {
-        cwd: testJavaDir,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-
-      // Wait for JDWP ready
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Timeout waiting for JDWP agent')), 15000);
-        let outputData = '';
-        let resolved = false;
-
-        const checkOutput = (chunk: Buffer) => {
-          if (resolved) return;
-          outputData += chunk.toString();
-          if (outputData.includes('Listening for transport')) {
-            resolved = true;
-            clearTimeout(timeout);
-            resolve();
-          }
-        };
-
-        jvmProcess!.stdout!.on('data', checkOutput);
-        jvmProcess!.stderr!.on('data', checkOutput);
-        jvmProcess!.on('error', (err) => { if (!resolved) { clearTimeout(timeout); reject(err); } });
-        jvmProcess!.on('exit', (code) => { if (!resolved) { clearTimeout(timeout); reject(new Error(`JVM exited ${code}`)); } });
-      });
+      ], JDWP_PORT, { cwd: testJavaDir });
+      jvmProcess = child;
+      await ready;
 
       // 1. Create session
       const createResult = parseSdkToolResult(await mcpClient!.callTool({
@@ -442,6 +398,8 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
       console.log('[Redefine #370] TEST PASSED — breakpoints survived redefine_classes');
 
     } finally {
+      await stopJvm(jvmProcess);
+      jvmProcess = null;
       // Cleanup compiled classes
       for (const cls of ['RedefineTarget.class']) {
         try {
@@ -449,11 +407,6 @@ describe('Java Hot-Reload (redefine_classes) Smoke Test @requires-java', () => {
           if (fs.existsSync(f)) fs.unlinkSync(f);
         } catch { /* ignore */ }
       }
-
-      if (jvmProcess && !jvmProcess.killed) {
-        jvmProcess.kill('SIGKILL');
-        jvmProcess = null;
-      }
     }
-  }, 90000);
+  }, TEST_TIMEOUT_MS);
 });

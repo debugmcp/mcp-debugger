@@ -27,7 +27,8 @@ import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import path from 'path';
 import net from 'net';
 import { fileURLToPath } from 'url';
-import { execSync, spawn, ChildProcess } from 'child_process';
+import { execSync, ChildProcess } from 'child_process';
+import { JDWP_PORT, stopJvm, useJvmStartup } from '../test-utils/helpers/java-startup.js';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
@@ -80,6 +81,11 @@ async function waitForPausedState(
   return null;
 }
 
+const startJvm = useJvmStartup();
+
+// Allow for JDK checks, compilation, target and bridge startup, then up to two pause polls.
+const TEST_TIMEOUT_MS = 120_000;
+
 describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
   let mcpClient: Client | null = null;
   let transport: StdioClientTransport | null = null;
@@ -125,9 +131,8 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       await transport.close();
     }
 
-    if (jvmProcess && !jvmProcess.killed) {
-      jvmProcess.kill('SIGKILL');
-    }
+    await stopJvm(jvmProcess);
+    jvmProcess = null;
 
     console.log('[Java Attach Test] Cleanup completed');
   });
@@ -142,10 +147,8 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       sessionId = null;
     }
 
-    if (jvmProcess && !jvmProcess.killed) {
-      jvmProcess.kill('SIGKILL');
-      jvmProcess = null;
-    }
+    await stopJvm(jvmProcess);
+    jvmProcess = null;
   });
 
   it('should attach to a running JVM and debug with verified stack and variables', async () => {
@@ -167,47 +170,13 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       console.log(`[Java Attach Test] Using JDWP port: ${jdwpPort}`);
 
       // Spawn JVM with JDWP agent (suspend=y pauses until debugger attaches)
-      jvmProcess = spawn('java', [
+      const { child, ready } = startJvm([
         `-agentlib:jdwp=transport=dt_socket,server=y,address=${jdwpPort},suspend=y`,
         '-cp', testClassDir,
         mainClass
-      ], {
-        cwd: testClassDir,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-
-      // Wait for "Listening for transport" on stdout or stderr
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Timeout waiting for JDWP agent')), 15000);
-        let outputData = '';
-        let resolved = false;
-
-        const checkOutput = (chunk: Buffer, stream: string) => {
-          if (resolved) return;
-          outputData += chunk.toString();
-          console.log(`[Java Attach Test] JVM ${stream}:`, chunk.toString().trim());
-          if (outputData.includes('Listening for transport')) {
-            resolved = true;
-            clearTimeout(timeout);
-            resolve();
-          }
-        };
-
-        jvmProcess!.stdout!.on('data', (chunk: Buffer) => checkOutput(chunk, 'stdout'));
-        jvmProcess!.stderr!.on('data', (chunk: Buffer) => checkOutput(chunk, 'stderr'));
-
-        jvmProcess!.on('error', (err) => {
-          if (resolved) return;
-          clearTimeout(timeout);
-          reject(err);
-        });
-
-        jvmProcess!.on('exit', (code) => {
-          if (resolved) return;
-          clearTimeout(timeout);
-          reject(new Error(`JVM exited with code ${code} before JDWP was ready`));
-        });
-      });
+      ], JDWP_PORT, { cwd: testClassDir });
+      jvmProcess = child;
+      await ready;
 
       console.log('[Java Attach Test] JVM is waiting for debugger');
 
@@ -329,12 +298,10 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
 
     } finally {
       // Kill JVM if still running
-      if (jvmProcess && !jvmProcess.killed) {
-        jvmProcess.kill('SIGKILL');
-        jvmProcess = null;
-      }
+      await stopJvm(jvmProcess);
+      jvmProcess = null;
     }
-  }, 60000);
+  }, TEST_TIMEOUT_MS);
 
   it('should hit a breakpoint added while paused after attach', async () => {
     // Skip if java/javac not available
@@ -353,36 +320,13 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       const jdwpPort = await getFreePort();
       console.log(`[Attach BP-While-Paused] Using JDWP port: ${jdwpPort}`);
 
-      jvmProcess = spawn('java', [
+      const { child, ready } = startJvm([
         `-agentlib:jdwp=transport=dt_socket,server=y,address=${jdwpPort},suspend=y`,
         '-cp', testClassDir,
         mainClass
-      ], {
-        cwd: testClassDir,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-
-      // Wait for JDWP agent to be ready
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Timeout waiting for JDWP agent')), 15000);
-        let outputData = '';
-        let resolved = false;
-
-        const checkOutput = (chunk: Buffer) => {
-          if (resolved) return;
-          outputData += chunk.toString();
-          if (outputData.includes('Listening for transport')) {
-            resolved = true;
-            clearTimeout(timeout);
-            resolve();
-          }
-        };
-
-        jvmProcess!.stdout!.on('data', checkOutput);
-        jvmProcess!.stderr!.on('data', checkOutput);
-        jvmProcess!.on('error', (err) => { if (!resolved) { clearTimeout(timeout); reject(err); } });
-        jvmProcess!.on('exit', (code) => { if (!resolved) { clearTimeout(timeout); reject(new Error(`JVM exited ${code}`)); } });
-      });
+      ], JDWP_PORT, { cwd: testClassDir });
+      jvmProcess = child;
+      await ready;
 
       // 1. Create session
       const createResult = await mcpClient!.callTool({
@@ -486,12 +430,10 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       console.log('[Attach BP-While-Paused] TEST PASSED — breakpoint added while paused was hit');
 
     } finally {
-      if (jvmProcess && !jvmProcess.killed) {
-        jvmProcess.kill('SIGKILL');
-        jvmProcess = null;
-      }
+      await stopJvm(jvmProcess);
+      jvmProcess = null;
     }
-  }, 60000);
+  }, TEST_TIMEOUT_MS);
 
   it('pause_execution after attach reports a thread with usable frames (issue #352)', async () => {
     // Skip if java/javac not available
@@ -510,36 +452,13 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
       const jdwpPort = await getFreePort();
       console.log(`[Attach Pause #352] Using JDWP port: ${jdwpPort}`);
 
-      jvmProcess = spawn('java', [
+      const { child, ready } = startJvm([
         `-agentlib:jdwp=transport=dt_socket,server=y,address=${jdwpPort},suspend=n`,
         '-cp', testClassDir,
         mainClass
-      ], {
-        cwd: testClassDir,
-        stdio: ['ignore', 'pipe', 'pipe']
-      });
-
-      // Wait for JDWP agent to be ready
-      await new Promise<void>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error('Timeout waiting for JDWP agent')), 15000);
-        let outputData = '';
-        let resolved = false;
-
-        const checkOutput = (chunk: Buffer) => {
-          if (resolved) return;
-          outputData += chunk.toString();
-          if (outputData.includes('Listening for transport')) {
-            resolved = true;
-            clearTimeout(timeout);
-            resolve();
-          }
-        };
-
-        jvmProcess!.stdout!.on('data', checkOutput);
-        jvmProcess!.stderr!.on('data', checkOutput);
-        jvmProcess!.on('error', (err) => { if (!resolved) { clearTimeout(timeout); reject(err); } });
-        jvmProcess!.on('exit', (code) => { if (!resolved) { clearTimeout(timeout); reject(new Error(`JVM exited ${code}`)); } });
-      });
+      ], JDWP_PORT, { cwd: testClassDir });
+      jvmProcess = child;
+      await ready;
 
       // 1. Create session and attach to the RUNNING (not suspended) JVM
       const createResponse = parseSdkToolResult(await mcpClient!.callTool({
@@ -580,10 +499,8 @@ describe('MCP Server Java Attach-Mode Smoke Test @requires-java', () => {
 
       console.log('[Attach Pause #352] TEST PASSED — pause after attach reported a usable thread');
     } finally {
-      if (jvmProcess && !jvmProcess.killed) {
-        jvmProcess.kill('SIGKILL');
-        jvmProcess = null;
-      }
+      await stopJvm(jvmProcess);
+      jvmProcess = null;
     }
-  }, 60000);
+  }, TEST_TIMEOUT_MS);
 });
