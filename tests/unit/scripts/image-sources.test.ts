@@ -70,24 +70,33 @@ describe('Pebble Go build information', () => {
       };
       const body = (s: string) => Readable.from([Buffer.from(s)]);
       const get = async (url: string) => {
-        if (url.startsWith('https://codeload.')) return url.endsWith(sha) ? body('source') : null;
-        if (url.includes('archive.ubuntu.com')) return null;
-        if (url.includes('getPublishedSources')) {
-          const name = new URL(url).searchParams.get('source_name')!;
+        const { hostname, pathname, searchParams } = new URL(url);
+        if (hostname === 'codeload.github.com') {
+          return pathname === '/canonical/pebble/tar.gz/' + sha ? body('source') : null;
+        }
+        if (hostname === 'archive.ubuntu.com') return null;
+        const op = searchParams.get('ws.op');
+        if (hostname === 'api.launchpad.net' && pathname === '/1.0/ubuntu/+archive/primary' && op === 'getPublishedSources') {
+          const name = searchParams.get('source_name')!;
           const version = name === 'foo' ? '1' : '2';
           return body(JSON.stringify({ entries: scenario === 'missing package' && name === 'extra' ? [] : [{
             source_package_name: name, source_package_version: scenario === 'wrong version' ? '9' : version,
             self_link: 'https://api.launchpad.net/' + name
           }] }));
         }
-        const name = url.includes('foo') ? 'foo' : 'extra';
-        const v = name === 'foo' ? '1' : '2';
-        const base = 'https://launchpad.net/' + name;
-        if (url.includes('sourceFileUrls')) return body(JSON.stringify([base + '_' + v + '.dsc', base + '.tar']));
-        if (url.endsWith('.dsc')) return body('Source: ' + name + '\nVersion: ' + v +
-          '\nChecksums-Sha256:\n ' + createHash('sha256').update('abc').digest('hex') +
-          ' 3 ' + name + '.tar\nFiles:\n ' + 'a'.repeat(32) + ' 3 ' + name + '.tar\n');
-        return body(scenario === 'bad payload' ? 'abd' : 'abc');
+        for (const [name, version] of Object.entries({ foo: '1', extra: '2' })) {
+          const dsc = '/' + name + '_' + version + '.dsc';
+          const tar = '/' + name + '.tar';
+          if (hostname === 'api.launchpad.net' && pathname === '/' + name && op === 'sourceFileUrls') {
+            return body(JSON.stringify(['https://launchpad.net' + dsc, 'https://launchpad.net' + tar]));
+          }
+          if (hostname !== 'launchpad.net') continue;
+          if (pathname === dsc) return body('Source: ' + name + '\nVersion: ' + version +
+            '\nChecksums-Sha256:\n ' + createHash('sha256').update('abc').digest('hex') +
+            ' 3 ' + name + '.tar\nFiles:\n ' + 'a'.repeat(32) + ' 3 ' + name + '.tar\n');
+          if (pathname === tar) return body(scenario === 'bad payload' ? 'abd' : 'abc');
+        }
+        throw Error('Unexpected source URL: ' + url);
       };
       try {
         const run = sources.main('repo@sha256:' + 'f'.repeat(64), out, { docker, get });
@@ -335,9 +344,14 @@ describe('image sources', () => {
     const dir = await mkdtemp(join(tmpdir(), 'image-sources-'));
     try {
       await sources.collect('foo=1', dir, async url => {
-        if (url.endsWith('.dsc')) return Readable.from([Buffer.from(descriptor(
-          url.includes('/main/') ? ['stale.tar', 'missing'] : ['foo.tar']))]);
-        return url.endsWith('missing') ? null : Readable.from([Buffer.from('abc')]);
+        const { hostname, pathname } = new URL(url);
+        if (hostname !== 'archive.ubuntu.com') throw Error('Unexpected mirror: ' + hostname);
+        const main = '/ubuntu/pool/main/f/foo/';
+        const universe = '/ubuntu/pool/universe/f/foo/';
+        if (pathname === main + 'foo_1.dsc') return Readable.from([Buffer.from(descriptor(['stale.tar', 'missing']))]);
+        if (pathname === universe + 'foo_1.dsc') return Readable.from([Buffer.from(descriptor(['foo.tar']))]);
+        if (pathname === main + 'stale.tar' || pathname === universe + 'foo.tar') return Readable.from([Buffer.from('abc')]);
+        return null;
       });
       expect((await readdir(join(dir, 'foo_1'))).sort()).toEqual(['foo.tar', 'foo_1.dsc']);
     } finally {
@@ -360,11 +374,11 @@ describe('image sources', () => {
         let calls = 0;
         await expect(sources.collect('foo=1', dir, async url => {
           if (++calls > 110) throw Error('loop');
-          return url.includes('archive.ubuntu') ? null :
+          return new URL(url).hostname === 'archive.ubuntu.com' ? null :
             Readable.from([Buffer.from(JSON.stringify({ entries: [], next_collection_link: next }))]);
         })).rejects.toThrow(pattern);
       }
-      await expect(sources.collect('foo=1', dir, async url => url.includes('archive.ubuntu') ? null :
+      await expect(sources.collect('foo=1', dir, async url => new URL(url).hostname === 'archive.ubuntu.com' ? null :
         Readable.from([Buffer.alloc(5 << 20)]))).rejects.toThrow(/JSON size/);
     } finally {
       await rm(dir, { recursive: true, force: true });
@@ -376,7 +390,14 @@ describe('image sources', () => {
     const env = { REPO: 'owner/repo', VERSION: '1.2.3', DIGEST: 'a' };
     const check = (status: number, config: unknown, current = 'a') => sources.checkPublication(env,
       (...args) => args.includes('owner/repo:1.2.3') ? 'Digest: ' + current : JSON.stringify(config),
-      async url => url.includes('auth.docker.io') ? Response.json({ token: 'test' }) : new Response(null, { status }));
+      async url => {
+        const { hostname, pathname } = new URL(url);
+        if (hostname === 'auth.docker.io' && pathname === '/token') return Response.json({ token: 'test' });
+        if (hostname === 'registry-1.docker.io' && pathname === '/v2/owner/repo/manifests/1.2.3-sources') {
+          return new Response(null, { status });
+        }
+        throw Error('Unexpected registry URL: ' + url);
+      });
     expect(await check(200, image)).toBe('skip');
     expect(await check(200, { 'linux/amd64': image })).toBe('skip');
     expect(await check(404, null)).toBe('push');
