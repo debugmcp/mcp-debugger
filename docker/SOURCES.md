@@ -1,7 +1,7 @@
 # Docker system package sources
 
-Each Docker release after 0.27.2 has a matching `<version>-sources`
-tag on Docker Hub. 0.27.2 and earlier releases get source tags as we backfill them.
+Docker releases built from `main` after 0.27.2 have a matching `<version>-sources`
+tag on Docker Hub. Other releases, 0.27.2 included, get one when we backfill it.
 Use the full version, including any prerelease suffix. The companion includes
 Ubuntu sources for all runtime platforms, Pebble with its Go dependencies,
 and a `manifest.json` listing runtime digests, versions, URLs and SHA-256 hashes.
