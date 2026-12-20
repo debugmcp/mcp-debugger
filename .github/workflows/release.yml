@@ -130,6 +130,9 @@ jobs:
       run: pnpm run test:ci-no-python
 
   docker-publish:
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      version: ${{ steps.meta.outputs.version }}
     name: Build and Push Docker Image
     needs: build-and-test
     runs-on: ubuntu-latest
@@ -178,6 +181,7 @@ jobs:
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
       with:
         images: debugmcp/mcp-debugger
+        flavor: latest=false
         tags: |
           type=ref,event=tag
           type=semver,pattern={{version}}
@@ -209,6 +213,19 @@ jobs:
         subject-name: index.docker.io/debugmcp/mcp-debugger
         subject-digest: ${{ steps.build.outputs.digest }}
         push-to-registry: true
+
+  image-sources:
+    needs: docker-publish
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/image-sources.yml
+    with:
+      version: ${{ needs.docker-publish.outputs.version }}
+      digest: ${{ needs.docker-publish.outputs.digest }}
+    secrets:
+      DOCKER_USERNAME: ${{ secrets.DOCKER_USERNAME }}
+      DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
 
   pypi-publish:
     name: Publish Python Launcher to PyPI
@@ -634,7 +651,7 @@ jobs:
   create-release:
     name: Create GitHub Release
     # build-and-test is listed for its prerelease output (needs.*.outputs reach direct dependents only).
-    needs: [build-and-test, docker-publish, pypi-publish, npm-publish, provenance]
+    needs: [build-and-test, docker-publish, image-sources, pypi-publish, npm-publish, provenance]
     runs-on: ubuntu-latest
     permissions:
       contents: write  # Grant permission to create releases
@@ -717,6 +734,8 @@ jobs:
         **Docker:**
         ```bash
         docker pull debugmcp/mcp-debugger:${{ steps.changelog.outputs.VERSION }}
+        # Ubuntu and Pebble sources
+        docker pull debugmcp/mcp-debugger:${{ steps.changelog.outputs.VERSION }}-sources
         ```
         
         **npm (global install):**

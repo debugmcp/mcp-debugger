@@ -1,0 +1,87 @@
+name: Publish image sources
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Full Docker version without v
+        required: true
+        type: string
+      overwrite:
+        description: Replace the existing sources tag
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      digest:
+        required: true
+        type: string
+      overwrite:
+        type: boolean
+        default: false
+    secrets:
+      DOCKER_USERNAME:
+        required: true
+      DOCKER_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-sources-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      REPO: debugmcp/mcp-debugger
+      VERSION: ${{ inputs.version }}
+      EXPECTED: ${{ inputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Resolve published index and collect both platforms
+        run: |
+          node scripts/check-release-ref.mjs "refs/tags/v$VERSION" tag
+          digest=$(docker buildx imagetools inspect "$REPO:$VERSION" | awk '/^Digest:/ {print $2}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && ( -z "$EXPECTED" || "$EXPECTED" == "$digest" ) ]]
+          node scripts/image-sources.mjs "$REPO@$digest" "$RUNNER_TEMP/sources"
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+      # One data-only layer contains the union. No platform-specific code runs.
+      - name: Build companion
+        run: |
+          docker build -f docker/Dockerfile.sources -t "$REPO:$VERSION-sources" \
+            --label "io.debugmcp.runtime.digest=$DIGEST" \
+            --label "io.debugmcp.runtime.version=$VERSION" "$RUNNER_TEMP/sources"
+      - name: Publish only the companion tag
+        env:
+          OVERWRITE: ${{ inputs.overwrite }}
+        run: |
+          current=$(docker buildx imagetools inspect "$REPO:$VERSION" | awk '/^Digest:/ {print $2}')
+          [[ "$current" == "$DIGEST" ]]
+          if [[ "$OVERWRITE" != true ]]; then
+            token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$REPO:pull" | jq -er .token)
+            status=$(curl -sS -o /dev/null -w '%{http_code}' -I \
+              -H "Authorization: Bearer $token" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://registry-1.docker.io/v2/$REPO/manifests/$VERSION-sources")
+            if [[ "$status" != 404 ]]; then
+              echo "::error::Refusing to publish $VERSION-sources (registry HTTP $status)"
+              exit 1
+            fi
+          fi
+          docker push "$REPO:$VERSION-sources"

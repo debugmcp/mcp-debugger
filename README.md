@@ -188,6 +188,24 @@ pi older than 0.99 has no built-in MCP support; the extension then does nothing,
 docker run -i --rm -v $(pwd):/workspace debugmcp/mcp-debugger:latest
 ```
 
+#### Docker system package sources
+
+For a release such as `debugmcp/mcp-debugger:1.2.3`, use the matching
+`debugmcp/mcp-debugger:1.2.3-sources` tag on Docker Hub. Replace `1.2.3` below
+with the full release version. The companion contains Ubuntu package sources
+for both Linux architectures, Pebble with its Go dependencies, and a
+`manifest.json` listing the runtime digests, versions, URLs and SHA-256 hashes.
+
+```sh
+version=1.2.3
+id=$(docker create --platform linux/amd64 "debugmcp/mcp-debugger:${version}-sources" /unused)
+docker cp "$id:/sources" ./image-sources
+docker rm "$id"
+```
+
+The runtime image includes package license texts in
+`/usr/share/doc/*/copyright` and `/usr/share/common-licenses`.
+
 > The Docker image debugs **Python, JavaScript, Java, Rust, C/C++, COBOL, and Dart** natively (toolchains — GnuCOBOL and the Dart SDK included — plus a shared vendored CodeLLDB), plus the mock adapter. Flutter is host-only: the image carries no Flutter SDK. **Ruby is attach-only** in the image (the adapter ships without a Ruby runtime — attach to any `rdbg --open` process, local or remote). Only **Go and .NET** are disabled in the container — run those via npm/npx next to your local toolchain. Host-built Rust/C++ binaries debugged in the container get an auto-derived source map back to `/workspace`. `list_supported_languages` reports per-mode availability (`modes.launch` / `modes.attach`) with reasons. See [Docker support](./docs/docker-support.md).
 
 ### Using npm

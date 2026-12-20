@@ -21,7 +21,8 @@ export const RELEASE_TAG_REF =
  * @returns {string | null}
  */
 export function parseReleaseRef(ref, refType) {
-  if (refType !== 'tag' || typeof ref !== 'string') return null;
+  // Reserve the Docker companion namespace even for prerelease builds.
+  if (refType !== 'tag' || typeof ref !== 'string' || ref.endsWith('-sources')) return null;
   const match = RELEASE_TAG_REF.exec(ref);
   return match ? match[1] : null;
 }
