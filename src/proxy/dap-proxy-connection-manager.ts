@@ -60,6 +60,45 @@ function isNothingListeningYet(err: unknown): boolean {
 }
 
 /**
+ * Describe a failed connect attempt for logs and thrown summaries (#1145).
+ * Dual-stack hostnames (`localhost`) fail in Node with an `AggregateError`
+ * whose `.message` is `""` while `.code` is `'ECONNREFUSED'` and the
+ * per-address errors live in `.errors`.
+ */
+function describeConnectError(err: unknown): string {
+  const rawCode = (err as { code?: unknown } | null)?.code;
+  const code = typeof rawCode === 'string' && rawCode.trim().length > 0 ? rawCode.trim() : undefined;
+
+  let text = err instanceof Error && err.message.trim().length > 0 ? err.message : '';
+  if (!text) {
+    const nested = (err as { errors?: unknown } | null)?.errors;
+    if (Array.isArray(nested)) {
+      const messages = Array.from(
+        new Set(
+          nested
+            .map((item) => (item instanceof Error && item.message.trim().length > 0 ? item.message.trim() : ''))
+            .filter((msg) => msg.length > 0)
+        )
+      );
+      text = messages.join(', ');
+    }
+  }
+  if (!text) {
+    if (code) {
+      text = code;
+    } else {
+      const fallback = String(err);
+      text = fallback.trim().length > 0 ? fallback : 'unknown connect error';
+    }
+  }
+
+  if (code && !text.includes(code)) {
+    text = `${text} (${code})`;
+  }
+  return text;
+}
+
+/**
  * Why the adapter process ended while the connect loop was waiting for it to
  * listen — the `reason` the worker aborts the loop's signal with (issue #963).
  */
@@ -230,7 +269,7 @@ export class DapConnectionManager {
         return client;
       } catch (err) {
         nothingListeningYet = isNothingListeningYet(err);
-        lastError = err instanceof Error ? err.message : String(err);
+        lastError = describeConnectError(err);
       }
 
       if (abort?.aborted) {

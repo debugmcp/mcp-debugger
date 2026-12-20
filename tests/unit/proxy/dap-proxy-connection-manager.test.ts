@@ -253,6 +253,106 @@ describe('DapConnectionManager', () => {
       expect(mockLogger.error).not.toHaveBeenCalled();
     });
 
+    it('describes a dual-stack localhost AggregateError across debug retries, the 5s warning and the thrown summary (issue #1145)', async () => {
+      const e1 = Object.assign(new Error('connect ECONNREFUSED ::1:5678'), {
+        code: 'ECONNREFUSED',
+        address: '::1',
+        port: 5678
+      });
+      const e2 = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5678'), {
+        code: 'ECONNREFUSED',
+        address: '127.0.0.1',
+        port: 5678
+      });
+      const dualStackRefused = Object.assign(new AggregateError([e1, e2], ''), {
+        code: 'ECONNREFUSED'
+      });
+      mockDapClient.connect.mockRejectedValue(dualStackRefused);
+
+      let thrown: Error | undefined;
+      const run = connectionManager.connectWithRetry('localhost', 5678).catch((err: Error) => {
+        thrown = err;
+      });
+
+      // (a) Before 5 s (500 ms + 22 × 200 ms = 4,900 ms): classified as nothing listening yet
+      await vi.advanceTimersByTimeAsync(500);
+      await waitForRetries(22);
+      expect(mockLogger.warn).not.toHaveBeenCalled();
+      expect(mockLogger.error).not.toHaveBeenCalled();
+      expect(mockLogger.debug).toHaveBeenCalledTimes(23);
+
+      // Exhaust the remaining 12.5 s window
+      await waitForRetries(39);
+      await run;
+
+      // (b) Debug retry line, 5 s warn line and thrown summary each name ECONNREFUSED
+      // and the per-address failures, and never render an empty failure string.
+      const debugLine = String(vi.mocked(mockLogger.debug).mock.calls[0][0]);
+      expect(debugLine).toContain('ECONNREFUSED');
+      expect(debugLine).toContain('::1:5678');
+      expect(debugLine).toContain('127.0.0.1:5678');
+      expect(debugLine).not.toContain('failed: .');
+      expect(debugLine).not.toContain('last error: )');
+
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      const warnLine = String(vi.mocked(mockLogger.warn).mock.calls[0][0]);
+      expect(warnLine).toContain('ECONNREFUSED');
+      expect(warnLine).toContain('::1:5678');
+      expect(warnLine).toContain('127.0.0.1:5678');
+      expect(warnLine).not.toContain('failed: .');
+      expect(warnLine).not.toContain('last error: )');
+
+      expect(thrown).toBeDefined();
+      expect(thrown!.message).toContain('ECONNREFUSED');
+      expect(thrown!.message).toContain('::1:5678');
+      expect(thrown!.message).toContain('127.0.0.1:5678');
+      expect(thrown!.message).not.toContain('failed: .');
+      expect(thrown!.message).not.toContain('last error: )');
+    });
+
+    it('de-duplicates nested AggregateError messages, includes missing codes, and never renders an empty connect error (issue #1145)', async () => {
+      const lastErrorFrom = async (err: unknown): Promise<string> => {
+        mockDapClient.connect.mockRejectedValueOnce(err);
+        const attempt = connectionManager.connectWithRetry('localhost', 5678, { budgetMs: 100 }).then(
+          () => '',
+          (failure: Error) => failure.message
+        );
+        await vi.advanceTimersByTimeAsync(100);
+        return attempt;
+      };
+
+      // Duplicate nested messages are de-duplicated
+      const dup = Object.assign(
+        new AggregateError(
+          [
+            makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678'),
+            makeErrno('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:5678')
+          ],
+          ''
+        ),
+        { code: 'ECONNREFUSED' }
+      );
+      expect(await lastErrorFrom(dup)).toContain('last error: connect ECONNREFUSED 127.0.0.1:5678)');
+
+      // Empty message and empty nested errors fall back to code
+      const codeOnly = Object.assign(new AggregateError([], ''), { code: 'ECONNREFUSED' });
+      expect(await lastErrorFrom(codeOnly)).toContain('last error: ECONNREFUSED)');
+
+      // Code not already present in the text is included
+      const codeMissingFromText = makeErrno(ERR_DAP_SELF_CONNECT, 'connected to itself at 127.0.0.1:5678');
+      const withCode = await lastErrorFrom(codeMissingFromText);
+      expect(withCode).toContain('connected to itself at 127.0.0.1:5678');
+      expect(withCode).toContain(ERR_DAP_SELF_CONNECT);
+
+      // (c) Error with a message (and no extra code) is described verbatim as before
+      expect(await lastErrorFrom(new Error('plain failure'))).toContain('last error: plain failure)');
+
+      // Never an empty string, even when an empty/whitespace string or message-less uncoded Error is thrown
+      expect(await lastErrorFrom('')).not.toMatch(/last error:\s*\)/);
+      expect(await lastErrorFrom('   ')).not.toMatch(/last error:\s*\)/);
+      expect(await lastErrorFrom(new Error(''))).not.toMatch(/last error:\s*\)/);
+    });
+
     it('states the real elapsed time when a single attempt outlives the window (issue #963)', async () => {
       // One connect that only settles after 21 s, as a dropped SYN does.
       mockDapClient.connect.mockImplementation(
