@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { Breakpoint, LogMessageVerdict } from '@debugmcp/shared';
-import { toInitialBreakpoint, toSourceBreakpoint } from '@debugmcp/shared';
+import { PythonAdapterPolicy, toInitialBreakpoint, toSourceBreakpoint } from '@debugmcp/shared';
 import {
   applyLogMessageVerdict,
   checkLogpoints,
@@ -71,7 +71,7 @@ describe('a verdict on a stored logpoint', () => {
 });
 
 describe('checking a set of records', () => {
-  const policy = (verdict: (m: string) => LogMessageVerdict | undefined) => ({ validateLogMessage: async (m: string) => verdict(m) });
+  const policy = (verdict: (m: string) => LogMessageVerdict | undefined) => ({ logpoints: { ...PythonAdapterPolicy.logpoints, validate: async (m: string) => verdict(m) } });
 
   it("keeps no verdict of a run that ended while the policy was asked: a record without one says so, one a newer run checked keeps that run's", async () => {
     const bp = record();
@@ -99,7 +99,7 @@ describe('checking a set of records', () => {
   });
 
   it('turns a policy that throws into "not checked", and a policy without a check into no verdict', async () => {
-    const failing = { validateLogMessage: () => { throw new Error('boom'); } };
+    const failing = { logpoints: { ...PythonAdapterPolicy.logpoints, validate: () => { throw new Error('boom'); } } };
     expect(await verdictFor(failing, '{x}', undefined, undefined)).toEqual({ status: 'unchecked', note: 'Not checked (the check failed: boom); sent as written.' });
     expect(await verdictFor({}, '{x}', undefined, undefined)).toBeUndefined();
     expect(await verdictFor(undefined, '{x}', undefined, undefined)).toBeUndefined();

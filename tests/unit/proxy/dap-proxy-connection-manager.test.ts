@@ -1179,7 +1179,7 @@ describe('DapConnectionManager', () => {
       };
       mockDapClient.sendRequest.mockResolvedValue(response);
       const policy = {
-        toWireBreakpoint: (bp: { line: number; logMessage?: string }) => ({ line: bp.line, condition: `compiled(${bp.logMessage})` })
+        logpoints: { ...JsDebugAdapterPolicy.logpoints, toWire: (bp: { line: number; logMessage?: string }) => ({ line: bp.line, condition: `compiled(${bp.logMessage})` }) }
       };
 
       await connectionManager.setBreakpoints(mockDapClient, sourcePath, [{ line: 10, logMessage: 'x is {x}' }], policy);

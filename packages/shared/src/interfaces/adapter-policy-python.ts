@@ -1,4 +1,4 @@
-﻿/**
+/**
  * PythonAdapterPolicy - policy for Python Debug Adapter (debugpy)
  *
  * Encodes debugpy specific behaviors and variable handling logic.
@@ -112,15 +112,21 @@ export const PythonAdapterPolicy = {
   // debugpy runs the program undebugged under noDebug (verified live) and,
   // correctly, sends no `initialized`: the worker does not wait for one (#746).
   honoursNoDebug: true,
-  supportsLogPoints: true,
-  // debugpy evaluates each `{...}` group of a logMessage as a plain Python
-  // expression at every hit, so an f-string-style field (`{x!r}`) or a
-  // literal `%` in the text can log an error at every hit (issues #1334,
-  // #1349). The program's own interpreter checks the message; nothing is
-  // refused, a message that runs goes as written, and before any run there
-  // is no verdict: the launch checks it.
-  validateLogMessage: (logMessage: string, _condition?: string, checker?: LogMessageChecker): Promise<LogMessageVerdict> | undefined =>
-    checker ? checkPythonLogMessage(logMessage, checker) : undefined,
+  logpoints: {
+    supported: true,
+    grammar: 'debugpy',
+    category: 'stdout',
+    honoursCondition: true,
+    hold: 'none',
+    // debugpy evaluates each `{...}` group of a logMessage as a plain Python
+    // expression at every hit, so an f-string-style field (`{x!r}`) or a
+    // literal `%` in the text can log an error at every hit (issues #1334,
+    // #1349). The program's own interpreter checks the message; nothing is
+    // refused, a message that runs goes as written, and before any run there
+    // is no verdict: the launch checks it.
+    validate: (logMessage: string, _condition?: string, checker?: LogMessageChecker): Promise<LogMessageVerdict> | undefined =>
+      checker ? checkPythonLogMessage(logMessage, checker) : undefined,
+  },
   supportsFunctionBreakpoints: true,
   supportsReverseStartDebugging: false,
   // debugpy runs exactly one of these (`debugpy/adapter/clients.py`: '"program",

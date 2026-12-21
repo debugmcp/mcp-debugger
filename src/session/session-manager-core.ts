@@ -1951,7 +1951,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         childPolicy = undefined;
       }
       // A child always gets a handle (logpointCheckerOf): with no checker to ask, it answers why.
-      const checking = childPolicy?.validateLogMessage ? this.logpointCheckerOf(adopted) : undefined;
+      const checking = childPolicy?.logpoints?.validate ? this.logpointCheckerOf(adopted) : undefined;
       if (checking) {
         await checkLogpoints(
           childPolicy,

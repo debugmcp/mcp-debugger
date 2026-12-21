@@ -815,7 +815,7 @@ describe('set_breakpoint statement anchors (#271)', () => {
   });
 
   it('composes with condition and logMessage', async () => {
-    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'python', supportsLogPoints: true });
+    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'python', logpoints: { supported: true } });
 
     await callSetBreakpoint({
       statement: 'return total',

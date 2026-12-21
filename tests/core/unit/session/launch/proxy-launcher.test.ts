@@ -23,6 +23,7 @@ import { LogMessageCheckers } from '../../../../../src/session/log-message-check
 import type { IProxyManager } from '../../../../../src/proxy/proxy-manager.js';
 import {
   DebugLanguage,
+  PythonAdapterPolicy,
   SessionLifecycleState,
   SessionState,
   type AdapterPolicy,
@@ -1054,7 +1055,7 @@ describe("ProxyLauncher.start: the run's logpoint check (issue #1334)", () => {
   }
 
   /** The harness with a policy that spawns its adapter and checks logpoints the way `check` says. */
-  function checkingHarness(check: NonNullable<AdapterPolicy['validateLogMessage']>) {
+  function checkingHarness(check: NonNullable<NonNullable<AdapterPolicy['logpoints']>['validate']>) {
     const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE }).withAttachSupport();
     const proxyManager = new MockProxyManager();
     const h = makeHarness({ adapter, proxyManager });
@@ -1063,7 +1064,7 @@ describe("ProxyLauncher.start: the run's logpoint check (issue #1334)", () => {
       getAdapterSpawnConfig: (payload: { adapterCommand?: { command: string; args: string[] } }) => ({
         mode: 'spawn', command: payload.adapterCommand?.command ?? FAKE_EXE, args: [], host: '127.0.0.1', port: 5678, logDir: LOG_DIR_BASE
       }),
-      validateLogMessage: vi.fn(check)
+      logpoints: { ...PythonAdapterPolicy.logpoints, validate: vi.fn(check) }
     };
     h.ctx.selectPolicy = () => policy as unknown as AdapterPolicy;
     return { h, proxyManager, policy };
@@ -1081,7 +1082,7 @@ describe("ProxyLauncher.start: the run's logpoint check (issue #1334)", () => {
 
     await h.launcher.start(session, { scriptPath: SCRIPT });
 
-    expect(policy.validateLogMessage).toHaveBeenCalledTimes(1);
+    expect(policy.logpoints.validate).toHaveBeenCalledTimes(1);
     expect(seen).toEqual([{ wireAtCall: undefined, launchConfig: expect.objectContaining({ program: SCRIPT }) }]);
     // The worker's set carries the wire in logMessage; the store keeps the caller's text.
     expect(proxyManager.startCalls[0].initialBreakpoints).toEqual([
@@ -1156,10 +1157,13 @@ describe("ProxyLauncher.start: the run's logpoint check (issue #1334)", () => {
     h.ctx.selectPolicy = () => ({
       getInitializationBehavior: () => ({}),
       getAdapterSpawnConfig: () => ({ mode: 'spawn', command: FAKE_EXE, args: [], host: '127.0.0.1', port: 5678, logDir: LOG_DIR_BASE }),
-      validateLogMessage: async (_message: string, _condition?: string, checker?: { ask: (...a: unknown[]) => Promise<unknown> }) => {
-        checkersSeen.push(checker);
-        if (checker) await checker.ask({ key: 'k', args: [] }, {});
-        return undefined;
+      logpoints: {
+        ...PythonAdapterPolicy.logpoints,
+        validate: async (_message: string, _condition?: string, checker?: { ask: (...a: unknown[]) => Promise<unknown> }) => {
+          checkersSeen.push(checker);
+          if (checker) await checker.ask({ key: 'k', args: [] }, {});
+          return undefined;
+        }
       }
     }) as unknown as AdapterPolicy;
     // The commit's store write throws once the close has removed the session.
@@ -1194,7 +1198,7 @@ describe("ProxyLauncher.start: the run's logpoint check (issue #1334)", () => {
     const outcome = await h.launcher.prepareAdapter(session, inputs, request);
     if (outcome.ok) await outcome.lease.release();
 
-    expect(policy.validateLogMessage).not.toHaveBeenCalled();
+    expect(policy.logpoints.validate).not.toHaveBeenCalled();
     expect(h.ctx.logMessageCheckers.currentGeneration(session.id)).toBeUndefined();
   });
 });

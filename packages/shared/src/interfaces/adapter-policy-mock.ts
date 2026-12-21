@@ -1,4 +1,4 @@
-﻿/**
+/**
  * MockAdapterPolicy - policy for Mock Debug Adapter (testing)
  *
  * Encodes mock adapter behaviors for testing purposes.
@@ -11,7 +11,13 @@ import type { DapClientBehavior } from './dap-client-behavior.js';
 
 export const MockAdapterPolicy = {
   name: 'mock',
-  supportsLogPoints: true,
+  logpoints: {
+    supported: true,
+    grammar: 'mock',
+    category: 'console',
+    honoursCondition: false,
+    hold: 'none',
+  },
   supportsFunctionBreakpoints: true,
   supportsReverseStartDebugging: false,
   childSessionStrategy: 'none',

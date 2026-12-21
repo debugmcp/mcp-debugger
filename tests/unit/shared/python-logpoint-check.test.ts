@@ -32,15 +32,15 @@ function checker(answers: Record<string, LogMessageCheckerReply>, extra: Partial
 
 const check = (value: Record<string, unknown>): LogMessageCheckerReply => ({ ok: true, value: { ...VERSIONS, ...value } });
 
-describe('PythonAdapterPolicy.validateLogMessage (issue #1334)', () => {
+describe('PythonAdapterPolicy.logpoints.validate (issue #1334)', () => {
   it('decides nothing without a checker: before any run the launch checks the message', () => {
-    expect(PythonAdapterPolicy.validateLogMessage('{x!r}')).toBeUndefined();
+    expect(PythonAdapterPolicy.logpoints.validate('{x!r}')).toBeUndefined();
   });
 
   it('never refuses: every answer is a verdict the core sends with', async () => {
     const statuses = new Set<string>();
     for (const value of [{ status: 'runs' }, { status: 'fails', cause: { kind: 'compile', text: 'invalid syntax' } }, { status: 'unchecked', cause: 'x' }, { nonsense: true }]) {
-      const verdict = await PythonAdapterPolicy.validateLogMessage('{x!r}', undefined, checker({ check: check(value) }));
+      const verdict = await PythonAdapterPolicy.logpoints.validate('{x!r}', undefined, checker({ check: check(value) }));
       statuses.add(verdict!.status);
     }
     expect(statuses.has('refused')).toBe(false);

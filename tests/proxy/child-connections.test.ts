@@ -1624,7 +1624,7 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
       expect(outputs()).toHaveLength(1);
       expect(outputs()[0]).toMatch(/^\[mcp-debugger\] Warning: logpoints that hit in this process are not delivered/);
 
-      // An empty-string logMessage is still a logpoint (toWireBreakpoint compiles it).
+      // An empty-string logMessage is still a logpoint (logpoints.toWire compiles it).
       await adoptWithoutChannel([{ file: '/abs/child.js', line: 5, logMessage: '' }]);
       expect(outputs()).toHaveLength(1);
     });

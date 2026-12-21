@@ -4,7 +4,7 @@
  *
  * A policy describes its checker (`LogMessageCheckerSpec`: the arguments that
  * follow the run's adapter executable) and asks it questions through the
- * `LogMessageChecker` handle the core passes to `validateLogMessage`. This
+ * `LogMessageChecker` handle the core passes to `logpoints.validate`. This
  * service owns the processes: it knows nothing of the language, the questions
  * or the answers beyond "one JSON object per line".
  *
@@ -467,7 +467,7 @@ export class LogMessageCheckers {
   }
 
   /**
-   * The handle `validateLogMessage` asks through, for the session's current
+   * The handle `logpoints.validate` asks through, for the session's current
    * run; undefined with no run. One handle is one check: its budget starts at
    * its first question and covers every question asked through it.
    */
