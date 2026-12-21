@@ -239,7 +239,7 @@ export interface StateShadowOptions {
   ringSize?: number;
 }
 
-const LIVE: ReadonlySet<Phase | undefined> = new Set<Phase | undefined>(['starting', 'running', 'paused']);
+const LIVE: ReadonlySet<Phase | undefined> = new Set<Phase | undefined>(['starting', 'running', 'unknown', 'paused']);
 
 export class StateShadow implements StateShadowPort {
   private readonly perSession = new WeakMap<ShadowSession, SessionShadowState>();

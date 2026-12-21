@@ -70,11 +70,13 @@ const FLOWS: Flow[] = [
   },
   {
     name: 'a continued that arrives while paused is stale',
-    rows: ['continued-stale'],
+    rows: ['continued-stale', 'continued-uncertain'],
     async run(h) {
       const id = await h.paused();
       h.deps.mockProxyManager.emit('continued');
       expect(h.session(id).state).toBe(SessionState.PAUSED);
+      h.deps.mockProxyManager.emit('continued', { allThreadsContinued: false });
+      expect(h.session(id).state).toBe(SessionState.UNKNOWN);
     }
   },
   {
@@ -272,7 +274,12 @@ const FLOWS: Flow[] = [
       const unanswered = () => new Error('Request cancelled during proxy shutdown: continue');
       for (const [failure, newerStop] of [[refusal, false], [refusal, true], [unanswered, false], [unanswered, true]] as const) {
         fail(failure, newerStop);
-        await expect(h.manager.continue(id)).rejects.toThrow();
+        if (failure === unanswered && !newerStop) {
+          expect((await h.manager.continue(id)).state).toBe(SessionState.UNKNOWN);
+          proxy.simulateStopped(1, 'pause');
+        } else {
+          await expect(h.manager.continue(id)).rejects.toThrow();
+        }
         expect(h.session(id).state).toBe(SessionState.PAUSED);
       }
     }

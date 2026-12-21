@@ -13,7 +13,6 @@ import type { StateWrite } from '../../../../src/session/machine/transition-tabl
 import type { ManagedSession } from '../../../../src/session/session-store.js';
 import { createMockDependencies } from './session-manager-test-utils.js';
 import { internals } from '../../../test-utils/helpers/operations-internals.js';
-import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 const CONFIG: SessionManagerConfig = { logDirBase: '/tmp/test-sessions', defaultDapLaunchArgs: { stopOnEntry: false, justMyCode: true } };
 
@@ -133,11 +132,11 @@ describe('the transition table shadow, through the session manager', () => {
       expect(added).toEqual({ 'legal|hotRestart.sent|hot-restart|running|running(note)': 1 });
     });
 
-    for (const [how, failure, event] of [
-      ['refused by the adapter', (command: string) => refusal(command), 'resume-refused'],
-      ['with no answer', () => new Error('restart timed out after resuming (injected)'), 'resume-unanswered']
+    for (const [how, failure] of [
+      ['refused by the adapter', (command: string) => refusal(command)],
+      ['with no answer', () => new Error('restart timed out after resuming (injected)')]
     ] as const) {
-      it(`from paused, ${how} after the engine reported continued, rolls back as today and is guard-not-met`, async () => {
+      it(`from paused, ${how} after the engine reported continued, keeps running`, async () => {
         const id = await pausedSession();
         pinNativeRestart();
         const proxy = dependencies.mockProxyManager;
@@ -149,19 +148,17 @@ describe('the transition table shadow, through the session manager', () => {
           return { success: true };
         });
         const added = await delta(shadowOf(sessionManager), () => sessionManager.restartDebugging(id));
-        // Today's behaviour, unchanged: the session says paused while the engine runs.
-        expect(managed(sessionManager, id).state).toBe(SessionState.PAUSED);
+        expect(managed(sessionManager, id).state).toBe(SessionState.RUNNING);
         expect(added).toEqual({
           'legal|hotRestart.sent|hot-restart|paused|running': 1,
           'legal|handleContinued|continued|running|running': 1,
-          [`guard-not-met|hotRestart.rejected|${event}|running|paused`]: 1
         });
       });
     }
   });
 
   describe('a refused or unanswered resume', () => {
-    it('refused by the adapter after the engine reported continued rolls back as today and is guard-not-met', async () => {
+    it('refused by the adapter after the engine reported continued keeps running', async () => {
       const id = await pausedSession();
       const proxy = dependencies.mockProxyManager;
       proxy.setDapRequestHandler(async (command: string) => {
@@ -174,12 +171,11 @@ describe('the transition table shadow, through the session manager', () => {
       const added = await delta(shadowOf(sessionManager), async () => {
         await expect(sessionManager.continue(id)).rejects.toThrow('not now (injected)');
       });
-      expect(managed(sessionManager, id).state).toBe(SessionState.PAUSED);
-      expect(added['guard-not-met|continue.rejected|resume-refused|running|paused']).toBe(1);
-      expect(shadowOf(sessionManager).mismatches().at(-1)).toMatchObject({ guard: 'refused-before-resume', sessionId: id });
+      expect(managed(sessionManager, id).state).toBe(SessionState.RUNNING);
+      expect(added['legal|handleContinued|continued|running|running']).toBe(1);
     });
 
-    it('with no answer after the engine reported continued rolls back as today and is guard-not-met', async () => {
+    it('with no answer after the engine reported continued keeps running', async () => {
       const id = await pausedSession();
       const proxy = dependencies.mockProxyManager;
       proxy.setDapRequestHandler(async (command: string) => {
@@ -192,12 +188,11 @@ describe('the transition table shadow, through the session manager', () => {
       const added = await delta(shadowOf(sessionManager), async () => {
         await expect(sessionManager.continue(id)).rejects.toThrow('continue timed out after resuming');
       });
-      expect(managed(sessionManager, id).state).toBe(SessionState.PAUSED);
-      expect(added['guard-not-met|continue.rejected|resume-unanswered|running|paused']).toBe(1);
-      expect(shadowOf(sessionManager).mismatches().at(-1)).toMatchObject({ guard: 'no-continued-since', sessionId: id });
+      expect(managed(sessionManager, id).state).toBe(SessionState.RUNNING);
+      expect(added['legal|handleContinued|continued|running|running']).toBe(1);
     });
 
-    it('refused before the engine resumed is legal; with no answer, the rollback is legacy', async () => {
+    it('refused before the engine resumed is legal; with no answer, the state is unknown', async () => {
       const id = await pausedSession();
       dependencies.mockProxyManager.setDapRequestHandler(async (command: string) => {
         if (command === 'continue') throw refusal(command);
@@ -215,17 +210,17 @@ describe('the transition table shadow, through the session manager', () => {
         return { success: true };
       });
       added = await delta(shadowOf(sessionManager), async () => {
-        await expect(sessionManager.continue(id)).rejects.toThrow('cancelled');
+        expect((await sessionManager.continue(id)).state).toBe(SessionState.UNKNOWN);
       });
       expect(added).toEqual({
         'legal|continue.sent|resume|paused|running': 1,
-        'legacy|continue.rejected|resume-unanswered|running|paused': 1
+        'legal|continue.rejected|resume-unanswered|running|unknown': 1
       });
     });
 
     for (const [how, failure, event] of [
       ['refused', (command: string) => refusal(command), 'resume-refused'],
-      ['unanswered', () => new Error('continue rejected after a newer stop (injected)'), 'resume-unanswered']
+      ['unanswered', () => new Error('continue timed out after a newer stop (injected)'), 'resume-unanswered']
     ] as const) {
       it(`${how} while a newer stop was shown keeps the session paused at that stop: the same-state row`, async () => {
         const id = await pausedSession();
@@ -392,32 +387,10 @@ describe('the transition table shadow, through the session manager', () => {
       expect(failures).toEqual([expect.objectContaining<Partial<ShadowRecord>>({ outcome: 'no-row', from: 'ended', actual: 'running', event: 'continued' })]);
     });
 
-    it('fails a resurrection through the handlers: a continued after a step failure, or over a test-made STOPPED', async () => {
-      const failedId = await failedByAStep();
-      expect(() => dependencies.mockProxyManager.emit('continued')).toThrow(StateShadowError);
-      // The gate wrote first: today's behaviour is what it was, then strict mode threw.
-      expect(managed(sessionManager, failedId).state).toBe(SessionState.RUNNING);
-      expect(takeStrictFailures().map((r) => `${r.event} ${r.from} -> ${r.actual}`)).toEqual(['continued failed -> running']);
-
-      // A test that sets .state bypasses the shadow; the next gate call from it is judged.
-      const deps2 = createMockDependencies();
-      const second = new SessionManager(CONFIG, deps2);
-      const session = await second.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
-      const started = second.startDebugging(session.id, 'test.py', [], { stopOnEntry: false });
-      await vi.runAllTimersAsync();
-      await started;
-      setSessionStateForTest(managed(second, session.id), SessionState.STOPPED);
-      expect(() => deps2.mockProxyManager.emit('continued')).toThrow(StateShadowError);
-      expect(takeStrictFailures().map((r) => `${r.event} ${r.from} -> ${r.actual}`)).toEqual(['continued ended -> running']);
-      deps2.mockProxyManager.reset();
-    });
-
-    it('does not throw outside strict mode', async () => {
-      vi.stubEnv('MCP_STATE_SHADOW', 'record');
+    it('ignores continued after a failure without resurrecting the session', async () => {
       const id = await failedByAStep();
-      expect(() => dependencies.mockProxyManager.emit('continued')).not.toThrow();
-      expect(managed(sessionManager, id).state).toBe(SessionState.RUNNING);
-      expect(shadowOf(sessionManager).counts()['no-row']).toBe(1);
+      dependencies.mockProxyManager.emit('continued');
+      expect(managed(sessionManager, id).state).toBe(SessionState.ERROR);
       expect(takeStrictFailures()).toEqual([]);
     });
   });

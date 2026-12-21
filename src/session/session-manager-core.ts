@@ -1341,7 +1341,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       // runs. A close that joined a detach whose release was confirmed sends
       // none: that detach's release is this close's.
       const release = options.releaseSent ?? (options.releaseBeforeStop && borrowedRoot &&
-        (session.state === SessionState.RUNNING || session.state === SessionState.PAUSED)
+        (session.state === SessionState.UNKNOWN || session.state === SessionState.RUNNING || session.state === SessionState.PAUSED)
         ? await releaseAttachedTarget(borrowedRoot, this.logger)
         : undefined);
       const { closed, stopFailed } = await this.closeSingleSessionReporting(sessionId, { releaseChild: childEnd === 'release' });
@@ -1847,7 +1847,7 @@ export abstract class SessionManagerCore extends EventEmitter {
    */
   public activeRunGate(sessionId: string): LogpointGateContext | undefined {
     const session = this.sessionStore.get(sessionId);
-    if (!session || (session.state !== SessionState.RUNNING && session.state !== SessionState.PAUSED)) {
+    if (!session || (session.state !== SessionState.UNKNOWN && session.state !== SessionState.RUNNING && session.state !== SessionState.PAUSED)) {
       return undefined;
     }
     const root = this.rootOf(session);
@@ -2438,8 +2438,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       // Handle auto-continue for stopOnEntry=false
       if (shouldAutoContinue) {
         this.logger.info(`[ProxyManager ${sessionId}] Auto-continuing (stopOnEntry=false) [reason=${reason}, firstStop=${isFirstStop}]`);
-        // continue() requires PAUSED. Record the transient stop first so the
-        // state invariant remains true even while auto-continue is in flight.
+        // Record the transient stop before sending the automatic continue.
         const autoContinuedStop = {
           reason,
           ...(reason !== rawReason ? { rawReason } : {}),
@@ -2448,6 +2447,8 @@ export abstract class SessionManagerCore extends EventEmitter {
           ...(body?.description ? { description: body.description } : {}),
           ...(body?.text ? { text: body.text } : {})
         };
+        const seq = body && stopOrder(proxyManager).numbers.get(body);
+        if (seq !== undefined) stopOrder(proxyManager).numbers.set(autoContinuedStop, seq);
         session.lastStop = autoContinuedStop;
         this._updateSessionState(session, SessionState.PAUSED, { site: 'settleStop.hidden', event: 'stop-hidden' });
         // Erase the transient stop however the continue settles. The identity
@@ -2510,11 +2511,11 @@ export abstract class SessionManagerCore extends EventEmitter {
         const order = stopOrder(proxyManager);
         const seq = body && order.numbers.get(body);
         if (seq !== undefined) order.numbers.set(session.lastStop, seq);
-        if (order.resumed(seq, threadId)) return;
+        if (order.resumed(seq, threadId) || (seq !== undefined && seq <= order.unansweredThrough)) return;
         if (session.inFlightStep) {
           // Another thread may interrupt the step. Its stack cannot prove
           // anything about motion on the thread that received the command.
-          if (threadId === undefined || threadId === session.inFlightStep.threadId) {
+          if (!session.inFlightStep.unbound && (threadId === undefined || threadId === session.inFlightStep.threadId)) {
             session.lastStepProvenance = {
               stopRef: session.lastStop,
               flavor: session.inFlightStep.flavor,
@@ -2645,9 +2646,16 @@ export abstract class SessionManagerCore extends EventEmitter {
         timestamp: Date.now()
       });
 
+      if (isTerminalSessionState(session.state)) return;
+      const anchor = session.lastStop?.threadId;
+      const single = body?.allThreadsContinued === false;
+      const uncertain = single && !!session.lastStop && (anchor === undefined || body.threadId === undefined);
+      if (uncertain && session.state === SessionState.UNKNOWN) return;
+      if (!uncertain && single && anchor !== undefined && anchor !== body.threadId) return;
+      if (!uncertain) stopOrder(proxyManager).coveringContinues++;
       // Guard against stale continued events arriving after a breakpoint stop.
       // If the session is already paused, keep it paused so inspections still work.
-      if (session.state === SessionState.PAUSED) {
+      if (!uncertain && session.state === SessionState.PAUSED) {
         this.logger.debug(
           `[SessionManager] Ignoring continued event for session ${sessionId} because state is already PAUSED`
         );
@@ -2661,7 +2669,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       // one for every resume, its own source-map pauses during module
       // loading included, and clearing the intent on those let the real
       // pause stop be auto-continued as an entry stop.
-      this._updateSessionState(session, SessionState.RUNNING, { site: 'handleContinued', event: 'continued' });
+      this._updateSessionState(session, uncertain ? SessionState.UNKNOWN : SessionState.RUNNING,
+        uncertain ? { site: 'handleContinued', event: 'continued-uncertain' } : { site: 'handleContinued', event: 'continued' });
     };
     proxyManager.on('continued', handleContinued);
     handlers.set('continued', handleContinued);
@@ -2906,7 +2915,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       // real stopped event synchronously with configurationDone, before this
       // status. Preserve that observed pause; only project RUNNING when no
       // stop has already established the stronger state.
-      if (!effectiveLaunchArgs.stopOnEntry && session.state !== SessionState.PAUSED) {
+      if (!effectiveLaunchArgs.stopOnEntry && session.state !== SessionState.UNKNOWN && session.state !== SessionState.PAUSED) {
         this._updateSessionState(session, SessionState.RUNNING, {
           site: 'handleAdapterConfigured',
           event: 'adapter-configured',

@@ -306,13 +306,14 @@ export class DapProxyWorker {
   private stopSeq = 0;
   private replaySeq = 0;
   private readonly order = new StopOrder();
-  private readonly writes = new Map<string, number>();
+  private readonly writes = new Map<string, { seq: number; child: boolean }>();
 
   private writeObserver(payload: DapCommandPayload, child = false): (() => void) | undefined {
     if (!movement(payload.dapCommand)) return undefined;
     return () => {
       if (!this.writes.has(payload.requestId)) {
-        this.writes.set(payload.requestId, child ? this.childConnections?.stopSequence(payload.sessionId) ?? 0 : this.stopSeq);
+        const seq = child ? this.childConnections?.stopSequence(payload.sessionId) ?? 0 : this.stopSeq;
+        this.writes.set(payload.requestId, { seq, child });
       }
     };
   }
@@ -1646,7 +1647,7 @@ export class DapProxyWorker {
     }
     // Mirror clients get the post-backfill body, and a late-joining IDE
     // replays it as its landing stop (issue #217).
-    if (!this.order.resumed(stopSeq, body.threadId)) {
+    if (stopSeq > this.order.unansweredThrough && !this.order.resumed(stopSeq, body.threadId)) {
       this.replaySeq = stopSeq;
       this.lastStop = body;
       this.mirrorServer?.broadcastEvent('stopped', body);
@@ -2422,7 +2423,7 @@ export class DapProxyWorker {
       if (payload.dapCommand === 'disconnect') {
         this.reportDetach(true);
       }
-      this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId), payload.originAllStopped);
+      this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId)?.seq, payload.originAllStopped);
       this.sendDapResponse(payload.requestId, true, response);
 
       // Ensure initial stop after launch if needed
@@ -2489,7 +2490,7 @@ export class DapProxyWorker {
         if (payload.dapCommand === 'disconnect') {
           this.reportDetach(true);
         }
-        this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId), payload.originAllStopped);
+        this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId)?.seq, payload.originAllStopped);
         this.sendDapResponse(payload.requestId, true, response);
 
         const initBehavior = this.adapterPolicy.getInitializationBehavior();
@@ -2859,7 +2860,14 @@ export class DapProxyWorker {
           return client.sendRequest<DebugProtocol.Response>(command, args);
         },
         getCapabilities: () => this.adapterCapabilities ?? undefined,
-        getLastStop: () => this.lastStop ?? undefined
+        getLastStop: () => {
+          // The parent may already have returned pending at step grace.
+          // A root write awaiting classification cannot certify its origin.
+          for (const write of this.writes.values()) {
+            if (!write.child && this.replaySeq <= write.seq) return undefined;
+          }
+          return this.lastStop ?? undefined;
+        }
       },
       { logger: this.logger! }
     );
@@ -3215,7 +3223,15 @@ export class DapProxyWorker {
     error?: string,
     sessionId: string | null = this.currentSessionId
   ): void {
-    const writtenAfter = this.writes.get(requestId);
+    const write = this.writes.get(requestId);
+    const writtenAfter = write?.seq;
+    // A timeout cannot certify motion, but the mirror must not replay the
+    // origin or a held stop from before the write as a current pause.
+    if (write && !write.child && !success && !response && error &&
+        !error.startsWith('DAP write failed:') && /timed out|did not respond/i.test(error)) {
+      this.order.unansweredThrough = Math.max(this.order.unansweredThrough, write.seq);
+      if (this.replaySeq <= write.seq) this.lastStop = null;
+    }
     this.writes.delete(requestId);
     const message: DapResponseMessage = {
       ...(writtenAfter !== undefined && { writtenAfter }),

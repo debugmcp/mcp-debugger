@@ -378,7 +378,7 @@ export class AttachController {
       assertTargetPresent();
       // stopOnEntry controls our pause request, not stops the target itself
       // produced while verification was in flight (e.g. a queued breakpoint).
-      if (session.state !== SessionState.PAUSED || !session.lastStop) {
+      if (session.state !== SessionState.UNKNOWN && (session.state !== SessionState.PAUSED || !session.lastStop)) {
         this.ctx.updateState(session, SessionState.RUNNING, { site: 'attach.verified', event: 'attach-verified' });
       }
 

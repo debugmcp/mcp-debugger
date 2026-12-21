@@ -292,12 +292,12 @@ describe('the state shadow', () => {
     gate(shadow, session, SessionState.RUNNING, { site: 'handleContinued', event: 'continued' });
     gate(shadow, session, SessionState.PAUSED, { site: 'continue.rejected', event: 'resume-refused', facts: { since: token } });
     expect(shadow.counts()['guard-not-met']).toBe(1);
-    // unanswered after continued: guard-not-met too; before: the legacy rollback
+    // Without a covering continued, an unanswered resume is uncertain.
     token = shadow.token(session);
     gate(shadow, session, SessionState.RUNNING, { site: 'continue.sent', event: 'resume' });
-    gate(shadow, session, SessionState.PAUSED, { site: 'continue.rejected', event: 'resume-unanswered', facts: { since: token } });
-    expect(shadow.counts().legacy).toBe(1);
-    // a stale continued while paused is noted, and counted too
+    gate(shadow, session, SessionState.UNKNOWN, { site: 'continue.rejected', event: 'resume-unanswered', facts: { since: token } });
+    expect(shadow.counts().legacy).toBeUndefined();
+    // A continued observation is counted too.
     token = shadow.token(session);
     shadow.note(session, { site: 'handleContinued', event: 'continued' });
     expect(shadow.token(session)?.continued).toBe((token?.continued ?? 0) + 1);

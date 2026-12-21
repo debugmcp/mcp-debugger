@@ -1261,6 +1261,217 @@ it('M4 a fresh step stop waits for classification until grace expires', async ()
   await vi.advanceTimersByTimeAsync(1 + 10); // grace expiry plus the landing reader's settle
   vi.useRealTimers();
   const result = JSON.parse(await answer);
-  expect(result).toMatchObject({ state: 'paused', location: { line: 21 }, message: 'Stepped over' });
+  expect(result).toMatchObject({ state: 'unknown', pending: true });
   s.dap.send(response(request));
+  await s.proxy.sendDapRequest('threads', {});
+  expect(s.manager.getSession(s.id)?.state).toBe('paused');
+});
+
+async function unanswered(held = false) {
+  await s.open();
+  await launchWithScope(true);
+  const release = held && await delayedStop();
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  await sent;
+  s.expire!();
+  const result = await answer;
+  if (release) {
+    const seen = once(s.proxy, 'stopped');
+    await release();
+    await seen;
+  }
+  return result;
+}
+
+async function continued(threadId: number) {
+  const seen = once(s.proxy, 'continued');
+  s.dap.send(event('continued', { threadId, allThreadsContinued: false }));
+  await seen;
+}
+
+const state = () => s.manager.getSession(s.id)?.state;
+
+it('U1 unanswered continue then pause lands at C', async () => {
+  expect(await unanswered()).toContain('state unknown');
+  expect(state()).toBe('unknown');
+  expect(s.lastStop).toBeNull();
+  expect(JSON.parse(await move('pause_execution', 'pause', 'pause')).state).toBe('paused');
+  expect(s.lastStop).toMatchObject({ reason: 'pause' });
+});
+
+it('U2 refused pause cannot restore A', async () => {
+  await unanswered();
+  expect(state()).toBe('unknown');
+  const sent = s.dap.hold('pause');
+  const answer = s.call('pause_execution');
+  s.dap.send(response(await sent, {}, 'already suspended'));
+  expect(await answer).toMatch(/already suspended.*state unknown/);
+  expect(await s.call('get_stack_trace')).toContain('the last resume got no answer');
+  expect(JSON.parse(await s.call('continue_execution')).state).toBe('running');
+});
+
+it('U3 delayed pre-write stop stays unknown', async () => {
+  await unanswered(true);
+  expect(state()).toBe('unknown');
+  expect(s.lastStop).toBeNull();
+});
+
+it('U4 continued without an anchored stop thread', async () => {
+  await expireStop();
+  await continued(2);
+  expect(state()).toBe('unknown');
+});
+
+it('U5 sibling then covering continued', async () => {
+  await unanswered();
+  await continued(2);
+  expect(state()).toBe('unknown');
+  await continued(1);
+  expect(state()).toBe('running');
+});
+
+it('S1 sibling continued does not defeat rollback', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('next');
+  const answer = s.call('step_over');
+  const request = await sent;
+  await continued(2);
+  s.dap.send(response(request, {}, 'denied'));
+  expect(await answer).toContain('denied');
+  expect(state()).toBe('paused');
+  expect(s.lastStop).toMatchObject({ threadId: 1 });
+});
+
+it('M3 an unclassified candidate is pending until late success', async () => {
+  await s.open();
+  await launchWithScope(true);
+  const release = await delayedStop();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('next');
+  const answer = s.call('step_over');
+  const request = await sent;
+  const seen = once(s.proxy, 'stopped');
+  await release();
+  await seen;
+  await vi.advanceTimersByTimeAsync(5010);
+  vi.useRealTimers();
+  const result = JSON.parse(await answer);
+  s.dap.send(response(request));
+  await s.proxy.sendDapRequest('threads', {});
+  expect(state()).toBe('running');
+  expect(result).toMatchObject({ state: 'unknown', pending: true });
+  expect(result.location).toBeUndefined();
+});
+
+it('unknown is live, unsettled and has no inspectable stop', async () => {
+  await unanswered();
+  const row = JSON.parse(await s.call('list_debug_sessions')).sessions[0];
+  expect(row.state).toBe('unknown');
+  expect(row.lastStop).toBeUndefined();
+  const count = s.dap.requests.length;
+  for (const [tool, args] of [
+    ['get_stack_trace', {}], ['get_scopes', { frameId: 110 }], ['get_variables', { scope: 7 }],
+    ['get_local_variables', {}], ['evaluate_expression', { expression: 'x' }]
+  ] as const) {
+    expect(await s.call(tool, args)).toContain('whether the program is paused is unknown');
+  }
+  expect(s.dap.requests).toHaveLength(count);
+  expect(JSON.parse(await s.call('wait_for_stop', { timeout: 25 }))).toMatchObject({
+    state: 'unknown', pending: true, message: expect.stringContaining('state unknown')
+  });
+  const wait = s.call('wait_for_stop');
+  await s.stop('pause', 1);
+  expect(JSON.parse(await wait).state).toBe('paused');
+});
+
+it.each([['step_over', 'next'], ['step_into', 'stepIn'], ['step_out', 'stepOut'], ['continue_execution', 'continue']])(
+  'unknown sends %s and keeps the refusal', async (tool, command) => {
+    await unanswered();
+    const sent = s.dap.hold(command);
+    const answer = s.call(tool);
+    const request = await sent;
+    expect(request.arguments.threadId).toBe(1);
+    s.dap.send(response(request, {}, 'adapter declined'));
+    expect(JSON.parse(await answer)).toMatchObject({ state: 'unknown', error: expect.stringMatching(/adapter declined.*state unknown/) });
+    expect(state()).toBe('unknown');
+    if (command !== 'continue') {
+      expect(JSON.parse(await move(tool, command)).state).toBe('paused');
+      expect(s.manager.getSession(s.id)?.lastStepProvenance).toBeUndefined();
+    }
+  });
+
+it.each(['continued', 'stop', 'end'])('timeout preserves earlier %s', async evidence => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  await sent;
+  const expire = s.expire!;
+  if (evidence === 'continued') await continued(1);
+  else if (evidence === 'stop') await s.stop('breakpoint', 2);
+  else {
+    const seen = once(s.proxy, 'terminated');
+    s.dap.send(event('terminated', {}));
+    await seen;
+  }
+  expire();
+  await answer;
+  expect(state()).toBe(evidence === 'continued' ? 'running' : evidence === 'stop' ? 'paused' : 'stopped');
+});
+
+it('worker timeout leaves an unconfirmed resume unknown', async () => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  await sent;
+  await vi.advanceTimersByTimeAsync(30_000);
+  vi.useRealTimers();
+  expect(JSON.parse(await answer)).toMatchObject({ state: 'unknown', error: expect.stringContaining('state unknown') });
+});
+
+it('unknown pause without a stop stays pending', async () => {
+  await unanswered();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('pause');
+  const answer = s.call('pause_execution');
+  s.dap.send(response(await sent));
+  await s.proxy.sendDapRequest('threads', {});
+  await vi.advanceTimersByTimeAsync(5100);
+  vi.useRealTimers();
+  expect(JSON.parse(await answer)).toMatchObject({
+    state: 'unknown', pending: true, message: expect.stringContaining('state unknown')
+  });
+});
+
+it('a step write failure preserves the latest stop', async () => {
+  await s.open();
+  await s.launch();
+  const { socket } = s.client as unknown as { socket: import('node:net').Socket };
+  const send = s.client.sendRequest.bind(s.client);
+  vi.spyOn(s.client, 'sendRequest').mockImplementation(async (...args) => {
+    if (args[0] === 'next') {
+      vi.spyOn(socket, 'write').mockImplementationOnce((_data, callback: unknown) => {
+        if (typeof callback === 'function') callback(new Error('local write failed'));
+        return false;
+      });
+    }
+    return send(...args);
+  });
+  expect(JSON.parse(await s.call('step_over'))).toMatchObject({ state: 'paused', success: false });
+});
+
+it('U4 needs all-thread evidence for an unthreaded unknown stop', async () => {
+  await expireStop();
+  await continued(2);
+  vi.useRealTimers();
+  for (const allThreadsContinued of [false, true]) {
+    const sent = s.dap.hold('continue');
+    const answer = s.call('continue_execution');
+    s.dap.send(response(await sent, { allThreadsContinued }));
+    expect(JSON.parse(await answer).state).toBe(allThreadsContinued ? 'running' : 'unknown');
+  }
 });

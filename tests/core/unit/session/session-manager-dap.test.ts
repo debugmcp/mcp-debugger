@@ -2273,7 +2273,7 @@ describe('SessionManager - DAP Operations', () => {
         if (continued) dependencies.mockProxyManager.emit('continued');
         rejectStep!(stepRefusal());
         await vi.advanceTimersByTimeAsync(0);
-        expect(sessionManager.getSession(session.id)?.state).toBe(continued ? SessionState.ERROR : SessionState.PAUSED);
+        expect(sessionManager.getSession(session.id)?.state).toBe(continued ? SessionState.RUNNING : SessionState.UNKNOWN);
         expect(sessionManager.getSession(session.id)?.inFlightStep).toBeUndefined();
       });
 
@@ -2920,7 +2920,7 @@ describe('SessionManager - DAP Operations', () => {
         expect(cont.success).toBe(true);
       });
 
-      it('still transitions to ERROR on a transport Error or when continued arrived before the rejection (issue #1179)', async () => {
+      it('keeps running when continued arrived before the rejection (issue #1179)', async () => {
         const { DapResponseError } = await import('../../../../src/proxy/dap-response-error.js');
         const session = await createPausedSession(sessionManager, dependencies);
         dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string) => {
@@ -2940,7 +2940,7 @@ describe('SessionManager - DAP Operations', () => {
 
         const failed = await sessionManager.stepOut(session.id);
         expect(failed.success).toBe(false);
-        expect(failed.state).toBe(SessionState.ERROR);
+        expect(failed.state).toBe(SessionState.RUNNING);
       });
 
       it('reports stepSessionEnded with exitCode when the debuggee exits during a step (issue #1177)', async () => {

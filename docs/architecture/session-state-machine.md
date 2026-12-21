@@ -1,6 +1,6 @@
 # The session state machine: the transition table and its shadow check
 
-A debug session's public state (`SessionState`: created, initializing, running, paused,
+A debug session's public state (`SessionState`: created, initializing, running, paused, unknown,
 stopped, error) is written in one place, the gate `SessionManagerCore._updateSessionState`
 in [`session-manager-core.ts`](../../src/session/session-manager-core.ts). Every call of the
 gate names the **site** it is made from and the **event** that makes the transition. A table
@@ -84,7 +84,7 @@ directly.
 
 ## The table
 
-A **phase** is a public state one to one (`created`, `starting`, `running`, `paused`,
+A **phase** is a public state one to one (`created`, `starting`, `running`, `paused`, `unknown`,
 `ended`, `failed`), except that `READY`, which is in the enum and never written, reads as
 `starting`.
 
@@ -96,7 +96,7 @@ event the engine reported, which is never refused, only recorded). A row may hav
 - a **guard**: a condition on facts about the write. The row goes to `to` when the guard
   holds and to `otherwise` when it fails; with no `otherwise`, the row does not apply when the
   guard fails. For example, a refusal of a resume (`resume-refused`) rolls the session back to
-  `paused` only if no `continued` event arrived since the request went out and the session is
+  `paused` only if no covering `continued` event arrived since the request went out and the session is
   still at the stop the request started from.
 - a **`legacy`** mark naming a later stage: the row describes a transition today's code makes
   and that stage removes. It is accepted until then and counted apart.
@@ -116,8 +116,21 @@ The stages a mark can name:
 A legacy row is kept only for a transition a site writes by its own condition, from a phase
 it reaches in ordinary operation. A phase a site reaches only after another defect (for
 example, a step failure that leaves the proxy's event handlers attached, so that a later
-`continued` writes `running` over `failed`) has no row: it is reported, not accepted. Every
+worker exit can reach a failed session) has no row: it is reported, not accepted. Every
 `from` list names only the phases a site can be in when it writes.
+
+### Unconfirmed execution
+
+A resume timeout leaves the phase `unknown` unless a covering continued event,
+a fresh stop or an ending already settled it. A single-thread continued event
+against a stop with no thread also leaves the phase unknown. A sibling resume
+cannot confirm motion on the stopped thread. A refused request or a failed
+write from paused preserves the latest stop unless motion or an end intervened.
+
+The proxy's `writtenAfter` separates delayed pre-write stops from fresh ones.
+At step grace expiry the tool reports an unclassified candidate as pending.
+A late success can then establish running for a covered stop or confirm a
+fresh landing. Neither a stack nor a thread list can confirm a pause.
 
 ## How a write is judged
 
@@ -188,7 +201,7 @@ pairing at each call. Where a site can make more than one event it chooses from 
 at the write: a continue is the caller's (`resume`) or the core's own resume of a stop no
 caller was shown (`resume-unseen`); a continue or a hot restart that fails was refused by the
 adapter (`resume-refused`) or got no answer (`resume-unanswered`, a timeout or a cancellation,
-after which the rollback to `paused` is a guess); a step call that throws before its step
+which can leave the session `unknown`); a step call that throws before its step
 landed is `resume-failed`, and one that throws after it (reading the answer) is
 `answer-failed`, which has no row so that it is reported.
 

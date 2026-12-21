@@ -27,6 +27,13 @@ import {
   type ToolResult
 } from '../tool-result.js';
 
+function unknownInspection(ctx: ToolContext, sessionId?: string, empty?: Record<string, unknown>): ToolResult | undefined {
+  if (!sessionId || ctx.sessionManager.getSession(sessionId)?.state !== SessionState.UNKNOWN) return;
+  const note = 'Session not paused (state: unknown) - the last resume got no answer; whether the program is paused is unknown; call pause_execution or wait_for_stop';
+  return empty ? jsonResult({ success: true, ...empty, state: SessionState.UNKNOWN, note })
+    : failureResult(note, { state: SessionState.UNKNOWN });
+}
+
 function hasSessionBreakpoints(ctx: ToolContext, sessionId: string): boolean {
   const session = ctx.sessionManager.getSession(sessionId);
   return session ? hasPausingBreakpoint(session) : false;
@@ -45,6 +52,8 @@ function joinSentences(first: string | undefined, second: string): string {
 }
 
 export const getVariablesTool: ToolHandler = async (ctx, args) => {
+  const unknown = unknownInspection(ctx, args.sessionId, { variables: [], count: 0, variablesReference: args.scope });
+  if (unknown) return unknown;
   const sessionId = args.sessionId!;
   const scope = args.scope!;
   enforceExplicitNames(ctx.environment, 'get_variables', args.names);
@@ -77,6 +86,8 @@ export const getVariablesTool: ToolHandler = async (ctx, args) => {
 };
 
 export const getStackTraceTool: ToolHandler = async (ctx, args) => {
+  const unknown = unknownInspection(ctx, args.sessionId, { stackFrames: [], count: 0, includeInternals: args.includeInternals ?? false });
+  if (unknown) return unknown;
   requireSessionId(args);
 
   const failureDiagnostics = () =>
@@ -224,6 +235,8 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
 };
 
 export const getScopesTool: ToolHandler = async (ctx, args) => {
+  const unknown = unknownInspection(ctx, args.sessionId, { scopes: [] });
+  if (unknown) return unknown;
   const sessionId = args.sessionId!;
   const frameId = args.frameId!;
 
@@ -285,6 +298,8 @@ export async function handleEvaluateExpression(ctx: ToolContext, args: { session
 }
 
 export const evaluateExpressionTool: ToolHandler = async (ctx, args) => {
+  const unknown = unknownInspection(ctx, args.sessionId);
+  if (unknown) return unknown;
   return await handleEvaluateExpression(ctx, args as { sessionId: string; expression: string; frameId?: number; timeout?: number });
 };
 
@@ -500,5 +515,7 @@ export async function handleGetLocalVariables(ctx: ToolContext, args: { sessionI
 }
 
 export const getLocalVariablesTool: ToolHandler = async (ctx, args) => {
+  const unknown = unknownInspection(ctx, args.sessionId, { variables: [], count: 0 });
+  if (unknown) return unknown;
   return await handleGetLocalVariables(ctx, args as { sessionId: string; includeSpecial?: boolean; names?: string[] });
 };

@@ -88,7 +88,7 @@ export function isDebuggerOff(session: DebuggerOffView): boolean {
   return (
     session.run.launchDebuggerOff === true &&
     (session.state === SessionState.INITIALIZING ||
-      session.state === SessionState.RUNNING ||
+      session.state === SessionState.UNKNOWN || session.state === SessionState.RUNNING ||
       session.state === SessionState.PAUSED) &&
     !adapterVerifiedABreakpoint(session)
   );

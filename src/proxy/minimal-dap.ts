@@ -6,6 +6,7 @@
 import net, { Socket } from 'net';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
+import { movement } from './stop-order.js';
 import { DEFAULT_DAP_FAILURE_MESSAGE, DapResponseError, dapResponseErrorText } from './dap-response-error.js';
 import { createLogger } from '../utils/logger.js';
 import fs from 'fs';
@@ -932,13 +933,19 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       }
 
       onWrite?.();
-      this.socket.write(message, (err) => {
-        if (err) {
-          this.timers.clearTimeout(timer);
-          this.pendingRequests.delete(requestSeq);
-          reject(err);
-        }
-      });
+      // The worker forwards only the error text for a local failure. Identify
+      // failed writes even when the OS message says only "connection reset".
+      const failedWrite = (error: unknown) => {
+        this.timers.clearTimeout(timer);
+        this.pendingRequests.delete(requestSeq);
+        const why = error instanceof Error ? error.message : String(error);
+        reject(movement(command) ? new Error(`DAP write failed: ${why}`, { cause: error }) : error);
+      };
+      try {
+        this.socket.write(message, (err) => { if (err) failedWrite(err); });
+      } catch (error) {
+        failedWrite(error);
+      }
     });
 
     // js-debug reports a breakpoint whose condition does not parse only as a

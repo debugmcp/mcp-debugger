@@ -1,4 +1,5 @@
 import { SessionState, type AdapterPolicy, type ILogger } from '@debugmcp/shared';
+import { stopOrder } from '../../proxy/stop-order.js';
 import type { IProxyManager } from '../../proxy/proxy-manager.js';
 import type { ManagedSession } from '../session-store.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
@@ -85,7 +86,10 @@ export class PauseCoordinator {
     let event = new Promise<'stopped' | 'ended'>((resolve) => {
       resolveEvent = resolve;
     });
-    const onStopped = () => {
+    const onStopped = (_thread?: number, _reason?: string, body?: object) => {
+      const order = stopOrder(proxyManager);
+      const seq = body && order.numbers.get(body);
+      if (seq !== undefined && seq <= order.unansweredThrough) return;
       stoppedSeen = true;
       resolveEvent?.('stopped');
     };

@@ -64,11 +64,13 @@ When describing debugger state, common terms are used across many tools, even if
 
 There isn’t an official enforced naming convention for these states in all debuggers’ code, but the concepts are consistent. For example, a debugger might implement an internal state machine with enum values like `STATE_RUNNING`, `STATE_PAUSED`, `STATE_TERMINATED`. The DAP events map onto these concepts: a `stopped` event signals the transition to *paused*, a `continued` event or a continue response signals *running*, and a `terminated` event signals *terminated*.
 
-**Note on mcp-debugger’s state model:** The project uses `SessionState` as the primary driving state model (`CREATED` → `INITIALIZING` → `READY` → `RUNNING` ⇄ `PAUSED` → `STOPPED` | `ERROR`), stored directly on each `ManagedSession` and checked throughout the codebase. The `READY` state indicates that the session is initialized and ready to start debugging but has not yet begun execution.
+**Note on mcp-debugger’s state model:** The project uses `SessionState` as the primary driving state model (`CREATED` → `INITIALIZING` → `READY` → (`RUNNING` | `PAUSED` | `UNKNOWN`) → `STOPPED` | `ERROR`), stored directly on each `ManagedSession` and checked throughout the codebase. The `READY` state indicates that the session is initialized and ready to start debugging but has not yet begun execution.
+
+An unanswered resume can leave the session `UNKNOWN` (active with execution state `UNKNOWN`). Inspection requires a confirmed pause. Call `pause_execution` or `wait_for_stop`, or explicitly resume with continue or a step. A fresh stop, an end or a confirmed resume resolves the uncertainty.
 
 A dual-state overlay is derived from `SessionState` via `mapLegacyState()` in `_updateSessionState()`:
 * **SessionLifecycleState**: `CREATED` → `ACTIVE` → `TERMINATED` (coarse lifecycle)
-* **ExecutionState**: `INITIALIZING` → `RUNNING` ⇄ `PAUSED` → `TERMINATED` | `ERROR` (fine-grained execution)
+* **ExecutionState**: `INITIALIZING` → (`RUNNING` | `PAUSED` | `UNKNOWN`) → `TERMINATED` | `ERROR` (fine-grained execution)
 
 Note: `SessionState.READY` maps identically to `INITIALIZING` in the dual-state model (both `SessionLifecycleState.ACTIVE` and `ExecutionState.INITIALIZING`).
 

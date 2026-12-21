@@ -1766,7 +1766,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       pending.reject(
         message.response
           ? new DapResponseError(message.response)
-          : new Error(message.error || `DAP request '${pending.command}' failed`)
+          : Object.assign(new Error(message.error || `DAP request '${pending.command}' failed`), {
+              writtenAfter: message.writtenAfter
+            })
       );
     }
   }

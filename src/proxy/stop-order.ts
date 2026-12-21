@@ -26,6 +26,9 @@ export class StopOrder {
   private all = 0;
   private any = 0;
   private readonly threads = new Map<number, number>();
+  // Unanswered writes suppress delayed records without asserting motion.
+  unansweredThrough = 0;
+  coveringContinues = 0;
   originAllStopped = false;
   readonly numbers = new WeakMap<object, number>();
 
@@ -39,6 +42,12 @@ export class StopOrder {
     } else if (seq > this.all) {
       this.threads.set(single, Math.max(seq, this.threads.get(single) ?? 0));
     }
+  }
+
+  // With no thread on an uncertain stop, only an all-thread success
+  // establishes motion. Keep Rule B's replay comparison separate.
+  confirmed(seq: number | undefined, threadId: number | undefined): boolean {
+    return threadId === undefined ? seq !== undefined && seq <= this.all : this.resumed(seq, threadId);
   }
 
   resumed(seq?: number, threadId?: number): boolean {

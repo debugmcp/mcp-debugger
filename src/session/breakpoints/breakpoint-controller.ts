@@ -436,7 +436,7 @@ export class BreakpointController {
    * can run code in the target. Never throws.
    */
   private pauseArmed(session: ManagedSession): boolean {
-    if (session.state !== SessionState.RUNNING || getCurrentPauseIntent(session) === undefined) {
+    if ((session.state !== SessionState.RUNNING && session.state !== SessionState.UNKNOWN) || getCurrentPauseIntent(session) === undefined) {
       return false;
     }
     try {
@@ -484,7 +484,7 @@ export class BreakpointController {
       session.proxyManager !== undefined &&
       session.proxyManager !== null &&
       session.proxyManager.isRunning() &&
-      (session.state === SessionState.RUNNING || session.state === SessionState.PAUSED)
+      (session.state === SessionState.UNKNOWN || session.state === SessionState.RUNNING || session.state === SessionState.PAUSED)
     );
   }
 

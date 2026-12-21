@@ -123,6 +123,7 @@ export function withReleasedChildren(message: string, note: string | undefined):
   return `${message}${/[.!?]$/.test(message) ? '' : '.'} ${note}`;
 }
 
+// Unknown remains live and cannot settle a wait, either as root or as a descendant.
 const isPausedOrErrored = (state: SessionState): boolean =>
   state === SessionState.PAUSED || state === SessionState.ERROR;
 

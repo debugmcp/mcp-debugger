@@ -86,7 +86,7 @@ import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
 import type { PauseCoordinator } from './pause-coordinator.js';
 import { waitForSubtreeSettle } from './session-state-wait.js';
 import { describeReleasedChildren, describeTreeAnswer, withReleasedChildren } from './tree-settle.js';
-import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
+import { isDapRequestTimeout, resolveDapTimeoutOverride } from '../dap-request-helpers.js';
 import {
   buildRunToCompletionSummary,
   buildPendingAttachBreakpointClause,
@@ -226,6 +226,25 @@ function withDebuggerOffWhy(session: DebuggerOffView, error: unknown, message: s
   return { error: new Error(composed, { cause: error }), message: composed };
 }
 
+function unknownState(session: ManagedSession): boolean {
+  return session.state === SessionState.UNKNOWN;
+}
+
+function unanswered(error: unknown): boolean {
+  if (error instanceof DapResponseError || getErrorMessage(error).startsWith('DAP write failed:')) return false;
+  return isDapRequestTimeout(error) || /cancelled during proxy shutdown/i.test(getErrorMessage(error));
+}
+
+// A timeout can carry the same write boundary as an acknowledgement.
+// Without one only a stop seen after dispatch can supply new evidence.
+function uncertainStop(session: ManagedSession, error: unknown, origin: ManagedSession['lastStop']): boolean {
+  const order = stopOrder(session.proxyManager!);
+  const boundary = (error as { writtenAfter?: number } | null)?.writtenAfter;
+  if (boundary !== undefined) order.unansweredThrough = Math.max(order.unansweredThrough, boundary);
+  const seq = session.lastStop && order.numbers.get(session.lastStop);
+  return session.lastStop === origin || (seq !== undefined && seq <= order.unansweredThrough);
+}
+
 export class ExecutionController {
   constructor(
     private readonly ctx: ExecutionContext,
@@ -234,9 +253,10 @@ export class ExecutionController {
 
   private resumedCurrentStop(session: ManagedSession, proxy: object): boolean {
     const stop = session.lastStop;
-    if (session.proxyManager !== proxy || !stop || session.state !== SessionState.PAUSED) return false;
+    if (session.proxyManager !== proxy || !stop || (session.state !== SessionState.PAUSED && !unknownState(session))) return false;
     const order = stopOrder(proxy);
-    return order.resumed(order.numbers.get(stop), stop.threadId);
+    const seq = order.numbers.get(stop);
+    return unknownState(session) ? order.confirmed(seq, stop.threadId) : order.resumed(seq, stop.threadId);
   }
 
   async stepOver(sessionId: string): Promise<DebugResult<StepResultData>> {
@@ -264,7 +284,7 @@ export class ExecutionController {
       throw new SessionTerminatedError(sessionId);
     }
 
-    let threadId = session.proxyManager?.getCurrentThreadId();
+    let threadId = (unknownState(session) ? session.lastStop?.threadId : undefined) ?? session.proxyManager?.getCurrentThreadId();
     this.ctx.logger.info(
       `[SM ${logTag} ${sessionId}] Entered. Current state: ${session.state}, ThreadID: ${threadId}`
     );
@@ -272,7 +292,7 @@ export class ExecutionController {
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
       throw new ProxyNotRunningError(sessionId, operation);
     }
-    if (session.state !== SessionState.PAUSED) {
+    if (session.state !== SessionState.PAUSED && !unknownState(session)) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] Not paused. State: ${session.state}`);
       return { success: false, error: notPausedError(session), state: session.state };
     }
@@ -291,7 +311,7 @@ export class ExecutionController {
     // changedVariables call identity, issues #1183/#1184).
     const repeatsOnSameLine =
       kind === 'stepOver' && this.ctx.selectPolicy(session.language).stepsByTokenPosition === true;
-    const origin = await this.readStepOrigin(session, sessionId, threadId);
+    const origin = unknownState(session) ? undefined : await this.readStepOrigin(session, sessionId, threadId);
     const fromFrame = origin?.rawTop;
     const stepFilterHint = kind === 'stepInto' ? this.describeStepInFilter(session, sessionId) : undefined;
     const describePending = (record: StepperRecord | undefined): string | undefined =>
@@ -309,7 +329,7 @@ export class ExecutionController {
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
       throw new ProxyNotRunningError(sessionId, operation);
     }
-    if (session.state !== SessionState.PAUSED) {
+    if (session.state !== SessionState.PAUSED && !unknownState(session)) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No longer paused after the origin read. State: ${session.state}`);
       return { success: false, error: notPausedError(session), state: session.state };
     }
@@ -409,6 +429,7 @@ export class ExecutionController {
       command: options.command,
       threadId: options.threadId,
       sentAt: Date.now(),
+      ...(unknownState(session) && { unbound: true }),
       ...(options.stepOrigin ? { origin: options.stepOrigin } : {})
     };
 
@@ -430,19 +451,11 @@ export class ExecutionController {
       // settle". Set as the first statement of onStopped, so every other path
       // can tell "nothing stopped" from "stopped, still resolving where".
       let stopSeen = false;
-      // Tracks whether the adapter emitted a `continued` event before rejecting
-      // the step request (issue #1179): a refusal before resume leaves the
-      // debuggee paused where it was.
-      let continuedSeen = false;
-      const onContinued = () => {
-        continuedSeen = true;
-      };
-
-      const cleanup = (requestStillPending = false) => {
+      const order = stopOrder(proxyManager);
+      const continued = order.coveringContinues;
+      const continuedSeen = () => order.coveringContinues !== continued;
+      const cleanup = () => {
         proxyManager.off('stopped', onStopped);
-        // The grace window only finishes this tool answer. A late rejected
-        // request must still know whether its target resumed in the meantime.
-        if (!requestStillPending) proxyManager.off('continued', onContinued);
         proxyManager.off('terminated', onTerminated);
         proxyManager.off('exited', onExited);
         proxyManager.off('exit', onExit);
@@ -458,7 +471,7 @@ export class ExecutionController {
           return;
         }
         settled = true;
-        cleanup(result.data?.pending === true);
+        cleanup();
         resolve(result);
       };
 
@@ -496,18 +509,21 @@ export class ExecutionController {
       const sessionEnded = () =>
         isTerminalSessionState(session.state);
 
-      const order = stopOrder(proxyManager);
       let answered = false;
       // Until the reply, a numbered stop can still be an earlier held stop.
       let candidate: { seq: number; threadId?: number } | undefined;
       const onStopped = (threadId?: number, _reason?: string, body?: object) => {
         const seq = body && order.numbers.get(body);
-        if (order.resumed(seq, threadId)) return;
+        if (order.resumed(seq, threadId) || (seq !== undefined && seq <= order.unansweredThrough)) return;
         if (!answered && seq !== undefined) {
           candidate = { seq, threadId };
           return;
         }
         return land();
+      };
+      const confirmLateCandidate = () => {
+        if (settled && candidate && unknownState(session) && session.lastStop &&
+            order.numbers.get(session.lastStop) === candidate.seq) classifyStep(SessionState.PAUSED);
       };
       const releaseCandidate = () => {
         answered = true;
@@ -539,7 +555,7 @@ export class ExecutionController {
         const stoppedOnRequestedThread = ownStop?.threadId === undefined || ownStop.threadId === options.threadId;
         const landedOnRequestedThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === options.threadId;
-        if (ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopRef !== ownStop) {
+        if (!inFlightRecord.unbound && ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopRef !== ownStop) {
           session.lastStepProvenance = {
             stopRef: ownStop,
             flavor,
@@ -572,7 +588,7 @@ export class ExecutionController {
             this.ctx.redactionEnabled() ? redactStopInfo(ownStop).description : ownStop.description;
           const adapterDescription = meaningfulStepStopDescription(rawDescription);
           const candidateHint = this.undeliveredStepFilterHint(session, options.stepFilterHint);
-          const provenanceNote = compareStepOriginAndLanding(
+          const provenanceNote = inFlightRecord.unbound ? undefined : compareStepOriginAndLanding(
             flavor,
             stoppedOnRequestedThread && landedOnRequestedThread ? options.stepOrigin : undefined,
             landing.stackResult?.frames ?? [],
@@ -600,8 +616,21 @@ export class ExecutionController {
       const onExit = () => settleEnded(options.exitedMessage);
 
       const timeout = setTimeout(() => {
-        // Without an answer keep the existing grace-window result.
-        releaseCandidate();
+        if ((!answered || unknownState(session)) && !stopSeen && !continuedSeen() && session.proxyManager === proxyManager &&
+            !isTerminalSessionState(session.state)) {
+          // A numbered candidate may predate the write. Never report it as a landing at grace.
+          if (!unknownState(session)) classifyStep(SessionState.UNKNOWN);
+          settle({ success: true, state: session.state, data: {
+            pending: true, message: 'Step unanswered, state unknown. Call wait_for_stop or pause_execution.'
+          } });
+          return;
+        }
+        if (candidate && !answered) {
+          settle({ success: true, state: session.state, data: {
+            pending: true, message: 'Step unanswered. The observed stop may predate the step.'
+          } });
+          return;
+        }
         // Rule 1: the stop already arrived, so onStopped owns the settle and
         // will report where it landed. "Still executing" from here would be a
         // lie the caller has no way to correct.
@@ -641,7 +670,6 @@ export class ExecutionController {
       }, this.ctx.tunables.stepGraceMs);
 
       proxyManager.on('stopped', onStopped);
-      proxyManager.on('continued', onContinued);
       proxyManager.on('terminated', onTerminated);
       proxyManager.on('exited', onExited);
       proxyManager.on('exit', onExit);
@@ -651,21 +679,42 @@ export class ExecutionController {
       // Where the step started, for the shadow's judgement of a refusal.
       const resumeToken = this.ctx.stateShadow.token(session);
       const markRunning = () => this.ctx.updateState(session, SessionState.RUNNING, { site: 'executeStep.sent', event: 'resume' });
-      markRunning();
+      const classifyStep = (state: SessionState.UNKNOWN | SessionState.PAUSED | SessionState.ERROR) =>
+        this.ctx.updateState(session, state, state === SessionState.UNKNOWN
+          ? { site: 'executeStep.classified', event: 'resume-unanswered', facts: { since: resumeToken } }
+          : state === SessionState.PAUSED
+            ? { site: 'executeStep.classified', event: 'stop-shown' }
+            : { site: 'executeStep.classified', event: 'resume-failed' });
+      const fromUnknown = unknownState(session);
+      if (!fromUnknown) markRunning();
 
       proxyManager
         .sendDapRequest(options.command, { threadId: options.threadId })
         .then(() => {
-          // TODO(#1362 row 4) Reconcile a late acknowledgement with a candidate already reported at grace expiry.
+          if (session.proxyManager !== proxyManager || isTerminalSessionState(session.state)) return;
           if (this.resumedCurrentStop(session, proxyManager)) {
             if (!settled) session.inFlightStep = inFlightRecord;
             markRunning();
+          } else {
+            confirmLateCandidate();
           }
           releaseCandidate();
         })
         .catch((error: unknown) => {
-          releaseCandidate();
           const errorMessage = getErrorMessage(error);
+          if (!stopSeen && session.proxyManager === proxyManager && !isTerminalSessionState(session.state)) {
+            const missing = unanswered(error);
+            if (missing && !continuedSeen()) {
+              const uncertain = uncertainStop(session, error, lastStopBefore);
+              if (uncertain && !unknownState(session)) classifyStep(SessionState.UNKNOWN);
+              if (!uncertain) confirmLateCandidate();
+            }
+            if (unknownState(session) || continuedSeen() || candidate || missing) {
+              settle({ success: false, error: unknownState(session) ? `${errorMessage}, state unknown` : errorMessage, state: session.state });
+              return;
+            }
+          }
+          releaseCandidate();
           // Rule 1. A proxy that dies just after the stop rejects the still
           // pending step request; failing the call would deny a step that
           // demonstrably landed. The stop path settles, under rule 2.
@@ -688,8 +737,8 @@ export class ExecutionController {
           // is still paused where it was — revert to PAUSED so inspection,
           // other steps, and continue_execution stay available.
           if (
-            error instanceof DapResponseError &&
-            !continuedSeen &&
+            (error instanceof DapResponseError || errorMessage.startsWith('DAP write failed:')) &&
+            !fromUnknown && !continuedSeen() &&
             !isTerminalSessionState(session.state)
           ) {
             this.ctx.logger.warn(
@@ -732,16 +781,15 @@ export class ExecutionController {
             error
           );
           if (!isTerminalSessionState(session.state)) {
-            this.ctx.updateState(session, SessionState.ERROR, { site: 'executeStep.failed', event: 'resume-failed' });
+            classifyStep(SessionState.ERROR);
           }
           settle({ success: false, error: errorMessage, state: session.state });
-        })
-        .finally(() => proxyManager.off('continued', onContinued));
+        });
     });
   }
 
   /**
-   * Resume a paused session. `unseen` marks the core's own resume of a stop
+   * Resume a paused or unconfirmed session. `unseen` marks the core's own resume of a stop
    * no caller was shown (an entry stop with `stopOnEntry` off); it runs the
    * same path and only names its transition differently.
    */
@@ -754,7 +802,7 @@ export class ExecutionController {
       throw new SessionTerminatedError(sessionId);
     }
 
-    let threadId = session.proxyManager?.getCurrentThreadId();
+    let threadId = (unknownState(session) ? session.lastStop?.threadId : undefined) ?? session.proxyManager?.getCurrentThreadId();
     this.ctx.logger.info(
       `[SessionManager continue] Called for session ${sessionId}. Current state: ${session.state}, ThreadID: ${threadId}`
     );
@@ -762,7 +810,7 @@ export class ExecutionController {
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
       throw new ProxyNotRunningError(sessionId, 'continue');
     }
-    if (session.state !== SessionState.PAUSED) {
+    if (session.state !== SessionState.PAUSED && !unknownState(session)) {
       this.ctx.logger.warn(
         `[SessionManager continue] Session ${sessionId} not paused. State: ${session.state}.`
       );
@@ -779,6 +827,10 @@ export class ExecutionController {
       return { success: false, error: 'No current thread ID', state: session.state };
     }
 
+    const proxy = session.proxyManager;
+    const order = stopOrder(proxy);
+    const continued = order.coveringContinues;
+    const origin = session.lastStop;
     // Where the resume started, for the shadow's judgement of a refusal.
     const resumeToken = this.ctx.stateShadow.token(session);
     try {
@@ -795,8 +847,7 @@ export class ExecutionController {
         SessionState.RUNNING,
         unseen ? { site: 'continue.sent', event: 'resume-unseen' } : { site: 'continue.sent', event: 'resume' }
       );
-      markRunning();
-      const proxy = session.proxyManager;
+      if (!unknownState(session)) markRunning();
       await proxy.sendDapRequest('continue', { threadId });
       if (this.resumedCurrentStop(session, proxy)) markRunning();
 
@@ -805,31 +856,23 @@ export class ExecutionController {
       );
       return { success: true, state: session.state, ...(discover && { data: { message: this.discoveryNote(threadId) } }) };
     } catch (error) {
-      // Revert to PAUSED — the VM didn't actually resume. Only from RUNNING,
-      // though: the debuggee can end while the request is in flight (and the
-      // adapter then rejects it precisely BECAUSE the session is gone), which
-      // leaves the session STOPPED/ERROR. A terminal state is not something a
-      // failed resume can undo, and reverting it resurrected finished
-      // sessions as paused (issue #720).
-      //
-      // Phrased as "unless terminal" rather than "only from RUNNING" because
-      // the guard above narrowed session.state to PAUSED for the compiler and
-      // the await is precisely where that narrowing stops holding. The only
-      // other state reachable here is PAUSED itself — a breakpoint that fired
-      // during the await — where the revert is a no-op.
-      if (!isTerminalSessionState(session.state)) {
-        // What the catch knows: the adapter refused the request (it answered
-        // with a failure), or the request got no answer (a timeout, a
-        // cancellation at shutdown), when the program may have resumed.
-        this.ctx.updateState(
-          session,
-          SessionState.PAUSED,
-          unseen
-            ? { site: 'continue.rejected', event: 'resume-unseen-failed', facts: { since: resumeToken } }
-            : error instanceof DapResponseError
-              ? { site: 'continue.rejected', event: 'resume-refused', facts: { since: resumeToken } }
-              : { site: 'continue.rejected', event: 'resume-unanswered', facts: { since: resumeToken } }
-        );
+      if (session.proxyManager === proxy && !isTerminalSessionState(session.state)) {
+        const missing = unanswered(error);
+        const uncertain = missing && uncertainStop(session, error, origin);
+        if (continued === order.coveringContinues && !unknownState(session)) {
+          this.ctx.updateState(
+            session,
+            uncertain ? SessionState.UNKNOWN : SessionState.PAUSED,
+            missing
+              ? { site: 'continue.rejected', event: 'resume-unanswered', facts: { since: resumeToken } }
+              : unseen
+                ? { site: 'continue.rejected', event: 'resume-unseen-failed', facts: { since: resumeToken } }
+                : { site: 'continue.rejected', event: 'resume-refused', facts: { since: resumeToken } }
+          );
+        }
+        if (unknownState(session)) {
+          return { success: false, error: `${getErrorMessage(error)}, state unknown`, state: session.state };
+        }
       }
       const errorMessage = getErrorMessage(error);
       this.ctx.logger.error(
@@ -866,7 +909,7 @@ export class ExecutionController {
       };
     }
 
-    if (session.state !== SessionState.RUNNING) {
+    if (session.state !== SessionState.RUNNING && !unknownState(session)) {
       // With the why while the launch is still initializing with the
       // debugger off (issue #749) — every other surface carries it in that
       // state.
@@ -1021,7 +1064,8 @@ export class ExecutionController {
         success: true,
         state: session.state,
         data: {
-          message: hint ? `${pausePending} ${hint}` : pausePending,
+          message: unknownState(session) ? 'Pause pending, state unknown. Call wait_for_stop.'
+            : hint ? `${pausePending} ${hint}` : pausePending,
           pending: true
         }
       };
@@ -1042,6 +1086,7 @@ export class ExecutionController {
     // The adapter's answer stands — a refusal (CodeLLDB under noDebug), or
     // no debug target yet (js-debug before the child adopts) — with the why
     // beside it when the launch runs with the debugger off (issue #749).
+    if (unknownState(session)) return { success: false, error: `${errorMessage}, state unknown`, state: session.state };
     const answered = withDebuggerOffWhy(session, outcome.error, errorMessage);
     if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
       return { success: false, error: answered.message, state: session.state };
@@ -1058,7 +1103,7 @@ export class ExecutionController {
     const stop = session.lastStop;
     try {
       const [first] = await this.listThreads(sessionId);
-      if (session.state === SessionState.PAUSED && session.lastStop === stop && session.proxyManager?.isRunning()) {
+      if ((session.state === SessionState.PAUSED || unknownState(session)) && session.lastStop === stop && session.proxyManager?.isRunning()) {
         return first?.id;
       }
     } catch (error) {
@@ -1322,7 +1367,7 @@ export class ExecutionController {
       state,
       data: {
         sessionId: session.id,
-        message: explained(ErrorMessages.waitForStopPending(
+        message: state === SessionState.UNKNOWN ? 'Wait pending, state unknown. Call wait_for_stop or pause_execution.' : explained(ErrorMessages.waitForStopPending(
           waitMs / 1000,
           state === SessionState.INITIALIZING ? 'initializing' : 'running',
           {

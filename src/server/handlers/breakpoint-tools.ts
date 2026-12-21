@@ -327,7 +327,7 @@ export const listBreakpointsTool: ToolHandler = async (ctx, args) => {
       breakpoints.some((bp) => !bp.verified) || functionBreakpoints.some((bp) => !bp.verified);
     const session = ctx.sessionManager.getSession(args.sessionId);
     const scopeWarning = breakpoints.length + functionBreakpoints.length > 0 &&
-      (session?.state === SessionState.RUNNING || session?.state === SessionState.PAUSED)
+      (session?.state === SessionState.UNKNOWN || session?.state === SessionState.RUNNING || session?.state === SessionState.PAUSED)
       ? buildAttachBreakpointScopeWarning(runFactsFor(ctx, args.sessionId))
       : undefined;
     const why = [debuggerOffNote(ctx, args.sessionId, !anyUnverified), scopeWarning].filter(Boolean).join(' ');
