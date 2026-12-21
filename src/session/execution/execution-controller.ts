@@ -40,6 +40,7 @@
  *    because there is no longer a stack to have read. Rule 1 without rule 2 is
  *    how "Paused" came to be returned alongside `state: 'stopped'`.
  */
+import { stopOrder } from '../../proxy/stop-order.js';
 import { getErrorMessage } from '../../errors/debug-errors.js';
 import {
   isSessionTerminated,
@@ -230,6 +231,13 @@ export class ExecutionController {
     private readonly ctx: ExecutionContext,
     private readonly pauseCoordinator: PauseCoordinator
   ) {}
+
+  private resumedCurrentStop(session: ManagedSession, proxy: object): boolean {
+    const stop = session.lastStop;
+    if (session.proxyManager !== proxy || !stop || session.state !== SessionState.PAUSED) return false;
+    const order = stopOrder(proxy);
+    return order.resumed(order.numbers.get(stop), stop.threadId);
+  }
 
   async stepOver(sessionId: string): Promise<DebugResult<StepResultData>> {
     return this.step(sessionId, 'stepOver');
@@ -488,7 +496,27 @@ export class ExecutionController {
       const sessionEnded = () =>
         isTerminalSessionState(session.state);
 
-      const onStopped = async () => {
+      const order = stopOrder(proxyManager);
+      let answered = false;
+      // Until the reply, a numbered stop can still be an earlier held stop.
+      let candidate: { seq: number; threadId?: number } | undefined;
+      const onStopped = (threadId?: number, _reason?: string, body?: object) => {
+        const seq = body && order.numbers.get(body);
+        if (order.resumed(seq, threadId)) return;
+        if (!answered && seq !== undefined) {
+          candidate = { seq, threadId };
+          return;
+        }
+        return land();
+      };
+      const releaseCandidate = () => {
+        answered = true;
+        if (!candidate || settled) return;
+        const { seq, threadId } = candidate;
+        candidate = undefined;
+        if (!order.resumed(seq, threadId)) void land();
+      };
+      const land = async () => {
         stopSeen = true;
         clearTimeout(timeout);
         // Where the step landed, through the resolver (issue #904): a failed
@@ -572,6 +600,8 @@ export class ExecutionController {
       const onExit = () => settleEnded(options.exitedMessage);
 
       const timeout = setTimeout(() => {
+        // Without an answer keep the existing grace-window result.
+        releaseCandidate();
         // Rule 1: the stop already arrived, so onStopped owns the settle and
         // will report where it landed. "Still executing" from here would be a
         // lie the caller has no way to correct.
@@ -620,11 +650,20 @@ export class ExecutionController {
       session.inFlightStep = inFlightRecord;
       // Where the step started, for the shadow's judgement of a refusal.
       const resumeToken = this.ctx.stateShadow.token(session);
-      this.ctx.updateState(session, SessionState.RUNNING, { site: 'executeStep.sent', event: 'resume' });
+      const markRunning = () => this.ctx.updateState(session, SessionState.RUNNING, { site: 'executeStep.sent', event: 'resume' });
+      markRunning();
 
       proxyManager
         .sendDapRequest(options.command, { threadId: options.threadId })
+        .then(() => {
+          if (this.resumedCurrentStop(session, proxyManager)) {
+            if (!settled) session.inFlightStep = inFlightRecord;
+            markRunning();
+          }
+          releaseCandidate();
+        })
         .catch((error: unknown) => {
+          releaseCandidate();
           const errorMessage = getErrorMessage(error);
           // Rule 1. A proxy that dies just after the stop rejects the still
           // pending step request; failing the call would deny a step that
@@ -750,12 +789,15 @@ export class ExecutionController {
       // If a breakpoint fires during the await, the handleStopped callback
       // will set state back to PAUSED before the await resolves.
       session.inFlightStep = undefined;
-      this.ctx.updateState(
+      const markRunning = () => this.ctx.updateState(
         session,
         SessionState.RUNNING,
         unseen ? { site: 'continue.sent', event: 'resume-unseen' } : { site: 'continue.sent', event: 'resume' }
       );
-      await session.proxyManager.sendDapRequest('continue', { threadId });
+      markRunning();
+      const proxy = session.proxyManager;
+      await proxy.sendDapRequest('continue', { threadId });
+      if (this.resumedCurrentStop(session, proxy)) markRunning();
 
       this.ctx.logger.info(
         `[SessionManager continue] DAP 'continue' sent, session ${sessionId} state is ${session.state}.`

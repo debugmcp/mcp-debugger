@@ -48,7 +48,7 @@ export type ProxyStatusMessage =
   | { type: 'status'; sessionId: string; status: 'proxy_minimal_ran_ipc_test'; message?: string }
   | { type: 'status'; sessionId: string; status: 'init_received'; data?: unknown }
   | { type: 'status'; sessionId: string; status: 'adapter_connected'; data?: unknown }
-  | { type: 'status'; sessionId: string; status: 'adapter_configured_and_launched'; lastStop?: DebugProtocol.StoppedEvent['body']; data?: unknown }
+  | { type: 'status'; sessionId: string; status: 'adapter_configured_and_launched'; stopSeq?: number; lastStop?: DebugProtocol.StoppedEvent['body']; data?: unknown }
   | { type: 'status'; sessionId: string; status: 'adapter_capabilities'; capabilities: DebugProtocol.Capabilities; data?: unknown }
   | { type: 'status'; sessionId: string; status: 'function_breakpoints_synced'; functionBreakpoints: Array<{ name: string; verified: boolean; id?: number; line?: number; source?: string; message?: string; refused?: boolean }>; data?: unknown }
   | { type: 'status'; sessionId: string; status: 'breakpoints_synced'; breakpoints: Array<{ id?: string; file: string; line: number; verified: boolean; adapterId?: number; boundLine?: number; message?: string; refused?: boolean }>; data?: unknown }
@@ -69,7 +69,8 @@ export type ProxyStatusMessage =
   | { type: 'status'; sessionId: string; status: 'adapter_exited' | 'dap_connection_closed' | 'terminated'; code?: number | null; signal?: NodeJS.Signals | null; expected?: boolean; stderrTail?: string[]; data?: unknown };
 
 export type ProxyDapEventMessage = { 
-  type: 'dapEvent'; 
+  type: 'dapEvent';
+  stopSeq?: number;
   sessionId: string; 
   event: string; 
   body?: unknown; 
@@ -77,7 +78,8 @@ export type ProxyDapEventMessage = {
 };
 
 export type ProxyDapResponseMessage = { 
-  type: 'dapResponse'; 
+  type: 'dapResponse';
+  writtenAfter?: number;
   sessionId: string; 
   requestId: string; 
   success: boolean; 

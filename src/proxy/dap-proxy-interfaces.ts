@@ -127,6 +127,7 @@ export interface StatusMessage extends ProxyMessage {
    * this snapshot closes the initialization/event ordering gap for adapters
    * such as rdbg that stop synchronously with configurationDone.
    */
+  stopSeq?: number;
   lastStop?: DebugProtocol.StoppedEvent['body'];
   /**
    * A child the debuggee started, on 'child_reported' (the session tree,
@@ -192,6 +193,7 @@ export interface FunctionBreakpointSyncResult {
 
 export interface DapResponseMessage extends ProxyMessage {
   type: 'dapResponse';
+  writtenAfter?: number;
   requestId: string;
   success: boolean;
   body?: unknown;
@@ -201,6 +203,7 @@ export interface DapResponseMessage extends ProxyMessage {
 
 export interface DapEventMessage extends ProxyMessage {
   type: 'dapEvent';
+  stopSeq?: number;
   event: string;
   body: unknown;
 }
@@ -249,7 +252,9 @@ export interface IDapClient {
   sendRequest<T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,
     args?: unknown,
-    timeoutMs?: number
+    timeoutMs?: number,
+    /** Immediately before writing, after any routing or stepper preparation. */
+    onWrite?: () => void
   ): Promise<T>;
   disconnect(): void;
   /**

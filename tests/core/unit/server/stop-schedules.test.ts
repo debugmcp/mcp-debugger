@@ -1119,3 +1119,95 @@ it('delivers unrelated and lookup responses without advancing the stop timer', a
   expect(s.events).toEqual(['entry/1', 'pause/2']);
   await answer;
 });
+
+it.each(['R1', 'R2', 'R3', 'R4', 'R6'])('%s continue classifies B by write order and scope', async row => {
+  await s.open();
+  await s.launch();
+  const release = ['R2', 'R6'].includes(row) ? undefined : await delayedStop();
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  const request = await sent;
+  if (release) {
+    const seen = once(s.proxy, 'stopped');
+    await release();
+    await seen;
+  } else await s.stop('breakpoint', 2);
+  s.dap.send(response(request, { allThreadsContinued: row !== 'R3' }, row === 'R4' ? 'refused' : undefined));
+  const result = JSON.parse(await answer);
+  const session = s.manager.getSession(s.id)!;
+  const b = { reason: 'breakpoint', threadId: 2 };
+  expect(session.lastStop).toMatchObject(b);
+  if (row === 'R1') {
+    expect(result).toMatchObject({ message: 'Continued execution', state: 'running' });
+    expect(session.state).toBe('running');
+    expect(s.lastStop).toBeNull();
+    await move('pause_execution', 'pause', 'pause');
+    return;
+  }
+  expect(session.state).toBe('paused');
+  if (row === 'R4') expect(result.error).toContain('refused');
+  else expect(result).toMatchObject({ message: expect.stringContaining('paused again'), lastStop: b });
+  if (row !== 'R2') expect(s.lastStop).toEqual(b);
+});
+
+it.each([['step_over', 'next'], ['step_into', 'stepIn'], ['step_out', 'stepOut']])('R5 %s lands at C', async (tool, command) => {
+  await s.open();
+  await s.launch();
+  const release = await delayedStop();
+  const sent = s.dap.hold(command);
+  const answer = s.call(tool);
+  const request = await sent;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const seen = once(s.proxy, 'stopped');
+  await release();
+  await seen;
+  // Give an eager landing its 10 ms settle and a round trip before the reply.
+  await vi.advanceTimersByTimeAsync(10);
+  vi.useRealTimers();
+  await s.proxy.sendDapRequest('threads', {});
+  s.dap.send(response(request));
+  await s.proxy.sendDapRequest('threads', {});
+  const session = s.manager.getSession(s.id)!;
+  expect(session.state).toBe('running');
+  expect(session.lastStop).toMatchObject({ threadId: 2 });
+  s.dap.send(stopped('step', 1));
+  const result = JSON.parse(await answer);
+  expect(result.message).toMatch(/^Stepped/);
+  expect(result.location.line).toBe(31);
+});
+
+it('R1 B published after success stays recorded and wait_for_stop lands at C', async () => {
+  await s.open();
+  await s.launch();
+  const release = await delayedStop();
+  expect(JSON.parse(await s.call('continue_execution')).state).toBe('running');
+  const seen = once(s.proxy, 'stopped');
+  await release();
+  await seen;
+  expect(s.manager.getSession(s.id)).toMatchObject({
+    state: 'running', lastStop: { reason: 'breakpoint', threadId: 2 }
+  });
+  expect(s.lastStop).toBeNull();
+  const wait = s.call('wait_for_stop');
+  await s.stop('step', 1);
+  expect(JSON.parse(await wait)).toMatchObject({ state: 'paused', lastStop: { reason: 'step', threadId: 1 } });
+});
+
+it('R1 a stop delivered between dispatch and socket write precedes the resume', async () => {
+  await s.open();
+  await s.launch();
+  const dispatched = gate();
+  const write = gate();
+  const send = s.client.sendRequest.bind(s.client);
+  vi.spyOn(s.client, 'sendRequest').mockImplementationOnce(async (...args) => {
+    dispatched.release();
+    await write.wait;
+    return send(...args);
+  });
+  const answer = s.call('continue_execution');
+  await dispatched.wait;
+  await s.stop('breakpoint', 2);
+  write.release();
+  expect(JSON.parse(await answer)).toMatchObject({ message: 'Continued execution', state: 'running' });
+  expect(s.lastStop).toBeNull();
+});

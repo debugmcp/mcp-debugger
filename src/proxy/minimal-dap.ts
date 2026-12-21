@@ -574,7 +574,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
   public async sendRequest<T extends DebugProtocol.Response>(
     command: string,
     args?: unknown,
-    timeoutMs: number = 30000
+    timeoutMs: number = 30000,
+    onWrite?: () => void
   ): Promise<T> {
     if (!this.socket || this.socket.destroyed) {
       throw new Error('Socket not connected or destroyed');
@@ -752,14 +753,14 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         try {
           // A step of a session that steps through skipped code is the proxy
           // stepper's (issue #1130); any other request may end a step in flight.
-          const stepped = manager?.stepRequest(command, args);
+          const stepped = manager?.stepRequest(command, args, ...(onWrite ? [onWrite] : []));
           if (stepped) {
             logger.info(`[MinimalDapClient] '${command}' served by the proxy stepper`);
             return (await stepped) as T;
           }
           await manager?.beforeChildRequest(command);
           logger.info(`[MinimalDapClient] Dispatching '${command}' to child session`);
-          return await this.activeChild.sendRequest<T>(command, args as unknown, timeoutMs);
+          return await this.activeChild.sendRequest<T>(command, args, timeoutMs, ...(onWrite ? [onWrite] : []));
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           const treatAsGracefulCompletion =
@@ -778,6 +779,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
             }
             logger.warn(`[MinimalDapClient] Child session unavailable for '${command}' (${message}); falling back to parent session.`);
             if (treatAsGracefulCompletion) {
+              onWrite?.();
               const syntheticResponse = {
                 type: 'response',
                 seq: this.nextSeq++,
@@ -904,6 +906,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         return;
       }
 
+      onWrite?.();
       this.socket.write(message, (err) => {
         if (err) {
           this.timers.clearTimeout(timer);
