@@ -31,6 +31,7 @@
  * to join names onto by hand. The choice is checked again at each use.
  *
  * On Windows `fs` reports neither owner nor mode, so only the link check applies there.
+ * DEBUG_MCP_STATE_DIR is used as given, so on Windows choose a directory only your account can write to.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -199,10 +200,8 @@ interface ChosenStateDir {
  * A directory's identity: its device and file id as the file system reports them, in full.
  * As JS numbers they would hold only 53 bits exactly, and NTFS keeps a reuse counter in the
  * high bits of its 64-bit ids, so two directories that exist at the same time can differ only
- * in bits a number drops. While the handle is open, NTFS and the usual POSIX file systems
- * (measured: ext4 under overlay, tmpfs) keep the record or inode, so they do not give this id
- * to another directory while the directory is in use. Where no handle could be opened, the
- * full id is compared alone.
+ * in bits a number drops. We rely on an open handle keeping the record or inode allocated
+ * while the directory is in use. Without a matching handle we compare the full ID alone.
  */
 interface DirectoryIdentity {
   dev: bigint;
@@ -242,7 +241,7 @@ function closeQuietly(fd: number): void {
   try {
     fs.closeSync(fd);
   } catch {
-    // already closed
+    // Best effort. A close error does not tell us whether the handle is still open.
   }
 }
 
@@ -312,7 +311,7 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
     const hasLocal = local && path.isAbsolute(local);
     const base = hasLocal ? local : options.home ?? os.homedir();
     if (base && path.isAbsolute(base)) {
-      const folder = hasLocal ? base : path.join(base, 'AppData', 'Local');
+      const folder = hasLocal ? path.resolve(base) : path.join(base, 'AppData', 'Local');
       try {
         fs.mkdirSync(folder, { recursive: true });
       } catch {
@@ -375,7 +374,9 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
     // directory and what is created inside it, and the identity is what holds.
     verified: whyNotOwnDirectory(fresh, { uid, platform }) === undefined,
     identity,
-    notice: `${reasons(refusals)}. Using ${fresh} for this process only.`
+    notice: `${reasons(refusals)}. Using ${fresh} for this process only${
+      identity.fd === undefined ? ', and only the directory ID will be compared' : ''
+    }.`
   };
 }
 

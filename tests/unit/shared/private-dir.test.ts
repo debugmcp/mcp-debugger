@@ -261,12 +261,117 @@ describe('state directory settings', () => {
     expect(state.dir()).not.toBe(stateDir);
   });
 
+  it.skipIf(posix)('resolves current-drive LOCALAPPDATA to a full path', () => {
+    const folder = path.join(tmp, 'local');
+    const localAppData = folder.slice(path.parse(folder).root.length - 1);
+    // The checkout and the test temp directory can be on different drives.
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(tmp);
+    try {
+      expect(createPrivateState({ ...windows(), localAppData }).dir()).toBe(path.join(folder, 'mcp-debugger'));
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
+  it('resolves parent segments and a trailing separator in the override', () => {
+    const stateDir = [tmp, 'unused', '..', 'custom', ''].join(path.sep);
+    expect(createPrivateState({ tmp, stateDir }).dir()).toBe(path.join(tmp, 'custom'));
+  });
+
+  it.skipIf(!posix)('refuses a group-writable override with a notice', () => {
+    const stateDir = path.join(tmp, 'custom');
+    fs.mkdirSync(stateDir);
+    fs.chmodSync(stateDir, 0o770);
+    const state = createPrivateState({ tmp, stateDir });
+    expect(state.dir()).not.toBe(stateDir);
+    expect(state.notice()).toMatch(/Ignoring DEBUG_MCP_STATE_DIR.*group can write/);
+  });
+
+  it('refuses an override belonging to another uid with a notice', () => {
+    const stateDir = path.join(tmp, 'custom');
+    fs.mkdirSync(stateDir);
+    const uid = fs.statSync(stateDir).uid + 1;
+    const state = createPrivateState({ tmp, stateDir, platform: 'linux', uid, xdgStateHome: tmp });
+    expect(state.dir()).not.toBe(stateDir);
+    expect(state.notice()).toContain(`Ignoring DEBUG_MCP_STATE_DIR: ${stateDir} is not used: it belongs to another account`);
+  });
+
   it('refuses a linked override', () => {
     const link = path.join(tmp, 'link');
     linkDir(tmp, link);
     const state = createPrivateState({ tmp, stateDir: link + path.sep });
     expect(state.notice()).toMatch(/link/);
     expect(state.dir()).not.toBe(link);
+  });
+});
+
+describe('fresh directory handles', () => {
+  beforeEach(() => {
+    fs.writeFileSync(path.join(tmp, 'mcp-debugger'), '');
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const freshState = () => createPrivateState({ tmp, platform: 'win32', localAppData: tmp });
+  const idOnly = /only the directory ID will be compared/i;
+
+  it.each(['dev', 'ino', 'isDirectory'] as const)('closes a candidate with a different %s exactly once', field => {
+    const open = vi.spyOn(fs, 'openSync');
+    const close = vi.spyOn(fs, 'closeSync');
+    const stat = fs.fstatSync;
+    vi.spyOn(fs, 'fstatSync').mockImplementationOnce(((fd: number) => {
+      const held = stat(fd, { bigint: true });
+      if (field === 'isDirectory') held.isDirectory = () => false;
+      else held[field] += 1n;
+      return held;
+    }) as typeof fs.fstatSync);
+    const state = freshState();
+    const first = state.dir();
+    const candidate = open.mock.results[0].value;
+    expect(close.mock.calls).toEqual([[candidate]]);
+    expect(state.dir()).toBe(first);
+    expect(state.notice()).toMatch(idOnly);
+    fs.renameSync(first, path.join(tmp, 'moved'));
+    fs.mkdirSync(first);
+    expect(state.dir()).not.toBe(first);
+    expect(close.mock.calls).toEqual([[candidate]]);
+    fs.closeSync(open.mock.results[1].value);
+  });
+
+  it('uses only the ID and reports it when opening fails', () => {
+    vi.spyOn(fs, 'openSync').mockImplementation(() => { throw new Error('open failed'); });
+    const state = freshState();
+    const first = state.dir();
+    expect(state.dir()).toBe(first);
+    expect(state.notice()).toContain(first);
+    expect(state.notice()).toMatch(idOnly);
+    fs.renameSync(first, path.join(tmp, 'moved'));
+    fs.mkdirSync(first);
+    expect(state.dir()).not.toBe(first);
+  });
+
+  it('holds each handle and opens its replacement before closing the old one once', () => {
+    const open = vi.spyOn(fs, 'openSync');
+    const close = vi.spyOn(fs, 'closeSync');
+    const state = freshState();
+    const first = state.dir();
+    const old = open.mock.results[0].value;
+    expect(fs.fstatSync(old).isDirectory()).toBe(true);
+    expect(state.notice()).not.toMatch(idOnly);
+    fs.renameSync(first, path.join(tmp, 'moved'));
+    vi.spyOn(fs, 'mkdtempSync').mockImplementationOnce(() => { throw new Error('choice failed'); });
+    expect(() => state.dir()).toThrow('choice failed');
+    expect(close).not.toHaveBeenCalled();
+    expect(fs.fstatSync(old).isDirectory()).toBe(true);
+
+    const next = state.dir();
+    expect(next).not.toBe(first);
+    expect(open).toHaveBeenCalledTimes(2);
+    const current = open.mock.results[1].value;
+    expect(close.mock.calls).toEqual([[old]]);
+    expect(open.mock.invocationCallOrder[1]).toBeLessThan(close.mock.invocationCallOrder[0]);
+    expect(state.dir()).toBe(next);
+    expect(fs.fstatSync(current, { bigint: true }).ino).toBe(fs.lstatSync(next, { bigint: true }).ino);
+    fs.closeSync(current);
   });
 });
 

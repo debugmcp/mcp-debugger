@@ -53,11 +53,6 @@ const ALLOWED: AllowedOccurrence[] = [
   },
   {
     file: "packages/shared/src/utils/private-dir.ts",
-    line: " *   the temp directory itself is this account's own: macOS's per-user temp, a private TMPDIR,",
-    reason: "The rule itself, in the head comment of the one file that chooses the state directory."
-  },
-  {
-    file: "packages/shared/src/utils/private-dir.ts",
     line: "    // TMPDIR may name a directory nobody has made yet; earlier versions made it on the way.",
     reason: "A comment in the one function that chooses the state directory."
   },
