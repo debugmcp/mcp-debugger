@@ -651,6 +651,20 @@ describe('execution tool handlers', () => {
       });
     });
 
+    it.each(['running', 'stopped'])('answers %s without waiting if the pause ended before inspection', async state => {
+      const session = pausedContinue();
+      ctx.sessionManager.continue.mockImplementationOnce(async () => {
+        const acknowledgement = { success: true, state: session.state };
+        session.state = state;
+        return acknowledgement;
+      });
+
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+
+      expect(JSON.parse(result.content[0].text)).toEqual({ success: true, message: 'Continued execution', state });
+      expect(ctx.sessionManager.waitForStop).not.toHaveBeenCalled();
+    });
+
     it.each(['running', 'stopped'])('reports %s if the session moves during the landing read', async state => {
       const session = pausedContinue();
       ctx.sessionManager.waitForStop.mockImplementation(async () => {

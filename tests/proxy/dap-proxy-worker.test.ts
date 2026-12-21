@@ -6547,6 +6547,25 @@ describe('DapProxyWorker', () => {
         expect((worker as any).lastStop).toEqual(expect.objectContaining({ threadId: 42 }));
       });
 
+      it.each([new Error('threads refused'), 'threads unavailable'])(
+        'publishes and replays the original stop when thread discovery rejects with %s',
+        async rejection => {
+          const handlers = await wireRealStopHandlers();
+          await handlers.onStopped({ reason: 'breakpoint', threadId: 5 });
+          mockDapClient.sendRequest.mockRejectedValueOnce(rejection);
+
+          await handlers.onStopped({ reason: 'pause', description: 'Interrupted' });
+
+          const expected = { reason: 'pause', description: 'Interrupted' };
+          expect(mockDapClient.sendRequest).toHaveBeenCalledWith('threads', {});
+          expect(mockMessageSender.send).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'dapEvent', event: 'stopped', body: expected
+          }));
+          expect(fakeMirror.broadcastEvent).toHaveBeenLastCalledWith('stopped', expected);
+          expect((worker as any).lastStop).toStrictEqual(expected);
+        }
+      );
+
       it('the real onContinued handler clears lastStop and broadcasts continued', async () => {
         const handlers = await wireRealStopHandlers();
         await handlers.onStopped?.({ reason: 'breakpoint', threadId: 5 });
