@@ -1908,7 +1908,14 @@ describe('SessionManager child sessions (issue #1081)', () => {
       expect(child(childId).lastStop).toBe(newerStop);
     });
 
-    it('drops a held stop if the adapter resumes while the source is being read', async () => {
+    it.each([
+      ['sibling thread', { threadId: 4, allThreadsContinued: false }, true],
+      ['same thread', { threadId: 3, allThreadsContinued: false }, false],
+      ['all threads', { threadId: 4, allThreadsContinued: true }, false],
+      ['unspecified scope', { threadId: 4 }, false],
+      ['unknown thread', { allThreadsContinued: false }, false],
+      ['missing body', undefined, false]
+    ] as const)('scopes a resume during the source read: %s', async (_, body, published) => {
       const { childId, view, requests } = await jsChild();
       let answerRead: ((text: string) => void) | undefined;
       vi.mocked(dependencies.mockFileSystem.readFile).mockImplementation(() => new Promise<string>((resolve) => {
@@ -1918,14 +1925,16 @@ describe('SessionManager child sessions (issue #1081)', () => {
       view.simulateStopped(3, 'pause', ENTRY_PAUSE);
       await vi.advanceTimersByTimeAsync(0);
       expect(answerRead).toBeDefined();
-      view.simulateEvent('continued');
+      // Include malformed wire bodies that the typed simulateEvent excludes.
+      view.emit('continued', body);
 
       answerRead!(`${'// header\n'.repeat(8)}debugger;`);
       await vi.runAllTimersAsync();
 
       expect(requests).not.toContain('continue');
-      expect(child(childId).state).toBe(SessionState.RUNNING);
-      expect(child(childId).lastStop).toBeUndefined();
+      expect(child(childId).state).toBe(published ? SessionState.PAUSED : SessionState.RUNNING);
+      if (published) expect(child(childId).lastStop).toMatchObject({ reason: 'breakpoint', threadId: 3 });
+      else expect(child(childId).lastStop).toBeUndefined();
     });
 
     it('keeps the stop when the file read exceeds the lookup budget and ignores its late answer', async () => {
