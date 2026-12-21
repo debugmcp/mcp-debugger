@@ -1,0 +1,326 @@
+{
+  "references": {
+    "build.yml": "https://raw.githubusercontent.com/vadimcn/codelldb/v1.12.3/.github/workflows/build.yml",
+    "lldb/CMakeLists.txt": "https://raw.githubusercontent.com/vadimcn/codelldb/v1.12.3/lldb/CMakeLists.txt",
+    "workflow": "https://raw.githubusercontent.com/vadimcn/lldb-build/9a553c683609976a11129fe0991b9e85d51f638d/.github/workflows/build.yml",
+    "python.py": "https://raw.githubusercontent.com/vadimcn/lldb-build/9a553c683609976a11129fe0991b9e85d51f638d/lldb_build/python.py",
+    "lldb.py": "https://raw.githubusercontent.com/vadimcn/lldb-build/9a553c683609976a11129fe0991b9e85d51f638d/lldb_build/lldb.py",
+    "libxml2.py": "https://raw.githubusercontent.com/vadimcn/lldb-build/9a553c683609976a11129fe0991b9e85d51f638d/lldb_build/libxml2.py",
+    "make-sysroot.py": "https://raw.githubusercontent.com/vadimcn/lldb-build/9a553c683609976a11129fe0991b9e85d51f638d/linux-sysroot/make-sysroot.py",
+    "downloads.py": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20241016/pythonbuild/downloads.py",
+    "target.py": "https://raw.githubusercontent.com/vadimcn/lldb-build/9a553c683609976a11129fe0991b9e85d51f638d/lldb_build/target.py",
+    "make-clang.sh": "https://raw.githubusercontent.com/vadimcn/lldb-build/9a553c683609976a11129fe0991b9e85d51f638d/linux-sysroot/make-clang.sh"
+  },
+  "payload": "build.yml:25,142-147, lldb/CMakeLists.txt:1-7 (codelldb/22.x-74)",
+  "distribution": {
+    "linux": "workflow:38-39",
+    "darwin": "workflow:113-114",
+    "win32": "workflow:174"
+  },
+  "trim": "python.py:19-37,48-51,83-98,126-144",
+  "components": {
+    "Python": {
+      "name": "Python",
+      "version": "3.12.7",
+      "license": "Python-2.0 AND CNRI-Python",
+      "files": [
+        "LICENSE.cpython.txt",
+        "cpython-3.12.7-LICENSE"
+      ],
+      "source": "downloads.py:73, lldb.py:33",
+      "locations": [
+        ["linux", "lldb/lib/libpython312.so", "3.12.7"],
+        ["darwin", "lldb/lib/libpython312.dylib", "3.12.7"],
+        ["win32", "lldb/bin/python312.dll", "3.12.7"]
+      ],
+      "upstream": "https://github.com/python/cpython"
+    },
+    "libexpat": {
+      "name": "libexpat",
+      "version": "2.6.3",
+      "license": "MIT",
+      "files": [
+        "LICENSE.expat.txt",
+        "expat-2.6.3-COPYING"
+      ],
+      "source": "downloads.py:91, python.py:27",
+      "locations": [
+        ["linux", "lldb/lib/libpython312.so", "expat_2.6.3"],
+        ["darwin", "lldb/lib/libpython312.dylib", "expat_2.6.3"],
+        ["win32", "lldb/DLLs/pyexpat.pyd", "expat_2.6.3"]
+      ],
+      "upstream": "https://github.com/libexpat/libexpat"
+    },
+    "bzip2": {
+      "name": "bzip2",
+      "version": "1.0.8",
+      "license": "bzip2-1.0.6",
+      "files": [
+        "LICENSE.bzip2.txt",
+        "bzip2-1.0.8-LICENSE"
+      ],
+      "source": "downloads.py:28, python.py:25",
+      "locations": [
+        ["linux", "lldb/lib/libpython312.so", "1.0.8, 13-Jul-2019"],
+        ["darwin", "lldb/lib/libpython312.dylib", "1.0.8, 13-Jul-2019"],
+        ["win32", "lldb/DLLs/_bz2.pyd", "1.0.8, 13-Jul-2019"]
+      ],
+      "upstream": "https://sourceware.org/bzip2/"
+    },
+    "OpenSSL": {
+      "name": "OpenSSL",
+      "version": "3.0.15",
+      "license": "Apache-2.0",
+      "files": [
+        "LICENSE.openssl-3.txt",
+        "openssl-3.0.15-LICENSE.txt"
+      ],
+      "source": "downloads.py:252, python.py:24",
+      "locations": [
+        ["linux", "lldb/lib/libpython312.so", "OpenSSL 3.0.15 3 Sep 2024"],
+        ["darwin", "lldb/lib/libpython312.dylib", "OpenSSL 3.0.15 3 Sep 2024"],
+        ["win32", "lldb/DLLs/libcrypto-3-x64.dll", "OpenSSL 3.0.15 3 Sep 2024"],
+        ["win32", "lldb/DLLs/libssl-3-x64.dll", "3.0.15", "utf16le"],
+        ["win32", "lldb/DLLs/_ssl.pyd", "libssl-3-x64.dll", "presence"]
+      ],
+      "upstream": "https://github.com/openssl/openssl"
+    },
+    "liblzma": {
+      "name": "liblzma",
+      "corroboration": {"linux":"5.2.12","darwin":"5.2.12"},
+      "version": "5.2.12",
+      "license": "Public domain",
+      "files": [
+        "LICENSE.liblzma.txt"
+      ],
+      "source": "downloads.py:394, python.py:25",
+      "locations": [
+        ["linux", "lldb/lib/libpython312.so", "Call to liblzma failed", "presence"],
+        ["darwin", "lldb/lib/libpython312.dylib", "Call to liblzma failed", "presence"],
+        ["win32", "lldb/DLLs/_lzma.pyd", "Call to liblzma failed", "presence"]
+      ],
+      "upstream": "https://tukaani.org/xz/",
+      "windows": [
+        "xz-5.2.5-COPYING"
+      ]
+    },
+    "libffi": {
+      "name": "libffi",
+      "version": "3.4.6",
+      "license": "MIT",
+      "files": [
+        "LICENSE.libffi.txt"
+      ],
+      "source": "downloads.py:137, python.py:23",
+      "locations": [
+        ["linux", "lldb/lib/libpython312.so", "ffi_prep_cif failed", "presence"],
+        ["darwin", "lldb/lib/libpython312.dylib", "ffi_prep_cif failed", "presence"],
+        ["win32", "lldb/DLLs/_ctypes.pyd", "ffi_prep_cif failed", "presence"],
+        ["win32", "lldb/DLLs/libffi-8.dll", "ffi_prep_closure_loc", "presence"]
+      ],
+      "upstream": "https://github.com/libffi/libffi",
+      "windows": [
+        "libffi-3.4.4-LICENSE"
+      ]
+    },
+    "zlib": {
+      "name": "zlib",
+      "version": "1.2.13",
+      "license": "Zlib",
+      "files": [
+        "LICENSE.zlib.txt",
+        "zlib-1.2.13-LICENSE"
+      ],
+      "source": "downloads.py:406, python.py:24",
+      "locations": [
+        ["linux", "lldb/lib/libpython312.so", "deflate 1.2.13"],
+        ["win32", "lldb/bin/python312.dll", "1.2.13"],
+        ["win32", "adapter/msdia140.dll", "inflate 1.2.13"]
+      ],
+      "upstream": "https://zlib.net/",
+      "windows": [
+        "zlib-1.3.1-LICENSE"
+      ]
+    },
+    "mpdecimal": {
+      "name": "mpdecimal",
+      "version": "2.5.1",
+      "license": "BSD-2-Clause",
+      "files": [
+        "LICENSE.mpdecimal.txt"
+      ],
+      "source": "downloads.py:214, python.py:132-143 (Windows extension observed)",
+      "locations": [
+        ["win32", "lldb/DLLs/_decimal.pyd", "2.5.1"]
+      ],
+      "upstream": "https://www.bytereef.org/mpdecimal/"
+    },
+    "LLDB / LLVM": {
+      "name": "LLDB / LLVM",
+      "version": "22.1.8-codelldb",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "files": [
+        "llvm-22.1.8-llvm-LICENSE.TXT",
+        "llvm-22.1.8-lldb-LICENSE.TXT"
+      ],
+      "source": "lldb.py:24-25,29-30,46 (version from binary)",
+      "locations": [
+        ["linux", "lldb/lib/liblldb.so", "lldb version 22.1.8-codelldb"],
+        ["linux", "lldb/bin/lldb-server", "lldb version 22.1.8-codelldb"],
+        ["darwin", "lldb/lib/liblldb.dylib", "lldb version 22.1.8-codelldb"],
+        ["darwin", "lldb/bin/lldb-server", "lldb version 22.1.8-codelldb"],
+        ["win32", "lldb/bin/liblldb.dll", "lldb version 22.1.8-codelldb"],
+        ["win32", "lldb/bin/lldb-server.exe", "lldb version 22.1.8-codelldb"]
+      ],
+      "upstream": "https://github.com/llvm/llvm-project"
+    },
+    "systemZlib": {
+      "name": "zlib",
+      "version": "system library",
+      "license": "Zlib",
+      "files": [],
+      "source": "lldb.py:58,66 and python.py:24,91-98",
+      "locations": [
+        ["linux", "lldb/lib/liblldb.so", "libz.so.1", "presence"],
+        ["linux", "lldb/bin/lldb-server", "libz.so.1", "presence"],
+        ["linux", "lldb/bin/lldb", "libz.so.1", "presence"],
+        ["linux", "lldb/bin/lldb-argdumper", "libz.so.1", "presence"],
+        ["linux", "lldb/lib/lldb-python/lldb/lldb-argdumper", "libz.so.1", "presence"],
+        ["darwin", "lldb/lib/liblldb.dylib", "/usr/lib/libz.1.dylib", "presence"],
+        ["darwin", "lldb/bin/lldb-server", "/usr/lib/libz.1.dylib", "presence"],
+        ["darwin", "lldb/bin/lldb", "/usr/lib/libz.1.dylib", "presence"],
+        ["darwin", "lldb/bin/lldb-argdumper", "/usr/lib/libz.1.dylib", "presence"],
+        ["darwin", "lldb/lib/lldb-python/lldb/lldb-argdumper", "/usr/lib/libz.1.dylib", "presence"],
+        ["darwin", "lldb/lib/libpython312.dylib", "/usr/lib/libz.1.dylib", "presence"]
+      ],
+      "upstream": "https://zlib.net/"
+    },
+    "libxml2": {
+      "name": "libxml2",
+      "corroboration": {"linux":"xmlSAX2AttributeDecl(%s)","win32":"xmlSAX2AttributeDecl(%s)","darwin":"xmlSAX2AttributeDecl(%s)"},
+      "version": "2.10.4",
+      "license": "MIT (see exceptions)",
+      "files": [
+        "libxml2-2.10.4-Copyright"
+      ],
+      "source": "lldb.py:32, libxml2.py:13-17,23 (version from binary)",
+      "locations": [
+        ["linux", "lldb/lib/liblldb.so", "21004"],
+        ["darwin", "lldb/lib/liblldb.dylib", "21004"],
+        ["win32", "lldb/bin/liblldb.dll", "21004"],
+        ["win32", "lldb/bin/lldb-server.exe", "21004"]
+      ],
+      "upstream": "https://gitlab.gnome.org/GNOME/libxml2"
+    },
+    "Microsoft Visual C++ Runtime": {
+      "name": "Microsoft Visual C++ Runtime",
+      "version": "14.51.36247.0",
+      "license": "Microsoft terms",
+      "files": [],
+      "source": "lldb.py:210-213 (PE version)",
+      "locations": [
+        ["win32", "lldb/bin/msvcp140.dll", "14.51.36247.0", "utf16le"],
+        ["win32", "lldb/bin/vcruntime140.dll", "14.51.36247.0", "utf16le"],
+        ["win32", "lldb/bin/vcruntime140_1.dll", "14.51.36247.0", "utf16le"],
+        ["win32", "lldb/bin/vcruntime140_threads.dll", "14.51.36247.0", "utf16le"]
+      ],
+      "upstream": "https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution"
+    },
+    "Microsoft DIA SDK": {
+      "name": "Microsoft DIA SDK",
+      "version": "14.51.36256.0",
+      "license": "Microsoft terms",
+      "files": [],
+      "source": "PE only, no recipe entry",
+      "locations": [
+        ["win32", "adapter/msdia140.dll", "14.51.36256.0", "utf16le"]
+      ],
+      "upstream": "https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution"
+    },
+    "zstd": {
+      "name": "zstd",
+      "corroboration": {"linux":"1.4.8"},
+      "version": "not pinned (Bullseye sysroot)",
+      "license": "BSD-3-Clause",
+      "files": [
+        "zstd-1.4.8-LICENSE"
+      ],
+      "source": "lldb.py:58-60, make-sysroot.py:37-44",
+      "upstream": "https://github.com/facebook/zstd",
+      "locations": [
+        ["linux", "lldb/lib/liblldb.so", "Frame requires too much memory for decoding", "presence"],
+        ["linux", "lldb/bin/lldb-server", "Frame requires too much memory for decoding", "presence"]
+      ]
+    },
+    "Clang": {
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "files": [
+        "llvm-22.1.8-llvm-LICENSE.TXT"
+      ],
+      "upstream": "https://github.com/llvm/llvm-project",
+      "name": "Clang",
+      "version": "LLVM project build, exact revision unconfirmed",
+      "source": "lldb.py:24",
+      "locations": [
+        ["linux", "lldb/lib/liblldb.so", "clang::", "presence"],
+        ["darwin", "lldb/lib/liblldb.dylib", "clang::", "presence"],
+        ["win32", "lldb/bin/liblldb.dll", "clang::", "presence"]
+      ]
+    },
+    "runtimes": {
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "files": [
+        "llvm-22.1.8-llvm-LICENSE.TXT"
+      ],
+      "upstream": "https://github.com/llvm/llvm-project",
+      "name": "libc++ and libunwind",
+      "version": "15.0.6 toolchain, linked versions unconfirmed",
+      "source": "target.py:13,46,52 and make-clang.sh:5-7",
+      "locations": [
+        ["linux", "lldb/lib/liblldb.so", "libunwind:", "presence"],
+        ["linux", "lldb/bin/lldb-server", "libunwind:", "presence"],
+        ["linux", "lldb/bin/lldb", "libunwind:", "presence"],
+        ["linux", "lldb/bin/lldb-argdumper", "libunwind:", "presence"],
+        ["linux", "lldb/lib/lldb-python/lldb/lldb-argdumper", "libunwind:", "presence"]
+      ]
+    },
+    "abi": {
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "files": [
+        "llvm-22.1.8-llvm-LICENSE.TXT"
+      ],
+      "upstream": "https://github.com/llvm/llvm-project",
+      "name": "libc++abi",
+      "version": "15.0.6 toolchain, linked versions unconfirmed",
+      "source": "target.py:13,46,52 and make-clang.sh:5-7",
+      "locations": [
+        ["linux", "lldb/lib/liblldb.so", "libc++abi:", "presence"],
+        ["linux", "lldb/bin/lldb-server", "libc++abi:", "presence"],
+        ["linux", "lldb/bin/lldb", "libc++abi:", "presence"],
+        ["linux", "lldb/bin/lldb-argdumper", "libc++abi:", "presence"],
+        ["linux", "lldb/lib/lldb-python/lldb/lldb-argdumper", "libc++abi:", "presence"]
+      ]
+    },
+    "adapterAbi": {
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "files": [
+        "llvm-22.1.8-llvm-LICENSE.TXT"
+      ],
+      "upstream": "https://github.com/llvm/llvm-project",
+      "name": "libc++abi",
+      "version": "version not established (diagnostic string only)",
+      "source": "build.yml:115-129 selects Clang, linkage unconfirmed",
+      "locations": [
+        ["linux", "adapter/codelldb", "libc++abi:", "presence"]
+      ]
+    }
+  },
+  "pip": {
+    "source": "downloads.py:273",
+    "version": "24.1.2"
+  },
+  "flags": {
+    "linux": "target.py:46,52 requests compiler-rt. Its inclusion is not independently established.",
+    "darwin": "lldb.py:64-66 selects system debugserver and zlib. Python loads system zlib. The distribution source pin 1.2.13 does not identify the system library version."
+  }
+}

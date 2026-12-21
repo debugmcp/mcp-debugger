@@ -108,6 +108,7 @@ RUN set -eux; \
       printf '{\n  "version": "%s",\n  "platform": "%s"\n}\n' "$CODELLDB_VERSION" "$CODELLDB_ARCH" > "$DEST/version.json"; \
       rm -rf /tmp/codelldb.vsix /tmp/codelldb-extract; \
     fi; \
+    cp "/app/packages/codelldb-${CODELLDB_ARCH}/THIRD-PARTY-NOTICES" "$DEST/THIRD-PARTY-NOTICES"; \
     test -x "$DEST/adapter/codelldb"; \
     ln -sfn "$CODELLDB_ARCH" /app/packages/codelldb-common/vendor/codelldb/current
 
@@ -241,9 +242,11 @@ COPY --from=builder /app/node_modules/@debugmcp /app/node_modules/@debugmcp
 # this image's architecture dir, created in the builder stage.
 ENV CODELLDB_PATH=/app/node_modules/@debugmcp/codelldb-common/vendor/codelldb/current/adapter/codelldb
 
-# Fail the image build if the debug engine is missing — the v0.24.0 image
-# shipped without CodeLLDB because nothing guarded this (#387).
-RUN test -x "$CODELLDB_PATH"
+# Fail the image build if the debug engine or its third-party notices file is
+# missing — the v0.24.0 image shipped without CodeLLDB because nothing guarded
+# this (#387).
+RUN test -x "$CODELLDB_PATH" && \
+    test -f /app/node_modules/@debugmcp/codelldb-common/vendor/codelldb/current/THIRD-PARTY-NOTICES
 
 # Rust formatter scripts for CodeLLDB (issue #441) — see the rust-formatters
 # stage. The path is a sysroot ROOT: rust.py appends lib/rustlib/etc itself.
