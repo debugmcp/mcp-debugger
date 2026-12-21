@@ -1049,5 +1049,47 @@ it.each(['exited', 'terminated'])('%s releases discovery and preserves final out
   s.dap.send(event('output', { output: 'last' }), event(name, { exitCode: 0 }));
   await end;
   expect(s.events.slice(1)).toEqual(['pause/undefined', 'output', name]);
+  expect(s.lastStop).toBeNull();
   expect(lookup.command).toBe('threads');
+});
+
+it('a promoted Dart entry counts its 200 ms hold against the receipt deadline', async () => {
+  await s.open();
+  policy({ suppressesAdapterEntryStop: true });
+  s.dap.initial = 'breakpoint';
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const received = once(s.client, 'stopped');
+  const send = vi.spyOn(s.client, 'sendRequest');
+  const lookup = missingStop('entry');
+  await received;
+  await vi.advanceTimersByTimeAsync(199);
+  expect(send).not.toHaveBeenCalledWith('threads', {});
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send).toHaveBeenCalledWith('threads', {});
+  await lookup;
+  await vi.advanceTimersByTimeAsync(1799);
+  expect(s.events).toEqual(['breakpoint/1']);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(s.events).toEqual(['breakpoint/1', 'entry/undefined']);
+});
+
+it('delivers unrelated and lookup responses without advancing the stop timer', async () => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const lookup = await missingStop();
+  const request = s.dap.hold('stackTrace');
+  const delivered = vi.fn();
+  const answer = s.proxy.sendDapRequest('stackTrace', { threadId: 1 }).then(delivered);
+  const decoded = s.decoded('stackTrace');
+  s.dap.send(response(await request, stack('before', 1)));
+  await decoded;
+  expect(delivered).toHaveBeenCalledWith(expect.objectContaining({ body: stack('before', 1) }));
+  expect(s.events).toEqual(['entry/1']);
+  const discovered = s.decoded('threads');
+  s.dap.send(response(lookup, { threads: [{ id: 2 }] }));
+  await discovered;
+  expect(s.events).toEqual(['entry/1', 'pause/2']);
+  await answer;
 });

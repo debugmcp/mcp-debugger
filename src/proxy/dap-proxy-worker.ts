@@ -1364,9 +1364,6 @@ export class DapProxyWorker {
       },
       onExited: (body) => {
         this.dropHeldEntryStop('the program exited');
-        // No stop survives the debuggee's end: the pre-detach resume (issue
-        // #763) must not chase a target that is gone.
-        this.lastStop = null;
         this.logger!.info(`[Worker] DAP event: exited exitCode=${body.exitCode}`);
         // A real exited event stays authoritative - suppress synthesis (issue #247).
         // Set synchronously, before any await, so a racing terminated sees it.
@@ -1381,9 +1378,6 @@ export class DapProxyWorker {
       onTerminated: (body) => {
         this.noteTerminatedDuringDetach();
         this.dropHeldEntryStop('the session terminated');
-        // No stop survives the debuggee's end: the pre-detach resume (issue
-        // #763) must not chase a target that is gone.
-        this.lastStop = null;
         this.logger!.info(`[Worker] DAP event: terminated body=${JSON.stringify(body)}`);
         // When adapter stdio is forwarded as debuggee output, the exit-time
         // flush of a block-buffered pipe arrives milliseconds AFTER the DAP
@@ -3585,6 +3579,9 @@ export class DapProxyWorker {
     this.terminalSignalArrived = true;
     // Do not add lookup latency to the terminal queue's output drain.
     this.releaseStops(true);
+    // Releasing a stop writes lastStop. Neither mirror replay nor the
+    // pre-detach resume (#763) should see a pause after the program ends.
+    this.lastStop = null;
     this.firstTerminalSignalAt ??= Date.now();
     const tail = this.terminalSignalQueue
       .then(() => this.settleDebuggerOffLaunch())
