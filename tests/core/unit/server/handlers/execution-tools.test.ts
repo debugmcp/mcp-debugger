@@ -647,7 +647,7 @@ describe('execution tool handlers', () => {
       const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
       expect(JSON.parse(result.content[0].text)).toEqual({
         success: true, state: 'paused', message: 'Continued execution and paused again (breakpoint) at app.mock:22',
-        lastStop, location, snapshot
+        sessionId: 'test-session', lastStop, location, snapshot
       });
     });
 
@@ -667,17 +667,55 @@ describe('execution tool handlers', () => {
       ctx.sessionManager.waitForStop.mockImplementation(async () => {
         const lastStop = session.lastStop;
         session.lastStop = { ...lastStop, threadId: 3 };
-        return { success: true, state: 'paused', data: { lastStop, location: { file: 'old', line: 1 } } };
+        return { success: true, state: 'paused', data: { lastStop, location: { file: 'old', line: 1 }, snapshot: { locals: { old: true } } } };
       });
       const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
-      expect(JSON.parse(result.content[0].text)).toMatchObject({ success: false });
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        success: true, state: 'paused', sessionId: 'test-session', lastStop: session.lastStop,
+        message: 'Continued execution and paused again. A newer stop arrived and wait_for_stop describes it.'
+      });
     });
 
-    it('does not claim a paused landing when the stack has no location', async () => {
+    it('reports a missing session if it disappears while reading the stop', async () => {
       pausedContinue();
-      ctx.sessionManager.waitForStop.mockResolvedValue({ success: true, state: 'paused', data: {} });
+      ctx.sessionManager.waitForStop.mockImplementation(async () => {
+        ctx.sessionManager.getSession.mockReturnValue(undefined);
+        throw new Error('session closed');
+      });
       const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
-      expect(JSON.parse(result.content[0].text)).toMatchObject({ success: false });
+      expect(JSON.parse(result.content[0].text)).toEqual({ success: false, error: 'Session not found: test-session' });
+    });
+
+    it('keeps the recorded stop if inspection throws while still paused', async () => {
+      const { lastStop } = pausedContinue();
+      ctx.sessionManager.waitForStop.mockRejectedValue(new Error('inspection failed'));
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        success: true, state: 'paused', sessionId: 'test-session', lastStop,
+        message: 'Continued execution and paused again'
+      });
+    });
+
+    it('still names the resume if wait changes its paused wording', async () => {
+      const { lastStop } = pausedContinue();
+      ctx.sessionManager.waitForStop.mockResolvedValue({
+        success: true, state: 'paused', data: { lastStop, message: 'Breakpoint reached.' }
+      });
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text).message).toBe('Continued execution and paused again. Breakpoint reached.');
+    });
+
+    it('keeps the available stop and tree fields without a location', async () => {
+      const { lastStop } = pausedContinue();
+      const fields = { sessionId: 'test-session', lastStop, childrenReleased: 1, note: 'No frame', threadId: 2 };
+      ctx.sessionManager.waitForStop.mockResolvedValue({
+        success: true, state: 'paused', data: { ...fields, message: 'Paused (breakpoint). One child was released.' }
+      });
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        success: true, state: 'paused', ...fields,
+        message: 'Continued execution and paused again (breakpoint). One child was released.'
+      });
     });
 
     it('still converts typed session errors into success:false results', async () => {

@@ -4,10 +4,11 @@
  * list_threads.
  */
 import { isTerminalSessionState, SessionState } from '@debugmcp/shared';
+import { SessionNotFoundError } from '../../errors/debug-errors.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import type { DebugResult, StepResultData } from '../../session/session-manager-core.js';
 import { requireSessionId } from '../tool-validation.js';
-import { hoistProgramEnd, hoistStopLanding, hoistTreeFields } from './shared.js';
+import { emittableStopInfo, hoistProgramEnd, hoistStopLanding, hoistTreeFields } from './shared.js';
 import {
   failureResult,
   jsonResult,
@@ -115,33 +116,48 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
 
     // A paused root is selected synchronously by waitForStop. Never start a
     // wait for a future stop if another caller has already resumed it.
-    const session = ctx.sessionManager.getSession(args.sessionId);
-    if (session?.state !== SessionState.PAUSED) {
-      return acknowledged(session?.state ?? SessionState.STOPPED);
+    const readSession = () => {
+      const current = ctx.sessionManager.getSession(args.sessionId);
+      if (!current) throw new SessionNotFoundError(args.sessionId);
+      return current;
+    };
+    const session = readSession();
+    if (session.state !== SessionState.PAUSED) {
+      return acknowledged(session.state);
     }
     const stop = session.lastStop;
+    const resumed = 'Continued execution and paused again';
     let response: Record<string, unknown> | undefined;
     try {
       const landing = await ctx.waitForStop(args.sessionId);
       const data = landing.data;
-      if (landing.success && landing.state === SessionState.PAUSED && data?.location) {
-        const message = data.message?.replace(/^Paused\b/, 'Continued execution and paused again')
-          ?? 'Continued execution and paused again';
-        const paused = { success: true, state: landing.state, message, lastStop: data.lastStop };
-        await hoistStopLanding(ctx, paused, data, args.sessionId, 'continue_execution result');
-        response = paused;
+      if (landing.success && landing.state === SessionState.PAUSED && data?.lastStop) {
+        const sessionId = data.sessionId ?? args.sessionId;
+        const message = data.message?.match(/^Paused\b/)
+          ? resumed + data.message.slice('Paused'.length)
+          : data.message ? `${resumed}. ${data.message}` : resumed;
+        response = { success: true, state: landing.state, message, sessionId, lastStop: data.lastStop };
+        hoistTreeFields(response, data);
+        await hoistStopLanding(ctx, response, data, sessionId, 'continue_execution result');
       }
     } catch (error) {
       ctx.logger.debug('Could not read the stop after continue', { error });
     }
-    const current = ctx.sessionManager.getSession(args.sessionId);
-    if (current?.state !== SessionState.PAUSED) {
-      return acknowledged(current?.state ?? SessionState.STOPPED);
+    const current = readSession();
+    if (current.state !== SessionState.PAUSED) {
+      return acknowledged(current.state);
     }
-    if (current !== session || current.lastStop !== stop || !response) {
-      return failureResult('Execution continued, but the stop location could not be confirmed. Call wait_for_stop to inspect the session.');
-    }
-    return jsonResult(response);
+    const replaced = current !== session || current.lastStop !== stop;
+    if (!replaced && response) return jsonResult(response);
+
+    // The resume succeeded even if inspection failed. Never attach the old
+    // stack or locals to a stop that arrived during that inspection.
+    return jsonResult({
+      success: true, state: current.state,
+      message: replaced ? `${resumed}. A newer stop arrived and wait_for_stop describes it.` : resumed,
+      sessionId: current.id,
+      lastStop: current.lastStop && emittableStopInfo(ctx, current.lastStop)
+    });
   } catch (error) {
     // Same contract as the step tools: typed session errors and other
     // expected Errors report as {success: false}; non-Errors escape.

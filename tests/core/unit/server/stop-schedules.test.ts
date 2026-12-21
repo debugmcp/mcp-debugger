@@ -121,15 +121,34 @@ it.each(['stop first', 'response first'])('continue reports the observed state a
   } else {
     expect(result).toEqual({
       success: true, message: 'Continued execution and paused again (breakpoint) at app.mock:22',
-      state: 'paused', lastStop: { reason: 'breakpoint', threadId: 2, timestamp: 0 },
+      state: 'paused', sessionId: 'session-0', lastStop: { reason: 'breakpoint', threadId: 2, timestamp: 0 },
       snapshot: { frames: [{ name: 'A', file: 'app.mock', line: 22 }], locals: { who: 'A', origin: 'stop 2 ref 221' } },
       location: { file: 'app.mock', line: 22, column: 1 }
     });
   }
   expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject({
+    message: expect.stringMatching(/^Paused\b/),
     state: 'paused', lastStop: { reason: 'breakpoint', threadId: 2 },
     location: { file: 'app.mock', line: 22 }, snapshot: { frames: [{ line: 22 }] }
   });
+});
+
+it('continue still reports the breakpoint when the adapter refuses its stack', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  const request = await sent;
+  await s.stop('breakpoint', 2);
+  const stack = s.dap.hold('stackTrace');
+  s.dap.send(response(request));
+  s.dap.send(response(await stack, {}, 'refused'));
+  const result = JSON.parse(await answer);
+  expect(result).toMatchObject({
+    success: true, state: 'paused', sessionId: 'session-0',
+    lastStop: { reason: 'breakpoint', threadId: 2 }
+  });
+  expect(result).not.toHaveProperty('location');
 });
 
 // Required: unchanged. The raw tools/call text is the compatibility fixture.

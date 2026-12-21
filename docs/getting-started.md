@@ -242,7 +242,7 @@ before it is checked.)
    Continue execution, then show me the program's output
    ```
    `continue_execution` resumes without waiting for the next stop. If already paused again,
-   the answer shows where. Otherwise, use `wait_for_stop` to wait for the next stop or exit.
+   the answer gives the reason and, when available, the location. While running, use `wait_for_stop` to wait for the next stop or exit.
    `get_output` returns the debuggee's captured stdout/stderr along with a `nextSince`
    cursor you can pass back to read only what is new.
 

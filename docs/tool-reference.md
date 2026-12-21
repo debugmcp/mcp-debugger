@@ -1002,7 +1002,7 @@ Continues execution until the next breakpoint or program end.
 }
 ```
 
-`continue_execution` acknowledges the resume without waiting for the next stop. If execution has already paused again, the answer includes `state: "paused"`, `lastStop`, `location`, and, when available, `context` and `snapshot`. If the location cannot be confirmed while still paused, the tool reports an error. Call [`wait_for_stop`](#wait_for_stop) to inspect that stop or to wait when the answer says `running`.
+`continue_execution` acknowledges the resume without waiting for the next stop. If execution has already paused again, the answer includes `state: "paused"`, `lastStop` and, when available, `location`, `context` and `snapshot`. If a newer stop arrives during inspection, the answer identifies it and omits the previous landing. Call [`wait_for_stop`](#wait_for_stop) to inspect that stop or to wait when the answer says `running`.
 
 **Error Response:**
 ```json
