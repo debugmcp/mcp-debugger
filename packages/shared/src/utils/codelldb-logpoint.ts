@@ -1138,7 +1138,7 @@ function formatSyntaxRefusalReason(
     return (
       `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s logpoint parser ` +
       `rejects this expression${where} and aborts the debug session when hit; use a variable, field, or index ` +
-      `expression such as ${targetExample} (with optional ',fmt' such as ${targetExample.slice(0, -1)},x}).`
+      `expression such as ${targetExample} (with optional ',fmt', for example '{expr,x}' on integers).`
     );
   }
 
@@ -1217,6 +1217,11 @@ function checkSingleField(
   let failure: CodeLldbLogpointFailure | undefined;
 
   if (parsed.status === 'panic') {
+    const tupleReceiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\d+/.exec(expr.trim());
+    const tupleZeroField =
+      tupleReceiverMatch && canAcceptSingleSimpleField(`${tupleReceiverMatch[1]}.0`)
+        ? `{${tupleReceiverMatch[1]}.0}`
+        : '{x.0}';
     failure = {
       kind: 'u32_overflow',
       field,
@@ -1226,7 +1231,7 @@ function checkSingleField(
       reason:
         `logMessage expression {${field}}: tuple index '${parsed.digits}' exceeds u32::MAX (4294967295) ` +
         `and aborts CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when hit; use a tuple field index <= 4294967295 ` +
-        '(for example {tup.0}).'
+        `(for example ${tupleZeroField}).`
     };
   } else if (!(parsed.status === 'ok' && parsed.rest === '')) {
     const tail = parsed.rest;
@@ -1313,8 +1318,11 @@ export function validateCodeLldbLogpoint(
  *
  * `init_bp_actions` calls `expressions::prepare` (not `prepare_with_format`)
  * and catches `Err(...)` via `console_error`, so ordinary syntax errors in
- * `condition` survive. The sole condition panic is `unsigned`'s `.unwrap()` on
- * a `Simple` postfix tuple index `.N` where `N > 4294967295` (`u32::MAX`).
+ * `condition` survive. The sole `condition` panic is `unsigned`'s `.unwrap()`
+ * on a `Simple` postfix tuple index `.N` where `N > 4294967295` (`u32::MAX`).
+ * (Upstream `hit_condition.rs:20-27` also parses `hitCondition` with `unsigned`,
+ * sharing the `expressions/mod.rs:30` `.unwrap()`, but mcp-debugger exposes no
+ * `hitCondition` parameter so that path is unreachable through the server.)
  */
 export function evaluateCodeLldbCondition(
   condition: string,
@@ -1334,6 +1342,8 @@ export function evaluateCodeLldbCondition(
   if (parsed.status !== 'panic') {
     return { status: 'runs' };
   }
+  const condReceiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\d+/.exec(body.trim());
+  const condExample = condReceiverMatch ? `${condReceiverMatch[1]}.0 == 1` : 'x.0 == 1';
   const failure: CodeLldbConditionFailure = {
     kind: 'condition_u32_overflow',
     condition,
@@ -1341,7 +1351,7 @@ export function evaluateCodeLldbCondition(
     reason:
       `condition ${JSON.stringify(condition)}: tuple index '${parsed.digits}' exceeds u32::MAX (4294967295) ` +
       `and panics CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when setting the breakpoint; ` +
-      'use a tuple field index <= 4294967295 (for example tup.0 == 1).'
+      `use a tuple field index <= 4294967295 (for example ${condExample}).`
   };
   if (defaultType === 'unknown' && prefix === '') {
     return { status: 'deferred', failure };

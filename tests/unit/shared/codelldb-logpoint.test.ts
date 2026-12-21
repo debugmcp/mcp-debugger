@@ -9,22 +9,26 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE,
   CODELLDB_LOGPOINT_PORT_COMMIT,
   CODELLDB_LOGPOINT_PORT_VERSION,
   CODELLDB_VALID_FORMAT_SPECIFIERS,
   CppAdapterPolicy,
   RustAdapterPolicy,
+  WITHHELD_BREAKPOINT_PREFIX,
   checkCodeLldbLogpointMessage,
   codelldbVersionUncheckedNote,
   evaluateCodeLldbCondition,
   evaluateCodeLldbLogpoint,
   extractCodeLldbLogpointFields,
+  formatCppPrelaunchDeferredNote,
+  formatLldbWithheldReason,
+  isWithheldBreakpointMessage,
   resolveCodeLldbExpressionMode,
   validateCodeLldbCondition,
   validateCodeLldbLogpoint,
   validateLldbCondition,
-  validateLldbLogpoint
+  validateLldbLogpoint,
+  withholdLldbBreakpointFromWire
 } from '@debugmcp/shared';
 import {
   DEFAULT_CODELLDB_VERSION,
@@ -341,7 +345,8 @@ describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*
       { bad: 'emptyse={/se }', mustContain: '{x}' },
       { bad: 'arr={&result,[5000000000]}', mustContain: '{&result,[1]}' },
       { bad: 'arr={,[5000000000]}', mustContain: '{x,[1]}' },
-      { bad: 'tup={pair.5000000000}', mustContain: '{tup.0}', mustNotContain: '/nat pair.5000000000' },
+      { bad: 'tup={pair.5000000000}', mustContain: '{pair.0}', mustNotContain: '/nat pair.5000000000' },
+      { bad: 'tup={(a + b).5000000000}', mustContain: '{x.0}', mustNotContain: '/nat' },
       { bad: 'cmd={/cmd p x}', mustContain: '{x}', mustNotContain: '{/nat p x}' }
     ];
 
@@ -401,7 +406,7 @@ describe('CodeLLDB 1.12.3 breakpoint condition panic guard (`init_bp_actions`, M
       const reason = validateCodeLldbCondition(cond, 'simple');
       expect(reason, cond).toBeDefined();
       expect(reason, cond).toContain('exceeds u32::MAX');
-      expect(reason, cond).toContain('tup.0 == 1');
+      expect(reason, cond).toMatch(/(?:result|x)\.0 == 1/);
     }
 
     const survivingConditions = [
@@ -455,19 +460,113 @@ describe('Session expression mode (`expressions` on C++ vs Rust, M1)', () => {
       status: 'runs'
     });
 
-    // Simple-only failures work under `expressions: 'native'` / `'python'` -> deferred pre-launch on C++.
-    expect(CppAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, preLaunchGate)).toEqual({
+    // Simple-only failures work under `expressions: 'native'` / `'python'` -> accepted pre-launch on C++
+    // with a truthful disclosure naming default `'simple'` mode, the working form, and wire-funnel withholding (P2-2).
+    const preLogVerdict = CppAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, preLaunchGate);
+    expect(preLogVerdict).toEqual({
       status: 'unchecked',
-      note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE
+      note: formatCppPrelaunchDeferredNote(
+        validateCodeLldbLogpoint('r={result:?}', { defaultType: 'simple', supportsNativeExpressions: true })!,
+        'logpoint'
+      )
     });
-    expect(CppAdapterPolicy.logpoints.validate!('r={result}', 'result.4294967296 == 1', undefined, preLaunchGate)).toEqual({
+    expect((preLogVerdict as { note: string }).note).toContain("Under CodeLLDB 1.12.3's default 'simple' expression mode");
+    expect((preLogVerdict as { note: string }).note).toContain('{result}');
+    expect((preLogVerdict as { note: string }).note).toContain(
+      "will be withheld at launch or attach unless 'expressions' is set to 'native' or 'python'"
+    );
+
+    const preLogCondVerdict = CppAdapterPolicy.logpoints.validate!(
+      'r={result}',
+      'result.4294967296 == 1',
+      undefined,
+      preLaunchGate
+    );
+    expect(preLogCondVerdict).toEqual({
       status: 'unchecked',
-      note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE
+      note: formatCppPrelaunchDeferredNote(
+        validateCodeLldbCondition('result.4294967296 == 1', 'simple')!,
+        'breakpoint'
+      )
     });
-    expect(CppAdapterPolicy.logpoints.validateCondition!('result.4294967296 == 1', undefined, preLaunchGate)).toEqual({
+
+    const preCondVerdict = CppAdapterPolicy.logpoints.validateCondition!(
+      'result.4294967296 == 1',
+      undefined,
+      preLaunchGate
+    );
+    expect(preCondVerdict).toEqual({
       status: 'unchecked',
-      note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE
+      note: formatCppPrelaunchDeferredNote(
+        validateCodeLldbCondition('result.4294967296 == 1', 'simple')!,
+        'breakpoint'
+      )
     });
+
+    // Early-INITIALIZING `unavailableChecker` (`backendVersion === undefined`, `gate === undefined`)
+    // emits no bogus "version is unknown" verdict while the launch is still starting.
+    const unavailableChecker = { ask: async () => ({ ok: false as const, cause: 'initializing' }) };
+    expect(
+      CppAdapterPolicy.logpoints.validate!('r={result:?}', undefined, unavailableChecker, undefined)
+    ).toBeUndefined();
+    expect(
+      CppAdapterPolicy.logpoints.validateCondition!('result.4294967296 == 1', unavailableChecker, undefined)
+    ).toBeUndefined();
+
+    // Wire-funnel withholding (`logpoints.withholdFromWire`, P2-1):
+    // When `runConfig` is concrete at DAP-write time (`{}` => `'simple'`), C++ withholds `{result:?}`
+    // and `.4294967296`, while `expressions: 'native' | 'python'` lets them through!
+    const withheldLog = CppAdapterPolicy.logpoints.withholdFromWire!(
+      { logMessage: 'r={result:?}' },
+      { backendVersion: pinnedVersion, runConfig: {} }
+    );
+    expect(withheldLog).toBeDefined();
+    expect(withheldLog!.startsWith(WITHHELD_BREAKPOINT_PREFIX)).toBe(true);
+    expect(isWithheldBreakpointMessage(withheldLog)).toBe(true);
+    expect(withheldLog).toBe(
+      formatLldbWithheldReason(
+        validateCodeLldbLogpoint('r={result:?}', { defaultType: 'simple', supportsNativeExpressions: true })!
+      )
+    );
+    expect(
+      CppAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: 'r={result:?}', condition: 'result.4294967296 == 1' },
+        { backendVersion: pinnedVersion, runConfig: { expressions: 'native' } }
+      )
+    ).toBeUndefined();
+    expect(
+      CppAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: 'r={result:?}', condition: 'result.4294967296 == 1' },
+        { backendVersion: pinnedVersion, runConfig: { expressions: 'python' } }
+      )
+    ).toBeUndefined();
+    // Explicit `/se ` and unknown comma formats are still withheld even under `expressions: 'native'`.
+    expect(
+      CppAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: 'r={/se result:?}' },
+        { backendVersion: pinnedVersion, runConfig: { expressions: 'native' } }
+      )
+    ).toContain('Withheld (not sent to CodeLLDB 1.12.3):');
+    expect(
+      CppAdapterPolicy.logpoints.withholdFromWire!(
+        { condition: '/se result.4294967296 == 1' },
+        { backendVersion: pinnedVersion, runConfig: { expressions: 'native' } }
+      )
+    ).toContain('Withheld (not sent to CodeLLDB 1.12.3):');
+    // Non-1.12.3 or unknown engine version is never withheld by the 1.12.3 funnel.
+    expect(
+      RustAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: 'r={result:?}' },
+        { backendVersion: '1.13.0', runConfig: {} }
+      )
+    ).toBeUndefined();
+    expect(
+      withholdLldbBreakpointFromWire(
+        { logMessage: 'r={result:?}' },
+        { backendVersion: null, runConfig: {} },
+        { supportsNativeExpressions: false, allowsExpressionsOverride: false }
+      )
+    ).toBeUndefined();
 
     // Mode-independent panics (invalid `,fmt`, `,[>u32::MAX]`, explicit `/se `) refuse immediately pre-launch!
     expect(CppAdapterPolicy.logpoints.validate!('bad={result,z}', undefined, undefined, preLaunchGate)).toMatchObject({

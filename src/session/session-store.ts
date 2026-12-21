@@ -195,12 +195,6 @@ export interface Run {
   // compared with the artefact it binds through. Not part of lastLaunch,
   // which is the caller's replayable request.
   transformedLaunch?: TransformedLaunch;
-  /**
-   * Transformed launch or attach configuration of the current run (without
-   * environment secrets), read by policies whose breakpoint/logpoint grammar
-   * depends on a run option such as CodeLLDB's `expressions` (issue #1358).
-   */
-  activeRunConfig?: Readonly<Record<string, unknown>>;
   /** Transform diagnostics, retained even when preparation fails before a proxy exists (#709). */
   launchConfigNotices?: string[];
   toolchainValidation?: ToolchainValidationState;

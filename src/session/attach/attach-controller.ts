@@ -36,8 +36,8 @@ import type {
 } from '../session-manager-core.js';
 import type { AttachContext } from '../operations-context.js';
 import type { BreakpointController } from '../breakpoints/breakpoint-controller.js';
-import { logpointChecksField, validateStoredBreakpointsForRun } from '../breakpoints/logpoint-checks.js';
-import { resolveBackendVersion } from '../../utils/language-availability.js';
+import { logpointChecksField } from '../breakpoints/logpoint-checks.js';
+import { buildWithheldBreakpointLaunchWarning } from '../breakpoints/launch-warnings.js';
 import { failProxySetup, sessionRemovedDuringTeardown } from '../launch/proxy-failure-diagnostics.js';
 import type { ProxyLauncher } from '../launch/proxy-launcher.js';
 import { recordExceptionArming } from '../launch/launch-arming.js';
@@ -185,34 +185,6 @@ export class AttachController {
           `enforcement gate for '${session.language}'.`
       );
       attachLocality = attachLocalityOf(addressing);
-    }
-
-    if (session.breakpoints.size > 0 || (session.functionBreakpoints?.size ?? 0) > 0) {
-      try {
-        const policy = this.ctx.selectPolicy(session.language);
-        const backendVersion = await resolveBackendVersion(
-          session.language,
-          this.ctx.adapterRegistry,
-          this.ctx.launchValidationCache
-        );
-        const candidateRunConfig = {
-          ...adapterAttachConfig,
-          ...(adapterConfig ?? {})
-        } as Record<string, unknown>;
-        const storedBpError = validateStoredBreakpointsForRun(
-          policy,
-          session.breakpoints.values(),
-          session.functionBreakpoints?.values() ?? [],
-          { backendVersion, runConfig: candidateRunConfig }
-        );
-        if (storedBpError !== undefined) {
-          this.ctx.logger.warn(`[SessionManager] ${storedBpError}`);
-          return { success: false, state: session.state, error: storedBpError };
-        }
-      } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : String(err);
-        return { success: false, state: session.state, error: errorMessage };
-      }
     }
 
     if (session.proxyManager) {
@@ -542,7 +514,11 @@ export class AttachController {
       session.run.attachDroppedConfigKeys = undefined;
       session.run.attachForwardedUnknownConfigKeys = undefined;
       session.run.attachTransformNotices = undefined;
+      const attachWithheldWarning = buildWithheldBreakpointLaunchWarning(session);
       const warningParts: string[] = [...resync.warnings];
+      if (attachWithheldWarning) {
+        warningParts.push(attachWithheldWarning);
+      }
       if (attachPauseSkipped) {
         warningParts.push(ErrorMessages.attachPauseNotRequested);
       }

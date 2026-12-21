@@ -7,19 +7,19 @@
  * passes with a warning and is validated again at launch via the
  * capability drift warning.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { Server } from '@modelcontextprotocol/server';
 import {
-  CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE,
   CppAdapterPolicy,
   RustAdapterPolicy,
   SessionState,
   codelldbVersionUncheckedNote,
-  type Breakpoint,
-  type FunctionBreakpoint
+  formatCppPrelaunchDeferredNote,
+  validateCodeLldbLogpoint,
+  type FactoryValidationResult
 } from '@debugmcp/shared';
-import { validateStoredBreakpointsForRun } from '../../../../src/session/breakpoints/logpoint-checks.js';
+import { clearEngineVersionMemo } from '../../../../src/utils/language-availability.js';
 import { SessionManager } from '../../../../src/session/session-manager.js';
 import { createProductionDependencies, type Dependencies } from '../../../../src/container/dependencies.js';
 import {
@@ -46,7 +46,15 @@ describe('set_breakpoint logMessage and condition gating', () => {
   let mockDependencies: Dependencies;
   let callToolHandler: CallToolHandler;
 
-  function stubCodeLldbFactoryVersion(codelldbVersion: string | undefined, withPath = true): void {
+  let resolveEngineVersionSpy: Mock<() => Promise<string | null | undefined>>;
+  let validateTrapSpy: Mock<() => Promise<FactoryValidationResult>>;
+
+  function stubCodeLldbFactoryVersion(codelldbVersion: string | null | undefined): void {
+    clearEngineVersionMemo(mockDependencies.adapterRegistry);
+    resolveEngineVersionSpy = vi.fn(async () => codelldbVersion);
+    validateTrapSpy = vi.fn(async () => {
+      throw new Error('factory.validate() must NOT be called during set_breakpoint (P2-3: zero process spawns)');
+    });
     vi.mocked(mockDependencies.adapterRegistry.getFactory).mockResolvedValue({
       createAdapter: vi.fn(),
       getMetadata: () => ({
@@ -56,15 +64,8 @@ describe('set_breakpoint logMessage and condition gating', () => {
         author: 'test',
         description: 'test'
       }),
-      validate: async () => ({
-        valid: true,
-        errors: [],
-        warnings: [],
-        details: {
-          ...(withPath ? { codelldbPath: '/vendor/codelldb' } : {}),
-          ...(codelldbVersion !== undefined ? { codelldbVersion } : {})
-        }
-      })
+      resolveEngineVersion: resolveEngineVersionSpy,
+      validate: validateTrapSpy
     });
   }
 
@@ -302,11 +303,13 @@ describe('set_breakpoint logMessage and condition gating', () => {
     }
   });
 
-  it('defers Simple-only C++ logpoints before launch, accepts them under live expressions: native/python, and refuses them under default simple (M1)', async () => {
+  it('gives truthful pre-launch C++ withholding warning, accepts under live expressions: native/python, refuses under live simple, and never calls factory.validate (M1, P2-2, P2-3)', async () => {
     stubCodeLldbFactoryVersion('1.12.3');
     mockSessionManager.getSessionPolicy.mockReturnValue(CppAdapterPolicy);
 
-    // 1. Pre-launch C++ (`state: 'created'`): `{result:?}` is deferred, not refused.
+    // 1. Pre-launch C++ (`state: 'created'`): `{result:?}` is accepted with a truthful warning
+    // stating that under default `'simple'` mode it aborts CodeLLDB 1.12.3 and will be withheld
+    // at launch or attach unless `'expressions'` is set to `'native'` or `'python'` (P2-2).
     mockSessionManager.getSession.mockReturnValue({
       run: {},
       id: 'test-session',
@@ -314,47 +317,48 @@ describe('set_breakpoint logMessage and condition gating', () => {
       state: SessionState.CREATED,
       sessionLifecycle: 'active'
     });
+    mockSessionManager.activeRunGate.mockReturnValue(undefined);
     mockSessionManager.setBreakpoint.mockResolvedValueOnce({
       breakpoint: { id: 'bp-cpp-pre', file: '/path/to/app.cpp', line: 10, logMessage: 'r={result:?}', verified: false }
     });
     const preLaunch = await callSetBreakpoint({ file: '/path/to/app.cpp', logMessage: 'r={result:?}' });
     const preLaunchBody = JSON.parse(preLaunch.content[0].text);
     expect(preLaunchBody.success).toBe(true);
-    expect(preLaunchBody.warning).toBe(CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE);
+    expect(preLaunchBody.warning).toBe(
+      formatCppPrelaunchDeferredNote(
+        validateCodeLldbLogpoint('r={result:?}', { defaultType: 'simple', supportsNativeExpressions: true })!,
+        'logpoint'
+      )
+    );
+    expect(preLaunchBody.warning).toContain('{result}');
+    expect(preLaunchBody.warning).toContain(
+      "will be withheld at launch or attach unless 'expressions' is set to 'native' or 'python'"
+    );
 
-    // 2. Stored breakpoint re-validation at launch/attach time:
-    const stored: Breakpoint[] = [
-      { id: 'bp-cpp-pre', file: '/path/to/app.cpp', line: 10, logMessage: 'r={result:?}', verified: false }
-    ];
-    // Refused when launching with default `Simple`:
-    expect(
-      validateStoredBreakpointsForRun(CppAdapterPolicy, stored, [], {
-        backendVersion: '1.12.3',
-        runConfig: {}
-      })
-    ).toContain('Invalid logpoint at /path/to/app.cpp:10:');
-    // Accepted when launching with `expressions: 'native'` or `'python'`:
-    expect(
-      validateStoredBreakpointsForRun(CppAdapterPolicy, stored, [], {
-        backendVersion: '1.12.3',
-        runConfig: { expressions: 'native' }
-      })
-    ).toBeUndefined();
-    expect(
-      validateStoredBreakpointsForRun(CppAdapterPolicy, stored, [], {
-        backendVersion: '1.12.3',
-        runConfig: { expressions: 'python' }
-      })
-    ).toBeUndefined();
+    // P2-3: `factory.validate()` (which spawns `cargo -vV` / compiler probes) was NEVER called,
+    // and repeated pre-launch `set_breakpoint` calls reuse the memoized `resolveEngineVersion` result!
+    expect(validateTrapSpy).not.toHaveBeenCalled();
+    expect(resolveEngineVersionSpy).toHaveBeenCalledTimes(1);
 
-    // 3. Live paused C++ session with `expressions: 'native'` accepts `{values:?}`:
+    mockSessionManager.setBreakpoint.mockResolvedValueOnce({
+      breakpoint: { id: 'bp-cpp-pre-2', file: '/path/to/app.cpp', line: 11, logMessage: 'r={result}', verified: false }
+    });
+    await callSetBreakpoint({ file: '/path/to/app.cpp', line: 11, logMessage: 'r={result}' });
+    expect(validateTrapSpy).not.toHaveBeenCalled();
+    expect(resolveEngineVersionSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Live paused C++ session with `expressions: 'native'` accepts `{values:?}`:
     mockSessionManager.getSession.mockReturnValue({
-      run: { activeRunConfig: { expressions: 'native' } },
+      run: {},
       id: 'test-session',
       language: 'cpp',
       state: SessionState.PAUSED,
       adapterCapabilities: { supportsLogPoints: true },
       sessionLifecycle: 'active'
+    });
+    mockSessionManager.activeRunGate.mockReturnValue({
+      backendVersion: '1.12.3',
+      runConfig: { expressions: 'native' }
     });
     mockSessionManager.setBreakpoint.mockResolvedValueOnce({
       breakpoint: { id: 'bp-cpp-nat', file: '/path/to/app.cpp', line: 18, logMessage: 'v={values:?}', verified: true }
@@ -362,18 +366,15 @@ describe('set_breakpoint logMessage and condition gating', () => {
     const liveNative = await callSetBreakpoint({ file: '/path/to/app.cpp', logMessage: 'v={values:?}' });
     expect(JSON.parse(liveNative.content[0].text).success).toBe(true);
 
-    // 4. Live paused C++ session with default `Simple` (`activeRunConfig: {}`) refuses `{values:?}`:
-    mockSessionManager.getSession.mockReturnValue({
-      run: { activeRunConfig: {} },
-      id: 'test-session',
-      language: 'cpp',
-      state: SessionState.PAUSED,
-      adapterCapabilities: { supportsLogPoints: true },
-      sessionLifecycle: 'active'
+    // 3. Live paused C++ session with default `Simple` (`runConfig: {}`) refuses `{values:?}` immediately:
+    mockSessionManager.activeRunGate.mockReturnValue({
+      backendVersion: '1.12.3',
+      runConfig: {}
     });
     await expect(callSetBreakpoint({ file: '/path/to/app.cpp', logMessage: 'v={values:?}' })).rejects.toThrow(
       /Invalid logpoint:.*\{values\}/
     );
+    expect(validateTrapSpy).not.toHaveBeenCalled();
   });
 
   it('refuses u32-overflowing .N conditions on plain line breakpoints, logpoints, and function breakpoints while accepting ordinary conditions (M2)', async () => {
@@ -447,20 +448,7 @@ describe('set_breakpoint logMessage and condition gating', () => {
       }
     });
     expect(JSON.parse(okCond.content[0].text).success).toBe(true);
-
-    // 5. Launch-time re-validation also catches stored plain & function conditions under Simple:
-    const storedLine: Breakpoint[] = [
-      { id: 'b1', file: '/app/a.cpp', line: 10, condition: 'result.4294967296 == 1', verified: false }
-    ];
-    const storedFn: FunctionBreakpoint[] = [
-      { id: 'f1', functionName: 'compute_answer', condition: 'base.4294967296 == 1', verified: false }
-    ];
-    expect(
-      validateStoredBreakpointsForRun(CppAdapterPolicy, storedLine, [], { backendVersion: '1.12.3', runConfig: {} })
-    ).toContain('Invalid breakpoint condition at /app/a.cpp:10:');
-    expect(
-      validateStoredBreakpointsForRun(CppAdapterPolicy, [], storedFn, { backendVersion: '1.12.3', runConfig: {} })
-    ).toContain("Invalid breakpoint condition at function 'compute_answer':");
+    expect(validateTrapSpy).not.toHaveBeenCalled();
   });
 
   it('passes through with an accurate version note when resolved CodeLLDB is a different version or unversioned, without duplicating live logMessageCheck (C1, m8)', async () => {
@@ -509,8 +497,8 @@ describe('set_breakpoint logMessage and condition gating', () => {
     expect(liveBody.logMessageCheck).toBe('Session-layer authoritative note.');
     expect(liveBody.warning).toBeUndefined();
 
-    // Unversioned binary (`codelldbPath` present, `codelldbVersion` absent) -> reports 'unknown'.
-    stubCodeLldbFactoryVersion(undefined, true);
+    // Unversioned binary (`resolveEngineVersion` resolves to `null`) -> reports 'unknown'.
+    stubCodeLldbFactoryVersion(null);
     mockSessionManager.setBreakpoint.mockResolvedValueOnce({
       breakpoint: {
         id: 'bp-unknown',
@@ -520,7 +508,6 @@ describe('set_breakpoint logMessage and condition gating', () => {
         verified: false
       }
     });
-    // Use a distinct language key or fresh server so validationCache probes the updated stub.
     mockSessionManager.getSession.mockReturnValue({
       run: {},
       id: 'test-session',
@@ -533,5 +520,6 @@ describe('set_breakpoint logMessage and condition gating', () => {
     const unknownBody = JSON.parse(unknownRes.content[0].text);
     expect(unknownBody.success).toBe(true);
     expect(unknownBody.warning).toBe(codelldbVersionUncheckedNote(null));
+    expect(validateTrapSpy).not.toHaveBeenCalled();
   });
 });

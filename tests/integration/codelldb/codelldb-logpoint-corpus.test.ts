@@ -1147,6 +1147,59 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
         'cond-no-stderr'
       )
     ).toThrow(/mod\.rs:30/);
+
+    // Accepted-probe survival fences (`H3` & `H3b`, Pass 2 Minor):
+    const validAccepted: RawProbeOutcome = {
+      setRequestWritten: true,
+      setResponseReceived: true,
+      breakpointsVerified: true,
+      debuggeeLaunched: true,
+      stopsAtLogpoint: 0,
+      reachedPause: true,
+      sessionUsable: true,
+      killedByHarness: false,
+      exitCode: 0,
+      adapterExitCode: 0,
+      adapterSignal: null,
+      logpointOutput: ['count=10 hex=0x0000000a'],
+      stderrText: '',
+      stderrSummary: ''
+    };
+    expect(() =>
+      assertAcceptedProbeSurvived(validAccepted, 'valid-accepted', {
+        isLogpoint: true,
+        expectOutputContains: 'count=10'
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, setRequestWritten: false }, 'H3-no-send')
+    ).toThrow(/breakpoint request not sent/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, setResponseReceived: false }, 'H3-no-resp')
+    ).toThrow(/breakpoint request not answered/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, killedByHarness: true }, 'H3-hung-killed')
+    ).toThrow(/killed by harness/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, stopsAtLogpoint: 1 }, 'H3-paused-at-logpoint', {
+        isLogpoint: true
+      })
+    ).toThrow(/logpoint paused execution/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, reachedPause: false }, 'H3-missed-pause')
+    ).toThrow(/never reached pausing breakpoint/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, sessionUsable: false }, 'H3-unusable-session')
+    ).toThrow(/session failed post-logpoint/);
+    expect(() =>
+      assertAcceptedProbeSurvived(validAccepted, 'H3b-missing-output', {
+        isLogpoint: true,
+        expectOutputContains: 'count=999'
+      })
+    ).toThrow(/missing expected logpoint output/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, exitCode: 1 }, 'H3-nonzero-exit')
+    ).toThrow(/debuggee exit code/);
   });
 
   it('agrees with the guard expectation for every entry in all corpora', () => {

@@ -649,7 +649,17 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
         status: 'unchecked',
         note: expect.stringContaining('1.13.0')
       });
+      expect(typeof actual?.withholdFromWire).toBe('function');
+      expect(actual?.withholdFromWire?.(bp, pinnedGate)).toBeUndefined();
+      expect(actual?.withholdFromWire?.({ logMessage: '{result:?}' }, pinnedGate)).toMatch(
+        /^Withheld \(not sent to CodeLLDB 1\.12\.3\):/
+      );
+      expect(actual?.withholdFromWire?.({ condition: 'x.4294967296 == 1' }, pinnedGate)).toMatch(
+        /^Withheld \(not sent to CodeLLDB 1\.12\.3\):/
+      );
+      expect(actual?.withholdFromWire?.({ logMessage: '{result:?}' }, { backendVersion: '1.13.0', runConfig: {} })).toBeUndefined();
     } else {
+      expect(actual?.withholdFromWire).toBeUndefined();
       expect(actual?.validate?.(bp.logMessage)).toEqual(check === 'compile' ? { status: 'runs' } : undefined);
       expect(actual?.validate?.('x={x +}')).toEqual(check === 'compile'
         ? expect.objectContaining({ status: 'refused' })

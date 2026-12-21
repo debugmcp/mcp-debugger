@@ -252,10 +252,14 @@ export { RustAdapterPolicy } from './interfaces/adapter-policy-rust.js';
 export { CppAdapterPolicy } from './interfaces/adapter-policy-cpp.js';
 export {
   getLldbAttachBehavior,
-  CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE,
+  WITHHELD_BREAKPOINT_PREFIX,
+  isWithheldBreakpointMessage,
+  formatLldbWithheldReason,
+  formatCppPrelaunchDeferredNote,
   codelldbVersionUncheckedNote,
   validateLldbCondition,
   validateLldbLogpoint,
+  withholdLldbBreakpointFromWire,
   type LldbPolicyGuardOptions
 } from './interfaces/lldb-policy-shared.js';
 export { CobolAdapterPolicy, COBOL_SCOPE_NAMES, COBOL_RUNTIME_ERROR_FILTER } from './interfaces/adapter-policy-cobol.js';

@@ -32,6 +32,8 @@ export interface ProxyConfig {
   logLevel?: string;
   breakOnExceptions?: ExceptionBreakMode;
   launchConfig?: LanguageSpecificLaunchConfig;
+  /** Resolved version of the debug engine binary (zero-spawn file read, issue #1358). */
+  backendVersion?: string | null;
   attachMode?: boolean;           // True for attach sessions; direct-connect attach skips local toolchain probing
   
   // Adapter spawn command info - needed for proxy to spawn the correct adapter

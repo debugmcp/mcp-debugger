@@ -4,14 +4,13 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { Breakpoint, LogMessageVerdict } from '@debugmcp/shared';
-import { CppAdapterPolicy, PythonAdapterPolicy, toInitialBreakpoint, toSourceBreakpoint } from '@debugmcp/shared';
+import { PythonAdapterPolicy, toInitialBreakpoint, toSourceBreakpoint } from '@debugmcp/shared';
 import {
   applyLogMessageVerdict,
   checkLogpoints,
   clearLogMessageCheck,
   logpointChecksField,
   publicBreakpoint,
-  validateStoredBreakpointsForRun,
   verdictFor
 } from '../../../../../src/session/breakpoints/logpoint-checks.js';
 
@@ -104,48 +103,5 @@ describe('checking a set of records', () => {
     expect(await verdictFor(failing, '{x}', undefined, undefined)).toEqual({ status: 'unchecked', note: 'Not checked (the check failed: boom); sent as written.' });
     expect(await verdictFor({}, '{x}', undefined, undefined)).toBeUndefined();
     expect(await verdictFor(undefined, '{x}', undefined, undefined)).toBeUndefined();
-  });
-
-  it('surfaces a synchronous or run-time refused verdict from checkLogpoints and validateStoredBreakpointsForRun', async () => {
-    const bp = record({ file: '/main.cpp', line: 10, logMessage: 'r={result:?}' });
-    const refusal = await checkLogpoints(
-      CppAdapterPolicy,
-      [bp],
-      { ask: async () => ({ ok: false, cause: 'x' }), backendVersion: '1.12.3', runConfig: {} },
-      () => true,
-      () => true
-    );
-    expect(refusal).toContain('/main.cpp:10');
-
-    expect(validateStoredBreakpointsForRun(undefined, [bp], [], {})).toBeUndefined();
-    expect(validateStoredBreakpointsForRun(PythonAdapterPolicy, [bp], [], {})).toBeUndefined();
-    expect(
-      validateStoredBreakpointsForRun(CppAdapterPolicy, [bp], [], {
-        backendVersion: '1.12.3',
-        runConfig: { expressions: 'native' }
-      })
-    ).toBeUndefined();
-    expect(
-      validateStoredBreakpointsForRun(CppAdapterPolicy, [bp], [], {
-        backendVersion: '1.12.3',
-        runConfig: {}
-      })
-    ).toContain('/main.cpp:10');
-    expect(
-      validateStoredBreakpointsForRun(
-        CppAdapterPolicy,
-        [{ id: 'c1', file: '/main.cpp', line: 12, condition: 'result.4294967296 == 1', verified: false }],
-        [],
-        { backendVersion: '1.12.3', runConfig: {} }
-      )
-    ).toContain('/main.cpp:12');
-    expect(
-      validateStoredBreakpointsForRun(
-        CppAdapterPolicy,
-        [],
-        [{ id: 'f1', functionName: 'compute_answer', condition: 'result.4294967296 == 1', verified: false }],
-        { backendVersion: '1.12.3', runConfig: {} }
-      )
-    ).toContain("function 'compute_answer'");
   });
 });

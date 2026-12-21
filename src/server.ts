@@ -216,18 +216,14 @@ export class DebugMcpServer implements ToolContext {
       if (logMessage === undefined || !policy.logpoints?.validate) {
         return;
       }
-      const backendVersion = await resolveBackendVersion(
-        String(language),
-        this.getAdapterRegistry(),
-        this.validationCache
-      );
-      const runConfig =
-        session?.state === SessionState.RUNNING || session?.state === SessionState.PAUSED
-          ? session.run?.activeRunConfig
-          : undefined;
+      const liveGate = this.sessionManager.activeRunGate?.(sessionId);
+      const backendVersion =
+        liveGate?.backendVersion !== undefined
+          ? liveGate.backendVersion
+          : await resolveBackendVersion(String(language), this.getAdapterRegistry());
       const verdict = policy.logpoints.validate(logMessage, condition, undefined, {
         backendVersion,
-        runConfig
+        runConfig: liveGate?.runConfig
       });
       if (verdict instanceof Promise) {
         verdict.catch(() => undefined);
@@ -291,18 +287,14 @@ export class DebugMcpServer implements ToolContext {
       return {};
     }
     const language = session?.language ?? policy.name;
-    const backendVersion = await resolveBackendVersion(
-      String(language),
-      this.getAdapterRegistry(),
-      this.validationCache
-    );
-    const runConfig =
-      session?.state === SessionState.RUNNING || session?.state === SessionState.PAUSED
-        ? session.run?.activeRunConfig
-        : undefined;
+    const liveGate = this.sessionManager.activeRunGate?.(sessionId);
+    const backendVersion =
+      liveGate?.backendVersion !== undefined
+        ? liveGate.backendVersion
+        : await resolveBackendVersion(String(language), this.getAdapterRegistry());
     const verdict = policy.logpoints.validateCondition(condition, undefined, {
       backendVersion,
-      runConfig
+      runConfig: liveGate?.runConfig
     });
     if (verdict?.status === 'refused') {
       throw new ProtocolError(

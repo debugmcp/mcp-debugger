@@ -221,8 +221,7 @@ export type ProxyLaunchContext = Pick<
   | 'setupProxyEventHandlers'
   | 'redactionEnabled'
   | 'logMessageCheckers'
-> &
-  Partial<Pick<OperationsContext, 'launchValidationCache'>>;
+>;
 
 /**
  * Launch-mode sessions: the toolchain gate, state and store updates (and the
@@ -268,7 +267,6 @@ export type AttachContext = Pick<
   | 'logger'
   | 'fileSystem'
   | 'adapterRegistry'
-  | 'launchValidationCache'
   | 'getSession'
   | 'updateSession'
   | 'updateState'

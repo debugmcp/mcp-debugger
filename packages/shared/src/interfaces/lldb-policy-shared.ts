@@ -778,14 +778,38 @@ export function codelldbVersionUncheckedNote(resolvedVersion: string | null | un
 }
 
 /**
- * Disclosure attached on pre-launch C/C++ `set_breakpoint` when a field or
- * condition would fail CodeLLDB 1.12.3's default `Simple` parser but works
- * under `expressions: 'native'` or `'python'` (issue #1358). Re-evaluated once
- * `start_debugging` or `attach_to_process` supplies the run configuration.
+ * Prefix stamped on `Breakpoint.message` / `FunctionBreakpoint.message` by the
+ * DAP-write funnel (`BreakpointWireFunnel`) when a breakpoint is withheld from
+ * CodeLLDB 1.12.3 rather than sent over the wire (issue #1358).
  */
-export const CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE =
-  `Not checked against CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default Simple grammar yet ` +
-  "(C/C++ launch or attach may set expressions to 'native' or 'python'); validated once launch or attach configuration is known.";
+export const WITHHELD_BREAKPOINT_PREFIX = 'Withheld (not sent to ';
+
+/** Whether a breakpoint's stored `message` is a wire-funnel withholding explanation. */
+export function isWithheldBreakpointMessage(message: string | undefined): boolean {
+  return typeof message === 'string' && message.startsWith(WITHHELD_BREAKPOINT_PREFIX);
+}
+
+/** Format the stored `Breakpoint.message` / `FunctionBreakpoint.message` for a withheld CodeLLDB 1.12.3 record. */
+export function formatLldbWithheldReason(reason: string): string {
+  return `${WITHHELD_BREAKPOINT_PREFIX}CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}): ${reason}`;
+}
+
+/**
+ * Early-feedback disclosure attached on pre-launch C/C++ `set_breakpoint` when
+ * a field or condition makes CodeLLDB 1.12.3 abort under the default `'simple'`
+ * expression mode (issue #1358): tells the caller the exact aborting field and
+ * working form now, and states that the wire funnel will withhold it at launch
+ * or attach unless `'expressions'` is set to `'native'` or `'python'`.
+ */
+export function formatCppPrelaunchDeferredNote(
+  failureReason: string,
+  kind: 'logpoint' | 'breakpoint'
+): string {
+  return (
+    `Under CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default 'simple' expression mode, ` +
+    `${failureReason} This ${kind} will be withheld at launch or attach unless 'expressions' is set to 'native' or 'python'.`
+  );
+}
 
 export interface LldbPolicyGuardOptions {
   supportsNativeExpressions: boolean;
@@ -794,9 +818,10 @@ export interface LldbPolicyGuardOptions {
 
 /**
  * `AdapterPolicy.logpoints.validate` shared by Rust and C/C++ (issue #1358).
- * Applies the 1.12.3 guard iff the adapter-reported `backendVersion` equals
- * `CODELLDB_LOGPOINT_PORT_VERSION`; respects C/C++ `expressions` (`simple`,
- * `python`, `native`) and defers `Simple`-only refusals before C/C++ launch.
+ * Early convenience feedback on top of the wire-funnel enforcement: refuses at
+ * once when `backendVersion === '1.12.3'` and the expression mode is known (or
+ * the failure is mode-independent), and explains pre-launch C/C++ withholding
+ * when the session's `expressions` mode is not yet known.
  */
 export function validateLldbLogpoint(
   logMessage: string,
@@ -804,7 +829,15 @@ export function validateLldbLogpoint(
   checker: LogMessageChecker | undefined,
   gate: LogpointGateContext | undefined,
   options: LldbPolicyGuardOptions
-): LogMessageVerdict {
+): LogMessageVerdict | undefined {
+  // When `BreakpointController.setBreakpoint` runs during early INITIALIZING
+  // before `LogMessageCheckers.beginRun` has bound the run, `checker` is the
+  // generic `unavailableChecker` (`backendVersion === undefined`, `gate === undefined`):
+  // emit no bogus "version is unknown" verdict — the server gate already spoke
+  // and the wire funnel will enforce the real run configuration.
+  if (gate === undefined && checker !== undefined && checker.backendVersion === undefined) {
+    return undefined;
+  }
   const backendVersion = gate?.backendVersion ?? checker?.backendVersion;
   if (backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
     return { status: 'unchecked', note: codelldbVersionUncheckedNote(backendVersion) };
@@ -828,8 +861,17 @@ export function validateLldbLogpoint(
   if (condDecision.status === 'refused') {
     return { status: 'refused', reason: condDecision.failure.reason };
   }
-  if (logDecision.status === 'deferred' || condDecision.status === 'deferred') {
-    return { status: 'unchecked', note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE };
+  if (logDecision.status === 'deferred') {
+    return {
+      status: 'unchecked',
+      note: formatCppPrelaunchDeferredNote(logDecision.failure.reason, 'logpoint')
+    };
+  }
+  if (condDecision.status === 'deferred') {
+    return {
+      status: 'unchecked',
+      note: formatCppPrelaunchDeferredNote(condDecision.failure.reason, 'breakpoint')
+    };
   }
   return { status: 'runs' };
 }
@@ -843,7 +885,10 @@ export function validateLldbCondition(
   checker: LogMessageChecker | undefined,
   gate: LogpointGateContext | undefined,
   options: LldbPolicyGuardOptions
-): LogMessageVerdict {
+): LogMessageVerdict | undefined {
+  if (gate === undefined && checker !== undefined && checker.backendVersion === undefined) {
+    return undefined;
+  }
   const backendVersion = gate?.backendVersion ?? checker?.backendVersion;
   if (backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
     return { status: 'unchecked', note: codelldbVersionUncheckedNote(backendVersion) };
@@ -858,7 +903,51 @@ export function validateLldbCondition(
     return { status: 'refused', reason: condDecision.failure.reason };
   }
   if (condDecision.status === 'deferred') {
-    return { status: 'unchecked', note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE };
+    return {
+      status: 'unchecked',
+      note: formatCppPrelaunchDeferredNote(condDecision.failure.reason, 'breakpoint')
+    };
   }
   return { status: 'runs' };
+}
+
+/**
+ * `AdapterPolicy.logpoints.withholdFromWire` shared by Rust and C/C++ (issue
+ * #1358). Evaluated at the single DAP-write funnel (`BreakpointWireFunnel`)
+ * once the run's real engine version and transformed launch/attach config are
+ * known (`gate.runConfig ?? {}` is always concrete, so `defaultType` is never
+ * `'unknown'`). Returns the stored withholding explanation iff sending `bp`
+ * would provably abort or wedge CodeLLDB 1.12.3.
+ */
+export function withholdLldbBreakpointFromWire(
+  bp: { readonly logMessage?: string; readonly condition?: string },
+  gate: LogpointGateContext,
+  options: LldbPolicyGuardOptions
+): string | undefined {
+  if (gate.backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
+    return undefined;
+  }
+  const defaultType = resolveCodeLldbExpressionMode(
+    gate.runConfig ?? {},
+    options.allowsExpressionsOverride
+  );
+  if (bp.logMessage !== undefined) {
+    const logDecision = evaluateCodeLldbLogpoint(bp.logMessage, {
+      defaultType,
+      supportsNativeExpressions: options.supportsNativeExpressions
+    });
+    if (logDecision.status === 'refused') {
+      return formatLldbWithheldReason(logDecision.failure.reason);
+    }
+  }
+  if (bp.condition !== undefined) {
+    const condDecision = evaluateCodeLldbCondition(bp.condition, {
+      defaultType,
+      supportsNativeExpressions: options.supportsNativeExpressions
+    });
+    if (condDecision.status === 'refused') {
+      return formatLldbWithheldReason(condDecision.failure.reason);
+    }
+  }
+  return undefined;
 }

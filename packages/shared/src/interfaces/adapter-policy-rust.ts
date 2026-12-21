@@ -28,7 +28,8 @@ import {
   lldbAnnotateOutputEvent,
   isLldbAdapterOutputLine,
   validateLldbCondition,
-  validateLldbLogpoint
+  validateLldbLogpoint,
+  withholdLldbBreakpointFromWire
 } from './lldb-policy-shared.js';
 
 /** The sources CodeLLDB binds through the binary's DWARF (issue #950). */
@@ -69,6 +70,11 @@ export const RustAdapterPolicy = {
       }),
     validateCondition: (condition, checker, gate) =>
       validateLldbCondition(condition, checker, gate, {
+        supportsNativeExpressions: false,
+        allowsExpressionsOverride: false
+      }),
+    withholdFromWire: (bp, gate) =>
+      withholdLldbBreakpointFromWire(bp, gate, {
         supportsNativeExpressions: false,
         allowsExpressionsOverride: false
       }),

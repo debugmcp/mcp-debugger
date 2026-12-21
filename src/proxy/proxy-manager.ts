@@ -491,6 +491,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       // in spawn mode ends just after it, not before (issue #963).
       initializationTimeoutMs: this.initializationTimeoutMs,
       launchConfig: config.launchConfig,
+      backendVersion: config.backendVersion,
       // Pass adapter command info for language-agnostic adapter spawning
       adapterCommand: config.adapterCommand
     };

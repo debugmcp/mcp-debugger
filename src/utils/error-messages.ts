@@ -1062,17 +1062,6 @@ export const ErrorMessages = {
   invalidBreakpointCondition: (reason: string) => `Invalid breakpoint condition: ${reason}`,
 
   /**
-   * Launch or attach refusal when a stored pre-launch breakpoint's `logMessage`
-   * or `condition` (deferred at `set_breakpoint` before C/C++ `expressions` was
-   * known) is proven to panic the pinned engine under the run's configuration
-   * (issue #1358).
-   */
-  invalidStoredLogpointForRun: (location: string, reason: string) =>
-    `Invalid logpoint at ${location}: ${reason} Remove or update the breakpoint before starting the session.`,
-  invalidStoredConditionForRun: (location: string, reason: string) =>
-    `Invalid breakpoint condition at ${location}: ${reason} Remove or update the breakpoint before starting the session.`,
-
-  /**
    * Warning when `set_breakpoint` receives `line` + `expectedContent` on a
    * session or source identifier whose content is not checked on this host
    * (issue #1326): states only what was requested and why `expectedContent` was

@@ -14,11 +14,15 @@
  * behavior is adapter-dependent and not asserted. No in-tree adapter is in
  * this group any more, but the path remains for dynamically loaded adapters.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, type TestContext } from 'vitest';
+import { spawn, type ChildProcess } from 'child_process';
+import { existsSync } from 'fs';
 import path from 'path';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
+import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
+import { prepareCppExample } from './cpp-example-utils.js';
 import { ROOT, createLanguageMatrix, prepareLanguageMatrix } from './language-matrix-utils.js';
 
 const LANGUAGES = createLanguageMatrix();
@@ -52,6 +56,7 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
   let mcpClient: Client | null = null;
   let transport: StdioClientTransport | null = null;
   let currentSessionId: string | null = null;
+  let attachDebuggee: ChildProcess | null = null;
 
   beforeAll(async () => {
     transport = new StdioClientTransport({
@@ -79,6 +84,10 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
       await callToolSafely(mcpClient, 'close_debug_session', { sessionId: currentSessionId });
       currentSessionId = null;
     }
+    if (attachDebuggee && !attachDebuggee.killed) {
+      attachDebuggee.kill('SIGKILL');
+    }
+    attachDebuggee = null;
   });
 
   async function waitForState(sessionId: string, states: string[], timeoutMs = 30_000): Promise<string> {
@@ -281,31 +290,20 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
     const cpp = LANGUAGES.find((l) => l.language === 'cpp');
     const itCpp = cpp?.available ? it : it.skip;
 
-    async function launchAndReachPauseAndFinish(
-      sessionId: string,
-      lang: NonNullable<typeof rust>,
-      extraDapLaunchArgs: Record<string, unknown> = {}
-    ): Promise<void> {
-      const startRes = await callToolSafely(mcpClient!, 'start_debugging', {
-        sessionId,
-        scriptPath: lang.launchScript ?? lang.script,
-        dapLaunchArgs: { stopOnEntry: false, ...(lang.dapLaunchArgs ?? {}), ...extraDapLaunchArgs }
-      });
-      expect(startRes.success, JSON.stringify(startRes)).toBe(true);
-
-      let reachedLaterLine = false;
-      for (let attempt = 0; attempt < 10 && !reachedLaterLine; attempt += 1) {
+    async function reachPausedLineAndFinish(sessionId: string, pauseLine: number): Promise<void> {
+      let reachedPauseLine = false;
+      for (let attempt = 0; attempt < 10 && !reachedPauseLine; attempt += 1) {
         const state = await waitForState(sessionId, ['paused', 'stopped', 'terminated']);
         expect(state).toBe('paused');
         const stackRes = await callToolSafely(mcpClient!, 'get_stack_trace', { sessionId });
         const frames = (stackRes as { stackFrames?: Array<{ file?: string; line?: number }> }).stackFrames ?? [];
-        if (frames.some((f) => f.line === lang.laterLine)) {
-          reachedLaterLine = true;
+        if (frames.some((f) => f.line === pauseLine)) {
+          reachedPauseLine = true;
           break;
         }
         await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       }
-      expect(reachedLaterLine).toBe(true);
+      expect(reachedPauseLine).toBe(true);
 
       for (let attempt = 0; attempt < 8; attempt += 1) {
         await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
@@ -316,6 +314,21 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
       }
       const endState = await waitForState(sessionId, ['stopped', 'terminated']);
       expect(['stopped', 'terminated', 'gone']).toContain(endState);
+    }
+
+    async function launchAndReachPauseAndFinish(
+      sessionId: string,
+      lang: NonNullable<typeof rust>,
+      extraDapLaunchArgs: Record<string, unknown> = {}
+    ): Promise<Record<string, unknown>> {
+      const startRes = await callToolSafely(mcpClient!, 'start_debugging', {
+        sessionId,
+        scriptPath: lang.launchScript ?? lang.script,
+        dapLaunchArgs: { stopOnEntry: false, ...(lang.dapLaunchArgs ?? {}), ...extraDapLaunchArgs }
+      });
+      expect(startRes.success, JSON.stringify(startRes)).toBe(true);
+      await reachPausedLineAndFinish(sessionId, lang.laterLine);
+      return startRes;
     }
 
     itRust(
@@ -367,7 +380,7 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
     );
 
     itCpp(
-      `refuses mode-independent {count,z}, gates deferred {count:?} on C++ expressions mode, and stops at an ordinary pausing breakpoint${cpp?.available ? '' : ` — ${cpp?.skipReason}`}`,
+      `withholds pre-launch {count:?} on C++ default launch and restart without refusing launch, and runs it when relaunched with expressions: native${cpp?.available ? '' : ` — ${cpp?.skipReason}`}`,
       async () => {
         const createRes = await mcpClient!.callTool({
           name: 'create_debug_session',
@@ -394,9 +407,8 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
         expect(JSON.stringify(refusedFmt)).toContain('Invalid logpoint:');
         expect(JSON.stringify(refusedFmt)).toContain('{count,x}');
 
-        // `{count:?}` is deferred pre-launch on C++ (works under `expressions: 'native'`),
-        // refused cleanly if `start_debugging` uses default `Simple` without killing the session,
-        // and runs without crashing when `start_debugging` passes `expressions: 'native'`.
+        // 1. Pre-launch `{count:?}` is accepted with a truthful warning naming default `'simple'` mode,
+        //    the working form `{count}`, and wire-funnel withholding (P2-2).
         const deferredBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
           sessionId: currentSessionId,
           file: cpp!.script,
@@ -404,19 +416,230 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
           logMessage: 'c={count:?}'
         });
         expect(deferredBp.success, JSON.stringify(deferredBp)).toBe(true);
+        const setWarn = String((deferredBp as { warning?: string }).warning ?? '');
+        expect(setWarn).toContain("Under CodeLLDB 1.12.3's default 'simple' expression mode");
+        expect(setWarn).toContain('{count}');
+        expect(setWarn).toContain(
+          "will be withheld at launch or attach unless 'expressions' is set to 'native' or 'python'"
+        );
 
+        // 2. `dryRunSpawn: true` predicts the withholding in `warning` rather than passing silently.
+        const dryRunRes = await callToolSafely(mcpClient!, 'start_debugging', {
+          sessionId: currentSessionId,
+          scriptPath: cpp!.launchScript ?? cpp!.script,
+          dryRunSpawn: true,
+          dapLaunchArgs: { stopOnEntry: false, ...(cpp!.dapLaunchArgs ?? {}) }
+        });
+        expect(dryRunRes.success, JSON.stringify(dryRunRes)).toBe(true);
+        expect(String((dryRunRes as { warning?: string }).warning ?? '')).toContain(
+          '1 breakpoint(s) would be withheld without sending to the debugger: hello_world.cpp:17 (Withheld (not sent to CodeLLDB 1.12.3):'
+        );
+
+        // 3. Default `start_debugging` is NOT refused: CodeLLDB survives, pauses at line 18,
+        //    and both `start_debugging.warning` and `list_breakpoints` report line 17 withheld!
         const defaultStart = await callToolSafely(mcpClient!, 'start_debugging', {
           sessionId: currentSessionId,
           scriptPath: cpp!.launchScript ?? cpp!.script,
           dapLaunchArgs: { stopOnEntry: false, ...(cpp!.dapLaunchArgs ?? {}) }
         });
-        expect(defaultStart.success).toBe(false);
-        expect(JSON.stringify(defaultStart)).toContain('Invalid logpoint at');
+        expect(defaultStart.success, JSON.stringify(defaultStart)).toBe(true);
+        expect(String((defaultStart as { warning?: string }).warning ?? '')).toContain(
+          '1 breakpoint(s) withheld without sending to the debugger: hello_world.cpp:17 (Withheld (not sent to CodeLLDB 1.12.3):'
+        );
 
-        // Session stays usable: launching with `expressions: 'native'` runs `{count:?}` and still stops at pauseBp!
-        await launchAndReachPauseAndFinish(currentSessionId, cpp!, { expressions: 'native' });
+        const listedSimple = await callToolSafely(mcpClient!, 'list_breakpoints', {
+          sessionId: currentSessionId
+        });
+        const simpleBps =
+          (listedSimple as {
+            breakpoints?: Array<{ line: number; verified: boolean; message?: string; logMessage?: string }>;
+          }).breakpoints ?? [];
+        const withheldEntry = simpleBps.find((b) => b.line === cpp!.bpLine);
+        const pauseEntry = simpleBps.find((b) => b.line === cpp!.laterLine);
+        expect(withheldEntry?.verified).toBe(false);
+        expect(withheldEntry?.message).toMatch(/^Withheld \(not sent to CodeLLDB 1\.12\.3\):/);
+        expect(withheldEntry?.message).toContain('{count}');
+        expect(pauseEntry?.verified).toBe(true);
+
+        await reachPausedLineAndFinish(currentSessionId, cpp!.laterLine);
+
+        // 4. `restart_debugging` also withholds `{count:?}` via the wire funnel without aborting CodeLLDB.
+        const restartRes = await callToolSafely(mcpClient!, 'restart_debugging', {
+          sessionId: currentSessionId
+        });
+        expect(restartRes.success, JSON.stringify(restartRes)).toBe(true);
+        expect(String((restartRes as { warning?: string }).warning ?? '')).toContain(
+          '1 breakpoint(s) withheld without sending to the debugger: hello_world.cpp:17 (Withheld (not sent to CodeLLDB 1.12.3):'
+        );
+        await reachPausedLineAndFinish(currentSessionId, cpp!.laterLine);
+
+        // 5. Relaunching on the same session with `expressions: 'native'` sends `{count:?}` over the wire:
+        //    no withholding warning, line 17 verifies, CodeLLDB formats `{Error: ...}` inline, and stops at pauseBp!
+        const nativeStart = await launchAndReachPauseAndFinish(currentSessionId, cpp!, {
+          expressions: 'native'
+        });
+        expect(String((nativeStart as { warning?: string }).warning ?? '')).not.toContain('withheld');
+        const listedNative = await callToolSafely(mcpClient!, 'list_breakpoints', {
+          sessionId: currentSessionId
+        });
+        const nativeBps =
+          (listedNative as { breakpoints?: Array<{ line: number; verified: boolean; message?: string }> })
+            .breakpoints ?? [];
+        expect(nativeBps.find((b) => b.line === cpp!.bpLine)?.verified).toBe(true);
       },
-      90_000
+      120_000
+    );
+
+    itCpp(
+      `withholds C++ r={result:?} set 300 ms into an in-flight start_debugging so CodeLLDB survives (P2-1 reproduction)${cpp?.available ? '' : ` — ${cpp?.skipReason}`}`,
+      async () => {
+        const createRes = await mcpClient!.callTool({
+          name: 'create_debug_session',
+          arguments: { language: 'cpp', name: 'logpoint-1358-cpp-inflight-300ms' }
+        });
+        currentSessionId = parseSdkToolResult(createRes).sessionId as string;
+        expect(currentSessionId).toBeTruthy();
+
+        // Pausing breakpoint at line 18 (after `compute_answer(count, 4)` at line 17 runs line 10!).
+        const pauseBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: cpp!.script,
+          line: cpp!.laterLine
+        });
+        expect(pauseBp.success, JSON.stringify(pauseBp)).toBe(true);
+
+        // Launch source file with `forceRebuild: true` so `start_debugging` stays in INITIALIZING
+        // across the 300 ms mark (the exact window in reviewer finding P2-1), while `set_breakpoint`
+        // plants `r={result:?}` on line 10 (`return result + 2;` inside `compute_answer`).
+        const startPromise = callToolSafely(mcpClient!, 'start_debugging', {
+          sessionId: currentSessionId,
+          scriptPath: cpp!.script,
+          dapLaunchArgs: { stopOnEntry: false, forceRebuild: true, ...(cpp!.dapLaunchArgs ?? {}) }
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const inFlightBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: cpp!.script,
+          line: 10,
+          logMessage: 'r={result:?}'
+        });
+
+        const startRes = await startPromise;
+        expect(startRes.success, JSON.stringify(startRes)).toBe(true);
+
+        // Line 10 (`compute_answer`) executed BEFORE line 18 (`laterLine`): reaching line 18 proves
+        // CodeLLDB 1.12.3 never received `{result:?}` and did not abort!
+        await reachPausedLineAndFinish(currentSessionId, cpp!.laterLine);
+
+        if (inFlightBp.success) {
+          // Landed during INITIALIZING -> stored and withheld by BreakpointWireFunnel with reason.
+          const listed = await callToolSafely(mcpClient!, 'list_breakpoints', {
+            sessionId: currentSessionId
+          });
+          const bps =
+            (listed as { breakpoints?: Array<{ line: number; verified: boolean; message?: string }> })
+              .breakpoints ?? [];
+          const line10 = bps.find((b) => b.line === 10);
+          expect(line10?.verified).toBe(false);
+          expect(line10?.message).toMatch(/^Withheld \(not sent to CodeLLDB 1\.12\.3\):/);
+          expect(line10?.message).toContain('{result}');
+        } else {
+          // If the host finished launch < 300 ms, live `set_breakpoint` refused it directly.
+          expect(JSON.stringify(inFlightBp)).toContain('Invalid logpoint:');
+        }
+      },
+      120_000
+    );
+
+    itCpp(
+      `withholds C++ c={counter:?} across attach_to_process while pausing breakpoints work and target survives${cpp?.available ? '' : ` — ${cpp?.skipReason}`}`,
+      async (ctx: TestContext) => {
+        const { sourcePath: pauseSource, binaryPath: pauseBinary } = prepareCppExample('pause_test');
+        expect(existsSync(pauseBinary)).toBe(true);
+
+        attachDebuggee = spawn(pauseBinary, [], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
+        const pid = attachDebuggee.pid;
+        expect(pid).toBeDefined();
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        expect(attachDebuggee.exitCode).toBeNull();
+
+        const createRes = await mcpClient!.callTool({
+          name: 'create_debug_session',
+          arguments: { language: 'cpp', name: 'logpoint-1358-cpp-attach' }
+        });
+        currentSessionId = parseSdkToolResult(createRes).sessionId as string;
+        expect(currentSessionId).toBeTruthy();
+
+        // Pre-attach `{counter:?}` on hot loop line 19 (`counter++;`) + pausing breakpoint on line 20 (`sleep_for`).
+        const preAttachLog = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: pauseSource,
+          line: 19,
+          logMessage: 'c={counter:?}'
+        });
+        expect(preAttachLog.success, JSON.stringify(preAttachLog)).toBe(true);
+
+        const pauseBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: pauseSource,
+          line: 20
+        });
+        expect(pauseBp.success, JSON.stringify(pauseBp)).toBe(true);
+
+        const attachRes = await callToolSafely(mcpClient!, 'attach_to_process', {
+          sessionId: currentSessionId,
+          processId: pid,
+          stopOnEntry: true,
+          adapterConfig: { program: pauseBinary }
+        });
+        if (!attachRes.success) {
+          skipIfSpawnBlocked(ctx, attachRes, 'C/C++');
+          const msg = String(attachRes.message ?? attachRes.error ?? '').toLowerCase();
+          if (msg.includes('ptrace') || msg.includes('operation not permitted')) {
+            ctx.skip();
+            return;
+          }
+          throw new Error(`attach_to_process failed: ${JSON.stringify(attachRes, null, 2)}`);
+        }
+
+        expect(String((attachRes as { warning?: string }).warning ?? '')).toContain(
+          '1 breakpoint(s) withheld without sending to the debugger: pause_test.cpp:19 (Withheld (not sent to CodeLLDB 1.12.3):'
+        );
+
+        const listed = await callToolSafely(mcpClient!, 'list_breakpoints', {
+          sessionId: currentSessionId
+        });
+        const bps =
+          (listed as { breakpoints?: Array<{ line: number; verified: boolean; message?: string }> })
+            .breakpoints ?? [];
+        const line19 = bps.find((b) => b.line === 19);
+        const line20 = bps.find((b) => b.line === 20);
+        expect(line19?.verified).toBe(false);
+        expect(line19?.message).toMatch(/^Withheld \(not sent to CodeLLDB 1\.12\.3\):/);
+        expect(line19?.message).toContain('{counter}');
+        expect(line20?.verified).toBe(true);
+
+        // Resume past the initial attach stop: the loop runs through line 19 (`counter++`) into the
+        // pausing breakpoint at line 20 without CodeLLDB aborting!
+        await waitForState(currentSessionId, ['paused']);
+        await callToolSafely(mcpClient!, 'continue_execution', { sessionId: currentSessionId });
+        const stopRes = await callToolSafely(mcpClient!, 'wait_for_stop', {
+          sessionId: currentSessionId,
+          timeout: 15_000
+        });
+        expect(stopRes.success, JSON.stringify(stopRes)).toBe(true);
+        expect((stopRes as { state?: string }).state).toBe('paused');
+
+        // Detach/close leaves the attached process running.
+        await callToolSafely(mcpClient!, 'close_debug_session', { sessionId: currentSessionId });
+        currentSessionId = null;
+        expect(attachDebuggee.exitCode).toBeNull();
+      },
+      120_000
     );
   });
 });

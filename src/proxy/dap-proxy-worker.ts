@@ -586,8 +586,12 @@ export class DapProxyWorker {
         this.dependencies.dapClientFactory,
         this.logger
       );
-      // Set the adapter policy for DAP client creation
+      // Set the adapter policy and wire-funnel gate for DAP client creation
       this.connectionManager.setAdapterPolicy(this.adapterPolicy);
+      this.connectionManager.setBreakpointGate(() => ({
+        backendVersion: this.currentInitPayload?.backendVersion,
+        runConfig: (this.currentInitPayload?.launchConfig ?? {}) as Record<string, unknown>
+      }));
 
       this.logger.info(`[Worker] Script path to debug: ${payload.scriptPath}`);
 
@@ -777,6 +781,10 @@ export class DapProxyWorker {
             adapterId: this.adapterPolicy.getDapAdapterConfiguration().type,
             breakOnExceptions: payload.breakOnExceptions,
             launchConfig: payload.launchConfig,
+            getBreakpointGate: () => ({
+              backendVersion: this.currentInitPayload?.backendVersion,
+              runConfig: (this.currentInitPayload?.launchConfig ?? {}) as Record<string, unknown>
+            }),
             // The root's own start request decides, a launch's or an attach's (issue #1130).
             stepsThroughSkippedCode: () => this.dapClient?.stepsThroughSkippedCode?.()
           }

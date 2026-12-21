@@ -610,6 +610,20 @@ type LogpointPolicy = ({ supported: false } | {
     checker?: LogMessageChecker,
     gate?: LogpointGateContext
   ): LogMessageVerdict | undefined;
+
+  /**
+   * Enforcement at the single DAP-write funnel (`BreakpointWireFunnel`, issue
+   * #1358): returns the caller-facing withholding explanation when sending `bp`
+   * (`setBreakpoints` or `setFunctionBreakpoints`) to the resolved engine under
+   * the run's real configuration (`gate`) is proven to abort or wedge the
+   * engine, or `undefined` when safe to write. A withheld breakpoint stays in
+   * the session's store as unverified with this message and is never written to
+   * the adapter socket.
+   */
+  withholdFromWire?(
+    bp: { readonly logMessage?: string; readonly condition?: string },
+    gate: LogpointGateContext
+  ): string | undefined;
 };
 
 export interface AdapterPolicy {
