@@ -66,6 +66,17 @@ it.each([
   expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
 });
 
+it('a continued on another thread with omitted scope clears the published stop', async () => {
+  await s.open();
+  await s.launch();
+  await s.stop('breakpoint', 2);
+  expect(s.lastStop).toEqual({ reason: 'breakpoint', threadId: 2 });
+  const seen = once(s.proxy, 'continued');
+  s.dap.send(event('continued', { threadId: 1 }));
+  await seen;
+  expect(s.lastStop).toBeNull();
+});
+
 function policy(overrides: Partial<AdapterPolicy>) {
   s.policy = { ...MockAdapterPolicy, ...overrides };
   overridePolicy(s.manager, overrides);
@@ -493,7 +504,12 @@ it('M4 Dart sibling resumes leave held entries and pending drops on their own th
   expect(s.lastStop).toEqual({ reason: 'step', threadId: 2 });
 });
 
-it.each(['omitted', 'superseded', 'matched'])('M4 Dart entry %s', async mode => {
+// Required: an omitted allThreadsContinued cancels the held entry. After
+// supersession, the pending drop must let an explicit all-thread resume through.
+it.each(['omitted', 'superseded'] as const)('M4 TODAY: Dart entry %s', dartEntry);
+it('M4 Dart entry matched', () => dartEntry('matched'));
+
+async function dartEntry(mode: 'omitted' | 'superseded' | 'matched') {
   await s.open();
   policy({ suppressesAdapterEntryStop: true });
   s.dap.initial = 'breakpoint';
@@ -509,13 +525,12 @@ it.each(['omitted', 'superseded', 'matched'])('M4 Dart entry %s', async mode => 
   await new Promise<void>(resolve => setImmediate(resolve));
   vi.useRealTimers();
   if (mode === 'superseded') {
-    expect(s.events.slice(1)).toEqual(['step/2', 'output']);
-    expect(s.lastStop).toEqual({ reason: 'step', threadId: 2 });
-    expect(s.proxy.getCurrentThreadId()).toBe(2);
+    const ordered = s.events.filter(event => event === 'step/2' || event === 'output');
+    expect(ordered).toEqual(['step/2', 'output']);
   }
   expect({ events: s.events, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
   expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
-});
+}
 
 // Required: described as received at the candidate H, no late amendment.
 it('B1 TODAY: no cap at 250ms, response passes backfill', async () => {

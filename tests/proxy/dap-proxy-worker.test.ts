@@ -6558,6 +6558,21 @@ describe('DapProxyWorker', () => {
         expect(fakeMirror.broadcastEvent).toHaveBeenCalledWith('continued', { threadId: 5 });
       });
 
+      it('onContinued keeps replay only for an explicit single-thread resume on another thread', async () => {
+        const handlers = await wireRealStopHandlers();
+        const stop = { reason: 'breakpoint', threadId: 2 };
+        await handlers.onStopped(stop);
+        handlers.onContinued({ threadId: 1, allThreadsContinued: false });
+        expect((worker as any).lastStop).toEqual(stop);
+
+        handlers.onContinued({ threadId: 2, allThreadsContinued: false });
+        expect((worker as any).lastStop).toBeNull();
+
+        await handlers.onStopped(stop);
+        handlers.onContinued({ threadId: 1 });
+        expect((worker as any).lastStop).toBeNull();
+      });
+
       it('a successful continue clears lastStop and synthesizes continued for the mirror', async () => {
         wireConnectedWorker();
         await worker.handleCommand(mirrorPayload('mirrorExpose'));
