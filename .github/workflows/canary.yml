@@ -344,7 +344,7 @@ jobs:
       - name: Setup Dart SDK (dart smoke prerequisite)
         # The debugger is the SDK's own `dart debug_adapter` (issue #790); nothing
         # is vendored, so a missing SDK is reported by the dart step, not hidden here.
-        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         continue-on-error: true
         with:
           sdk: stable
