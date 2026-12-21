@@ -372,7 +372,7 @@ it.each(['held B', 'reload'])('C2 TODAY: step without warning after %s', async m
 
 // Required: described in observation order. The same lastStop feeds the
 // mirror's getLastStop and the configured status replay.
-it.each(['control', 'missing id', 'all threads'])('B1 B3 C3 C4 TODAY: %s publication order', publicationOrder);
+it.each(['control', 'missing id', 'all threads'])('B1 B3 C3 C4: %s publication order', publicationOrder);
 it('B1 B3 C3 C4 Java publication order', () => publicationOrder('Java'));
 
 async function publicationOrder(mode: string) {
@@ -397,11 +397,12 @@ async function publicationOrder(mode: string) {
     expect(s.proxy.getCurrentThreadId()).toBe(2);
   } else {
     const pause = s.dap.hold('threads');
-    const both = s.observe(2);
-    s.dap.send(event('stopped', { reason: 'pause', allThreadsStopped: true }),
+    const both = s.observe(3);
+    s.dap.send(event('stopped', { reason: 'pause', allThreadsStopped: true }), event('output', { output: 'after' }),
       mode === 'missing id' ? event('continued', { threadId: 2 }) : stopped('breakpoint', 2));
     s.dap.send(response(await pause, threads));
     await both;
+    expect(s.events.slice(1)).toEqual(['pause/1', 'output', mode === 'missing id' ? 'continued' : 'breakpoint/2']);
   }
   expect({ events: s.events, mirror: s.mirror, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
   expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
@@ -971,4 +972,150 @@ it('ordinary child closure leaves root usable', async () => {
   expect(await s.call('wait_for_stop', { sessionId })).toMatchSnapshot();
   expect(await s.call('close_debug_session', { sessionId })).toMatchSnapshot();
   expect(await s.call('get_stack_trace')).toMatchSnapshot();
+});
+
+async function missingStop(reason = 'pause') {
+  const lookup = s.dap.hold('threads');
+  s.dap.send(event('stopped', { reason }));
+  return lookup;
+}
+
+async function expireStop() {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const lookup = await missingStop();
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(s.events).toEqual(['entry/1']);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(s.events).toEqual(['entry/1', 'pause/undefined']);
+  expect(s.proxy.getCurrentThreadId()).toBeNull();
+  return lookup;
+}
+
+it('R7 expires from receipt and ignores the late thread', async () => {
+  const lookup = await expireStop();
+  await vi.advanceTimersByTimeAsync(150);
+  const seen = once(s.proxy, 'output');
+  s.dap.send(response(lookup, { threads: [{ id: 2 }] }), event('output', { output: 'late' }));
+  await seen;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(s.events).toEqual(['entry/1', 'pause/undefined', 'output']);
+  expect(s.lastStop).toEqual({ reason: 'pause' });
+  expect(s.proxy.getCurrentThreadId()).toBeNull();
+  const discovery = s.dap.hold('threads');
+  const read = s.call('get_stack_trace');
+  s.dap.send(response(await discovery, { threads: [{ id: 2 }] }));
+  await read;
+  expect(s.proxy.getCurrentThreadId()).toBe(2);
+  expect(s.dap.requests.filter(r => r.command === 'stackTrace').at(-1)?.arguments).toMatchObject({ threadId: 2 });
+});
+
+it('R8 overlapping stops have independent deadlines', async () => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  await missingStop();
+  await vi.advanceTimersByTimeAsync(500);
+  await missingStop('step');
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(s.events).toEqual(['entry/1', 'pause/undefined']);
+  await vi.advanceTimersByTimeAsync(499);
+  expect(s.events).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(s.events.slice(1)).toEqual(['pause/undefined', 'step/undefined']);
+});
+
+it.each([
+  ['continue_execution', 'continue'], ['step_over', 'next'], ['step_into', 'stepIn'], ['step_out', 'stepOut']
+])('R9 %s discovers a thread after expiry', async (tool, command) => {
+  await expireStop();
+  vi.useRealTimers();
+  const lookup = s.dap.hold('threads');
+  const sent = s.dap.hold(command);
+  const answer = s.call(tool);
+  s.dap.send(response(await lookup, { threads: [{ id: 2 }, { id: 1 }] }));
+  const request = await sent;
+  expect(request.arguments).toMatchObject({ threadId: 2 });
+  s.dap.send(response(request), stopped('step', 2));
+  expect(JSON.parse(await answer)).toMatchObject({ success: true, note: expect.stringMatching(/thread 2/i) });
+});
+
+it.each(['continue_execution', 'step_over'])('R9 %s stays paused when discovery is refused', async tool => {
+  await expireStop();
+  const before = s.dap.requests.length;
+  const lookup = s.dap.hold('threads');
+  const answer = s.call(tool);
+  s.dap.send(response(await lookup, {}, 'threads unavailable'));
+  expect(JSON.parse(await answer)).toEqual({ success: false, error: 'No current thread ID', state: 'paused' });
+  expect(s.dap.requests.slice(before).map(r => r.command)).toEqual(['threads']);
+  expect(s.proxy.getCurrentThreadId()).toBeNull();
+  expect(s.lastStop).toEqual({ reason: 'pause' });
+});
+
+it('R9 a discovery reply for a replaced stop cannot resume the new stop', async () => {
+  await expireStop();
+  const before = s.dap.requests.length;
+  const lookup = s.dap.hold('threads');
+  const answer = s.call('continue_execution');
+  const request = await lookup;
+  await s.stop('breakpoint', 3);
+  s.dap.send(response(request, { threads: [{ id: 2 }] }));
+  expect(JSON.parse(await answer)).toEqual({ success: false, error: 'No current thread ID', state: 'paused' });
+  expect(s.dap.requests.slice(before).map(r => r.command)).toEqual(['threads']);
+  expect(s.proxy.getCurrentThreadId()).toBe(3);
+  expect(s.lastStop).toEqual({ reason: 'breakpoint', threadId: 3 });
+});
+
+it.each(['exited', 'terminated'])('%s releases discovery and preserves final output', async name => {
+  await s.open();
+  await s.launch();
+  const lookup = await missingStop();
+  const end = once(s.proxy, name);
+  s.dap.send(event('output', { output: 'last' }), event(name, { exitCode: 0 }));
+  await end;
+  expect(s.events.slice(1)).toEqual(['pause/undefined', 'output', name]);
+  expect(s.lastStop).toBeNull();
+  expect(lookup.command).toBe('threads');
+});
+
+it('a promoted Dart entry counts its 200 ms hold against the receipt deadline', async () => {
+  await s.open();
+  policy({ suppressesAdapterEntryStop: true });
+  s.dap.initial = 'breakpoint';
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const received = once(s.client, 'stopped');
+  const send = vi.spyOn(s.client, 'sendRequest');
+  const lookup = missingStop('entry');
+  await received;
+  await vi.advanceTimersByTimeAsync(199);
+  expect(send).not.toHaveBeenCalledWith('threads', {});
+  await vi.advanceTimersByTimeAsync(1);
+  expect(send).toHaveBeenCalledWith('threads', {});
+  await lookup;
+  await vi.advanceTimersByTimeAsync(1799);
+  expect(s.events).toEqual(['breakpoint/1']);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(s.events).toEqual(['breakpoint/1', 'entry/undefined']);
+});
+
+it('delivers unrelated and lookup responses without advancing the stop timer', async () => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const lookup = await missingStop();
+  const request = s.dap.hold('stackTrace');
+  const delivered = vi.fn();
+  const answer = s.proxy.sendDapRequest('stackTrace', { threadId: 1 }).then(delivered);
+  const decoded = s.decoded('stackTrace');
+  s.dap.send(response(await request, stack('before', 1)));
+  await decoded;
+  expect(delivered).toHaveBeenCalledWith(expect.objectContaining({ body: stack('before', 1) }));
+  expect(s.events).toEqual(['entry/1']);
+  const discovered = s.decoded('threads');
+  s.dap.send(response(lookup, { threads: [{ id: 2 }] }));
+  await discovered;
+  expect(s.events).toEqual(['entry/1', 'pause/2']);
+  await answer;
 });

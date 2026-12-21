@@ -700,6 +700,17 @@ describe('execution tool handlers', () => {
       expect(JSON.parse(result.content[0].text)).toEqual({ success: false, error: 'Session not found: test-session' });
     });
 
+    it.each(['running', 'paused'])('keeps the discovery note when %s without a landing readout', async state => {
+      const { lastStop } = pausedContinue();
+      const note = 'Used thread 7, the first thread returned because the stop reported no thread ID.';
+      ctx.sessionManager.continue.mockResolvedValue({ success: true, state, data: { message: note } });
+      ctx.sessionManager.waitForStop.mockRejectedValue(new Error('inspection failed'));
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual(state === 'running'
+        ? { success: true, state, message: 'Continued execution', note }
+        : { success: true, state, message: 'Continued execution and paused again', note, sessionId: 'test-session', lastStop });
+    });
+
     it('keeps the recorded stop if inspection throws while still paused', async () => {
       const { lastStop } = pausedContinue();
       ctx.sessionManager.waitForStop.mockRejectedValue(new Error('inspection failed'));

@@ -256,7 +256,7 @@ export class ExecutionController {
       throw new SessionTerminatedError(sessionId);
     }
 
-    const threadId = session.proxyManager?.getCurrentThreadId();
+    let threadId = session.proxyManager?.getCurrentThreadId();
     this.ctx.logger.info(
       `[SM ${logTag} ${sessionId}] Entered. Current state: ${session.state}, ThreadID: ${threadId}`
     );
@@ -267,6 +267,10 @@ export class ExecutionController {
     if (session.state !== SessionState.PAUSED) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] Not paused. State: ${session.state}`);
       return { success: false, error: notPausedError(session), state: session.state };
+    }
+    const discover = threadId == null;
+    if (discover) {
+      threadId = await this.discoverResumeThread(sessionId);
     }
     if (typeof threadId !== 'number') {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No current thread ID.`);
@@ -329,6 +333,9 @@ export class ExecutionController {
         ? await this.repeatWhileOnOriginLine(session, sessionId, stepOptions, origin, first)
         : first;
       landed = true;
+      if (discover && result.success && result.data) {
+        result.data.note = [result.data.note, this.discoveryNote(threadId)].filter(Boolean).join(' ');
+      }
       if (
         result.success &&
         result.data !== undefined &&
@@ -707,7 +714,7 @@ export class ExecutionController {
       throw new SessionTerminatedError(sessionId);
     }
 
-    const threadId = session.proxyManager?.getCurrentThreadId();
+    let threadId = session.proxyManager?.getCurrentThreadId();
     this.ctx.logger.info(
       `[SessionManager continue] Called for session ${sessionId}. Current state: ${session.state}, ThreadID: ${threadId}`
     );
@@ -720,6 +727,10 @@ export class ExecutionController {
         `[SessionManager continue] Session ${sessionId} not paused. State: ${session.state}.`
       );
       return { success: false, error: notPausedError(session), state: session.state };
+    }
+    const discover = threadId == null;
+    if (discover) {
+      threadId = await this.discoverResumeThread(sessionId);
     }
     if (typeof threadId !== 'number') {
       this.ctx.logger.warn(
@@ -749,7 +760,7 @@ export class ExecutionController {
       this.ctx.logger.info(
         `[SessionManager continue] DAP 'continue' sent, session ${sessionId} state is ${session.state}.`
       );
-      return { success: true, state: session.state };
+      return { success: true, state: session.state, ...(discover && { data: { message: this.discoveryNote(threadId) } }) };
     } catch (error) {
       // Revert to PAUSED — the VM didn't actually resume. Only from RUNNING,
       // though: the debuggee can end while the request is in flight (and the
@@ -993,6 +1004,24 @@ export class ExecutionController {
       return { success: false, error: answered.message, state: session.state };
     }
     throw answered.error;
+  }
+
+  private discoveryNote(id: number): string {
+    return `Used thread ${id}, the first thread returned because the stop reported no thread ID.`;
+  }
+
+  private async discoverResumeThread(sessionId: string): Promise<number | undefined> {
+    const session = this.ctx.getSession(sessionId);
+    const stop = session.lastStop;
+    try {
+      const [first] = await this.listThreads(sessionId);
+      if (session.state === SessionState.PAUSED && session.lastStop === stop && session.proxyManager?.isRunning()) {
+        return first?.id;
+      }
+    } catch (error) {
+      this.ctx.logger.warn('Could not discover a thread for resume', error);
+    }
+    return undefined;
   }
 
   async listThreads(sessionId: string): Promise<Array<{ id: number; name: string }>> {

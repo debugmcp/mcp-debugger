@@ -196,13 +196,13 @@ describe('ChildProxyView connection lifecycle and event contract', () => {
     expect(root.detachChildView).toHaveBeenCalledWith('child');
   });
 
-  it('keeps the stopped thread anchor when a later event omits its thread id', () => {
+  it('clears the stopped thread anchor when a later stop omits its thread id', () => {
     const stopped = vi.fn();
     view.on('stopped', stopped);
     view.dispatch({ type: 'dapEvent', sessionId: 'child', event: 'stopped', body: { threadId: 7, reason: 'breakpoint' } });
     view.dispatch({ type: 'dapEvent', sessionId: 'child', event: 'stopped' });
     expect(stopped).toHaveBeenLastCalledWith(undefined, 'unknown', undefined);
-    expect(view.getCurrentThreadId()).toBe(7);
+    expect(view.getCurrentThreadId()).toBeNull();
     view.setCurrentThreadId(9);
     expect(view.getCurrentThreadId()).toBe(9);
   });

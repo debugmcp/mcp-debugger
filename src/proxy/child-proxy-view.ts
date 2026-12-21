@@ -68,7 +68,7 @@ export interface ChildViewRoot {
 /** Where a forwarded DAP event lands: the root manager or a child view. */
 export interface DapEventSink {
   emit(event: string, ...args: unknown[]): boolean;
-  onStopped(threadId: number): void;
+  onStopped(threadId: number | null): void;
 }
 
 /**
@@ -81,9 +81,7 @@ export function forwardDapEvent(sink: DapEventSink, event: string, body: unknown
     case 'stopped': {
       const stoppedBody = body as { threadId?: number; reason?: string } | undefined;
       const threadId = typeof stoppedBody?.threadId === 'number' ? stoppedBody.threadId : undefined;
-      if (typeof threadId === 'number') {
-        sink.onStopped(threadId);
-      }
+      sink.onStopped(threadId ?? null);
       // Do not fabricate a threadId; emit undefined if the adapter omitted it.
       sink.emit('stopped', threadId, stoppedBody?.reason || 'unknown', stoppedBody as DebugProtocol.StoppedEvent['body']);
       break;

@@ -8,7 +8,7 @@ import { SessionNotFoundError } from '../../errors/debug-errors.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import type { DebugResult, StepResultData } from '../../session/session-manager-core.js';
 import { requireSessionId } from '../tool-validation.js';
-import { emittableStopInfo, hoistProgramEnd, hoistStopLanding, hoistTreeFields } from './shared.js';
+import { appendNote, emittableStopInfo, hoistProgramEnd, hoistStopLanding, hoistTreeFields } from './shared.js';
 import {
   failureResult,
   jsonResult,
@@ -108,8 +108,9 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
     if (!continueResult.success) {
       return failureResult(continueResult.error ?? 'Failed to continue execution', { state: continueResult.state });
     }
+    const note = continueResult.data?.message;
     const acknowledged = (state: DebugResult['state']) =>
-      jsonResult({ success: true, message: 'Continued execution', state });
+      jsonResult({ success: true, message: 'Continued execution', state, ...(note && { note }) });
     if (continueResult.state !== SessionState.PAUSED) {
       return acknowledged(continueResult.state);
     }
@@ -139,6 +140,7 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
         response = { success: true, state: landing.state, message, sessionId, lastStop: data.lastStop };
         hoistTreeFields(response, data);
         await hoistStopLanding(ctx, response, data, sessionId, 'continue_execution result');
+        appendNote(response, note);
       }
     } catch (error) {
       ctx.logger.debug('Could not read the stop after continue', { error });
@@ -154,6 +156,7 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
     // stack or locals to a stop that arrived during that inspection.
     return jsonResult({
       success: true, state: current.state,
+      ...(note && { note }),
       message: replaced ? `${resumed}. A newer stop arrived and wait_for_stop describes it.` : resumed,
       sessionId: current.id,
       lastStop: current.lastStop && emittableStopInfo(ctx, current.lastStop)
