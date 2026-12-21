@@ -379,7 +379,7 @@ export class DapProxyWorker {
     if (evt.event === 'stopped' || evt.event === 'continued' || evt.event === 'initialized' || PROXY_STEP_RECORD_EVENTS.includes(evt.event)) {
       return;
     }
-    this.mirrorServer?.broadcastEvent(evt.event, evt.body);
+    this.afterPendingStops(() => this.mirrorServer?.broadcastEvent(evt.event, evt.body));
   };
 
   private readonly exitHook: (code: number) => void;
@@ -1225,7 +1225,7 @@ export class DapProxyWorker {
     for (const name of this.adapterPolicy.liveUpdate?.events ?? []) {
       this.dapClient.on(name, (body: unknown) => {
         this.logger?.info(`[Worker] DAP event: ${name} (live update; forwarded)`);
-        this.sendDapEvent(name, body as DebugProtocol.Event['body']);
+        this.afterPendingStops(() => this.sendDapEvent(name, body as DebugProtocol.Event['body']));
       });
     }
     // The proxy stepper's records of a step (issue #1130): its walk through
@@ -1235,7 +1235,7 @@ export class DapProxyWorker {
     // (child-connections.ts).
     for (const name of PROXY_STEP_RECORD_EVENTS) {
       this.dapClient.on(name, (body: unknown) => {
-        this.sendDapEvent(name, body as DebugProtocol.Event['body']);
+        this.afterPendingStops(() => this.sendDapEvent(name, body as DebugProtocol.Event['body']));
       });
     }
 
@@ -1252,7 +1252,7 @@ export class DapProxyWorker {
 
           if (this.adapterPolicy.requiresCommandQueueing()) {
             this.logger!.info(`[Worker] DAP "initialized" (${this.adapterPolicy.name}) received; forwarding event and draining queue.`);
-            this.sendDapEvent('initialized', {});
+            this.afterPendingStops(() => this.sendDapEvent('initialized', {}));
             await this.drainCommandQueue();
           } else {
             // If we're deferring initialized handling (e.g., to send launch/attach first),
@@ -1276,7 +1276,7 @@ export class DapProxyWorker {
         // level only and masked like get_output is (issue #852).
         this.logger!.debug('[Worker] DAP event: output', sanitizePayloadForLogging(body));
         this.noteDebuggeeExitCodeFromOutput(body);
-        this.sendDapEvent('output', body);
+        this.afterPendingStops(() => this.sendDapEvent('output', body));
       },
       onCapabilities: (body) => this.mergeAdapterCapabilities(body),
       onStopped: (body) => {
@@ -1302,7 +1302,7 @@ export class DapProxyWorker {
           const timer = setTimeout(() => {
             this.heldEntryStop = undefined;
             this.logger!.info(`[Worker] Entry stop outlived the ${holdMs} ms hold: forwarding it as durable`);
-            void this.forwardOrBackfillStop(held);
+            void this.forwardOrBackfillStop(held, holdMs);
           }, holdMs);
           timer.unref?.();
           this.heldEntryStop = { body: held, timer };
@@ -1331,20 +1331,22 @@ export class DapProxyWorker {
           resumesSupersededEntry = this.forgetResumeDrop(singleThreadId);
         }
 
-        // A resume can cover both an unpublished entry and the published stop.
-        const resumesPublishedStop = this.lastStop !== null && scope.covers(this.lastStop.threadId);
-        if (resumesPublishedStop) {
-          this.lastStop = null;
-        }
-        if (resumesPublishedStop || (!cancelsEntry && !resumesSupersededEntry)) {
-          this.logger!.info('[Worker] DAP event: continued', body);
-          this.mirrorServer?.broadcastEvent('continued', body ?? {});
-          this.sendDapEvent('continued', body);
-        }
+        this.afterPendingStops(() => {
+          // A resume can cover both an unpublished entry and the published stop.
+          const resumesPublishedStop = this.lastStop !== null && scope.covers(this.lastStop.threadId);
+          if (resumesPublishedStop) {
+            this.lastStop = null;
+          }
+          if (resumesPublishedStop || (!cancelsEntry && !resumesSupersededEntry)) {
+            this.logger!.info('[Worker] DAP event: continued', body);
+            this.mirrorServer?.broadcastEvent('continued', body ?? {});
+            this.sendDapEvent('continued', body);
+          }
+        });
       },
       onThread: (body) => {
         this.logger!.debug('[Worker] DAP event: thread', body);
-        this.sendDapEvent('thread', body);
+        this.afterPendingStops(() => this.sendDapEvent('thread', body));
       },
       onBreakpoint: (body) => {
         // Deferred verification/relocation pushed by the adapter after the
@@ -1358,7 +1360,7 @@ export class DapProxyWorker {
           return;
         }
         this.logger!.debug('[Worker] DAP event: breakpoint', enriched);
-        this.sendDapEvent('breakpoint', enriched);
+        this.afterPendingStops(() => this.sendDapEvent('breakpoint', enriched));
       },
       onExited: (body) => {
         this.dropHeldEntryStop('the program exited');
@@ -1498,29 +1500,63 @@ export class DapProxyWorker {
     return { ...body, breakpoint: { ...bp, source: { path: file } } };
   }
 
-  private async forwardOrBackfillStop(body: DebugProtocol.StoppedEvent['body']): Promise<void> {
-    // Yielding even to a resolved promise lets later events in this chunk overtake the stop.
-    if (typeof body.threadId !== 'number') {
-      await this.backfillThreadId(body);
-    }
-    this.forwardStop(body);
+  private static readonly STOP_THREAD_LOOKUP_MS = 2_000;
+  private readonly stopHolds: Array<{
+    body: DebugProtocol.StoppedEvent['body'];
+    ready: boolean;
+    timer: NodeJS.Timeout;
+    following: Array<() => void>;
+  }> = [];
+
+  // Only root event publication waits. DAP responses (including threads),
+  // request processing and other connections never pass through this hold.
+  private afterPendingStops(publish: () => void): void {
+    const tail = this.stopHolds.at(-1);
+    if (tail) tail.following.push(publish);
+    else publish();
   }
 
-  private async backfillThreadId(body: DebugProtocol.StoppedEvent['body']): Promise<void> {
-    if (!this.dapClient) {
+  private forwardOrBackfillStop(body: DebugProtocol.StoppedEvent['body'], alreadyHeldMs = 0): void | Promise<void> {
+    if (typeof body.threadId === 'number' || !this.dapClient || this.terminalSignalArrived) {
+      this.afterPendingStops(() => this.forwardStop(body));
       return;
     }
+
+    // Start even while an earlier lookup is outstanding. Only publication
+    // waits for predecessors. A late answer never touches the published body.
+    const finish = (id?: number) => {
+      if (hold.ready) return;
+      hold.ready = true;
+      clearTimeout(hold.timer);
+      if (typeof id === 'number') hold.body = { ...body, threadId: id };
+      this.releaseStops();
+    };
+    const hold = {
+      body, ready: false, following: [],
+      timer: setTimeout(finish, DapProxyWorker.STOP_THREAD_LOOKUP_MS - alreadyHeldMs)
+    };
+    this.stopHolds.push(hold);
+    return this.backfillThreadId().then(finish);
+  }
+
+  private releaseStops(terminal = false): void {
+    while (this.stopHolds.length && (terminal || this.stopHolds[0].ready)) {
+      const hold = this.stopHolds.shift()!;
+      hold.ready = true;
+      clearTimeout(hold.timer);
+      this.forwardStop(hold.body);
+      for (const publish of hold.following) publish();
+      hold.following.length = 0;
+    }
+  }
+
+  private async backfillThreadId(): Promise<number | undefined> {
     try {
-      const resp = await this.dapClient.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
-      this.logger!.info('[Worker] Auto-discovered threads after stopped event (no threadId)', resp);
-      const threads = resp.body?.threads;
-      if (Array.isArray(threads) && threads.length > 0 && typeof threads[0]?.id === 'number') {
-        body.threadId = threads[0].id;
-        this.logger!.info(`[Worker] Set missing threadId to ${body.threadId} from threads response`);
-      }
+      const resp = await this.dapClient!.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
+      return resp.success === false ? undefined : resp.body?.threads?.[0]?.id;
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.logger!.warn('[Worker] Failed to auto-discover threads:', msg);
+      this.logger!.warn('[Worker] Failed to auto-discover threads:', err instanceof Error ? err.message : String(err));
+      return undefined;
     }
   }
 
@@ -1632,7 +1668,7 @@ export class DapProxyWorker {
         continue;
       }
       this.logger!.debug('[Worker] DAP event: breakpoint (released)', enriched);
-      this.sendDapEvent('breakpoint', enriched);
+      this.afterPendingStops(() => this.sendDapEvent('breakpoint', enriched));
     }
   }
 
@@ -3547,6 +3583,8 @@ export class DapProxyWorker {
     // point must not open a configuration phase against a program that
     // has ended (#746).
     this.terminalSignalArrived = true;
+    // Do not add lookup latency to the terminal queue's output drain.
+    this.releaseStops(true);
     this.firstTerminalSignalAt ??= Date.now();
     const tail = this.terminalSignalQueue
       .then(() => this.settleDebuggerOffLaunch())

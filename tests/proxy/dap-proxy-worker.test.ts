@@ -6531,10 +6531,30 @@ describe('DapProxyWorker', () => {
         });
       });
 
+      it('keeps mirror output between stops when the second lookup finishes first', async () => {
+        const handlers = await wireRealStopHandlers();
+        let release!: () => void;
+        mockDapClient.sendRequest
+          .mockImplementationOnce(() => new Promise(resolve => {
+            release = () => resolve({ body: { threads: [{ id: 1 }] } });
+          }))
+          .mockResolvedValueOnce({ body: { threads: [{ id: 2 }] } });
+
+        const first = handlers.onStopped({ reason: 'pause' });
+        mockDapClient.emit('event', { seq: 1, type: 'event', event: 'output', body: { output: 'between' } });
+        await handlers.onStopped({ reason: 'step' });
+        expect(fakeMirror.broadcastEvent).not.toHaveBeenCalled();
+        release();
+        await first;
+        expect(fakeMirror.broadcastEvent.mock.calls).toEqual([
+          ['stopped', { reason: 'pause', threadId: 1 }],
+          ['output', { output: 'between' }],
+          ['stopped', { reason: 'step', threadId: 2 }]
+        ]);
+      });
+
       it('mirror clients receive the threadId-backfilled stopped body, not the raw one', async () => {
         const handlers = await wireRealStopHandlers();
-        // Adapters like Delve/JDI omit threadId; the worker discovers it via
-        // a threads request and mutates the body before fan-out.
         mockDapClient.sendRequest.mockResolvedValueOnce({
           body: { threads: [{ id: 42, name: 'main' }] }
         });

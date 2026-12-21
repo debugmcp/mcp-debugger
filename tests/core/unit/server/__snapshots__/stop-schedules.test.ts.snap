@@ -497,55 +497,55 @@ exports[`B1 B3 C3 C4 Java publication order 3`] = `
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: all threads publication order 1`] = `
+exports[`B1 B3 C3 C4: all threads publication order 1`] = `
 {
   "events": [
     "entry/1",
-    "breakpoint/2",
     "pause/1",
+    "output",
+    "breakpoint/2",
   ],
   "mirror": [
     "stopped",
     "stopped",
   ],
   "replay": {
-    "allThreadsStopped": true,
-    "reason": "pause",
-    "threadId": 1,
+    "reason": "breakpoint",
+    "threadId": 2,
   },
-  "thread": 1,
+  "thread": 2,
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: all threads publication order 2`] = `
+exports[`B1 B3 C3 C4: all threads publication order 2`] = `
 {
   "frames": [
     {
       "column": 1,
       "file": "app.mock",
-      "id": 310,
-      "line": 31,
+      "id": 320,
+      "line": 32,
       "name": "A",
     },
   ],
   "lastStop": {
-    "reason": "pause",
-    "threadId": 1,
+    "reason": "breakpoint",
+    "threadId": 2,
     "timestamp": 0,
   },
-  "reason": "pause",
+  "reason": "breakpoint",
   "success": true,
-  "threadId": 1,
+  "threadId": 2,
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: all threads publication order 3`] = `
+exports[`B1 B3 C3 C4: all threads publication order 3`] = `
 {
-  "threadId": 1,
+  "threadId": 2,
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: control publication order 1`] = `
+exports[`B1 B3 C3 C4: control publication order 1`] = `
 {
   "events": [
     "entry/1",
@@ -561,7 +561,7 @@ exports[`B1 B3 C3 C4 TODAY: control publication order 1`] = `
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: control publication order 2`] = `
+exports[`B1 B3 C3 C4: control publication order 2`] = `
 {
   "frames": [
     {
@@ -583,33 +583,30 @@ exports[`B1 B3 C3 C4 TODAY: control publication order 2`] = `
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: control publication order 3`] = `
+exports[`B1 B3 C3 C4: control publication order 3`] = `
 {
   "threadId": 2,
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: missing id publication order 1`] = `
+exports[`B1 B3 C3 C4: missing id publication order 1`] = `
 {
   "events": [
     "entry/1",
-    "continued",
     "pause/1",
+    "output",
+    "continued",
   ],
   "mirror": [
-    "continued",
     "stopped",
+    "continued",
   ],
-  "replay": {
-    "allThreadsStopped": true,
-    "reason": "pause",
-    "threadId": 1,
-  },
+  "replay": null,
   "thread": 1,
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: missing id publication order 2`] = `
+exports[`B1 B3 C3 C4: missing id publication order 2`] = `
 {
   "frames": [
     {
@@ -631,7 +628,7 @@ exports[`B1 B3 C3 C4 TODAY: missing id publication order 2`] = `
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: missing id publication order 3`] = `
+exports[`B1 B3 C3 C4: missing id publication order 3`] = `
 {
   "threadId": 1,
 }
