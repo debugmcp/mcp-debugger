@@ -208,7 +208,8 @@ describe('ChildProxyView connection lifecycle and event contract', () => {
   });
 
   it.each([
-    ['continued', undefined, 'continued', []],
+    ['continued', undefined, 'continued', [undefined]],
+    ['continued', { threadId: 2, allThreadsContinued: false }, 'continued', [{ threadId: 2, allThreadsContinued: false }]],
     ['terminated', undefined, 'terminated', []],
     ['exited', { exitCode: 2 }, 'exited', [2]],
     ['exited', undefined, 'exited', [undefined]],

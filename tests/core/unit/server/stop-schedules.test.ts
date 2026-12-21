@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { JsStepper } from '../../../../src/proxy/js-stepper.js';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { DartAdapterPolicy, MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
+import { DartAdapterPolicy, JsDebugAdapterPolicy, MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
 import { requireScheduleBuild, StopSchedule, today } from '../../../test-utils/helpers/stop-schedule.js';
 import { event, response, stack, stopped, threads } from '../../../test-utils/helpers/scripted-dap-adapter.js';
@@ -82,6 +82,47 @@ function policy(overrides: Partial<AdapterPolicy>) {
   overridePolicy(s.manager, overrides);
   vi.spyOn(s.manager as unknown as { selectPolicy(): AdapterPolicy }, 'selectPolicy').mockReturnValue(s.policy);
 }
+
+it.each([
+  ['sibling', 'continued', { threadId: 2, allThreadsContinued: false }, 1],
+  ['same thread', 'continued', { threadId: 1, allThreadsContinued: false }, undefined],
+  ['omitted scope', 'continued', { threadId: 2 }, undefined],
+  ['all threads', 'continued', { threadId: 2, allThreadsContinued: true }, undefined],
+  ['replacement', 'stopped', { threadId: 2, reason: 'breakpoint' }, 2],
+  ['termination', 'terminated', {}, undefined]
+] as const)('JS first stop held during source read: %s', async (_, name, body, expectedThread) => {
+  await s.open();
+  policy({
+    stopNeedsSourceLine: JsDebugAdapterPolicy.stopNeedsSourceLine,
+    normalizeStopReason: JsDebugAdapterPolicy.normalizeStopReason
+  });
+  s.dap.initial = '';
+  await s.launch(false);
+  const session = s.manager.getSession(s.id)!;
+  const { fileSystem } = s.manager as unknown as { fileSystem: { readFile(): Promise<string> } };
+  let release!: (source: string) => void;
+  const reading = new Promise<void>(resolve => {
+    vi.spyOn(fileSystem, 'readFile').mockImplementationOnce(() => new Promise<string>(answer => {
+      release = answer;
+      resolve();
+    }));
+  });
+  s.dap.send(event('stopped', { reason: 'pause', description: 'Paused on debugger statement', threadId: 1 }));
+  await reading;
+  expect(session.lastStop).toBeUndefined();
+  const seen = once(s.proxy, name);
+  s.dap.send(event(name, body));
+  await seen;
+  const beforeRelease = session.lastStop;
+  release('debugger;\n'.repeat(32));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  if (expectedThread === undefined) expect(session.lastStop).toBeUndefined();
+  else {
+    expect(session.state).toBe('paused');
+    expect(session.lastStop).toMatchObject({ reason: 'breakpoint', threadId: expectedThread });
+    if (name === 'stopped') expect(session.lastStop).toBe(beforeRelease);
+  }
+});
 
 async function move(tool: string, command: string, reason = 'step') {
   const sent = s.dap.hold(command);
@@ -550,29 +591,62 @@ it('M4 Dart sibling resumes leave held entries and pending drops on their own th
   expect(s.lastStop).toEqual({ reason: 'step', threadId: 2 });
 });
 
-// Required: an omitted allThreadsContinued cancels the held entry. After
-// supersession, the pending drop must let an explicit all-thread resume through.
-it.each(['omitted', 'superseded'] as const)('M4 TODAY: Dart entry %s', dartEntry);
-it('M4 Dart entry matched', () => dartEntry('matched'));
+it.each([{ threadId: 2 }, { threadId: 2, allThreadsContinued: true }])(
+  'M4 Dart entry cancelled by %j also resumes the published breakpoint',
+  async resume => {
+    await s.open();
+    policy({ suppressesAdapterEntryStop: true });
+    await s.launch();
+    await s.stop('breakpoint', 2);
+    expect(s.lastStop).toEqual({ reason: 'breakpoint', threadId: 2 });
+    const seen = once(s.proxy, 'output');
+    s.dap.send(stopped('entry', 1), event('continued', resume), event('output', { output: 'barrier' }));
+    await seen;
+    expect(s.events.slice(1)).toEqual(['breakpoint/2', 'continued', 'output']);
+    expect(s.lastStop).toBeNull();
+  }
+);
 
-async function dartEntry(mode: 'omitted' | 'superseded' | 'matched') {
+it('M4 Dart entry drop cannot swallow the next breakpoint resume', async () => {
+  await s.open();
+  policy({ suppressesAdapterEntryStop: true });
+  await s.launch();
+  const seen = once(s.proxy, 'output');
+  s.dap.send(stopped('entry', 1), stopped('step', 2),
+    event('continued', { threadId: 2, allThreadsContinued: true }), stopped('breakpoint', 1),
+    event('continued', { threadId: 1, allThreadsContinued: false }), event('output', { output: 'barrier' }));
+  await seen;
+  expect(s.events.slice(1)).toEqual(['step/2', 'continued', 'breakpoint/1', 'continued', 'output']);
+  expect(s.lastStop).toBeNull();
+});
+
+it('M4 Dart entry matched', () => dartEntry({ threadId: 1, allThreadsContinued: false }, ['continued', 'output']));
+it('M4 Dart entry omitted scope cancels hold', () => dartEntry({ threadId: 2 }, ['continued', 'output']));
+it('M4 Dart entry other thread preserves hold', () =>
+  dartEntry({ threadId: 2, allThreadsContinued: false }, ['continued', 'output', 'entry/1']));
+it('M4 Dart entry superseded drops bookkeeping resume', () =>
+  dartEntry({ threadId: 1, allThreadsContinued: false }, ['step/2', 'output'], true));
+it('M4 Dart entry superseded forwards all-thread resume and clears replay', () =>
+  dartEntry({ threadId: 1, allThreadsContinued: true }, ['step/2', 'continued', 'output'], true));
+
+async function dartEntry(resume: { threadId: number; allThreadsContinued?: boolean }, expected: string[], superseded = false) {
   await s.open();
   policy({ suppressesAdapterEntryStop: true });
   s.dap.initial = 'breakpoint';
   await s.launch();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const seen = once(s.proxy, 'output');
-  s.dap.send(stopped('entry'), ...(mode === 'superseded' ? [stopped('step', 2)] : []),
-    event('continued', mode === 'omitted' ? { threadId: 2 } : { threadId: 1, allThreadsContinued: mode === 'superseded' }),
+  s.dap.send(stopped('entry'), ...(superseded ? [stopped('step', 2)] : []),
+    event('continued', resume),
     event('output', { output: 'barrier' }));
   await seen;
   await vi.advanceTimersByTimeAsync((s.worker.constructor as unknown as { ENTRY_STOP_HOLD_MS: number }).ENTRY_STOP_HOLD_MS);
   // Drain queued IPC after the hold expires.
   await new Promise<void>(resolve => setImmediate(resolve));
   vi.useRealTimers();
-  if (mode === 'superseded') {
-    const ordered = s.events.filter(event => event === 'step/2' || event === 'output');
-    expect(ordered).toEqual(['step/2', 'output']);
+  expect(s.events).toEqual(['breakpoint/1', ...expected]);
+  if (superseded) {
+    expect(s.lastStop).toEqual(resume.allThreadsContinued ? null : { reason: 'step', threadId: 2 });
   }
   expect({ events: s.events, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
   expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();

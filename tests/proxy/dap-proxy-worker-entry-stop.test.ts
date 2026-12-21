@@ -112,12 +112,51 @@ describe('DapProxyWorker entry stop (issue #790)', () => {
   it('drops the adapter\'s own entry stop together with the resume that follows it, and forwards every other stop', async () => {
     await configure(initPayload({ stopOnEntry: false }), entryPolicy());
     mockDapClient.emit('stopped', { reason: 'entry', threadId: 1, allThreadsStopped: false });
-    mockDapClient.emit('continued', { threadId: 1 });
+    mockDapClient.emit('continued', { threadId: 1, allThreadsContinued: false });
     mockDapClient.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [100000] });
     await new Promise((r) => setImmediate(r));
     expect(forwardedStops().map((b) => b.reason)).toEqual(['breakpoint']);
     // The session never saw that stop, so it must not see its resume either.
     expect(sent().some((m) => m.type === 'dapEvent' && m.event === 'continued')).toBe(false);
+  });
+
+  it.each([
+    { resume: { threadId: 2 }, promotes: false },
+    { resume: { threadId: 2, allThreadsContinued: true }, promotes: false },
+    { resume: { allThreadsContinued: false }, promotes: false },
+    { resume: { threadId: 2, allThreadsContinued: false }, promotes: true },
+  ])('held entry on thread 1 with $resume promotes=$promotes', async ({ resume, promotes }) => {
+    vi.useFakeTimers();
+    try {
+      await configure(initPayload({ stopOnEntry: false }), entryPolicy());
+      const entry = { reason: 'entry', threadId: 1 };
+      mockDapClient.emit('stopped', entry);
+      mockDapClient.emit('continued', resume);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(forwardedStops()).toEqual(promotes ? [entry] : []);
+      expect(sent().filter(m => m.type === 'dapEvent' && m.event === 'continued').map(m => m.body))
+        .toEqual(promotes ? [resume] : []);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { resume: { threadId: 1, allThreadsContinued: false }, forward: false, clear: false },
+    { resume: { threadId: 1, allThreadsContinued: true }, forward: true, clear: true },
+    { resume: { threadId: 1 }, forward: true, clear: true },
+    { resume: { threadId: 2, allThreadsContinued: false }, forward: true, clear: true },
+    { resume: { threadId: 3, allThreadsContinued: false }, forward: true, clear: false },
+  ])('superseded entry on thread 1 with $resume forwards=$forward clears=$clear', async ({ resume, forward, clear }) => {
+    await configure(initPayload({ stopOnEntry: false }), entryPolicy());
+    const stop = { reason: 'step', threadId: 2 };
+    mockDapClient.emit('stopped', { reason: 'entry', threadId: 1 });
+    mockDapClient.emit('stopped', stop);
+    expect(worker).toHaveProperty('lastStop', stop);
+    mockDapClient.emit('continued', resume);
+    expect(sent().filter(m => m.type === 'dapEvent' && m.event === 'continued').map(m => m.body))
+      .toEqual(forward ? [resume] : []);
+    expect(worker).toHaveProperty('lastStop', clear ? null : stop);
   });
 
   it('forwards a durable entry stop (no resume follows within the hold): a VM started with --pause_isolates_on_start', async () => {
@@ -137,13 +176,34 @@ describe('DapProxyWorker entry stop (issue #790)', () => {
     }
   });
 
-  it('holds an entry stop that names no thread before discovering one, so the resume in the same tick still cancels it', async () => {
+  it.each([
+    { label: 'the first single-thread resume', events: [['continued', { threadId: 1, allThreadsContinued: false }]], count: 0 },
+    { label: 'an all-thread resume', events: [['continued', { threadId: 2, allThreadsContinued: true }]], count: 1 },
+    { label: 'an omitted scope', events: [['continued', { threadId: 2 }]], count: 1 },
+    { label: 'a new stop on the entry thread', events: [
+      ['stopped', { reason: 'breakpoint', threadId: 1 }],
+      ['stopped', { reason: 'step', threadId: 2 }]
+    ], count: 0 },
+  ] as const)('forgets a superseded entry drop after $label', async ({ events, count }) => {
+    await configure(initPayload({ stopOnEntry: false }), entryPolicy());
+    mockDapClient.emit('stopped', { reason: 'entry', threadId: 1 });
+    mockDapClient.emit('stopped', { reason: 'step', threadId: 2 });
+    for (const [name, body] of events) mockDapClient.emit(name, body);
+    const resumes = () => sent().filter(m => m.type === 'dapEvent' && m.event === 'continued');
+    expect(resumes()).toHaveLength(count);
+    const resume = { threadId: 1, allThreadsContinued: false };
+    mockDapClient.emit('continued', resume);
+    expect(resumes()).toHaveLength(count + 1);
+    expect(resumes().at(-1)?.body).toEqual(resume);
+  });
+
+  it.each([{ threadId: 7 }, { threadId: 7, allThreadsContinued: false }])('cancels a held entry that names no thread on %j before discovery', async resume => {
     vi.useFakeTimers();
     try {
       await configure(initPayload({ stopOnEntry: false }), entryPolicy());
       mockDapClient.sendRequest = vi.fn(async () => ({ seq: 1, type: 'response', request_seq: 1, success: true, command: 'threads', body: { threads: [{ id: 7, name: 'main' }] } })) as typeof mockDapClient.sendRequest;
       mockDapClient.emit('stopped', { reason: 'entry' });
-      mockDapClient.emit('continued', { threadId: 7 });
+      mockDapClient.emit('continued', resume);
       await vi.advanceTimersByTimeAsync(1000);
       expect(forwardedStops()).toEqual([]);
       expect(sent().some((m) => m.type === 'dapEvent' && m.event === 'continued')).toBe(false);
@@ -162,7 +222,7 @@ describe('DapProxyWorker entry stop (issue #790)', () => {
       await configure(initPayload({ stopOnEntry: false }), entryPolicy());
       mockDapClient.emit('stopped', { reason: 'entry', threadId: 2 }); // a spawned isolate's entry
       mockDapClient.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [100000] }); // main's breakpoint supersedes
-      mockDapClient.emit('continued', { threadId: 2 }); // the adapter resuming the isolate it paused
+      mockDapClient.emit('continued', { threadId: 2, allThreadsContinued: false }); // the adapter resuming the isolate it paused
       mockDapClient.emit('continued', { threadId: 1 }); // the user's continue
       await vi.advanceTimersByTimeAsync(1000);
       expect(forwardedStops().map((b) => b.reason)).toEqual(['breakpoint']);
