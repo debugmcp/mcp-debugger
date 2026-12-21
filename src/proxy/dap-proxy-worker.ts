@@ -3,6 +3,7 @@
  * Uses the Adapter Policy pattern to eliminate language-specific hardcoding
  */
 
+import { movement, resumesAll, resumeScope, StopOrder } from './stop-order.js';
 import { ChildProcess } from 'child_process';
 import { launchConfigIsAttach } from './proxy-config.js';
 import { adapterSpawnCwd } from './adapter-cwd.js';
@@ -151,18 +152,6 @@ const TERMINATE_BEFORE_DISCONNECT_TIMEOUT_MS = 2000;
  * message and processes none behind it.
  */
 const ADAPTER_STDERR_SETTLE_MS = 200;
-
-// DAP defaults an omitted flag to all threads. Only two known, different IDs
-// can establish that an explicit single-thread resume excludes a stop.
-function resumeScope(body: DebugProtocol.ContinuedEvent['body'] | undefined) {
-  const singleThreadId = body?.allThreadsContinued === false && typeof body.threadId === 'number'
-    ? body.threadId : undefined;
-  return {
-    singleThreadId,
-    covers: (threadId?: number) =>
-      singleThreadId === undefined || typeof threadId !== 'number' || singleThreadId === threadId
-  };
-}
 
 export class DapProxyWorker {
   private logger: ILogger | null = null;
@@ -315,6 +304,20 @@ export class DapProxyWorker {
   private mirrorEndpoint: MirrorEndpoint | null = null;
   /** Adapter capabilities retained for the mirror's initialize response. */
   private adapterCapabilities: DebugProtocol.Capabilities | null = null;
+  private stopSeq = 0;
+  private replaySeq = 0;
+  private readonly order = new StopOrder();
+  private readonly writes = new Map<string, number>();
+
+  private writeObserver(payload: DapCommandPayload, child = false): (() => void) | undefined {
+    if (!movement(payload.dapCommand)) return undefined;
+    return () => {
+      if (!this.writes.has(payload.requestId)) {
+        this.writes.set(payload.requestId, child ? this.childConnections?.stopSequence(payload.sessionId) ?? 0 : this.stopSeq);
+      }
+    };
+  }
+
   /** Body of the most recent stopped event; null while running. */
   private lastStop: DebugProtocol.StoppedEvent['body'] | null = null;
   /**
@@ -1513,6 +1516,7 @@ export class DapProxyWorker {
   private static readonly STOP_THREAD_LOOKUP_MS = 2_000;
   private readonly stopHolds: Array<{
     body: DebugProtocol.StoppedEvent['body'];
+    stopSeq: number;
     ready: boolean;
     timer: NodeJS.Timeout;
     following: Array<() => void>;
@@ -1527,8 +1531,10 @@ export class DapProxyWorker {
   }
 
   private forwardOrBackfillStop(body: DebugProtocol.StoppedEvent['body'], alreadyHeldMs = 0): void | Promise<void> {
+    // Reserve the position before backfill. A write can overtake publication.
+    const stopSeq = ++this.stopSeq;
     if (typeof body.threadId === 'number' || !this.dapClient || this.terminalSignalArrived) {
-      this.afterPendingStops(() => this.forwardStop(body));
+      this.afterPendingStops(() => this.forwardStop(body, stopSeq));
       return;
     }
 
@@ -1542,7 +1548,7 @@ export class DapProxyWorker {
       this.releaseStops();
     };
     const hold = {
-      body, ready: false, following: [],
+      body, stopSeq, ready: false, following: [],
       timer: setTimeout(finish, DapProxyWorker.STOP_THREAD_LOOKUP_MS - alreadyHeldMs)
     };
     this.stopHolds.push(hold);
@@ -1554,7 +1560,7 @@ export class DapProxyWorker {
       const hold = this.stopHolds.shift()!;
       hold.ready = true;
       clearTimeout(hold.timer);
-      this.forwardStop(hold.body);
+      this.forwardStop(hold.body, hold.stopSeq);
       for (const publish of hold.following) publish();
       hold.following.length = 0;
     }
@@ -1636,7 +1642,7 @@ export class DapProxyWorker {
    * stop while the entry breakpoint is armed is that breakpoint — it sits on main's first
    * statement, and nothing runs before main.
    */
-  private forwardStop(body: DebugProtocol.StoppedEvent['body']): void {
+  private forwardStop(body: DebugProtocol.StoppedEvent['body'], stopSeq: number): void {
     const entryId = this.entryBreakpointAdapterId;
     if (entryId !== undefined && this.entryHitPending && body.reason === 'breakpoint') {
       const ids = Array.isArray(body.hitBreakpointIds) ? body.hitBreakpointIds : undefined;
@@ -1648,9 +1654,12 @@ export class DapProxyWorker {
     }
     // Mirror clients get the post-backfill body, and a late-joining IDE
     // replays it as its landing stop (issue #217).
-    this.lastStop = body;
-    this.mirrorServer?.broadcastEvent('stopped', body);
-    this.sendDapEvent('stopped', body);
+    if (!this.order.resumed(stopSeq, body.threadId)) {
+      this.replaySeq = stopSeq;
+      this.lastStop = body;
+      this.mirrorServer?.broadcastEvent('stopped', body);
+    }
+    this.sendDapEvent('stopped', body, this.currentSessionId, stopSeq);
   }
 
   /** A source-less event for an id no answer has named yet, while an answer is still due. */
@@ -2147,13 +2156,14 @@ export class DapProxyWorker {
       }
       // A step of a child that steps through skipped code is its proxy
       // stepper's (issue #1130); any other request may end a step in flight.
-      const stepped = this.childConnections?.stepRequest(payload.sessionId, payload.dapCommand, payload.dapArgs);
+      const onWrite = this.writeObserver(payload, true);
+      const stepped = this.childConnections?.stepRequest(payload.sessionId, payload.dapCommand, payload.dapArgs, onWrite);
       if (!stepped) {
         await this.childConnections?.beforeRequest(payload.sessionId, payload.dapCommand, payload.dapArgs);
       }
       const response = stepped
         ? await stepped
-        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs);
+        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, ...(onWrite ? [onWrite] : []));
       this.sendDapResponse(payload.requestId, true, response, undefined, payload.sessionId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2358,9 +2368,7 @@ export class DapProxyWorker {
       }
       let response: DebugProtocol.Response;
       try {
-        response = payload.timeoutMs !== undefined
-          ? await this.dapClient.sendRequest(payload.dapCommand, dapArgs, payload.timeoutMs)
-          : await this.dapClient.sendRequest(payload.dapCommand, dapArgs);
+        response = await this.sendTrackedRequest(this.dapClient, payload, dapArgs);
       } finally {
         if (answersBreakpointIds) {
           this.setBreakpointsInFlight--;
@@ -2422,8 +2430,8 @@ export class DapProxyWorker {
       if (payload.dapCommand === 'disconnect') {
         this.reportDetach(true);
       }
+      this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId), payload.originAllStopped);
       this.sendDapResponse(payload.requestId, true, response);
-      this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response);
 
       // Ensure initial stop after launch if needed
       if (initBehavior.requiresInitialStop && (payload.dapCommand === 'launch' || payload.dapCommand === 'attach')) {
@@ -2479,9 +2487,7 @@ export class DapProxyWorker {
 
         await this.beforeForwardingDapCommand(payload);
         this.requestTracker.track(payload.requestId, payload.dapCommand, payload.timeoutMs);
-        const response = payload.timeoutMs !== undefined
-          ? await this.dapClient!.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs)
-          : await this.dapClient!.sendRequest(payload.dapCommand, payload.dapArgs);
+        const response = await this.sendTrackedRequest(this.dapClient!, payload, payload.dapArgs);
         
         if (this.adapterPolicy.updateStateOnCommand) {
           this.adapterPolicy.updateStateOnCommand(payload.dapCommand, payload.dapArgs || {}, this.adapterState);
@@ -2491,8 +2497,8 @@ export class DapProxyWorker {
         if (payload.dapCommand === 'disconnect') {
           this.reportDetach(true);
         }
+        this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId), payload.originAllStopped);
         this.sendDapResponse(payload.requestId, true, response);
-        this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response);
 
         const initBehavior = this.adapterPolicy.getInitializationBehavior();
         if (initBehavior.requiresInitialStop && (payload.dapCommand === 'launch' || payload.dapCommand === 'attach')) {
@@ -2944,10 +2950,11 @@ export class DapProxyWorker {
     }
     const args = { threadId: stop.threadId };
     try {
+      let writtenAfter: number | undefined;
       const response = await this.dapClient.sendRequest<DebugProtocol.ContinueResponse>(
-        'continue', args, PRE_DETACH_RESUME_TIMEOUT_MS
+        'continue', args, PRE_DETACH_RESUME_TIMEOUT_MS, () => { writtenAfter ??= this.stopSeq; }
       );
-      this.noteResumeCommand('continue', args, response);
+      this.noteResumeCommand('continue', args, response, writtenAfter, stop.allThreadsStopped);
       this.logger?.info(`[Worker] Pre-detach resume (${trigger}): continued thread ${stop.threadId} ahead of the disconnect (issue #763)`);
       this.sendStatusSafely('pre_detach_resume', { trigger, threadId: stop.threadId, resumed: true });
     } catch (error) {
@@ -3103,20 +3110,32 @@ export class DapProxyWorker {
     this.logger?.info(`[Worker] restart: the entry breakpoint ${this.entryBreakpointAdapterId} at ${this.entryBreakpoint.file}:${this.entryBreakpoint.line} will report the re-run's entry stop`);
   }
 
-  private noteResumeCommand(command: string, args: unknown, response: unknown): void {
+  private sendTrackedRequest(client: IDapClient, payload: DapCommandPayload, args: unknown) {
+    const onWrite = this.writeObserver(payload);
+    if (onWrite) return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, onWrite);
+    return payload.timeoutMs !== undefined
+      ? client.sendRequest(payload.dapCommand, args, payload.timeoutMs)
+      : client.sendRequest(payload.dapCommand, args);
+  }
+
+  private noteResumeCommand(command: string, args: unknown, response: unknown, writtenAfter?: number, originAllStopped?: boolean): void {
     // `restart` resumes too: the program re-runs from main; so do the live-update commands the
     // policy names (Flutter's hotReload reassembles; issue #876).
-    const resumes = ['continue', 'next', 'stepIn', 'stepOut', 'goto', 'restart', ...(this.adapterPolicy.liveUpdate?.resumeCommands ?? [])];
-    if (!resumes.includes(command)) {
+    const resumes = ['goto', 'restart', ...(this.adapterPolicy.liveUpdate?.resumeCommands ?? [])];
+    if (!movement(command) && !resumes.includes(command)) {
       return;
     }
-    if (!this.lastStop) {
-      return;
-    }
-    this.lastStop = null;
     const threadId = (args as { threadId?: number } | undefined)?.threadId;
-    const allThreadsContinued =
-      ((response as DebugProtocol.ContinueResponse | undefined)?.body?.allThreadsContinued) ?? true;
+    const reported = (response as DebugProtocol.ContinueResponse | undefined)?.body?.allThreadsContinued;
+    const allThreadsContinued = movement(command) ? resumesAll(command, reported, originAllStopped) : reported ?? true;
+    // A late answer after the tracker timed out has lost its boundary.
+    if (movement(command) && writtenAfter === undefined && this.replaySeq > 0) return;
+    if (writtenAfter !== undefined) {
+      this.order.resume(writtenAfter, threadId, allThreadsContinued);
+      if (!this.order.resumed(this.replaySeq, this.lastStop?.threadId)) return;
+    }
+    if (!this.lastStop) return;
+    this.lastStop = null;
     this.mirrorServer?.broadcastEvent('continued', {
       ...(typeof threadId === 'number' ? { threadId } : {}),
       allThreadsContinued
@@ -3177,7 +3196,7 @@ export class DapProxyWorker {
   private reportConfiguredAndLaunched(): void {
     this.sendStatus(
       'adapter_configured_and_launched',
-      this.lastStop ? { lastStop: this.lastStop } : {}
+      this.lastStop ? { lastStop: this.lastStop, stopSeq: this.replaySeq } : {}
     );
   }
 
@@ -3204,7 +3223,10 @@ export class DapProxyWorker {
     error?: string,
     sessionId: string | null = this.currentSessionId
   ): void {
+    const writtenAfter = this.writes.get(requestId);
+    this.writes.delete(requestId);
     const message: DapResponseMessage = {
+      ...(writtenAfter !== undefined && { writtenAfter }),
       type: 'dapResponse',
       requestId,
       success,
@@ -3663,9 +3685,10 @@ export class DapProxyWorker {
     };
   }
 
-  private sendDapEvent(event: string, body: unknown, sessionId: string | null = this.currentSessionId): void {
+  private sendDapEvent(event: string, body: unknown, sessionId: string | null = this.currentSessionId, stopSeq?: number): void {
     const message: DapEventMessage = {
       type: 'dapEvent',
+      ...(stopSeq !== undefined && { stopSeq }),
       event,
       body,
       sessionId: sessionId || 'unknown'

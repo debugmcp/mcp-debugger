@@ -603,8 +603,8 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
 
       // One engine step over CDP, answered on the child's envelope; js-debug is never sent the `next`.
       expect(socket.sent).toContain('Debugger.stepOver');
-      expect(childClient.sendRequest).not.toHaveBeenCalledWith('next', expect.anything(), expect.anything());
-      expect(responseTo('step-1')).toMatchObject({ success: true, sessionId: 'child-1', response: { command: 'next', success: true } });
+      expect(childClient.sendRequest.mock.calls.map(([command]) => command)).not.toContain('next');
+      expect(responseTo('step-1')).toMatchObject({ success: true, writtenAfter: 0, sessionId: 'child-1', response: { command: 'next', success: true } });
     });
 
     it("the child's step is js-debug's own when the root does not step through skipped code, whatever the payload asked", async () => {
@@ -612,7 +612,7 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
 
       await stepTheFork('step-2');
 
-      expect(childClient.sendRequest).toHaveBeenCalledWith('next', { threadId: 1 }, undefined);
+      expect(childClient.sendRequest).toHaveBeenCalledWith('next', { threadId: 1 }, undefined, expect.any(Function));
       expect(socket.sent).not.toContain('Debugger.stepOver');
       expect(responseTo('step-2')).toMatchObject({ success: true, sessionId: 'child-1' });
     });
@@ -630,7 +630,7 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
       await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'continue-3', dapCommand: 'continue', dapArgs: { threadId: 1 } });
       childClient.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] });
       // The step was given up before the continue went out: this stop is the program's own.
-      expect(childClient.sendRequest).toHaveBeenCalledWith('continue', { threadId: 1 }, undefined);
+      expect(childClient.sendRequest).toHaveBeenCalledWith('continue', { threadId: 1 }, undefined, expect.any(Function));
       expect(childStops()).toEqual([{ reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }]);
       expect(responseTo('continue-3')).toMatchObject({ success: true, sessionId: 'child-1' });
     });

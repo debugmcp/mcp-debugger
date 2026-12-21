@@ -369,7 +369,7 @@ export class JsStepper {
    * Serve one step. Resolves when V8 has taken the first command; the one
    * `stopped` of the chain is delivered later.
    */
-  async request(command: string, args?: unknown): Promise<DebugProtocol.Response> {
+  async request(command: string, args?: unknown, onWrite?: () => void): Promise<DebugProtocol.Response> {
     const kind = STEP_OF_COMMAND[command];
     const origin = this.current;
     if (!kind || !origin || !this.cdp) {
@@ -408,6 +408,7 @@ export class JsStepper {
       // js-debug's mark on the frame the step starts from: a module of Node's
       // own it skips is then not asked about again at a landing.
       await this.isSkipped(chain, origin);
+      onWrite?.();
       await this.sendStep(chain, CDP_COMMAND[kind]);
     } catch (err) {
       this.chain = null;

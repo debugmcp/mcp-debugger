@@ -103,6 +103,7 @@ interface HeldReport {
 }
 
 interface ChildConnection {
+  stopSeq: number;
   sessionId: string;
   client: IDapClient;
   /** The adapter reported the child's end on this connection. */
@@ -287,7 +288,7 @@ export class ChildConnections extends EventEmitter {
         cancelAdoption = (reason) => reject(new Error(reason));
       });
       const wait = <T>(operation: Promise<T>): Promise<T> => Promise.race([operation, cancelled]);
-      connection = { sessionId: childSessionId, client, terminatedSeen: false, closed: false, cancelAdoption };
+      connection = { stopSeq: 0, sessionId: childSessionId, client, terminatedSeen: false, closed: false, cancelAdoption };
       // Own the socket before connect yields: close/closeAll must also reach
       // pending handshakes, and a root ending must wait for them.
       this.clients.set(childSessionId, connection);
@@ -569,9 +570,9 @@ export class ChildConnections extends EventEmitter {
    * A step the child's proxy stepper serves now, or null when it goes to the
    * adapter as it is (issue #1130).
    */
-  stepRequest(sessionId: string, command: string, args?: unknown): Promise<DebugProtocol.Response> | null {
+  stepRequest(sessionId: string, command: string, args?: unknown, onWrite?: () => void): Promise<DebugProtocol.Response> | null {
     const stepper = this.clients.get(sessionId)?.services?.stepper;
-    return stepper?.handles(command, args) ? stepper.request(command, args) : null;
+    return stepper?.handles(command, args) ? stepper.request(command, args, onWrite) : null;
   }
 
   /**
@@ -869,8 +870,14 @@ export class ChildConnections extends EventEmitter {
     }
   }
 
+  stopSequence(sessionId: string): number {
+    return this.clients.get(sessionId)?.stopSeq ?? 0;
+  }
+
   private sendEvent(sessionId: string, event: string, body: unknown): void {
     const message: DapEventMessage = { type: 'dapEvent', sessionId, event, body };
+    const connection = this.clients.get(sessionId);
+    if (event === 'stopped' && connection) message.stopSeq = ++connection.stopSeq;
     this.options.messageSender.send(message);
   }
 

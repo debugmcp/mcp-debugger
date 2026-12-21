@@ -57,7 +57,7 @@ const senders: [file: string, lines: number[], command: string][] = [
   ['proxy/child-proxy-view', [152], 'CHILD_ADOPT_COMMAND'],
   ['proxy/child-proxy-view', [196], 'CHILD_CLOSE_COMMAND'],
   ['proxy/child-proxy-view', [229], 'command'],
-  ['proxy/dap-proxy-worker', [2085, 2291, 2292, 2402, 2412, 2413], 'payload.dapCommand'],
+  ['proxy/dap-proxy-worker', [2150, 2465, 3098, 3100, 3101], 'payload.dapCommand'],
   ['proxy/dap-proxy-worker', [2496], 'pause'],
   ['proxy/dap-proxy-worker', [2790], 'command'], // mirror incl. evaluate
   ['proxy/dap-mirror-server', [289], 'command'],

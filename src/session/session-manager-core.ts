@@ -2,6 +2,7 @@
  * Core session management functionality including lifecycle, state management,
  * and event handling.
  */
+import { stopOrder } from '../proxy/stop-order.js';
 import { EventEmitter } from 'events';
 import { visibleTo } from '../server/owner-key.js';
 import { IDLE_EXPIRY_RECORD_LIMIT, type IdleExpiryRecord } from './idle-policy.js';
@@ -2507,6 +2508,10 @@ export abstract class SessionManagerCore extends EventEmitter {
           ...(body?.description ? { description: exceptionName(body.description) } : {}),
           ...(body?.text ? { text: exceptionName(body.text) } : {})
         };
+        const order = stopOrder(proxyManager);
+        const seq = body && order.numbers.get(body);
+        if (seq !== undefined) order.numbers.set(session.lastStop, seq);
+        if (order.resumed(seq, threadId)) return;
         if (session.inFlightStep) {
           // Another thread may interrupt the step. Its stack cannot prove
           // anything about motion on the thread that received the command.
