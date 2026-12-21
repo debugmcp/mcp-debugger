@@ -135,6 +135,18 @@ describe('CobolAdapterFactory.validate', () => {
     expect(result.valid).toBe(true);
     expect((result.details as Record<string, unknown>).codelldbVersion).toBeUndefined();
   });
+
+  it('resolves CodeLLDB engine version without spawning or probing cobc (issue #1358)', async () => {
+    vi.mocked(findCobc).mockClear();
+    vi.mocked(probeCobcVersion).mockClear();
+
+    await expect(new CobolAdapterFactory().resolveEngineVersion()).resolves.toBe('1.12.3');
+    expect(findCobc).not.toHaveBeenCalled();
+    expect(probeCobcVersion).not.toHaveBeenCalled();
+
+    vi.mocked(resolveCodeLLDBExecutableWithSource).mockResolvedValueOnce(null);
+    await expect(new CobolAdapterFactory().resolveEngineVersion()).resolves.toBeUndefined();
+  });
 });
 
 describe('CobolAdapterFactory.describeToolchain', () => {

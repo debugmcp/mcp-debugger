@@ -5,7 +5,7 @@
 
 import { ChildProcess, SpawnOptions } from 'child_process';
 import { DebugProtocol } from '@vscode/debugprotocol';
-import type { AdapterPolicy, LanguageSpecificLaunchConfig, QueuedDapCommand } from '@debugmcp/shared';
+import type { AdapterPolicy, LanguageSpecificLaunchConfig, LogpointGateContext, QueuedDapCommand } from '@debugmcp/shared';
 import type { IDapMirrorServerFactory } from './dap-mirror-server.js';
 
 // ===== Core Message Types =====
@@ -44,6 +44,8 @@ export interface ProxyInitPayload {
    */
   initializationTimeoutMs?: number;
   launchConfig?: LanguageSpecificLaunchConfig;
+  /** Resolved version of the debug engine binary (zero-spawn file read, issue #1358). */
+  backendVersion?: string | null;
   // Adapter command info for language-agnostic adapter spawning
   adapterCommand?: {
     command: string;
@@ -288,6 +290,8 @@ export interface IDapClient {
    * it answers undefined for an adapter with no proxy stepper.
    */
   stepsThroughSkippedCode?(): boolean | undefined;
+  /** Supply the run's engine version and configuration gate to the breakpoint wire funnel (issue #1358). */
+  setBreakpointGate?(getGate: () => LogpointGateContext): void;
 }
 
 /**

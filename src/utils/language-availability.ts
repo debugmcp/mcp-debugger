@@ -107,6 +107,74 @@ export class ValidationResultCache {
  * proxy already spawned. The gate refuses with the loader's own words — the
  * reason list_supported_languages reports on both modes.
  */
+type EngineVersionProbeableFactory = ProbeableAdapterFactory & {
+  resolveEngineVersion?: () => Promise<string | null | undefined>;
+};
+
+const engineVersionMemo = new WeakMap<
+  NonNullable<AvailabilityProbeOptions['registry']>,
+  Map<string, { envKey: string; version: string | null | undefined }>
+>();
+
+/** Clear the memoized `resolveBackendVersion` cache (for tests that re-stub factories on one registry). */
+export function clearEngineVersionMemo(registry?: AvailabilityProbeOptions['registry']): void {
+  if (registry) {
+    engineVersionMemo.delete(registry);
+  }
+}
+
+/**
+ * Read the resolved debug engine's version from disk metadata without spawning
+ * any subprocess (issue #1358). Calls `factory.resolveEngineVersion()` — never
+ * `factory.validate()`, so `cargo -vV` and compiler probes never run on
+ * `set_breakpoint` — memoized per `(registry, language, CODELLDB_PATH)`.
+ *
+ * Returns:
+ * - a version string (for example `'1.12.3'`) when the factory reported one;
+ * - `null` when a CodeLLDB-backed factory resolved an executable whose version
+ *   metadata could not be read (for example an unversioned `CODELLDB_PATH` binary);
+ * - `undefined` when no factory is registered/probeable or the factory does
+ *   not report an engine version.
+ */
+export async function resolveBackendVersion(
+  language: string,
+  registry: AvailabilityProbeOptions['registry']
+): Promise<string | null | undefined> {
+  if (!registry) {
+    return undefined;
+  }
+  const envKey = `${process.platform}\u0000${process.arch}\u0000${process.env.CODELLDB_PATH ?? ''}`;
+  const cached = engineVersionMemo.get(registry)?.get(language);
+  if (cached && cached.envKey === envKey) {
+    return cached.version;
+  }
+  try {
+    let factory: EngineVersionProbeableFactory | undefined;
+    if (typeof registry.getFactoryResult === 'function') {
+      factory = (await registry.getFactoryResult(language))?.factory as
+        | EngineVersionProbeableFactory
+        | undefined;
+    } else if (typeof registry.getFactory === 'function') {
+      factory = (await registry.getFactory(language)) as EngineVersionProbeableFactory | undefined;
+    }
+    if (!factory || typeof factory.resolveEngineVersion !== 'function') {
+      return undefined;
+    }
+    const raw = await factory.resolveEngineVersion();
+    const version =
+      typeof raw === 'string' && raw.length > 0 ? raw : raw === null ? null : undefined;
+    let byLanguage = engineVersionMemo.get(registry);
+    if (!byLanguage) {
+      byLanguage = new Map();
+      engineVersionMemo.set(registry, byLanguage);
+    }
+    byLanguage.set(language, { envKey, version });
+    return version;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function checkLaunchToolchain(
   language: string,
   registry: AvailabilityProbeOptions['registry'],

@@ -34,7 +34,9 @@ import {
   isLldbInternalFrame,
   describeLldbUnresolvedSource,
   lldbShouldSuppressOutputEvent,
-  isLldbAdapterOutputLine
+  isLldbAdapterOutputLine,
+  validateLldbCondition,
+  withholdLldbBreakpointFromWire
 } from './lldb-policy-shared.js';
 
 /**
@@ -213,12 +215,37 @@ export const CobolAdapterPolicy = {
   // `{WS-NAME}` is interpolated by the shim at the stop (its COBOL evaluator,
   // `/nat` for C expressions), which then resumes; the engine never sees a
   // logMessage — CodeLLDB's own interpolation aborts on a COBOL name.
+  // Breakpoint `condition`s, however, ARE forwarded verbatim (trimmed) by the
+  // shim to CodeLLDB (`breakpoint-table.ts:136, 173, 182`, `router.ts:493, 536`)
+  // and honour `expressions` (`'simple' | 'native' | 'python'`), so conditions
+  // carry the CodeLLDB 1.12.3 `.N` `u32`-overflow guard (issue #1358).
   logpoints: {
     supported: true,
     grammar: 'cobol',
     category: 'console',
     honoursCondition: true,
     hold: 'shim',
+    validate: (_logMessage, condition, checker, gate) =>
+      condition !== undefined
+        ? validateLldbCondition(condition, checker, gate, {
+            supportsNativeExpressions: true,
+            allowsExpressionsOverride: true
+          })
+        : undefined,
+    validateCondition: (condition, checker, gate) =>
+      validateLldbCondition(condition, checker, gate, {
+        supportsNativeExpressions: true,
+        allowsExpressionsOverride: true
+      }),
+    withholdFromWire: (bp, gate) =>
+      withholdLldbBreakpointFromWire(
+        { condition: bp.condition },
+        gate,
+        {
+          supportsNativeExpressions: true,
+          allowsExpressionsOverride: true
+        }
+      ),
   },
   // Paragraph, section and PROGRAM-ID names are resolved by the shim to a
   // source breakpoint on the range's first statement (cobc emits them as C

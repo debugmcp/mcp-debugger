@@ -48,6 +48,18 @@ export class CobolAdapterFactory implements IAdapterFactory {
     };
   }
 
+  /**
+   * Read the resolved CodeLLDB engine version from `version.json` / VSIX
+   * `package.json` without spawning `cobc` or any other subprocess (issue #1358).
+   */
+  async resolveEngineVersion(): Promise<string | null | undefined> {
+    const resolved = await resolveCodeLLDBExecutableWithSource();
+    if (!resolved) {
+      return undefined;
+    }
+    return await getCodeLLDBVersion();
+  }
+
   async validate(): Promise<FactoryValidationResult> {
     const errors: string[] = [];
     const warnings: string[] = [];

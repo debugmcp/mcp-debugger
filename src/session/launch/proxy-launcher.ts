@@ -35,6 +35,7 @@ import {
 import { TEST_RUNNER_KEY } from './test-runner-gate.js';
 import { describeAdapterRuntime } from './spawn-command.js';
 import { checkLogpoints, clearLogMessageCheck } from '../breakpoints/logpoint-checks.js';
+import { resolveBackendVersion } from '../../utils/language-availability.js';
 import { AdapterLease } from '../../adapters/adapter-lease.js';
 import { DebugSessionCreationError, PythonNotFoundError } from '../../errors/debug-errors.js';
 import { ProxyConfig, launchConfigIsAttach } from '../../proxy/proxy-config.js';
@@ -251,8 +252,12 @@ export class ProxyLauncher {
 
       // The worker's initial set, read from the store after the check with no
       // await in between: each logpoint goes as this run's check left it
-      // (issue #1334). A breakpoint set meanwhile is in it too.
+      // (issue #1334). Breakpoints set meanwhile are in it too.
       plan.proxyConfig.initialBreakpoints = Array.from(session.breakpoints.values()).map(toInitialBreakpoint);
+      plan.proxyConfig.initialFunctionBreakpoints = Array.from(session.functionBreakpoints?.values() ?? []).map((bp) => ({
+        name: bp.functionName,
+        condition: bp.condition
+      }));
 
       // Start the proxy
       await proxyManager.start(plan.proxyConfig);
@@ -278,13 +283,23 @@ export class ProxyLauncher {
     plan: AdapterLaunchPlan
   ): Promise<void> {
     const policy = this.ctx.selectPolicy(session.language);
+    const backendVersion = await resolveBackendVersion(
+      session.language,
+      this.ctx.adapterRegistry
+    );
+    plan.proxyConfig.backendVersion = backendVersion;
+    const runConfig = plan.launchConfig as Record<string, unknown>;
     const runtime = inputs.isAttachMode ? undefined : describeAdapterRuntime(policy, plan.proxyConfig);
     const checkers = this.ctx.logMessageCheckers;
     const generation = checkers.beginRun(
       session.id,
       runtime
-        ? { runtime, launchConfig: plan.launchConfig as Record<string, unknown> }
-        : { noRuntimeCause: inputs.isAttachMode ? ATTACH_NOT_CHECKED : CONNECTED_LAUNCH_NOT_CHECKED }
+        ? { runtime, launchConfig: runConfig, runConfig, backendVersion }
+        : {
+            noRuntimeCause: inputs.isAttachMode ? ATTACH_NOT_CHECKED : CONNECTED_LAUNCH_NOT_CHECKED,
+            runConfig,
+            backendVersion
+          }
     );
     const records = Array.from(session.breakpoints.values());
     // No run: the session closed while the launch was being prepared (the commit below then fails).
@@ -482,7 +497,7 @@ export class ProxyLauncher {
     }
     try {
       const plan = await this.prepareAdapterLaunch(session, lease.adapter, inputs, request, record);
-      // An attach debugs some other process: nothing to record.
+      // An attach debugs some other process: nothing to record for build staleness.
       if (!inputs.isAttachMode) {
         record.transformedLaunch = describeTransformedLaunch(plan);
       }

@@ -181,6 +181,14 @@ export class MessageParser {
       }
     }
 
+    if (
+      obj.backendVersion !== undefined &&
+      obj.backendVersion !== null &&
+      typeof obj.backendVersion !== 'string'
+    ) {
+      throw new Error(`Init payload 'backendVersion' must be a string or null if provided`);
+    }
+
     // Type assertion via unknown to satisfy TypeScript
     return obj as unknown as ProxyInitPayload;
   }

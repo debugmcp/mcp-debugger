@@ -215,6 +215,56 @@ describe('codelldb-resolver', () => {
 
       expect(withSource!.path).toBe(plain);
     });
+
+    it('honors injected platform, arch, packageRoot, and env in Docker /app symlink layout (issue #1358 C1)', async () => {
+      const appRoot = path.resolve('/app');
+      const symlinkedBinary = path.join(
+        appRoot,
+        'packages',
+        'codelldb-common',
+        'vendor',
+        'codelldb',
+        'current',
+        'adapter',
+        'codelldb'
+      );
+      const realVendorDir = path.join(
+        appRoot,
+        'packages',
+        'codelldb-common',
+        'vendor',
+        'codelldb',
+        'linux-x64'
+      );
+      const realBinary = path.join(realVendorDir, 'adapter', 'codelldb');
+
+      accessMock.mockImplementation(async (candidate: string) => {
+        if (candidate !== symlinkedBinary) throw new Error('ENOENT');
+      });
+      realpathMock.mockImplementation(async (candidate: string) =>
+        candidate === symlinkedBinary ? realBinary : candidate
+      );
+      readFileMock.mockImplementation(async (candidate: string) => {
+        if (candidate === path.join(realVendorDir, 'version.json')) {
+          return JSON.stringify({ version: '1.12.3', platform: 'linux-x64' });
+        }
+        throw new Error('ENOENT');
+      });
+
+      const opts = {
+        platform: 'linux' as NodeJS.Platform,
+        arch: 'x64',
+        packageRoot: appRoot,
+        env: { CODELLDB_PATH: symlinkedBinary },
+        resolvePlatformPackageRoot: () => null
+      };
+
+      await expect(resolveCodeLLDBExecutableWithSource(opts)).resolves.toEqual({
+        path: symlinkedBinary,
+        source: 'env:CODELLDB_PATH'
+      });
+      await expect(getCodeLLDBVersion(opts)).resolves.toBe('1.12.3');
+    });
   });
 
   describe('getCodeLLDBVersion', () => {

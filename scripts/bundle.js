@@ -47,6 +47,7 @@ async function bundle() {
         'fsevents'
       ],
       minify: true,
+      legalComments: 'inline',
       sourcemap: false,
       metafile: true,
       logLevel: 'info'

@@ -15,7 +15,12 @@
  * #985, #1032) and read back here, so the launch answer, the wait_for_stop
  * answer and the wire cannot drift apart.
  */
-import { resolveExceptionFilters, type AdapterPolicy, type ExceptionBreakMode } from '@debugmcp/shared';
+import {
+  isWithheldBreakpointMessage,
+  resolveExceptionFilters,
+  type AdapterPolicy,
+  type ExceptionBreakMode
+} from '@debugmcp/shared';
 import type { ManagedSession, Run } from '../session-store.js';
 import type { NoUncaughtStop } from '../../utils/error-messages.js';
 
@@ -154,6 +159,9 @@ function describeBreakpointArming(session: BreakpointSession): BreakpointArming 
   let logpointsThatPause = 0;
   let logpoints = 0;
   for (const bp of (session.breakpoints?.values() ?? [])) {
+    if (!bp.verified && isWithheldBreakpointMessage(bp.message)) {
+      continue;
+    }
     if (bp.logMessage === undefined) {
       lineBreakpoints++;
     } else if (logpointsRunOn) {
@@ -162,7 +170,13 @@ function describeBreakpointArming(session: BreakpointSession): BreakpointArming 
       logpointsThatPause++;
     }
   }
-  const functionBreakpoints = session.functionBreakpoints?.size ?? 0;
+  let functionBreakpoints = 0;
+  for (const fbp of (session.functionBreakpoints?.values() ?? [])) {
+    if (!fbp.verified && isWithheldBreakpointMessage(fbp.message)) {
+      continue;
+    }
+    functionBreakpoints++;
+  }
   return { lineBreakpoints, logpointsThatPause, logpoints, functionBreakpoints };
 }
 

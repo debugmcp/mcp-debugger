@@ -9,9 +9,11 @@
  */
 import {
   getPolicyForLanguage,
+  isWithheldBreakpointMessage,
   type AdapterPolicy,
   type DebugLanguage,
   type ExceptionBreakMode,
+  type LogpointGateContext,
   type ProgramOutputContract
 } from '@debugmcp/shared';
 import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
@@ -258,6 +260,75 @@ function isVerifiedInTree(
 }
 
 /**
+ * Whether a stored breakpoint or function breakpoint was withheld by the
+ * DAP-write funnel (`BreakpointWireFunnel`, issue #1358) rather than sent to
+ * the adapter.
+ */
+export function isWithheldBreakpoint(bp: { verified: boolean; message?: string }): boolean {
+  return !bp.verified && isWithheldBreakpointMessage(bp.message);
+}
+
+/**
+ * Launch, restart, and attach warning for stored line or function breakpoints
+ * that the DAP-write funnel withheld from the engine because sending them would
+ * abort or wedge it (issue #1358). Reported regardless of whether the session
+ * ended PAUSED, RUNNING, or STOPPED so the caller always sees which breakpoints
+ * were not sent and why.
+ */
+export function buildWithheldBreakpointLaunchWarning(
+  session: Pick<ManagedSession, 'breakpoints'> & Partial<Pick<ManagedSession, 'functionBreakpoints'>>
+): string | undefined {
+  const parts: string[] = [];
+  for (const bp of session.breakpoints.values()) {
+    if (isWithheldBreakpoint(bp)) {
+      parts.push(`${fileLabel(bp.file)}:${bp.line} (${bp.message})`);
+    }
+  }
+  for (const fbp of session.functionBreakpoints?.values() ?? []) {
+    if (isWithheldBreakpoint(fbp)) {
+      parts.push(`function '${fbp.functionName}' (${fbp.message})`);
+    }
+  }
+  if (parts.length === 0) {
+    return undefined;
+  }
+  return `${parts.length} breakpoint(s) withheld without sending to the debugger: ${parts.join('; ')}`;
+}
+
+/**
+ * Dry-run counterpart of `buildWithheldBreakpointLaunchWarning` (issue #1358):
+ * predicts which stored breakpoints the wire funnel would withhold under the
+ * dry run's transformed configuration without mutating the stored records.
+ */
+export function buildDryRunWithheldBreakpointWarning(
+  session: Pick<ManagedSession, 'breakpoints'> & Partial<Pick<ManagedSession, 'functionBreakpoints'>>,
+  policy: Pick<AdapterPolicy, 'logpoints'> | undefined,
+  gate: LogpointGateContext
+): string | undefined {
+  const withhold = policy?.logpoints?.withholdFromWire;
+  if (!withhold) {
+    return undefined;
+  }
+  const parts: string[] = [];
+  for (const bp of session.breakpoints.values()) {
+    const reason = withhold(bp, gate);
+    if (reason !== undefined) {
+      parts.push(`${fileLabel(bp.file)}:${bp.line} (${reason})`);
+    }
+  }
+  for (const fbp of session.functionBreakpoints?.values() ?? []) {
+    const reason = withhold({ condition: fbp.condition }, gate);
+    if (reason !== undefined) {
+      parts.push(`function '${fbp.functionName}' (${reason})`);
+    }
+  }
+  if (parts.length === 0) {
+    return undefined;
+  }
+  return `${parts.length} breakpoint(s) would be withheld without sending to the debugger: ${parts.join('; ')}`;
+}
+
+/**
  * Ran-to-completion unbound-breakpoint warning (issue #467). Built only
  * when the launch ends in STOPPED: at that point an unverified breakpoint
  * never bound and never will, for bind-late adapters too — so this is a
@@ -275,7 +346,9 @@ export function buildUnboundBreakpointExitWarning(
   session: Pick<ManagedSession, 'breakpoints'> &
     Partial<Pick<ManagedSession, 'run' | 'releasedChildReports' | 'unconfirmedChildReleases'>>
 ): string | undefined {
-  const unbound = Array.from(session.breakpoints.values()).filter(bp => !isVerifiedInTree(session, bp));
+  const unbound = Array.from(session.breakpoints.values()).filter(
+    bp => !isVerifiedInTree(session, bp) && !isWithheldBreakpoint(bp)
+  );
   if (unbound.length === 0) {
     return undefined;
   }
@@ -507,6 +580,9 @@ function summarizeProgramEnd(
   const logpointsRunOn = session.adapterCapabilities?.supportsLogPoints === true;
   const unhitBreakpoints: UnhitBreakpointSummary[] = [];
   for (const bp of session.breakpoints.values()) {
+    if (isWithheldBreakpoint(bp)) {
+      continue;
+    }
     if (logpointsRunOn && bp.logMessage !== undefined) {
       continue;
     }
@@ -517,7 +593,9 @@ function summarizeProgramEnd(
       verified: isVerifiedInTree(session, bp)
     });
   }
-  const unhitFunctions = Array.from(session.functionBreakpoints?.values() ?? []);
+  const unhitFunctions = Array.from(session.functionBreakpoints?.values() ?? []).filter(
+    (fbp) => !isWithheldBreakpoint(fbp)
+  );
   data.unhitBreakpoints = unhitBreakpoints;
 
   if (unhitBreakpoints.length === 0 && unhitFunctions.length === 0) {
@@ -605,7 +683,7 @@ export function buildFunctionBreakpointLaunchWarning(
   const refused = new Map<string, string[]>();
   const unresolved: string[] = [];
   for (const bp of session.functionBreakpoints.values()) {
-    if (bp.verified) {
+    if (bp.verified || isWithheldBreakpoint(bp)) {
       continue;
     }
     if (bp.messageOrigin === 'refusal' && bp.message !== undefined) {

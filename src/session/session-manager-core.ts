@@ -9,7 +9,18 @@ import {
   SessionState, SessionLifecycleState, DebugLanguage, DebugSessionInfo, mapLegacyState,
   isTerminalSessionState, AdapterPolicy, SessionOutputEntry, redactSecretsInString
 } from '@debugmcp/shared';
-import type { AttachFootprint, Breakpoint, DapClientBehavior, FunctionBreakpoint, LogMessageChecker, ProgramEndExplanation, SessionStopInfo, StackFrame, StopTopFrameLine } from '@debugmcp/shared';
+import type {
+  AttachFootprint,
+  Breakpoint,
+  DapClientBehavior,
+  FunctionBreakpoint,
+  LogMessageChecker,
+  LogpointGateContext,
+  ProgramEndExplanation,
+  SessionStopInfo,
+  StackFrame,
+  StopTopFrameLine
+} from '@debugmcp/shared';
 import { toInitialBreakpoint } from '@debugmcp/shared';
 import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS, privateStateNotice, privateStatePath } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
@@ -1825,6 +1836,31 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
     const checker = checkers.checkerFor(root.id, isChild ? session.childReport : undefined);
     return { checker: checker ?? unavailableChecker('the run ended while it was being checked'), isCurrent };
+  }
+
+  /**
+   * The active run's engine version and transformed launch/attach configuration
+   * once the session is RUNNING or PAUSED (issue #1358), read from the run's
+   * `LogMessageCheckers` binding for early `set_breakpoint` convenience feedback.
+   * Undefined before a run is established (`CREATED`, `INITIALIZING`, `STOPPED`).
+   */
+  public activeRunGate(sessionId: string): LogpointGateContext | undefined {
+    const session = this.sessionStore.get(sessionId);
+    if (!session || (session.state !== SessionState.RUNNING && session.state !== SessionState.PAUSED)) {
+      return undefined;
+    }
+    const root = this.rootOf(session);
+    if (this.logMessageCheckers.currentGeneration(root.id) === undefined) {
+      return undefined;
+    }
+    const checker = this.logMessageCheckers.checkerFor(root.id);
+    if (!checker) {
+      return undefined;
+    }
+    return {
+      backendVersion: checker.backendVersion,
+      runConfig: checker.runConfig ?? checker.launchConfig
+    };
   }
 
   /**

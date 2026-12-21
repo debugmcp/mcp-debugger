@@ -472,11 +472,12 @@ export interface ProgramEndExplanation {
 }
 
 /**
- * What a policy found about one logpoint message (issues #1334, #1349). The
- * core stores it beside the breakpoint, sends `wire` in place of the message
- * only for `rewritten`, and repeats `note` in the answers; the stored
- * `logMessage` is always the caller's. `refused` is JavaScript's existing
- * up-front refusal (issue #853) and no other policy's.
+ * What a policy found about one logpoint message (issues #1334, #1349, #1358).
+ * The core stores it beside the breakpoint, sends `wire` in place of the
+ * message only for `rewritten`, and repeats `note` in the answers; the stored
+ * `logMessage` is always the caller's. `refused` is for synchronous up-front
+ * refusals at `set_breakpoint` (JavaScript's logpoint compiler, issue #853, and
+ * CodeLLDB 1.12.3's aborting-message guard, issue #1358).
  */
 export type LogMessageVerdict =
   /** The message runs as written. `note` only when there is something to say (an assignment). */
@@ -509,6 +510,30 @@ export type LogMessageCheckerReply =
   | { ok: false; cause: string };
 
 /**
+ * Server-supplied facts for synchronous `set_breakpoint` validation
+ * (`logpoints.validate` and `logpoints.validateCondition`, issue #1358).
+ * Passed separately from `LogMessageChecker` so policies that only inspect
+ * messages on a live runtime checker (`PythonAdapterPolicy`) see `checker ===
+ * undefined` at the server gate, while engine-version-pinned guards
+ * (`RustAdapterPolicy`, `CppAdapterPolicy`) receive the adapter's resolved
+ * engine version and active run configuration without touching the filesystem.
+ */
+export interface LogpointGateContext {
+  /**
+   * Resolved version of the debug engine binary (for example `'1.12.3'` from
+   * CodeLLDB's `getCodeLLDBVersion()`, or `null` when resolved without version
+   * metadata).
+   */
+  readonly backendVersion?: string | null;
+  /**
+   * Active transformed launch or attach configuration when a run is live, so
+   * policies whose grammar depends on a run option (C/C++ `expressions`) check
+   * against the active run's setting and defer `Simple`-only refusals before launch.
+   */
+  readonly runConfig?: Readonly<Record<string, unknown>>;
+}
+
+/**
  * What the core hands `logpoints.validate` when it can say where the message
  * will run (issues #1334, #1349). Absent before any run: the policy then
  * decides nothing, and the launch checks the message.
@@ -523,6 +548,10 @@ export interface LogMessageChecker {
   ask(spec: LogMessageCheckerSpec, request: unknown): Promise<LogMessageCheckerReply>;
   /** The launch configuration the adapter receives, merged and transformed; absent for an attach. */
   readonly launchConfig?: Readonly<Record<string, unknown>>;
+  /** The transformed launch or attach configuration for the current run (issue #1358). */
+  readonly runConfig?: Readonly<Record<string, unknown>>;
+  /** Resolved version of the run's debug engine binary when reported by its factory (issue #1358). */
+  readonly backendVersion?: string | null;
   /** Set when the message is checked for an adopted child session: the adapter's report of it. */
   readonly child?: { readonly targetId: string; readonly configuration: Readonly<Record<string, unknown>> };
 }
@@ -552,10 +581,10 @@ type LogpointPolicy = ({ supported: false } | {
 
   /**
    * The policy's check of a logMessage (and its optional condition). Called
-   * without a checker at set_breakpoint time, where only a synchronous
-   * `refused` counts: js-debug compiles logpoints itself and refuses one that
-   * does not compile, the way an expectedContent mismatch is refused, instead
-   * of the adapter reporting the error only in its output stream (issue #853).
+   * without a checker at set_breakpoint time, where a synchronous `refused`
+   * rejects the breakpoint up front (js-debug's logpoint compiler, issue #853;
+   * CodeLLDB 1.12.3's aborting-field guard, issue #1358) and a synchronous
+   * `unchecked` note is surfaced in `warning` (e.g. `CODELLDB_PATH` override).
    * Called with a checker once the core knows where the message will run (a
    * launch, a live set on a launched or attached run, an adopted child):
    * debugpy evaluates each brace group as a plain expression, so the Python
@@ -566,8 +595,35 @@ type LogpointPolicy = ({ supported: false } | {
   validate?(
     logMessage: string,
     condition?: string,
-    checker?: LogMessageChecker
+    checker?: LogMessageChecker,
+    gate?: LogpointGateContext
   ): LogMessageVerdict | undefined | Promise<LogMessageVerdict | undefined>;
+
+  /**
+   * Synchronous check of a standalone breakpoint `condition` (on a line or
+   * function breakpoint without `logMessage`), for engines where a specific
+   * condition shape panics the pinned adapter at breakpoint-set time
+   * (CodeLLDB 1.12.3's `u32` unwrap on `.N` tuple indices, issue #1358).
+   */
+  validateCondition?(
+    condition: string,
+    checker?: LogMessageChecker,
+    gate?: LogpointGateContext
+  ): LogMessageVerdict | undefined;
+
+  /**
+   * Enforcement at the single DAP-write funnel (`BreakpointWireFunnel`, issue
+   * #1358): returns the caller-facing withholding explanation when sending `bp`
+   * (`setBreakpoints` or `setFunctionBreakpoints`) to the resolved engine under
+   * the run's real configuration (`gate`) is proven to abort or wedge the
+   * engine, or `undefined` when safe to write. A withheld breakpoint stays in
+   * the session's store as unverified with this message and is never written to
+   * the adapter socket.
+   */
+  withholdFromWire?(
+    bp: { readonly logMessage?: string; readonly condition?: string },
+    gate: LogpointGateContext
+  ): string | undefined;
 };
 
 export interface AdapterPolicy {

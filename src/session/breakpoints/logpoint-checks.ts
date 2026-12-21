@@ -5,7 +5,12 @@
  * verdict and, for a checked repair only, the wire. Language-free: nothing
  * here reads a message.
  */
-import type { AdapterPolicy, Breakpoint, LogMessageChecker, LogMessageVerdict } from '@debugmcp/shared';
+import type {
+  AdapterPolicy,
+  Breakpoint,
+  LogMessageChecker,
+  LogMessageVerdict
+} from '@debugmcp/shared';
 
 /** A record's check as the answers list it. */
 export interface LogpointCheckNote {

@@ -142,6 +142,14 @@ export interface IAdapterFactory {
   validate(): Promise<FactoryValidationResult>;
 
   /**
+   * Read the resolved debug engine's version from disk metadata without
+   * spawning any subprocess (issue #1358). Returns the version string when
+   * readable, `null` when an engine binary resolves without readable version
+   * metadata, or `undefined` when no engine binary resolves.
+   */
+  resolveEngineVersion?(): Promise<string | null | undefined>;
+
+  /**
    * Doctor-only presentation of the resolved toolchain (issue #435): the
    * adapter owns its own runtime/backend row instead of the CLI restating
    * adapter internals. Receives a snapshot of the just-computed validate()
