@@ -17,6 +17,7 @@
  *   4. Launch/dry-run/exit warning and launch-arming helpers report withheld
  *      breakpoints without double-counting them as unbound or unhit.
  */
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -24,8 +25,10 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import {
+  CobolAdapterPolicy,
   CppAdapterPolicy,
   DapFrameDecoder,
+  DebugLanguage,
   PythonAdapterPolicy,
   RustAdapterPolicy,
   encodeDapMessage,
@@ -33,7 +36,13 @@ import {
   isWithheldBreakpointMessage,
   validateCodeLldbCondition,
   validateCodeLldbLogpoint,
-  type AdapterPolicy
+  type AdapterPolicy,
+  type Breakpoint,
+  type FunctionBreakpoint,
+  type IAdapterFactory,
+  type IFileSystem,
+  type IProxyProcess,
+  type IProxyProcessLauncher
 } from '@debugmcp/shared';
 import { BreakpointWireFunnel } from '../../src/proxy/breakpoint-wire-funnel.js';
 import { ChildConnections, type ChildAdoptionDeps } from '../../src/proxy/child-connections.js';
@@ -48,6 +57,8 @@ import type {
 } from '../../src/proxy/dap-proxy-interfaces.js';
 import { DapProxyWorker } from '../../src/proxy/dap-proxy-worker.js';
 import { MinimalDapClient } from '../../src/proxy/minimal-dap.js';
+import { ProxyManager } from '../../src/proxy/proxy-manager.js';
+import { SessionManager } from '../../src/session/session-manager.js';
 import {
   buildDryRunWithheldBreakpointWarning,
   buildFunctionBreakpointLaunchWarning,
@@ -56,13 +67,20 @@ import {
   buildWithheldBreakpointLaunchWarning
 } from '../../src/session/breakpoints/launch-warnings.js';
 import { describeLaunchArming, hasPausingBreakpoint } from '../../src/session/launch/launch-arming.js';
-import type { Breakpoint, FunctionBreakpoint } from '@debugmcp/shared';
-import { createMockLogger } from '../test-utils/helpers/test-dependencies.js';
+import { FakeDebugAdapter } from '../test-utils/fakes/fake-debug-adapter.js';
+import {
+  createMockFileSystem as createSessionMockFileSystem,
+  createMockLogger,
+  createMockNetworkManager
+} from '../test-utils/helpers/test-dependencies.js';
+import { createMockAdapterRegistry } from '../test-utils/mocks/mock-adapter-registry.js';
 import { createMockDapClient } from '../test-utils/mocks/dap-client.js';
 import { createMockFileSystem, createMockProcessSpawner } from '../test-utils/mocks/dap-proxy-doubles.js';
+import { MockSessionStoreFactory } from '../../src/factories/session-store-factory.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC_ROOT = path.join(ROOT, 'src');
+const COBOL_SHIM_ROOT = path.join(ROOT, 'packages', 'adapter-cobol', 'src', 'shim');
 
 function collectTsFiles(dir: string): string[] {
   const results: string[] = [];
@@ -114,7 +132,8 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
     ]);
 
     // 4. Only `dap-proxy-connection-manager.ts` and `child-connections.ts` call
-    //    `dapClientFactory.create(...)`, and both attach `attachBreakpointWireFunnel`.
+    //    `dapClientFactory.create(...)`, and both invoke `attachBreakpointWireFunnel(`
+    //    in executable code (ignoring `import` statements so a leftover import cannot mask F5).
     const factoryCallers = allSrcFiles
       .filter((file) => /\bdapClientFactory\.create\s*\(/.test(fs.readFileSync(file, 'utf8')))
       .map(rel);
@@ -123,8 +142,10 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
       'src/proxy/dap-proxy-connection-manager.ts'
     ]);
     for (const caller of factoryCallers) {
-      const content = fs.readFileSync(path.join(ROOT, caller), 'utf8');
-      expect(content, `${caller} must wrap created clients with attachBreakpointWireFunnel`).toContain(
+      const content = fs
+        .readFileSync(path.join(ROOT, caller), 'utf8')
+        .replace(/^\s*import\b[\s\S]*?from\s+['"][^'"]+['"];?/gm, '');
+      expect(content, `${caller} must invoke attachBreakpointWireFunnel(`).toContain(
         'attachBreakpointWireFunnel('
       );
     }
@@ -139,6 +160,80 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
     const releaseSlice = childConnSource.slice(releaseStart, releaseEnd > releaseStart ? releaseEnd : undefined);
     expect(releaseSlice).not.toContain('setBreakpoints');
     expect(releaseSlice).not.toContain('setFunctionBreakpoints');
+  });
+
+  it('accounts for every engine breakpoint write inside packages/adapter-cobol/src/shim/ (P3-1)', () => {
+    const shimFiles = collectTsFiles(COBOL_SHIM_ROOT);
+    const rel = (p: string): string => path.relative(ROOT, p).replace(/\\/g, '/');
+
+    // 1. Only `engine-client.ts` (to CodeLLDB) and `client-connection.ts` (back to mcp-debugger's
+    //    worker, never to CodeLLDB) encode DAP frames in the shim.
+    const shimEncoders = shimFiles
+      .filter((file) => /\bencodeDapMessage\s*\(/.test(fs.readFileSync(file, 'utf8')))
+      .map(rel);
+    expect(shimEncoders).toEqual([
+      'packages/adapter-cobol/src/shim/client-connection.ts',
+      'packages/adapter-cobol/src/shim/engine-client.ts'
+    ]);
+
+    // 2. No file in the shim sends `setDataBreakpoints`.
+    const dataBpCallers = shimFiles
+      .filter((file) => /\bsetDataBreakpoints\b/.test(fs.readFileSync(file, 'utf8')))
+      .map(rel);
+    expect(dataBpCallers).toEqual([]);
+
+    // 3. Only `router.ts` calls `engine.request(...)` or `engine.forward(...)` for
+    //    `setBreakpoints`, `setFunctionBreakpoints`, or `setInstructionBreakpoints`.
+    const bpWriterFiles = shimFiles
+      .filter((file) =>
+        /['"](?:setBreakpoints|setFunctionBreakpoints|setInstructionBreakpoints)['"]/.test(
+          fs.readFileSync(file, 'utf8')
+        )
+      )
+      .map(rel);
+    expect(bpWriterFiles).toEqual(['packages/adapter-cobol/src/shim/router.ts']);
+
+    const routerSource = fs.readFileSync(path.join(COBOL_SHIM_ROOT, 'router.ts'), 'utf8');
+
+    // 3a. `setInstructionBreakpoints` is used solely in `armReturnStop` and `disarmReturnStop`
+    //     for PERFORM return addresses, with zero user-supplied `condition`, `hitCondition`, or `logMessage`.
+    const instrMatches = [...routerSource.matchAll(/engine\.request\(\s*'setInstructionBreakpoints'\s*,\s*(\{[^;]+?\})\s*\)/g)];
+    expect(instrMatches).toHaveLength(2);
+    for (const m of instrMatches) {
+      expect(m[1]).not.toMatch(/\b(?:condition|hitCondition|logMessage)\b/);
+    }
+
+    // 3b. `setFunctionBreakpoints` to the engine occurs solely in `sendEngineFunctionBreakpoints`,
+    //     combining client `setFunctionBreakpoints` (already filtered by `BreakpointWireFunnel` under
+    //     `CobolAdapterPolicy.logpoints.withholdFromWire`) with internal `{ name: RUNTIME_ERROR_FUNCTION }`
+    //     (which carries no `condition`).
+    const fnMatches = [...routerSource.matchAll(/engine\.request\(\s*'setFunctionBreakpoints'/g)];
+    expect(fnMatches).toHaveLength(1);
+    expect(routerSource).toContain('breakpoints.push({ name: RUNTIME_ERROR_FUNCTION });');
+
+    // 3c. `setBreakpoints` to the engine goes solely through `BreakpointTable` (`onSetBreakpoints` +
+    //     `resendFile`), whose internal `<entry>` stop carries no condition (`addFunctionBreakpoint('<entry>', location.path, location.line, 'COBOL entry')`),
+    //     and `BreakpointTable` strips `logMessage` while never rewriting `condition` text beyond `.trim()`.
+    const setBpRequests = [...routerSource.matchAll(/engine\.request\(\s*'setBreakpoints'/g)];
+    expect(setBpRequests).toHaveLength(1);
+    expect(routerSource).toContain(
+      "addFunctionBreakpoint('<entry>', location.path, location.line, 'COBOL entry')"
+    );
+
+    const tableSource = fs.readFileSync(path.join(COBOL_SHIM_ROOT, 'breakpoint-table.ts'), 'utf8');
+    // `BreakpointTable.engineSendFor` builds `{ line: entry.line }`, never copying `logMessage` to the engine,
+    // and copies `entry.condition` verbatim without COBOL data-name rewriting.
+    const engineSendSliceStart = tableSource.indexOf(
+      'const breakpoints: DebugProtocol.SourceBreakpoint[] = sent.map'
+    );
+    expect(engineSendSliceStart).toBeGreaterThan(0);
+    const engineSendSlice = tableSource.slice(
+      engineSendSliceStart,
+      tableSource.indexOf('recordResponse(', engineSendSliceStart)
+    );
+    expect(engineSendSlice).toContain('const bp: DebugProtocol.SourceBreakpoint = { line: entry.line };');
+    expect(engineSendSlice).not.toContain('logMessage');
+    expect(tableSource).not.toContain('parseCobolExpression');
   });
 });
 
@@ -560,95 +655,165 @@ describe('BreakpointWireFunnel — 5-route DAP-write boundary spy (launch, attac
       }
     });
 
-    // --- Route 5: Adopted child (`ChildConnections.adopt` initial line + fn bps & live child `setBreakpoints`) ---
-    const childPolicyWithGuard: AdapterPolicy = {
-      ...PythonAdapterPolicy,
-      logpoints: CppAdapterPolicy.logpoints
-    };
-    const rootClient = createMockDapClient();
-    const childClient = createInstrumentedMockClient('child', rawCalls);
-    const childMessages: Array<Record<string, unknown>> = [];
-    const logger = createMockLogger();
-    const childFactory: IDapClientFactory = {
-      create: vi.fn(() => childClient as unknown as IDapClient)
-    };
-    const realChildConnMgr = new DapConnectionManager(childFactory, logger);
-    realChildConnMgr.setAdapterPolicy(childPolicyWithGuard);
-    const adoptionDeps: ChildAdoptionDeps = {
-      dapClientFactory: childFactory,
-      connectionManager: realChildConnMgr,
-      policy: childPolicyWithGuard,
-      host: '127.0.0.1',
-      port: 5678,
-      adapterId: 'lldb',
-      breakOnExceptions: 'uncaught',
-      getBreakpointGate: () => ({ backendVersion: '1.12.3', runConfig: {} })
-    };
-    const childConnections = new ChildConnections({
-      messageSender: { send: (m: unknown) => childMessages.push(m as Record<string, unknown>) },
-      logger,
-      adoption: adoptionDeps
+    // --- Route 5 (F5 fence): Adopted child constructed via production `new MinimalDapClient` over real TCP ---
+    // A fresh `MinimalDapClient` starts with `backendVersion: undefined` and ONLY withholds when
+    // `ChildConnections.adopt` applies `attachBreakpointWireFunnel` with `deps.getBreakpointGate`!
+    let nextChildBpId = 900;
+    const childTcpServer = net.createServer((socket) => {
+      const decoder = new DapFrameDecoder();
+      let serverSeq = 1;
+      socket.on('data', (chunk: Buffer) => {
+        for (const msg of decoder.push(chunk)) {
+          if (msg.type !== 'request') continue;
+          const req = msg as DebugProtocol.Request;
+          rawCalls.push({ route: 'child', command: req.command, args: req.arguments });
+
+          let body: Record<string, unknown> = {};
+          if (req.command === 'initialize') {
+            body = {
+              supportsConfigurationDoneRequest: true,
+              supportsLogPoints: true,
+              supportsFunctionBreakpoints: true
+            };
+          } else if (req.command === 'setBreakpoints') {
+            const bps = ((req.arguments as DebugProtocol.SetBreakpointsArguments | undefined)?.breakpoints) ?? [];
+            body = {
+              breakpoints: bps.map((b) => ({ id: ++nextChildBpId, verified: true, line: b.line }))
+            };
+          } else if (req.command === 'setFunctionBreakpoints') {
+            const fns =
+              ((req.arguments as DebugProtocol.SetFunctionBreakpointsArguments | undefined)?.breakpoints) ?? [];
+            body = {
+              breakpoints: fns.map(() => ({ id: ++nextChildBpId, verified: true }))
+            };
+          }
+
+          socket.write(
+            encodeDapMessage({
+              seq: serverSeq++,
+              type: 'response',
+              request_seq: req.seq,
+              success: true,
+              command: req.command,
+              body
+            } as DebugProtocol.Response)
+          );
+
+          if (req.command === 'attach') {
+            socket.write(
+              encodeDapMessage({
+                seq: serverSeq++,
+                type: 'event',
+                event: 'initialized'
+              } as DebugProtocol.Event)
+            );
+          }
+        }
+      });
     });
-    childConnections.attach(rootClient, 'root-sess');
-    rootClient.emit('child-report', {
-      request: {
-        seq: 7,
-        type: 'request',
-        command: 'startDebugging',
-        arguments: {
-          request: 'attach',
+
+    const childPort = await new Promise<number>((resolve, reject) => {
+      childTcpServer.once('error', reject);
+      childTcpServer.listen(0, '127.0.0.1', () => {
+        const addr = childTcpServer.address();
+        if (!addr || typeof addr === 'string') {
+          reject(new Error('Failed binding child TCP server'));
+          return;
+        }
+        resolve(addr.port);
+      });
+    });
+
+    let childConnections: ChildConnections | undefined;
+    try {
+      const childPolicyWithGuard: AdapterPolicy = {
+        ...PythonAdapterPolicy,
+        logpoints: CppAdapterPolicy.logpoints
+      };
+      const rootClient = createMockDapClient();
+      const childMessages: Array<Record<string, unknown>> = [];
+      const logger = createMockLogger();
+      // Exact production `dapClientFactory` (`src/proxy/dap-proxy-dependencies.ts:59`):
+      // returns a brand-new `MinimalDapClient` on every `create(...)` call!
+      const productionChildFactory: IDapClientFactory = {
+        create: (host, port, policy, options) => new MinimalDapClient(host, port, policy, options)
+      };
+      const realChildConnMgr = new DapConnectionManager(productionChildFactory, logger);
+      realChildConnMgr.setAdapterPolicy(childPolicyWithGuard);
+      const adoptionDeps: ChildAdoptionDeps = {
+        dapClientFactory: productionChildFactory,
+        connectionManager: realChildConnMgr,
+        policy: childPolicyWithGuard,
+        host: '127.0.0.1',
+        port: childPort,
+        adapterId: 'lldb',
+        breakOnExceptions: 'uncaught',
+        getBreakpointGate: () => ({ backendVersion: '1.12.3', runConfig: {} })
+      };
+      childConnections = new ChildConnections({
+        messageSender: { send: (m: unknown) => childMessages.push(m as Record<string, unknown>) },
+        logger,
+        adoption: adoptionDeps
+      });
+      childConnections.attach(rootClient, 'root-sess');
+      rootClient.emit('child-report', {
+        request: {
+          seq: 7,
+          type: 'request',
+          command: 'startDebugging',
+          arguments: {
+            request: 'attach',
+            configuration: {
+              type: 'python',
+              name: 'Subprocess 9001',
+              subProcessId: 9001,
+              connect: { host: '127.0.0.1', port: childPort }
+            }
+          }
+        },
+        report: {
+          targetId: '9001',
+          name: 'Subprocess 9001',
           configuration: {
             type: 'python',
             name: 'Subprocess 9001',
             subProcessId: 9001,
-            connect: { host: '127.0.0.1', port: 5678 }
+            connect: { host: '127.0.0.1', port: childPort }
           }
         }
-      },
-      report: {
-        targetId: '9001',
-        name: 'Subprocess 9001',
-        configuration: {
-          type: 'python',
-          name: 'Subprocess 9001',
-          subProcessId: 9001,
-          connect: { host: '127.0.0.1', port: 5678 }
-        }
-      }
-    });
-    const reportId = (childMessages.find((m) => m.status === 'child_reported')?.reportId) as string;
-    const adopting = childConnections.adopt('child-sess-1', {
-      reportId,
-      breakpoints: [
-        { id: 'c-bad', file: '/app/child.cpp', line: 9, logMessage: 'c={result:?}' },
-        { id: 'c-ok', file: '/app/child.cpp', line: 15 }
-      ],
-      functionBreakpoints: [
-        { name: 'child_bad_fn', condition: 'result.4294967296 == 1' },
-        { name: 'child_ok_fn' }
-      ]
-    });
-    for (let tick = 0; tick < 20; tick++) {
-      if (rawCalls.some((c) => c.route === 'child' && c.command === 'attach')) {
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 10));
-    }
-    childClient.emit('initialized');
-    await adopting;
+      });
+      const reportId = (childMessages.find((m) => m.status === 'child_reported')?.reportId) as string;
+      await childConnections.adopt('child-sess-1', {
+        reportId,
+        breakpoints: [
+          { id: 'c-bad', file: '/app/child.cpp', line: 9, logMessage: 'c={result:?}' },
+          { id: 'c-ok', file: '/app/child.cpp', line: 15 }
+        ],
+        functionBreakpoints: [
+          { name: 'child_bad_fn', condition: 'result.4294967296 == 1' },
+          { name: 'child_ok_fn' }
+        ]
+      });
 
-    // Live child command (`DapProxyWorker.forwardToChild` uses `childConnections.clientOf(id)!.sendRequest(...)`):
-    const adoptedClient = childConnections.clientOf('child-sess-1')!;
-    const liveChildRes = await adoptedClient.sendRequest<DebugProtocol.SetBreakpointsResponse>('setBreakpoints', {
-      source: { path: '/app/child.cpp' },
-      breakpoints: [
-        { line: 11, logMessage: 'liveChild={result:?}' },
-        { line: 15 }
-      ]
-    });
-    expect(liveChildRes.body.breakpoints[0]?.verified).toBe(false);
-    expect(isWithheldBreakpointMessage(liveChildRes.body.breakpoints[0]?.message)).toBe(true);
-    expect(liveChildRes.body.breakpoints[1]?.verified).toBe(true);
+      // Live child command (`DapProxyWorker.forwardToChild` uses `childConnections.clientOf(id)!.sendRequest(...)`):
+      const adoptedClient = childConnections.clientOf('child-sess-1')!;
+      const liveChildRes = await adoptedClient.sendRequest<DebugProtocol.SetBreakpointsResponse>(
+        'setBreakpoints',
+        {
+          source: { path: '/app/child.cpp' },
+          breakpoints: [
+            { line: 11, logMessage: 'liveChild={result:?}' },
+            { line: 15 }
+          ]
+        }
+      );
+      expect(liveChildRes.body.breakpoints[0]?.verified).toBe(false);
+      expect(isWithheldBreakpointMessage(liveChildRes.body.breakpoints[0]?.message)).toBe(true);
+      expect(liveChildRes.body.breakpoints[1]?.verified).toBe(true);
+    } finally {
+      await childConnections?.closeAll('test cleanup');
+      await new Promise<void>((resolve) => childTcpServer.close(() => resolve()));
+    }
 
     // --- Global invariant assertions across ALL 5 routes ---
     const rawBpWrites = rawCalls.filter(
@@ -786,5 +951,229 @@ describe('Withheld breakpoint reporting and launch-arming helpers', () => {
     expect(arming.armed).toBe(false);
     expect(arming.logpoints).toBe(0);
     expect(arming.functionBreakpoints).toBe(0);
+  });
+});
+
+describe('ProxyLauncher -> ProxyManager -> DapProxyWorker init-payload boundary (F8 & COBOL P3-1 fence)', () => {
+  class CapturingProxyProcess extends EventEmitter implements IProxyProcess {
+    sessionId = 'f8-session';
+    pid = 8181;
+    killed = false;
+    exitCode: number | null = null;
+    signalCode: string | null = null;
+    stdin: NodeJS.WritableStream | null = null;
+    stdout: NodeJS.ReadableStream | null = null;
+    stderr: NodeJS.ReadableStream | null = new EventEmitter() as unknown as NodeJS.ReadableStream;
+    sentCommands: Array<Record<string, unknown>> = [];
+
+    send = vi.fn().mockReturnValue(true);
+    sendCommand = vi.fn((cmd: unknown) => {
+      const record = cmd as Record<string, unknown>;
+      this.sentCommands.push(record);
+      if (record.cmd === 'init') {
+        process.nextTick(() => {
+          this.emit('message', {
+            type: 'status',
+            status: 'init_received',
+            sessionId: record.sessionId
+          });
+          setImmediate(() => {
+            this.emit('message', {
+              type: 'status',
+              status: 'adapter_configured_and_launched',
+              sessionId: record.sessionId
+            });
+          });
+        });
+      }
+    });
+    kill = vi.fn().mockReturnValue(true);
+    waitForInitialization = vi.fn().mockResolvedValue(undefined);
+  }
+
+  it('threads resolved backendVersion and launchConfig from SessionManager/ProxyLauncher through ProxyManager into DapProxyWorker so C++ and COBOL withholding stays armed (F8)', async () => {
+    for (const language of [DebugLanguage.CPP, DebugLanguage.COBOL] as const) {
+      const fakeProcess = new CapturingProxyProcess();
+      const launcher: IProxyProcessLauncher = {
+        launchProxy: vi.fn((_scriptPath: string, sessionId: string) => {
+          fakeProcess.sessionId = sessionId;
+          setImmediate(() => fakeProcess.emit('spawn'));
+          return fakeProcess;
+        })
+      };
+      const proxyFs = { pathExists: vi.fn().mockResolvedValue(true) } as unknown as IFileSystem;
+      const logger = createMockLogger();
+
+      const adapterRegistry = createMockAdapterRegistry();
+      vi.mocked(adapterRegistry.isLanguageSupported).mockReturnValue(true);
+      vi.mocked(adapterRegistry.getSupportedLanguages).mockReturnValue(['python', 'mock', 'cpp', 'cobol']);
+      const fakeAdapter = new FakeDebugAdapter({ language });
+      vi.spyOn(fakeAdapter, 'transformLaunchConfig').mockImplementation(async (cfg) => {
+        const expressions = (cfg as Record<string, unknown>).expressions;
+        return {
+          ...cfg,
+          type: 'lldb',
+          request: 'launch',
+          program: language === DebugLanguage.COBOL ? '/app/hello.exe' : '/app/hello_world',
+          ...(expressions !== undefined ? { expressions } : {})
+        };
+      });
+      vi.spyOn(fakeAdapter, 'buildAdapterCommand').mockReturnValue({
+        command: language === DebugLanguage.COBOL ? process.execPath : '/vendor/codelldb',
+        args:
+          language === DebugLanguage.COBOL
+            ? ['/pkg/dist/shim/cobol-shim.js', '--port', '4711', '--', '/vendor/codelldb']
+            : ['--port', '4711'],
+        env: {}
+      });
+
+      const factory: IAdapterFactory = {
+        createAdapter: () => fakeAdapter,
+        getMetadata: () => ({
+          language,
+          displayName: language.toUpperCase(),
+          version: '0.1.0',
+          author: 'test',
+          description: 'test',
+          fileExtensions: language === DebugLanguage.COBOL ? ['.cob'] : ['.cpp']
+        }),
+        resolveEngineVersion: vi.fn(async () => '1.12.3'),
+        validate: vi.fn(async () => ({ valid: true, errors: [], warnings: [] }))
+      };
+      vi.mocked(adapterRegistry.create).mockResolvedValue(fakeAdapter);
+      vi.mocked(adapterRegistry.getFactory).mockResolvedValue(factory);
+
+      const proxyManagerFactory = {
+        create: (adapter?: FakeDebugAdapter | null) =>
+          new ProxyManager(adapter ?? null, launcher, proxyFs, logger)
+      };
+
+      const sessionManager = new SessionManager(
+        { logDirBase: path.join(ROOT, 'tmp', 'f8-logs') },
+        {
+          logger,
+          fileSystem: createSessionMockFileSystem(),
+          networkManager: createMockNetworkManager(),
+          proxyManagerFactory: proxyManagerFactory as never,
+          sessionStoreFactory: new MockSessionStoreFactory(),
+          adapterRegistry,
+          environment: {
+            get: (key: string) => process.env[key],
+            getAll: () => ({ ...process.env }),
+            getCurrentWorkingDirectory: () => process.cwd()
+          }
+        }
+      );
+
+      const session = await sessionManager.createSession({ language, name: `f8-${language}` });
+      const sourceFile = language === DebugLanguage.COBOL ? '/app/hello.cob' : '/app/hello_world.cpp';
+
+      // Set an aborting breakpoint (and for COBOL also a `{result:?}` logpoint that MUST NOT be withheld!)
+      await sessionManager.setBreakpoint(session.id, {
+        file: sourceFile,
+        line: 37,
+        ...(language === DebugLanguage.COBOL
+          ? { condition: 'x.4294967296 == 1' }
+          : { logMessage: 'r={result:?}' })
+      });
+      if (language === DebugLanguage.COBOL) {
+        await sessionManager.setBreakpoint(session.id, {
+          file: sourceFile,
+          line: 46,
+          logMessage: 'LP total={WS-TOTAL} rustStyle={result:?}'
+        });
+      }
+
+      const startRes = await sessionManager.startDebugging(
+        session.id,
+        sourceFile,
+        [],
+        { stopOnEntry: false }
+      );
+      expect(startRes.success, JSON.stringify(startRes)).toBe(true);
+
+      // 1. Assert the real `ProxyManager.start` IPC `init` command carries `backendVersion: '1.12.3'`
+      //    and the transformed `launchConfig` (fails immediately if F8 drops either in ProxyLauncher or ProxyManager!).
+      const initCmd = fakeProcess.sentCommands.find((c) => c.cmd === 'init') as ProxyInitPayload | undefined;
+      expect(initCmd, `${language}: ProxyManager did not send init command`).toBeDefined();
+      expect(initCmd?.backendVersion).toBe('1.12.3');
+      expect(initCmd?.launchConfig).toMatchObject({ type: 'lldb', request: 'launch' });
+
+      // 2. Feed that exact IPC `initCmd` into a real `DapProxyWorker` and verify the engine wire payload!
+      const rawWireCalls: Array<{ command: string; args: unknown }> = [];
+      const mockEngineClient = createMockDapClient();
+      mockEngineClient.sendRequest.mockImplementation(async (command: string, args?: unknown) => {
+        rawWireCalls.push({ command, args });
+        if (command === 'initialize') {
+          return {
+            seq: 1,
+            type: 'response',
+            request_seq: 1,
+            success: true,
+            command,
+            body: { supportsConfigurationDoneRequest: true, supportsLogPoints: true, supportsFunctionBreakpoints: true }
+          };
+        }
+        if (command === 'setBreakpoints') {
+          const bps = ((args as DebugProtocol.SetBreakpointsArguments | undefined)?.breakpoints) ?? [];
+          return {
+            seq: 2,
+            type: 'response',
+            request_seq: 2,
+            success: true,
+            command,
+            body: { breakpoints: bps.map((b, idx) => ({ id: 800 + idx, verified: true, line: b.line })) }
+          };
+        }
+        return { seq: 3, type: 'response', request_seq: 3, success: true, command, body: {} };
+      });
+
+      const workerMessages: Array<Record<string, unknown>> = [];
+      const worker = new DapProxyWorker(
+        {
+          loggerFactory: vi.fn().mockResolvedValue(createMockLogger()),
+          fileSystem: createMockFileSystem(),
+          processSpawner: createMockProcessSpawner(),
+          dapClientFactory: { create: vi.fn(() => mockEngineClient as unknown as IDapClient) },
+          messageSender: { send: (m: unknown) => workerMessages.push(m as Record<string, unknown>) }
+        },
+        { exit: vi.fn() }
+      );
+
+      const workerInit = worker.handleCommand(initCmd!);
+      for (let tick = 0; tick < 50; tick++) {
+        if (rawWireCalls.some((c) => c.command === 'launch')) break;
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      await new Promise((r) => setImmediate(r));
+      mockEngineClient.emit('initialized');
+      await workerInit;
+      for (let tick = 0; tick < 20; tick++) {
+        if (workerMessages.some((m) => m.status === 'adapter_configured_and_launched')) break;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+
+      const wireBpCalls = rawWireCalls.filter((c) => c.command === 'setBreakpoints');
+      for (const call of wireBpCalls) {
+        const text = JSON.stringify(call.args);
+        if (language === DebugLanguage.CPP) {
+          expect(text).not.toContain('result:?');
+        } else {
+          // On COBOL, `x.4294967296 == 1` was withheld, while line 46's `{result:?}` logMessage WAS sent to the shim!
+          expect(text).not.toContain('4294967296');
+          expect(text).toContain('WS-TOTAL');
+        }
+      }
+
+      const synced = workerMessages.find((m) => m.status === 'breakpoints_synced') as StatusMessage | undefined;
+      expect(
+        synced?.breakpoints?.some(
+          (b) => b.line === 37 && b.verified === false && isWithheldBreakpointMessage(b.message)
+        ),
+        `${language}: line 37 must be withheld when initCmd from ProxyManager feeds DapProxyWorker`
+      ).toBe(true);
+
+      await sessionManager.closeSession(session.id);
+    }
   });
 });

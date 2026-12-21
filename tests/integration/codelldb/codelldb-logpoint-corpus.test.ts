@@ -26,9 +26,11 @@ import net from 'node:net';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import {
+  CobolAdapterPolicy,
   DapFrameDecoder,
   encodeDapMessage,
   privateStatePath,
+  resolveCommand,
   validateCodeLldbCondition,
   validateCodeLldbLogpoint,
   type CodeLldbExpressionType
@@ -39,6 +41,15 @@ import {
   prepareCodelldbExecutablePath,
   resolveCodeLLDBExecutableWithSource
 } from '@debugmcp/codelldb-common';
+import {
+  COBOL_PRIVATE_KEY,
+  GnuCobolBuilder,
+  SHIM_ENTRY_BASENAME,
+  buildShimArgs,
+  cobcEnvironment,
+  findCobc
+} from '@debugmcp/adapter-cobol';
+import { cobolSourcePath } from '../../e2e/cobol-example-utils.js';
 import { hasCppToolchain, prepareCppExample } from '../../e2e/cpp-example-utils.js';
 import { hasRust } from '../../e2e/language-matrix-utils.js';
 import { prepareRustExample } from '../../e2e/rust-example-utils.js';
@@ -281,13 +292,118 @@ export const CODELLDB_CONDITION_CORPUS: readonly ConditionCorpusEntry[] = [
   { label: 'function bp .4294967296 u32 overflow', kind: 'function', condition: 'result.4294967296 == 1', expectedGuard: 'refuses' }
 ];
 
+export interface CobolCorpusEntry {
+  label: string;
+  mode: 'logpoint' | 'line-condition' | 'function-condition';
+  logMessage?: string;
+  condition?: string;
+  functionName?: string;
+  expressions?: CodeLldbExpressionType;
+  logpointLine?: number;
+  pauseLine?: number;
+  expectedPolicy: 'accepts' | 'withholds';
+  expectOutputContains?: string;
+}
+
+/**
+ * COBOL differential corpus exercised against the real bundled `cobol-shim.js`
+ * + vendored CodeLLDB 1.12.3 + GnuCOBOL-compiled `examples/cobol/hello.cob`
+ * (`P3-1`): `logMessage`s never reach CodeLLDB (the shim interpolates them),
+ * whereas `condition`s on line breakpoints, conditional logpoints, COBOL
+ * paragraph function breakpoints, and C-symbol function breakpoints all reach
+ * CodeLLDB verbatim (trimmed) under the run's `expressions` mode.
+ */
+export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
+  {
+    label: 'COBOL control condition WS-IDX == 0 on hello.cob:37 pauses and keeps session usable',
+    mode: 'line-condition',
+    condition: 'WS-IDX == 0',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'accepts'
+  },
+  {
+    label: 'COBOL false condition 1 == 0 on hello.cob:37 runs past 37 to pause at 48',
+    mode: 'line-condition',
+    condition: '1 == 0',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'accepts'
+  },
+  {
+    label: 'COBOL logpoint total={WS-TOTAL} rustStyle={result:?} logs in shim without touching CodeLLDB',
+    mode: 'logpoint',
+    logMessage: 'LP-CORPUS total={WS-TOTAL} rustStyle={result:?}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'accepts',
+    expectOutputContains: 'LP-CORPUS total=1500.00'
+  },
+  {
+    label: 'COBOL line breakpoint condition x.4294967296 == 1 on hello.cob:37 (P3-1 repro)',
+    mode: 'line-condition',
+    condition: 'x.4294967296 == 1',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL conditional logpoint with x.4294967296 == 1 on hello.cob:46',
+    mode: 'logpoint',
+    logMessage: 'total={WS-TOTAL}',
+    condition: 'x.4294967296 == 1',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL paragraph function breakpoint 2000-COMPUTE with x.4294967296 == 1',
+    mode: 'function-condition',
+    functionName: '2000-COMPUTE',
+    condition: 'x.4294967296 == 1',
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL C-symbol function breakpoint cob_init with x.4294967296 == 1',
+    mode: 'function-condition',
+    functionName: 'cob_init',
+    condition: 'x.4294967296 == 1',
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL expressions=native accepts x.4294967296 == 1 on hello.cob:37',
+    mode: 'line-condition',
+    condition: 'x.4294967296 == 1',
+    expressions: 'native',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'accepts'
+  },
+  {
+    label: 'COBOL expressions=native still withholds explicit /se x.4294967296 == 1',
+    mode: 'line-condition',
+    condition: '/se x.4294967296 == 1',
+    expressions: 'native',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  }
+];
+
 interface RawProbeTarget {
-  language: 'rust' | 'cpp';
+  language: 'rust' | 'cpp' | 'cobol';
   sourcePath: string;
   binaryPath: string;
   logpointLine: number;
   pauseLine: number;
   functionName: string;
+  cobolShim?: {
+    shimPath: string;
+    manifestDir: string;
+    extraEnv: Record<string, string>;
+  };
 }
 
 export interface RawProbeOutcome {
@@ -452,6 +568,7 @@ interface ProbeSpec {
   mode: 'logpoint' | 'line-condition' | 'function-condition';
   logMessage?: string;
   condition?: string;
+  functionName?: string;
   expressions?: CodeLldbExpressionType;
   logpointLine?: number;
   pauseLine?: number;
@@ -464,8 +581,11 @@ async function runRawCodeLldbProbe(
   spec: ProbeSpec
 ): Promise<RawProbeOutcome> {
   const port = await allocatePort();
-  const args = buildCodeLLDBArgs(codelldbExecutable, port, process.platform);
-  const env: Record<string, string> = { ...(process.env as Record<string, string>) };
+  const rawEngineArgs = buildCodeLLDBArgs(codelldbExecutable, port, process.platform);
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    ...(target.cobolShim?.extraEnv ?? {})
+  };
   if (process.platform === 'win32') {
     env.LLDB_USE_NATIVE_PDB_READER = '1';
     if (target.language === 'rust') {
@@ -474,7 +594,24 @@ async function runRawCodeLldbProbe(
   }
   configurePythonEnvironment(env, codelldbExecutable);
 
-  const child = spawn(codelldbExecutable, args, {
+  const spawnCmd = target.cobolShim ? process.execPath : codelldbExecutable;
+  const spawnArgs = target.cobolShim
+    ? [
+        target.cobolShim.shimPath,
+        ...buildShimArgs({
+          listenPort: port,
+          manifestDirs: [target.cobolShim.manifestDir],
+          engineCommand: [
+            resolveCommand(codelldbExecutable),
+            ...rawEngineArgs.filter(
+              (arg, idx, all) => !(arg === '--port' || (idx > 0 && all[idx - 1] === '--port'))
+            )
+          ]
+        })
+      ]
+    : rawEngineArgs;
+
+  const child = spawn(spawnCmd, spawnArgs, {
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true
@@ -681,7 +818,16 @@ async function runRawCodeLldbProbe(
       cwd: path.dirname(target.binaryPath),
       stopOnEntry: false,
       terminal: 'console',
-      sourceLanguages: [target.language],
+      sourceLanguages: [target.language === 'cobol' ? 'cpp' : target.language],
+      ...(target.cobolShim ? { env: target.cobolShim.extraEnv } : {}),
+      ...(target.cobolShim
+        ? {
+            [COBOL_PRIVATE_KEY]: {
+              manifestDirs: [target.cobolShim.manifestDir],
+              entrySource: target.sourcePath
+            }
+          }
+        : {}),
       ...(spec.expressions ? { expressions: spec.expressions } : {})
     });
 
@@ -708,7 +854,7 @@ async function runRawCodeLldbProbe(
       const fnReqPromise = sendRequest(
         'setFunctionBreakpoints',
         {
-          breakpoints: [{ name: target.functionName, condition: spec.condition }]
+          breakpoints: [{ name: spec.functionName ?? target.functionName, condition: spec.condition }]
         },
         spec.expectSetTimePanic ? 1_500 : 10_000,
         () => {
@@ -977,6 +1123,8 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
   let rustSkipReason: string | undefined;
   let cppTarget: RawProbeTarget | null = null;
   let cppSkipReason: string | undefined;
+  let cobolTarget: RawProbeTarget | null = null;
+  let cobolSkipReason: string | undefined;
 
   beforeAll(async () => {
     const resolved = await resolveCodeLLDBExecutableWithSource();
@@ -1062,6 +1210,46 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
     }
     console.log(
       `[codelldb-logpoint-corpus.test.ts] C++ target: ${cppTarget ? cppTarget.binaryPath : cppSkipReason}`
+    );
+
+    const shimPath = path.resolve(
+      __dirname,
+      '../../../packages/adapter-cobol/dist/shim',
+      SHIM_ENTRY_BASENAME
+    );
+    const cobc = await findCobc();
+    if (!existsSync(shimPath)) {
+      cobolSkipReason = `Bundled COBOL shim missing at ${shimPath} (run npm run build first)`;
+    } else if (!cobc) {
+      cobolSkipReason = 'GnuCOBOL (cobc) toolchain not available';
+    } else {
+      try {
+        const helloSource = cobolSourcePath('hello');
+        const builder = new GnuCobolBuilder({ cobc, platform: process.platform });
+        const built = await builder.build({ program: helloSource, mode: 'executable' });
+        if (!built.success || !built.binaryPath || !built.artifactDir) {
+          cobolSkipReason = `COBOL fixture build failed: ${built.error ?? 'missing binary/manifest'}`;
+        } else {
+          cobolTarget = {
+            language: 'cobol',
+            sourcePath: helloSource,
+            binaryPath: built.binaryPath,
+            logpointLine: 37,
+            pauseLine: 48,
+            functionName: '2000-COMPUTE',
+            cobolShim: {
+              shimPath,
+              manifestDir: built.artifactDir,
+              extraEnv: cobcEnvironment(cobc, {}, process.platform)
+            }
+          };
+        }
+      } catch (err) {
+        cobolSkipReason = `COBOL fixture build threw: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+    console.log(
+      `[codelldb-logpoint-corpus.test.ts] COBOL target: ${cobolTarget ? cobolTarget.binaryPath : cobolSkipReason}`
     );
   }, 120_000);
 
@@ -1229,6 +1417,17 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       const guardVerdict = validateCodeLldbCondition(entry.condition, mode) === undefined ? 'accepts' : 'refuses';
       expect(guardVerdict, entry.label).toBe(entry.expectedGuard);
     }
+    for (const entry of COBOL_SHIM_CORPUS) {
+      const reason = CobolAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: entry.logMessage, condition: entry.condition },
+        {
+          backendVersion: '1.12.3',
+          runConfig: entry.expressions ? { expressions: entry.expressions } : {}
+        }
+      );
+      const verdict = reason === undefined ? 'accepts' : 'withholds';
+      expect(verdict, entry.label).toBe(entry.expectedPolicy);
+    }
   });
 
   async function runLogpointCorpusOnTarget(
@@ -1354,5 +1553,53 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
 
     await runLogpointCorpusOnTarget(rustTarget, [...CODELLDB_LOGPOINT_CORPUS, ...RUST_EXTRA_CORPUS]);
     await runConditionCorpusOnTarget(rustTarget, CODELLDB_CONDITION_CORPUS);
+  }, 300_000);
+
+  it('matches live COBOL shim + vendored CodeLLDB 1.12.3 on every COBOL condition, function-bp, expressions, and logpoint row (P3-1)', async (ctx) => {
+    if (!codelldbPath || !cobolTarget) {
+      ctx.skip(codelldbSkipReason ?? cobolSkipReason ?? 'COBOL or CodeLLDB unavailable');
+      return;
+    }
+
+    for (const entry of COBOL_SHIM_CORPUS) {
+      const withheldReason = CobolAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: entry.logMessage, condition: entry.condition },
+        {
+          backendVersion: '1.12.3',
+          runConfig: entry.expressions ? { expressions: entry.expressions } : {}
+        }
+      );
+      const policyVerdict = withheldReason === undefined ? 'accepts' : 'withholds';
+      expect(policyVerdict, entry.label).toBe(entry.expectedPolicy);
+
+      const expectSetTimePanic = policyVerdict === 'withholds';
+      const outcome = await runRawCodeLldbProbe(codelldbPath, cobolTarget, {
+        mode: entry.mode,
+        logMessage: entry.logMessage,
+        condition: entry.condition,
+        functionName: entry.functionName,
+        expressions: entry.expressions,
+        logpointLine: entry.logpointLine,
+        pauseLine: entry.pauseLine,
+        expectSetTimePanic
+      });
+
+      const summary =
+        policyVerdict === 'accepts'
+          ? `alive (exit=${outcome.exitCode}, usable=${outcome.sessionUsable}, log=${JSON.stringify(outcome.logpointOutput.at(-1) ?? '')})`
+          : `set-panicked (stderr=${JSON.stringify(outcome.stderrSummary)})`;
+      console.log(
+        `[codelldb-logpoint-corpus.test.ts][cobol] ${entry.label} | ${policyVerdict} | ${summary}`
+      );
+
+      if (policyVerdict === 'accepts') {
+        assertAcceptedProbeSurvived(outcome, `cobol: ${entry.label}`, {
+          isLogpoint: entry.mode === 'logpoint',
+          expectOutputContains: entry.expectOutputContains
+        });
+      } else {
+        assertRefusedSetTimeConditionPanicked(outcome, `cobol: ${entry.label}`);
+      }
+    }
   }, 300_000);
 });

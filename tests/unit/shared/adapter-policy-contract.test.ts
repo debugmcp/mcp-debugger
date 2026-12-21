@@ -149,7 +149,7 @@ interface PinnedCapabilities {
     honoursCondition: boolean;
     hold: string;
     wire: 'native' | 'condition';
-    check: 'none' | 'checker' | 'compile' | 'guard';
+    check: 'none' | 'checker' | 'compile' | 'guard' | 'condition-guard';
   };
   /** Out-of-band function-breakpoint delivery; `undefined` means the standard DAP request. */
   functionBreakpointsVia: 'dap' | 'cdp' | undefined;
@@ -398,7 +398,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.COBOL]: {
     policyName: 'cobol',
     supportsFunctionBreakpoints: true,
-    logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'native', check: 'none' }, // #759 shim holds the debuggee through evaluation
+    logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'native', check: 'condition-guard' }, // #759 shim interpolates logMessage; #1358 conditions reach CodeLLDB
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: true,
     describeUnboundBreakpoint: false,
@@ -658,6 +658,32 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
         /^Withheld \(not sent to CodeLLDB 1\.12\.3\):/
       );
       expect(actual?.withholdFromWire?.({ logMessage: '{result:?}' }, { backendVersion: '1.13.0', runConfig: {} })).toBeUndefined();
+    } else if (check === 'condition-guard') {
+      const pinnedGate = { backendVersion: '1.12.3', runConfig: {} };
+      // COBOL's shim interpolates `logMessage` itself, so `logMessage` alone is never refused or withheld.
+      expect(actual?.validate?.('{result:?}', undefined, undefined, pinnedGate)).toBeUndefined();
+      expect(actual?.validate?.('LP {WS-TOTAL}', '/se x.4294967296 == 1', undefined, pinnedGate)).toEqual(
+        expect.objectContaining({ status: 'refused' })
+      );
+      expect(actual?.validateCondition?.('WS-IDX == 0', undefined, pinnedGate)).toEqual({ status: 'runs' });
+      expect(actual?.validateCondition?.('x.4294967296 == 1', undefined, pinnedGate)).toEqual(
+        expect.objectContaining({ status: 'refused' })
+      );
+      expect(typeof actual?.withholdFromWire).toBe('function');
+      expect(actual?.withholdFromWire?.({ logMessage: '{result:?}' }, pinnedGate)).toBeUndefined();
+      expect(actual?.withholdFromWire?.({ condition: 'WS-IDX == 0' }, pinnedGate)).toBeUndefined();
+      expect(actual?.withholdFromWire?.({ condition: 'x.4294967296 == 1' }, pinnedGate)).toMatch(
+        /^Withheld \(not sent to CodeLLDB 1\.12\.3\):/
+      );
+      expect(
+        actual?.withholdFromWire?.(
+          { condition: 'x.4294967296 == 1' },
+          { backendVersion: '1.12.3', runConfig: { expressions: 'native' } }
+        )
+      ).toBeUndefined();
+      expect(
+        actual?.withholdFromWire?.({ condition: 'x.4294967296 == 1' }, { backendVersion: '1.13.0', runConfig: {} })
+      ).toBeUndefined();
     } else {
       expect(actual?.withholdFromWire).toBeUndefined();
       expect(actual?.validate?.(bp.logMessage)).toEqual(check === 'compile' ? { status: 'runs' } : undefined);

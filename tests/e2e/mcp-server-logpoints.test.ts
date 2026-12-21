@@ -289,6 +289,8 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
     const itRust = rust?.available ? it : it.skip;
     const cpp = LANGUAGES.find((l) => l.language === 'cpp');
     const itCpp = cpp?.available ? it : it.skip;
+    const cobol = LANGUAGES.find((l) => l.language === 'cobol');
+    const itCobol = cobol?.available ? it : it.skip;
 
     async function reachPausedLineAndFinish(sessionId: string, pauseLine: number): Promise<void> {
       let reachedPauseLine = false;
@@ -638,6 +640,117 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
         await callToolSafely(mcpClient!, 'close_debug_session', { sessionId: currentSessionId });
         currentSessionId = null;
         expect(attachDebuggee.exitCode).toBeNull();
+      },
+      120_000
+    );
+
+    itCobol(
+      `withholds u32-overflowing COBOL line and paragraph conditions while running COBOL logpoints and pausing on a control condition (P3-1)${cobol?.available ? '' : ` — ${cobol?.skipReason}`}`,
+      async () => {
+        const createRes = await mcpClient!.callTool({
+          name: 'create_debug_session',
+          arguments: { language: 'cobol', name: 'logpoint-1358-cobol' }
+        });
+        currentSessionId = parseSdkToolResult(createRes).sessionId as string;
+        expect(currentSessionId).toBeTruthy();
+
+        // 1. Explicit `/se x.4294967296 == 1` panics in every mode -> refused immediately at `set_breakpoint`.
+        const refusedSe = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: cobol!.script,
+          line: 37,
+          condition: '/se x.4294967296 == 1'
+        });
+        expect(refusedSe.success).toBe(false);
+        expect(JSON.stringify(refusedSe)).toContain('Invalid breakpoint condition:');
+
+        // 2. Reviewer's exact P3-1 reproduction: `hello.cob:37` with `condition: "x.4294967296 == 1"`
+        //    plus a paragraph function breakpoint `2000-COMPUTE` with `condition: "y.4294967296 == 1"`.
+        const preLineCond = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: cobol!.script,
+          line: 37,
+          condition: 'x.4294967296 == 1'
+        });
+        expect(preLineCond.success, JSON.stringify(preLineCond)).toBe(true);
+        expect(String((preLineCond as { warning?: string }).warning ?? '')).toContain(
+          "will be withheld at launch or attach unless 'expressions' is set to 'native' or 'python'"
+        );
+
+        const preFnCond = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          function: '2000-COMPUTE',
+          condition: 'y.4294967296 == 1'
+        });
+        expect(preFnCond.success, JSON.stringify(preFnCond)).toBe(true);
+        expect(String((preFnCond as { warning?: string }).warning ?? '')).toContain(
+          "will be withheld at launch or attach unless 'expressions' is set to 'native' or 'python'"
+        );
+
+        // 3. A COBOL logpoint with `{result:?}` alongside `{WS-TOTAL}` is interpolated by the shim,
+        //    so it is neither refused nor warned about!
+        const cobolLog = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: cobol!.script,
+          line: cobol!.bpLine, // line 46
+          logMessage: 'LP-COBOL-1358 total={WS-TOTAL} rustStyle={result:?}'
+        });
+        expect(cobolLog.success, JSON.stringify(cobolLog)).toBe(true);
+        expect((cobolLog as { warning?: string }).warning).toBeUndefined();
+
+        // 4. Control conditional breakpoint (`WS-IDX == 0` at `hello.cob:48`): pauses normally!
+        const controlBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: cobol!.script,
+          line: cobol!.laterLine, // line 48
+          condition: 'WS-IDX == 0'
+        });
+        expect(controlBp.success, JSON.stringify(controlBp)).toBe(true);
+
+        // 5. Launch succeeds promptly (no 33 s hang, no panic), reports both withheld conditions,
+        //    runs the COBOL logpoint on line 46, and pauses at line 48!
+        const startRes = await callToolSafely(mcpClient!, 'start_debugging', {
+          sessionId: currentSessionId,
+          scriptPath: cobol!.launchScript ?? cobol!.script,
+          dapLaunchArgs: { stopOnEntry: false, ...(cobol!.dapLaunchArgs ?? {}) }
+        });
+        expect(startRes.success, JSON.stringify(startRes)).toBe(true);
+        const startWarn = String((startRes as { warning?: string }).warning ?? '');
+        expect(startWarn).toContain('2 breakpoint(s) withheld without sending to the debugger:');
+        expect(startWarn).toContain('hello.cob:37 (Withheld (not sent to CodeLLDB 1.12.3):');
+        expect(startWarn).toContain("function '2000-COMPUTE' (Withheld (not sent to CodeLLDB 1.12.3):");
+
+        const listed = await callToolSafely(mcpClient!, 'list_breakpoints', {
+          sessionId: currentSessionId
+        });
+        const lineBps =
+          (listed as {
+            breakpoints?: Array<{ line: number; verified: boolean; message?: string; condition?: string }>;
+          }).breakpoints ?? [];
+        const fnBps =
+          (listed as {
+            functionBreakpoints?: Array<{ functionName: string; verified: boolean; message?: string }>;
+          }).functionBreakpoints ?? [];
+        expect(lineBps.find((b) => b.line === 37)?.verified).toBe(false);
+        expect(lineBps.find((b) => b.line === 37)?.message).toMatch(
+          /^Withheld \(not sent to CodeLLDB 1\.12\.3\):/
+        );
+        expect(lineBps.find((b) => b.line === 46)?.verified).toBe(true);
+        expect(lineBps.find((b) => b.line === 48)?.verified).toBe(true);
+        expect(fnBps.find((b) => b.functionName === '2000-COMPUTE')?.verified).toBe(false);
+        expect(fnBps.find((b) => b.functionName === '2000-COMPUTE')?.message).toMatch(
+          /^Withheld \(not sent to CodeLLDB 1\.12\.3\):/
+        );
+
+        await reachPausedLineAndFinish(currentSessionId, cobol!.laterLine);
+
+        const outRes = await callToolSafely(mcpClient!, 'get_output', {
+          sessionId: currentSessionId,
+          since: 0
+        });
+        expect(JSON.stringify((outRes as { entries?: unknown[] }).entries ?? [])).toContain(
+          'LP-COBOL-1358 total=1500.00'
+        );
       },
       120_000
     );

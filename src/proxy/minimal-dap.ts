@@ -149,7 +149,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         port,
         // Read for every adoption/release, including requests forwarded by
         // child connections (#712), without rewriting js-debug's config.
-        getParentStart: () => this.parentStart
+        getParentStart: () => this.parentStart,
+        getBreakpointGate: () => this.breakpointFunnel.currentGateSnapshot()
       });
       
       // Wire up events from ChildSessionManager

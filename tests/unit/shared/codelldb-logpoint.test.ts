@@ -12,6 +12,7 @@ import {
   CODELLDB_LOGPOINT_PORT_COMMIT,
   CODELLDB_LOGPOINT_PORT_VERSION,
   CODELLDB_VALID_FORMAT_SPECIFIERS,
+  CobolAdapterPolicy,
   CppAdapterPolicy,
   RustAdapterPolicy,
   WITHHELD_BREAKPOINT_PREFIX,
@@ -567,6 +568,59 @@ describe('Session expression mode (`expressions` on C++ vs Rust, M1)', () => {
         { supportsNativeExpressions: false, allowsExpressionsOverride: false }
       )
     ).toBeUndefined();
+
+    // COBOL (`P3-1`): `logMessage` is interpolated by the COBOL shim and never withheld,
+    // while `condition` reaches CodeLLDB verbatim and follows the same `expressions` rules as C++.
+    expect(
+      CobolAdapterPolicy.logpoints.validate!('total={WS-TOTAL} bad={result:?}', undefined, undefined, {
+        backendVersion: pinnedVersion,
+        runConfig: {}
+      })
+    ).toBeUndefined();
+    expect(
+      CobolAdapterPolicy.logpoints.validate!(
+        'total={WS-TOTAL}',
+        'x.4294967296 == 1',
+        undefined,
+        preLaunchGate
+      )
+    ).toEqual({
+      status: 'unchecked',
+      note: formatCppPrelaunchDeferredNote(
+        validateCodeLldbCondition('x.4294967296 == 1', 'simple')!,
+        'breakpoint'
+      )
+    });
+    expect(
+      CobolAdapterPolicy.logpoints.validateCondition!('x.4294967296 == 1', undefined, {
+        backendVersion: pinnedVersion,
+        runConfig: {}
+      })
+    ).toMatchObject({ status: 'refused' });
+    expect(
+      CobolAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: 'total={WS-TOTAL} bad={result:?}' },
+        { backendVersion: pinnedVersion, runConfig: {} }
+      )
+    ).toBeUndefined();
+    expect(
+      CobolAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: 'total={WS-TOTAL}', condition: 'x.4294967296 == 1' },
+        { backendVersion: pinnedVersion, runConfig: {} }
+      )
+    ).toContain('Withheld (not sent to CodeLLDB 1.12.3):');
+    expect(
+      CobolAdapterPolicy.logpoints.withholdFromWire!(
+        { condition: 'x.4294967296 == 1' },
+        { backendVersion: pinnedVersion, runConfig: { expressions: 'native' } }
+      )
+    ).toBeUndefined();
+    expect(
+      CobolAdapterPolicy.logpoints.withholdFromWire!(
+        { condition: '/se x.4294967296 == 1' },
+        { backendVersion: pinnedVersion, runConfig: { expressions: 'native' } }
+      )
+    ).toContain('Withheld (not sent to CodeLLDB 1.12.3):');
 
     // Mode-independent panics (invalid `,fmt`, `,[>u32::MAX]`, explicit `/se `) refuse immediately pre-launch!
     expect(CppAdapterPolicy.logpoints.validate!('bad={result,z}', undefined, undefined, preLaunchGate)).toMatchObject({

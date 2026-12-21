@@ -56,6 +56,10 @@ export class BreakpointWireFunnel {
     }
   }
 
+  currentGateSnapshot(): LogpointGateContext {
+    return this.currentGate();
+  }
+
   private currentGate(): LogpointGateContext {
     const gate = this.getGate();
     return {
