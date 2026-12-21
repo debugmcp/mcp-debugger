@@ -599,14 +599,15 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     }
 
     return this.breakpointFunnel.send<T>(command, args, (filteredCommand, filteredArgs) =>
-      this.sendUnfilteredRequest<T>(filteredCommand, filteredArgs, timeoutMs)
+      this.sendUnfilteredRequest<T>(filteredCommand, filteredArgs, timeoutMs, onWrite)
     );
   }
 
   private async sendUnfilteredRequest<T extends DebugProtocol.Response>(
     command: string,
     args?: unknown,
-    timeoutMs: number = 30000
+    timeoutMs: number = 30000,
+    onWrite?: () => void
   ): Promise<T> {
 
     // A disconnect that leaves the program running (a detach) releases it
