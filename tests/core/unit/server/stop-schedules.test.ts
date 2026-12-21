@@ -105,6 +105,33 @@ async function attach() {
   return s.call('attach_to_process', { processId: 4242 });
 }
 
+it.each(['stop first', 'response first'])('continue reports the observed state and the paused answer describes B (%s)', async order => {
+  await s.open();
+  await s.launch();
+  expect(s.events).toEqual(['entry/1']);
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  const request = await sent;
+  if (order === 'stop first') await s.stop('breakpoint', 2);
+  s.dap.send(response(request));
+  const result = JSON.parse(await answer);
+  if (order === 'response first') {
+    expect(result).toEqual({ success: true, message: 'Continued execution', state: 'running' });
+    await s.stop('breakpoint', 2);
+  } else {
+    expect(result).toEqual({
+      success: true, message: 'Continued execution and paused again (breakpoint) at app.mock:22',
+      state: 'paused', lastStop: { reason: 'breakpoint', threadId: 2, timestamp: 0 },
+      snapshot: { frames: [{ name: 'A', file: 'app.mock', line: 22 }], locals: { who: 'A', origin: 'stop 2 ref 221' } },
+      location: { file: 'app.mock', line: 22, column: 1 }
+    });
+  }
+  expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject({
+    state: 'paused', lastStop: { reason: 'breakpoint', threadId: 2 },
+    location: { file: 'app.mock', line: 22 }, snapshot: { frames: [{ line: 22 }] }
+  });
+});
+
 // Required: unchanged. The raw tools/call text is the compatibility fixture.
 it('ordinary entry, breakpoint, two threads, step diff and end', async () => {
   await s.open();

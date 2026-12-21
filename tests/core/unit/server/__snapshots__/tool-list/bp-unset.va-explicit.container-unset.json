@@ -487,7 +487,7 @@
       },
       {
         "name": "continue_execution",
-        "description": "Continue execution. Returns immediately after the adapter acknowledges; does not wait for the next stop. Call wait_for_stop to block until the program stops again or ends — it reports why (lastStop, e.g. \"breakpoint\" vs \"exception\") and where; list_debug_sessions and get_stack_trace show the same without waiting. Use get_output to read the program's stdout/stderr",
+        "description": "Resume execution without waiting for the next stop. If already paused again at acknowledgement, the answer includes lastStop, location, and a snapshot when available. Otherwise, call wait_for_stop to block until the program stops again or ends — it reports why (lastStop, e.g. \"breakpoint\" vs \"exception\") and where; list_debug_sessions and get_stack_trace show the same without waiting. Use get_output to read the program's stdout/stderr",
         "inputSchema": {
           "type": "object",
           "properties": {

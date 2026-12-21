@@ -1002,7 +1002,7 @@ Continues execution until the next breakpoint or program end.
 }
 ```
 
-`continue_execution` returns as soon as the adapter acknowledges the resume; it does not wait for the next stop. `state` is the session state at that moment — normally `"running"`, and `"paused"` when a breakpoint fired before the acknowledgement arrived. Call [`wait_for_stop`](#wait_for_stop) to block until the program stops again or ends.
+`continue_execution` acknowledges the resume without waiting for the next stop. If execution has already paused again, the answer includes `state: "paused"`, `lastStop`, `location`, and, when available, `context` and `snapshot`. If the location cannot be confirmed while still paused, the tool reports an error. Call [`wait_for_stop`](#wait_for_stop) to inspect that stop or to wait when the answer says `running`.
 
 **Error Response:**
 ```json

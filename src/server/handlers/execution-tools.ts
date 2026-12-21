@@ -3,7 +3,7 @@
  * keyed by toolName), continue_execution, wait_for_stop, pause_execution,
  * list_threads.
  */
-import { isTerminalSessionState } from '@debugmcp/shared';
+import { isTerminalSessionState, SessionState } from '@debugmcp/shared';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import type { DebugResult, StepResultData } from '../../session/session-manager-core.js';
 import { requireSessionId } from '../tool-validation.js';
@@ -107,9 +107,41 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
     if (!continueResult.success) {
       return failureResult(continueResult.error ?? 'Failed to continue execution', { state: continueResult.state });
     }
-    // state is usually "running", but honestly reports "paused" when a
-    // breakpoint fired before the continue acknowledgement resolved.
-    return jsonResult({ success: true, message: 'Continued execution', state: continueResult.state });
+    const acknowledged = (state: DebugResult['state']) =>
+      jsonResult({ success: true, message: 'Continued execution', state });
+    if (continueResult.state !== SessionState.PAUSED) {
+      return acknowledged(continueResult.state);
+    }
+
+    // A paused root is selected synchronously by waitForStop. Never start a
+    // wait for a future stop if another caller has already resumed it.
+    const session = ctx.sessionManager.getSession(args.sessionId);
+    if (session?.state !== SessionState.PAUSED) {
+      return acknowledged(session?.state ?? SessionState.STOPPED);
+    }
+    const stop = session.lastStop;
+    let response: Record<string, unknown> | undefined;
+    try {
+      const landing = await ctx.waitForStop(args.sessionId);
+      const data = landing.data;
+      if (landing.success && landing.state === SessionState.PAUSED && data?.location) {
+        const message = data.message?.replace(/^Paused\b/, 'Continued execution and paused again')
+          ?? 'Continued execution and paused again';
+        const paused = { success: true, state: landing.state, message, lastStop: data.lastStop };
+        await hoistStopLanding(ctx, paused, data, args.sessionId, 'continue_execution result');
+        response = paused;
+      }
+    } catch (error) {
+      ctx.logger.debug('Could not read the stop after continue', { error });
+    }
+    const current = ctx.sessionManager.getSession(args.sessionId);
+    if (current?.state !== SessionState.PAUSED) {
+      return acknowledged(current?.state ?? SessionState.STOPPED);
+    }
+    if (current !== session || current.lastStop !== stop || !response) {
+      return failureResult('Execution continued, but the stop location could not be confirmed. Call wait_for_stop to inspect the session.');
+    }
+    return jsonResult(response);
   } catch (error) {
     // Same contract as the step tools: typed session errors and other
     // expected Errors report as {success: false}; non-Errors escape.

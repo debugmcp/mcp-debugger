@@ -241,8 +241,9 @@ before it is checked.)
    ```
    Continue execution, then show me the program's output
    ```
-   `continue_execution` returns as soon as the adapter acknowledges it; it does not wait for the
-   next stop. `get_output` returns the debuggee's captured stdout/stderr along with a `nextSince`
+   `continue_execution` resumes without waiting for the next stop. If already paused again,
+   the answer shows where. Otherwise, use `wait_for_stop` to wait for the next stop or exit.
+   `get_output` returns the debuggee's captured stdout/stderr along with a `nextSince`
    cursor you can pass back to read only what is new.
 
 8. **Clean up** (`close_debug_session`)
