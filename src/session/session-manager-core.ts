@@ -2247,9 +2247,10 @@ export abstract class SessionManagerCore extends EventEmitter {
       return { isFirstStop, isAttachSession, stopOnEntry };
     };
 
-    // A source lookup can outlive the stop it describes. A newer stopped or
-    // continued event invalidates it even within the same proxy generation.
-    let stopEventEpoch = 0;
+    // Compare holds by identity so even a new stop on the same thread
+    // supersedes an outstanding source lookup.
+    type SourceLineHold = { threadId: number | undefined };
+    let heldStop: SourceLineHold | undefined;
 
     // The stop, named and recorded. Runs in the stopped handler's own call
     // stack — or, for a stop whose reason depends on the source line under its
@@ -2259,9 +2260,9 @@ export abstract class SessionManagerCore extends EventEmitter {
       rawReason: string,
       body: DebugProtocol.StoppedEvent['body'] | undefined,
       topFrameLine: StopTopFrameLine | undefined,
-      heldEpoch?: number
+      hold?: SourceLineHold
     ): void => {
-      if (heldEpoch !== undefined && (heldEpoch !== stopEventEpoch || session.proxyGeneration !== generation || isTerminalSessionState(session.state))) {
+      if (hold && (hold !== heldStop || session.proxyGeneration !== generation || isTerminalSessionState(session.state))) {
         // The session resumed, stopped again, ended or was relaunched while
         // the line was read. Never revive or resume an obsolete stop.
         this.logger.info(
@@ -2269,6 +2270,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         );
         return;
       }
+      heldStop = undefined;
       // A stop that names breakpoint ids proves those breakpoints are bound,
       // whatever the adapter reported (or never reported) about them (issue
       // #673: js-debug launch verifies a source-mapped request under its
@@ -2558,7 +2560,7 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Named function for stopped event
     const handleStopped = (threadId: number | undefined, rawReason: string, body?: DebugProtocol.StoppedEvent['body']) => {
-      const eventEpoch = ++stopEventEpoch;
+      heldStop = undefined;
       // A policy may need the source line under the stop's top frame before
       // it can name the stop (issue #1097: js-debug's leaked module-entry break
       // and a `debugger;` statement arrive with one body). The hold never
@@ -2569,9 +2571,11 @@ export abstract class SessionManagerCore extends EventEmitter {
       // policy keeps the answer it always gave.
       if (this.stopNeedsSourceLine(session, rawReason, body, readStopModeFacts())) {
         this.logger.debug(`[SessionManager ${sessionId}] Holding stop (reason='${rawReason}') until its source line is read`);
+        const hold = { threadId };
+        heldStop = hold;
         this.readTopFrameLine(sessionId, proxyManager, threadId)
           .catch(() => undefined)
-          .then((topFrameLine) => settleStop(threadId, rawReason, body, topFrameLine, eventEpoch))
+          .then((topFrameLine) => settleStop(threadId, rawReason, body, topFrameLine, hold))
           .catch((err) => this.logger.error(`[SessionManager ${sessionId}] Error settling a held stop:`, err));
         return;
       }
@@ -2581,8 +2585,14 @@ export abstract class SessionManagerCore extends EventEmitter {
     handlers.set('stopped', handleStopped);
 
     // Named function for continued event
-    const handleContinued = () => {
-      stopEventEpoch += 1;
+    const handleContinued = (body?: DebugProtocol.ContinuedEvent['body']) => {
+      // Match the worker's replay rule. Omitted scope can resume every thread.
+      const resumesOtherThread = body?.allThreadsContinued === false &&
+        typeof body.threadId === 'number' && typeof heldStop?.threadId === 'number' &&
+        body.threadId !== heldStop.threadId;
+      if (!resumesOtherThread) {
+        heldStop = undefined;
+      }
       this.logger.debug(`[SessionManager] 'continued' event handler called for session ${sessionId}`);
       this.logger.info(`[ProxyManager ${sessionId}] Continued event`);
       
