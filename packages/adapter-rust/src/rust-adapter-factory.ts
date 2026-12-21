@@ -59,6 +59,18 @@ export class RustAdapterFactory implements IAdapterFactory {
   }
   
   /**
+   * Read the resolved CodeLLDB engine version from `version.json` / VSIX
+   * `package.json` without spawning `cargo` or any other subprocess (issue #1358).
+   */
+  async resolveEngineVersion(): Promise<string | null | undefined> {
+    const resolved = await resolveCodeLLDBExecutableWithSource();
+    if (!resolved) {
+      return undefined;
+    }
+    return await getCodeLLDBVersion();
+  }
+
+  /**
    * Validate that the factory can create adapters in current environment
    */
   async validate(): Promise<FactoryValidationResult> {

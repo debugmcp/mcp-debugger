@@ -195,6 +195,7 @@ export function createMockSessionManager(mockAdapterRegistry: IAdapterRegistry) 
     getScopes: vi.fn(),
     evaluateExpression: vi.fn(),
     getSessionPolicy: vi.fn().mockReturnValue({}),
+    activeRunGate: vi.fn<SessionManager['activeRunGate']>(() => undefined),
     pause: vi.fn(),
     listThreads: vi.fn(),
     waitForStop: vi.fn(),

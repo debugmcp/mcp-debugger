@@ -370,6 +370,8 @@ export class BreakpointController {
             // adapter's.
             if (typeof bpInfo.id === 'number') {
               record.adapterId = bpInfo.id;
+            } else if (!record.verified) {
+              record.adapterId = undefined;
             }
             // Where it bound: a different file is reported as
             // boundFile/boundLine, a same-file move lands in `line`.
@@ -947,7 +949,8 @@ export class BreakpointController {
           }
           record.verified = bpInfo.verified;
           record.verifiedBy = record.verified ? 'adapter' : undefined;
-          record.adapterId = bpInfo.id ?? record.adapterId;
+          record.adapterId =
+            typeof bpInfo.id === 'number' ? bpInfo.id : record.verified ? record.adapterId : undefined;
           setAdapterMessage(record, bpInfo.message, record.verified);
           if (record.verified) {
             if (typeof bpInfo.line === 'number') {

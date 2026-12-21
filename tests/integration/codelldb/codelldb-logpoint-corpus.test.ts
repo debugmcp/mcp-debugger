@@ -1,0 +1,1862 @@
+/**
+ * Differential guarantee test for the CodeLLDB 1.12.3 logpoint and condition
+ * refusal guard against the real vendored CodeLLDB binary (issue #1358).
+ *
+ * Every entry in the corpora below is checked by the guard AND sent RAW over
+ * DAP (`setBreakpoints` / `setFunctionBreakpoints`) to the vendored CodeLLDB
+ * 1.12.3 adapter (bypassing mcp-debugger's refusal gate):
+ *   - Guard ACCEPTS => CodeLLDB must not stop on the logpoint line, must pause
+ *     at the subsequent pausing breakpoint, must answer `threads`, `stackTrace`,
+ *     `scopes`, AND `variables` (proving the session remains usable), emit the
+ *     expected formatted logpoint text when specified, and exit 0.
+ *   - Guard REFUSES (hit-time logpoint panic) => `setBreakpoints` (both verified),
+ *     `configurationDone`, and `launch` must succeed, and hitting the logpoint
+ *     must abort the CodeLLDB process on its own (without harness kill) with the
+ *     measured platform exit status (`0xC0000409` on Windows, `255` on Linux;
+ *     nonzero self-exit or signal on macOS where the status is unmeasured) and
+ *     `panicked at ... breakpoints.rs:763` or `expressions/mod.rs:30` on stderr.
+ *   - Guard REFUSES (set-time condition `.N` u32 overflow) => writing the raw
+ *     `setBreakpoints` / `setFunctionBreakpoints` request after `initialized`
+ *     must panic CodeLLDB's main thread at `expressions/mod.rs:30` on stderr
+ *     without answering the request.
+ */
+import { beforeAll, describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import type { DebugProtocol } from '@vscode/debugprotocol';
+import {
+  CobolAdapterPolicy,
+  DapFrameDecoder,
+  encodeDapMessage,
+  privateStatePath,
+  resolveCommand,
+  validateCodeLldbCondition,
+  validateCodeLldbLogpoint,
+  type CodeLldbExpressionType
+} from '@debugmcp/shared';
+import {
+  buildCodeLLDBArgs,
+  configurePythonEnvironment,
+  prepareCodelldbExecutablePath,
+  resolveCodeLLDBExecutableWithSource
+} from '@debugmcp/codelldb-common';
+import {
+  COBOL_PRIVATE_KEY,
+  GnuCobolBuilder,
+  SHIM_ENTRY_BASENAME,
+  buildShimArgs,
+  cobcEnvironment,
+  findCobc
+} from '@debugmcp/adapter-cobol';
+import { cobolSourcePath } from '../../e2e/cobol-example-utils.js';
+import { hasCppToolchain, prepareCppExample } from '../../e2e/cpp-example-utils.js';
+import { hasRust } from '../../e2e/language-matrix-utils.js';
+import { prepareRustExample } from '../../e2e/rust-example-utils.js';
+
+export interface CorpusEntry {
+  label: string;
+  logMessage: string;
+  condition?: string;
+  expressions?: CodeLldbExpressionType;
+  logpointLine?: number;
+  pauseLine?: number;
+  expectedGuard: 'accepts' | 'refuses';
+  panicStage?: 'hit' | 'set';
+  expectOutputContains?: string;
+}
+
+export interface ConditionCorpusEntry {
+  label: string;
+  kind: 'line' | 'function';
+  condition: string;
+  expressions?: CodeLldbExpressionType;
+  expectedGuard: 'accepts' | 'refuses';
+}
+
+/**
+ * Shared 50-message corpus exercised on both Rust (`examples/rust/hello_world/src/main.rs`,
+ * `result = 15` at line 19, pause at line 23) and C++
+ * (`examples/cpp/hello_world.cpp`, `result = 40` at line 10, pause at line 18).
+ */
+export const CODELLDB_LOGPOINT_CORPUS: readonly CorpusEntry[] = [
+  // --- Accepted shapes (CodeLLDB 1.12.3 survives) ---
+  { label: 'plain text', logMessage: 'LP plain text', expectedGuard: 'accepts', expectOutputContains: 'LP plain text' },
+  { label: 'ordinary {x}', logMessage: 'result={result}', expectedGuard: 'accepts' },
+  { label: 'comma hex format {x,x}', logMessage: 'hex={result,x}', expectedGuard: 'accepts' },
+  { label: 'multiple comma formats {x,d} {x,b}', logMessage: 'dec={result,d} bin={result,b}', expectedGuard: 'accepts' },
+  { label: 'array format {&x,[1]}', logMessage: 'arr={&result,[1]}', expectedGuard: 'accepts', expectOutputContains: 'arr={' },
+  { label: 'leading-zero array format {&x,[09]}', logMessage: 'arr09={&result,[09]}', expectedGuard: 'accepts' },
+  { label: 'tuple index <= u32::MAX {result.0}', logMessage: 'tup0={result.0}', expectedGuard: 'accepts' },
+  { label: 'trailing comma {x,}', logMessage: 'trailing={result,}', expectedGuard: 'accepts' },
+  { label: 'Simple arithmetic', logMessage: 'math={result + 2 * 3}', expectedGuard: 'accepts' },
+  { label: 'Simple boolean/comparison', logMessage: 'ok={!false && result >= 10}', expectedGuard: 'accepts', expectOutputContains: 'ok=true' },
+  { label: 'parenthesized compound expr', logMessage: 'parens={(result + 1) * 2}', expectedGuard: 'accepts' },
+  { label: 'C-style cast {(int) x}', logMessage: 'cast={(int) result}', expectedGuard: 'accepts' },
+  { label: '$ident and ${native} nested braces', logMessage: 'd={$result} n={${result + 1}}', expectedGuard: 'accepts' },
+  { label: 'balanced braces in string {"a{b}c"}', logMessage: 'str={"a{b}c"}', expectedGuard: 'accepts' },
+  { label: 'raw string {r"a\\b"}', logMessage: 'raw={r"a\\b"}', expectedGuard: 'accepts' },
+  { label: 'raw string {r"\\"} (Python compile error, survives)', logMessage: 'rawq={r"\\"}', expectedGuard: 'accepts' },
+  { label: 'unterminated {', logMessage: 'unterminated {result', expectedGuard: 'accepts', expectOutputContains: 'unterminated result' },
+  { label: 'nested unclosed {', logMessage: 'nested {result + {result}', expectedGuard: 'accepts', expectOutputContains: 'nested result + {result}' },
+  { label: 'stray } before valid {x}', logMessage: 'stray } ok={result}', expectedGuard: 'accepts' },
+  { label: 'unknown identifier (runtime eval error, survives)', logMessage: 'missing={no_such_symbol_1358}', expectedGuard: 'accepts' },
+  { label: 'binary < with template rhs {foo<bar<1 + 2>}', logMessage: 'lt={foo<bar<1 + 2>}', expectedGuard: 'accepts' },
+  { label: '/nat expression', logMessage: 'nat={/nat result + 1}', expectedGuard: 'accepts' },
+  { label: '/nat invalid syntax (LLDB eval error, survives)', logMessage: 'naterr={/nat ???}', expectedGuard: 'accepts' },
+  { label: '/py expression', logMessage: 'py={/py $result + 1}', expectedGuard: 'accepts' },
+  { label: '/py dict with nested braces', logMessage: 'pydict={/py {"k": 1}}', expectedGuard: 'accepts' },
+  { label: '/py syntax error (Python compile error, survives)', logMessage: 'pyerr={/py 1 +}', expectedGuard: 'accepts' },
+  { label: '/se explicit Simple prefix', logMessage: 'se={/se result + 1}', expectedGuard: 'accepts' },
+  { label: 'deep 600 nested parens around literal (m1)', logMessage: `deep={${'('.repeat(600)}1${')'.repeat(600)}}`, expectedGuard: 'accepts' },
+  { label: 'deep 600 nested result[...0...] (m1)', logMessage: `deepidx={${'result['.repeat(600)}0${']'.repeat(600)}}`, expectedGuard: 'accepts' },
+
+  // --- Refused shapes (CodeLLDB 1.12.3 panics and aborts) ---
+  { label: 'Rust Debug {result:?}', logMessage: 'result={result:?}', expectedGuard: 'refuses' },
+  { label: 'Rust/printf alt hex {result:#x}', logMessage: 'hex={result:#x}', expectedGuard: 'refuses' },
+  { label: 'printf float {result:.2f}', logMessage: 'float={result:.2f}', expectedGuard: 'refuses' },
+  { label: 'escaped/doubled braces {{result}}', logMessage: 'escaped={{result}}', expectedGuard: 'refuses' },
+  { label: 'empty braces {}', logMessage: 'empty={}', expectedGuard: 'refuses' },
+  { label: 'whitespace braces {   }', logMessage: 'blank={   }', expectedGuard: 'refuses' },
+  { label: 'unknown comma format {result,z}', logMessage: 'badfmt={result,z}', expectedGuard: 'refuses' },
+  { label: '/nat with unknown comma format', logMessage: 'natbad={/nat result,Z}', expectedGuard: 'refuses' },
+  { label: '/py with unknown comma format', logMessage: 'pybad={/py $result,z}', expectedGuard: 'refuses' },
+  { label: 'u32 overflow in format array [4294967296]', logMessage: 'ovfarr={&result,[4294967296]}', expectedGuard: 'refuses' },
+  { label: 'u32 overflow in postfix tuple .4294967296', logMessage: 'ovftup={result.4294967296}', expectedGuard: 'refuses' },
+  { label: 'function call in Simple {foo(result)}', logMessage: 'call={foo(result)}', expectedGuard: 'refuses' },
+  { label: 'C ternary in Simple {result ? 1 : 0}', logMessage: 'tern={result ? 1 : 0}', expectedGuard: 'refuses' },
+  { label: 'incomplete binary op {result +}', logMessage: 'inc={result +}', expectedGuard: 'refuses' },
+  { label: '} inside string splitting field {"a}b"}', logMessage: 'split={"a}b"}', expectedGuard: 'refuses' },
+  { label: 'nom greedy cast bug {(result)}', logMessage: 'gcast={(result)}', expectedGuard: 'refuses' },
+  { label: 'deep 600 parens around ident {(result)}', logMessage: `deepcast={${'('.repeat(600)}result${')'.repeat(600)}}`, expectedGuard: 'refuses' },
+  { label: 'nom greedy index bug {result[1 + result]}', logMessage: 'gidx={result[1 + result]}', expectedGuard: 'refuses' },
+  { label: 'nom is_not empty raw string {r""}', logMessage: 'eraw={r""}', expectedGuard: 'refuses' },
+  { label: 'nom is_not empty ${}', logMessage: 'edollar={${}}', expectedGuard: 'refuses' },
+  { label: 'nom greedy template_params {result < 3 && result > 4}', logMessage: 'gtmpl={result < 3 && result > 4}', expectedGuard: 'refuses' },
+  { label: 'leading space before /nat { /nat result}', logMessage: 'leadnat={ /nat result}', expectedGuard: 'refuses' },
+  { label: 'bare prefix {not}', logMessage: 'bnot={not}', expectedGuard: 'refuses' },
+  { label: 'newline in Simple {result\\n+ 1}', logMessage: 'nl={result\n+ 1}', expectedGuard: 'refuses' },
+  {
+    label: 'logpoint with u32-overflowing .N condition (M2)',
+    logMessage: 'result={result}',
+    condition: 'result.4294967296 == 1',
+    expectedGuard: 'refuses',
+    panicStage: 'set'
+  }
+];
+
+/**
+ * C++-specific rows covering `expressions: 'native' | 'python'` (M1) and every
+ * documented/suggested C++ logpoint example (`docs/cpp/README.md`, `skills/debugging/references/cpp.md`, M4).
+ */
+export const CPP_EXTRA_CORPUS: readonly CorpusEntry[] = [
+  {
+    label: 'C++ expressions=native accepts {result:?}',
+    logMessage: 'r={result:?}',
+    expressions: 'native',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'r={Error:'
+  },
+  {
+    label: 'C++ expressions=native accepts function call {compute_answer(1, 2)}',
+    logMessage: 'fn={compute_answer(1, 2)}',
+    expressions: 'native',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'fn=4'
+  },
+  {
+    label: 'C++ expressions=native still refuses unknown comma format {result,z}',
+    logMessage: 'bad={result,z}',
+    expressions: 'native',
+    expectedGuard: 'refuses'
+  },
+  {
+    label: 'C++ expressions=native still refuses explicit {/se result:?}',
+    logMessage: 'se={/se result:?}',
+    expressions: 'native',
+    expectedGuard: 'refuses'
+  },
+  {
+    label: 'C++ expressions=python accepts {result:?}',
+    logMessage: 'r={result:?}',
+    expressions: 'python',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'r={Error:'
+  },
+  {
+    label: 'C++ expressions=python accepts Python call {len([1, 2, 3])}',
+    logMessage: 'pylen={len([1, 2, 3])}',
+    expressions: 'python',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'pylen=3'
+  },
+  {
+    label: 'C++ expressions=python still refuses explicit {/se result:?}',
+    logMessage: 'se={/se result:?}',
+    expressions: 'python',
+    expectedGuard: 'refuses'
+  },
+  // Documented C++ examples at line 18 (pause at line 20, `count = 10`, `values = {1, 2, 3}`)
+  {
+    label: 'C++ docs example count={count} hex={count,x}',
+    logMessage: 'count={count} hex={count,x}',
+    logpointLine: 18,
+    pauseLine: 20,
+    expectedGuard: 'accepts',
+    expectOutputContains: 'count=10 hex=0x0000000a'
+  },
+  {
+    label: 'C++ docs & refusal suggestion {/nat values.size()}',
+    logMessage: 'size={/nat values.size()}',
+    logpointLine: 18,
+    pauseLine: 20,
+    expectedGuard: 'accepts',
+    expectOutputContains: 'size=3'
+  },
+  {
+    label: 'C++ Simple vector indexing {values[0]}',
+    logMessage: 'first={values[0]}',
+    logpointLine: 18,
+    pauseLine: 20,
+    expectedGuard: 'accepts',
+    expectOutputContains: 'first=1'
+  },
+  {
+    label: 'C++ refusal suggestion {/nat result}',
+    logMessage: 'natres={/nat result}',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'natres=40'
+  },
+  {
+    label: 'C++ refusal suggestion {/nat (result)}',
+    logMessage: 'natparen={/nat (result)}',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'natparen=40'
+  },
+  {
+    label: 'C++ float comma format suggestion {/nat 1.75,f}',
+    logMessage: 'floatf={/nat 1.75,f}',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'floatf=1.75'
+  }
+];
+
+/**
+ * Rust-specific rows covering every documented and suggested Rust logpoint
+ * example (`docs/rust-debugging.md`, `skills/debugging/references/rust.md`, M4)
+ * at line 30 (`if is_awesome`, where `result = 15`, `version = 1.75`,
+ * `numbers = vec![1..=6]` are all in scope), pause at line 35.
+ */
+export const RUST_EXTRA_CORPUS: readonly CorpusEntry[] = [
+  {
+    label: 'Rust docs example result={result} hex={result,x}',
+    logMessage: 'result={result} hex={result,x}',
+    logpointLine: 30,
+    pauseLine: 35,
+    expectedGuard: 'accepts',
+    expectOutputContains: 'result=15 hex=0x0000000f'
+  },
+  {
+    label: 'Rust docs & refusal suggestion vec={numbers} first={numbers[0]}',
+    logMessage: 'vec={numbers} first={numbers[0]}',
+    logpointLine: 30,
+    pauseLine: 35,
+    expectedGuard: 'accepts',
+    expectOutputContains: 'first=1'
+  },
+  {
+    label: 'Rust float format suggestion ver={version,f}',
+    logMessage: 'ver={version,f}',
+    logpointLine: 30,
+    pauseLine: 35,
+    expectedGuard: 'accepts',
+    expectOutputContains: 'ver=1.75'
+  }
+];
+
+/**
+ * Standalone `condition` corpus (no `logMessage`) on plain line breakpoints
+ * and function breakpoints (M2).
+ */
+export const CODELLDB_CONDITION_CORPUS: readonly ConditionCorpusEntry[] = [
+  { label: 'plain line bp valid condition', kind: 'line', condition: 'result == 99999', expectedGuard: 'accepts' },
+  { label: 'plain line bp tuple index <= u32::MAX result.0 == 1', kind: 'line', condition: 'result.0 == 1', expectedGuard: 'accepts' },
+  { label: 'plain line bp syntax-error condition result:?', kind: 'line', condition: 'result:?', expectedGuard: 'accepts' },
+  { label: 'plain line bp float literal 1.4294967296 == 1', kind: 'line', condition: '1.4294967296 == 1', expectedGuard: 'accepts' },
+  { label: 'plain line bp syntax error before .N (foo() + result.4294967296)', kind: 'line', condition: 'foo() + result.4294967296', expectedGuard: 'accepts' },
+  { label: 'plain line bp comma array [4294967296] (prepare has no format parser)', kind: 'line', condition: 'result,[4294967296]', expectedGuard: 'accepts' },
+  { label: 'plain line bp trimmed /nat condition', kind: 'line', condition: '  /nat result.4294967296 == 1  ', expectedGuard: 'accepts' },
+  { label: 'plain line bp .4294967296 u32 overflow', kind: 'line', condition: 'result.4294967296 == 1', expectedGuard: 'refuses' },
+  { label: 'plain line bp .4294967296 before trailing error', kind: 'line', condition: 'result.4294967296 + ???', expectedGuard: 'refuses' },
+  { label: 'function bp valid condition', kind: 'function', condition: '1 == 0', expectedGuard: 'accepts' },
+  { label: 'function bp .4294967296 u32 overflow', kind: 'function', condition: 'result.4294967296 == 1', expectedGuard: 'refuses' }
+];
+
+export interface CobolCorpusEntry {
+  label: string;
+  mode: 'logpoint' | 'line-condition' | 'function-condition';
+  logMessage?: string;
+  condition?: string;
+  functionName?: string;
+  expressions?: CodeLldbExpressionType;
+  logpointLine?: number;
+  pauseLine?: number;
+  expectedPolicy: 'accepts' | 'withholds';
+  expectOutputContains?: string;
+}
+
+/**
+ * COBOL differential corpus exercised against the real bundled `cobol-shim.js`
+ * + vendored CodeLLDB 1.12.3 + GnuCOBOL-compiled `examples/cobol/hello.cob`
+ * (`P3-1`): `logMessage`s never reach CodeLLDB (the shim interpolates them),
+ * whereas `condition`s on line breakpoints, conditional logpoints, COBOL
+ * paragraph function breakpoints, and C-symbol function breakpoints all reach
+ * CodeLLDB verbatim (trimmed) under the run's `expressions` mode.
+ */
+export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
+  {
+    label: 'COBOL control condition WS-IDX == 0 on hello.cob:37 pauses and keeps session usable',
+    mode: 'line-condition',
+    condition: 'WS-IDX == 0',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'accepts'
+  },
+  {
+    label: 'COBOL false condition 1 == 0 on hello.cob:37 runs past 37 to pause at 48',
+    mode: 'line-condition',
+    condition: '1 == 0',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'accepts'
+  },
+  {
+    label: 'COBOL logpoint total={WS-TOTAL} rustStyle={result:?} logs in shim without touching CodeLLDB',
+    mode: 'logpoint',
+    logMessage: 'LP-CORPUS total={WS-TOTAL} rustStyle={result:?}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'accepts',
+    expectOutputContains: 'LP-CORPUS total=1500.00'
+  },
+  {
+    label: 'COBOL line breakpoint condition x.4294967296 == 1 on hello.cob:37 (P3-1 repro)',
+    mode: 'line-condition',
+    condition: 'x.4294967296 == 1',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL conditional logpoint with x.4294967296 == 1 on hello.cob:46',
+    mode: 'logpoint',
+    logMessage: 'total={WS-TOTAL}',
+    condition: 'x.4294967296 == 1',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL paragraph function breakpoint 2000-COMPUTE with x.4294967296 == 1',
+    mode: 'function-condition',
+    functionName: '2000-COMPUTE',
+    condition: 'x.4294967296 == 1',
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL C-symbol function breakpoint cob_init with x.4294967296 == 1',
+    mode: 'function-condition',
+    functionName: 'cob_init',
+    condition: 'x.4294967296 == 1',
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL expressions=native accepts x.4294967296 == 1 on hello.cob:37',
+    mode: 'line-condition',
+    condition: 'x.4294967296 == 1',
+    expressions: 'native',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'accepts'
+  },
+  {
+    label: 'COBOL expressions=native still withholds explicit /se x.4294967296 == 1',
+    mode: 'line-condition',
+    condition: '/se x.4294967296 == 1',
+    expressions: 'native',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  }
+];
+
+interface RawProbeTarget {
+  language: 'rust' | 'cpp' | 'cobol';
+  sourcePath: string;
+  binaryPath: string;
+  logpointLine: number;
+  pauseLine: number;
+  functionName: string;
+  cobolShim?: {
+    shimPath: string;
+    manifestDir: string;
+    extraEnv: Record<string, string>;
+  };
+}
+
+export interface RawProbeOutcome {
+  setRequestWritten: boolean;
+  setResponseReceived: boolean;
+  breakpointsVerified: boolean;
+  debuggeeLaunched: boolean;
+  stopsAtLogpoint: number;
+  reachedPause: boolean;
+  sessionUsable: boolean;
+  killedByHarness: boolean;
+  exitCode: number | null;
+  adapterExitCode: number | null;
+  adapterSignal: NodeJS.Signals | null;
+  logpointOutput: string[];
+  stderrText: string;
+  stderrSummary: string;
+}
+
+const WINDOWS_FASTFAIL_UNSIGNED = 0xc0000409;
+const WINDOWS_FASTFAIL_SIGNED = -1073740791;
+/**
+ * Measured twice on Linux against vendored CodeLLDB 1.12.3 (Ubuntu CI and a
+ * separate container reproduction of the released linux-x64 binary): after
+ * printing `panicked at src/codelldb/src/debug_session/breakpoints.rs:763` and
+ * `panic in a function that cannot unwind`, CodeLLDB/liblldb exits with status
+ * 255 (`signal: null`).
+ */
+const LINUX_PANIC_EXIT_CODE = 255;
+const HIT_PANIC_STDERR_PATTERN =
+  /panicked at .*(?:breakpoints\.rs:763|expressions[\\/]mod\.rs:30)/;
+const SET_PANIC_STDERR_PATTERN =
+  /panicked at .*expressions[\\/]mod\.rs:30/;
+
+export interface HitProbeExitEvidence {
+  killedByHarness: boolean;
+  adapterExitCode: number | null;
+  adapterSignal: NodeJS.Signals | null;
+  stderrText: string;
+}
+
+/**
+ * Pure platform classifier for whether a raw hit-time logpoint probe ended in
+ * a genuine CodeLLDB 1.12.3 panic-abort:
+ * - Every platform requires self-exit (`!killedByHarness`) AND the panic site
+ *   (`breakpoints.rs:763` or `expressions/mod.rs:30`) on stderr.
+ * - Windows status `0xC0000409` (`-1073740791`) is measured.
+ * - Linux status `255` (`signal: null`) is measured.
+ * - macOS (`darwin`) and other POSIX targets: the exit status of the
+ *   non-unwinding panic is not measured there, so any self-exit with a nonzero
+ *   status or a signal, plus the panic site on stderr, counts as an abort.
+ */
+export function evaluateHitProbeAbort(
+  evidence: HitProbeExitEvidence,
+  platform: NodeJS.Platform = process.platform
+): { aborted: true } | { aborted: false; reason: string } {
+  if (evidence.killedByHarness) {
+    return {
+      aborted: false,
+      reason: 'adapter survived until harness kill instead of aborting'
+    };
+  }
+
+  if (platform === 'win32') {
+    const winMatch =
+      evidence.adapterExitCode === WINDOWS_FASTFAIL_UNSIGNED ||
+      evidence.adapterExitCode === WINDOWS_FASTFAIL_SIGNED;
+    if (!winMatch) {
+      return {
+        aborted: false,
+        reason: `expected Windows 0xC0000409 fast-fail exit code, got code=${evidence.adapterExitCode} signal=${evidence.adapterSignal}`
+      };
+    }
+  } else if (platform === 'linux') {
+    if (evidence.adapterExitCode !== LINUX_PANIC_EXIT_CODE) {
+      return {
+        aborted: false,
+        reason: `expected measured Linux exit code 255, got code=${evidence.adapterExitCode} signal=${evidence.adapterSignal}`
+      };
+    }
+  } else {
+    // macOS (`darwin`) exit status on the non-unwinding CodeLLDB panic is unmeasured:
+    // accept self-exit with any nonzero status or termination signal (paired with the
+    // mandatory panic-site check on stderr below).
+    const exitedAbnormally =
+      (typeof evidence.adapterExitCode === 'number' && evidence.adapterExitCode !== 0) ||
+      evidence.adapterSignal !== null;
+    if (!exitedAbnormally) {
+      return {
+        aborted: false,
+        reason: `expected nonzero self-exit status or signal on ${platform} (status unmeasured), got code=${evidence.adapterExitCode} signal=${evidence.adapterSignal}`
+      };
+    }
+  }
+
+  if (!HIT_PANIC_STDERR_PATTERN.test(evidence.stderrText)) {
+    return {
+      aborted: false,
+      reason: `expected CodeLLDB panic site on stderr, got ${JSON.stringify(evidence.stderrText)}`
+    };
+  }
+
+  return { aborted: true };
+}
+
+/**
+ * Strict abort assertion for refused hit-time logpoints (M3):
+ * fails if the message was never sent/verified/launched, if the harness had to
+ * kill the adapter, if the adapter exited cleanly, or if the platform abort
+ * exit status/signal and panic site on stderr are missing.
+ */
+export function assertRefusedHitProbeAborted(
+  outcome: RawProbeOutcome,
+  label: string,
+  platform: NodeJS.Platform = process.platform
+): void {
+  expect(outcome.setRequestWritten, `${label}: setBreakpoints was never sent`).toBe(true);
+  expect(outcome.breakpointsVerified, `${label}: logpoint and pause breakpoint must both bind before hit`).toBe(true);
+  expect(outcome.debuggeeLaunched, `${label}: configurationDone/launch must succeed before hit`).toBe(true);
+  expect(outcome.reachedPause, `${label}: adapter survived hitting refused logpoint (guard is too wide!)`).toBe(false);
+
+  const verdict = evaluateHitProbeAbort(outcome, platform);
+  if (!verdict.aborted) {
+    throw new Error(`${label}: ${verdict.reason}`);
+  }
+}
+
+/**
+ * Strict panic assertion for refused set-time breakpoint conditions (M2, M3):
+ * `init_bp_actions` panics on CodeLLDB's Rust session thread at `expressions/mod.rs:30`
+ * before answering `setBreakpoints` / `setFunctionBreakpoints` (leaving the process
+ * wedged for harness teardown on Windows or exiting nonzero if panic=abort/unwound).
+ * Platform-independent: requires the request to have been sent, no DAP response,
+ * no clean exit 0, and `expressions/mod.rs:30` on stderr.
+ */
+export function assertRefusedSetTimeConditionPanicked(
+  outcome: RawProbeOutcome,
+  label: string
+): void {
+  expect(outcome.setRequestWritten, `${label}: setBreakpoints/setFunctionBreakpoints was never sent`).toBe(true);
+  expect(outcome.setResponseReceived, `${label}: set request answered cleanly instead of panicking (guard is too wide!)`).toBe(false);
+  expect(outcome.adapterExitCode, `${label}: adapter exited cleanly with status 0 instead of panicking`).not.toBe(0);
+  expect(
+    outcome.stderrText,
+    `${label}: expected expressions/mod.rs:30 panic on stderr, got ${JSON.stringify(outcome.stderrText)}`
+  ).toMatch(SET_PANIC_STDERR_PATTERN);
+}
+
+/**
+ * Strict survival + session-usability assertion for accepted rows (M3):
+ * the logpoint line must not pause execution, the subsequent pause breakpoint
+ * must hit, `threads` + `stackTrace` + `scopes` + `variables` must all succeed
+ * while paused, any expected logpoint output must appear, and the debuggee
+ * must finish with exit code 0.
+ */
+export function assertAcceptedProbeSurvived(
+  outcome: RawProbeOutcome,
+  label: string,
+  options?: { isLogpoint?: boolean; expectOutputContains?: string }
+): void {
+  expect(outcome.setRequestWritten, `${label}: breakpoint request not sent`).toBe(true);
+  expect(outcome.setResponseReceived, `${label}: breakpoint request not answered`).toBe(true);
+  expect(outcome.debuggeeLaunched, `${label}: launch did not complete`).toBe(true);
+  expect(outcome.killedByHarness, `${label}: adapter hung and was killed by harness`).toBe(false);
+  if (options?.isLogpoint !== false) {
+    expect(outcome.stopsAtLogpoint, `${label}: logpoint paused execution instead of logging`).toBe(0);
+  }
+  expect(outcome.reachedPause, `${label}: never reached pausing breakpoint (stderr=${outcome.stderrSummary})`).toBe(true);
+  expect(outcome.sessionUsable, `${label}: session failed post-logpoint threads/stackTrace/scopes/variables inspection`).toBe(true);
+  if (options?.expectOutputContains !== undefined) {
+    expect(
+      outcome.logpointOutput.join('\n'),
+      `${label}: missing expected logpoint output ${JSON.stringify(options.expectOutputContains)}`
+    ).toContain(options.expectOutputContains);
+  }
+  expect(outcome.exitCode, `${label}: debuggee exit code`).toBe(0);
+}
+
+function allocatePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        server.close();
+        reject(new Error('Failed to allocate ephemeral TCP port'));
+        return;
+      }
+      const { port } = address;
+      server.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+async function connectTcpWithRetry(
+  port: number,
+  child: ChildProcess,
+  timeoutMs = 10_000
+): Promise<net.Socket> {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr: unknown;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(
+        `CodeLLDB exited before accepting TCP connection (code=${child.exitCode}, signal=${child.signalCode})`
+      );
+    }
+    try {
+      const socket = await new Promise<net.Socket>((resolve, reject) => {
+        const sock = net.createConnection({ host: '127.0.0.1', port });
+        sock.once('connect', () => {
+          sock.removeAllListeners('error');
+          resolve(sock);
+        });
+        sock.once('error', (err) => {
+          sock.destroy();
+          reject(err);
+        });
+      });
+      return socket;
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  throw new Error(`Timed out connecting to CodeLLDB on port ${port}: ${String(lastErr)}`);
+}
+
+interface ProbeSpec {
+  mode: 'logpoint' | 'line-condition' | 'function-condition';
+  logMessage?: string;
+  condition?: string;
+  functionName?: string;
+  expressions?: CodeLldbExpressionType;
+  logpointLine?: number;
+  pauseLine?: number;
+  expectSetTimePanic?: boolean;
+}
+
+async function runRawCodeLldbProbe(
+  codelldbExecutable: string,
+  target: RawProbeTarget,
+  spec: ProbeSpec
+): Promise<RawProbeOutcome> {
+  const port = await allocatePort();
+  const rawEngineArgs = buildCodeLLDBArgs(codelldbExecutable, port, process.platform);
+  const env: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    ...(target.cobolShim?.extraEnv ?? {})
+  };
+  if (process.platform === 'win32') {
+    env.LLDB_USE_NATIVE_PDB_READER = '1';
+    if (target.language === 'rust') {
+      env.RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu';
+    }
+  }
+  configurePythonEnvironment(env, codelldbExecutable);
+
+  const spawnCmd = target.cobolShim ? process.execPath : codelldbExecutable;
+  const spawnArgs = target.cobolShim
+    ? [
+        target.cobolShim.shimPath,
+        ...buildShimArgs({
+          listenPort: port,
+          manifestDirs: [target.cobolShim.manifestDir],
+          engineCommand: [
+            resolveCommand(codelldbExecutable),
+            ...rawEngineArgs.filter(
+              (arg, idx, all) => !(arg === '--port' || (idx > 0 && all[idx - 1] === '--port'))
+            )
+          ]
+        })
+      ]
+    : rawEngineArgs;
+
+  const child = spawn(spawnCmd, spawnArgs, {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true
+  });
+
+  let stderrText = '';
+  let setPanicResolve: (() => void) | undefined;
+  const setPanicObserved = new Promise<void>((resolve) => {
+    setPanicResolve = resolve;
+  });
+  child.stderr?.on('data', (chunk: Buffer) => {
+    stderrText += chunk.toString('utf8');
+    if (SET_PANIC_STDERR_PATTERN.test(stderrText)) {
+      setPanicResolve?.();
+    }
+  });
+
+  const stderrClosedPromise = new Promise<void>((resolve) => {
+    if (!child.stderr) {
+      resolve();
+      return;
+    }
+    child.stderr.once('end', () => resolve());
+    child.stderr.once('close', () => resolve());
+    child.stderr.once('error', () => resolve());
+  });
+
+  let childExited = false;
+  const childExitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    child.once('error', () => {
+      childExited = true;
+      resolve({ code: child.exitCode, signal: child.signalCode });
+    });
+    child.once('exit', (code, signal) => {
+      childExited = true;
+      resolve({ code, signal });
+    });
+  });
+
+  let socket: net.Socket | undefined;
+  const prePauseConsoleLines: string[] = [];
+  let debuggeeExitCode: number | null = null;
+  let setRequestWritten = false;
+  let setResponseReceived = false;
+  let breakpointsVerified = false;
+  let debuggeeLaunched = false;
+  let stopsAtLogpoint = 0;
+  let reachedPause = false;
+  let sessionUsable = false;
+  let killedByHarness = false;
+
+  const effectiveLogpointLine = spec.logpointLine ?? target.logpointLine;
+  const effectivePauseLine = spec.pauseLine ?? target.pauseLine;
+
+  try {
+    socket = await connectTcpWithRetry(port, child);
+    const decoder = new DapFrameDecoder();
+    let seq = 1;
+    const pending = new Map<
+      number,
+      { resolve: (res: DebugProtocol.Response) => void; reject: (err: Error) => void }
+    >();
+    const eventWaiters: Array<{
+      predicate: (evt: DebugProtocol.Event) => boolean;
+      resolve: (evt: DebugProtocol.Event) => void;
+      reject: (err: Error) => void;
+    }> = [];
+    const bufferedEvents: DebugProtocol.Event[] = [];
+
+    const failPending = (reason: Error) => {
+      for (const waiter of pending.values()) {
+        waiter.reject(reason);
+      }
+      pending.clear();
+      while (eventWaiters.length > 0) {
+        eventWaiters.shift()!.reject(reason);
+      }
+    };
+
+    socket.on('data', (chunk: Buffer) => {
+      for (const msg of decoder.push(chunk)) {
+        if (msg.type === 'response') {
+          const resp = msg as DebugProtocol.Response;
+          const waiter = pending.get(resp.request_seq);
+          if (waiter) {
+            pending.delete(resp.request_seq);
+            waiter.resolve(resp);
+          }
+        } else if (msg.type === 'event') {
+          const evt = msg as DebugProtocol.Event;
+          if (evt.event === 'output') {
+            const body = (evt.body ?? {}) as { category?: string; output?: string };
+            if ((body.category ?? 'console') === 'console' && typeof body.output === 'string') {
+              const trimmed = body.output.trimEnd();
+              if (!reachedPause && !trimmed.startsWith('Launching:')) {
+                prePauseConsoleLines.push(trimmed);
+              }
+            }
+          } else if (evt.event === 'exited') {
+            const body = (evt.body ?? {}) as { exitCode?: number };
+            if (typeof body.exitCode === 'number') {
+              debuggeeExitCode = body.exitCode;
+            }
+          }
+          const idx = eventWaiters.findIndex((w) => w.predicate(evt));
+          if (idx >= 0) {
+            const [matched] = eventWaiters.splice(idx, 1);
+            matched.resolve(evt);
+          } else {
+            bufferedEvents.push(evt);
+          }
+        } else if (msg.type === 'request') {
+          const req = msg as DebugProtocol.Request;
+          if (req.command === 'runInTerminal') {
+            socket?.write(
+              encodeDapMessage({
+                seq: seq++,
+                type: 'response',
+                request_seq: req.seq,
+                success: true,
+                command: req.command,
+                body: {}
+              } as DebugProtocol.Response)
+            );
+          }
+        }
+      }
+    });
+
+    socket.on('error', (err) => failPending(err instanceof Error ? err : new Error(String(err))));
+    socket.on('close', () => failPending(new Error('DAP socket closed')));
+
+    const sendRequest = (
+      command: string,
+      commandArgs?: Record<string, unknown>,
+      timeoutMs = 15_000,
+      onWritten?: () => void
+    ): Promise<DebugProtocol.Response> =>
+      new Promise((resolve, reject) => {
+        if (!socket || socket.destroyed) {
+          reject(new Error(`Socket closed before sending ${command}`));
+          return;
+        }
+        const requestSeq = seq++;
+        const timer = setTimeout(() => {
+          pending.delete(requestSeq);
+          reject(new Error(`Timed out waiting for DAP ${command} response`));
+        }, timeoutMs);
+        timer.unref?.();
+        pending.set(requestSeq, {
+          resolve: (res) => {
+            clearTimeout(timer);
+            resolve(res);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        });
+        socket.write(
+          encodeDapMessage({
+            seq: requestSeq,
+            type: 'request',
+            command,
+            arguments: commandArgs
+          } as DebugProtocol.Request),
+          () => onWritten?.()
+        );
+      });
+
+    const waitForEvent = (
+      predicate: (evt: DebugProtocol.Event) => boolean,
+      timeoutMs = 15_000
+    ): Promise<DebugProtocol.Event> => {
+      const existingIdx = bufferedEvents.findIndex(predicate);
+      if (existingIdx >= 0) {
+        const [found] = bufferedEvents.splice(existingIdx, 1);
+        return Promise.resolve(found);
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const i = eventWaiters.findIndex((w) => w.resolve === wrappedResolve);
+          if (i >= 0) eventWaiters.splice(i, 1);
+          reject(new Error('Timed out waiting for DAP event'));
+        }, timeoutMs);
+        timer.unref?.();
+        const wrappedResolve = (evt: DebugProtocol.Event) => {
+          clearTimeout(timer);
+          resolve(evt);
+        };
+        const wrappedReject = (err: Error) => {
+          clearTimeout(timer);
+          reject(err);
+        };
+        eventWaiters.push({ predicate, resolve: wrappedResolve, reject: wrappedReject });
+      });
+    };
+
+    // --- Phase 1: Setup (NEVER swallowed — errors here fail the test outright) ---
+    const initRes = await sendRequest('initialize', {
+      clientID: 'codelldb-logpoint-corpus',
+      adapterID: 'lldb',
+      linesStartAt1: true,
+      columnsStartAt1: true,
+      pathFormat: 'path',
+      supportsVariableType: true
+    });
+    if (!initRes.success) {
+      throw new Error(`DAP initialize failed: ${JSON.stringify(initRes)}`);
+    }
+
+    const launchPromise = sendRequest('launch', {
+      program: target.binaryPath,
+      cwd: path.dirname(target.binaryPath),
+      stopOnEntry: false,
+      terminal: 'console',
+      sourceLanguages: [target.language === 'cobol' ? 'cpp' : target.language],
+      ...(target.cobolShim ? { env: target.cobolShim.extraEnv } : {}),
+      ...(target.cobolShim
+        ? {
+            [COBOL_PRIVATE_KEY]: {
+              manifestDirs: [target.cobolShim.manifestDir],
+              entrySource: target.sourcePath
+            }
+          }
+        : {}),
+      ...(spec.expressions ? { expressions: spec.expressions } : {})
+    });
+
+    await waitForEvent((e) => e.event === 'initialized');
+
+    let firstBpId: number | undefined;
+    let boundFirstLine = effectiveLogpointLine;
+    let pauseBpId: number | undefined;
+    let boundPauseLine = effectivePauseLine;
+
+    if (spec.mode === 'function-condition') {
+      // Plant pausing line breakpoint first so an accepted false/dropped function condition still pauses at pauseLine.
+      const pauseSetup = await sendRequest('setBreakpoints', {
+        source: { path: target.sourcePath },
+        breakpoints: [{ line: effectivePauseLine }]
+      });
+      if (!pauseSetup.success) {
+        throw new Error(`Failed setting pause breakpoint: ${JSON.stringify(pauseSetup)}`);
+      }
+      const pauseBps = ((pauseSetup.body ?? {}) as { breakpoints?: Array<{ id?: number; verified?: boolean; line?: number }> }).breakpoints ?? [];
+      pauseBpId = pauseBps[0]?.id;
+      boundPauseLine = pauseBps[0]?.line ?? effectivePauseLine;
+
+      const fnReqPromise = sendRequest(
+        'setFunctionBreakpoints',
+        {
+          breakpoints: [{ name: spec.functionName ?? target.functionName, condition: spec.condition }]
+        },
+        spec.expectSetTimePanic ? 1_500 : 10_000,
+        () => {
+          setRequestWritten = true;
+        }
+      );
+
+      if (spec.expectSetTimePanic) {
+        await Promise.race([
+          setPanicObserved,
+          fnReqPromise.then(() => {
+            setResponseReceived = true;
+          }).catch(() => undefined)
+        ]);
+        // Give any unexpectedly fast response or pipe-buffered stderr panic a brief window to arrive.
+        if (!SET_PANIC_STDERR_PATTERN.test(stderrText) && !setResponseReceived) {
+          await Promise.race([
+            setPanicObserved,
+            stderrClosedPromise,
+            fnReqPromise.then(() => {
+              setResponseReceived = true;
+            }).catch(() => undefined),
+            new Promise<void>((r) => {
+              const t = setTimeout(r, 1_500);
+              t.unref?.();
+            })
+          ]);
+          if (!SET_PANIC_STDERR_PATTERN.test(stderrText) && !setResponseReceived) {
+            await Promise.race([
+              setPanicObserved,
+              stderrClosedPromise,
+              new Promise<void>((r) => {
+                const t = setTimeout(r, 1_500);
+                t.unref?.();
+              })
+            ]);
+          }
+        }
+        launchPromise.catch(() => undefined);
+        return buildOutcome();
+      }
+
+      const fnRes = await fnReqPromise;
+      setResponseReceived = true;
+      if (!fnRes.success) {
+        throw new Error(`setFunctionBreakpoints failed: ${JSON.stringify(fnRes)}`);
+      }
+      const fnBps = ((fnRes.body ?? {}) as { breakpoints?: Array<{ verified?: boolean }> }).breakpoints ?? [];
+      breakpointsVerified = Boolean(fnBps[0]?.verified && pauseBps[0]?.verified);
+    } else {
+      const firstBp: DebugProtocol.SourceBreakpoint =
+        spec.mode === 'logpoint'
+          ? {
+              line: effectiveLogpointLine,
+              logMessage: spec.logMessage,
+              ...(spec.condition !== undefined ? { condition: spec.condition } : {})
+            }
+          : {
+              line: effectiveLogpointLine,
+              condition: spec.condition
+            };
+
+      const bpReqPromise = sendRequest(
+        'setBreakpoints',
+        {
+          source: { path: target.sourcePath },
+          breakpoints: [firstBp, { line: effectivePauseLine }]
+        },
+        spec.expectSetTimePanic ? 1_500 : 10_000,
+        () => {
+          setRequestWritten = true;
+        }
+      );
+
+      if (spec.expectSetTimePanic) {
+        await Promise.race([
+          setPanicObserved,
+          bpReqPromise.then(() => {
+            setResponseReceived = true;
+          }).catch(() => undefined)
+        ]);
+        if (!SET_PANIC_STDERR_PATTERN.test(stderrText) && !setResponseReceived) {
+          await Promise.race([
+            setPanicObserved,
+            stderrClosedPromise,
+            bpReqPromise.then(() => {
+              setResponseReceived = true;
+            }).catch(() => undefined),
+            new Promise<void>((r) => {
+              const t = setTimeout(r, 1_500);
+              t.unref?.();
+            })
+          ]);
+          if (!SET_PANIC_STDERR_PATTERN.test(stderrText) && !setResponseReceived) {
+            await Promise.race([
+              setPanicObserved,
+              stderrClosedPromise,
+              new Promise<void>((r) => {
+                const t = setTimeout(r, 1_500);
+                t.unref?.();
+              })
+            ]);
+          }
+        }
+        launchPromise.catch(() => undefined);
+        return buildOutcome();
+      }
+
+      const bpRes = await bpReqPromise;
+      setResponseReceived = true;
+      if (!bpRes.success) {
+        throw new Error(`setBreakpoints failed: ${JSON.stringify(bpRes)}`);
+      }
+      const plantedBps =
+        ((bpRes.body ?? {}) as {
+          breakpoints?: Array<{ id?: number; verified?: boolean; line?: number }>;
+        }).breakpoints ?? [];
+      breakpointsVerified = plantedBps[0]?.verified === true && plantedBps[1]?.verified === true;
+      if (!breakpointsVerified) {
+        throw new Error(
+          `Breakpoints failed to bind at lines ${effectiveLogpointLine}/${effectivePauseLine}: ${JSON.stringify(plantedBps)}`
+        );
+      }
+      firstBpId = plantedBps[0]?.id;
+      boundFirstLine = plantedBps[0]?.line ?? effectiveLogpointLine;
+      pauseBpId = plantedBps[1]?.id;
+      boundPauseLine = plantedBps[1]?.line ?? effectivePauseLine;
+    }
+
+    const configRes = await sendRequest('configurationDone', {});
+    if (!configRes.success) {
+      throw new Error(`configurationDone failed: ${JSON.stringify(configRes)}`);
+    }
+    const launchRes = await launchPromise;
+    if (!launchRes.success) {
+      throw new Error(`launch failed: ${JSON.stringify(launchRes)}`);
+    }
+    debuggeeLaunched = true;
+
+    // --- Phase 2: Execution (may drop socket if hit-time logpoint panics CodeLLDB) ---
+    const targetBasename = path.basename(target.sourcePath).toLowerCase();
+    try {
+      let pausedThreadId = 1;
+      for (let stops = 0; stops < 8 && !reachedPause; stops += 1) {
+        const evt = await waitForEvent((e) => e.event === 'stopped' || e.event === 'terminated');
+        if (evt.event === 'terminated') {
+          break;
+        }
+        const stopBody = (evt.body ?? {}) as { threadId?: number; hitBreakpointIds?: number[] };
+        const threadId = stopBody.threadId ?? 1;
+        const threadsRes = await sendRequest('threads');
+        const stackRes = await sendRequest('stackTrace', { threadId, startFrame: 0, levels: 10 });
+        if (threadsRes.success && stackRes.success) {
+          const frames =
+            ((stackRes.body ?? {}) as {
+              stackFrames?: Array<{ id?: number; line?: number; source?: { path?: string } }>;
+            }).stackFrames ?? [];
+          const hitFirstBp =
+            (typeof firstBpId === 'number' &&
+              Array.isArray(stopBody.hitBreakpointIds) &&
+              stopBody.hitBreakpointIds.includes(firstBpId)) ||
+            frames.some(
+              (f) =>
+                f.line === boundFirstLine &&
+                typeof f.source?.path === 'string' &&
+                path.basename(f.source.path).toLowerCase() === targetBasename
+            );
+          if (hitFirstBp && boundFirstLine !== boundPauseLine) {
+            stopsAtLogpoint += 1;
+          }
+
+          const hitPauseId =
+            typeof pauseBpId === 'number' &&
+            Array.isArray(stopBody.hitBreakpointIds) &&
+            stopBody.hitBreakpointIds.includes(pauseBpId);
+          const matchingPauseFrame = frames.find(
+            (f) =>
+              f.line === boundPauseLine &&
+              typeof f.source?.path === 'string' &&
+              path.basename(f.source.path).toLowerCase() === targetBasename
+          );
+          if ((hitPauseId || matchingPauseFrame !== undefined) && frames.length > 0) {
+            reachedPause = true;
+            pausedThreadId = threadId;
+            // Prove the session is genuinely usable after the logpoint fired by
+            // inspecting scopes AND local variables on the paused frame (M3).
+            const frameId = matchingPauseFrame?.id ?? frames[0]?.id;
+            if (typeof frameId === 'number') {
+              const scopesRes = await sendRequest('scopes', { frameId });
+              const scopes =
+                ((scopesRes.body ?? {}) as {
+                  scopes?: Array<{ name?: string; variablesReference?: number }>;
+                }).scopes ?? [];
+              const localScope =
+                scopes.find((s) => s.name === 'Local' || s.name === 'Locals') ?? scopes[0];
+              if (scopesRes.success && localScope && typeof localScope.variablesReference === 'number') {
+                const varsRes = await sendRequest('variables', {
+                  variablesReference: localScope.variablesReference
+                });
+                const vars = ((varsRes.body ?? {}) as { variables?: unknown[] }).variables ?? [];
+                sessionUsable = varsRes.success && vars.length > 0;
+              }
+            }
+            break;
+          }
+        }
+        await sendRequest('continue', { threadId });
+      }
+
+      if (reachedPause) {
+        await sendRequest('setBreakpoints', {
+          source: { path: target.sourcePath },
+          breakpoints: []
+        });
+        if (spec.mode === 'function-condition') {
+          await sendRequest('setFunctionBreakpoints', { breakpoints: [] });
+        }
+        await sendRequest('continue', { threadId: pausedThreadId });
+        await waitForEvent((e) => e.event === 'terminated' || e.event === 'exited');
+      }
+
+      await sendRequest('disconnect', { terminateDebuggee: true }, 3_000).catch(() => undefined);
+    } catch {
+      // Expected ONLY when a hit-time panic aborts CodeLLDB and closes the DAP socket;
+      // wait below for the natural process exit before any fallback kill.
+    }
+
+    // Close the client socket after `disconnect` so CodeLLDB's `--port` session loop
+    // sees EOF and exits naturally, or give a crashing CodeLLDB process up to 5 s to
+    // report its own OS abort exit status before considering it hung.
+    socket?.destroy();
+    if (!childExited) {
+      await Promise.race([
+        childExitPromise,
+        new Promise((r) => {
+          const t = setTimeout(r, 5_000);
+          t.unref?.();
+        })
+      ]);
+    }
+    return await buildOutcome();
+  } finally {
+    socket?.destroy();
+    if (!childExited) {
+      killedByHarness = true;
+      try {
+        child.kill();
+      } catch {
+        // Already exited
+      }
+      await childExitPromise;
+    }
+  }
+
+  async function buildOutcome(): Promise<RawProbeOutcome> {
+    socket?.destroy();
+    if (!childExited) {
+      killedByHarness = true;
+      try {
+        child.kill();
+      } catch {
+        // Already exited
+      }
+    }
+    const exit = await childExitPromise;
+    await Promise.race([
+      stderrClosedPromise,
+      new Promise<void>((r) => {
+        const t = setTimeout(r, 1_000);
+        t.unref?.();
+      })
+    ]);
+    const panicLine =
+      stderrText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(
+          (l) =>
+            l.includes('panicked at') ||
+            l.includes('non-unwinding panic') ||
+            l.includes('Invlaid format')
+        ) ??
+      stderrText.trim().split(/\r?\n/).slice(-1)[0] ??
+      '';
+
+    return {
+      setRequestWritten,
+      setResponseReceived,
+      breakpointsVerified,
+      debuggeeLaunched,
+      stopsAtLogpoint,
+      reachedPause,
+      sessionUsable,
+      killedByHarness,
+      exitCode: debuggeeExitCode,
+      adapterExitCode: exit.code,
+      adapterSignal: exit.signal,
+      logpointOutput: prePauseConsoleLines,
+      stderrText,
+      stderrSummary: panicLine
+    };
+  }
+}
+
+describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (issue #1358)', () => {
+  let codelldbPath: string | null = null;
+  let codelldbSkipReason: string | undefined;
+  let rustTarget: RawProbeTarget | null = null;
+  let rustSkipReason: string | undefined;
+  let cppTarget: RawProbeTarget | null = null;
+  let cppSkipReason: string | undefined;
+  let cobolTarget: RawProbeTarget | null = null;
+  let cobolSkipReason: string | undefined;
+
+  beforeAll(async () => {
+    const resolved = await resolveCodeLLDBExecutableWithSource();
+    if (!resolved || !existsSync(resolved.path)) {
+      codelldbSkipReason = `Vendored CodeLLDB binary is not present on disk (resolved=${JSON.stringify(resolved)})`;
+      console.log(`[codelldb-logpoint-corpus.test.ts] ${codelldbSkipReason}`);
+      return;
+    }
+    if (resolved.source !== 'vendored') {
+      codelldbSkipReason = `Resolved CodeLLDB source is '${resolved.source}', expected 'vendored' (${resolved.path})`;
+      console.log(`[codelldb-logpoint-corpus.test.ts] ${codelldbSkipReason}`);
+      return;
+    }
+    codelldbPath =
+      prepareCodelldbExecutablePath(resolved.path, process.platform, undefined, privateStatePath) ??
+      resolved.path;
+
+    const spawnCheck = await new Promise<{ ok: boolean; detail: string }>((resolve) => {
+      try {
+        const probe = spawn(codelldbPath!, ['--help'], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        });
+        let out = '';
+        probe.stdout?.on('data', (d: Buffer) => {
+          out += d.toString();
+        });
+        probe.stderr?.on('data', (d: Buffer) => {
+          out += d.toString();
+        });
+        probe.once('error', (err) => resolve({ ok: false, detail: String(err) }));
+        probe.once('exit', (code, sig) =>
+          resolve({ ok: code === 0, detail: `code=${code} sig=${sig} out=${out.trim()}` })
+        );
+      } catch (err) {
+        resolve({ ok: false, detail: String(err) });
+      }
+    });
+    if (!spawnCheck.ok) {
+      codelldbSkipReason = `OS or sandbox blocked spawning CodeLLDB at ${codelldbPath} (${spawnCheck.detail})`;
+      console.log(`[codelldb-logpoint-corpus.test.ts] ${codelldbSkipReason}`);
+      codelldbPath = null;
+      return;
+    }
+
+    if (hasRust) {
+      try {
+        const { sourcePath, binaryPath } = await prepareRustExample('hello_world');
+        rustTarget = {
+          language: 'rust',
+          sourcePath,
+          binaryPath,
+          logpointLine: 19,
+          pauseLine: 23,
+          functionName: 'calculate_sum'
+        };
+      } catch (err) {
+        rustSkipReason = `Rust fixture build failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } else {
+      rustSkipReason = 'Rust toolchain (rustc/cargo) not available';
+    }
+    console.log(
+      `[codelldb-logpoint-corpus.test.ts] Rust target: ${rustTarget ? rustTarget.binaryPath : rustSkipReason}`
+    );
+
+    if (hasCppToolchain()) {
+      try {
+        const { sourcePath, binaryPath } = prepareCppExample('hello_world');
+        cppTarget = {
+          language: 'cpp',
+          sourcePath,
+          binaryPath,
+          logpointLine: 10,
+          pauseLine: 18,
+          functionName: 'compute_answer'
+        };
+      } catch (err) {
+        cppSkipReason = `C++ fixture build failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } else {
+      cppSkipReason = 'C/C++ compiler (g++/clang++) not available';
+    }
+    console.log(
+      `[codelldb-logpoint-corpus.test.ts] C++ target: ${cppTarget ? cppTarget.binaryPath : cppSkipReason}`
+    );
+
+    const shimPath = path.resolve(
+      __dirname,
+      '../../../packages/adapter-cobol/dist/shim',
+      SHIM_ENTRY_BASENAME
+    );
+    const cobc = await findCobc();
+    if (!existsSync(shimPath)) {
+      cobolSkipReason = `Bundled COBOL shim missing at ${shimPath} (run npm run build first)`;
+    } else if (!cobc) {
+      cobolSkipReason = 'GnuCOBOL (cobc) toolchain not available';
+    } else {
+      try {
+        const helloSource = cobolSourcePath('hello');
+        const builder = new GnuCobolBuilder({ cobc, platform: process.platform });
+        const built = await builder.build({ program: helloSource, mode: 'executable' });
+        if (!built.success || !built.binaryPath || !built.artifactDir) {
+          cobolSkipReason = `COBOL fixture build failed: ${built.error ?? 'missing binary/manifest'}`;
+        } else {
+          cobolTarget = {
+            language: 'cobol',
+            sourcePath: helloSource,
+            binaryPath: built.binaryPath,
+            logpointLine: 37,
+            pauseLine: 48,
+            functionName: '2000-COMPUTE',
+            cobolShim: {
+              shimPath,
+              manifestDir: built.artifactDir,
+              extraEnv: cobcEnvironment(cobc, {}, process.platform)
+            }
+          };
+        }
+      } catch (err) {
+        cobolSkipReason = `COBOL fixture build threw: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+    console.log(
+      `[codelldb-logpoint-corpus.test.ts] COBOL target: ${cobolTarget ? cobolTarget.binaryPath : cobolSkipReason}`
+    );
+  }, 120_000);
+
+  it('rejects false-abort harness outcomes including skipped sends (H1 mutation fence, M3)', () => {
+    const baseOutcome: RawProbeOutcome = {
+      setRequestWritten: true,
+      setResponseReceived: true,
+      breakpointsVerified: true,
+      debuggeeLaunched: true,
+      stopsAtLogpoint: 0,
+      reachedPause: false,
+      sessionUsable: false,
+      killedByHarness: false,
+      exitCode: null,
+      adapterExitCode: WINDOWS_FASTFAIL_UNSIGNED,
+      adapterSignal: null,
+      logpointOutput: [],
+      stderrText: "thread '<unnamed>' panicked at src\\codelldb\\src\\debug_session\\breakpoints.rs:763:105:",
+      stderrSummary: 'panicked at breakpoints.rs:763'
+    };
+
+    // 1. Recorded Windows 0xC0000409 + panic line passes:
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: WINDOWS_FASTFAIL_UNSIGNED,
+          adapterSignal: null,
+          stderrText:
+            "thread '<unnamed>' panicked at src\\codelldb\\src\\debug_session\\breakpoints.rs:763:105:"
+        },
+        'win32'
+      )
+    ).toEqual({ aborted: true });
+    expect(() => assertRefusedHitProbeAborted(baseOutcome, 'valid-win32', 'win32')).not.toThrow();
+
+    // 2. Recorded Linux 255 + panic line passes:
+    const linuxStderr =
+      "thread '<unnamed>' panicked at src/codelldb/src/debug_session/breakpoints.rs:763:105:\n" +
+      'called `Result::unwrap()` on an `Err` value: "Invlaid format specifier"\n' +
+      'thread caused non-unwinding panic. aborting.\n' +
+      'panic in a function that cannot unwind';
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: 255,
+          adapterSignal: null,
+          stderrText: linuxStderr
+        },
+        'linux'
+      )
+    ).toEqual({ aborted: true });
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: 255,
+          adapterSignal: null,
+          stderrText:
+            "thread '<unnamed>' panicked at src/codelldb/src/expressions/mod.rs:30:46:\n" +
+            'panic in a function that cannot unwind'
+        },
+        'linux'
+      )
+    ).toEqual({ aborted: true });
+    expect(() =>
+      assertRefusedHitProbeAborted(
+        { ...baseOutcome, adapterExitCode: 255, adapterSignal: null, stderrText: linuxStderr },
+        'valid-linux-255',
+        'linux'
+      )
+    ).not.toThrow();
+
+    // Unmeasured macOS (`darwin`): self-exit (nonzero status or signal) + panic line passes; exit 0 fails:
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: null,
+          adapterSignal: 'SIGABRT',
+          stderrText: linuxStderr
+        },
+        'darwin'
+      )
+    ).toEqual({ aborted: true });
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: 255,
+          adapterSignal: null,
+          stderrText: linuxStderr
+        },
+        'darwin'
+      )
+    ).toEqual({ aborted: true });
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: 0,
+          adapterSignal: null,
+          stderrText: linuxStderr
+        },
+        'darwin'
+      ).aborted
+    ).toBe(false);
+
+    // 3. Exit 0 or harness kill = NOT an abort on any platform:
+    for (const plat of ['win32', 'linux', 'darwin'] as const) {
+      expect(
+        evaluateHitProbeAbort(
+          {
+            killedByHarness: false,
+            adapterExitCode: 0,
+            adapterSignal: null,
+            stderrText: linuxStderr
+          },
+          plat
+        ).aborted,
+        `exit 0 on ${plat}`
+      ).toBe(false);
+      expect(
+        evaluateHitProbeAbort(
+          {
+            killedByHarness: true,
+            adapterExitCode: plat === 'win32' ? WINDOWS_FASTFAIL_UNSIGNED : 255,
+            adapterSignal: null,
+            stderrText: linuxStderr
+          },
+          plat
+        ).aborted,
+        `harness kill on ${plat}`
+      ).toBe(false);
+      expect(
+        evaluateHitProbeAbort(
+          {
+            killedByHarness: false,
+            adapterExitCode: plat === 'win32' ? WINDOWS_FASTFAIL_UNSIGNED : 255,
+            adapterSignal: null,
+            stderrText: ''
+          },
+          plat
+        ).aborted,
+        `missing panic line on ${plat}`
+      ).toBe(false);
+    }
+
+    // H1 mutation: skipped sending refused message -> MUST FAIL!
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, setRequestWritten: false }, 'H1-no-send', 'win32')
+    ).toThrow(/setBreakpoints was never sent/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, breakpointsVerified: false }, 'H1-unverified', 'win32')
+    ).toThrow(/must both bind/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, debuggeeLaunched: false }, 'H1-unlaunched', 'win32')
+    ).toThrow(/launch must succeed/);
+
+    // Harness killed a live/wedged process -> MUST FAIL!
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, killedByHarness: true, adapterExitCode: null }, 'harness-kill', 'win32')
+    ).toThrow(/survived until harness kill/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, killedByHarness: true, adapterExitCode: 255 }, 'linux-harness-kill', 'linux')
+    ).toThrow(/survived until harness kill/);
+
+    // Adapter survived or exited without abort code / without panic stderr -> MUST FAIL!
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, reachedPause: true }, 'survived-to-pause', 'win32')
+    ).toThrow(/guard is too wide/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, adapterExitCode: 0 }, 'exit-0', 'win32')
+    ).toThrow(/0xC0000409/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, adapterExitCode: 0, adapterSignal: null }, 'linux-exit-0', 'linux')
+    ).toThrow(/255/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, adapterExitCode: 1, adapterSignal: null }, 'linux-exit-1', 'linux')
+    ).toThrow(/255/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, stderrText: '' }, 'missing-stderr', 'win32')
+    ).toThrow(/panic site on stderr/);
+
+    // Set-time condition H1 fences:
+    expect(() =>
+      assertRefusedSetTimeConditionPanicked(
+        { ...baseOutcome, setRequestWritten: false, setResponseReceived: false },
+        'H1-cond-no-send'
+      )
+    ).toThrow(/never sent/);
+    expect(() =>
+      assertRefusedSetTimeConditionPanicked(
+        {
+          ...baseOutcome,
+          setResponseReceived: true,
+          stderrText: 'thread main panicked at src/codelldb/src/expressions/mod.rs:30:46'
+        },
+        'cond-answered'
+      )
+    ).toThrow(/guard is too wide/);
+    expect(() =>
+      assertRefusedSetTimeConditionPanicked(
+        {
+          ...baseOutcome,
+          setResponseReceived: false,
+          adapterExitCode: 0,
+          stderrText: 'thread main panicked at src/codelldb/src/expressions/mod.rs:30:46'
+        },
+        'cond-clean-exit-0'
+      )
+    ).toThrow(/status 0/);
+    expect(() =>
+      assertRefusedSetTimeConditionPanicked(
+        { ...baseOutcome, setResponseReceived: false, stderrText: '' },
+        'cond-no-stderr'
+      )
+    ).toThrow(/mod\.rs:30/);
+
+    // Accepted-probe survival fences (`H3` & `H3b`, Pass 2 Minor):
+    const validAccepted: RawProbeOutcome = {
+      setRequestWritten: true,
+      setResponseReceived: true,
+      breakpointsVerified: true,
+      debuggeeLaunched: true,
+      stopsAtLogpoint: 0,
+      reachedPause: true,
+      sessionUsable: true,
+      killedByHarness: false,
+      exitCode: 0,
+      adapterExitCode: 0,
+      adapterSignal: null,
+      logpointOutput: ['count=10 hex=0x0000000a'],
+      stderrText: '',
+      stderrSummary: ''
+    };
+    expect(() =>
+      assertAcceptedProbeSurvived(validAccepted, 'valid-accepted', {
+        isLogpoint: true,
+        expectOutputContains: 'count=10'
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, setRequestWritten: false }, 'H3-no-send')
+    ).toThrow(/breakpoint request not sent/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, setResponseReceived: false }, 'H3-no-resp')
+    ).toThrow(/breakpoint request not answered/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, killedByHarness: true }, 'H3-hung-killed')
+    ).toThrow(/killed by harness/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, stopsAtLogpoint: 1 }, 'H3-paused-at-logpoint', {
+        isLogpoint: true
+      })
+    ).toThrow(/logpoint paused execution/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, reachedPause: false }, 'H3-missed-pause')
+    ).toThrow(/never reached pausing breakpoint/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, sessionUsable: false }, 'H3-unusable-session')
+    ).toThrow(/session failed post-logpoint/);
+    expect(() =>
+      assertAcceptedProbeSurvived(validAccepted, 'H3b-missing-output', {
+        isLogpoint: true,
+        expectOutputContains: 'count=999'
+      })
+    ).toThrow(/missing expected logpoint output/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, exitCode: 1 }, 'H3-nonzero-exit')
+    ).toThrow(/debuggee exit code/);
+  });
+
+  it('agrees with the guard expectation for every entry in all corpora', () => {
+    for (const entry of [...CODELLDB_LOGPOINT_CORPUS, ...CPP_EXTRA_CORPUS]) {
+      const mode = entry.expressions ?? 'simple';
+      const logReason = validateCodeLldbLogpoint(entry.logMessage, {
+        defaultType: mode,
+        supportsNativeExpressions: true
+      });
+      const condReason =
+        entry.condition !== undefined
+          ? validateCodeLldbCondition(entry.condition, { defaultType: mode, supportsNativeExpressions: true })
+          : undefined;
+      const guardVerdict = logReason === undefined && condReason === undefined ? 'accepts' : 'refuses';
+      expect(guardVerdict, `${entry.label}: ${JSON.stringify(entry.logMessage)}`).toBe(entry.expectedGuard);
+    }
+    for (const entry of RUST_EXTRA_CORPUS) {
+      const logReason = validateCodeLldbLogpoint(entry.logMessage, {
+        defaultType: 'simple',
+        supportsNativeExpressions: false
+      });
+      const guardVerdict = logReason === undefined ? 'accepts' : 'refuses';
+      expect(guardVerdict, entry.label).toBe(entry.expectedGuard);
+    }
+    for (const entry of CODELLDB_CONDITION_CORPUS) {
+      const mode = entry.expressions ?? 'simple';
+      const guardVerdict = validateCodeLldbCondition(entry.condition, mode) === undefined ? 'accepts' : 'refuses';
+      expect(guardVerdict, entry.label).toBe(entry.expectedGuard);
+    }
+    for (const entry of COBOL_SHIM_CORPUS) {
+      const reason = CobolAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: entry.logMessage, condition: entry.condition },
+        {
+          backendVersion: '1.12.3',
+          runConfig: entry.expressions ? { expressions: entry.expressions } : {}
+        }
+      );
+      const verdict = reason === undefined ? 'accepts' : 'withholds';
+      expect(verdict, entry.label).toBe(entry.expectedPolicy);
+    }
+  });
+
+  async function runLogpointCorpusOnTarget(
+    target: RawProbeTarget,
+    entries: readonly CorpusEntry[]
+  ): Promise<void> {
+    const supportsNativeExpressions = target.language === 'cpp';
+    for (const entry of entries) {
+      const mode = entry.expressions ?? 'simple';
+      const logReason = validateCodeLldbLogpoint(entry.logMessage, {
+        defaultType: mode,
+        supportsNativeExpressions
+      });
+      const condReason =
+        entry.condition !== undefined
+          ? validateCodeLldbCondition(entry.condition, { defaultType: mode, supportsNativeExpressions })
+          : undefined;
+      const guardVerdict = logReason === undefined && condReason === undefined ? 'accepts' : 'refuses';
+      const isSetPanic = entry.panicStage === 'set';
+
+      const outcome = await runRawCodeLldbProbe(codelldbPath!, target, {
+        mode: 'logpoint',
+        logMessage: entry.logMessage,
+        condition: entry.condition,
+        expressions: entry.expressions,
+        logpointLine: entry.logpointLine,
+        pauseLine: entry.pauseLine,
+        expectSetTimePanic: isSetPanic
+      });
+
+      const summary =
+        guardVerdict === 'accepts'
+          ? `alive (exit=${outcome.exitCode}, usable=${outcome.sessionUsable}, log=${JSON.stringify(outcome.logpointOutput.at(-1) ?? '')})`
+          : isSetPanic
+            ? `set-panicked (stderr=${JSON.stringify(outcome.stderrSummary)})`
+            : `aborted (code=${outcome.adapterExitCode}, sig=${outcome.adapterSignal}, stderr=${JSON.stringify(outcome.stderrSummary)})`;
+      console.log(
+        `[codelldb-logpoint-corpus.test.ts][${target.language}] ${entry.label} | ${guardVerdict} | ${summary}`
+      );
+
+      if (guardVerdict === 'accepts') {
+        assertAcceptedProbeSurvived(outcome, `${target.language}: ${entry.label}`, {
+          isLogpoint: true,
+          expectOutputContains: entry.expectOutputContains
+        });
+      } else if (isSetPanic) {
+        assertRefusedSetTimeConditionPanicked(outcome, `${target.language}: ${entry.label}`);
+      } else {
+        assertRefusedHitProbeAborted(outcome, `${target.language}: ${entry.label}`);
+      }
+    }
+  }
+
+  async function runConditionCorpusOnTarget(
+    target: RawProbeTarget,
+    entries: readonly ConditionCorpusEntry[]
+  ): Promise<void> {
+    const supportsNativeExpressions = target.language === 'cpp';
+    for (const entry of entries) {
+      const mode = entry.expressions ?? 'simple';
+      const guardVerdict =
+        validateCodeLldbCondition(entry.condition, { defaultType: mode, supportsNativeExpressions }) === undefined
+          ? 'accepts'
+          : 'refuses';
+      const expectSetTimePanic = guardVerdict === 'refuses';
+
+      const outcome = await runRawCodeLldbProbe(codelldbPath!, target, {
+        mode: entry.kind === 'function' ? 'function-condition' : 'line-condition',
+        condition: entry.condition,
+        expressions: entry.expressions,
+        expectSetTimePanic
+      });
+
+      const summary =
+        guardVerdict === 'accepts'
+          ? `alive (exit=${outcome.exitCode}, usable=${outcome.sessionUsable})`
+          : `set-panicked (stderr=${JSON.stringify(outcome.stderrSummary)})`;
+      console.log(
+        `[codelldb-logpoint-corpus.test.ts][${target.language}-cond] ${entry.label} | ${guardVerdict} | ${summary}`
+      );
+
+      if (guardVerdict === 'accepts') {
+        assertAcceptedProbeSurvived(outcome, `${target.language} cond: ${entry.label}`, {
+          isLogpoint: false
+        });
+      } else {
+        assertRefusedSetTimeConditionPanicked(outcome, `${target.language} cond: ${entry.label}`);
+      }
+    }
+  }
+
+  it('matches live vendored CodeLLDB 1.12.3 on every logpoint, expressions-mode, doc, and condition row (C++ fixture)', async (ctx) => {
+    if (!codelldbPath || !cppTarget) {
+      ctx.skip(codelldbSkipReason ?? cppSkipReason ?? 'C++ or CodeLLDB unavailable');
+      return;
+    }
+
+    await runLogpointCorpusOnTarget(cppTarget, [...CODELLDB_LOGPOINT_CORPUS, ...CPP_EXTRA_CORPUS]);
+    await runConditionCorpusOnTarget(cppTarget, [
+      ...CODELLDB_CONDITION_CORPUS,
+      {
+        label: 'C++ expressions=native accepts .4294967296 condition',
+        kind: 'line',
+        condition: 'result.4294967296 == 1',
+        expressions: 'native',
+        expectedGuard: 'accepts'
+      },
+      {
+        label: 'C++ expressions=native still refuses /se .4294967296 condition',
+        kind: 'line',
+        condition: '/se result.4294967296 == 1',
+        expressions: 'native',
+        expectedGuard: 'refuses'
+      }
+    ]);
+  }, 300_000);
+
+  it('matches live vendored CodeLLDB 1.12.3 on every logpoint, doc, and condition row (Rust fixture)', async (ctx) => {
+    if (!codelldbPath || !rustTarget) {
+      ctx.skip(codelldbSkipReason ?? rustSkipReason ?? 'Rust or CodeLLDB unavailable');
+      return;
+    }
+
+    await runLogpointCorpusOnTarget(rustTarget, [...CODELLDB_LOGPOINT_CORPUS, ...RUST_EXTRA_CORPUS]);
+    await runConditionCorpusOnTarget(rustTarget, CODELLDB_CONDITION_CORPUS);
+  }, 300_000);
+
+  it('matches live COBOL shim + vendored CodeLLDB 1.12.3 on every COBOL condition, function-bp, expressions, and logpoint row (P3-1)', async (ctx) => {
+    if (!codelldbPath || !cobolTarget) {
+      ctx.skip(codelldbSkipReason ?? cobolSkipReason ?? 'COBOL or CodeLLDB unavailable');
+      return;
+    }
+
+    for (const entry of COBOL_SHIM_CORPUS) {
+      const withheldReason = CobolAdapterPolicy.logpoints.withholdFromWire!(
+        { logMessage: entry.logMessage, condition: entry.condition },
+        {
+          backendVersion: '1.12.3',
+          runConfig: entry.expressions ? { expressions: entry.expressions } : {}
+        }
+      );
+      const policyVerdict = withheldReason === undefined ? 'accepts' : 'withholds';
+      expect(policyVerdict, entry.label).toBe(entry.expectedPolicy);
+
+      const expectSetTimePanic = policyVerdict === 'withholds';
+      const outcome = await runRawCodeLldbProbe(codelldbPath, cobolTarget, {
+        mode: entry.mode,
+        logMessage: entry.logMessage,
+        condition: entry.condition,
+        functionName: entry.functionName,
+        expressions: entry.expressions,
+        logpointLine: entry.logpointLine,
+        pauseLine: entry.pauseLine,
+        expectSetTimePanic
+      });
+
+      const summary =
+        policyVerdict === 'accepts'
+          ? `alive (exit=${outcome.exitCode}, usable=${outcome.sessionUsable}, log=${JSON.stringify(outcome.logpointOutput.at(-1) ?? '')})`
+          : `set-panicked (stderr=${JSON.stringify(outcome.stderrSummary)})`;
+      console.log(
+        `[codelldb-logpoint-corpus.test.ts][cobol] ${entry.label} | ${policyVerdict} | ${summary}`
+      );
+
+      if (policyVerdict === 'accepts') {
+        assertAcceptedProbeSurvived(outcome, `cobol: ${entry.label}`, {
+          isLogpoint: entry.mode === 'logpoint',
+          expectOutputContains: entry.expectOutputContains
+        });
+      } else {
+        assertRefusedSetTimeConditionPanicked(outcome, `cobol: ${entry.label}`);
+      }
+    }
+  }, 300_000);
+});

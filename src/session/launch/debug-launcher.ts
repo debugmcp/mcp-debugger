@@ -29,7 +29,7 @@ import { isTerminalSessionState } from '@debugmcp/shared';
 import { ProtocolError } from '@modelcontextprotocol/server';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
-import { checkLaunchToolchain } from '../../utils/language-availability.js';
+import { checkLaunchToolchain, resolveBackendVersion } from '../../utils/language-availability.js';
 import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState } from '../session-store.js';
@@ -41,10 +41,12 @@ import type { BreakpointController, ResyncOutcome } from '../breakpoints/breakpo
 import { reresolveAnchors, type AnchorResolution } from '../breakpoints/anchor-resolution.js';
 import { logpointChecksField } from '../breakpoints/logpoint-checks.js';
 import {
+  buildDryRunWithheldBreakpointWarning,
   buildLogpointDowngradeLaunchWarning,
   buildNoDebugFailureNote,
   buildNoDebugLaunchWarning,
   buildUnboundBreakpointExitWarning,
+  buildWithheldBreakpointLaunchWarning,
   buildRunToCompletionSummary,
   readOutputTailLines
 } from '../breakpoints/launch-warnings.js';
@@ -315,6 +317,16 @@ export class DebugLauncher {
     }
     try {
       const command = describeSpawnCommand(policy, outcome.plan.proxyConfig);
+      const backendVersion = !decision.debuggerOff
+        ? await resolveBackendVersion(session.language, this.ctx.adapterRegistry)
+        : undefined;
+      const dryWithheldWarning = !decision.debuggerOff
+        ? buildDryRunWithheldBreakpointWarning(session, policy, {
+            backendVersion,
+            runConfig: (outcome.plan.launchConfig ?? {}) as Record<string, unknown>
+          })
+        : undefined;
+      const finalWarning = joinWarnings(warning, dryWithheldWarning);
       this.ctx.logger.info(`[SessionManager] Dry run for session ${session.id} would run: ${command}`);
       return {
         success: true,
@@ -326,7 +338,7 @@ export class DebugLauncher {
           // The program the engine runs — or, for a module/code launch, the
           // target it names, not the stand-in file (issue #985).
           script: describeLaunchTarget(policy, outcome.plan.proxyConfig),
-          ...(warning ? { warning } : {}),
+          ...(finalWarning ? { warning: finalWarning } : {}),
         },
       };
     } catch (error) {
@@ -808,12 +820,16 @@ export class DebugLauncher {
         ? buildLogpointDowngradeLaunchWarning(finalSession)
         : undefined;
 
+      const withheldWarning = debuggerOn
+        ? buildWithheldBreakpointLaunchWarning(finalSession)
+        : undefined;
+
       // Adapter degradation notes (issue #441) accumulate on the session as
       // annotated output events arrive; joining here is best-effort — a note
       // arriving after this return still lands in the output buffer as an
       // attributed [mcp-debugger] Warning entry.
       const launchWarning = launchWarnings(
-        finalSession, noDebugNote, fnBpWarning, logpointWarning, unboundAtExitWarning, ...resync.warnings
+        finalSession, noDebugNote, withheldWarning, fnBpWarning, logpointWarning, unboundAtExitWarning, ...resync.warnings
       );
 
       this.ctx.logger.info(
@@ -1202,7 +1218,10 @@ export class DebugLauncher {
       );
     }
     this.stampStaleAnchorNotes(finalSession, anchorResolution);
-    const warning = anchorWarnings(anchorResolution);
+    const warning = joinWarnings(
+      buildWithheldBreakpointLaunchWarning(finalSession),
+      anchorWarnings(anchorResolution)
+    );
 
     this.ctx.logger.info(`[SessionManager] Hot restart of session ${sessionId} answered. State: ${finalState}`);
     return {

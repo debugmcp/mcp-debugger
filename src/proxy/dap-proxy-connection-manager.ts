@@ -11,7 +11,7 @@ import {
   ILogger,
   ExtendedInitializeArgs
 } from './dap-proxy-interfaces.js';
-import type { AdapterPolicy } from '@debugmcp/shared';
+import type { AdapterPolicy, LogpointGateContext } from '@debugmcp/shared';
 import {
   launchTargetKeysOf,
   namesLaunchTarget,
@@ -19,6 +19,7 @@ import {
   toWireSourceBreakpoint,
   type BreakpointFields
 } from '@debugmcp/shared';
+import { attachBreakpointWireFunnel } from './breakpoint-wire-funnel.js';
 
 /** Wait before the first connect attempt: most adapters are not listening yet. */
 const INITIAL_CONNECT_DELAY_MS = 500;
@@ -190,6 +191,7 @@ function describeAdapterExit(reason: unknown): { how: string; tail: string } {
 
 export class DapConnectionManager {
   private policy?: AdapterPolicy;
+  private getBreakpointGate: () => LogpointGateContext = () => ({});
 
   constructor(
     private dapClientFactory: IDapClientFactory,
@@ -201,6 +203,14 @@ export class DapConnectionManager {
    */
   setAdapterPolicy(policy: AdapterPolicy): void {
     this.policy = policy;
+  }
+
+  /**
+   * Supply the run's engine version and launch/attach config to the wire funnel
+   * attached to every created `IDapClient` (issue #1358).
+   */
+  setBreakpointGate(getGate: () => LogpointGateContext): void {
+    this.getBreakpointGate = getGate;
   }
 
   /**
@@ -232,10 +242,11 @@ export class DapConnectionManager {
     this.logger.info(`[ConnectionManager] Waiting ${initialDelay}ms before first DAP connect attempt (window ${budgetSeconds}s).`);
     await sleep(initialDelay, abort);
 
-    // Create client with policy if available
-    const client = this.policy
+    // Create client with policy if available and attach the single breakpoint wire funnel (issue #1358)
+    const rawClient = this.policy
       ? this.dapClientFactory.create(host, port, this.policy)
       : this.dapClientFactory.create(host, port);
+    const client = attachBreakpointWireFunnel(rawClient, this.policy, () => this.getBreakpointGate());
 
     // Temporary error handler to prevent unhandled 'error' event crashes during connect attempts
     const tempErrorHandler = (err: Error) => {

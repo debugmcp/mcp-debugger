@@ -142,12 +142,14 @@ export function resolveCodeLLDBExecutableSyncImpl(options?: {
   platform?: NodeJS.Platform;
   arch?: string;
   packageRoot?: string;
+  env?: NodeJS.ProcessEnv;
   exists?: (p: string) => boolean;
   resolvePlatformPackageRoot?: (platformDir: string) => string | null;
 }): string | null {
   const platform = options?.platform ?? process.platform;
   const arch = options?.arch ?? process.arch;
   const packageRoot = options?.packageRoot ?? defaultPackageRoot();
+  const env = options?.env ?? process.env;
   const exists = options?.exists ?? existsSync;
   const resolvePlatformPackageRoot =
     options?.resolvePlatformPackageRoot ?? resolveCodeLLDBPlatformPackageRoot;
@@ -177,10 +179,10 @@ export function resolveCodeLLDBExecutableSyncImpl(options?: {
   // Explicit CODELLDB_PATH beats the auto-installed platform package (it is
   // deliberate user configuration) but not a vendored copy — the pre-existing
   // documented order for dev checkouts and the Docker image.
-  if (process.env.CODELLDB_PATH) {
+  if (env.CODELLDB_PATH) {
     try {
-      if (exists(process.env.CODELLDB_PATH)) {
-        return process.env.CODELLDB_PATH;
+      if (exists(env.CODELLDB_PATH)) {
+        return env.CODELLDB_PATH;
       }
     } catch {
       // Fall through
@@ -212,26 +214,38 @@ export function resolveCodeLLDBExecutableSyncImpl(options?: {
  */
 export type CodeLLDBSource = 'vendored' | 'env:CODELLDB_PATH' | 'platform-package';
 
+export interface CodeLLDBResolveOptions {
+  platform?: NodeJS.Platform;
+  arch?: string;
+  packageRoot?: string;
+  env?: NodeJS.ProcessEnv;
+  resolvePlatformPackageRoot?: (platformDir: string) => string | null;
+}
+
 /**
  * Resolve the CodeLLDB executable and report which stage of the documented
  * order (vendored → CODELLDB_PATH → platform package) produced it.
  */
-export async function resolveCodeLLDBExecutableWithSource(options?: {
-  resolvePlatformPackageRoot?: (platformDir: string) => string | null;
-}): Promise<{ path: string; source: CodeLLDBSource } | null> {
+export async function resolveCodeLLDBExecutableWithSource(
+  options?: CodeLLDBResolveOptions
+): Promise<{ path: string; source: CodeLLDBSource } | null> {
+  const platform = options?.platform ?? process.platform;
+  const arch = options?.arch ?? process.arch;
+  const packageRoot = options?.packageRoot ?? defaultPackageRoot();
+  const env = options?.env ?? process.env;
   const resolvePlatformPackageRoot =
     options?.resolvePlatformPackageRoot ?? resolveCodeLLDBPlatformPackageRoot;
 
-  const platformDir = getCodeLLDBPlatformDir(process.platform, process.arch);
+  const platformDir = getCodeLLDBPlatformDir(platform, arch);
   if (!platformDir) {
     return null;
   }
 
   const candidatePaths = buildVendorCandidatePaths(
-    defaultPackageRoot(),
+    packageRoot,
     platformDir,
     'adapter',
-    getCodeLLDBExecutableName(process.platform)
+    getCodeLLDBExecutableName(platform)
   );
 
   for (const candidate of candidatePaths) {
@@ -246,10 +260,10 @@ export async function resolveCodeLLDBExecutableWithSource(options?: {
   // Explicit CODELLDB_PATH beats the auto-installed platform package (it is
   // deliberate user configuration) but not a vendored copy — same order as
   // the sync impl above.
-  if (process.env.CODELLDB_PATH) {
+  if (env.CODELLDB_PATH) {
     try {
-      await fs.access(process.env.CODELLDB_PATH, fsConstants.F_OK);
-      return { path: process.env.CODELLDB_PATH, source: 'env:CODELLDB_PATH' };
+      await fs.access(env.CODELLDB_PATH, fsConstants.F_OK);
+      return { path: env.CODELLDB_PATH, source: 'env:CODELLDB_PATH' };
     } catch {
       // Fall through
     }
@@ -260,7 +274,7 @@ export async function resolveCodeLLDBExecutableWithSource(options?: {
   // everything above missed.
   const platformPackageRoot = resolvePlatformPackageRoot(platformDir);
   if (platformPackageRoot) {
-    const candidate = path.join(platformPackageRoot, 'adapter', getCodeLLDBExecutableName(process.platform));
+    const candidate = path.join(platformPackageRoot, 'adapter', getCodeLLDBExecutableName(platform));
     try {
       await fs.access(candidate, fsConstants.F_OK);
       return { path: candidate, source: 'platform-package' };
@@ -275,9 +289,9 @@ export async function resolveCodeLLDBExecutableWithSource(options?: {
 /**
  * Resolve the CodeLLDB executable path based on platform
  */
-export async function resolveCodeLLDBExecutable(options?: {
-  resolvePlatformPackageRoot?: (platformDir: string) => string | null;
-}): Promise<string | null> {
+export async function resolveCodeLLDBExecutable(
+  options?: CodeLLDBResolveOptions
+): Promise<string | null> {
   const resolved = await resolveCodeLLDBExecutableWithSource(options);
   return resolved?.path ?? null;
 }
@@ -314,9 +328,9 @@ function versionField(data: Record<string, unknown> | null): string | undefined 
  * pin the vendor script fetched; any other source reports no version (null)
  * rather than the compiled default.
  */
-export async function getCodeLLDBVersion(options?: {
-  resolvePlatformPackageRoot?: (platformDir: string) => string | null;
-}): Promise<string | null> {
+export async function getCodeLLDBVersion(
+  options?: CodeLLDBResolveOptions
+): Promise<string | null> {
   const resolved = await resolveCodeLLDBExecutableWithSource(options);
   if (!resolved) {
     return null;

@@ -115,6 +115,9 @@ async function setFunctionBreakpointBranch(ctx: ToolContext, args: WithSessionId
 
   try {
     const fnGate = ctx.validateFunctionBreakpointSupport(args.sessionId);
+    const condGate = args.condition !== undefined
+      ? await ctx.validateBreakpointCondition(args.sessionId, args.condition)
+      : {};
     // The session layer owns the name (issue #559): the same resolution
     // remove_breakpoint uses, so a policy-certain rewrite (issue #467 — a
     // name the adapter can never bind as given, go bare 'main') is stored
@@ -139,7 +142,7 @@ async function setFunctionBreakpointBranch(ctx: ToolContext, args: WithSessionId
     });
 
     const warnings = [
-      recordMessage, fnGate.warning, normalized?.note, nameHint, syncWarning,
+      recordMessage, fnGate.warning, condGate.policyNote, normalized?.note, nameHint, syncWarning,
       debuggerOffNote(ctx, args.sessionId, breakpoint.verified)
     ].filter(Boolean);
     return jsonResult({
@@ -171,7 +174,10 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
     // adapters; a warning when support is unknown pre-launch. A policy that
     // compiles logpoints itself also refuses a malformed message here (#853).
     const logPointGate = args.logMessage !== undefined
-      ? ctx.validateLogPointSupport(args.sessionId, args.logMessage, args.condition)
+      ? await ctx.validateLogPointSupport(args.sessionId, args.logMessage, args.condition)
+      : {};
+    const condGate = args.logMessage === undefined && args.condition !== undefined
+      ? await ctx.validateBreakpointCondition(args.sessionId, args.condition)
       : {};
 
     const { breakpoint, warning: syncWarning, contentAddressable } = await ctx.setBreakpoint({
@@ -230,10 +236,17 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
 
     const recordMessage = messageBesideWarning(breakpoint);
     const shown = publicBreakpoint(breakpoint);
+    // When a live run's session-layer check populated `shown.logMessageCheck`,
+    // omit the server gate's policyNote from `warning` so the note is reported
+    // once (in `logMessageCheck`), while any capability-unknown warning remains.
+    const gatePolicyNote =
+      shown.logMessageCheck !== undefined
+        ? undefined
+        : (logPointGate.policyNote ?? condGate.policyNote);
     // The stale-build sentence follows a snap on purpose: a move onto an
     // unlikely line is the symptom, the old build its likely cause.
     const warnings = [
-      recordMessage, logPointGate.warning, syncWarning, snapWarning, staleBuild,
+      recordMessage, logPointGate.capabilityWarning, gatePolicyNote, syncWarning, snapWarning, staleBuild,
       debuggerOffNote(ctx, args.sessionId, breakpoint.verified)
     ].filter(Boolean);
     const result: ToolResult = jsonResult({

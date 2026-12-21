@@ -32,7 +32,10 @@ import {
   filterLldbStackFrames,
   describeLldbUnresolvedSource,
   lldbShouldSuppressOutputEvent,
-  isLldbAdapterOutputLine
+  isLldbAdapterOutputLine,
+  validateLldbCondition,
+  validateLldbLogpoint,
+  withholdLldbBreakpointFromWire
 } from './lldb-policy-shared.js';
 
 /** The sources CodeLLDB binds through the binary's DWARF (issue #950): headers included. */
@@ -63,6 +66,21 @@ export const CppAdapterPolicy = {
     category: 'console',
     honoursCondition: true,
     hold: 'engine',
+    validate: (logMessage, condition, checker, gate) =>
+      validateLldbLogpoint(logMessage, condition, checker, gate, {
+        supportsNativeExpressions: true,
+        allowsExpressionsOverride: true
+      }),
+    validateCondition: (condition, checker, gate) =>
+      validateLldbCondition(condition, checker, gate, {
+        supportsNativeExpressions: true,
+        allowsExpressionsOverride: true
+      }),
+    withholdFromWire: (bp, gate) =>
+      withholdLldbBreakpointFromWire(bp, gate, {
+        supportsNativeExpressions: true,
+        allowsExpressionsOverride: true
+      }),
   },
   supportsFunctionBreakpoints: true,
   // Unlike Rust (issue #303), a bare 'main' in C/C++ IS the user's entry

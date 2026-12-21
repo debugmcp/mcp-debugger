@@ -37,6 +37,7 @@ import type {
 import type { AttachContext } from '../operations-context.js';
 import type { BreakpointController } from '../breakpoints/breakpoint-controller.js';
 import { logpointChecksField } from '../breakpoints/logpoint-checks.js';
+import { buildWithheldBreakpointLaunchWarning } from '../breakpoints/launch-warnings.js';
 import { failProxySetup, sessionRemovedDuringTeardown } from '../launch/proxy-failure-diagnostics.js';
 import type { ProxyLauncher } from '../launch/proxy-launcher.js';
 import { recordExceptionArming } from '../launch/launch-arming.js';
@@ -513,7 +514,11 @@ export class AttachController {
       session.run.attachDroppedConfigKeys = undefined;
       session.run.attachForwardedUnknownConfigKeys = undefined;
       session.run.attachTransformNotices = undefined;
+      const attachWithheldWarning = buildWithheldBreakpointLaunchWarning(session);
       const warningParts: string[] = [...resync.warnings];
+      if (attachWithheldWarning) {
+        warningParts.push(attachWithheldWarning);
+      }
       if (attachPauseSkipped) {
         warningParts.push(ErrorMessages.attachPauseNotRequested);
       }

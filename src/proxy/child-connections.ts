@@ -23,7 +23,14 @@ import { dapSourcePath } from '../utils/dap-source.js';
 import { ErrorMessages } from '../utils/error-messages.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { resolveExceptionFilters } from '@debugmcp/shared';
-import type { AdapterPolicy, ChildAdoptionContract, ChildReport, LanguageSpecificLaunchConfig } from '@debugmcp/shared';
+import type {
+  AdapterPolicy,
+  ChildAdoptionContract,
+  ChildReport,
+  LanguageSpecificLaunchConfig,
+  LogpointGateContext
+} from '@debugmcp/shared';
+import { attachBreakpointWireFunnel } from './breakpoint-wire-funnel.js';
 import type { DapConnectionManager } from './dap-proxy-connection-manager.js';
 import { createChildSafePolicy } from './child-safe-policy.js';
 import type { CdpProxyClient } from './cdp-proxy-client.js';
@@ -59,6 +66,7 @@ export interface ChildAdoptionDeps {
   adapterId: string;
   breakOnExceptions?: 'uncaught' | 'all' | 'none';
   launchConfig?: LanguageSpecificLaunchConfig;
+  getBreakpointGate?: () => LogpointGateContext;
   initializedTimeoutMs?: number;
   /**
    * Whether the root session steps through skipped code (issue #1130), as its
@@ -265,7 +273,16 @@ export class ChildConnections extends EventEmitter {
     // "Sent", not "bound": the adapter binds the target a little later.
     let configurationDoneSent = false;
     try {
-      client = deps.dapClientFactory.create(deps.host, deps.port, this.policyForConnections(deps), { traceLabel: label });
+      const childPolicy = this.policyForConnections(deps);
+      const rawClient = deps.dapClientFactory.create(deps.host, deps.port, childPolicy, { traceLabel: label });
+      client = attachBreakpointWireFunnel(
+        rawClient,
+        childPolicy,
+        () =>
+          deps.getBreakpointGate?.() ?? {
+            runConfig: deps.launchConfig as Record<string, unknown> | undefined
+          }
+      );
       let cancelAdoption!: (reason: string) => void;
       const cancelled = new Promise<never>((_, reject) => {
         cancelAdoption = (reason) => reject(new Error(reason));

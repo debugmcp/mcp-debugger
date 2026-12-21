@@ -43,7 +43,7 @@ import { BuildStalenessChecker, createBuildStalenessChecker } from './session/br
 import { isForeignAttach } from './server/handlers/shared.js';
 import { runFactsOf } from './session/run-facts.js';
 import { isLanguageDisabled } from './utils/language-config.js';
-import { ValidationResultCache } from './utils/language-availability.js';
+import { ValidationResultCache, resolveBackendVersion } from './utils/language-availability.js';
 import { isContainerMode, isContainerRuntime, getWorkspaceRoot } from './utils/container-path-utils.js';
 import {
   getBpAddressingMode,
@@ -194,33 +194,64 @@ export class DebugMcpServer implements ToolContext {
    * adapter's real capabilities at launch (drift warning).
    * @internal ToolContext service.
    */
-  public validateLogPointSupport(sessionId: string, logMessage?: string, condition?: string): { warning?: string } {
+  public async validateLogPointSupport(
+    sessionId: string,
+    logMessage?: string,
+    condition?: string
+  ): Promise<{ warning?: string; capabilityWarning?: string; policyNote?: string }> {
     const session = this.sessionManager.getSession(sessionId);
     const liveCaps = session?.adapterCapabilities;
     const policy = this.sessionManager.getSessionPolicy(sessionId);
     const language = session?.language ?? policy.name;
-    // A policy that compiles logpoints itself (js-debug, issue #850) checks
-    // the message up front, so a syntax error is refused here — like an
-    // expectedContent mismatch — instead of surfacing only in the adapter's
-    // stderr as an unbound breakpoint (issue #853). Only that policy's own
-    // synchronous refusal counts here: a check that needs the program's
-    // runtime (Python, issue #1334) runs in the session layer, with the run's
-    // checker, and refuses nothing.
-    const compileCheck = (): void => {
-      const verdict = logMessage !== undefined ? policy.logpoints?.validate?.(logMessage, condition) : undefined;
+    // A policy that compiles logpoints itself (js-debug, issue #850) or guards
+    // against an engine abort (CodeLLDB 1.12.3, issue #1358) checks the message
+    // up front, so a malformed or aborting message is refused here — like an
+    // expectedContent mismatch — instead of surfacing only in stderr or killing
+    // the adapter at hit time. A synchronous `unchecked` note passes through in
+    // `policyNote` (and `warning`). A check that needs the program's runtime
+    // (Python, issue #1334) runs in the session layer, with the run's checker,
+    // and refuses nothing.
+    let policyNote: string | undefined;
+    const compileCheck = async (): Promise<void> => {
+      if (logMessage === undefined || !policy.logpoints?.validate) {
+        return;
+      }
+      const liveGate = this.sessionManager.activeRunGate?.(sessionId);
+      const backendVersion =
+        liveGate?.backendVersion !== undefined
+          ? liveGate.backendVersion
+          : await resolveBackendVersion(String(language), this.getAdapterRegistry());
+      const verdict = policy.logpoints.validate(logMessage, condition, undefined, {
+        backendVersion,
+        runConfig: liveGate?.runConfig
+      });
       if (verdict instanceof Promise) {
         verdict.catch(() => undefined);
         return;
       }
       if (verdict?.status === 'refused') {
-        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid logpoint: ${verdict.reason}`);
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, ErrorMessages.invalidLogpoint(verdict.reason));
       }
+      if (verdict?.status === 'unchecked') {
+        policyNote = verdict.note;
+      }
+    };
+
+    const buildGateOutcome = (
+      capabilityWarning?: string
+    ): { warning?: string; capabilityWarning?: string; policyNote?: string } => {
+      const combined = [capabilityWarning, policyNote].filter(Boolean).join('; ');
+      return {
+        ...(combined.length > 0 ? { warning: combined } : {}),
+        ...(capabilityWarning !== undefined ? { capabilityWarning } : {}),
+        ...(policyNote !== undefined ? { policyNote } : {})
+      };
     };
 
     if (liveCaps) {
       if (liveCaps.supportsLogPoints === true) {
-        compileCheck();
-        return {};
+        await compileCheck();
+        return buildGateOutcome();
       }
       throw new UnsupportedFeatureError('Logpoints (logMessage)', String(language),
         'the adapter did not advertise supportsLogPoints');
@@ -228,13 +259,53 @@ export class DebugMcpServer implements ToolContext {
     if (policy.logpoints?.supported === false) {
       throw new UnsupportedFeatureError('Logpoints (logMessage)', String(language));
     }
-    compileCheck();
+    await compileCheck();
     if (policy.logpoints?.supported === true) {
+      return buildGateOutcome();
+    }
+    return buildGateOutcome(
+      `Logpoint support for ${String(language)} is unknown; it will be validated against the adapter's capabilities at launch`
+    );
+  }
+
+  /**
+   * Standalone breakpoint-condition check (issue #1358): refuses conditions
+   * that would panic the pinned engine at breakpoint-set time (CodeLLDB 1.12.3
+   * `.N` `u32` overflow on line and function breakpoints).
+   * @internal ToolContext service.
+   */
+  public async validateBreakpointCondition(
+    sessionId: string,
+    condition?: string
+  ): Promise<{ policyNote?: string }> {
+    if (condition === undefined) {
       return {};
     }
-    return {
-      warning: `Logpoint support for ${String(language)} is unknown; it will be validated against the adapter's capabilities at launch`
-    };
+    const session = this.sessionManager.getSession(sessionId);
+    const policy = this.sessionManager.getSessionPolicy(sessionId);
+    if (!policy.logpoints?.validateCondition) {
+      return {};
+    }
+    const language = session?.language ?? policy.name;
+    const liveGate = this.sessionManager.activeRunGate?.(sessionId);
+    const backendVersion =
+      liveGate?.backendVersion !== undefined
+        ? liveGate.backendVersion
+        : await resolveBackendVersion(String(language), this.getAdapterRegistry());
+    const verdict = policy.logpoints.validateCondition(condition, undefined, {
+      backendVersion,
+      runConfig: liveGate?.runConfig
+    });
+    if (verdict?.status === 'refused') {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        ErrorMessages.invalidBreakpointCondition(verdict.reason)
+      );
+    }
+    if (verdict?.status === 'unchecked') {
+      return { policyNote: verdict.note };
+    }
+    return {};
   }
 
   /**

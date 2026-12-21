@@ -1044,6 +1044,24 @@ export const ErrorMessages = {
     `Use the parent's id, or close_debug_session on the child.`,
 
   /**
+   * Synchronous `set_breakpoint` refusal when a policy's `logpoints.validate`
+   * rejects a `logMessage` (or compiled logpoint `condition`) up front —
+   * JavaScript's logpoint compiler (issue #853) and CodeLLDB 1.12.3's
+   * aborting-message guard (issue #1358).
+   * Used in: src/server.ts (validateLogPointSupport)
+   */
+  invalidLogpoint: (reason: string) => `Invalid logpoint: ${reason}`,
+
+  /**
+   * Synchronous `set_breakpoint` refusal when a policy's
+   * `logpoints.validateCondition` rejects a standalone breakpoint `condition`
+   * that would panic the pinned adapter at breakpoint-set time (CodeLLDB 1.12.3
+   * `.N` tuple-index `u32` overflow, issue #1358).
+   * Used in: src/server.ts (validateBreakpointCondition)
+   */
+  invalidBreakpointCondition: (reason: string) => `Invalid breakpoint condition: ${reason}`,
+
+  /**
    * Warning when `set_breakpoint` receives `line` + `expectedContent` on a
    * session or source identifier whose content is not checked on this host
    * (issue #1326): states only what was requested and why `expectedContent` was

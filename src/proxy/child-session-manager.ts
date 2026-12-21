@@ -9,7 +9,7 @@
 import { randomBytes } from 'crypto';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
-import type { AdapterPolicy, ChildReport, ExceptionBreakMode } from '@debugmcp/shared';
+import type { AdapterPolicy, ChildReport, ExceptionBreakMode, LogpointGateContext } from '@debugmcp/shared';
 import type { DapClientBehavior, ChildSessionConfig, ParentStart } from '@debugmcp/shared';
 import { resolveExceptionFilters } from '@debugmcp/shared';
 import { createLogger } from '../utils/logger.js';
@@ -53,6 +53,8 @@ export interface ChildSessionOptions {
    * Read once per adoption (#712). Start intent never modifies parentConfig (#730).
    */
   getParentStart?: () => ParentStart | undefined;
+  /** Propagates the parent connection's breakpoint wire-funnel gate to in-session child clients (#1358). */
+  getBreakpointGate?: () => LogpointGateContext;
 }
 
 /**
@@ -127,6 +129,7 @@ export class ChildSessionManager extends EventEmitter {
   private host: string;
   private port: number;
   private readonly getParentStart?: () => ParentStart | undefined;
+  private readonly getBreakpointGate?: () => LogpointGateContext;
 
   // Child session tracking
   private adoptedTargets = new Set<string>();
@@ -204,6 +207,7 @@ export class ChildSessionManager extends EventEmitter {
     this.host = options.host;
     this.port = options.port;
     this.getParentStart = options.getParentStart;
+    this.getBreakpointGate = options.getBreakpointGate;
     this.instanceId = createInstanceId();
     this.services = new JsTargetServices({
       stepper: this.dapBehavior.stepsThroughSkippedCode === true,
@@ -624,6 +628,9 @@ export class ChildSessionManager extends EventEmitter {
       child = new MinimalDapClient(this.host, this.port, childPolicy, {
         traceLabel: `child:${pendingId.slice(0, 8)}`
       });
+      if (this.getBreakpointGate) {
+        child.setBreakpointGate(this.getBreakpointGate);
+      }
       await child.connect();
 
       // Wire up event forwarding

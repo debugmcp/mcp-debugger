@@ -1,0 +1,1372 @@
+/*!
+ * @license MIT
+ * CodeLLDB 1.12.3 logpoint and breakpoint-condition panic guard (issue #1358).
+ *
+ * Ported from CodeLLDB's own logpoint formatter and expression preprocessors so
+ * mcp-debugger refuses a `logMessage` or `condition` on behalf of the pinned
+ * CodeLLDB 1.12.3 build if and only if sending or hitting that breakpoint would
+ * panic and abort/wedge the adapter process.
+ *
+ * Upstream source:
+ *   Repository: https://github.com/vadimcn/codelldb
+ *   Release:    v1.12.3
+ *   Commit:     62def434dc22c1d77d4837c4d99cddef7ac3338f
+ *   Files:
+ *     - src/codelldb/src/debug_session/breakpoints.rs
+ *       (`make_bp_info` `empty2none` L472-481; `init_bp_actions` `condition`
+ *       `expressions::prepare` L598-636; `format_logpoint_message` and
+ *       `replace_logpoint_expressions` L725-769, `.unwrap()` at L763)
+ *     - src/codelldb/src/expressions/mod.rs
+ *       (`ws` L19-26; `unsigned` L28-31, `.unwrap()` at L30; `prepare` L73-81;
+ *       `prepare_with_format` L83-95; `get_expression_type` L97-107)
+ *     - src/codelldb/src/expressions/expression_format.rs
+ *       (`get_expression_format` L23-71)
+ *     - src/codelldb/src/expressions/preprocess.rs
+ *       (`python_string` L16-33; `native_expr` L36-45;
+ *       `preprocess_simple_expr` L48-54; `preprocess_python_expr` L57-80)
+ *     - src/codelldb/src/expressions/simple_expressions.rs
+ *       (`expression`, `operand`, `prefix`, `binary`, `postfix` L21-120)
+ *     - src/codelldb/src/expressions/literals.rs
+ *       (`float_literal`, `binary_literal`, `octal_literal`, `hex_literal`,
+ *       `decimal_literal`, `integer_literal`, `numeric_literal`,
+ *       `boolean_literal` L16-56)
+ *     - src/codelldb/src/expressions/qualified_ident.rs
+ *       (`ident`, `template_param`, `template_params`, `qident_segment`,
+ *       `qualified_ident` L27-67)
+ *
+ * Upstream license (MIT):
+ *
+ *   Copyright (c) 2016 Vadim Chugunov
+ *
+ *   Permission is hereby granted, free of charge, to any person obtaining a copy
+ *   of this software and associated documentation files (the "Software"), to deal
+ *   in the Software without restriction, including without limitation the rights
+ *   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ *   copies of the Software, and to permit persons to whom the Software is
+ *   furnished to do so, subject to the following conditions:
+ *
+ *   The above copyright notice and this permission notice shall be included in all
+ *   copies or substantial portions of the Software.
+ *
+ *   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ *   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ *   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ *   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ *   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ *   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ *   SOFTWARE.
+ */
+
+/** Pinned CodeLLDB release this port models; drift-tested against vendor-manifest.json. */
+export const CODELLDB_LOGPOINT_PORT_VERSION = '1.12.3';
+
+/** Exact upstream commit of tag v1.12.3 this port was translated from. */
+export const CODELLDB_LOGPOINT_PORT_COMMIT = '62def434dc22c1d77d4837c4d99cddef7ac3338f';
+
+/**
+ * Valid single-letter format specifiers in `expression_format.rs:27-43`
+ * (`{expr,x}`, `{ptr,x[16]}`, etc.). Case-sensitive: `y` and `Y` are both
+ * defined; uppercase `X`, `D`, `F`, etc. are rejected by CodeLLDB.
+ */
+export const CODELLDB_VALID_FORMAT_SPECIFIERS = [
+  'c',
+  'h',
+  'x',
+  'o',
+  'd',
+  'b',
+  'f',
+  'p',
+  'u',
+  's',
+  'y',
+  'Y'
+] as const;
+
+const VALID_FORMAT_SET: ReadonlySet<string> = new Set(CODELLDB_VALID_FORMAT_SPECIFIERS);
+
+const U32_MAX = 4_294_967_295n;
+
+export type CodeLldbExpressionType = 'simple' | 'python' | 'native';
+
+/**
+ * Session expression mode: `'unknown'` when a C/C++ session has not yet
+ * launched or attached (so `expressions` in launch/attach config may still set
+ * `'native'` or `'python'`).
+ */
+export type CodeLldbExpressionMode = CodeLldbExpressionType | 'unknown';
+
+export interface CodeLldbCheckOptions {
+  /** Effective CodeLLDB `default_expr_type`, or `'unknown'` before C/C++ launch/attach config is known. */
+  defaultType?: CodeLldbExpressionMode;
+  /**
+   * Whether LLDB's native `/nat` evaluator supports the target's expressions
+   * (`true` on C/C++, `false` on Rust where LLDB answers
+   * `"Expression evaluation in Rust not supported"`). Defaults to `true`.
+   */
+  supportsNativeExpressions?: boolean;
+}
+
+export type CodeLldbLogpointFailure =
+  | {
+      kind: 'invalid_format_specifier';
+      /** Raw text between the outer `{` and `}` that failed. */
+      field: string;
+      /** The rejected format letter after `,`. */
+      specifier: string;
+      /** Expression slice before the trailing `,spec` (including any `/nat ` etc. prefix). */
+      baseExpr: string;
+      reason: string;
+    }
+  | {
+      kind: 'u32_overflow';
+      field: string;
+      where: 'array_length' | 'tuple_index';
+      digits: string;
+      baseExpr: string;
+      reason: string;
+    }
+  | {
+      kind: 'syntax_error';
+      field: string;
+      /** Expression body passed to `preprocess_simple_expr` (after prefix & format stripping). */
+      expr: string;
+      /** Unconsumed tail where `simple_expressions::expression` stopped or failed. */
+      tail: string;
+      reason: string;
+    };
+
+export interface CodeLldbConditionFailure {
+  kind: 'condition_u32_overflow';
+  condition: string;
+  digits: string;
+  reason: string;
+}
+
+export type CodeLldbLogpointDecision =
+  | { status: 'runs' }
+  | { status: 'deferred'; failure: CodeLldbLogpointFailure }
+  | { status: 'refused'; failure: CodeLldbLogpointFailure };
+
+export type CodeLldbConditionDecision =
+  | { status: 'runs' }
+  | { status: 'deferred'; failure: CodeLldbConditionFailure }
+  | { status: 'refused'; failure: CodeLldbConditionFailure };
+
+/**
+ * Determine the effective CodeLLDB `default_expr_type` from a session's active
+ * launch/attach configuration (`expressions` in CodeLLDB's launch/attach args).
+ *
+ * - Rust (`allowsExpressionsOverride === false`): `RustDebugAdapter.transformLaunchConfig`
+ *   constructs an explicit allowlist without `expressions` and Rust has no
+ *   attach mode, so CodeLLDB's `default_expr_type` is always `'simple'`.
+ * - C/C++ (`allowsExpressionsOverride === true`): `CppDebugAdapter` spreads
+ *   `...rest` on launch and attach, forwarding `expressions` (`'simple'`,
+ *   `'python'`, `'native'`). Before a run's config is known (`runConfig === undefined`),
+ *   returns `'unknown'` so pre-launch `set_breakpoint` only refuses
+ *   mode-independent panics and defers `Simple`-only checks until launch/attach.
+ */
+export function resolveCodeLldbExpressionMode(
+  runConfig: Readonly<Record<string, unknown>> | undefined,
+  allowsExpressionsOverride: boolean
+): CodeLldbExpressionMode {
+  if (!allowsExpressionsOverride) {
+    return 'simple';
+  }
+  if (runConfig === undefined) {
+    return 'unknown';
+  }
+  const raw = runConfig.expressions;
+  if (raw === 'native') {
+    return 'native';
+  }
+  if (raw === 'python') {
+    return 'python';
+  }
+  return 'simple';
+}
+
+function normalizeCheckOptions(
+  options?: CodeLldbExpressionMode | CodeLldbCheckOptions
+): { defaultType: CodeLldbExpressionMode; supportsNativeExpressions: boolean } {
+  if (typeof options === 'string') {
+    return { defaultType: options, supportsNativeExpressions: true };
+  }
+  return {
+    defaultType: options?.defaultType ?? 'simple',
+    supportsNativeExpressions: options?.supportsNativeExpressions ?? true
+  };
+}
+
+/**
+ * Extract the `{...}` slices `format_logpoint_message` passes to
+ * `expressions::prepare_with_format` (`breakpoints.rs:472-481, 728-760`).
+ *
+ * Mirrors `make_bp_info`'s `empty2none` (whitespace-only messages become `None`
+ * and never run `format_logpoint_message`) and `replace_logpoint_expressions`:
+ * raw `{`/`}` depth counting with no string-quote awareness and no `{{` escape.
+ * Stray `}` at depth 0 and unclosed `{` groups (depth > 0 at end of message)
+ * never invoke the evaluation closure and therefore never abort CodeLLDB.
+ */
+export function extractCodeLldbLogpointFields(logMessage: string): string[] {
+  const trimmed = logMessage.trim();
+  if (trimmed.length === 0) {
+    return [];
+  }
+  const fields: string[] = [];
+  let start = 0;
+  let nesting = 0;
+  for (let idx = 0; idx < trimmed.length; idx += 1) {
+    const ch = trimmed[idx];
+    if (ch === '{') {
+      if (nesting === 0) {
+        start = idx + 1;
+      }
+      nesting += 1;
+    } else if (ch === '}' && nesting > 0) {
+      nesting -= 1;
+      if (nesting === 0) {
+        fields.push(trimmed.slice(start, idx));
+        start = idx + 1;
+      }
+    }
+  }
+  return fields;
+}
+
+// ---------------------------------------------------------------------------
+// Internal nom combinator port (`expressions/*.rs`) — iterative heap stacks
+// ---------------------------------------------------------------------------
+
+type ParseResult<T = null> =
+  | { status: 'ok'; rest: string; value: T }
+  | { status: 'error'; rest: string }
+  | { status: 'failure'; rest: string }
+  | { status: 'panic'; digits: string };
+
+type Parser<T = null> = (input: string) => ParseResult<T>;
+
+const ok = <T>(rest: string, value: T): ParseResult<T> => ({
+  status: 'ok',
+  rest,
+  value
+});
+const okNull = (rest: string): ParseResult<null> => ({
+  status: 'ok',
+  rest,
+  value: null
+});
+const errError = (rest: string): ParseResult<never> => ({ status: 'error', rest });
+const errFailure = (rest: string): ParseResult<never> => ({ status: 'failure', rest });
+
+function isAsciiDigit(ch: string | undefined): boolean {
+  return ch !== undefined && ch >= '0' && ch <= '9';
+}
+
+function isIdentContinue(ch: string | undefined): boolean {
+  if (ch === undefined) return false;
+  return (
+    (ch >= 'a' && ch <= 'z') ||
+    (ch >= 'A' && ch <= 'Z') ||
+    (ch >= '0' && ch <= '9') ||
+    ch === '_'
+  );
+}
+
+/**
+ * `nom::character::complete::space0`: zero or more ASCII spaces (`' '`) or
+ * horizontal tabs (`'\t'`). Does NOT consume `\n` or `\r`.
+ */
+function consumeSpace0(input: string): string {
+  let i = 0;
+  while (i < input.length && (input[i] === ' ' || input[i] === '\t')) {
+    i += 1;
+  }
+  return i === 0 ? input : input.slice(i);
+}
+
+/** `expressions/mod.rs:19-26`: `delimited(space0, parser, space0)`. */
+function ws<T>(parser: Parser<T>): Parser<T> {
+  return (input: string): ParseResult<T> => {
+    const r1 = consumeSpace0(input);
+    const res = parser(r1);
+    if (res.status !== 'ok') {
+      return res;
+    }
+    return ok(consumeSpace0(res.rest), res.value);
+  };
+}
+
+function tag(literal: string): Parser<string> {
+  return (input: string): ParseResult<string> =>
+    input.startsWith(literal) ? ok(input.slice(literal.length), literal) : errError(input);
+}
+
+function oneOf(chars: string): Parser<string> {
+  return (input: string): ParseResult<string> =>
+    input.length > 0 && chars.includes(input[0]) ? ok(input.slice(1), input[0]) : errError(input);
+}
+
+function opt<T>(parser: Parser<T>): Parser<T | undefined> {
+  return (input: string): ParseResult<T | undefined> => {
+    const res = parser(input);
+    if (res.status === 'error') {
+      return ok(input, undefined);
+    }
+    return res;
+  };
+}
+
+function pair<A, B>(first: Parser<A>, second: Parser<B>): Parser<[A, B]> {
+  return (input: string): ParseResult<[A, B]> => {
+    const r1 = first(input);
+    if (r1.status !== 'ok') {
+      return r1;
+    }
+    const r2 = second(r1.rest);
+    if (r2.status !== 'ok') {
+      return r2;
+    }
+    return ok(r2.rest, [r1.value, r2.value]);
+  };
+}
+
+function preceded<A, B>(first: Parser<A>, second: Parser<B>): Parser<B> {
+  return (input: string): ParseResult<B> => {
+    const r1 = first(input);
+    if (r1.status !== 'ok') {
+      return r1;
+    }
+    return second(r1.rest);
+  };
+}
+
+function delimited<A, B, C>(first: Parser<A>, middle: Parser<B>, last: Parser<C>): Parser<B> {
+  return (input: string): ParseResult<B> => {
+    const r1 = first(input);
+    if (r1.status !== 'ok') {
+      return r1;
+    }
+    const r2 = middle(r1.rest);
+    if (r2.status !== 'ok') {
+      return r2;
+    }
+    const r3 = last(r2.rest);
+    if (r3.status !== 'ok') {
+      return r3;
+    }
+    return ok(r3.rest, r2.value);
+  };
+}
+
+function alt<T>(...parsers: Array<Parser<T>>): Parser<T> {
+  return (input: string): ParseResult<T> => {
+    let lastErr: ParseResult<T> = errError(input);
+    for (const parser of parsers) {
+      const res = parser(input);
+      if (res.status !== 'error') {
+        return res;
+      }
+      lastErr = res;
+    }
+    return lastErr;
+  };
+}
+
+/**
+ * `nom::multi::many0` for element parsers that consume >= 1 char on `'ok'` and
+ * only ever return `'ok'` or `'error'` (`oneOf('*&')`, `prefixOp`).
+ */
+function many0Simple<T>(parser: Parser<T>): (input: string) => { status: 'ok'; rest: string; value: null } {
+  return (input: string) => {
+    let cur = input;
+    for (;;) {
+      const res = parser(cur);
+      if (res.status !== 'ok') {
+        return { status: 'ok', rest: cur, value: null };
+      }
+      cur = res.rest;
+    }
+  };
+}
+
+/**
+ * `expressions/mod.rs:28-31`:
+ * `let (rest, s) = digit1(input)?; Ok((rest, parse_int::parse::<u32>(s).unwrap()))`
+ *
+ * Panics directly inside `unsigned` when `[0-9]+` overflows `u32::MAX`.
+ */
+function unsigned(input: string): ParseResult<number> {
+  let i = 0;
+  while (i < input.length && isAsciiDigit(input[i])) {
+    i += 1;
+  }
+  if (i === 0) {
+    return errError(input);
+  }
+  const digits = input.slice(0, i);
+  if (BigInt(digits) > U32_MAX) {
+    return { status: 'panic', digits };
+  }
+  return ok(input.slice(i), Number(digits));
+}
+
+/** `expressions/mod.rs:97-107`: `get_expression_type`. */
+function getExpressionType(
+  expr: string,
+  defaultType: CodeLldbExpressionType
+): { prefix: '' | '/nat ' | '/py ' | '/se '; body: string; type: CodeLldbExpressionType } {
+  if (expr.startsWith('/nat ')) {
+    return { prefix: '/nat ', body: expr.slice(5), type: 'native' };
+  }
+  if (expr.startsWith('/py ')) {
+    return { prefix: '/py ', body: expr.slice(4), type: 'python' };
+  }
+  if (expr.startsWith('/se ')) {
+    return { prefix: '/se ', body: expr.slice(4), type: 'simple' };
+  }
+  return { prefix: '', body: expr, type: defaultType };
+}
+
+/**
+ * `verify(anychar, |c| c.is_alphabetic())` in `expression_format.rs:46`.
+ * Note: uses Node's ICU `\p{Alphabetic}`; characters added in a newer Unicode
+ * standard than the Rust `std` CodeLLDB 1.12.3 was compiled with (Unicode 16)
+ * can differ between Node's ICU and `char::is_alphabetic()`.
+ */
+const UNICODE_ALPHABETIC = /^\p{Alphabetic}$/u;
+
+function alphabeticChar(input: string): ParseResult<string> {
+  if (input.length === 0) {
+    return errError(input);
+  }
+  const cp = input.codePointAt(0)!;
+  const ch = String.fromCodePoint(cp);
+  return UNICODE_ALPHABETIC.test(ch) ? ok(input.slice(ch.length), ch) : errError(input);
+}
+
+const formatSpecParser = pair(
+  opt(alphabeticChar),
+  opt(delimited(tag('['), unsigned, tag(']')))
+);
+
+type ExpressionFormatOutcome =
+  | { ok: true; expr: string }
+  | { ok: false; kind: 'invalid_format_specifier'; specifier: string; baseExpr: string }
+  | { ok: false; kind: 'u32_overflow'; digits: string; baseExpr: string };
+
+/** `expressions/expression_format.rs:23-71`: `get_expression_format`. */
+function getExpressionFormat(expr: string): ExpressionFormatOutcome {
+  const pos = expr.lastIndexOf(',');
+  if (pos === -1) {
+    return { ok: true, expr };
+  }
+  const spec = expr.slice(pos + 1);
+  const parsed = formatSpecParser(spec);
+  if (parsed.status === 'panic') {
+    return { ok: false, kind: 'u32_overflow', digits: parsed.digits, baseExpr: expr.slice(0, pos) };
+  }
+  if (parsed.status === 'ok' && parsed.rest === '') {
+    const [formatCh] = parsed.value;
+    if (formatCh !== undefined && !VALID_FORMAT_SET.has(formatCh)) {
+      return {
+        ok: false,
+        kind: 'invalid_format_specifier',
+        specifier: formatCh,
+        baseExpr: expr.slice(0, pos)
+      };
+    }
+    return { ok: true, expr: expr.slice(0, pos) };
+  }
+  // Partially parsed: CodeLLDB returns `(expr, FormatSpec::NONE)` unchanged.
+  return { ok: true, expr };
+}
+
+// --- literals.rs -----------------------------------------------------------
+
+/** `nom::number::complete::recognize_float` (`literals.rs:16-21`). */
+function recognizeFloat(input: string): ParseResult<string> {
+  let i = 0;
+  if (input[i] === '+' || input[i] === '-') {
+    i += 1;
+  }
+  if (isAsciiDigit(input[i])) {
+    while (i < input.length && isAsciiDigit(input[i])) {
+      i += 1;
+    }
+    if (input[i] === '.') {
+      i += 1;
+      while (i < input.length && isAsciiDigit(input[i])) {
+        i += 1;
+      }
+    }
+  } else if (input[i] === '.') {
+    i += 1;
+    if (!isAsciiDigit(input[i])) {
+      return errError(input);
+    }
+    while (i < input.length && isAsciiDigit(input[i])) {
+      i += 1;
+    }
+  } else {
+    return errError(input);
+  }
+
+  if (input[i] === 'e' || input[i] === 'E') {
+    i += 1;
+    if (input[i] === '+' || input[i] === '-') {
+      i += 1;
+    }
+    // `cut(digit1)` in nom's `recognize_float` returns `Err::Failure`.
+    if (!isAsciiDigit(input[i])) {
+      return errFailure(input.slice(i));
+    }
+    while (i < input.length && isAsciiDigit(input[i])) {
+      i += 1;
+    }
+  }
+
+  return ok(input.slice(i), input.slice(0, i));
+}
+
+function floatLiteral(input: string): ParseResult<string> {
+  const res = recognizeFloat(input);
+  if (res.status !== 'ok') {
+    return res;
+  }
+  const lexeme = res.value;
+  if (lexeme.includes('.') || lexeme.includes('e') || lexeme.includes('E')) {
+    return res;
+  }
+  return errError(input);
+}
+
+const HEX_LITERAL = /^0[xX][0-9a-fA-F]+/;
+const BINARY_LITERAL = /^0[bB][01]+/;
+const OCTAL_LITERAL = /^0[oO][0-7]+/;
+const DECIMAL_LITERAL = /^[0-9]+/;
+
+function regexParser(pattern: RegExp): Parser<string> {
+  return (input: string): ParseResult<string> => {
+    const match = pattern.exec(input);
+    return match ? ok(input.slice(match[0].length), match[0]) : errError(input);
+  };
+}
+
+const integerLiteral: Parser<string> = alt(
+  regexParser(HEX_LITERAL),
+  regexParser(BINARY_LITERAL),
+  regexParser(OCTAL_LITERAL),
+  regexParser(DECIMAL_LITERAL)
+);
+
+const numericLiteral: Parser<string> = alt(floatLiteral, integerLiteral);
+
+const BOOLEAN_WORDS = ['true', 'True', 'false', 'False'] as const;
+
+function booleanLiteral(input: string): ParseResult<string> {
+  for (const word of BOOLEAN_WORDS) {
+    if (input.startsWith(word) && !isIdentContinue(input[word.length])) {
+      return ok(input.slice(word.length), word);
+    }
+  }
+  return errError(input);
+}
+
+// --- qualified_ident.rs (iterative heap-stack port) ------------------------
+
+const IDENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*/;
+const ident: Parser<string> = regexParser(IDENT_PATTERN);
+const NOT_ANGLE_OR_COMMA = /^[^<,>]+/;
+
+type QIdentFrame =
+  | { kind: 'qident'; afterIdentRest: string }
+  | { kind: 'tparams'; beforeParamRest: string; afterCommaRest?: string };
+
+/**
+ * Iterative heap-stack port of `qualified_ident.rs:27-67` (`qualified_ident`,
+ * `qident_segment`, `template_params`, `template_param`), avoiding JS call-stack
+ * recursion so arbitrarily nested `<...>` templates never throw `RangeError`.
+ */
+function qualifiedIdent(input: string): ParseResult<null> {
+  const matchLeadingQIdentHead = (s: string): string | null => {
+    const afterColons = s.startsWith('::') ? consumeSpace0(s.slice(2)) : s;
+    const m = IDENT_PATTERN.exec(afterColons);
+    return m ? afterColons.slice(m[0].length) : null;
+  };
+
+  const firstAfterIdent = matchLeadingQIdentHead(input);
+  if (firstAfterIdent === null) {
+    return errError(input);
+  }
+
+  const stack: QIdentFrame[] = [{ kind: 'qident', afterIdentRest: firstAfterIdent }];
+  let action:
+    | { type: 'probe_opt_tparams'; afterIdent: string }
+    | { type: 'advance_qident_segments'; segEndRest: string }
+    | { type: 'probe_tparam' }
+    | { type: 'deliver_qident'; outcome: { ok: true; rest: string } | { ok: false } } = {
+    type: 'probe_opt_tparams',
+    afterIdent: firstAfterIdent
+  };
+
+  for (;;) {
+    if (action.type === 'probe_opt_tparams') {
+      const afterSpace = consumeSpace0(action.afterIdent);
+      if (afterSpace[0] !== '<') {
+        action = { type: 'advance_qident_segments', segEndRest: action.afterIdent };
+      } else {
+        stack.push({ kind: 'tparams', beforeParamRest: afterSpace.slice(1) });
+        action = { type: 'probe_tparam' };
+      }
+      continue;
+    }
+
+    if (action.type === 'advance_qident_segments') {
+      let cur: string = action.segEndRest;
+      let enteredTParams = false;
+      for (;;) {
+        const r1 = consumeSpace0(cur);
+        if (!r1.startsWith('::')) {
+          break;
+        }
+        const r2 = consumeSpace0(r1.slice(2));
+        const m = IDENT_PATTERN.exec(r2);
+        if (!m) {
+          break;
+        }
+        const afterIdent = r2.slice(m[0].length);
+        const afterSpace = consumeSpace0(afterIdent);
+        if (afterSpace[0] !== '<') {
+          cur = afterIdent;
+          continue;
+        }
+        const top = stack[stack.length - 1] as { kind: 'qident'; afterIdentRest: string };
+        top.afterIdentRest = afterIdent;
+        stack.push({ kind: 'tparams', beforeParamRest: afterSpace.slice(1) });
+        action = { type: 'probe_tparam' };
+        enteredTParams = true;
+        break;
+      }
+      if (enteredTParams) {
+        continue;
+      }
+      stack.pop();
+      if (stack.length === 0) {
+        return okNull(cur);
+      }
+      action = { type: 'deliver_qident', outcome: { ok: true, rest: cur } };
+      continue;
+    }
+
+    if (action.type === 'probe_tparam') {
+      const tframe = stack[stack.length - 1] as {
+        kind: 'tparams';
+        beforeParamRest: string;
+        afterCommaRest?: string;
+      };
+      const paramStart = consumeSpace0(tframe.beforeParamRest);
+      const afterIdent = matchLeadingQIdentHead(paramStart);
+      if (afterIdent === null) {
+        action = { type: 'deliver_qident', outcome: { ok: false } };
+      } else {
+        stack.push({ kind: 'qident', afterIdentRest: afterIdent });
+        action = { type: 'probe_opt_tparams', afterIdent };
+      }
+      continue;
+    }
+
+    // deliver_qident to enclosing 'tparams' frame
+    const tframe = stack[stack.length - 1] as {
+      kind: 'tparams';
+      beforeParamRest: string;
+      afterCommaRest?: string;
+    };
+    let afterParam: string | null = null;
+    if (action.outcome.ok) {
+      afterParam = consumeSpace0(action.outcome.rest);
+    } else {
+      const paramStart = consumeSpace0(tframe.beforeParamRest);
+      const m = NOT_ANGLE_OR_COMMA.exec(paramStart);
+      if (m) {
+        afterParam = consumeSpace0(paramStart.slice(m[0].length));
+      }
+    }
+
+    if (afterParam !== null && afterParam[0] === ',') {
+      tframe.afterCommaRest = afterParam;
+      tframe.beforeParamRest = afterParam.slice(1);
+      action = { type: 'probe_tparam' };
+      continue;
+    }
+
+    const listEnd =
+      afterParam !== null
+        ? afterParam
+        : tframe.afterCommaRest !== undefined
+          ? tframe.afterCommaRest
+          : tframe.beforeParamRest;
+
+    stack.pop();
+    const parentQIdent = stack[stack.length - 1] as { kind: 'qident'; afterIdentRest: string };
+    const segEndRest = listEnd[0] === '>' ? listEnd.slice(1) : parentQIdent.afterIdentRest;
+    action = { type: 'advance_qident_segments', segEndRest };
+  }
+}
+
+// --- preprocess.rs ---------------------------------------------------------
+
+function escapedQuotedString(quote: '"' | "'"): Parser<null> {
+  return (input: string): ParseResult<null> => {
+    if (input[0] !== quote) {
+      return errError(input);
+    }
+    let i = 1;
+    while (i < input.length) {
+      const ch = input[i];
+      if (ch === '\\') {
+        if (i + 1 < input.length) {
+          const next = String.fromCodePoint(input.codePointAt(i + 1)!);
+          i += 1 + next.length;
+          continue;
+        }
+        // Trailing `\` at EOF falls through `alt` to `none_of(delim)` in Rust,
+        // consuming `\` and failing on the missing closing delimiter.
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        return okNull(input.slice(i + 1));
+      }
+      const scalar = String.fromCodePoint(input.codePointAt(i)!);
+      i += scalar.length;
+    }
+    return errError(input);
+  };
+}
+
+/**
+ * `delimited(tag("r\""), is_not("\""), char('"'))` (`preprocess.rs:30-31`).
+ * Note `nom::bytes::complete::is_not` requires at least 1 character (`r""` and
+ * `r''` fail `is_not`, and `r"\"` closes at the `"` after `\`).
+ */
+function rawQuotedString(prefix: 'r"' | "r'", quote: '"' | "'"): Parser<null> {
+  return (input: string): ParseResult<null> => {
+    if (!input.startsWith(prefix)) {
+      return errError(input);
+    }
+    const close = input.indexOf(quote, prefix.length);
+    if (close <= prefix.length) {
+      return errError(input);
+    }
+    return okNull(input.slice(close + 1));
+  };
+}
+
+const pythonString: Parser<null> = alt(
+  escapedQuotedString('"'),
+  escapedQuotedString("'"),
+  rawQuotedString('r"', '"'),
+  rawQuotedString("r'", "'")
+);
+
+/** `preprocess.rs:36-45`: `native_expr` (`$foo::bar` or `${...}` with >= 1 non-`}` char). */
+const NOT_CLOSING_BRACE = /^[^}]+/;
+
+const nativeExpr: Parser<null> = preceded(
+  tag('$'),
+  alt(
+    qualifiedIdent,
+    delimited(
+      tag('{'),
+      (input) => {
+        const m = NOT_CLOSING_BRACE.exec(input);
+        return m ? okNull(input.slice(m[0].length)) : errError(input);
+      },
+      tag('}')
+    )
+  )
+);
+
+// --- simple_expressions.rs (iterative heap-stack port) ---------------------
+
+const castParser: Parser<null> = delimited(
+  tag('('),
+  (input) => {
+    const r = pair(ws(qualifiedIdent), many0Simple(ws(oneOf('*&'))))(input);
+    return r.status === 'ok' ? okNull(r.rest) : r;
+  },
+  tag(')')
+);
+
+const prefixOp: Parser<string> = ws(
+  alt(
+    tag('!'),
+    tag('not'),
+    tag('-'),
+    tag('+'),
+    tag('~'),
+    tag('*'),
+    tag('&')
+  )
+);
+
+const binaryOp: Parser<string> = ws(
+  alt(
+    tag('or'),
+    tag('||'),
+    tag('and'),
+    tag('&&'),
+    tag('<<'),
+    tag('>>'),
+    tag('**'),
+    tag('>='),
+    tag('>'),
+    tag('<='),
+    tag('<'),
+    tag('+'),
+    tag('-'),
+    tag('*'),
+    tag('//'),
+    tag('/'),
+    tag('%'),
+    tag('|'),
+    tag('^'),
+    tag('&'),
+    tag('=='),
+    tag('!=')
+  )
+);
+
+const nonParenPrimaryOperand: Parser<null> = alt(
+  (s) => {
+    const r = numericLiteral(s);
+    return r.status === 'ok' ? okNull(r.rest) : r;
+  },
+  (s) => {
+    const r = booleanLiteral(s);
+    return r.status === 'ok' ? okNull(r.rest) : r;
+  },
+  pythonString,
+  qualifiedIdent,
+  nativeExpr
+);
+
+const nonBracketPostfixOp: Parser<null> = alt(
+  (s) => {
+    const r = preceded(ws(tag('.')), ident)(s);
+    return r.status === 'ok' ? okNull(r.rest) : r;
+  },
+  (s) => {
+    const r = preceded(ws(tag('.')), unsigned)(s);
+    return r.status === 'ok' ? okNull(r.rest) : r;
+  },
+  (s) => {
+    const r = preceded(ws(tag('->')), ident)(s);
+    return r.status === 'ok' ? okNull(r.rest) : r;
+  }
+);
+
+type ExprFrame =
+  | { kind: 'paren_operand' }
+  | { kind: 'bracket_postfix'; beforeBracketRest: string };
+
+/**
+ * Iterative heap-stack port of `simple_expressions::expression`
+ * (`simple_expressions.rs:21-120`). Models `opt(ws(cast))` non-backtracking on
+ * `(ident)` (`L30`) and `alt((integer_literal, expression))` non-backtracking
+ * inside `[...]` (`L91`), with zero JS call-stack recursion and no artificial
+ * nesting cap.
+ */
+function parseSimpleExpression(input: string): ParseResult<null> {
+  const stack: ExprFrame[] = [];
+  let phase: 'start_term' | 'after_operand' | 'after_postfixes' | 'unwind_error' = 'start_term';
+  let cur = input;
+
+  for (;;) {
+    if (phase === 'start_term') {
+      const rPre = many0Simple(prefixOp)(cur);
+      const rCast = opt(ws(castParser))(rPre.rest);
+      // `castParser` only uses `qualifiedIdent` and `oneOf('*&')`, which only
+      // return `'ok'` or `'error'`, so `opt(ws(castParser))` always returns `'ok'`.
+      const operandStart = consumeSpace0((rCast as { status: 'ok'; rest: string }).rest);
+      const primary = nonParenPrimaryOperand(operandStart);
+      if (primary.status === 'ok') {
+        cur = consumeSpace0(primary.rest);
+        phase = 'after_operand';
+        continue;
+      }
+      if (primary.status === 'failure') {
+        return primary;
+      }
+      if (operandStart[0] === '(') {
+        stack.push({ kind: 'paren_operand' });
+        cur = operandStart.slice(1);
+        phase = 'start_term';
+        continue;
+      }
+      cur = operandStart;
+      phase = 'unwind_error';
+      continue;
+    }
+
+    if (phase === 'after_operand') {
+      const simplePost = nonBracketPostfixOp(cur);
+      if (simplePost.status === 'ok') {
+        cur = simplePost.rest;
+        continue;
+      }
+      if (simplePost.status === 'panic') {
+        return simplePost;
+      }
+      // Check `delimited(ws(char('[')), alt((integer_literal, expression)), ws(char(']')))`
+      const afterSpace = consumeSpace0(cur);
+      if (afterSpace[0] === '[') {
+        const insideBracket = consumeSpace0(afterSpace.slice(1));
+        const intRes = integerLiteral(insideBracket);
+        if (intRes.status === 'ok') {
+          const afterInt = consumeSpace0(intRes.rest);
+          if (afterInt[0] === ']') {
+            cur = consumeSpace0(afterInt.slice(1));
+            continue;
+          }
+          // `alt((integer_literal, expression))` does NOT backtrack when
+          // `integer_literal` matched a prefix (e.g. `arr[1 + i]`), so
+          // `delimited` fails with `Err::Error` and `many0(postfix)` stops at `cur`.
+          phase = 'after_postfixes';
+          continue;
+        }
+        stack.push({ kind: 'bracket_postfix', beforeBracketRest: cur });
+        cur = insideBracket;
+        phase = 'start_term';
+        continue;
+      }
+      phase = 'after_postfixes';
+      continue;
+    }
+
+    if (phase === 'after_postfixes') {
+      const rBin = binaryOp(cur);
+      if (rBin.status === 'ok') {
+        cur = rBin.rest;
+        phase = 'start_term';
+        continue;
+      }
+      // Current expression level completed with `okNull(cur)`.
+      if (stack.length === 0) {
+        return okNull(cur);
+      }
+      const frame = stack.pop()!;
+      if (frame.kind === 'paren_operand') {
+        if (cur[0] === ')') {
+          // Trailing `space0` of `ws(alt(..., delimited("(", expression, ")")))`.
+          cur = consumeSpace0(cur.slice(1));
+          phase = 'after_operand';
+        } else {
+          phase = 'unwind_error';
+        }
+        continue;
+      }
+      // frame.kind === 'bracket_postfix': check closing `ws(char(']'))`
+      const afterSpace = consumeSpace0(cur);
+      if (afterSpace[0] === ']') {
+        cur = consumeSpace0(afterSpace.slice(1));
+        phase = 'after_operand';
+      } else {
+        // `many0(postfix)` catches `Err::Error` from `[...]` and stops before `[`.
+        cur = frame.beforeBracketRest;
+        phase = 'after_postfixes';
+      }
+      continue;
+    }
+
+    // phase === 'unwind_error': propagate `Err::Error` out to nearest `bracket_postfix` or top level.
+    while (stack.length > 0 && stack[stack.length - 1].kind === 'paren_operand') {
+      stack.pop();
+    }
+    if (stack.length === 0) {
+      return errError(cur);
+    }
+    const bracket = stack.pop() as { kind: 'bracket_postfix'; beforeBracketRest: string };
+    cur = bracket.beforeBracketRest;
+    phase = 'after_postfixes';
+  }
+}
+
+function isAcceptedSimpleExpr(expr: string): boolean {
+  const res = parseSimpleExpression(expr);
+  return res.status === 'ok' && res.rest === '';
+}
+
+// ---------------------------------------------------------------------------
+// Public pure checks & refusal explanations
+// ---------------------------------------------------------------------------
+
+/**
+ * Suggest a CodeLLDB comma format specifier (`x`, `b`, `o`, `p`, `f`) when a
+ * Rust or printf colon format spec (`:?`, `:#x`, `:.2f`, `:04x`, `:b`, ...)
+ * maps cleanly onto one.
+ */
+function nearestCommaFormatForColonSpec(colonSpec: string): 'x' | 'b' | 'o' | 'p' | 'f' | undefined {
+  const spec = colonSpec.trim();
+  if (/^#?(?:0?\d+)?[xX]$/.test(spec)) return 'x';
+  if (/^#?(?:0?\d+)?b$/.test(spec)) return 'b';
+  if (/^#?(?:0?\d+)?o$/.test(spec)) return 'o';
+  if (/^p$/.test(spec)) return 'p';
+  if (/^(?:\d+)?(?:\.\d+)?[fFeEgG]$/.test(spec)) return 'f';
+  return undefined;
+}
+
+function canAcceptSingleSimpleField(candidateField: string): boolean {
+  return (
+    extractCodeLldbLogpointFields(`{${candidateField}}`).length === 1 &&
+    extractCodeLldbLogpointFields(`{${candidateField}}`)[0] === candidateField &&
+    checkSingleField(candidateField, 'simple', true).status === 'runs'
+  );
+}
+
+function formatSyntaxRefusalReason(
+  field: string,
+  expr: string,
+  tail: string,
+  supportsNativeExpressions: boolean
+): string {
+  const trimmedField = field.trim();
+
+  // 1. Empty or whitespace-only `{}` / `{   }`
+  if (trimmedField.length === 0) {
+    return (
+      `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects empty '{}' fields ` +
+      'and aborts the debug session when hit; put an expression inside (for example {x}) or remove the braces.'
+    );
+  }
+
+  // 2. Escaped/doubled braces `{{expr}}` -> outer braces stripped leaving `{expr}`
+  if (field.startsWith('{') && field.endsWith('}')) {
+    const inner = field.slice(1, -1).trim();
+    const innerCandidate = inner.length > 0 && canAcceptSingleSimpleField(inner) ? `{${inner}}` : '{x}';
+    return (
+      `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} has no '{{...}}' brace escape ` +
+      `(it parses '${field}' as an expression and aborts when hit); use ${innerCandidate} to log the value, ` +
+      'or omit the braces.'
+    );
+  }
+
+  // 3. Leading whitespace before `/nat `, `/py `, or `/se ` (`{ /nat result}`)
+  if (field !== trimmedField) {
+    for (const prefix of ['/nat ', '/py ', '/se '] as const) {
+      if (trimmedField.startsWith(prefix)) {
+        if (prefix === '/nat ' && !supportsNativeExpressions) {
+          const rest = trimmedField.slice(prefix.length).trim();
+          const simpleFallback = rest.length > 0 && canAcceptSingleSimpleField(rest) ? `{${rest}}` : '{x}';
+          return (
+            `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} requires prefixes ` +
+            `immediately after '{' (no leading space) and its native LLDB evaluator does not support this target's ` +
+            `expressions; use ${simpleFallback} instead.`
+          );
+        }
+        if (canAcceptSingleSimpleField(trimmedField)) {
+          return (
+            `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} requires '${prefix}' ` +
+            `immediately after '{' with no leading space (otherwise it parses as Simple and aborts when hit); ` +
+            `use {${trimmedField}}.`
+          );
+        }
+      }
+    }
+  }
+
+  // 4. Rust / printf / Python colon format specifier (`{result:?}`, `{x:#x}`, `{total:.2f}`)
+  if (tail.startsWith(':') && !tail.startsWith('::')) {
+    const lhs = expr.slice(0, expr.length - tail.length).trim();
+    if (lhs.length > 0 && isAcceptedSimpleExpr(lhs)) {
+      const mappedFmt = nearestCommaFormatForColonSpec(tail.slice(1));
+      const commaCandidate = mappedFmt ? `${lhs},${mappedFmt}` : undefined;
+      if (commaCandidate && canAcceptSingleSimpleField(commaCandidate)) {
+        const floatNote =
+          mappedFmt === 'f'
+            ? ` (on floating-point values; ',f' reinterprets integer bits as float, so use {${lhs}} on integers)`
+            : ` (or {${lhs}})`;
+        return (
+          `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects '${tail}' format ` +
+          `specifiers and aborts the debug session when hit; use {${commaCandidate}}${floatNote}.`
+        );
+      }
+      if (canAcceptSingleSimpleField(lhs)) {
+        return (
+          `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects '${tail}' format ` +
+          `specifiers and aborts the debug session when hit; use {${lhs}} ` +
+          `(or CodeLLDB's '{expr,fmt}' comma syntax, for example {${lhs},x}).`
+        );
+      }
+    }
+  }
+
+  // 5. Bare parenthesized single identifier `{(x)}` (CodeLLDB's greedy C-cast quirk)
+  const trimmedExpr = expr.trim();
+  if (trimmedExpr.startsWith('(') && trimmedExpr.endsWith(')')) {
+    const inner = trimmedExpr.slice(1, -1).trim();
+    if (inner.length > 0 && isAcceptedSimpleExpr(inner) && canAcceptSingleSimpleField(inner)) {
+      const natSuffix =
+        supportsNativeExpressions && canAcceptSingleSimpleField(`/nat ${trimmedField}`)
+          ? ` or {/nat ${trimmedField}}.`
+          : '.';
+      return (
+        `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default expression parser ` +
+        `misreads '(${inner})' as an incomplete C cast and aborts when hit; use {${inner}}${natSuffix}`
+      );
+    }
+  }
+
+  // 6. `/cmd ` prefix (LLDB console commands are recognized in `evaluate`, not in logpoints)
+  if (trimmedField.startsWith('/cmd ')) {
+    const fallback = supportsNativeExpressions ? '{x} or {/nat expr}' : '{x}';
+    return (
+      `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} logpoints do not accept ` +
+      `'/cmd ' LLDB console commands and abort when hit; log a value expression such as ${fallback}.`
+    );
+  }
+
+  // 7. General `Simple` expression rejection (function/method calls `{v.len()}`, ternary, etc.)
+  const rawBody = field.startsWith('/se ') ? field.slice(4).trim() : trimmedField;
+  const where = tail.length > 0 && tail !== expr ? ` (at ${JSON.stringify(tail)})` : '';
+
+  if (!supportsNativeExpressions) {
+    const receiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*\(/.exec(rawBody);
+    const receiver = receiverMatch?.[1];
+    const targetExample = receiver && canAcceptSingleSimpleField(receiver) ? `{${receiver}}` : '{x}';
+    return (
+      `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s logpoint parser ` +
+      `rejects this expression${where} and aborts the debug session when hit; use a variable, field, or index ` +
+      `expression such as ${targetExample} (with optional ',fmt', for example '{expr,x}' on integers).`
+    );
+  }
+
+  const natCandidate = `/nat ${rawBody}`;
+  const canSuggestNat = rawBody.length > 0 && canAcceptSingleSimpleField(natCandidate);
+  const remedy = canSuggestNat
+    ? `prefix a native C/C++ LLDB expression with '/nat ' (for example {${natCandidate}}), or use a simple variable/field expression such as {x}`
+    : "use a simple variable/field expression such as {x} (with optional ',fmt') or {/nat expr}";
+
+  return (
+    `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default logpoint parser ` +
+    `rejects this expression${where} and aborts the debug session when hit; ${remedy}.`
+  );
+}
+
+function checkSingleField(
+  field: string,
+  defaultType: CodeLldbExpressionMode,
+  supportsNativeExpressions: boolean
+): CodeLldbLogpointDecision {
+  const effectiveDefault: CodeLldbExpressionType = defaultType === 'unknown' ? 'simple' : defaultType;
+  const { prefix, body, type } = getExpressionType(field, effectiveDefault);
+  const formatted = getExpressionFormat(body);
+  if (!formatted.ok) {
+    const cleanBase = `${prefix}${formatted.baseExpr}`.trim();
+    const fallbackExpr =
+      cleanBase.length > 0 &&
+      extractCodeLldbLogpointFields(`{${cleanBase}}`)[0] === cleanBase &&
+      checkSingleField(cleanBase, 'simple', supportsNativeExpressions).status === 'runs'
+        ? cleanBase
+        : 'x';
+
+    if (formatted.kind === 'invalid_format_specifier') {
+      const validList = CODELLDB_VALID_FORMAT_SPECIFIERS.join(', ');
+      return {
+        status: 'refused',
+        failure: {
+          kind: 'invalid_format_specifier',
+          field,
+          specifier: formatted.specifier,
+          baseExpr: `${prefix}${formatted.baseExpr}`,
+          reason:
+            `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects unknown format ` +
+            `specifier ',${formatted.specifier}' and aborts the debug session when hit; use {${fallbackExpr}} ` +
+            `or one of CodeLLDB's format specifiers: ${validList} (for example {${fallbackExpr},x}).`
+        }
+      };
+    }
+
+    return {
+      status: 'refused',
+      failure: {
+        kind: 'u32_overflow',
+        field,
+        where: 'array_length',
+        digits: formatted.digits,
+        baseExpr: `${prefix}${formatted.baseExpr}`,
+        reason:
+          `logMessage expression {${field}}: array length '${formatted.digits}' exceeds u32::MAX (4294967295) ` +
+          `and aborts CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when hit; use a length <= 4294967295 ` +
+          `(for example {${fallbackExpr},[1]}).`
+      }
+    };
+  }
+
+  // `Expressions::Native` requires no preprocessing, and `Expressions::Python`
+  // (`preprocess_python_expr` in `preprocess.rs:57-80`) falls back to `anychar`
+  // and always returns `Ok`; runtime LLDB/Python errors are caught via `?` and
+  // formatted inline as `{Error: ...}` without aborting.
+  if (type === 'native' || type === 'python') {
+    return { status: 'runs' };
+  }
+
+  const expr = formatted.expr;
+  const parsed = parseSimpleExpression(expr);
+  let failure: CodeLldbLogpointFailure | undefined;
+
+  if (parsed.status === 'panic') {
+    const tupleReceiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\d+/.exec(expr.trim());
+    const tupleZeroField =
+      tupleReceiverMatch && canAcceptSingleSimpleField(`${tupleReceiverMatch[1]}.0`)
+        ? `{${tupleReceiverMatch[1]}.0}`
+        : '{x.0}';
+    failure = {
+      kind: 'u32_overflow',
+      field,
+      where: 'tuple_index',
+      digits: parsed.digits,
+      baseExpr: expr,
+      reason:
+        `logMessage expression {${field}}: tuple index '${parsed.digits}' exceeds u32::MAX (4294967295) ` +
+        `and aborts CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when hit; use a tuple field index <= 4294967295 ` +
+        `(for example ${tupleZeroField}).`
+    };
+  } else if (!(parsed.status === 'ok' && parsed.rest === '')) {
+    const tail = parsed.rest;
+    failure = {
+      kind: 'syntax_error',
+      field,
+      expr,
+      tail,
+      reason: formatSyntaxRefusalReason(field, expr, tail, supportsNativeExpressions)
+    };
+  }
+
+  if (failure === undefined) {
+    return { status: 'runs' };
+  }
+
+  // When `defaultType === 'unknown'` (C/C++ pre-launch before `expressions` is
+  // known), an unprefixed field that only fails `Simple` will succeed if the
+  // launch/attach sets `expressions: 'native'` or `'python'`. Explicit `/se `
+  // forces `Simple` in every mode and is refused immediately.
+  if (defaultType === 'unknown' && prefix === '') {
+    return { status: 'deferred', failure };
+  }
+
+  return { status: 'refused', failure };
+}
+
+/**
+ * Decide whether `logMessage` runs, must be deferred until C/C++ launch/attach
+ * determines `expressions`, or provably panics CodeLLDB 1.12.3 when hit
+ * (`breakpoints.rs:763`, `expressions/mod.rs:30`).
+ */
+export function evaluateCodeLldbLogpoint(
+  logMessage: string,
+  options?: CodeLldbExpressionMode | CodeLldbCheckOptions
+): CodeLldbLogpointDecision {
+  const { defaultType, supportsNativeExpressions } = normalizeCheckOptions(options);
+  let firstDeferred: CodeLldbLogpointFailure | undefined;
+  for (const field of extractCodeLldbLogpointFields(logMessage)) {
+    const decision = checkSingleField(field, defaultType, supportsNativeExpressions);
+    if (decision.status === 'refused') {
+      return decision;
+    }
+    if (decision.status === 'deferred' && firstDeferred === undefined) {
+      firstDeferred = decision.failure;
+    }
+  }
+  if (firstDeferred !== undefined) {
+    return { status: 'deferred', failure: firstDeferred };
+  }
+  return { status: 'runs' };
+}
+
+/**
+ * Decide whether `logMessage` would panic and abort CodeLLDB 1.12.3 when its
+ * line is hit (`breakpoints.rs:763`, `expressions/mod.rs:30`).
+ *
+ * Returns `undefined` when no abort is proven under `options`, or details of
+ * the first provably aborting field (including a caller-facing `reason`).
+ */
+export function checkCodeLldbLogpointMessage(
+  logMessage: string,
+  options?: CodeLldbExpressionMode | CodeLldbCheckOptions
+): CodeLldbLogpointFailure | undefined {
+  const decision = evaluateCodeLldbLogpoint(logMessage, options);
+  return decision.status === 'refused' ? decision.failure : undefined;
+}
+
+/**
+ * Caller-facing refusal reason for a `logMessage` that provably aborts CodeLLDB
+ * 1.12.3 under `options`, or `undefined` otherwise.
+ */
+export function validateCodeLldbLogpoint(
+  logMessage: string,
+  options?: CodeLldbExpressionMode | CodeLldbCheckOptions
+): string | undefined {
+  return checkCodeLldbLogpointMessage(logMessage, options)?.reason;
+}
+
+/**
+ * Decide whether a breakpoint `condition` (on a line breakpoint, logpoint, or
+ * function breakpoint) panics CodeLLDB 1.12.3 inside `init_bp_actions`
+ * (`breakpoints.rs:472-480, 599-636`, `expressions/mod.rs:30, 73-81`).
+ *
+ * `init_bp_actions` calls `expressions::prepare` (not `prepare_with_format`)
+ * and catches `Err(...)` via `console_error`, so ordinary syntax errors in
+ * `condition` survive. The sole `condition` panic is `unsigned`'s `.unwrap()`
+ * on a `Simple` postfix tuple index `.N` where `N > 4294967295` (`u32::MAX`).
+ * (Upstream `hit_condition.rs:20-27` also parses `hitCondition` with `unsigned`,
+ * sharing the `expressions/mod.rs:30` `.unwrap()`, but mcp-debugger exposes no
+ * `hitCondition` parameter so that path is unreachable through the server.)
+ */
+export function evaluateCodeLldbCondition(
+  condition: string,
+  options?: CodeLldbExpressionMode | CodeLldbCheckOptions
+): CodeLldbConditionDecision {
+  const { defaultType } = normalizeCheckOptions(options);
+  const trimmed = condition.trim();
+  if (trimmed.length === 0) {
+    return { status: 'runs' };
+  }
+  const effectiveDefault: CodeLldbExpressionType = defaultType === 'unknown' ? 'simple' : defaultType;
+  const { prefix, body, type } = getExpressionType(trimmed, effectiveDefault);
+  if (type === 'native' || type === 'python') {
+    return { status: 'runs' };
+  }
+  const parsed = parseSimpleExpression(body);
+  if (parsed.status !== 'panic') {
+    return { status: 'runs' };
+  }
+  const condReceiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\d+/.exec(body.trim());
+  const condExample = condReceiverMatch ? `${condReceiverMatch[1]}.0 == 1` : 'x.0 == 1';
+  const failure: CodeLldbConditionFailure = {
+    kind: 'condition_u32_overflow',
+    condition,
+    digits: parsed.digits,
+    reason:
+      `condition ${JSON.stringify(condition)}: tuple index '${parsed.digits}' exceeds u32::MAX (4294967295) ` +
+      `and panics CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when setting the breakpoint; ` +
+      `use a tuple field index <= 4294967295 (for example ${condExample}).`
+  };
+  if (defaultType === 'unknown' && prefix === '') {
+    return { status: 'deferred', failure };
+  }
+  return { status: 'refused', failure };
+}
+
+/**
+ * Caller-facing refusal reason for a `condition` that provably panics CodeLLDB
+ * 1.12.3 at breakpoint-set time under `options`, or `undefined` otherwise.
+ */
+export function validateCodeLldbCondition(
+  condition: string,
+  options?: CodeLldbExpressionMode | CodeLldbCheckOptions
+): string | undefined {
+  const decision = evaluateCodeLldbCondition(condition, options);
+  return decision.status === 'refused' ? decision.failure.reason : undefined;
+}

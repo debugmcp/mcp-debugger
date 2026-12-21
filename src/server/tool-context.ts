@@ -80,7 +80,15 @@ export interface ToolContext {
   getLanguageMetadata(): Promise<LanguageMetadata[]>;
 
   // ---- breakpoint gating ----
-  validateLogPointSupport(sessionId: string, logMessage?: string, condition?: string): { warning?: string };
+  validateLogPointSupport(
+    sessionId: string,
+    logMessage?: string,
+    condition?: string
+  ): Promise<{ warning?: string; capabilityWarning?: string; policyNote?: string }>;
+  validateBreakpointCondition(
+    sessionId: string,
+    condition?: string
+  ): Promise<{ policyNote?: string }>;
   validateFunctionBreakpointSupport(sessionId: string): { warning?: string };
 
   // ---- public facade (unchanged signatures) ----
