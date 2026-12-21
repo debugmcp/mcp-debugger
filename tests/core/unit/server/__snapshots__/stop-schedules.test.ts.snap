@@ -1948,28 +1948,6 @@ exports[`M5 TODAY: root stack during child motion, wrong tag=false 1`] = `
 }
 `;
 
-exports[`M5 TODAY: root stack during child motion, wrong tag=true 1`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 110,
-      "line": 11,
-      "name": "wrong tag",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
-  "success": true,
-  "threadId": 1,
-}
-`;
-
 exports[`M5 TODAY: wait mixes old stack and new locals across proxy replacement 1`] = `
 {
   "frames": [
@@ -2024,6 +2002,28 @@ exports[`M5 TODAY: wait mixes old stack and new locals across proxy replacement 
   "sessionId": "session-0",
   "state": "paused",
   "success": true,
+}
+`;
+
+exports[`M5 rejects a wrong tag and waits for the root stack during child motion 1`] = `
+{
+  "frames": [
+    {
+      "column": 1,
+      "file": "app.mock",
+      "id": 110,
+      "line": 11,
+      "name": "A",
+    },
+  ],
+  "lastStop": {
+    "reason": "entry",
+    "threadId": 1,
+    "timestamp": 0,
+  },
+  "reason": "entry",
+  "success": true,
+  "threadId": 1,
 }
 `;
 

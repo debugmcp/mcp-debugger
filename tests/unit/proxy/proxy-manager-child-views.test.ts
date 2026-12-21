@@ -144,6 +144,31 @@ describe('ProxyManager child views (issue #1081)', () => {
     ]);
   });
 
+  it.each([
+    ['root', 'c1'],
+    ['c1', 'root']
+  ])('keeps %s pending through absent and %s tags until the matching reply', async (expected, wrong) => {
+    const child = await adoptedView();
+    const target = expected === 'root' ? root : child;
+    const request = target.sendDapRequest('threads');
+    const settled = vi.fn();
+    void request.then(settled, settled);
+    const { requestId } = sentDap().at(-1)!;
+    const { sessionId, ...untagged } = dapResponse(wrong, requestId, 'threads', { threads: [] });
+    fakeProcess.emit('message', untagged);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+
+    fakeProcess.emit('message', { ...untagged, sessionId });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    expect(logger.debug.mock.calls.filter(([line]) => String(line).includes('Ignoring mistagged response')))
+      .toHaveLength(1);
+
+    answerLast(expected, { threads: [{ id: 7 }] });
+    await expect(request).resolves.toMatchObject({ body: { threads: [{ id: 7 }] } });
+  });
+
   it('routes a child-tagged stopped event to its view only', () => {
     const view = root.createChildView!('c1');
     const onView = vi.fn();
