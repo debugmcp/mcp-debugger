@@ -33,6 +33,7 @@ import {
   describeLldbUnresolvedSource,
   lldbShouldSuppressOutputEvent,
   isLldbAdapterOutputLine,
+  validateLldbCondition,
   validateLldbLogpoint
 } from './lldb-policy-shared.js';
 
@@ -64,7 +65,16 @@ export const CppAdapterPolicy = {
     category: 'console',
     honoursCondition: true,
     hold: 'engine',
-    validate: (logMessage, condition, checker) => validateLldbLogpoint(logMessage, condition, checker),
+    validate: (logMessage, condition, checker, gate) =>
+      validateLldbLogpoint(logMessage, condition, checker, gate, {
+        supportsNativeExpressions: true,
+        allowsExpressionsOverride: true
+      }),
+    validateCondition: (condition, checker, gate) =>
+      validateLldbCondition(condition, checker, gate, {
+        supportsNativeExpressions: true,
+        allowsExpressionsOverride: true
+      }),
   },
   supportsFunctionBreakpoints: true,
   // Unlike Rust (issue #303), a bare 'main' in C/C++ IS the user's entry

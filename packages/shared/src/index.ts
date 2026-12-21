@@ -200,6 +200,7 @@ export type {
   LogMessageChecker,
   LogMessageCheckerSpec,
   LogMessageCheckerReply,
+  LogpointGateContext,
   ChildSessionStrategy,
   AdapterSpecificState,
   CommandHandling,
@@ -251,10 +252,11 @@ export { RustAdapterPolicy } from './interfaces/adapter-policy-rust.js';
 export { CppAdapterPolicy } from './interfaces/adapter-policy-cpp.js';
 export {
   getLldbAttachBehavior,
-  CODELLDB_OVERRIDE_UNCHECKED_NOTE,
-  isLldbEngineOverridden,
+  CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE,
+  codelldbVersionUncheckedNote,
+  validateLldbCondition,
   validateLldbLogpoint,
-  type LldbOverrideProbeOptions
+  type LldbPolicyGuardOptions
 } from './interfaces/lldb-policy-shared.js';
 export { CobolAdapterPolicy, COBOL_SCOPE_NAMES, COBOL_RUNTIME_ERROR_FILTER } from './interfaces/adapter-policy-cobol.js';
 export { DartAdapterPolicy, DART_LOCAL_SCOPE_NAMES, DART_BRIDGE_BASENAME, explainFlutterProgramEnd, parseFlutterDeviceMiss, splitFlutterBulletRow } from './interfaces/adapter-policy-dart.js';
@@ -367,9 +369,18 @@ export {
   CODELLDB_LOGPOINT_PORT_COMMIT,
   CODELLDB_VALID_FORMAT_SPECIFIERS,
   extractCodeLldbLogpointFields,
+  resolveCodeLldbExpressionMode,
+  evaluateCodeLldbLogpoint,
   checkCodeLldbLogpointMessage,
   validateCodeLldbLogpoint,
+  evaluateCodeLldbCondition,
+  validateCodeLldbCondition,
+  type CodeLldbCheckOptions,
+  type CodeLldbConditionDecision,
+  type CodeLldbConditionFailure,
+  type CodeLldbExpressionMode,
   type CodeLldbExpressionType,
+  type CodeLldbLogpointDecision,
   type CodeLldbLogpointFailure
 } from './utils/codelldb-logpoint.js';
 // Argv marker constants shared by spawn-time tagging and the startup orphan

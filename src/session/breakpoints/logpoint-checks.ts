@@ -5,7 +5,15 @@
  * verdict and, for a checked repair only, the wire. Language-free: nothing
  * here reads a message.
  */
-import type { AdapterPolicy, Breakpoint, LogMessageChecker, LogMessageVerdict } from '@debugmcp/shared';
+import type {
+  AdapterPolicy,
+  Breakpoint,
+  FunctionBreakpoint,
+  LogMessageChecker,
+  LogMessageVerdict,
+  LogpointGateContext
+} from '@debugmcp/shared';
+import { ErrorMessages } from '../../utils/error-messages.js';
 
 /** A record's check as the answers list it. */
 export interface LogpointCheckNote {
@@ -77,9 +85,9 @@ export async function checkLogpoints(
   checker: LogMessageChecker | undefined,
   isCurrent: () => boolean,
   isStored: (bp: Breakpoint) => boolean
-): Promise<void> {
+): Promise<string | undefined> {
   if (!policy?.logpoints?.validate) {
-    return;
+    return undefined;
   }
   const logpoints = records.filter((bp): bp is Breakpoint & { logMessage: string } => bp.logMessage !== undefined);
   const verdicts = await Promise.all(logpoints.map((bp) => verdictFor(policy, bp.logMessage, bp.condition, checker)));
@@ -92,13 +100,19 @@ export async function checkLogpoints(
         applyLogMessageVerdict(bp, RUN_CHANGED_VERDICT);
       }
     }
-    return;
+    return undefined;
   }
+  let firstRefusal: string | undefined;
   logpoints.forEach((bp, index) => {
     if (isStored(bp)) {
-      applyLogMessageVerdict(bp, verdicts[index]);
+      const verdict = verdicts[index];
+      applyLogMessageVerdict(bp, verdict);
+      if (verdict?.status === 'refused' && firstRefusal === undefined) {
+        firstRefusal = ErrorMessages.invalidStoredLogpointForRun(`${bp.file}:${bp.line}`, verdict.reason);
+      }
     }
   });
+  return firstRefusal;
 }
 
 /** The records whose check has something to say, for a launch, restart or attach answer. */
@@ -145,4 +159,47 @@ export function publicBreakpoint(bp: Breakpoint): Omit<Breakpoint, 'wireLogMessa
     ...(wireLogMessage !== undefined && wireLogMessage !== bp.logMessage ? { logMessageSent: wireLogMessage } : {}),
     ...(note !== undefined ? { logMessageCheck: note } : {})
   };
+}
+
+/**
+ * Re-validate stored line breakpoints (logpoints and conditions) and function
+ * breakpoints once a launch or attach supplies the run configuration
+ * (for example C/C++ `expressions`, issue #1358). Returns the first refusal
+ * sentence, or `undefined` when every stored breakpoint is safe for this run.
+ */
+export function validateStoredBreakpointsForRun(
+  policy: Pick<AdapterPolicy, 'logpoints'> | undefined,
+  breakpoints: Iterable<Breakpoint>,
+  functionBreakpoints: Iterable<FunctionBreakpoint>,
+  gate: LogpointGateContext
+): string | undefined {
+  if (!policy?.logpoints) {
+    return undefined;
+  }
+  for (const bp of breakpoints) {
+    if (bp.logMessage !== undefined && policy.logpoints.validate) {
+      const verdict = policy.logpoints.validate(bp.logMessage, bp.condition, undefined, gate);
+      if (verdict instanceof Promise) {
+        verdict.catch(() => undefined);
+      } else if (verdict?.status === 'refused') {
+        return ErrorMessages.invalidStoredLogpointForRun(`${bp.file}:${bp.line}`, verdict.reason);
+      }
+    } else if (bp.condition !== undefined && policy.logpoints.validateCondition) {
+      const verdict = policy.logpoints.validateCondition(bp.condition, undefined, gate);
+      if (verdict?.status === 'refused') {
+        return ErrorMessages.invalidStoredConditionForRun(`${bp.file}:${bp.line}`, verdict.reason);
+      }
+    }
+  }
+  if (policy.logpoints.validateCondition) {
+    for (const fbp of functionBreakpoints) {
+      if (fbp.condition !== undefined) {
+        const verdict = policy.logpoints.validateCondition(fbp.condition, undefined, gate);
+        if (verdict?.status === 'refused') {
+          return ErrorMessages.invalidStoredConditionForRun(`function '${fbp.functionName}'`, verdict.reason);
+        }
+      }
+    }
+  }
+  return undefined;
 }

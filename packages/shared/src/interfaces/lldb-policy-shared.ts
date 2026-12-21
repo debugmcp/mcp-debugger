@@ -5,9 +5,7 @@
  * of copy-pasting (issue #325).
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import fs from 'node:fs';
 import * as path from 'path';
-import { fileURLToPath } from 'node:url';
 import type {
   AdapterSpawnConfig,
   AdapterSpawnPayload,
@@ -18,6 +16,7 @@ import type {
   LocalVariableExtraction,
   LogMessageChecker,
   LogMessageVerdict,
+  LogpointGateContext,
   StopReasonContext,
   UnresolvedSourceContext
 } from './adapter-policy.js';
@@ -26,7 +25,9 @@ import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import {
   CODELLDB_LOGPOINT_PORT_VERSION,
-  validateCodeLldbLogpoint
+  evaluateCodeLldbCondition,
+  evaluateCodeLldbLogpoint,
+  resolveCodeLldbExpressionMode
 } from '../utils/codelldb-logpoint.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
 
@@ -760,117 +761,104 @@ export function getLldbAttachBehavior(
 }
 
 /**
- * Disclosure attached when `CODELLDB_PATH` overrides the pinned CodeLLDB binary
- * (issue #1358): the server cannot prove an arbitrary binary aborts on the
- * 1.12.3 grammar, so the message passes through with this note.
+ * Disclosure attached when the resolved CodeLLDB engine's version is unknown
+ * or differs from the pinned `1.12.3` port (issue #1358). The policy never
+ * probes the filesystem itself: the adapter layer resolves the binary and
+ * reads its `version.json` / VSIX manifest via `getCodeLLDBVersion()`.
  */
-export const CODELLDB_OVERRIDE_UNCHECKED_NOTE =
-  `Not checked (CODELLDB_PATH overrides the pinned CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} engine); sent as written.`;
-
-export interface LldbOverrideProbeOptions {
-  env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
-  arch?: string;
-  /** Injectable package roots probed for a vendored CodeLLDB tree. */
-  packageRoots?: readonly string[];
-  /** Injectable existence probe (defaults to `fs.existsSync`). */
-  exists?: (candidate: string) => boolean;
-}
-
-function lldbVendorPlatformDir(platform: NodeJS.Platform, arch: string): string | null {
-  if (platform === 'win32') return 'win32-x64';
-  if (platform === 'darwin') return arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64';
-  if (platform === 'linux') return arch === 'arm64' ? 'linux-arm64' : 'linux-x64';
-  return null;
-}
-
-function defaultLldbVendorRoots(): string[] {
-  // Resolved lazily (never at module load) so structure-check's in-memory
-  // data:-URL bundle loads policies without hitting fileURLToPath on a data: URL.
-  try {
-    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-    const parentDir = path.resolve(moduleDir, '..');
-    // Unbundled: packages/shared/{src,dist}/interfaces -> packageRoot is ../..
-    // Bundled CLI: packages/mcp-debugger/dist/cli.mjs -> moduleDir is dist, packageRoot is ..
-    const ownRoot = path.basename(moduleDir) === 'interfaces'
-      ? path.resolve(parentDir, '..')
-      : parentDir;
-    if (path.basename(ownRoot) === 'shared') {
-      return [ownRoot, path.resolve(ownRoot, '..', 'codelldb-common')];
-    }
-    return [ownRoot];
-  } catch {
-    return [];
-  }
+export function codelldbVersionUncheckedNote(resolvedVersion: string | null | undefined): string {
+  const found =
+    typeof resolvedVersion === 'string' && resolvedVersion.length > 0
+      ? resolvedVersion
+      : 'unknown';
+  return (
+    `Not checked (resolved CodeLLDB version is ${found}; this guard models CodeLLDB ` +
+    `${CODELLDB_LOGPOINT_PORT_VERSION}); sent as written.`
+  );
 }
 
 /**
- * True when `CODELLDB_PATH` will actually supply the CodeLLDB executable under
- * `codelldb-resolver.ts`'s resolution order (`vendored` -> `CODELLDB_PATH` ->
- * `platform-package`, issue #1358):
- * - unset or missing on disk -> false (falls through to the pinned platform package);
- * - a vendored binary exists in the package tree (dev checkouts and the Docker
- *   image, which also sets `ENV CODELLDB_PATH=...`) -> false (`vendored` wins);
- * - otherwise -> true (`env:CODELLDB_PATH` wins).
+ * Disclosure attached on pre-launch C/C++ `set_breakpoint` when a field or
+ * condition would fail CodeLLDB 1.12.3's default `Simple` parser but works
+ * under `expressions: 'native'` or `'python'` (issue #1358). Re-evaluated once
+ * `start_debugging` or `attach_to_process` supplies the run configuration.
  */
-export function isLldbEngineOverridden(options?: LldbOverrideProbeOptions): boolean {
-  const env = options?.env ?? process.env;
-  const overridePath = env.CODELLDB_PATH;
-  if (!overridePath) {
-    return false;
-  }
+export const CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE =
+  `Not checked against CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default Simple grammar yet ` +
+  "(C/C++ launch or attach may set expressions to 'native' or 'python'); validated once launch or attach configuration is known.";
 
-  const platform = options?.platform ?? process.platform;
-  const arch = options?.arch ?? process.arch;
-  const platformDir = lldbVendorPlatformDir(platform, arch);
-  if (!platformDir) {
-    return false;
-  }
-
-  const exists = options?.exists ?? fs.existsSync;
-  try {
-    if (!exists(overridePath)) {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-
-  const exeName = platform === 'win32' ? 'codelldb.exe' : 'codelldb';
-  const roots = options?.packageRoots ?? defaultLldbVendorRoots();
-  for (const root of roots) {
-    for (const candidate of [
-      path.resolve(root, 'vendor', 'codelldb', platformDir, 'adapter', exeName),
-      path.resolve(root, 'dist', 'vendor', 'codelldb', platformDir, 'adapter', exeName)
-    ]) {
-      try {
-        if (exists(candidate)) {
-          return false;
-        }
-      } catch {
-        // Try next candidate
-      }
-    }
-  }
-
-  return true;
+export interface LldbPolicyGuardOptions {
+  supportsNativeExpressions: boolean;
+  allowsExpressionsOverride: boolean;
 }
 
 /**
  * `AdapterPolicy.logpoints.validate` shared by Rust and C/C++ (issue #1358).
- * Refuses synchronously when the pinned CodeLLDB 1.12.3 engine is in use and
- * the message would panic `format_logpoint_message`; passes through with an
- * `unchecked` note when `CODELLDB_PATH` overrides the pinned binary.
+ * Applies the 1.12.3 guard iff the adapter-reported `backendVersion` equals
+ * `CODELLDB_LOGPOINT_PORT_VERSION`; respects C/C++ `expressions` (`simple`,
+ * `python`, `native`) and defers `Simple`-only refusals before C/C++ launch.
  */
 export function validateLldbLogpoint(
   logMessage: string,
-  _condition?: string,
-  _checker?: LogMessageChecker,
-  options?: LldbOverrideProbeOptions
+  condition: string | undefined,
+  checker: LogMessageChecker | undefined,
+  gate: LogpointGateContext | undefined,
+  options: LldbPolicyGuardOptions
 ): LogMessageVerdict {
-  if (isLldbEngineOverridden(options)) {
-    return { status: 'unchecked', note: CODELLDB_OVERRIDE_UNCHECKED_NOTE };
+  const backendVersion = gate?.backendVersion ?? checker?.backendVersion;
+  if (backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
+    return { status: 'unchecked', note: codelldbVersionUncheckedNote(backendVersion) };
   }
-  const problem = validateCodeLldbLogpoint(logMessage);
-  return problem === undefined ? { status: 'runs' } : { status: 'refused', reason: problem };
+  const runConfig = gate?.runConfig ?? checker?.runConfig ?? checker?.launchConfig;
+  const defaultType = resolveCodeLldbExpressionMode(runConfig, options.allowsExpressionsOverride);
+  const logDecision = evaluateCodeLldbLogpoint(logMessage, {
+    defaultType,
+    supportsNativeExpressions: options.supportsNativeExpressions
+  });
+  if (logDecision.status === 'refused') {
+    return { status: 'refused', reason: logDecision.failure.reason };
+  }
+  const condDecision =
+    condition !== undefined
+      ? evaluateCodeLldbCondition(condition, {
+          defaultType,
+          supportsNativeExpressions: options.supportsNativeExpressions
+        })
+      : ({ status: 'runs' } as const);
+  if (condDecision.status === 'refused') {
+    return { status: 'refused', reason: condDecision.failure.reason };
+  }
+  if (logDecision.status === 'deferred' || condDecision.status === 'deferred') {
+    return { status: 'unchecked', note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE };
+  }
+  return { status: 'runs' };
+}
+
+/**
+ * `AdapterPolicy.logpoints.validateCondition` shared by Rust and C/C++ for
+ * standalone breakpoint conditions on line and function breakpoints (issue #1358).
+ */
+export function validateLldbCondition(
+  condition: string,
+  checker: LogMessageChecker | undefined,
+  gate: LogpointGateContext | undefined,
+  options: LldbPolicyGuardOptions
+): LogMessageVerdict {
+  const backendVersion = gate?.backendVersion ?? checker?.backendVersion;
+  if (backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
+    return { status: 'unchecked', note: codelldbVersionUncheckedNote(backendVersion) };
+  }
+  const runConfig = gate?.runConfig ?? checker?.runConfig ?? checker?.launchConfig;
+  const defaultType = resolveCodeLldbExpressionMode(runConfig, options.allowsExpressionsOverride);
+  const condDecision = evaluateCodeLldbCondition(condition, {
+    defaultType,
+    supportsNativeExpressions: options.supportsNativeExpressions
+  });
+  if (condDecision.status === 'refused') {
+    return { status: 'refused', reason: condDecision.failure.reason };
+  }
+  if (condDecision.status === 'deferred') {
+    return { status: 'unchecked', note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE };
+  }
+  return { status: 'runs' };
 }

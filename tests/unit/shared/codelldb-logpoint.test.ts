@@ -1,35 +1,50 @@
 /**
- * Unit, override-gate, and vendor-manifest drift tests for the CodeLLDB 1.12.3
- * logpoint refusal guard (issue #1358).
+ * Unit, engine-version resolution, expression-mode, condition, MIT-notice, and
+ * vendor-manifest drift tests for the CodeLLDB 1.12.3 panic guard (issue #1358).
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import * as esbuild from 'esbuild';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE,
   CODELLDB_LOGPOINT_PORT_COMMIT,
   CODELLDB_LOGPOINT_PORT_VERSION,
-  CODELLDB_OVERRIDE_UNCHECKED_NOTE,
   CODELLDB_VALID_FORMAT_SPECIFIERS,
+  CppAdapterPolicy,
+  RustAdapterPolicy,
   checkCodeLldbLogpointMessage,
+  codelldbVersionUncheckedNote,
+  evaluateCodeLldbCondition,
+  evaluateCodeLldbLogpoint,
   extractCodeLldbLogpointFields,
-  isLldbEngineOverridden,
+  resolveCodeLldbExpressionMode,
+  validateCodeLldbCondition,
   validateCodeLldbLogpoint,
+  validateLldbCondition,
   validateLldbLogpoint
 } from '@debugmcp/shared';
-import { DEFAULT_CODELLDB_VERSION } from '@debugmcp/codelldb-common';
+import {
+  DEFAULT_CODELLDB_VERSION,
+  getCodeLLDBExecutableName,
+  getCodeLLDBVersion,
+  resolveCodeLLDBExecutableWithSource
+} from '@debugmcp/codelldb-common';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const VENDOR_MANIFEST_PATH = path.join(ROOT, 'packages', 'codelldb-common', 'vendor-manifest.json');
+const PORT_SOURCE_PATH = path.join(ROOT, 'packages', 'shared', 'src', 'utils', 'codelldb-logpoint.ts');
 
 function assertPortVersionMatchesManifest(manifestVersion: string, portVersion: string): void {
   if (manifestVersion !== portVersion) {
     throw new Error(
       `vendor-manifest.json pins CodeLLDB ${manifestVersion}, but codelldb-logpoint.ts was ported from ` +
       `CodeLLDB ${portVersion} (${CODELLDB_LOGPOINT_PORT_COMMIT}). Re-port format_logpoint_message ` +
-      `(src/codelldb/src/debug_session/breakpoints.rs) and prepare_with_format ` +
+      `(src/codelldb/src/debug_session/breakpoints.rs) and prepare/prepare_with_format ` +
       `(src/codelldb/src/expressions/*.rs) from vadimcn/codelldb v${manifestVersion} — or remove the ` +
-      `refusal guard if upstream replaced the unwrap() panic — and update CODELLDB_LOGPOINT_PORT_VERSION.`
+      `refusal guard if upstream replaced the unwrap() panics — and update CODELLDB_LOGPOINT_PORT_VERSION.`
     );
   }
 }
@@ -52,7 +67,7 @@ describe('CodeLLDB logpoint guard — vendor-manifest drift fence (issue #1358)'
   });
 });
 
-describe('extractCodeLldbLogpointFields (`breakpoints.rs:488-496, 728-760`)', () => {
+describe('extractCodeLldbLogpointFields (`breakpoints.rs:472-481, 728-760`)', () => {
   it('returns no fields for plain text, empty/whitespace messages, stray closing braces, and unclosed opening braces', () => {
     expect(extractCodeLldbLogpointFields('')).toEqual([]);
     expect(extractCodeLldbLogpointFields('   \t\n ')).toEqual([]);
@@ -60,29 +75,25 @@ describe('extractCodeLldbLogpointFields (`breakpoints.rs:488-496, 728-760`)', ()
     expect(extractCodeLldbLogpointFields('stray } closing } braces')).toEqual([]);
     expect(extractCodeLldbLogpointFields('unterminated {x')).toEqual([]);
     expect(extractCodeLldbLogpointFields('{')).toEqual([]);
-    // First `{` increments nesting to 1, second `{` to 2, single `}` drops to 1 (never reaches 0).
     expect(extractCodeLldbLogpointFields('open {x and {y}')).toEqual([]);
   });
 
   it('slices balanced brace groups by raw brace depth without string awareness or {{ escaping', () => {
     expect(extractCodeLldbLogpointFields('a={a} b={b + 1}')).toEqual(['a', 'b + 1']);
     expect(extractCodeLldbLogpointFields('} before {x} after {y')).toEqual(['x']);
-    // `{{x}}` reaches depth 2 and closes at the outer `}`, passing `{x}` to prepare_with_format.
     expect(extractCodeLldbLogpointFields('escaped={{x}}')).toEqual(['{x}']);
     expect(extractCodeLldbLogpointFields('empty={}')).toEqual(['']);
     expect(extractCodeLldbLogpointFields('native={${a + b}} py={/py {"k": 1}}')).toEqual([
       '${a + b}',
       '/py {"k": 1}'
     ]);
-    // A `}` inside a string closes the outer `{` early because replace_logpoint_expressions counts raw braces.
     expect(extractCodeLldbLogpointFields('quote={"a}b"}')).toEqual(['"a']);
-    // Balanced `{b}` inside a string balances back to 0 at the outer `}`.
     expect(extractCodeLldbLogpointFields('quote={"a{b}c"}')).toEqual(['"a{b}c"']);
   });
 });
 
 describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*.rs`)', () => {
-  it('accepts every upstream unit-test expression from simple_expressions.rs, literals.rs, qualified_ident.rs, preprocess.rs, and expression_format.rs', () => {
+  it('accepts every upstream unit-test expression and deep heap-stack nesting without artificial depth caps', () => {
     const upstreamAccepted = [
       // simple_expressions.rs primary_test
       '{ foo}',
@@ -101,6 +112,8 @@ describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*
       '{ foo::foo2 . bar [ 32 ] . baz}',
       '{ foo [ 0o77 ]}',
       '{ foo [ bar + 1 ]}',
+      '{ (foo + 1)[bar + 2][0].baz}',
+      '{foo<bar<1 + 2>}',
       // simple_expressions.rs locical_test & expression_test & cast_test
       '{!true && not false ||True}',
       '{ 12 *2 /  3}',
@@ -119,6 +132,13 @@ describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*
       '{ a >> 12345}',
       '{ a >= 12345}',
       '{ a <= 12345}',
+      '{ a < 3}',
+      '{ a > 3}',
+      '{ a == 3}',
+      '{ a != 3}',
+      '{ a | 1 ^ 2 & 3}',
+      '{ a % 2}',
+      '{ +a - -b + ~c}',
       '{ a // 12345}',
       '{ 0xff + 0b10}',
       '{  2*2 / ( 5 - 1) + 3}',
@@ -134,18 +154,25 @@ describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*
       '{ & foo->bar}',
       '{ (foo) bar}',
       '{ (foo * &) bar}',
+      '{(result)-1.5}',
+      '{(result)(result)}',
+      '{nothing}',
+      '{result ornament}',
+      '{true_}',
       // literals.rs & qualified_ident.rs
       '{3.}',
       '{3.14}',
       '{.14}',
       '{6.02e23}',
       '{6E-12}',
+      '{6e+12}',
       '{0B1010}',
       '{0o12}',
       '{trueValue}',
       '{foo :: bar < baz::quox< 3>, 1 +0.234>}',
       '{:: foo :: bar < baz::quox< 3>, 1 +0.234>}',
       '{foo<>}',
+      '{std::vector<int>::npos}',
       // preprocess.rs python_string
       '{""}',
       "{''}",
@@ -155,41 +182,51 @@ describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*
       `{'aaa\\'aaa'}`,
       '{r"aaa\\aaa"}',
       "{r'aaa\\aaa'}",
-      // r"\" passes preprocess_simple_expr (`is_not("\"")` matches `\`) and fails harmlessly in Python compile at hit time
       '{r"\\"}',
       // expression_format.rs
       ...CODELLDB_VALID_FORMAT_SPECIFIERS.map((fmt) => `{foo,${fmt}}`),
+      '{foo,[08]}',
+      '{foo,[09]}',
       '{foo,[42]}',
       '{foo,x[42]}',
       '{foo,[4294967295]}',
+      '{tup.09}',
       '{tup.4294967295}',
-      // Trailing comma: spec is "", parser returns Ok(("", (None, None))), strips comma
       '{foo,}',
-      // integer_literal in Simple does not call unsigned::<u32>, so > u32::MAX literals and index literals survive
       '{99999999999999999999}',
       '{arr[99999999999999999999]}',
-      // /nat and /py prefixes (including ones that fail evaluation at hit time without aborting)
+      // /nat and /py prefixes
+      '{/nat }',
+      '{/nat ,x}',
       '{/nat result}',
       '{/nat v.len()}',
       '{/nat foo(1, 2)}',
       '{/nat x,x}',
       '{/nat ???}',
+      '{/nat result,\u0663}',
+      '{/py }',
       '{/py $x + 1}',
       '{/py f"{$x:#x}"}',
       '{/py {"a": 1}}',
       '{/py 1 +}',
-      '{/se x + 1}'
+      '{/se x + 1}',
+      // Deep iterative heap-stack cases (m1 & m2: no 512 cap, no JS RangeError)
+      `{${'('.repeat(600)}1${')'.repeat(600)}}`,
+      `{${'('.repeat(1500)}1${')'.repeat(1500)}}`,
+      `{${'result['.repeat(600)}0${']'.repeat(600)}}`,
+      `{${'result['.repeat(2000)}0${']'.repeat(2000)}}`,
+      `{${'a<'.repeat(1500)}b${'>'.repeat(1500)}}`
     ];
 
     for (const msg of upstreamAccepted) {
-      expect(validateCodeLldbLogpoint(msg), msg).toBeUndefined();
+      expect(validateCodeLldbLogpoint(msg), msg.slice(0, 80)).toBeUndefined();
     }
   });
 
   it('refuses every input shape that panics prepare_with_format or unsigned in CodeLLDB 1.12.3', () => {
     const aborting: Array<{ message: string; kind: 'invalid_format_specifier' | 'u32_overflow' | 'syntax_error' }> = [
-      // Issue #1358 motivating Rust / C++ / Python format specs
       { message: 'result={result:?}', kind: 'syntax_error' },
+      { message: 'dot={result.}', kind: 'syntax_error' },
       { message: 'result={result:#?}', kind: 'syntax_error' },
       { message: 'hex={x:#x}', kind: 'syntax_error' },
       { message: 'hex={x:04x}', kind: 'syntax_error' },
@@ -199,51 +236,69 @@ describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*
       { message: 'float={total:.2f}', kind: 'syntax_error' },
       { message: 'py={x!r}', kind: 'syntax_error' },
       { message: 'py={x=}', kind: 'syntax_error' },
-      // Empty braces & doubled/escaped braces
       { message: '{}', kind: 'syntax_error' },
       { message: 'empty={} here', kind: 'syntax_error' },
       { message: '{   }', kind: 'syntax_error' },
       { message: '{{x}}', kind: 'syntax_error' },
-      // Unknown format specifiers (including on /nat and /py)
+      { message: '{{}}', kind: 'syntax_error' },
       { message: '{x,z}', kind: 'invalid_format_specifier' },
       { message: '{x,Z}', kind: 'invalid_format_specifier' },
       { message: '{x,X}', kind: 'invalid_format_specifier' },
       { message: '{x,D}', kind: 'invalid_format_specifier' },
       { message: '{x,z[10]}', kind: 'invalid_format_specifier' },
+      { message: '{,z}', kind: 'invalid_format_specifier' },
+      { message: '{foo(),z}', kind: 'invalid_format_specifier' },
       { message: '{/nat x,z}', kind: 'invalid_format_specifier' },
       { message: '{/py x,z}', kind: 'invalid_format_specifier' },
       { message: '{/py 1,α}', kind: 'invalid_format_specifier' },
-      { message: '{/py 1,𝐀}', kind: 'invalid_format_specifier' },
-      // Partially parsed comma format stays in Simple expr, where `,` is a syntax error
+      { message: '{/py 1,\u{10D50}}', kind: 'invalid_format_specifier' },
+      { message: '{/py 1,\u2177}', kind: 'invalid_format_specifier' },
       { message: '{foo,bar}', kind: 'syntax_error' },
       { message: '{foo, x}', kind: 'syntax_error' },
       { message: '{foo,x [42]}', kind: 'syntax_error' },
       { message: '{,}', kind: 'syntax_error' },
-      // u32::MAX + 1 panics inside unsigned (`expressions/mod.rs:30`)
       { message: '{ptr,[4294967296]}', kind: 'u32_overflow' },
+      { message: '{,[4294967296]}', kind: 'u32_overflow' },
       { message: '{ptr,x[99999999999]}', kind: 'u32_overflow' },
       { message: '{/nat ptr,[4294967296]}', kind: 'u32_overflow' },
       { message: '{/nat ptr,[4294967296}', kind: 'u32_overflow' },
       { message: '{tup.4294967296}', kind: 'u32_overflow' },
-      // Calls, ternaries, assignments, statements, /cmd in Simple
+      { message: '{arr[tup.4294967296]}', kind: 'u32_overflow' },
       { message: '{v.len()}', kind: 'syntax_error' },
       { message: '{foo(1, 2)}', kind: 'syntax_error' },
       { message: '{a ? b : c}', kind: 'syntax_error' },
       { message: '{a = 1}', kind: 'syntax_error' },
       { message: '{a; b}', kind: 'syntax_error' },
       { message: '{x +}', kind: 'syntax_error' },
+      { message: '{(1 + 2}', kind: 'syntax_error' },
+      { message: '{a + (1 + 2}', kind: 'syntax_error' },
+      { message: '{arr[]}', kind: 'syntax_error' },
+      { message: '{arr[x + ]}', kind: 'syntax_error' },
+      { message: '{arr[x + 1 y]}', kind: 'syntax_error' },
+      { message: '{arr[1e]}', kind: 'syntax_error' },
+      { message: '{/se }', kind: 'syntax_error' },
       { message: '{/se result:?}', kind: 'syntax_error' },
+      { message: '{ /nat result}', kind: 'syntax_error' },
+      { message: '{ /py $result}', kind: 'syntax_error' },
+      { message: '{ /se result}', kind: 'syntax_error' },
       { message: '{/cmd bt}', kind: 'syntax_error' },
-      // String with `}` split early by replace_logpoint_expressions
       { message: '{"a}b"}', kind: 'syntax_error' },
-      // nom non-backtracking & combinator edge cases inCodeLLDB 1.12.3
+      { message: '{"abc\\}', kind: 'syntax_error' },
+      { message: '{.x}', kind: 'syntax_error' },
+      { message: '{foo::123}', kind: 'syntax_error' },
+      { message: '{foo<1,>}', kind: 'syntax_error' },
+      { message: '{foo<bar<1,>>}', kind: 'syntax_error' },
+      { message: '{résult}', kind: 'syntax_error' },
+      { message: '{result.x }', kind: 'syntax_error' },
+      { message: '{result.0 }', kind: 'syntax_error' },
       { message: '{(foo)}', kind: 'syntax_error' },
       { message: '{(foo) + 1}', kind: 'syntax_error' },
+      { message: '{(result)-1}', kind: 'syntax_error' },
       { message: '{(foo*) -3}', kind: 'syntax_error' },
+      { message: `{${'('.repeat(600)}result${')'.repeat(600)}}`, kind: 'syntax_error' },
       { message: '{arr[1 + i]}', kind: 'syntax_error' },
       { message: '{r""}', kind: 'syntax_error' },
       { message: "{r''}", kind: 'syntax_error' },
-      // r"\"" closes at the first `"` after `\`, leaving trailing `"` unconsumed
       { message: '{r"\\""}', kind: 'syntax_error' },
       { message: '{${}}', kind: 'syntax_error' },
       { message: '{${Foo{x: 1}}}', kind: 'syntax_error' },
@@ -252,21 +307,21 @@ describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*
       { message: '{not}', kind: 'syntax_error' },
       { message: '{not<int>}', kind: 'syntax_error' },
       { message: '{1e}', kind: 'syntax_error' },
+      { message: '{2else}', kind: 'syntax_error' },
       { message: '{1.5e+}', kind: 'syntax_error' },
-      // space0 is only ' ' and '\t', not '\n'
       { message: '{x\n+ 1}', kind: 'syntax_error' }
     ];
 
     for (const { message, kind } of aborting) {
       const failure = checkCodeLldbLogpointMessage(message);
-      expect(failure, message).toBeDefined();
-      expect(failure!.kind, message).toBe(kind);
-      expect(failure!.reason, message).toContain('logMessage expression {');
+      expect(failure, message.slice(0, 80)).toBeDefined();
+      expect(failure!.kind, message.slice(0, 80)).toBe(kind);
+      expect(failure!.reason, message.slice(0, 80)).toContain('logMessage expression {');
     }
   });
 
-  it('words every refusal with the offending field and a working suggestion that the guard itself accepts', () => {
-    const cases = [
+  it('produces language-accurate working suggestions on Rust (never /nat calls) and C++ (M4, m4)', () => {
+    const cppCases = [
       { bad: 'result={result:?}', mustContain: '{result}' },
       { bad: 'hex={x:#x}', mustContain: '{x,x}' },
       { bad: 'bin={x:#b}', mustContain: '{x,b}' },
@@ -274,95 +329,445 @@ describe('CodeLLDB 1.12.3 expression acceptance and aborting set (`expressions/*
       { bad: 'ptr={p:p}', mustContain: '{p,p}' },
       { bad: 'float={total:.2f}', mustContain: '{total,f}' },
       { bad: 'badfmt={x,z}', mustContain: '{x,x}' },
+      { bad: 'badfmt={,z}', mustContain: '{x,x}' },
       { bad: 'escaped={{count}}', mustContain: '{count}' },
+      { bad: 'escaped={{}}', mustContain: '{x}' },
       { bad: 'empty={}', mustContain: '{x}' },
       { bad: 'parens={(count)}', mustContain: '{count}' },
-      { bad: 'call={v.len()}', mustContain: '{/nat v.len()}' },
-      { bad: 'arr={ptr,[5000000000]}', mustContain: '{ptr,[64]}' },
-      { bad: 'tup={pair.5000000000}', mustContain: '{/nat pair.5000000000}' },
-      { bad: 'cmd={/cmd p x}', mustContain: '{/nat p x}' }
+      { bad: 'call={values.size()}', mustContain: '{/nat values.size()}' },
+      { bad: 'lead={ /nat result}', mustContain: '{/nat result}', mustNotContain: '{/nat /nat' },
+      { bad: 'leadpy={ /py $result}', mustContain: '{/py $result}' },
+      { bad: 'leadse={ /se result}', mustContain: '{/se result}' },
+      { bad: 'emptyse={/se }', mustContain: '{x}' },
+      { bad: 'arr={&result,[5000000000]}', mustContain: '{&result,[1]}' },
+      { bad: 'arr={,[5000000000]}', mustContain: '{x,[1]}' },
+      { bad: 'tup={pair.5000000000}', mustContain: '{tup.0}', mustNotContain: '/nat pair.5000000000' },
+      { bad: 'cmd={/cmd p x}', mustContain: '{x}', mustNotContain: '{/nat p x}' }
     ];
 
-    for (const { bad, mustContain } of cases) {
-      const reason = validateCodeLldbLogpoint(bad);
+    for (const { bad, mustContain, mustNotContain } of cppCases) {
+      const reason = validateCodeLldbLogpoint(bad, { defaultType: 'simple', supportsNativeExpressions: true });
       expect(reason, bad).toBeDefined();
       expect(reason, bad).toContain(mustContain);
-      // Every suggested `{...}` form must itself be accepted by the guard!
-      expect(validateCodeLldbLogpoint(mustContain), `${bad} -> ${mustContain}`).toBeUndefined();
+      if (mustNotContain) {
+        expect(reason, bad).not.toContain(mustNotContain);
+      }
+      expect(
+        validateCodeLldbLogpoint(mustContain, { defaultType: 'simple', supportsNativeExpressions: true }),
+        `${bad} -> ${mustContain}`
+      ).toBeUndefined();
     }
-  });
+    expect(validateCodeLldbLogpoint('float={total:.2f}', { supportsNativeExpressions: true })).toContain(
+      'reinterprets integer bits'
+    );
 
-  it('never overflows the call stack on deeply nested parentheses', () => {
-    const deep = `{${'('.repeat(1500)}1${')'.repeat(1500)}}`;
-    expect(() => validateCodeLldbLogpoint(deep)).not.toThrow();
-    expect(validateCodeLldbLogpoint(deep)).toBeDefined();
+    // Rust suggestions must never offer `/nat` calls (M4: LLDB has no Rust expression evaluator).
+    const rustCases = [
+      { bad: 'len={numbers.len()}', mustContain: '{numbers}', mustNotContain: '/nat' },
+      { bad: 'call={foo(result)}', mustContain: '{x}', mustNotContain: '/nat' },
+      { bad: 'parens={(result)}', mustContain: '{result}', mustNotContain: '/nat' },
+      { bad: 'lead={ /nat result}', mustContain: '{result}', mustNotContain: '{/nat' },
+      { bad: 'lead={ /nat }', mustContain: '{x}', mustNotContain: '{/nat' },
+      { bad: 'leadpy={ /py $result}', mustContain: '{/py $result}' },
+      { bad: 'cmd={/cmd p result}', mustContain: '{x}', mustNotContain: '/nat' }
+    ];
+
+    for (const { bad, mustContain, mustNotContain } of rustCases) {
+      const reason = validateCodeLldbLogpoint(bad, { defaultType: 'simple', supportsNativeExpressions: false });
+      expect(reason, bad).toBeDefined();
+      expect(reason, bad).toContain(mustContain);
+      if (mustNotContain) {
+        expect(reason, bad).not.toContain(mustNotContain);
+      }
+      expect(
+        validateCodeLldbLogpoint(mustContain, { defaultType: 'simple', supportsNativeExpressions: false }),
+        `${bad} -> ${mustContain}`
+      ).toBeUndefined();
+    }
   });
 });
 
-describe('isLldbEngineOverridden & validateLldbLogpoint (`CODELLDB_PATH` gate, issue #1358)', () => {
-  it('stays active (not overridden) when CODELLDB_PATH is unset or empty', () => {
-    expect(isLldbEngineOverridden({ env: {} })).toBe(false);
-    expect(isLldbEngineOverridden({ env: { CODELLDB_PATH: '' } })).toBe(false);
-    expect(validateLldbLogpoint('{result:?}', undefined, undefined, { env: {} })).toMatchObject({
-      status: 'refused'
-    });
-    expect(validateLldbLogpoint('x={x}', undefined, undefined, { env: {} })).toEqual({
+describe('CodeLLDB 1.12.3 breakpoint condition panic guard (`init_bp_actions`, M2)', () => {
+  it('refuses Simple postfix .N u32 overflows and accepts syntax errors, floats, /nat, /py, and early errors', () => {
+    const panickingConditions = [
+      'result.4294967296 == 1',
+      '(a + b).99999999999',
+      'result.0.4294967296',
+      'result.4294967296 + ???',
+      '/se result.4294967296 == 1',
+      '  /se result.4294967296 == 1  '
+    ];
+    for (const cond of panickingConditions) {
+      const reason = validateCodeLldbCondition(cond, 'simple');
+      expect(reason, cond).toBeDefined();
+      expect(reason, cond).toContain('exceeds u32::MAX');
+      expect(reason, cond).toContain('tup.0 == 1');
+    }
+
+    const survivingConditions = [
+      '',
+      '   \t\n ',
+      'result == 40',
+      'result:?',
+      'foo(result) > 0',
+      '1.4294967296 == 1',
+      'foo() + result.4294967296',
+      '??? + result.4294967296',
+      'result,[4294967296]',
+      '/nat result.4294967296 == 1',
+      '  /nat result.4294967296 == 1  ',
+      '/py $result.4294967296 == 1',
+      '  /py $result.4294967296 == 1  '
+    ];
+    for (const cond of survivingConditions) {
+      expect(validateCodeLldbCondition(cond, 'simple'), cond).toBeUndefined();
+    }
+
+    // Under `expressions: 'native'` or `'python'`, bare `.N` overflow does not run Simple, while `/se ` still panics.
+    expect(validateCodeLldbCondition('result.4294967296 == 1', 'native')).toBeUndefined();
+    expect(validateCodeLldbCondition('result.4294967296 == 1', 'python')).toBeUndefined();
+    expect(validateCodeLldbCondition('/se result.4294967296 == 1', 'native')).toBeDefined();
+    expect(validateCodeLldbCondition('/se result.4294967296 == 1', 'python')).toBeDefined();
+  });
+});
+
+describe('Session expression mode (`expressions` on C++ vs Rust, M1)', () => {
+  const pinnedVersion = '1.12.3';
+
+  it('always resolves Rust to simple, and resolves C++ from runConfig or unknown pre-launch', () => {
+    expect(resolveCodeLldbExpressionMode(undefined, false)).toBe('simple');
+    expect(resolveCodeLldbExpressionMode({ expressions: 'native' }, false)).toBe('simple');
+    expect(resolveCodeLldbExpressionMode(undefined, true)).toBe('unknown');
+    expect(resolveCodeLldbExpressionMode({}, true)).toBe('simple');
+    expect(resolveCodeLldbExpressionMode({ expressions: 'simple' }, true)).toBe('simple');
+    expect(resolveCodeLldbExpressionMode({ expressions: 'native' }, true)).toBe('native');
+    expect(resolveCodeLldbExpressionMode({ expressions: 'python' }, true)).toBe('python');
+  });
+
+  it('defers Simple-only failures on C++ before launch while immediately refusing mode-independent panics', () => {
+    const preLaunchGate = { backendVersion: pinnedVersion, runConfig: undefined };
+
+    // Valid Simple expressions pass all three modes -> runs with no deferred warning.
+    expect(CppAdapterPolicy.logpoints.validate!('count={count} hex={count,x}', 'count > 0', undefined, preLaunchGate)).toEqual({
       status: 'runs'
     });
-  });
-
-  it('passes messages through with an unchecked note when CODELLDB_PATH exists and no vendored binary wins', () => {
-    const opts = {
-      env: { CODELLDB_PATH: '/custom/codelldb' },
-      platform: 'linux' as const,
-      arch: 'x64',
-      packageRoots: ['/npx/node_modules/@debugmcp/mcp-debugger'],
-      exists: (p: string) => p === '/custom/codelldb'
-    };
-    expect(isLldbEngineOverridden(opts)).toBe(true);
-    expect(validateLldbLogpoint('{result:?}', undefined, undefined, opts)).toEqual({
-      status: 'unchecked',
-      note: CODELLDB_OVERRIDE_UNCHECKED_NOTE
+    expect(CppAdapterPolicy.logpoints.validateCondition!('count:? == 1', undefined, preLaunchGate)).toEqual({
+      status: 'runs'
     });
-    expect(validateLldbLogpoint('x={x}', undefined, undefined, opts)).toEqual({
-      status: 'unchecked',
-      note: CODELLDB_OVERRIDE_UNCHECKED_NOTE
-    });
-  });
 
-  it('keeps the guard active when CODELLDB_PATH does not exist on disk (resolver falls through to pinned platform package)', () => {
-    const opts = {
-      env: { CODELLDB_PATH: '/missing/codelldb' },
-      platform: 'linux' as const,
-      arch: 'x64',
-      packageRoots: ['/npx/node_modules/@debugmcp/mcp-debugger'],
-      exists: () => false
-    };
-    expect(isLldbEngineOverridden(opts)).toBe(false);
-    expect(validateLldbLogpoint('{result:?}', undefined, undefined, opts)).toMatchObject({
+    // Simple-only failures work under `expressions: 'native'` / `'python'` -> deferred pre-launch on C++.
+    expect(CppAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, preLaunchGate)).toEqual({
+      status: 'unchecked',
+      note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE
+    });
+    expect(CppAdapterPolicy.logpoints.validate!('r={result}', 'result.4294967296 == 1', undefined, preLaunchGate)).toEqual({
+      status: 'unchecked',
+      note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE
+    });
+    expect(CppAdapterPolicy.logpoints.validateCondition!('result.4294967296 == 1', undefined, preLaunchGate)).toEqual({
+      status: 'unchecked',
+      note: CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE
+    });
+
+    // Mode-independent panics (invalid `,fmt`, `,[>u32::MAX]`, explicit `/se `) refuse immediately pre-launch!
+    expect(CppAdapterPolicy.logpoints.validate!('bad={result,z}', undefined, undefined, preLaunchGate)).toMatchObject({
+      status: 'refused'
+    });
+    expect(CppAdapterPolicy.logpoints.validate!('ovf={&result,[4294967296]}', undefined, undefined, preLaunchGate)).toMatchObject({
+      status: 'refused'
+    });
+    expect(CppAdapterPolicy.logpoints.validate!('se={/se result:?}', undefined, undefined, preLaunchGate)).toMatchObject({
+      status: 'refused'
+    });
+    expect(CppAdapterPolicy.logpoints.validateCondition!('/se result.4294967296 == 1', undefined, preLaunchGate)).toMatchObject({
+      status: 'refused'
+    });
+
+    // On Rust, `expressions` is never forwarded, so pre-launch refuses `{result:?}` and `.N` overflow immediately.
+    expect(RustAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, preLaunchGate)).toMatchObject({
+      status: 'refused'
+    });
+    expect(RustAdapterPolicy.logpoints.validateCondition!('result.4294967296 == 1', undefined, preLaunchGate)).toMatchObject({
       status: 'refused'
     });
   });
 
-  it('keeps the guard active when a vendored CodeLLDB binary exists (repo checkouts and Dockerfile ENV CODELLDB_PATH)', () => {
-    const vendored = path.resolve(
-      '/app/node_modules/@debugmcp/codelldb-common',
-      'vendor',
-      'codelldb',
-      'linux-x64',
-      'adapter',
-      'codelldb'
+  it('accepts bare {result:?} and {foo(result)} on live C++ runs with expressions: native or python', () => {
+    for (const expressions of ['native', 'python'] as const) {
+      const gate = { backendVersion: pinnedVersion, runConfig: { expressions } };
+      expect(CppAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, gate)).toEqual({
+        status: 'runs'
+      });
+      expect(CppAdapterPolicy.logpoints.validate!('r={foo(result)}', 'result.4294967296 == 1', undefined, gate)).toEqual({
+        status: 'runs'
+      });
+      expect(CppAdapterPolicy.logpoints.validateCondition!('result.4294967296 == 1', undefined, gate)).toEqual({
+        status: 'runs'
+      });
+      // Invalid comma format and explicit `/se ` still abort in every mode and are still refused.
+      expect(CppAdapterPolicy.logpoints.validate!('r={result,z}', undefined, undefined, gate)).toMatchObject({
+        status: 'refused'
+      });
+      expect(CppAdapterPolicy.logpoints.validate!('r={/se result:?}', undefined, undefined, gate)).toMatchObject({
+        status: 'refused'
+      });
+      expect(CppAdapterPolicy.logpoints.validateCondition!('/se result.4294967296 == 1', undefined, gate)).toMatchObject({
+        status: 'refused'
+      });
+    }
+
+    expect(evaluateCodeLldbLogpoint('r={result:?}', 'native')).toEqual({ status: 'runs' });
+    expect(evaluateCodeLldbCondition('result.4294967296 == 1', 'python')).toEqual({ status: 'runs' });
+  });
+});
+
+describe('Real CodeLLDB engine-version resolution across install layouts (C1)', () => {
+  const tempRoots: string[] = [];
+
+  function makeTempDir(prefix: string): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    tempRoots.push(dir);
+    return dir;
+  }
+
+  function writeExecutable(rootDir: string, platform: NodeJS.Platform): string {
+    const exe = path.join(rootDir, 'adapter', getCodeLLDBExecutableName(platform));
+    fs.mkdirSync(path.dirname(exe), { recursive: true });
+    fs.writeFileSync(exe, 'stub-codelldb');
+    return exe;
+  }
+
+  afterEach(() => {
+    while (tempRoots.length > 0) {
+      fs.rmSync(tempRoots.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('activates the guard on a vendored 1.12.3 tree (with version.json and with vendor fallback)', async () => {
+    const pkgRoot = makeTempDir('codelldb-vendored-');
+    const vendorRoot = path.join(pkgRoot, 'vendor', 'codelldb', 'linux-x64');
+    writeExecutable(vendorRoot, 'linux');
+    fs.writeFileSync(path.join(vendorRoot, 'version.json'), JSON.stringify({ version: '1.12.3', platform: 'linux-x64' }));
+
+    const opts = {
+      platform: 'linux' as const,
+      arch: 'x64',
+      packageRoot: pkgRoot,
+      env: {},
+      resolvePlatformPackageRoot: () => null
+    };
+    const resolved = await resolveCodeLLDBExecutableWithSource(opts);
+    expect(resolved?.source).toBe('vendored');
+    const backendVersion = await getCodeLLDBVersion(opts);
+    expect(backendVersion).toBe('1.12.3');
+    expect(
+      RustAdapterPolicy.logpoints.validate!('{result:?}', undefined, undefined, { backendVersion, runConfig: {} })
+    ).toMatchObject({ status: 'refused' });
+
+    // Vendored copy without version.json keeps DEFAULT_CODELLDB_VERSION.
+    fs.rmSync(path.join(vendorRoot, 'version.json'));
+    expect(await getCodeLLDBVersion(opts)).toBe(CODELLDB_LOGPOINT_PORT_VERSION);
+  });
+
+  it('activates the guard on an npm platform-package 1.12.3 layout', async () => {
+    const emptyPkgRoot = makeTempDir('codelldb-cli-');
+    const platformPkg = makeTempDir('codelldb-platpkg-');
+    writeExecutable(platformPkg, 'linux');
+    fs.writeFileSync(path.join(platformPkg, 'version.json'), JSON.stringify({ version: '1.12.3', platform: 'linux-x64' }));
+
+    const opts = {
+      platform: 'linux' as const,
+      arch: 'x64',
+      packageRoot: emptyPkgRoot,
+      env: {},
+      resolvePlatformPackageRoot: () => platformPkg
+    };
+    const resolved = await resolveCodeLLDBExecutableWithSource(opts);
+    expect(resolved?.source).toBe('platform-package');
+    const backendVersion = await getCodeLLDBVersion(opts);
+    expect(backendVersion).toBe('1.12.3');
+    expect(
+      RustAdapterPolicy.logpoints.validate!('{result:?}', undefined, undefined, { backendVersion, runConfig: {} })
+    ).toMatchObject({ status: 'refused' });
+  });
+
+  it('activates the guard in the Docker image layout (no /app/vendor, CODELLDB_PATH symlinked to 1.12.3) and on a 1.12.3 VSIX extraction', async () => {
+    // Mirrors `/app` in the Docker runtime stage (`scripts/bundle.js:41`, `Dockerfile:108, 113, 243`).
+    const appRoot = makeTempDir('codelldb-docker-app-');
+    const vendorBase = path.join(appRoot, 'node_modules', '@debugmcp', 'codelldb-common', 'vendor', 'codelldb');
+    const archRoot = path.join(vendorBase, 'linux-x64');
+    writeExecutable(archRoot, 'linux');
+    fs.writeFileSync(path.join(archRoot, 'version.json'), JSON.stringify({ version: '1.12.3', platform: 'linux-x64' }));
+
+    const currentLink = path.join(vendorBase, 'current');
+    fs.symlinkSync(archRoot, currentLink, process.platform === 'win32' ? 'junction' : 'dir');
+    const dockerCodelldbPath = path.join(currentLink, 'adapter', 'codelldb');
+
+    const dockerOpts = {
+      platform: 'linux' as const,
+      arch: 'x64',
+      packageRoot: appRoot,
+      env: { CODELLDB_PATH: dockerCodelldbPath },
+      resolvePlatformPackageRoot: () => null
+    };
+    const resolved = await resolveCodeLLDBExecutableWithSource(dockerOpts);
+    expect(resolved).toEqual({ path: dockerCodelldbPath, source: 'env:CODELLDB_PATH' });
+    const backendVersion = await getCodeLLDBVersion(dockerOpts);
+    expect(backendVersion).toBe('1.12.3');
+
+    expect(
+      RustAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, { backendVersion, runConfig: {} })
+    ).toMatchObject({ status: 'refused' });
+    expect(
+      CppAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, { backendVersion, runConfig: {} })
+    ).toMatchObject({ status: 'refused' });
+
+    // Also test a raw upstream 1.12.3 VSIX extraction under CODELLDB_PATH (`package.json` name: 'vscode-lldb').
+    const vsixRoot = makeTempDir('codelldb-vsix-1123-');
+    const vsixExe = writeExecutable(vsixRoot, 'linux');
+    fs.writeFileSync(
+      path.join(vsixRoot, 'package.json'),
+      JSON.stringify({ name: 'vscode-lldb', version: '1.12.3' })
     );
-    const opts = {
-      env: { CODELLDB_PATH: '/app/node_modules/@debugmcp/codelldb-common/vendor/codelldb/current/adapter/codelldb' },
-      platform: 'linux' as const,
+    const vsixVersion = await getCodeLLDBVersion({
+      platform: 'linux',
       arch: 'x64',
-      packageRoots: ['/app/node_modules/@debugmcp/shared', '/app/node_modules/@debugmcp/codelldb-common'],
-      exists: (p: string) => p === vendored || p.includes('/current/adapter/codelldb')
-    };
-    expect(isLldbEngineOverridden(opts)).toBe(false);
-    expect(validateLldbLogpoint('{result:?}', undefined, undefined, opts)).toMatchObject({
-      status: 'refused'
+      packageRoot: appRoot,
+      env: { CODELLDB_PATH: vsixExe },
+      resolvePlatformPackageRoot: () => null
     });
+    expect(vsixVersion).toBe('1.12.3');
+    expect(
+      RustAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, {
+        backendVersion: vsixVersion,
+        runConfig: {}
+      })
+    ).toMatchObject({ status: 'refused' });
+  });
+
+  it('passes through with an accurate version note when CODELLDB_PATH points to a different or unversioned build', async () => {
+    const emptyPkgRoot = makeTempDir('codelldb-empty-');
+
+    // Different version via version.json (1.13.0)
+    const newerRoot = makeTempDir('codelldb-1130-');
+    const newerExe = writeExecutable(newerRoot, 'linux');
+    fs.writeFileSync(path.join(newerRoot, 'version.json'), JSON.stringify({ version: '1.13.0', platform: 'linux-x64' }));
+    const newerVersion = await getCodeLLDBVersion({
+      platform: 'linux',
+      arch: 'x64',
+      packageRoot: emptyPkgRoot,
+      env: { CODELLDB_PATH: newerExe },
+      resolvePlatformPackageRoot: () => null
+    });
+    expect(newerVersion).toBe('1.13.0');
+    expect(
+      RustAdapterPolicy.logpoints.validate!('r={result:?}', undefined, undefined, {
+        backendVersion: newerVersion,
+        runConfig: {}
+      })
+    ).toEqual({
+      status: 'unchecked',
+      note: 'Not checked (resolved CodeLLDB version is 1.13.0; this guard models CodeLLDB 1.12.3); sent as written.'
+    });
+    expect(
+      RustAdapterPolicy.logpoints.validateCondition!('result.4294967296 == 1', undefined, {
+        backendVersion: newerVersion,
+        runConfig: {}
+      })
+    ).toEqual({
+      status: 'unchecked',
+      note: codelldbVersionUncheckedNote('1.13.0')
+    });
+
+    // Unversioned hand-placed binary (no version.json, unrelated package.json) -> getCodeLLDBVersion returns null -> 'unknown'
+    const customRoot = makeTempDir('codelldb-custom-');
+    const customExe = writeExecutable(customRoot, 'linux');
+    fs.writeFileSync(path.join(customRoot, 'package.json'), JSON.stringify({ name: 'some-project', version: '9.9.9' }));
+    const customVersion = await getCodeLLDBVersion({
+      platform: 'linux',
+      arch: 'x64',
+      packageRoot: emptyPkgRoot,
+      env: { CODELLDB_PATH: customExe },
+      resolvePlatformPackageRoot: () => null
+    });
+    expect(customVersion).toBeNull();
+    expect(
+      validateLldbLogpoint('r={result:?}', undefined, { ask: async () => ({ ok: false, cause: 'n/a' }), backendVersion: customVersion }, undefined, {
+        supportsNativeExpressions: false,
+        allowsExpressionsOverride: false
+      })
+    ).toEqual({
+      status: 'unchecked',
+      note: 'Not checked (resolved CodeLLDB version is unknown; this guard models CodeLLDB 1.12.3); sent as written.'
+    });
+    expect(
+      validateLldbCondition('result.4294967296 == 1', { ask: async () => ({ ok: false, cause: 'n/a' }), backendVersion: customVersion }, undefined, {
+        supportsNativeExpressions: true,
+        allowsExpressionsOverride: true
+      })
+    ).toEqual({
+      status: 'unchecked',
+      note: codelldbVersionUncheckedNote(null)
+    });
+  });
+});
+
+describe('MIT legal notice preservation in bundles and supply-chain disclosures (M5)', () => {
+  const REQUIRED_NOTICE_STRINGS = [
+    'Copyright (c) 2016 Vadim Chugunov',
+    'Permission is hereby granted, free of charge',
+    CODELLDB_LOGPOINT_PORT_COMMIT
+  ] as const;
+
+  it('preserves the MIT attribution and upstream commit through esbuild minification and in built bundles', async () => {
+    const sourceText = fs.readFileSync(PORT_SOURCE_PATH, 'utf8');
+    expect(sourceText.startsWith('/*!')).toBe(true);
+    for (const needle of REQUIRED_NOTICE_STRINGS) {
+      expect(sourceText).toContain(needle);
+    }
+
+    // Prove esbuild bundle + minify (`scripts/bundle.js` settings) preserves the `/*!` legal comment.
+    const minified = await esbuild.build({
+      entryPoints: [PORT_SOURCE_PATH],
+      bundle: true,
+      minify: true,
+      legalComments: 'inline',
+      format: 'cjs',
+      platform: 'node',
+      write: false
+    });
+    const bundledCode = minified.outputFiles[0]?.text ?? '';
+    for (const needle of REQUIRED_NOTICE_STRINGS) {
+      expect(bundledCode).toContain(needle);
+    }
+
+    // Also verify the emitted build artifacts on disk (`packages/shared/dist` and `packages/mcp-debugger/dist/cli.mjs`).
+    for (const builtRelPath of [
+      'packages/shared/dist/utils/codelldb-logpoint.js',
+      'packages/mcp-debugger/dist/cli.mjs'
+    ]) {
+      const fullPath = path.join(ROOT, builtRelPath);
+      if (fs.existsSync(fullPath)) {
+        const builtContent = fs.readFileSync(fullPath, 'utf8');
+        for (const needle of REQUIRED_NOTICE_STRINGS) {
+          expect(builtContent, `${builtRelPath} missing ${needle}`).toContain(needle);
+        }
+      }
+    }
+  });
+
+  it('lists the ported parser in scripts/license-scan/bundled-components.json and SUPPLY-CHAIN-SECURITY.md', () => {
+    const bundledJson = fs.readFileSync(
+      path.join(ROOT, 'scripts', 'license-scan', 'bundled-components.json'),
+      'utf8'
+    );
+    expect(bundledJson).toContain('codelldb-logpoint.ts');
+    expect(bundledJson).toContain('Vadim Chugunov');
+    expect(bundledJson).toContain(CODELLDB_LOGPOINT_PORT_COMMIT);
+
+    const supplyChain = fs.readFileSync(path.join(ROOT, 'SUPPLY-CHAIN-SECURITY.md'), 'utf8');
+    expect(supplyChain).toContain('packages/shared/src/utils/codelldb-logpoint.ts');
+    expect(supplyChain).toContain('Vadim Chugunov');
+    expect(supplyChain).toContain(CODELLDB_LOGPOINT_PORT_COMMIT);
   });
 });

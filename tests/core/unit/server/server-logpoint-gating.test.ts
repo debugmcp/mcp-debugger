@@ -1,5 +1,5 @@
 /**
- * set_breakpoint logMessage (logpoint) gating tests (issue #235).
+ * set_breakpoint logMessage (logpoint) and condition gating tests (issues #235, #853, #1358).
  *
  * Hybrid static-first gating: a known-unsupported adapter (policy
  * logpoints.supported === false, or live capabilities false) is a hard error;
@@ -10,8 +10,16 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { Server } from '@modelcontextprotocol/server';
-import { DebugMcpServer } from '../../../../src/server.js';
-import { RustAdapterPolicy, CppAdapterPolicy, CODELLDB_OVERRIDE_UNCHECKED_NOTE } from '@debugmcp/shared';
+import {
+  CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE,
+  CppAdapterPolicy,
+  RustAdapterPolicy,
+  SessionState,
+  codelldbVersionUncheckedNote,
+  type Breakpoint,
+  type FunctionBreakpoint
+} from '@debugmcp/shared';
+import { validateStoredBreakpointsForRun } from '../../../../src/session/breakpoints/logpoint-checks.js';
 import { SessionManager } from '../../../../src/session/session-manager.js';
 import { createProductionDependencies, type Dependencies } from '../../../../src/container/dependencies.js';
 import {
@@ -32,11 +40,33 @@ vi.mock('@modelcontextprotocol/server/stdio');
 vi.mock('../../../../src/session/session-manager.js');
 vi.mock('../../../../src/container/dependencies.js');
 
-describe('set_breakpoint logMessage gating', () => {
+describe('set_breakpoint logMessage and condition gating', () => {
   let mockServer: MockServer;
   let mockSessionManager: MockSessionManager;
   let mockDependencies: Dependencies;
   let callToolHandler: CallToolHandler;
+
+  function stubCodeLldbFactoryVersion(codelldbVersion: string | undefined, withPath = true): void {
+    vi.mocked(mockDependencies.adapterRegistry.getFactory).mockResolvedValue({
+      createAdapter: vi.fn(),
+      getMetadata: () => ({
+        language: 'rust' as any,
+        displayName: 'CodeLLDB',
+        version: '0.1.0',
+        author: 'test',
+        description: 'test'
+      }),
+      validate: async () => ({
+        valid: true,
+        errors: [],
+        warnings: [],
+        details: {
+          ...(withPath ? { codelldbPath: '/vendor/codelldb' } : {}),
+          ...(codelldbVersion !== undefined ? { codelldbVersion } : {})
+        }
+      })
+    });
+  }
 
   beforeEach(() => {
     mockDependencies = createMockDependencies();
@@ -216,7 +246,6 @@ describe('set_breakpoint logMessage gating', () => {
       expect(JSON.parse(refused.content[0].text).success).toBe(true);
       const rejected = await callSetBreakpoint({ logMessage: 'rejects' });
       expect(JSON.parse(rejected.content[0].text).success).toBe(true);
-      // An unhandled rejection is reported after the microtasks of the turn it happened in.
       await new Promise((resolve) => setImmediate(resolve));
       await new Promise((resolve) => setImmediate(resolve));
       expect(unhandled).toEqual([]);
@@ -225,7 +254,7 @@ describe('set_breakpoint logMessage gating', () => {
     }
   });
 
-  it('applies no gating when logMessage is absent', async () => {
+  it('applies no logpoint gating when logMessage is absent on a logpoint-unsupported policy', async () => {
     mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'java', logpoints: { supported: false } });
     mockSessionManager.setBreakpoint.mockResolvedValue({
       breakpoint: { id: 'bp-2', file: '/path/to/test.py', line: 10, verified: false }
@@ -243,32 +272,27 @@ describe('set_breakpoint logMessage gating', () => {
     expect(content.success).toBe(true);
   });
 
-  it('refuses aborting CodeLLDB logpoint messages before launch on Rust and C++, leaving the session store untouched (issue #1358)', async () => {
+  it('refuses aborting CodeLLDB 1.12.3 logpoints on Rust pre-launch and mode-independent C++ panics pre-launch (issue #1358)', async () => {
+    stubCodeLldbFactoryVersion('1.12.3');
+
     for (const [language, policy, bad, suggested] of [
       ['rust', RustAdapterPolicy, 'result={result:?}', '{result}'],
-      ['cpp', CppAdapterPolicy, 'hex={x:#x}', '{x,x}']
+      ['cpp', CppAdapterPolicy, 'bad={x,z}', '{x,x}']
     ] as const) {
       mockSessionManager.getSessionPolicy.mockReturnValue(policy);
       mockSessionManager.getSession.mockReturnValue({
         run: {},
         id: 'test-session',
         language,
-        state: 'created',
+        state: SessionState.CREATED,
         sessionLifecycle: 'active'
       });
 
-      let thrown: Error | undefined;
-      try {
-        await callSetBreakpoint({ logMessage: bad });
-      } catch (err) {
-        thrown = err as Error;
-      }
-      expect(thrown, language).toBeDefined();
-      expect(thrown!.message).toContain('Invalid logpoint:');
-      expect(thrown!.message).toContain(suggested);
+      await expect(callSetBreakpoint({ logMessage: bad })).rejects.toThrow(
+        new RegExp(`Invalid logpoint:.*${suggested.replace(/[{}]/g, '\\$&')}`)
+      );
       expect(mockSessionManager.setBreakpoint).not.toHaveBeenCalled();
 
-      // And the suggested form passes through and stores cleanly.
       mockSessionManager.setBreakpoint.mockResolvedValueOnce({
         breakpoint: { id: 'bp-ok', file: '/path/to/test.py', line: 10, logMessage: suggested, verified: false }
       });
@@ -278,17 +302,182 @@ describe('set_breakpoint logMessage gating', () => {
     }
   });
 
-  it('passes a logMessage through with a warning when a synchronous policy returns an unchecked note (CODELLDB_PATH override, issue #1358)', async () => {
-    mockSessionManager.getSessionPolicy.mockReturnValue({
-      name: 'rust',
-      logpoints: {
-        supported: true,
-        validate: () => ({ status: 'unchecked', note: CODELLDB_OVERRIDE_UNCHECKED_NOTE })
-      }
+  it('defers Simple-only C++ logpoints before launch, accepts them under live expressions: native/python, and refuses them under default simple (M1)', async () => {
+    stubCodeLldbFactoryVersion('1.12.3');
+    mockSessionManager.getSessionPolicy.mockReturnValue(CppAdapterPolicy);
+
+    // 1. Pre-launch C++ (`state: 'created'`): `{result:?}` is deferred, not refused.
+    mockSessionManager.getSession.mockReturnValue({
+      run: {},
+      id: 'test-session',
+      language: 'cpp',
+      state: SessionState.CREATED,
+      sessionLifecycle: 'active'
     });
     mockSessionManager.setBreakpoint.mockResolvedValueOnce({
+      breakpoint: { id: 'bp-cpp-pre', file: '/path/to/app.cpp', line: 10, logMessage: 'r={result:?}', verified: false }
+    });
+    const preLaunch = await callSetBreakpoint({ file: '/path/to/app.cpp', logMessage: 'r={result:?}' });
+    const preLaunchBody = JSON.parse(preLaunch.content[0].text);
+    expect(preLaunchBody.success).toBe(true);
+    expect(preLaunchBody.warning).toBe(CODELLDB_CPP_PRELAUNCH_DEFERRED_NOTE);
+
+    // 2. Stored breakpoint re-validation at launch/attach time:
+    const stored: Breakpoint[] = [
+      { id: 'bp-cpp-pre', file: '/path/to/app.cpp', line: 10, logMessage: 'r={result:?}', verified: false }
+    ];
+    // Refused when launching with default `Simple`:
+    expect(
+      validateStoredBreakpointsForRun(CppAdapterPolicy, stored, [], {
+        backendVersion: '1.12.3',
+        runConfig: {}
+      })
+    ).toContain('Invalid logpoint at /path/to/app.cpp:10:');
+    // Accepted when launching with `expressions: 'native'` or `'python'`:
+    expect(
+      validateStoredBreakpointsForRun(CppAdapterPolicy, stored, [], {
+        backendVersion: '1.12.3',
+        runConfig: { expressions: 'native' }
+      })
+    ).toBeUndefined();
+    expect(
+      validateStoredBreakpointsForRun(CppAdapterPolicy, stored, [], {
+        backendVersion: '1.12.3',
+        runConfig: { expressions: 'python' }
+      })
+    ).toBeUndefined();
+
+    // 3. Live paused C++ session with `expressions: 'native'` accepts `{values:?}`:
+    mockSessionManager.getSession.mockReturnValue({
+      run: { activeRunConfig: { expressions: 'native' } },
+      id: 'test-session',
+      language: 'cpp',
+      state: SessionState.PAUSED,
+      adapterCapabilities: { supportsLogPoints: true },
+      sessionLifecycle: 'active'
+    });
+    mockSessionManager.setBreakpoint.mockResolvedValueOnce({
+      breakpoint: { id: 'bp-cpp-nat', file: '/path/to/app.cpp', line: 18, logMessage: 'v={values:?}', verified: true }
+    });
+    const liveNative = await callSetBreakpoint({ file: '/path/to/app.cpp', logMessage: 'v={values:?}' });
+    expect(JSON.parse(liveNative.content[0].text).success).toBe(true);
+
+    // 4. Live paused C++ session with default `Simple` (`activeRunConfig: {}`) refuses `{values:?}`:
+    mockSessionManager.getSession.mockReturnValue({
+      run: { activeRunConfig: {} },
+      id: 'test-session',
+      language: 'cpp',
+      state: SessionState.PAUSED,
+      adapterCapabilities: { supportsLogPoints: true },
+      sessionLifecycle: 'active'
+    });
+    await expect(callSetBreakpoint({ file: '/path/to/app.cpp', logMessage: 'v={values:?}' })).rejects.toThrow(
+      /Invalid logpoint:.*\{values\}/
+    );
+  });
+
+  it('refuses u32-overflowing .N conditions on plain line breakpoints, logpoints, and function breakpoints while accepting ordinary conditions (M2)', async () => {
+    stubCodeLldbFactoryVersion('1.12.3');
+    mockSessionManager.getSessionPolicy.mockReturnValue(RustAdapterPolicy);
+    mockSessionManager.getSession.mockReturnValue({
+      run: {},
+      id: 'test-session',
+      language: 'rust',
+      state: SessionState.CREATED,
+      sessionLifecycle: 'active'
+    });
+
+    // 1. Plain line breakpoint with `.4294967296` condition -> refused
+    await expect(
+      callToolHandler({
+        method: 'tools/call',
+        params: {
+          name: 'set_breakpoint',
+          arguments: {
+            sessionId: 'test-session',
+            file: '/path/to/main.rs',
+            line: 19,
+            condition: 'result.4294967296 == 1'
+          }
+        }
+      })
+    ).rejects.toThrow(/Invalid breakpoint condition:.*4294967296/);
+    expect(mockSessionManager.setBreakpoint).not.toHaveBeenCalled();
+
+    // 2. Logpoint with valid logMessage and `.4294967296` condition -> refused
+    await expect(
+      callSetBreakpoint({
+        file: '/path/to/main.rs',
+        logMessage: 'r={result}',
+        condition: 'result.4294967296 == 1'
+      })
+    ).rejects.toThrow(/Invalid logpoint:.*4294967296/);
+    expect(mockSessionManager.setBreakpoint).not.toHaveBeenCalled();
+
+    // 3. Function breakpoint with `.4294967296` condition -> refused
+    await expect(
+      callToolHandler({
+        method: 'tools/call',
+        params: {
+          name: 'set_breakpoint',
+          arguments: {
+            sessionId: 'test-session',
+            function: 'calculate_sum',
+            condition: 'a.4294967296 == 1'
+          }
+        }
+      })
+    ).rejects.toThrow(/Invalid breakpoint condition:.*4294967296/);
+    expect(mockSessionManager.setFunctionBreakpoint).not.toHaveBeenCalled();
+
+    // 4. Plain syntax-error condition (`result:?`) survives in CodeLLDB -> accepted!
+    mockSessionManager.setBreakpoint.mockResolvedValueOnce({
+      breakpoint: { id: 'bp-cond-ok', file: '/path/to/main.rs', line: 19, condition: 'result:?', verified: false }
+    });
+    const okCond = await callToolHandler({
+      method: 'tools/call',
+      params: {
+        name: 'set_breakpoint',
+        arguments: {
+          sessionId: 'test-session',
+          file: '/path/to/main.rs',
+          line: 19,
+          condition: 'result:?'
+        }
+      }
+    });
+    expect(JSON.parse(okCond.content[0].text).success).toBe(true);
+
+    // 5. Launch-time re-validation also catches stored plain & function conditions under Simple:
+    const storedLine: Breakpoint[] = [
+      { id: 'b1', file: '/app/a.cpp', line: 10, condition: 'result.4294967296 == 1', verified: false }
+    ];
+    const storedFn: FunctionBreakpoint[] = [
+      { id: 'f1', functionName: 'compute_answer', condition: 'base.4294967296 == 1', verified: false }
+    ];
+    expect(
+      validateStoredBreakpointsForRun(CppAdapterPolicy, storedLine, [], { backendVersion: '1.12.3', runConfig: {} })
+    ).toContain('Invalid breakpoint condition at /app/a.cpp:10:');
+    expect(
+      validateStoredBreakpointsForRun(CppAdapterPolicy, [], storedFn, { backendVersion: '1.12.3', runConfig: {} })
+    ).toContain("Invalid breakpoint condition at function 'compute_answer':");
+  });
+
+  it('passes through with an accurate version note when resolved CodeLLDB is a different version or unversioned, without duplicating live logMessageCheck (C1, m8)', async () => {
+    stubCodeLldbFactoryVersion('1.13.0');
+    mockSessionManager.getSessionPolicy.mockReturnValue(RustAdapterPolicy);
+    mockSessionManager.getSession.mockReturnValue({
+      run: {},
+      id: 'test-session',
+      language: 'rust',
+      state: SessionState.CREATED,
+      sessionLifecycle: 'active'
+    });
+
+    const expectedNote113 = codelldbVersionUncheckedNote('1.13.0');
+    mockSessionManager.setBreakpoint.mockResolvedValueOnce({
       breakpoint: {
-        id: 'bp-override',
+        id: 'bp-113',
         file: '/path/to/main.rs',
         line: 10,
         logMessage: 'result={result:?}',
@@ -299,25 +488,50 @@ describe('set_breakpoint logMessage gating', () => {
     const preLaunch = await callSetBreakpoint({ file: '/path/to/main.rs', logMessage: 'result={result:?}' });
     const preLaunchBody = JSON.parse(preLaunch.content[0].text);
     expect(preLaunchBody.success).toBe(true);
-    expect(preLaunchBody.warning).toBe(CODELLDB_OVERRIDE_UNCHECKED_NOTE);
-    expect(mockSessionManager.setBreakpoint).toHaveBeenCalledTimes(1);
+    expect(preLaunchBody.warning).toBe(expectedNote113);
 
-    // During a live run where BreakpointController also records logMessageVerdict on the record,
-    // the note appears in logMessageCheck and is not duplicated in warning.
+    // Structural deduplication (m8): even if the session layer's `logMessageCheck`
+    // wording differs from `logPointGate.policyNote`, `warning` suppresses
+    // `policyNote` whenever `logMessageCheck` is populated on the breakpoint.
     mockSessionManager.setBreakpoint.mockResolvedValueOnce({
       breakpoint: {
-        id: 'bp-override-live',
+        id: 'bp-live-dedupe',
         file: '/path/to/main.rs',
         line: 10,
         logMessage: 'result={result:?}',
         verified: true,
-        logMessageVerdict: { status: 'unchecked', note: CODELLDB_OVERRIDE_UNCHECKED_NOTE }
+        logMessageVerdict: { status: 'unchecked', note: 'Session-layer authoritative note.' }
       }
     });
     const live = await callSetBreakpoint({ file: '/path/to/main.rs', logMessage: 'result={result:?}' });
     const liveBody = JSON.parse(live.content[0].text);
     expect(liveBody.success).toBe(true);
-    expect(liveBody.logMessageCheck).toBe(CODELLDB_OVERRIDE_UNCHECKED_NOTE);
+    expect(liveBody.logMessageCheck).toBe('Session-layer authoritative note.');
     expect(liveBody.warning).toBeUndefined();
+
+    // Unversioned binary (`codelldbPath` present, `codelldbVersion` absent) -> reports 'unknown'.
+    stubCodeLldbFactoryVersion(undefined, true);
+    mockSessionManager.setBreakpoint.mockResolvedValueOnce({
+      breakpoint: {
+        id: 'bp-unknown',
+        file: '/path/to/main.rs',
+        line: 10,
+        logMessage: 'result={result:?}',
+        verified: false
+      }
+    });
+    // Use a distinct language key or fresh server so validationCache probes the updated stub.
+    mockSessionManager.getSession.mockReturnValue({
+      run: {},
+      id: 'test-session',
+      language: 'cpp',
+      state: SessionState.CREATED,
+      sessionLifecycle: 'active'
+    });
+    mockSessionManager.getSessionPolicy.mockReturnValue(CppAdapterPolicy);
+    const unknownRes = await callSetBreakpoint({ file: '/path/to/app.cpp', logMessage: 'result={result:?}' });
+    const unknownBody = JSON.parse(unknownRes.content[0].text);
+    expect(unknownBody.success).toBe(true);
+    expect(unknownBody.warning).toBe(codelldbVersionUncheckedNote(null));
   });
 });

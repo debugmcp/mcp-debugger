@@ -14,6 +14,12 @@
       "note": "Prebuilt upstream release, pinned by SHA-256 in packages/codelldb-common/vendor-manifest.json."
     },
     {
+      "name": "CodeLLDB 1.12.3 logpoint and expression parser port (packages/shared/src/utils/codelldb-logpoint.ts)",
+      "license": "MIT (Vadim Chugunov)",
+      "shippedIn": "npm @debugmcp/shared, npm @debugmcp/mcp-debugger, Docker image",
+      "note": "TypeScript port of CodeLLDB 1.12.3's logpoint brace extractor and expression preprocessors (commit 62def434dc22c1d77d4837c4d99cddef7ac3338f, issue #1358), drift-checked against packages/codelldb-common/vendor-manifest.json; carries a preserved MIT legal notice."
+    },
+    {
       "name": "Rust LLDB formatter scripts (lib/rustlib/etc)",
       "license": "MIT OR Apache-2.0",
       "shippedIn": "Docker image",

@@ -107,6 +107,51 @@ export class ValidationResultCache {
  * proxy already spawned. The gate refuses with the loader's own words — the
  * reason list_supported_languages reports on both modes.
  */
+/**
+ * Resolve the debug engine's version as reported by the language's adapter
+ * factory (`FactoryValidationResult.details.codelldbVersion`, issue #1358),
+ * sharing the server's / launcher's `ValidationResultCache` so repeated
+ * `set_breakpoint` calls perform no extra filesystem work.
+ *
+ * Returns:
+ * - a version string (for example `'1.12.3'`) when the factory reported one;
+ * - `null` when a CodeLLDB-backed factory probed an executable whose version
+ *   metadata could not be read (for example an unversioned `CODELLDB_PATH` binary);
+ * - `undefined` when no factory is registered/probeable or the factory does
+ *   not report a CodeLLDB backend.
+ */
+export async function resolveBackendVersion(
+  language: string,
+  registry: AvailabilityProbeOptions['registry'],
+  cache?: ValidationResultCache
+): Promise<string | null | undefined> {
+  try {
+    let factory: ProbeableAdapterFactory | undefined;
+    if (typeof registry?.getFactoryResult === 'function') {
+      factory = (await registry.getFactoryResult(language))?.factory;
+    } else if (typeof registry?.getFactory === 'function') {
+      factory = await registry.getFactory(language);
+    }
+    if (!factory || typeof factory.validate !== 'function') {
+      return undefined;
+    }
+    const validation = cache ? await cache.get(language, () => factory!.validate()) : await factory.validate();
+    const details = validation?.details;
+    if (typeof details?.codelldbVersion === 'string' && details.codelldbVersion.length > 0) {
+      return details.codelldbVersion;
+    }
+    if (
+      details !== undefined &&
+      ('codelldbPath' in details || 'codelldbVersion' in details || 'codelldbSource' in details)
+    ) {
+      return null;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function checkLaunchToolchain(
   language: string,
   registry: AvailabilityProbeOptions['registry'],

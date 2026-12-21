@@ -27,6 +27,7 @@ import {
   lldbShouldSuppressOutputEvent,
   lldbAnnotateOutputEvent,
   isLldbAdapterOutputLine,
+  validateLldbCondition,
   validateLldbLogpoint
 } from './lldb-policy-shared.js';
 
@@ -61,7 +62,16 @@ export const RustAdapterPolicy = {
     category: 'console',
     honoursCondition: true,
     hold: 'engine',
-    validate: (logMessage, condition, checker) => validateLldbLogpoint(logMessage, condition, checker),
+    validate: (logMessage, condition, checker, gate) =>
+      validateLldbLogpoint(logMessage, condition, checker, gate, {
+        supportsNativeExpressions: false,
+        allowsExpressionsOverride: false
+      }),
+    validateCondition: (condition, checker, gate) =>
+      validateLldbCondition(condition, checker, gate, {
+        supportsNativeExpressions: false,
+        allowsExpressionsOverride: false
+      }),
   },
   supportsFunctionBreakpoints: true,
   /**

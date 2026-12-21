@@ -625,14 +625,35 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
       ? { line: 3, condition: expect.stringContaining('x > 1') }
       : bp);
     expect(typeof actual?.validate === 'function').toBe(check !== 'none');
-    // Without a run checker, synchronous checks (the JS compiler and CodeLLDB's 1.12.3 crash guard) refuse up front.
-    const syncRefusal = check === 'compile' || check === 'guard';
-    expect(actual?.validate?.(bp.logMessage)).toEqual(syncRefusal ? { status: 'runs' } : undefined);
-    expect(actual?.validate?.('x={x +}')).toEqual(syncRefusal
-      ? expect.objectContaining({ status: 'refused' })
-      : undefined);
+    // Without a run checker or adapter-resolved backendVersion, only the JS
+    // compiler can refuse synchronously; CodeLLDB's 1.12.3 guard declines to
+    // assume an engine version until the adapter layer reports `'1.12.3'`.
     if (check === 'guard') {
-      expect(actual?.validate?.('{result:?}')).toEqual(expect.objectContaining({ status: 'refused' }));
+      expect(actual?.validate?.(bp.logMessage)).toEqual({
+        status: 'unchecked',
+        note: expect.stringContaining('resolved CodeLLDB version is unknown')
+      });
+      const pinnedGate = { backendVersion: '1.12.3', runConfig: {} };
+      expect(actual?.validate?.(bp.logMessage, undefined, undefined, pinnedGate)).toEqual({ status: 'runs' });
+      expect(actual?.validate?.('x={x +}', undefined, undefined, pinnedGate)).toEqual(
+        expect.objectContaining({ status: 'refused' })
+      );
+      expect(actual?.validate?.('{result:?}', undefined, undefined, pinnedGate)).toEqual(
+        expect.objectContaining({ status: 'refused' })
+      );
+      expect(actual?.validateCondition?.('x > 1', undefined, pinnedGate)).toEqual({ status: 'runs' });
+      expect(actual?.validateCondition?.('x.4294967296 == 1', undefined, pinnedGate)).toEqual(
+        expect.objectContaining({ status: 'refused' })
+      );
+      expect(actual?.validate?.('{result:?}', undefined, undefined, { backendVersion: '1.13.0', runConfig: {} })).toEqual({
+        status: 'unchecked',
+        note: expect.stringContaining('1.13.0')
+      });
+    } else {
+      expect(actual?.validate?.(bp.logMessage)).toEqual(check === 'compile' ? { status: 'runs' } : undefined);
+      expect(actual?.validate?.('x={x +}')).toEqual(check === 'compile'
+        ? expect.objectContaining({ status: 'refused' })
+        : undefined);
     }
   });
 

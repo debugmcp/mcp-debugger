@@ -29,7 +29,7 @@ import { isTerminalSessionState } from '@debugmcp/shared';
 import { ProtocolError } from '@modelcontextprotocol/server';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
-import { checkLaunchToolchain } from '../../utils/language-availability.js';
+import { checkLaunchToolchain, resolveBackendVersion } from '../../utils/language-availability.js';
 import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState } from '../session-store.js';
@@ -39,7 +39,7 @@ import { describeReleasedChildren, describeTreeAnswer, selectSettledInTree, with
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
 import type { BreakpointController, ResyncOutcome } from '../breakpoints/breakpoint-controller.js';
 import { reresolveAnchors, type AnchorResolution } from '../breakpoints/anchor-resolution.js';
-import { logpointChecksField } from '../breakpoints/logpoint-checks.js';
+import { logpointChecksField, validateStoredBreakpointsForRun } from '../breakpoints/logpoint-checks.js';
 import {
   buildLogpointDowngradeLaunchWarning,
   buildNoDebugFailureNote,
@@ -473,6 +473,32 @@ export class DebugLauncher {
     // previous run's output, exit code and stop stay readable.
     if (dryRunSpawn) {
       return this.dryRun(session, { scriptPath, scriptArgs, dapLaunchArgs, adapterLaunchConfig, breakOnExceptions });
+    }
+
+    // Re-validate any stored pre-launch breakpoints whose check was deferred
+    // until launch configuration (such as C/C++ `expressions`) was known
+    // (issue #1358), before any state change or proxy teardown.
+    if (session.breakpoints.size > 0 || (session.functionBreakpoints?.size ?? 0) > 0) {
+      const policy = this.ctx.selectPolicy(session.language);
+      const backendVersion = await resolveBackendVersion(
+        session.language,
+        this.ctx.adapterRegistry,
+        this.ctx.launchValidationCache
+      );
+      const candidateRunConfig = {
+        ...(dapLaunchArgs ?? {}),
+        ...(adapterLaunchConfig ?? {})
+      } as Record<string, unknown>;
+      const storedBpError = validateStoredBreakpointsForRun(
+        policy,
+        session.breakpoints.values(),
+        session.functionBreakpoints?.values() ?? [],
+        { backendVersion, runConfig: candidateRunConfig }
+      );
+      if (storedBpError !== undefined) {
+        this.ctx.logger.warn(`[SessionManager] ${storedBpError}`);
+        return { success: false, state: session.state, error: storedBpError };
+      }
     }
 
     if (session.proxyManager) {

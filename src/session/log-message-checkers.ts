@@ -78,6 +78,10 @@ export interface CheckerRunBinding {
   noRuntimeCause?: string;
   /** The launch configuration the adapter receives (launch only), handed to the policy. */
   launchConfig?: Readonly<Record<string, unknown>>;
+  /** The transformed launch or attach configuration of the run (issue #1358). */
+  runConfig?: Readonly<Record<string, unknown>>;
+  /** Resolved version of the run's debug engine binary when reported by its factory (issue #1358). */
+  backendVersion?: string | null;
 }
 
 export interface LogMessageCheckerBounds {
@@ -483,6 +487,8 @@ export class LogMessageCheckers {
     let budget: CheckBudget | undefined;
     return {
       ...(run.binding.launchConfig ? { launchConfig: run.binding.launchConfig } : {}),
+      ...(run.binding.runConfig ? { runConfig: run.binding.runConfig } : {}),
+      ...(run.binding.backendVersion !== undefined ? { backendVersion: run.binding.backendVersion } : {}),
       ...(child ? { child } : {}),
       ask: (spec, request) => {
         budget ??= this.budgetFor(run, spec);

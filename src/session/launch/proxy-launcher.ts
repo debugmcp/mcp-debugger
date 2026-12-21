@@ -34,7 +34,8 @@ import {
 } from '@debugmcp/shared';
 import { TEST_RUNNER_KEY } from './test-runner-gate.js';
 import { describeAdapterRuntime } from './spawn-command.js';
-import { checkLogpoints, clearLogMessageCheck } from '../breakpoints/logpoint-checks.js';
+import { checkLogpoints, clearLogMessageCheck, validateStoredBreakpointsForRun } from '../breakpoints/logpoint-checks.js';
+import { resolveBackendVersion } from '../../utils/language-availability.js';
 import { AdapterLease } from '../../adapters/adapter-lease.js';
 import { DebugSessionCreationError, PythonNotFoundError } from '../../errors/debug-errors.js';
 import { ProxyConfig, launchConfigIsAttach } from '../../proxy/proxy-config.js';
@@ -116,6 +117,8 @@ export interface LaunchPreparationRecord {
   toolchainValidation?: ToolchainValidationState;
   /** The artefact the launch runs (issue #950); launch mode, success only. */
   transformedLaunch?: TransformedLaunch;
+  /** Sanitized transformed launch or attach config of the active run (issue #1358). */
+  activeRunConfig?: Readonly<Record<string, unknown>>;
   /** What the attach transform left in the target (issue #1261); attach mode. */
   attachFootprint?: AttachFootprint;
 }
@@ -140,8 +143,13 @@ export type AdapterPreparationOutcome =
  * session should not hold a copy of the caller's secrets (or js-debug's whole
  * merged environment) for its lifetime.
  */
-function describeTransformedLaunch(plan: AdapterLaunchPlan): TransformedLaunch {
+function sanitizeRunConfig(plan: AdapterLaunchPlan): Record<string, unknown> {
   const { env: _env, envFile: _envFile, ...recorded } = { ...plan.launchConfig } as Record<string, unknown>;
+  return recorded;
+}
+
+function describeTransformedLaunch(plan: AdapterLaunchPlan): TransformedLaunch {
+  const recorded = sanitizeRunConfig(plan);
   const program = plan.proxyConfig.scriptPath;
   const cwd = typeof recorded.cwd === 'string' && recorded.cwd.length > 0 ? recorded.cwd : undefined;
   return {
@@ -168,6 +176,7 @@ export class ProxyLauncher {
     session.run.launchConfigNotices = [];
     session.run.attachTransformNotices = undefined;
     session.run.transformedLaunch = undefined;
+    session.run.activeRunConfig = undefined;
     session.run.treeVerifiedBreakpointIds = undefined;
     session.run.childDebuggingOptedOut = undefined;
     session.run.breakpointStopOccurred = undefined;
@@ -278,26 +287,54 @@ export class ProxyLauncher {
     plan: AdapterLaunchPlan
   ): Promise<void> {
     const policy = this.ctx.selectPolicy(session.language);
+    const backendVersion = await resolveBackendVersion(
+      session.language,
+      this.ctx.adapterRegistry,
+      this.ctx.launchValidationCache
+    );
+    const runConfig = plan.launchConfig as Record<string, unknown>;
     const runtime = inputs.isAttachMode ? undefined : describeAdapterRuntime(policy, plan.proxyConfig);
     const checkers = this.ctx.logMessageCheckers;
     const generation = checkers.beginRun(
       session.id,
       runtime
-        ? { runtime, launchConfig: plan.launchConfig as Record<string, unknown> }
-        : { noRuntimeCause: inputs.isAttachMode ? ATTACH_NOT_CHECKED : CONNECTED_LAUNCH_NOT_CHECKED }
+        ? { runtime, launchConfig: runConfig, runConfig, backendVersion }
+        : {
+            noRuntimeCause: inputs.isAttachMode ? ATTACH_NOT_CHECKED : CONNECTED_LAUNCH_NOT_CHECKED,
+            runConfig,
+            backendVersion
+          }
     );
-    const records = Array.from(session.breakpoints.values());
     // No run: the session closed while the launch was being prepared (the commit below then fails).
-    if (generation === undefined || !records.some((bp) => bp.logMessage !== undefined)) {
+    if (generation === undefined) {
       return;
     }
-    await checkLogpoints(
+    const checker = checkers.checkerFor(session.id);
+    if (policy.logpoints?.validateCondition) {
+      const condError = validateStoredBreakpointsForRun(
+        { logpoints: { ...policy.logpoints, validate: undefined } },
+        session.breakpoints.values(),
+        session.functionBreakpoints?.values() ?? [],
+        { backendVersion, runConfig }
+      );
+      if (condError !== undefined) {
+        throw new Error(condError);
+      }
+    }
+    const records = Array.from(session.breakpoints.values());
+    if (!records.some((bp) => bp.logMessage !== undefined)) {
+      return;
+    }
+    const logpointError = await checkLogpoints(
       policy,
       records,
-      checkers.checkerFor(session.id),
+      checker,
       () => checkers.currentGeneration(session.id) === generation,
       (bp) => session.breakpoints.get(bp.id) === bp
     );
+    if (logpointError !== undefined) {
+      throw new Error(logpointError);
+    }
   }
 
   /**
@@ -482,10 +519,11 @@ export class ProxyLauncher {
     }
     try {
       const plan = await this.prepareAdapterLaunch(session, lease.adapter, inputs, request, record);
-      // An attach debugs some other process: nothing to record.
+      // An attach debugs some other process: nothing to record for build staleness.
       if (!inputs.isAttachMode) {
         record.transformedLaunch = describeTransformedLaunch(plan);
       }
+      record.activeRunConfig = sanitizeRunConfig(plan);
       return { ok: true, lease, plan, record };
     } catch (error) {
       await lease.release();
@@ -520,6 +558,7 @@ export class ProxyLauncher {
     // stops the commit and gives the lease back.
     this.ctx.updateSession(session.id, {});
     session.run.transformedLaunch = record.transformedLaunch;
+    session.run.activeRunConfig = record.activeRunConfig;
   }
 
   /**

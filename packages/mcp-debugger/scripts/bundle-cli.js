@@ -36,6 +36,9 @@ async function bundleProxy() {
     outDir: 'dist/proxy',
     shims: true,
     noExternal: [/./],
+    esbuildOptions(options) {
+      options.legalComments = 'inline';
+    },
     cwd: packageRoot,
     skipNodeModulesBundle: false,
     silent: true
@@ -67,6 +70,9 @@ async function bundleMockAdapterProcess() {
     outDir: 'dist',
     shims: true,
     noExternal: [/./],
+    esbuildOptions(options) {
+      options.legalComments = 'inline';
+    },
     cwd: packageRoot,
     skipNodeModulesBundle: false,
     silent: true
@@ -95,6 +101,9 @@ async function bundleCLI() {
     outDir: 'dist',
     shims: false,
     noExternal: [/./],
+    esbuildOptions(options) {
+      options.legalComments = 'inline';
+    },
     cwd: packageRoot,
     banner: {
       js: [

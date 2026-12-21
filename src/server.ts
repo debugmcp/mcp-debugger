@@ -43,7 +43,7 @@ import { BuildStalenessChecker, createBuildStalenessChecker } from './session/br
 import { isForeignAttach } from './server/handlers/shared.js';
 import { runFactsOf } from './session/run-facts.js';
 import { isLanguageDisabled } from './utils/language-config.js';
-import { ValidationResultCache } from './utils/language-availability.js';
+import { ValidationResultCache, resolveBackendVersion } from './utils/language-availability.js';
 import { isContainerMode, isContainerRuntime, getWorkspaceRoot } from './utils/container-path-utils.js';
 import {
   getBpAddressingMode,
@@ -194,7 +194,11 @@ export class DebugMcpServer implements ToolContext {
    * adapter's real capabilities at launch (drift warning).
    * @internal ToolContext service.
    */
-  public validateLogPointSupport(sessionId: string, logMessage?: string, condition?: string): { warning?: string } {
+  public async validateLogPointSupport(
+    sessionId: string,
+    logMessage?: string,
+    condition?: string
+  ): Promise<{ warning?: string; capabilityWarning?: string; policyNote?: string }> {
     const session = this.sessionManager.getSession(sessionId);
     const liveCaps = session?.adapterCapabilities;
     const policy = this.sessionManager.getSessionPolicy(sessionId);
@@ -203,13 +207,28 @@ export class DebugMcpServer implements ToolContext {
     // against an engine abort (CodeLLDB 1.12.3, issue #1358) checks the message
     // up front, so a malformed or aborting message is refused here — like an
     // expectedContent mismatch — instead of surfacing only in stderr or killing
-    // the adapter at hit time. A synchronous `unchecked` note (such as a
-    // CODELLDB_PATH override) passes through in `warning`. A check that needs
-    // the program's runtime (Python, issue #1334) runs in the session layer,
-    // with the run's checker, and refuses nothing.
+    // the adapter at hit time. A synchronous `unchecked` note passes through in
+    // `policyNote` (and `warning`). A check that needs the program's runtime
+    // (Python, issue #1334) runs in the session layer, with the run's checker,
+    // and refuses nothing.
     let policyNote: string | undefined;
-    const compileCheck = (): void => {
-      const verdict = logMessage !== undefined ? policy.logpoints?.validate?.(logMessage, condition) : undefined;
+    const compileCheck = async (): Promise<void> => {
+      if (logMessage === undefined || !policy.logpoints?.validate) {
+        return;
+      }
+      const backendVersion = await resolveBackendVersion(
+        String(language),
+        this.getAdapterRegistry(),
+        this.validationCache
+      );
+      const runConfig =
+        session?.state === SessionState.RUNNING || session?.state === SessionState.PAUSED
+          ? session.run?.activeRunConfig
+          : undefined;
+      const verdict = policy.logpoints.validate(logMessage, condition, undefined, {
+        backendVersion,
+        runConfig
+      });
       if (verdict instanceof Promise) {
         verdict.catch(() => undefined);
         return;
@@ -222,15 +241,21 @@ export class DebugMcpServer implements ToolContext {
       }
     };
 
-    const withPolicyNote = (warning?: string): { warning?: string } => {
-      const combined = [warning, policyNote].filter(Boolean).join('; ');
-      return combined.length > 0 ? { warning: combined } : {};
+    const buildGateOutcome = (
+      capabilityWarning?: string
+    ): { warning?: string; capabilityWarning?: string; policyNote?: string } => {
+      const combined = [capabilityWarning, policyNote].filter(Boolean).join('; ');
+      return {
+        ...(combined.length > 0 ? { warning: combined } : {}),
+        ...(capabilityWarning !== undefined ? { capabilityWarning } : {}),
+        ...(policyNote !== undefined ? { policyNote } : {})
+      };
     };
 
     if (liveCaps) {
       if (liveCaps.supportsLogPoints === true) {
-        compileCheck();
-        return withPolicyNote();
+        await compileCheck();
+        return buildGateOutcome();
       }
       throw new UnsupportedFeatureError('Logpoints (logMessage)', String(language),
         'the adapter did not advertise supportsLogPoints');
@@ -238,13 +263,57 @@ export class DebugMcpServer implements ToolContext {
     if (policy.logpoints?.supported === false) {
       throw new UnsupportedFeatureError('Logpoints (logMessage)', String(language));
     }
-    compileCheck();
+    await compileCheck();
     if (policy.logpoints?.supported === true) {
-      return withPolicyNote();
+      return buildGateOutcome();
     }
-    return withPolicyNote(
+    return buildGateOutcome(
       `Logpoint support for ${String(language)} is unknown; it will be validated against the adapter's capabilities at launch`
     );
+  }
+
+  /**
+   * Standalone breakpoint-condition check (issue #1358): refuses conditions
+   * that would panic the pinned engine at breakpoint-set time (CodeLLDB 1.12.3
+   * `.N` `u32` overflow on line and function breakpoints).
+   * @internal ToolContext service.
+   */
+  public async validateBreakpointCondition(
+    sessionId: string,
+    condition?: string
+  ): Promise<{ policyNote?: string }> {
+    if (condition === undefined) {
+      return {};
+    }
+    const session = this.sessionManager.getSession(sessionId);
+    const policy = this.sessionManager.getSessionPolicy(sessionId);
+    if (!policy.logpoints?.validateCondition) {
+      return {};
+    }
+    const language = session?.language ?? policy.name;
+    const backendVersion = await resolveBackendVersion(
+      String(language),
+      this.getAdapterRegistry(),
+      this.validationCache
+    );
+    const runConfig =
+      session?.state === SessionState.RUNNING || session?.state === SessionState.PAUSED
+        ? session.run?.activeRunConfig
+        : undefined;
+    const verdict = policy.logpoints.validateCondition(condition, undefined, {
+      backendVersion,
+      runConfig
+    });
+    if (verdict?.status === 'refused') {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        ErrorMessages.invalidBreakpointCondition(verdict.reason)
+      );
+    }
+    if (verdict?.status === 'unchecked') {
+      return { policyNote: verdict.note };
+    }
+    return {};
   }
 
   /**

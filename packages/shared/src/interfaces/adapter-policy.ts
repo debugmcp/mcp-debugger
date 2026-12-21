@@ -510,6 +510,30 @@ export type LogMessageCheckerReply =
   | { ok: false; cause: string };
 
 /**
+ * Server-supplied facts for synchronous `set_breakpoint` validation
+ * (`logpoints.validate` and `logpoints.validateCondition`, issue #1358).
+ * Passed separately from `LogMessageChecker` so policies that only inspect
+ * messages on a live runtime checker (`PythonAdapterPolicy`) see `checker ===
+ * undefined` at the server gate, while engine-version-pinned guards
+ * (`RustAdapterPolicy`, `CppAdapterPolicy`) receive the adapter's resolved
+ * engine version and active run configuration without touching the filesystem.
+ */
+export interface LogpointGateContext {
+  /**
+   * Resolved version of the debug engine binary (for example `'1.12.3'` from
+   * CodeLLDB's `getCodeLLDBVersion()`, or `null` when resolved without version
+   * metadata).
+   */
+  readonly backendVersion?: string | null;
+  /**
+   * Active transformed launch or attach configuration when a run is live, so
+   * policies whose grammar depends on a run option (C/C++ `expressions`) check
+   * against the active run's setting and defer `Simple`-only refusals before launch.
+   */
+  readonly runConfig?: Readonly<Record<string, unknown>>;
+}
+
+/**
  * What the core hands `logpoints.validate` when it can say where the message
  * will run (issues #1334, #1349). Absent before any run: the policy then
  * decides nothing, and the launch checks the message.
@@ -524,6 +548,10 @@ export interface LogMessageChecker {
   ask(spec: LogMessageCheckerSpec, request: unknown): Promise<LogMessageCheckerReply>;
   /** The launch configuration the adapter receives, merged and transformed; absent for an attach. */
   readonly launchConfig?: Readonly<Record<string, unknown>>;
+  /** The transformed launch or attach configuration for the current run (issue #1358). */
+  readonly runConfig?: Readonly<Record<string, unknown>>;
+  /** Resolved version of the run's debug engine binary when reported by its factory (issue #1358). */
+  readonly backendVersion?: string | null;
   /** Set when the message is checked for an adopted child session: the adapter's report of it. */
   readonly child?: { readonly targetId: string; readonly configuration: Readonly<Record<string, unknown>> };
 }
@@ -567,8 +595,21 @@ type LogpointPolicy = ({ supported: false } | {
   validate?(
     logMessage: string,
     condition?: string,
-    checker?: LogMessageChecker
+    checker?: LogMessageChecker,
+    gate?: LogpointGateContext
   ): LogMessageVerdict | undefined | Promise<LogMessageVerdict | undefined>;
+
+  /**
+   * Synchronous check of a standalone breakpoint `condition` (on a line or
+   * function breakpoint without `logMessage`), for engines where a specific
+   * condition shape panics the pinned adapter at breakpoint-set time
+   * (CodeLLDB 1.12.3's `u32` unwrap on `.N` tuple indices, issue #1358).
+   */
+  validateCondition?(
+    condition: string,
+    checker?: LogMessageChecker,
+    gate?: LogpointGateContext
+  ): LogMessageVerdict | undefined;
 };
 
 export interface AdapterPolicy {
