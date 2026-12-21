@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { JsStepper } from '../../../../src/proxy/js-stepper.js';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { DartAdapterPolicy, MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
+import { DartAdapterPolicy, JsDebugAdapterPolicy, MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
 import { requireScheduleBuild, StopSchedule, today } from '../../../test-utils/helpers/stop-schedule.js';
 import { event, response, stack, stopped, threads } from '../../../test-utils/helpers/scripted-dap-adapter.js';
@@ -82,6 +82,47 @@ function policy(overrides: Partial<AdapterPolicy>) {
   overridePolicy(s.manager, overrides);
   vi.spyOn(s.manager as unknown as { selectPolicy(): AdapterPolicy }, 'selectPolicy').mockReturnValue(s.policy);
 }
+
+it.each([
+  ['sibling', 'continued', { threadId: 2, allThreadsContinued: false }, 1],
+  ['same thread', 'continued', { threadId: 1, allThreadsContinued: false }, undefined],
+  ['omitted scope', 'continued', { threadId: 2 }, undefined],
+  ['all threads', 'continued', { threadId: 2, allThreadsContinued: true }, undefined],
+  ['replacement', 'stopped', { threadId: 2, reason: 'breakpoint' }, 2],
+  ['termination', 'terminated', {}, undefined]
+] as const)('JS first stop held during source read: %s', async (_, name, body, expectedThread) => {
+  await s.open();
+  policy({
+    stopNeedsSourceLine: JsDebugAdapterPolicy.stopNeedsSourceLine,
+    normalizeStopReason: JsDebugAdapterPolicy.normalizeStopReason
+  });
+  s.dap.initial = '';
+  await s.launch(false);
+  const session = s.manager.getSession(s.id)!;
+  const { fileSystem } = s.manager as unknown as { fileSystem: { readFile(): Promise<string> } };
+  let release!: (source: string) => void;
+  const reading = new Promise<void>(resolve => {
+    vi.spyOn(fileSystem, 'readFile').mockImplementationOnce(() => new Promise<string>(answer => {
+      release = answer;
+      resolve();
+    }));
+  });
+  s.dap.send(event('stopped', { reason: 'pause', description: 'Paused on debugger statement', threadId: 1 }));
+  await reading;
+  expect(session.lastStop).toBeUndefined();
+  const seen = once(s.proxy, name);
+  s.dap.send(event(name, body));
+  await seen;
+  const beforeRelease = session.lastStop;
+  release('debugger;\n'.repeat(32));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  if (expectedThread === undefined) expect(session.lastStop).toBeUndefined();
+  else {
+    expect(session.state).toBe('paused');
+    expect(session.lastStop).toMatchObject({ reason: 'breakpoint', threadId: expectedThread });
+    if (name === 'stopped') expect(session.lastStop).toBe(beforeRelease);
+  }
+});
 
 async function move(tool: string, command: string, reason = 'step') {
   const sent = s.dap.hold(command);
