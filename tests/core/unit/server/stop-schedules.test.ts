@@ -636,10 +636,10 @@ it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after pre
   }
 });
 
-// Required: unchanged for independent sessions. M5 fault injection at
-// the IPC boundary separately exercises the shared pending-request map
-// (required: changed if the answer has another session's tag).
-it.each([false, true])('M5 TODAY: root stack during child motion, wrong tag=%s', async wrong => {
+it.each<[string, boolean]>([
+  ['TODAY: root stack during child motion, wrong tag=false', false],
+  ['rejects a wrong tag and waits for the root stack during child motion', true]
+])('M5 %s', async (_label, wrong) => {
   await s.open();
   policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
   await s.launch();
@@ -652,10 +652,26 @@ it.each([false, true])('M5 TODAY: root stack during child motion, wrong tag=%s',
   const seen = once(s.manager.getSession(id)!.proxyManager!, 'stopped');
   child.send(stopped('step', 2));
   await seen;
-  if (wrong) s.ipc.prependListener('message', m => {
-    if (m.type === 'dapResponse' && m.response?.command === 'stackTrace') m.sessionId = id;
-  });
-  s.dap.send(response(r, stack(wrong ? 'wrong tag' : 'A', 1)));
+  if (wrong) {
+    const settled = vi.fn();
+    void answer.then(settled, settled);
+    let intercepted = false;
+    const original = new Promise<object>(resolve => {
+      s.ipc.prependListener('message', m => {
+        if (intercepted || m.type !== 'dapResponse' || m.response?.command !== 'stackTrace') return;
+        intercepted = true;
+        resolve({ ...m });
+        m.sessionId = id;
+      });
+    });
+    s.dap.send(response(r, stack('A', 1)));
+    const correct = await original;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(settled).not.toHaveBeenCalled();
+    s.ipc.emit('message', correct);
+  } else {
+    s.dap.send(response(r, stack('A', 1)));
+  }
   expect(today(await answer)).toMatchSnapshot();
 });
 
