@@ -6531,6 +6531,31 @@ describe('DapProxyWorker', () => {
         });
       });
 
+      it('publishes initialized and thread in order behind a stop awaiting discovery', async () => {
+        Object.assign(worker, {
+          adapterPolicy: JsDebugAdapterPolicy,
+          adapterState: JsDebugAdapterPolicy.createInitialState()
+        });
+        const handlers = await wireRealStopHandlers();
+        const events = () => mockMessageSender.send.mock.calls
+          .map(([message]) => message)
+          .filter(message => message.type === 'dapEvent')
+          .map(({ event, body }) => ({ event, body }));
+        mockDapClient.sendRequest.mockResolvedValueOnce({ body: { threads: [{ id: 7 }] } });
+
+        const stop = handlers.onStopped({ reason: 'pause' });
+        const initialized = handlers.onInitialized();
+        handlers.onThread({ reason: 'started', threadId: 8 });
+        expect(events()).toEqual([]);
+
+        await Promise.all([stop, initialized]);
+        expect(events()).toEqual([
+          { event: 'stopped', body: { reason: 'pause', threadId: 7 } },
+          { event: 'initialized', body: {} },
+          { event: 'thread', body: { reason: 'started', threadId: 8 } }
+        ]);
+      });
+
       it('keeps mirror output between stops when the second lookup finishes first', async () => {
         const handlers = await wireRealStopHandlers();
         let release!: () => void;
@@ -6585,6 +6610,25 @@ describe('DapProxyWorker', () => {
           expect((worker as any).lastStop).toStrictEqual(expected);
         }
       );
+
+      it('ignores thread data in an unsuccessful lookup and publishes the unthreaded stop', async () => {
+        const handlers = await wireRealStopHandlers();
+        mockDapClient.sendRequest.mockResolvedValueOnce({ success: false, body: { threads: [{ id: 7 }] } });
+        await handlers.onStopped({ reason: 'pause' });
+        expect(mockMessageSender.send).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'dapEvent', event: 'stopped', body: { reason: 'pause' }
+        }));
+        expect(fakeMirror.broadcastEvent).toHaveBeenCalledWith('stopped', { reason: 'pause' });
+        expect((worker as any).lastStop).toStrictEqual({ reason: 'pause' });
+      });
+
+      it('a continued event without a body clears replay and sends the mirror an empty body', async () => {
+        const handlers = await wireRealStopHandlers();
+        await handlers.onStopped({ reason: 'breakpoint', threadId: 5 });
+        handlers.onContinued();
+        expect((worker as any).lastStop).toBeNull();
+        expect(fakeMirror.broadcastEvent).toHaveBeenLastCalledWith('continued', {});
+      });
 
       it('the real onContinued handler clears lastStop and broadcasts continued', async () => {
         const handlers = await wireRealStopHandlers();

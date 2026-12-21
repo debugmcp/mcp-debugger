@@ -1041,6 +1041,32 @@ it.each([
   expect(JSON.parse(await answer)).toMatchObject({ success: true, note: expect.stringMatching(/thread 2/i) });
 });
 
+it.each(['continue_execution', 'step_over'])('R9 %s stays paused when discovery is refused', async tool => {
+  await expireStop();
+  const before = s.dap.requests.length;
+  const lookup = s.dap.hold('threads');
+  const answer = s.call(tool);
+  s.dap.send(response(await lookup, {}, 'threads unavailable'));
+  expect(JSON.parse(await answer)).toEqual({ success: false, error: 'No current thread ID', state: 'paused' });
+  expect(s.dap.requests.slice(before).map(r => r.command)).toEqual(['threads']);
+  expect(s.proxy.getCurrentThreadId()).toBeNull();
+  expect(s.lastStop).toEqual({ reason: 'pause' });
+});
+
+it('R9 a discovery reply for a replaced stop cannot resume the new stop', async () => {
+  await expireStop();
+  const before = s.dap.requests.length;
+  const lookup = s.dap.hold('threads');
+  const answer = s.call('continue_execution');
+  const request = await lookup;
+  await s.stop('breakpoint', 3);
+  s.dap.send(response(request, { threads: [{ id: 2 }] }));
+  expect(JSON.parse(await answer)).toEqual({ success: false, error: 'No current thread ID', state: 'paused' });
+  expect(s.dap.requests.slice(before).map(r => r.command)).toEqual(['threads']);
+  expect(s.proxy.getCurrentThreadId()).toBe(3);
+  expect(s.lastStop).toEqual({ reason: 'breakpoint', threadId: 3 });
+});
+
 it.each(['exited', 'terminated'])('%s releases discovery and preserves final output', async name => {
   await s.open();
   await s.launch();
