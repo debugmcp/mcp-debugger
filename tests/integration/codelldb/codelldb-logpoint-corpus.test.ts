@@ -12,8 +12,9 @@
  *   - Guard REFUSES (hit-time logpoint panic) => `setBreakpoints` (both verified),
  *     `configurationDone`, and `launch` must succeed, and hitting the logpoint
  *     must abort the CodeLLDB process on its own (without harness kill) with the
- *     OS abort exit code/signal (`0xC0000409` on Windows, `SIGABRT`/134 on POSIX)
- *     and `panicked at ... breakpoints.rs:763` or `expressions/mod.rs:30` on stderr.
+ *     measured platform exit status (`0xC0000409` on Windows, `255` on Linux;
+ *     nonzero self-exit or signal on macOS where the status is unmeasured) and
+ *     `panicked at ... breakpoints.rs:763` or `expressions/mod.rs:30` on stderr.
  *   - Guard REFUSES (set-time condition `.N` u32 overflow) => writing the raw
  *     `setBreakpoints` / `setFunctionBreakpoints` request after `initialized`
  *     must panic CodeLLDB's main thread at `expressions/mod.rs:30` on stderr
@@ -425,16 +426,95 @@ export interface RawProbeOutcome {
 
 const WINDOWS_FASTFAIL_UNSIGNED = 0xc0000409;
 const WINDOWS_FASTFAIL_SIGNED = -1073740791;
+/**
+ * Measured twice on Linux against vendored CodeLLDB 1.12.3 (Ubuntu CI and a
+ * separate container reproduction of the released linux-x64 binary): after
+ * printing `panicked at src/codelldb/src/debug_session/breakpoints.rs:763` and
+ * `panic in a function that cannot unwind`, CodeLLDB/liblldb exits with status
+ * 255 (`signal: null`).
+ */
+const LINUX_PANIC_EXIT_CODE = 255;
 const HIT_PANIC_STDERR_PATTERN =
   /panicked at .*(?:breakpoints\.rs:763|expressions[\\/]mod\.rs:30)/;
 const SET_PANIC_STDERR_PATTERN =
   /panicked at .*expressions[\\/]mod\.rs:30/;
 
+export interface HitProbeExitEvidence {
+  killedByHarness: boolean;
+  adapterExitCode: number | null;
+  adapterSignal: NodeJS.Signals | null;
+  stderrText: string;
+}
+
+/**
+ * Pure platform classifier for whether a raw hit-time logpoint probe ended in
+ * a genuine CodeLLDB 1.12.3 panic-abort:
+ * - Every platform requires self-exit (`!killedByHarness`) AND the panic site
+ *   (`breakpoints.rs:763` or `expressions/mod.rs:30`) on stderr.
+ * - Windows status `0xC0000409` (`-1073740791`) is measured.
+ * - Linux status `255` (`signal: null`) is measured.
+ * - macOS (`darwin`) and other POSIX targets: the exit status of the
+ *   non-unwinding panic is not measured there, so any self-exit with a nonzero
+ *   status or a signal, plus the panic site on stderr, counts as an abort.
+ */
+export function evaluateHitProbeAbort(
+  evidence: HitProbeExitEvidence,
+  platform: NodeJS.Platform = process.platform
+): { aborted: true } | { aborted: false; reason: string } {
+  if (evidence.killedByHarness) {
+    return {
+      aborted: false,
+      reason: 'adapter survived until harness kill instead of aborting'
+    };
+  }
+
+  if (platform === 'win32') {
+    const winMatch =
+      evidence.adapterExitCode === WINDOWS_FASTFAIL_UNSIGNED ||
+      evidence.adapterExitCode === WINDOWS_FASTFAIL_SIGNED;
+    if (!winMatch) {
+      return {
+        aborted: false,
+        reason: `expected Windows 0xC0000409 fast-fail exit code, got code=${evidence.adapterExitCode} signal=${evidence.adapterSignal}`
+      };
+    }
+  } else if (platform === 'linux') {
+    if (evidence.adapterExitCode !== LINUX_PANIC_EXIT_CODE) {
+      return {
+        aborted: false,
+        reason: `expected measured Linux exit code 255, got code=${evidence.adapterExitCode} signal=${evidence.adapterSignal}`
+      };
+    }
+  } else {
+    // macOS (`darwin`) exit status on the non-unwinding CodeLLDB panic is unmeasured:
+    // accept self-exit with any nonzero status or termination signal (paired with the
+    // mandatory panic-site check on stderr below).
+    const exitedAbnormally =
+      (typeof evidence.adapterExitCode === 'number' && evidence.adapterExitCode !== 0) ||
+      evidence.adapterSignal !== null;
+    if (!exitedAbnormally) {
+      return {
+        aborted: false,
+        reason: `expected nonzero self-exit status or signal on ${platform} (status unmeasured), got code=${evidence.adapterExitCode} signal=${evidence.adapterSignal}`
+      };
+    }
+  }
+
+  if (!HIT_PANIC_STDERR_PATTERN.test(evidence.stderrText)) {
+    return {
+      aborted: false,
+      reason: `expected CodeLLDB panic site on stderr, got ${JSON.stringify(evidence.stderrText)}`
+    };
+  }
+
+  return { aborted: true };
+}
+
 /**
  * Strict abort assertion for refused hit-time logpoints (M3):
  * fails if the message was never sent/verified/launched, if the harness had to
- * kill the adapter, if the adapter exited cleanly, or if the OS abort exit
- * status/signal and panic site on stderr are missing.
+ * kill the adapter, if the adapter exited cleanly, or if the platform abort
+ * exit status/signal and panic site on stderr are missing.
  */
 export function assertRefusedHitProbeAborted(
   outcome: RawProbeOutcome,
@@ -444,32 +524,21 @@ export function assertRefusedHitProbeAborted(
   expect(outcome.setRequestWritten, `${label}: setBreakpoints was never sent`).toBe(true);
   expect(outcome.breakpointsVerified, `${label}: logpoint and pause breakpoint must both bind before hit`).toBe(true);
   expect(outcome.debuggeeLaunched, `${label}: configurationDone/launch must succeed before hit`).toBe(true);
-  expect(outcome.killedByHarness, `${label}: adapter survived until harness kill instead of aborting`).toBe(false);
   expect(outcome.reachedPause, `${label}: adapter survived hitting refused logpoint (guard is too wide!)`).toBe(false);
 
-  if (platform === 'win32') {
-    expect(
-      outcome.adapterExitCode === WINDOWS_FASTFAIL_UNSIGNED ||
-        outcome.adapterExitCode === WINDOWS_FASTFAIL_SIGNED,
-      `${label}: expected Windows 0xC0000409 fast-fail exit code, got code=${outcome.adapterExitCode} signal=${outcome.adapterSignal}`
-    ).toBe(true);
-  } else {
-    expect(
-      outcome.adapterSignal === 'SIGABRT' || outcome.adapterExitCode === 134,
-      `${label}: expected POSIX SIGABRT (or exit 134), got code=${outcome.adapterExitCode} signal=${outcome.adapterSignal}`
-    ).toBe(true);
+  const verdict = evaluateHitProbeAbort(outcome, platform);
+  if (!verdict.aborted) {
+    throw new Error(`${label}: ${verdict.reason}`);
   }
-
-  expect(
-    outcome.stderrText,
-    `${label}: expected CodeLLDB panic site on stderr, got ${JSON.stringify(outcome.stderrText)}`
-  ).toMatch(HIT_PANIC_STDERR_PATTERN);
 }
 
 /**
  * Strict panic assertion for refused set-time breakpoint conditions (M2, M3):
- * `init_bp_actions` panics on CodeLLDB's Rust main thread at `expressions/mod.rs:30`,
- * wedging the DAP request before any response is sent.
+ * `init_bp_actions` panics on CodeLLDB's Rust session thread at `expressions/mod.rs:30`
+ * before answering `setBreakpoints` / `setFunctionBreakpoints` (leaving the process
+ * wedged for harness teardown on Windows or exiting nonzero if panic=abort/unwound).
+ * Platform-independent: requires the request to have been sent, no DAP response,
+ * no clean exit 0, and `expressions/mod.rs:30` on stderr.
  */
 export function assertRefusedSetTimeConditionPanicked(
   outcome: RawProbeOutcome,
@@ -477,6 +546,7 @@ export function assertRefusedSetTimeConditionPanicked(
 ): void {
   expect(outcome.setRequestWritten, `${label}: setBreakpoints/setFunctionBreakpoints was never sent`).toBe(true);
   expect(outcome.setResponseReceived, `${label}: set request answered cleanly instead of panicking (guard is too wide!)`).toBe(false);
+  expect(outcome.adapterExitCode, `${label}: adapter exited cleanly with status 0 instead of panicking`).not.toBe(0);
   expect(
     outcome.stderrText,
     `${label}: expected expressions/mod.rs:30 panic on stderr, got ${JSON.stringify(outcome.stderrText)}`
@@ -627,6 +697,16 @@ async function runRawCodeLldbProbe(
     if (SET_PANIC_STDERR_PATTERN.test(stderrText)) {
       setPanicResolve?.();
     }
+  });
+
+  const stderrClosedPromise = new Promise<void>((resolve) => {
+    if (!child.stderr) {
+      resolve();
+      return;
+    }
+    child.stderr.once('end', () => resolve());
+    child.stderr.once('close', () => resolve());
+    child.stderr.once('error', () => resolve());
   });
 
   let childExited = false;
@@ -869,11 +949,29 @@ async function runRawCodeLldbProbe(
             setResponseReceived = true;
           }).catch(() => undefined)
         ]);
-        // Give any unexpectedly fast response a brief tick to arrive if no panic happened.
-        if (!SET_PANIC_STDERR_PATTERN.test(stderrText)) {
-          await fnReqPromise.then(() => {
-            setResponseReceived = true;
-          }).catch(() => undefined);
+        // Give any unexpectedly fast response or pipe-buffered stderr panic a brief window to arrive.
+        if (!SET_PANIC_STDERR_PATTERN.test(stderrText) && !setResponseReceived) {
+          await Promise.race([
+            setPanicObserved,
+            stderrClosedPromise,
+            fnReqPromise.then(() => {
+              setResponseReceived = true;
+            }).catch(() => undefined),
+            new Promise<void>((r) => {
+              const t = setTimeout(r, 1_500);
+              t.unref?.();
+            })
+          ]);
+          if (!SET_PANIC_STDERR_PATTERN.test(stderrText) && !setResponseReceived) {
+            await Promise.race([
+              setPanicObserved,
+              stderrClosedPromise,
+              new Promise<void>((r) => {
+                const t = setTimeout(r, 1_500);
+                t.unref?.();
+              })
+            ]);
+          }
         }
         launchPromise.catch(() => undefined);
         return buildOutcome();
@@ -918,10 +1016,28 @@ async function runRawCodeLldbProbe(
             setResponseReceived = true;
           }).catch(() => undefined)
         ]);
-        if (!SET_PANIC_STDERR_PATTERN.test(stderrText)) {
-          await bpReqPromise.then(() => {
-            setResponseReceived = true;
-          }).catch(() => undefined);
+        if (!SET_PANIC_STDERR_PATTERN.test(stderrText) && !setResponseReceived) {
+          await Promise.race([
+            setPanicObserved,
+            stderrClosedPromise,
+            bpReqPromise.then(() => {
+              setResponseReceived = true;
+            }).catch(() => undefined),
+            new Promise<void>((r) => {
+              const t = setTimeout(r, 1_500);
+              t.unref?.();
+            })
+          ]);
+          if (!SET_PANIC_STDERR_PATTERN.test(stderrText) && !setResponseReceived) {
+            await Promise.race([
+              setPanicObserved,
+              stderrClosedPromise,
+              new Promise<void>((r) => {
+                const t = setTimeout(r, 1_500);
+                t.unref?.();
+              })
+            ]);
+          }
         }
         launchPromise.catch(() => undefined);
         return buildOutcome();
@@ -1084,6 +1200,13 @@ async function runRawCodeLldbProbe(
       }
     }
     const exit = await childExitPromise;
+    await Promise.race([
+      stderrClosedPromise,
+      new Promise<void>((r) => {
+        const t = setTimeout(r, 1_000);
+        t.unref?.();
+      })
+    ]);
     const panicLine =
       stderrText
         .split(/\r?\n/)
@@ -1271,16 +1394,133 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       stderrSummary: 'panicked at breakpoints.rs:763'
     };
 
-    // Valid real Windows abort passes:
+    // 1. Recorded Windows 0xC0000409 + panic line passes:
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: WINDOWS_FASTFAIL_UNSIGNED,
+          adapterSignal: null,
+          stderrText:
+            "thread '<unnamed>' panicked at src\\codelldb\\src\\debug_session\\breakpoints.rs:763:105:"
+        },
+        'win32'
+      )
+    ).toEqual({ aborted: true });
     expect(() => assertRefusedHitProbeAborted(baseOutcome, 'valid-win32', 'win32')).not.toThrow();
-    // Valid real POSIX abort passes:
+
+    // 2. Recorded Linux 255 + panic line passes:
+    const linuxStderr =
+      "thread '<unnamed>' panicked at src/codelldb/src/debug_session/breakpoints.rs:763:105:\n" +
+      'called `Result::unwrap()` on an `Err` value: "Invlaid format specifier"\n' +
+      'thread caused non-unwinding panic. aborting.\n' +
+      'panic in a function that cannot unwind';
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: 255,
+          adapterSignal: null,
+          stderrText: linuxStderr
+        },
+        'linux'
+      )
+    ).toEqual({ aborted: true });
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: 255,
+          adapterSignal: null,
+          stderrText:
+            "thread '<unnamed>' panicked at src/codelldb/src/expressions/mod.rs:30:46:\n" +
+            'panic in a function that cannot unwind'
+        },
+        'linux'
+      )
+    ).toEqual({ aborted: true });
     expect(() =>
       assertRefusedHitProbeAborted(
-        { ...baseOutcome, adapterExitCode: null, adapterSignal: 'SIGABRT' },
-        'valid-posix',
+        { ...baseOutcome, adapterExitCode: 255, adapterSignal: null, stderrText: linuxStderr },
+        'valid-linux-255',
         'linux'
       )
     ).not.toThrow();
+
+    // Unmeasured macOS (`darwin`): self-exit (nonzero status or signal) + panic line passes; exit 0 fails:
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: null,
+          adapterSignal: 'SIGABRT',
+          stderrText: linuxStderr
+        },
+        'darwin'
+      )
+    ).toEqual({ aborted: true });
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: 255,
+          adapterSignal: null,
+          stderrText: linuxStderr
+        },
+        'darwin'
+      )
+    ).toEqual({ aborted: true });
+    expect(
+      evaluateHitProbeAbort(
+        {
+          killedByHarness: false,
+          adapterExitCode: 0,
+          adapterSignal: null,
+          stderrText: linuxStderr
+        },
+        'darwin'
+      ).aborted
+    ).toBe(false);
+
+    // 3. Exit 0 or harness kill = NOT an abort on any platform:
+    for (const plat of ['win32', 'linux', 'darwin'] as const) {
+      expect(
+        evaluateHitProbeAbort(
+          {
+            killedByHarness: false,
+            adapterExitCode: 0,
+            adapterSignal: null,
+            stderrText: linuxStderr
+          },
+          plat
+        ).aborted,
+        `exit 0 on ${plat}`
+      ).toBe(false);
+      expect(
+        evaluateHitProbeAbort(
+          {
+            killedByHarness: true,
+            adapterExitCode: plat === 'win32' ? WINDOWS_FASTFAIL_UNSIGNED : 255,
+            adapterSignal: null,
+            stderrText: linuxStderr
+          },
+          plat
+        ).aborted,
+        `harness kill on ${plat}`
+      ).toBe(false);
+      expect(
+        evaluateHitProbeAbort(
+          {
+            killedByHarness: false,
+            adapterExitCode: plat === 'win32' ? WINDOWS_FASTFAIL_UNSIGNED : 255,
+            adapterSignal: null,
+            stderrText: ''
+          },
+          plat
+        ).aborted,
+        `missing panic line on ${plat}`
+      ).toBe(false);
+    }
 
     // H1 mutation: skipped sending refused message -> MUST FAIL!
     expect(() =>
@@ -1297,6 +1537,9 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
     expect(() =>
       assertRefusedHitProbeAborted({ ...baseOutcome, killedByHarness: true, adapterExitCode: null }, 'harness-kill', 'win32')
     ).toThrow(/survived until harness kill/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, killedByHarness: true, adapterExitCode: 255 }, 'linux-harness-kill', 'linux')
+    ).toThrow(/survived until harness kill/);
 
     // Adapter survived or exited without abort code / without panic stderr -> MUST FAIL!
     expect(() =>
@@ -1306,8 +1549,11 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       assertRefusedHitProbeAborted({ ...baseOutcome, adapterExitCode: 0 }, 'exit-0', 'win32')
     ).toThrow(/0xC0000409/);
     expect(() =>
-      assertRefusedHitProbeAborted({ ...baseOutcome, adapterExitCode: 1, adapterSignal: null }, 'posix-exit-1', 'linux')
-    ).toThrow(/SIGABRT/);
+      assertRefusedHitProbeAborted({ ...baseOutcome, adapterExitCode: 0, adapterSignal: null }, 'linux-exit-0', 'linux')
+    ).toThrow(/255/);
+    expect(() =>
+      assertRefusedHitProbeAborted({ ...baseOutcome, adapterExitCode: 1, adapterSignal: null }, 'linux-exit-1', 'linux')
+    ).toThrow(/255/);
     expect(() =>
       assertRefusedHitProbeAborted({ ...baseOutcome, stderrText: '' }, 'missing-stderr', 'win32')
     ).toThrow(/panic site on stderr/);
@@ -1329,6 +1575,17 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
         'cond-answered'
       )
     ).toThrow(/guard is too wide/);
+    expect(() =>
+      assertRefusedSetTimeConditionPanicked(
+        {
+          ...baseOutcome,
+          setResponseReceived: false,
+          adapterExitCode: 0,
+          stderrText: 'thread main panicked at src/codelldb/src/expressions/mod.rs:30:46'
+        },
+        'cond-clean-exit-0'
+      )
+    ).toThrow(/status 0/);
     expect(() =>
       assertRefusedSetTimeConditionPanicked(
         { ...baseOutcome, setResponseReceived: false, stderrText: '' },

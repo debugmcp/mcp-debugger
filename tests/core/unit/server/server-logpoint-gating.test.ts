@@ -289,9 +289,9 @@ describe('set_breakpoint logMessage and condition gating', () => {
         sessionLifecycle: 'active'
       });
 
-      await expect(callSetBreakpoint({ logMessage: bad })).rejects.toThrow(
-        new RegExp(`Invalid logpoint:.*${suggested.replace(/[{}]/g, '\\$&')}`)
-      );
+      const attempt = callSetBreakpoint({ logMessage: bad });
+      await expect(attempt).rejects.toThrow('Invalid logpoint:');
+      await expect(attempt).rejects.toThrow(suggested);
       expect(mockSessionManager.setBreakpoint).not.toHaveBeenCalled();
 
       mockSessionManager.setBreakpoint.mockResolvedValueOnce({
