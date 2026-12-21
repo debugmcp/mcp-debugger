@@ -47,9 +47,9 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/which": "^3.0.4",
+    "@types/which": "^3.0.5",
     "esbuild": "^0.28.2",
-    "rimraf": "^6.1.4",
+    "rimraf": "^6.1.5",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
   },
