@@ -509,7 +509,7 @@ export type LogMessageCheckerReply =
   | { ok: false; cause: string };
 
 /**
- * What the core hands `validateLogMessage` when it can say where the message
+ * What the core hands `logpoints.validate` when it can say where the message
  * will run (issues #1334, #1349). Absent before any run: the policy then
  * decides nothing, and the launch checks the message.
  */
@@ -527,26 +527,17 @@ export interface LogMessageChecker {
   readonly child?: { readonly targetId: string; readonly configuration: Readonly<Record<string, unknown>> };
 }
 
-export interface AdapterPolicy {
-  /**
-   * Identifying name for diagnostics (e.g., 'default', 'js-debug')
-   */
-  name: string;
-
-  /**
-   * Whether the adapter uses reverse startDebugging (adapter asks client to start a child session)
-   */
-  supportsReverseStartDebugging: boolean;
-
-  /**
-   * Static pre-launch knowledge of DAP logpoint (SourceBreakpoint.logMessage)
-   * support (issue #235). `true`/`false` gate set_breakpoint synchronously
-   * before live capabilities exist; `undefined` means unknown — the request
-   * is accepted with a warning and re-checked against the adapter's real
-   * capabilities at launch.
-   */
-  supportsLogPoints?: boolean;
-
+type LogpointPolicy = ({ supported: false } | {
+  supported: true;
+  grammar: 'javascript' | 'debugpy' | 'delve' | 'codelldb' | 'cobol' | 'dart' | 'mock';
+  /** Output category after applying the DAP default. */
+  category: 'console' | 'stdout';
+  /** For a single logpoint on its line. */
+  honoursCondition: boolean;
+  /** Who services a stopped target before resuming it. 'none' means
+   * delivery needs no stop/resume cycle, not that evaluation is free. */
+  hold: 'none' | 'engine' | 'shim' | 'sdk';
+}) & {
   /**
    * The wire form of a stored line breakpoint (issue #850). Absent means the
    * shared toSourceBreakpoint mapping; a policy that delivers logpoints
@@ -557,7 +548,7 @@ export interface AdapterPolicy {
    * every setBreakpoints construction site maps through
    * toWireSourceBreakpoint(bp, policy), which calls this.
    */
-  toWireBreakpoint?(bp: BreakpointFields): DebugProtocol.SourceBreakpoint;
+  toWire?(bp: BreakpointFields): DebugProtocol.SourceBreakpoint;
 
   /**
    * The policy's check of a logMessage (and its optional condition). Called
@@ -572,15 +563,36 @@ export interface AdapterPolicy {
    * message that cannot run as written, and refuses nothing (issues #1334,
    * #1349). Undefined means the policy has nothing to say here.
    */
-  validateLogMessage?(
+  validate?(
     logMessage: string,
     condition?: string,
     checker?: LogMessageChecker
   ): LogMessageVerdict | undefined | Promise<LogMessageVerdict | undefined>;
+};
+
+export interface AdapterPolicy {
+  /**
+   * Identifying name for diagnostics (e.g., 'default', 'js-debug')
+   */
+  name: string;
+
+  /**
+   * Whether the adapter uses reverse startDebugging (adapter asks client to start a child session)
+   */
+  supportsReverseStartDebugging: boolean;
+
+  /**
+   * Static pre-launch knowledge of DAP logpoint (SourceBreakpoint.logMessage)
+   * support (issue #235). `logpoints.supported` gates set_breakpoint synchronously
+   * before live capabilities exist; `undefined` means unknown — the request
+   * is accepted with a warning and re-checked against the adapter's real
+   * capabilities at launch.
+   */
+  logpoints?: LogpointPolicy;
 
   /**
    * Static pre-launch knowledge of function-breakpoint support (issue #271
-   * phase 3). Unlike supportsLogPoints, an explicit policy verdict here wins
+   * phase 3). Unlike logpoints.supported, an explicit policy verdict here wins
    * over live adapter capabilities: the policy also encodes what OUR plumbing
    * can deliver. `false` rejects even if the adapter advertises the DAP
    * capability; `true` combined with functionBreakpointsVia 'cdp' accepts even

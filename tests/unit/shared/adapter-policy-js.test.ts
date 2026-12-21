@@ -725,9 +725,9 @@ describe('JsDebugAdapterPolicy', () => {
     });
   });
 
-  describe('toWireBreakpoint (issues #850, #861)', () => {
+  describe('logpoints.toWire (issues #850, #861)', () => {
     it('compiles a logpoint into a condition and keeps the user condition inside it', () => {
-      const wire = JsDebugAdapterPolicy.toWireBreakpoint!({ line: 3, logMessage: 'n={n}', condition: 'n > 1' });
+      const wire = JsDebugAdapterPolicy.logpoints.toWire!({ line: 3, logMessage: 'n={n}', condition: 'n > 1' });
       expect(wire.line).toBe(3);
       expect(wire.logMessage).toBeUndefined();
       expect(wire.condition).toContain('__mcpDebuggerLogpoint');
@@ -735,26 +735,26 @@ describe('JsDebugAdapterPolicy', () => {
     });
 
     it('passes plain breakpoints through unchanged, suspendPolicy included', () => {
-      expect(JsDebugAdapterPolicy.toWireBreakpoint!({ line: 3 })).toEqual({ line: 3 });
-      expect(JsDebugAdapterPolicy.toWireBreakpoint!({ line: 3, condition: 'x', suspendPolicy: 'thread' }))
+      expect(JsDebugAdapterPolicy.logpoints.toWire!({ line: 3 })).toEqual({ line: 3 });
+      expect(JsDebugAdapterPolicy.logpoints.toWire!({ line: 3, condition: 'x', suspendPolicy: 'thread' }))
         .toEqual({ line: 3, condition: 'x', suspendPolicy: 'thread' });
     });
 
     it('falls back to the plain wire form when the logpoint does not compile, so the adapter reports it', () => {
-      expect(JsDebugAdapterPolicy.toWireBreakpoint!({ line: 3, logMessage: 'n={n +}' }))
+      expect(JsDebugAdapterPolicy.logpoints.toWire!({ line: 3, logMessage: 'n={n +}' }))
         .toEqual({ line: 3, logMessage: 'n={n +}' });
     });
 
     it('validates a logMessage and condition up front (issue #853), in the verdict shape (issue #1334)', () => {
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n > 1')).toEqual({ status: 'runs' });
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n +}')).toEqual({ status: 'refused', reason: expect.stringMatching(/Unexpected token/) });
-      expect(JsDebugAdapterPolicy.validateLogMessage!('n={n}', 'n >=')).toEqual({ status: 'refused', reason: expect.stringMatching(/condition/) });
+      expect(JsDebugAdapterPolicy.logpoints.validate!('n={n}', 'n > 1')).toEqual({ status: 'runs' });
+      expect(JsDebugAdapterPolicy.logpoints.validate!('n={n +}')).toEqual({ status: 'refused', reason: expect.stringMatching(/Unexpected token/) });
+      expect(JsDebugAdapterPolicy.logpoints.validate!('n={n}', 'n >=')).toEqual({ status: 'refused', reason: expect.stringMatching(/condition/) });
     });
 
     it('answers synchronously and never asks a checker: its compile is its own (issue #1334)', () => {
       const ask = vi.fn();
       const policy: AdapterPolicy = JsDebugAdapterPolicy;
-      const verdict = policy.validateLogMessage!('n={n +}', undefined, { ask });
+      const verdict = policy.logpoints!.validate!('n={n +}', undefined, { ask });
       expect(verdict).not.toBeInstanceOf(Promise);
       expect(ask).not.toHaveBeenCalled();
     });

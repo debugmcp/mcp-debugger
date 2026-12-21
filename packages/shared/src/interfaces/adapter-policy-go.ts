@@ -1,4 +1,4 @@
-﻿/**
+/**
  * GoAdapterPolicy - policy for Go Debug Adapter (Delve/dlv)
  *
  * Encodes Delve-specific behaviors and variable handling logic.
@@ -26,7 +26,13 @@ export const GoAdapterPolicy = {
   // program through Go's exec.LookPath, so on Windows the binary needs its
   // .exe extension under the flag.
   honoursNoDebug: true,
-  supportsLogPoints: true,
+  logpoints: {
+    supported: true,
+    grammar: 'delve',
+    category: 'stdout',
+    honoursCondition: true,
+    hold: 'engine',
+  },
   supportsFunctionBreakpoints: true,
   /**
    * Delve resolves function breakpoints against package-qualified runtime

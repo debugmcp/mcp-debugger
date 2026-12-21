@@ -1,4 +1,4 @@
-﻿/**
+/**
  * RustAdapterPolicy - policy for Rust Debug Adapter (CodeLLDB)
  *
  * Encodes CodeLLDB specific behaviors and variable handling logic.
@@ -54,7 +54,13 @@ export const RustAdapterPolicy = {
     isAdapterLine: isLldbAdapterOutputLine,
     isFatalErrorLine: (line: string): boolean => RUST_FATAL_LINE.test(line),
   },
-  supportsLogPoints: true,
+  logpoints: {
+    supported: true,
+    grammar: 'codelldb',
+    category: 'console',
+    honoursCondition: true,
+    hold: 'engine',
+  },
   supportsFunctionBreakpoints: true,
   /**
    * A bare 'main' resolves to the C runtime's main trampoline, not the

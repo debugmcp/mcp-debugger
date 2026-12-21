@@ -57,7 +57,13 @@ export const CppAdapterPolicy = {
   // the launch response until configurationDone; the worker tolerates the
   // refusals and closes the phase (issue #746).
   honoursNoDebug: true,
-  supportsLogPoints: true,
+  logpoints: {
+    supported: true,
+    grammar: 'codelldb',
+    category: 'console',
+    honoursCondition: true,
+    hold: 'engine',
+  },
   supportsFunctionBreakpoints: true,
   // Unlike Rust (issue #303), a bare 'main' in C/C++ IS the user's entry
   // function — LLDB binds it to the right symbol, so no name hint is needed.

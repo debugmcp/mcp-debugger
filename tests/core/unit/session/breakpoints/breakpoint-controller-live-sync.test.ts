@@ -24,7 +24,7 @@ import { BreakpointController } from '../../../../../src/session/breakpoints/bre
 import type { BreakpointContext } from '../../../../../src/session/operations-context.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
 import { DapResponseError } from '../../../../../src/proxy/dap-response-error.js';
-import { getPolicyForLanguage, type AdapterPolicy, type Breakpoint, type FunctionBreakpoint } from '@debugmcp/shared';
+import { JsDebugAdapterPolicy, getPolicyForLanguage, type AdapterPolicy, type Breakpoint, type FunctionBreakpoint } from '@debugmcp/shared';
 import { createMockLogger } from '../../../../test-utils/helpers/test-dependencies.js';
 
 const REFUSAL = 'Server is not available';
@@ -520,10 +520,13 @@ describe('BreakpointController live re-send uses the policy wire form (issue #85
     return { session, sendDapRequest };
   }
 
-  it("sends a policy's toWireBreakpoint form, keeping the stored record's logMessage", async () => {
+  it("sends a policy's logpoints.toWire form, keeping the stored record's logMessage", async () => {
     const policy = {
-      toWireBreakpoint: (bp: { line: number; logMessage?: string }) =>
-        bp.logMessage === undefined ? { line: bp.line } : { line: bp.line, condition: `compiled(${bp.logMessage})` }
+      logpoints: {
+        ...JsDebugAdapterPolicy.logpoints,
+        toWire: (bp: { line: number; logMessage?: string }) =>
+          bp.logMessage === undefined ? { line: bp.line } : { line: bp.line, condition: `compiled(${bp.logMessage})` }
+      }
     };
     const { controller } = makeController(policy);
     const { session, sendDapRequest } = echoingSession([

@@ -664,7 +664,7 @@ export function verdictFromCheckerAnswer(message: string, value: unknown, child:
 }
 
 /**
- * The Python policy's `validateLogMessage` once the core can say where the
+ * The Python policy's `logpoints.validate` once the core can say where the
  * message runs. Every path that cannot establish the interpreter, its flags
  * or the converter ends in `unchecked`: the message is then sent as written.
  */

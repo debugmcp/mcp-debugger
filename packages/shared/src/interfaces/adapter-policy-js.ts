@@ -301,34 +301,40 @@ export const JsDebugAdapterPolicy = {
     isAdapterLine: (category: 'stdout' | 'stderr', line: string): boolean =>
       category === 'stderr' && (JS_INSPECTOR_STDERR_LINE.test(line) || isJsBreakpointSyntaxErrorLine(line)),
   },
-  supportsLogPoints: true,
-  // js-debug delivers a logpoint through the debuggee's console.log — lost
-  // in a program that replaced console (mcp-debugger's own stdio server) —
-  // and lets a condition take precedence over the logMessage (a pausing
-  // breakpoint). So a logpoint goes out as a condition compiled here that
-  // reports through the proxy's CDP binding and never pauses (issues #850,
-  // #861). A message that does not compile is sent as-is: js-debug then
-  // reports the syntax error itself (issue #853).
-  toWireBreakpoint: (bp: BreakpointFields): DebugProtocol.SourceBreakpoint => {
-    const plain = toSourceBreakpoint(bp);
-    if (bp.logMessage === undefined) {
-      return plain;
-    }
-    const compiled = compileJsLogpoint({ logMessage: bp.logMessage, condition: bp.condition });
-    if (!compiled.ok) {
-      return plain;
-    }
-    return {
-      line: bp.line,
-      ...(bp.suspendPolicy !== undefined ? { suspendPolicy: bp.suspendPolicy } : {}),
-      condition: compiled.condition
-    };
-  },
-  // A message that does not compile is refused up front (issue #853); the
-  // checker argument is never used: the compile is this policy's own.
-  validateLogMessage: (logMessage: string, condition?: string): LogMessageVerdict => {
-    const problem = validateJsLogpoint(logMessage, condition);
-    return problem === undefined ? { status: 'runs' } : { status: 'refused', reason: problem };
+  logpoints: {
+    supported: true,
+    grammar: 'javascript',
+    category: 'console',
+    honoursCondition: true,
+    hold: 'none',
+    // js-debug delivers a logpoint through the debuggee's console.log — lost
+    // in a program that replaced console (mcp-debugger's own stdio server) —
+    // and lets a condition take precedence over the logMessage (a pausing
+    // breakpoint). So a logpoint goes out as a condition compiled here that
+    // reports through the proxy's CDP binding and never pauses (issues #850,
+    // #861). A message that does not compile is sent as-is: js-debug then
+    // reports the syntax error itself (issue #853).
+    toWire: (bp: BreakpointFields): DebugProtocol.SourceBreakpoint => {
+      const plain = toSourceBreakpoint(bp);
+      if (bp.logMessage === undefined) {
+        return plain;
+      }
+      const compiled = compileJsLogpoint({ logMessage: bp.logMessage, condition: bp.condition });
+      if (!compiled.ok) {
+        return plain;
+      }
+      return {
+        line: bp.line,
+        ...(bp.suspendPolicy !== undefined ? { suspendPolicy: bp.suspendPolicy } : {}),
+        condition: compiled.condition
+      };
+    },
+    // A message that does not compile is refused up front (issue #853); the
+    // checker argument is never used: the compile is this policy's own.
+    validate: (logMessage: string, condition?: string): LogMessageVerdict => {
+      const problem = validateJsLogpoint(logMessage, condition);
+      return problem === undefined ? { status: 'runs' } : { status: 'refused', reason: problem };
+    },
   },
   // js-debug implements no DAP setFunctionBreakpoints (upstream out of scope,
   // vscode-js-debug#952), so ours are delivered out of band (issue #295): the
@@ -1032,7 +1038,7 @@ export const JsDebugAdapterPolicy = {
       const grouped: Map<string, DebugProtocol.SourceBreakpoint[]> = new Map();
       for (const breakpoint of breakpoints.values()) {
         const arr = grouped.get(breakpoint.file) || [];
-        arr.push(JsDebugAdapterPolicy.toWireBreakpoint(breakpoint));
+        arr.push(JsDebugAdapterPolicy.logpoints.toWire(breakpoint));
         grouped.set(breakpoint.file, arr);
       }
       for (const [file, bps] of grouped) {

@@ -30,10 +30,10 @@ function harness(options: { checker?: boolean; current?: () => boolean; verdict?
     functionBreakpoints: new Map()
   } as unknown as ManagedSession;
   const checker: LogMessageChecker = { ask: vi.fn() };
-  const validateLogMessage = vi.fn(async (_message: string, _condition?: string, given?: LogMessageChecker) =>
+  const validate = vi.fn(async (_message: string, _condition?: string, given?: LogMessageChecker) =>
     given ? options.verdict ?? REWRITE : undefined
   );
-  const policy = { name: 'python', validateLogMessage } as unknown as AdapterPolicy;
+  const policy = { name: 'python', logpoints: { validate } } as unknown as AdapterPolicy;
   const ctx: BreakpointContext = {
     logger: createMockLogger(),
     getSession: vi.fn().mockReturnValue(session),
@@ -44,16 +44,16 @@ function harness(options: { checker?: boolean; current?: () => boolean; verdict?
     logpointChecker: vi.fn(() => (options.checker === false ? undefined : { checker, isCurrent: options.current ?? (() => true) }))
   };
   const sent = () => sendDapRequest.mock.calls.map(([, args]) => args.breakpoints);
-  return { controller: new BreakpointController(ctx), session, checker, validateLogMessage, sent };
+  return { controller: new BreakpointController(ctx), session, checker, validate, sent };
 }
 
 describe('a logpoint set during a run is checked by the run (issue #1334)', () => {
   it('asks the run\'s checker, stores the verdict with the caller\'s message, and sends the wire', async () => {
-    const { controller, session, checker, validateLogMessage, sent } = harness();
+    const { controller, session, checker, validate, sent } = harness();
 
     const { breakpoint } = await controller.setBreakpoint('sess-1', { file: '/app/a.py', line: 7, logMessage: '{x!r}' });
 
-    expect(validateLogMessage).toHaveBeenCalledWith('{x!r}', undefined, checker);
+    expect(validate).toHaveBeenCalledWith('{x!r}', undefined, checker);
     expect(breakpoint.logMessage).toBe('{x!r}');
     expect(breakpoint.wireLogMessage).toBe("{f'{x!r}'}");
     expect(breakpoint.logMessageVerdict).toEqual(REWRITE);
@@ -88,11 +88,11 @@ describe('a logpoint set during a run is checked by the run (issue #1334)', () =
   });
 
   it('checks nothing before any run: the launch will', async () => {
-    const { controller, validateLogMessage } = harness({ checker: false });
+    const { controller, validate } = harness({ checker: false });
 
     const { breakpoint } = await controller.setBreakpoint('sess-1', { file: '/app/a.py', line: 7, logMessage: '{x!r}' });
 
-    expect(validateLogMessage).not.toHaveBeenCalled();
+    expect(validate).not.toHaveBeenCalled();
     expect(breakpoint.logMessageVerdict).toBeUndefined();
   });
 
@@ -108,8 +108,8 @@ describe('a logpoint set during a run is checked by the run (issue #1334)', () =
   });
 
   it('checks nothing for a plain breakpoint', async () => {
-    const { controller, validateLogMessage } = harness();
+    const { controller, validate } = harness();
     await controller.setBreakpoint('sess-1', { file: '/app/a.py', line: 7 });
-    expect(validateLogMessage).not.toHaveBeenCalled();
+    expect(validate).not.toHaveBeenCalled();
   });
 });

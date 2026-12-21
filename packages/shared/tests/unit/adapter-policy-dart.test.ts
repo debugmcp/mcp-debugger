@@ -21,7 +21,7 @@ describe('DartAdapterPolicy', () => {
   });
 
   it('pins the measured capabilities', () => {
-    expect(DartAdapterPolicy.supportsLogPoints).toBe(true);
+    expect(DartAdapterPolicy.logpoints.supported).toBe(true);
     expect(DartAdapterPolicy.supportsFunctionBreakpoints).toBe(false);
     expect(DartAdapterPolicy.honoursNoDebug).toBe(true);
     // `next` stops once per token position (issue #879)

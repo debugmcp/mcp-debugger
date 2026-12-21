@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { DebugLanguage, type AdapterPolicy, type LogMessageChecker, type LogMessageVerdict } from '@debugmcp/shared';
+import { PythonAdapterPolicy, DebugLanguage, type AdapterPolicy, type LogMessageChecker, type LogMessageVerdict } from '@debugmcp/shared';
 import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
 import type { LogMessageCheckers } from '../../../../src/session/log-message-checkers.js';
 
@@ -56,9 +56,12 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
     const rootId = await startRoot();
     const seen: Array<LogMessageChecker | undefined> = [];
     overridePolicy(sessionManager, {
-      validateLogMessage: async (_message: string, _condition?: string, checker?: LogMessageChecker) => {
-        seen.push(checker);
-        return check(checker);
+      logpoints: {
+        ...PythonAdapterPolicy.logpoints,
+        validate: async (_message: string, _condition?: string, checker?: LogMessageChecker) => {
+          seen.push(checker);
+          return check(checker);
+        }
       }
     });
     dependencies.mockProxyManager.simulateEvent('child-reported', report('r1'));
@@ -70,7 +73,7 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
   }
 
   it("sends a child the message as written, not the parent's wire, when the child's policy has no check of its own", async () => {
-    // No override: the mock policy has no validateLogMessage, so nothing checks the child, and only
+    // No override: the mock policy has no logpoints.validate, so nothing checks the child, and only
     // the adoption's clearing of the copy stands between the parent's wire and the child.
     const rootId = await startRoot();
     dependencies.mockProxyManager.simulateEvent('child-reported', report('r1'));
@@ -137,7 +140,7 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
 
   it('says why a child adopted after its run ended is not checked, and sends it the message as written', async () => {
     const rootId = await startRoot();
-    overridePolicy(sessionManager, { validateLogMessage: consulting });
+    overridePolicy(sessionManager, { logpoints: { ...PythonAdapterPolicy.logpoints, validate: consulting } });
     // The run ended (its checkers are gone) while the worker still reports a child.
     await checkersOf(sessionManager).endRun(rootId, 'the run ended in this test');
     dependencies.mockProxyManager.simulateEvent('child-reported', report('r1'));
@@ -167,9 +170,12 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
     // A logpoint set on the surviving child is checked through the tree's run, not sent unmarked.
     const seen: Array<LogMessageChecker | undefined> = [];
     overrideBothPolicies({
-      validateLogMessage: async (_m: string, _c?: string, checker?: LogMessageChecker) => {
-        seen.push(checker);
-        return ROOT_VERDICT;
+      logpoints: {
+        ...PythonAdapterPolicy.logpoints,
+        validate: async (_m: string, _c?: string, checker?: LogMessageChecker) => {
+          seen.push(checker);
+          return ROOT_VERDICT;
+        }
       }
     });
     await sessionManager.setBreakpoint(child!.id, { file: '/w/child.py', line: 9, logMessage: '{x!r} later' });
@@ -188,7 +194,7 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
     const rootId = await startRoot();
     let answer: (verdict: LogMessageVerdict) => void = () => undefined;
     overridePolicy(sessionManager, {
-      validateLogMessage: () => new Promise<LogMessageVerdict>((resolve) => { answer = resolve; })
+      logpoints: { ...PythonAdapterPolicy.logpoints, validate: () => new Promise<LogMessageVerdict>((resolve) => { answer = resolve; }) }
     });
     dependencies.mockProxyManager.simulateEvent('child-reported', report('r1'));
     await vi.advanceTimersByTimeAsync(0);
@@ -230,7 +236,7 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
 
   it("says why a logpoint set on a child whose report was not kept is not checked", async () => {
     const { child } = await adoptWith(async () => ROOT_VERDICT);
-    overrideBothPolicies({ validateLogMessage: consulting });
+    overrideBothPolicies({ logpoints: { ...PythonAdapterPolicy.logpoints, validate: consulting } });
     delete (child as { childReport?: unknown }).childReport;
     const result = await sessionManager.setBreakpoint(child!.id, { file: '/w/child.py', line: 9, logMessage: '{x!r} later' });
     expect(result.breakpoint.logMessageVerdict).toEqual({
@@ -241,7 +247,7 @@ describe("a child session's logpoints are checked for the child (issue #1334)", 
 
   it('says why a logpoint set on a live session with no run to check it on is not checked', async () => {
     const rootId = await startRoot();
-    overrideBothPolicies({ validateLogMessage: consulting });
+    overrideBothPolicies({ logpoints: { ...PythonAdapterPolicy.logpoints, validate: consulting } });
     // What start() does first on a restart: the previous run ends before the next one begins.
     await checkersOf(sessionManager).endRun(rootId, 'a new run of this session is starting');
     expect(sessionManager.getSession(rootId)!.state).not.toBe('stopped');

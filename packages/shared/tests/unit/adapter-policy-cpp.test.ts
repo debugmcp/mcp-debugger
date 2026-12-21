@@ -14,7 +14,7 @@ const baseContext: StopReasonContext = {
 describe('CppAdapterPolicy', () => {
   it('identifies as the cpp policy with LLDB capabilities', () => {
     expect(CppAdapterPolicy.name).toBe('cpp');
-    expect(CppAdapterPolicy.supportsLogPoints).toBe(true);
+    expect(CppAdapterPolicy.logpoints.supported).toBe(true);
     expect(CppAdapterPolicy.supportsFunctionBreakpoints).toBe(true);
     expect(CppAdapterPolicy.supportsReverseStartDebugging).toBe(false);
     expect(CppAdapterPolicy.childSessionStrategy).toBe('none');
