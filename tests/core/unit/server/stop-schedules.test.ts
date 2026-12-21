@@ -591,29 +591,62 @@ it('M4 Dart sibling resumes leave held entries and pending drops on their own th
   expect(s.lastStop).toEqual({ reason: 'step', threadId: 2 });
 });
 
-// Required: an omitted allThreadsContinued cancels the held entry. After
-// supersession, the pending drop must let an explicit all-thread resume through.
-it.each(['omitted', 'superseded'] as const)('M4 TODAY: Dart entry %s', dartEntry);
-it('M4 Dart entry matched', () => dartEntry('matched'));
+it.each([{ threadId: 2 }, { threadId: 2, allThreadsContinued: true }])(
+  'M4 Dart entry cancelled by %j also resumes the published breakpoint',
+  async resume => {
+    await s.open();
+    policy({ suppressesAdapterEntryStop: true });
+    await s.launch();
+    await s.stop('breakpoint', 2);
+    expect(s.lastStop).toEqual({ reason: 'breakpoint', threadId: 2 });
+    const seen = once(s.proxy, 'output');
+    s.dap.send(stopped('entry', 1), event('continued', resume), event('output', { output: 'barrier' }));
+    await seen;
+    expect(s.events.slice(1)).toEqual(['breakpoint/2', 'continued', 'output']);
+    expect(s.lastStop).toBeNull();
+  }
+);
 
-async function dartEntry(mode: 'omitted' | 'superseded' | 'matched') {
+it('M4 Dart entry drop cannot swallow the next breakpoint resume', async () => {
+  await s.open();
+  policy({ suppressesAdapterEntryStop: true });
+  await s.launch();
+  const seen = once(s.proxy, 'output');
+  s.dap.send(stopped('entry', 1), stopped('step', 2),
+    event('continued', { threadId: 2, allThreadsContinued: true }), stopped('breakpoint', 1),
+    event('continued', { threadId: 1, allThreadsContinued: false }), event('output', { output: 'barrier' }));
+  await seen;
+  expect(s.events.slice(1)).toEqual(['step/2', 'continued', 'breakpoint/1', 'continued', 'output']);
+  expect(s.lastStop).toBeNull();
+});
+
+it('M4 Dart entry matched', () => dartEntry({ threadId: 1, allThreadsContinued: false }, ['continued', 'output']));
+it('M4 Dart entry omitted scope cancels hold', () => dartEntry({ threadId: 2 }, ['continued', 'output']));
+it('M4 Dart entry other thread preserves hold', () =>
+  dartEntry({ threadId: 2, allThreadsContinued: false }, ['continued', 'output', 'entry/1']));
+it('M4 Dart entry superseded drops bookkeeping resume', () =>
+  dartEntry({ threadId: 1, allThreadsContinued: false }, ['step/2', 'output'], true));
+it('M4 Dart entry superseded forwards all-thread resume and clears replay', () =>
+  dartEntry({ threadId: 1, allThreadsContinued: true }, ['step/2', 'continued', 'output'], true));
+
+async function dartEntry(resume: { threadId: number; allThreadsContinued?: boolean }, expected: string[], superseded = false) {
   await s.open();
   policy({ suppressesAdapterEntryStop: true });
   s.dap.initial = 'breakpoint';
   await s.launch();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const seen = once(s.proxy, 'output');
-  s.dap.send(stopped('entry'), ...(mode === 'superseded' ? [stopped('step', 2)] : []),
-    event('continued', mode === 'omitted' ? { threadId: 2 } : { threadId: 1, allThreadsContinued: mode === 'superseded' }),
+  s.dap.send(stopped('entry'), ...(superseded ? [stopped('step', 2)] : []),
+    event('continued', resume),
     event('output', { output: 'barrier' }));
   await seen;
   await vi.advanceTimersByTimeAsync((s.worker.constructor as unknown as { ENTRY_STOP_HOLD_MS: number }).ENTRY_STOP_HOLD_MS);
   // Drain queued IPC after the hold expires.
   await new Promise<void>(resolve => setImmediate(resolve));
   vi.useRealTimers();
-  if (mode === 'superseded') {
-    const ordered = s.events.filter(event => event === 'step/2' || event === 'output');
-    expect(ordered).toEqual(['step/2', 'output']);
+  expect(s.events).toEqual(['breakpoint/1', ...expected]);
+  if (superseded) {
+    expect(s.lastStop).toEqual(resume.allThreadsContinued ? null : { reason: 'step', threadId: 2 });
   }
   expect({ events: s.events, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
   expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
