@@ -394,6 +394,24 @@ With rustc 1.92 or older, enum values (`Option`, `Result`, your own enums) summa
 }
 ```
 
+### Logpoints
+
+Pass `logMessage` to `set_breakpoint` to log interpolated values to `get_output` without pausing execution:
+
+```json
+{
+  "tool": "set_breakpoint",
+  "arguments": {
+    "sessionId": "your-session-id",
+    "file": "src/main.rs",
+    "line": 42,
+    "logMessage": "result={result} hex={result,x} len={/nat numbers.len()}"
+  }
+}
+```
+
+CodeLLDB uses its own `{expr}` and `{expr,fmt}` field syntax (valid format letters: `c`, `h`, `x`, `o`, `d`, `b`, `f`, `p`, `u`, `s`, `y`, `Y`, plus optional `[N]` array length; prefix native LLDB calls with `/nat ` or Python expressions with `/py `). Rust `std::fmt` specifiers such as `{result:?}`, `{x:#x}`, or `{{escaped}}` are not accepted by CodeLLDB 1.12.3 and would make the adapter panic and abort when hit; for the pinned CodeLLDB 1.12.3 build, `set_breakpoint` refuses them up front and suggests the nearest working form (`{result}`, `{x,x}`, `{/nat ...}`, issue #1358). When `CODELLDB_PATH` overrides the pinned engine, messages pass through as written with a disclosure note.
+
 ### Expression Evaluation
 
 Evaluate Rust expressions in the current debug context. Note that CodeLLDB evaluates expressions through LLDB, so some Rust-specific syntax (e.g., closures, trait methods) may not be supported:

@@ -199,13 +199,15 @@ export class DebugMcpServer implements ToolContext {
     const liveCaps = session?.adapterCapabilities;
     const policy = this.sessionManager.getSessionPolicy(sessionId);
     const language = session?.language ?? policy.name;
-    // A policy that compiles logpoints itself (js-debug, issue #850) checks
-    // the message up front, so a syntax error is refused here — like an
-    // expectedContent mismatch — instead of surfacing only in the adapter's
-    // stderr as an unbound breakpoint (issue #853). Only that policy's own
-    // synchronous refusal counts here: a check that needs the program's
-    // runtime (Python, issue #1334) runs in the session layer, with the run's
-    // checker, and refuses nothing.
+    // A policy that compiles logpoints itself (js-debug, issue #850) or guards
+    // against an engine abort (CodeLLDB 1.12.3, issue #1358) checks the message
+    // up front, so a malformed or aborting message is refused here — like an
+    // expectedContent mismatch — instead of surfacing only in stderr or killing
+    // the adapter at hit time. A synchronous `unchecked` note (such as a
+    // CODELLDB_PATH override) passes through in `warning`. A check that needs
+    // the program's runtime (Python, issue #1334) runs in the session layer,
+    // with the run's checker, and refuses nothing.
+    let policyNote: string | undefined;
     const compileCheck = (): void => {
       const verdict = logMessage !== undefined ? policy.logpoints?.validate?.(logMessage, condition) : undefined;
       if (verdict instanceof Promise) {
@@ -213,14 +215,22 @@ export class DebugMcpServer implements ToolContext {
         return;
       }
       if (verdict?.status === 'refused') {
-        throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid logpoint: ${verdict.reason}`);
+        throw new ProtocolError(ProtocolErrorCode.InvalidParams, ErrorMessages.invalidLogpoint(verdict.reason));
       }
+      if (verdict?.status === 'unchecked') {
+        policyNote = verdict.note;
+      }
+    };
+
+    const withPolicyNote = (warning?: string): { warning?: string } => {
+      const combined = [warning, policyNote].filter(Boolean).join('; ');
+      return combined.length > 0 ? { warning: combined } : {};
     };
 
     if (liveCaps) {
       if (liveCaps.supportsLogPoints === true) {
         compileCheck();
-        return {};
+        return withPolicyNote();
       }
       throw new UnsupportedFeatureError('Logpoints (logMessage)', String(language),
         'the adapter did not advertise supportsLogPoints');
@@ -230,11 +240,11 @@ export class DebugMcpServer implements ToolContext {
     }
     compileCheck();
     if (policy.logpoints?.supported === true) {
-      return {};
+      return withPolicyNote();
     }
-    return {
-      warning: `Logpoint support for ${String(language)} is unknown; it will be validated against the adapter's capabilities at launch`
-    };
+    return withPolicyNote(
+      `Logpoint support for ${String(language)} is unknown; it will be validated against the adapter's capabilities at launch`
+    );
   }
 
   /**

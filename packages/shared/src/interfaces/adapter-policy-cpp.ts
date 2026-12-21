@@ -32,7 +32,8 @@ import {
   filterLldbStackFrames,
   describeLldbUnresolvedSource,
   lldbShouldSuppressOutputEvent,
-  isLldbAdapterOutputLine
+  isLldbAdapterOutputLine,
+  validateLldbLogpoint
 } from './lldb-policy-shared.js';
 
 /** The sources CodeLLDB binds through the binary's DWARF (issue #950): headers included. */
@@ -63,6 +64,7 @@ export const CppAdapterPolicy = {
     category: 'console',
     honoursCondition: true,
     hold: 'engine',
+    validate: (logMessage, condition, checker) => validateLldbLogpoint(logMessage, condition, checker),
   },
   supportsFunctionBreakpoints: true,
   // Unlike Rust (issue #303), a bare 'main' in C/C++ IS the user's entry

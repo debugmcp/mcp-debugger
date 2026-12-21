@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import { Server } from '@modelcontextprotocol/server';
 import { DebugMcpServer } from '../../../../src/server.js';
+import { RustAdapterPolicy, CppAdapterPolicy, CODELLDB_OVERRIDE_UNCHECKED_NOTE } from '@debugmcp/shared';
 import { SessionManager } from '../../../../src/session/session-manager.js';
 import { createProductionDependencies, type Dependencies } from '../../../../src/container/dependencies.js';
 import {
@@ -240,5 +241,83 @@ describe('set_breakpoint logMessage gating', () => {
 
     const content = JSON.parse(result.content[0].text);
     expect(content.success).toBe(true);
+  });
+
+  it('refuses aborting CodeLLDB logpoint messages before launch on Rust and C++, leaving the session store untouched (issue #1358)', async () => {
+    for (const [language, policy, bad, suggested] of [
+      ['rust', RustAdapterPolicy, 'result={result:?}', '{result}'],
+      ['cpp', CppAdapterPolicy, 'hex={x:#x}', '{x,x}']
+    ] as const) {
+      mockSessionManager.getSessionPolicy.mockReturnValue(policy);
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        language,
+        state: 'created',
+        sessionLifecycle: 'active'
+      });
+
+      let thrown: Error | undefined;
+      try {
+        await callSetBreakpoint({ logMessage: bad });
+      } catch (err) {
+        thrown = err as Error;
+      }
+      expect(thrown, language).toBeDefined();
+      expect(thrown!.message).toContain('Invalid logpoint:');
+      expect(thrown!.message).toContain(suggested);
+      expect(mockSessionManager.setBreakpoint).not.toHaveBeenCalled();
+
+      // And the suggested form passes through and stores cleanly.
+      mockSessionManager.setBreakpoint.mockResolvedValueOnce({
+        breakpoint: { id: 'bp-ok', file: '/path/to/test.py', line: 10, logMessage: suggested, verified: false }
+      });
+      const accepted = await callSetBreakpoint({ logMessage: suggested });
+      expect(JSON.parse(accepted.content[0].text).success).toBe(true);
+      mockSessionManager.setBreakpoint.mockClear();
+    }
+  });
+
+  it('passes a logMessage through with a warning when a synchronous policy returns an unchecked note (CODELLDB_PATH override, issue #1358)', async () => {
+    mockSessionManager.getSessionPolicy.mockReturnValue({
+      name: 'rust',
+      logpoints: {
+        supported: true,
+        validate: () => ({ status: 'unchecked', note: CODELLDB_OVERRIDE_UNCHECKED_NOTE })
+      }
+    });
+    mockSessionManager.setBreakpoint.mockResolvedValueOnce({
+      breakpoint: {
+        id: 'bp-override',
+        file: '/path/to/main.rs',
+        line: 10,
+        logMessage: 'result={result:?}',
+        verified: false
+      }
+    });
+
+    const preLaunch = await callSetBreakpoint({ file: '/path/to/main.rs', logMessage: 'result={result:?}' });
+    const preLaunchBody = JSON.parse(preLaunch.content[0].text);
+    expect(preLaunchBody.success).toBe(true);
+    expect(preLaunchBody.warning).toBe(CODELLDB_OVERRIDE_UNCHECKED_NOTE);
+    expect(mockSessionManager.setBreakpoint).toHaveBeenCalledTimes(1);
+
+    // During a live run where BreakpointController also records logMessageVerdict on the record,
+    // the note appears in logMessageCheck and is not duplicated in warning.
+    mockSessionManager.setBreakpoint.mockResolvedValueOnce({
+      breakpoint: {
+        id: 'bp-override-live',
+        file: '/path/to/main.rs',
+        line: 10,
+        logMessage: 'result={result:?}',
+        verified: true,
+        logMessageVerdict: { status: 'unchecked', note: CODELLDB_OVERRIDE_UNCHECKED_NOTE }
+      }
+    });
+    const live = await callSetBreakpoint({ file: '/path/to/main.rs', logMessage: 'result={result:?}' });
+    const liveBody = JSON.parse(live.content[0].text);
+    expect(liveBody.success).toBe(true);
+    expect(liveBody.logMessageCheck).toBe(CODELLDB_OVERRIDE_UNCHECKED_NOTE);
+    expect(liveBody.warning).toBeUndefined();
   });
 });

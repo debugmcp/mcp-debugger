@@ -149,7 +149,7 @@ interface PinnedCapabilities {
     honoursCondition: boolean;
     hold: string;
     wire: 'native' | 'condition';
-    check: 'none' | 'checker' | 'compile';
+    check: 'none' | 'checker' | 'compile' | 'guard';
   };
   /** Out-of-band function-breakpoint delivery; `undefined` means the standard DAP request. */
   functionBreakpointsVia: 'dap' | 'cdp' | undefined;
@@ -288,7 +288,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.RUST]: {
     policyName: 'rust',
     supportsFunctionBreakpoints: true,
-    logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'none' }, // #1358 {result:?} can crash CodeLLDB
+    logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'guard' },
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: false,
@@ -376,7 +376,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.CPP]: {
     policyName: 'cpp',
     supportsFunctionBreakpoints: true,
-    logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'none' }, // #1358 {result:?} can crash CodeLLDB
+    logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'guard' },
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: false,
@@ -620,18 +620,20 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
     const { wire, check, ...facts } = expected;
     expect(actual).toMatchObject(facts);
     expect(typeof actual?.toWire === 'function').toBe(wire === 'condition');
-    // #1358 characterizes our unchecked pass-through, without running CodeLLDB.
-    const logMessage = facts.grammar === 'codelldb' ? '{result:?}' : 'x={x}';
-    const bp = { line: 3, condition: 'x > 1', logMessage };
+    const bp = { line: 3, condition: 'x > 1', logMessage: 'x={x}' };
     expect(toWireSourceBreakpoint({ ...bp }, policy)).toEqual(wire === 'condition'
       ? { line: 3, condition: expect.stringContaining('x > 1') }
       : bp);
     expect(typeof actual?.validate === 'function').toBe(check !== 'none');
-    // Without a run checker only the JS compiler can refuse synchronously.
-    expect(actual?.validate?.(bp.logMessage)).toEqual(check === 'compile' ? { status: 'runs' } : undefined);
-    expect(actual?.validate?.('x={x +}')).toEqual(check === 'compile'
+    // Without a run checker, synchronous checks (the JS compiler and CodeLLDB's 1.12.3 crash guard) refuse up front.
+    const syncRefusal = check === 'compile' || check === 'guard';
+    expect(actual?.validate?.(bp.logMessage)).toEqual(syncRefusal ? { status: 'runs' } : undefined);
+    expect(actual?.validate?.('x={x +}')).toEqual(syncRefusal
       ? expect.objectContaining({ status: 'refused' })
       : undefined);
+    if (check === 'guard') {
+      expect(actual?.validate?.('{result:?}')).toEqual(expect.objectContaining({ status: 'refused' }));
+    }
   });
 
   it('pins whether a noDebug launch turns the debugger off', () => {

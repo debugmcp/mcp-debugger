@@ -266,4 +266,93 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
       expect(bps[0]?.message).toMatch(/Syntax error setting breakpoint with condition "a >=" on line \d+: Unexpected token/);
     }, 60_000);
   });
+
+  /**
+   * CodeLLDB 1.12.3 panics inside LLDB's extern "C" breakpoint callback when a
+   * logpoint field fails `prepare_with_format` (issue #1358). Refusing the
+   * aborting logpoint up front at `set_breakpoint` must leave an ordinary
+   * pausing breakpoint alongside it intact so the launch still stops there.
+   */
+  describe('CodeLLDB logpoint refusal beside a pausing breakpoint (issue #1358)', () => {
+    for (const languageName of ['rust', 'cpp'] as const) {
+      const lang = LANGUAGES.find((l) => l.language === languageName);
+      const itLldb = lang?.available ? it : it.skip;
+
+      itLldb(
+        `refuses {result:?} on ${languageName} and still stops at an ordinary pausing breakpoint${lang?.available ? '' : ` — ${lang?.skipReason}`}`,
+        async () => {
+          const createRes = await mcpClient!.callTool({
+            name: 'create_debug_session',
+            arguments: { language: languageName, name: `logpoint-1358-${languageName}` }
+          });
+          currentSessionId = parseSdkToolResult(createRes).sessionId as string;
+          expect(currentSessionId).toBeTruthy();
+
+          // Ordinary pausing breakpoint on the later line.
+          const pauseBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
+            sessionId: currentSessionId,
+            file: lang!.script,
+            line: lang!.laterLine
+          });
+          expect(pauseBp.success, JSON.stringify(pauseBp)).toBe(true);
+
+          // Aborting logpoint on the earlier line: refused before launch, naming a working form.
+          const refusedBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
+            sessionId: currentSessionId,
+            file: lang!.script,
+            line: lang!.bpLine,
+            logMessage: 'result={result:?}'
+          });
+          expect(refusedBp.success).toBe(false);
+          expect(JSON.stringify(refusedBp)).toContain('Invalid logpoint:');
+          expect(JSON.stringify(refusedBp)).toContain('{result}');
+
+          // Only the pausing breakpoint is stored.
+          const listed = await callToolSafely(mcpClient!, 'list_breakpoints', {
+            sessionId: currentSessionId
+          });
+          const bps = (listed as { breakpoints?: Array<{ line: number; logMessage?: string }> }).breakpoints ?? [];
+          expect(bps).toHaveLength(1);
+          expect(bps[0]?.line).toBe(lang!.laterLine);
+          expect(bps[0]?.logMessage).toBeUndefined();
+
+          // Launch: the earlier line runs without aborting CodeLLDB, and the pausing breakpoint stops.
+          const startRes = await callToolSafely(mcpClient!, 'start_debugging', {
+            sessionId: currentSessionId,
+            scriptPath: lang!.launchScript ?? lang!.script,
+            dapLaunchArgs: { stopOnEntry: false, ...(lang!.dapLaunchArgs ?? {}) }
+          });
+          expect(startRes.success, JSON.stringify(startRes)).toBe(true);
+
+          let reachedLaterLine = false;
+          for (let attempt = 0; attempt < 10 && !reachedLaterLine; attempt += 1) {
+            const state = await waitForState(currentSessionId, ['paused', 'stopped', 'terminated']);
+            expect(state).toBe('paused');
+            const stackRes = await callToolSafely(mcpClient!, 'get_stack_trace', {
+              sessionId: currentSessionId
+            });
+            const frames = (stackRes as { stackFrames?: Array<{ file?: string; line?: number }> }).stackFrames ?? [];
+            if (frames.some((f) => f.line === lang!.laterLine)) {
+              reachedLaterLine = true;
+              break;
+            }
+            await callToolSafely(mcpClient!, 'continue_execution', { sessionId: currentSessionId });
+          }
+          expect(reachedLaterLine).toBe(true);
+
+          // Continue to clean termination ( draining any remaining macro locations on the line ).
+          for (let attempt = 0; attempt < 8; attempt += 1) {
+            await callToolSafely(mcpClient!, 'continue_execution', { sessionId: currentSessionId });
+            const state = await waitForState(currentSessionId, ['paused', 'stopped', 'terminated']);
+            if (state === 'stopped' || state === 'terminated' || state === 'gone') {
+              break;
+            }
+          }
+          const endState = await waitForState(currentSessionId, ['stopped', 'terminated']);
+          expect(['stopped', 'terminated', 'gone']).toContain(endState);
+        },
+        90_000
+      );
+    }
+  });
 });

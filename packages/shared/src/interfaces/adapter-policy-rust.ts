@@ -26,7 +26,8 @@ import {
   describeLldbUnresolvedSource,
   lldbShouldSuppressOutputEvent,
   lldbAnnotateOutputEvent,
-  isLldbAdapterOutputLine
+  isLldbAdapterOutputLine,
+  validateLldbLogpoint
 } from './lldb-policy-shared.js';
 
 /** The sources CodeLLDB binds through the binary's DWARF (issue #950). */
@@ -60,6 +61,7 @@ export const RustAdapterPolicy = {
     category: 'console',
     honoursCondition: true,
     hold: 'engine',
+    validate: (logMessage, condition, checker) => validateLldbLogpoint(logMessage, condition, checker),
   },
   supportsFunctionBreakpoints: true,
   /**

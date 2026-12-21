@@ -230,10 +230,14 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
 
     const recordMessage = messageBesideWarning(breakpoint);
     const shown = publicBreakpoint(breakpoint);
+    const gateWarning =
+      logPointGate.warning !== undefined && logPointGate.warning === shown.logMessageCheck
+        ? undefined
+        : logPointGate.warning;
     // The stale-build sentence follows a snap on purpose: a move onto an
     // unlikely line is the symptom, the old build its likely cause.
     const warnings = [
-      recordMessage, logPointGate.warning, syncWarning, snapWarning, staleBuild,
+      recordMessage, gateWarning, syncWarning, snapWarning, staleBuild,
       debuggerOffNote(ctx, args.sessionId, breakpoint.verified)
     ].filter(Boolean);
     const result: ToolResult = jsonResult({

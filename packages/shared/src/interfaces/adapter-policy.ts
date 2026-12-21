@@ -472,11 +472,12 @@ export interface ProgramEndExplanation {
 }
 
 /**
- * What a policy found about one logpoint message (issues #1334, #1349). The
- * core stores it beside the breakpoint, sends `wire` in place of the message
- * only for `rewritten`, and repeats `note` in the answers; the stored
- * `logMessage` is always the caller's. `refused` is JavaScript's existing
- * up-front refusal (issue #853) and no other policy's.
+ * What a policy found about one logpoint message (issues #1334, #1349, #1358).
+ * The core stores it beside the breakpoint, sends `wire` in place of the
+ * message only for `rewritten`, and repeats `note` in the answers; the stored
+ * `logMessage` is always the caller's. `refused` is for synchronous up-front
+ * refusals at `set_breakpoint` (JavaScript's logpoint compiler, issue #853, and
+ * CodeLLDB 1.12.3's aborting-message guard, issue #1358).
  */
 export type LogMessageVerdict =
   /** The message runs as written. `note` only when there is something to say (an assignment). */
@@ -552,10 +553,10 @@ type LogpointPolicy = ({ supported: false } | {
 
   /**
    * The policy's check of a logMessage (and its optional condition). Called
-   * without a checker at set_breakpoint time, where only a synchronous
-   * `refused` counts: js-debug compiles logpoints itself and refuses one that
-   * does not compile, the way an expectedContent mismatch is refused, instead
-   * of the adapter reporting the error only in its output stream (issue #853).
+   * without a checker at set_breakpoint time, where a synchronous `refused`
+   * rejects the breakpoint up front (js-debug's logpoint compiler, issue #853;
+   * CodeLLDB 1.12.3's aborting-field guard, issue #1358) and a synchronous
+   * `unchecked` note is surfaced in `warning` (e.g. `CODELLDB_PATH` override).
    * Called with a checker once the core knows where the message will run (a
    * launch, a live set on a launched or attached run, an adopted child):
    * debugpy evaluates each brace group as a plain expression, so the Python
