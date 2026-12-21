@@ -1119,3 +1119,148 @@ it('delivers unrelated and lookup responses without advancing the stop timer', a
   expect(s.events).toEqual(['entry/1', 'pause/2']);
   await answer;
 });
+
+it.each(['R1', 'R2', 'R3', 'R4', 'R6'])('%s continue classifies B by write order and scope', async row => {
+  await s.open();
+  await s.launch();
+  const release = ['R2', 'R6'].includes(row) ? undefined : await delayedStop();
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  const request = await sent;
+  if (release) {
+    const seen = once(s.proxy, 'stopped');
+    await release();
+    await seen;
+  } else await s.stop('breakpoint', 2);
+  s.dap.send(response(request, { allThreadsContinued: row !== 'R3' }, row === 'R4' ? 'refused' : undefined));
+  const result = JSON.parse(await answer);
+  const session = s.manager.getSession(s.id)!;
+  const b = { reason: 'breakpoint', threadId: 2 };
+  expect(session.lastStop).toMatchObject(b);
+  if (row === 'R1') {
+    expect(result).toMatchObject({ message: 'Continued execution', state: 'running' });
+    expect(session.state).toBe('running');
+    expect(s.lastStop).toBeNull();
+    await move('pause_execution', 'pause', 'pause');
+    return;
+  }
+  expect(session.state).toBe('paused');
+  if (row === 'R4') expect(result.error).toContain('refused');
+  else expect(result).toMatchObject({ message: expect.stringContaining('paused again'), lastStop: b });
+  if (row !== 'R2') expect(s.lastStop).toEqual(b);
+});
+
+it.each([['step_over', 'next'], ['step_into', 'stepIn'], ['step_out', 'stepOut']])('R5 %s lands at C', async (tool, command) => {
+  await s.open();
+  await launchWithScope(true);
+  const release = await delayedStop();
+  const sent = s.dap.hold(command);
+  const answer = s.call(tool);
+  const request = await sent;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const seen = once(s.proxy, 'stopped');
+  await release();
+  await seen;
+  // Give an eager landing its 10 ms settle and a round trip before the reply.
+  await vi.advanceTimersByTimeAsync(10);
+  vi.useRealTimers();
+  await s.proxy.sendDapRequest('threads', {});
+  s.dap.send(response(request));
+  await s.proxy.sendDapRequest('threads', {});
+  const session = s.manager.getSession(s.id)!;
+  expect(session.state).toBe('running');
+  expect(session.lastStop).toMatchObject({ threadId: 2 });
+  s.dap.send(stopped('step', 1));
+  const result = JSON.parse(await answer);
+  expect(result.message).toMatch(/^Stepped/);
+  expect(result.location.line).toBe(31);
+});
+
+it('R1 B published after success stays recorded and wait_for_stop lands at C', async () => {
+  await s.open();
+  await launchWithScope(true);
+  const release = await delayedStop();
+  expect(JSON.parse(await s.call('continue_execution')).state).toBe('running');
+  const seen = once(s.proxy, 'stopped');
+  await release();
+  await seen;
+  expect(s.manager.getSession(s.id)).toMatchObject({
+    state: 'running', lastStop: { reason: 'breakpoint', threadId: 2 }
+  });
+  expect(s.lastStop).toBeNull();
+  const wait = s.call('wait_for_stop');
+  await s.stop('step', 1);
+  expect(JSON.parse(await wait)).toMatchObject({ state: 'paused', lastStop: { reason: 'step', threadId: 1 } });
+});
+
+async function launchWithScope(allThreadsStopped?: boolean) {
+  const ready = s.dap.hold('configurationDone');
+  const launched = s.launch();
+  s.dap.send(response(await ready), event('stopped', { reason: 'entry', threadId: 1, allThreadsStopped }));
+  await launched;
+}
+
+it.each([
+  ['next', false, undefined, false],
+  ['next', true, undefined, true],
+  ['next', undefined, undefined, false],
+  ['continue', false, false, false],
+  ['continue', true, false, false],
+  ['continue', false, undefined, false],
+  ['continue', true, undefined, true],
+  ['continue', false, true, true]
+] as const)('R1/R5 %s between dispatch and write, origin all=%s, reply all=%s', async (command, origin, reply, covered) => {
+  await s.open();
+  await launchWithScope(origin);
+  const dispatched = gate();
+  const write = gate();
+  const send = s.client.sendRequest.bind(s.client);
+  vi.spyOn(s.client, 'sendRequest').mockImplementation(async (...args) => {
+    if (args[0] === command) {
+      dispatched.release();
+      await write.wait;
+    }
+    return send(...args);
+  });
+  const sent = s.dap.hold(command);
+  const answer = s.call(command === 'next' ? 'step_over' : 'continue_execution');
+  await dispatched.wait;
+  // B advertises the opposite scope. It must not supply A's evidence.
+  const seen = once(s.proxy, 'stopped');
+  const b = { reason: 'breakpoint', threadId: 2, allThreadsStopped: !origin };
+  s.dap.send(event('stopped', b));
+  await seen;
+  write.release();
+  const request = await sent;
+  expect(request.arguments.threadId).toBe(1);
+  s.dap.send(response(request, { allThreadsContinued: reply }));
+  await s.proxy.sendDapRequest('threads', {});
+  const session = s.manager.getSession(s.id)!;
+  expect(session.state).toBe(covered ? 'running' : 'paused');
+  expect(session.lastStop).toMatchObject({ threadId: 2 });
+  expect(s.lastStop).toEqual(covered ? null : b);
+  if (covered && command === 'next') s.dap.send(stopped('step', 1));
+  const result = JSON.parse(await answer);
+  if (covered && command === 'continue') expect(result.message).toBe('Continued execution');
+  else expect(result.location.line).toBe(covered ? 31 : 22);
+});
+
+it('M4 a fresh step stop waits for classification until grace expires', async () => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('next');
+  const answer = s.call('step_over');
+  const request = await sent;
+  await s.stop('step', 1);
+  const reads = () => s.dap.requests.filter(r => r.command === 'stackTrace').length;
+  const before = reads();
+  await vi.advanceTimersByTimeAsync(4999);
+  await s.proxy.sendDapRequest('threads', {});
+  expect(reads()).toBe(before);
+  await vi.advanceTimersByTimeAsync(1 + 10); // grace expiry plus the landing reader's settle
+  vi.useRealTimers();
+  const result = JSON.parse(await answer);
+  expect(result).toMatchObject({ state: 'paused', location: { line: 21 }, message: 'Stepped over' });
+  s.dap.send(response(request));
+});

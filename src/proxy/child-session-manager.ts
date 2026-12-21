@@ -348,8 +348,8 @@ export class ChildSessionManager extends EventEmitter {
    * adapter as it is (the session chose plain steps, no CDP socket, a step
    * into a named target).
    */
-  stepRequest(command: string, args?: unknown): Promise<DebugProtocol.Response> | null {
-    return this.stepper?.handles(command, args) ? this.stepper.request(command, args) : null;
+  stepRequest(command: string, args?: unknown, onWrite?: () => void): Promise<DebugProtocol.Response> | null {
+    return this.stepper?.handles(command, args) ? this.stepper.request(command, args, onWrite) : null;
   }
 
   /**
