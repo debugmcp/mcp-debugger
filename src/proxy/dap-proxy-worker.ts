@@ -248,7 +248,7 @@ export class DapProxyWorker {
   private terminalDapEventForwarded: boolean = false;
   /** True once any terminal signal has been queued (exit, terminated, closure): the program is over (#746). */
   private terminalSignalArrived: boolean = false;
-  private unexpectedLoss?: Promise<void>;
+  private loss?: 'dap_connection_closed' | 'adapter_exited';
   // Adapter-exit exitCode synthesis (issue #258): armed by policies whose
   // adapter process exit status IS the debuggee's (rdbg -c). The exit is
   // recorded synchronously so the terminated slot can synthesize a DAP
@@ -734,10 +734,11 @@ export class DapProxyWorker {
           signal,
           stderrTail: this.adapterRecentStderr?.()
         } satisfies AdapterExitReason);
+        this.reportLoss('adapter_exited', code, signal);
         this.enqueueTerminalSignal('adapter_exited', async () => {
           await this.waitForAdapterStdioDrain();
           await this.settleAdapterStderr();
-          this.sendStatus('adapter_exited', {
+          if (!this.loss) this.sendStatus('adapter_exited', {
             code,
             signal,
             expected: this.isTerminationExpected(),
@@ -1225,9 +1226,18 @@ export class DapProxyWorker {
     return undefined;
   }
 
-  /**
-   * Set up DAP event handlers
-   */
+  private reportLoss(status: 'dap_connection_closed' | 'adapter_exited', code?: number | null, signal?: string | null): void {
+    // First observation wins. A later process exit can still describe a lost
+    // connection and ends any surviving child views served by that process.
+    if (this.loss) {
+      if (this.loss !== 'dap_connection_closed' || status !== 'adapter_exited') return;
+    } else {
+      if (this.state !== ProxyState.CONNECTED || this.terminalSignalArrived || this.dapDisconnectSent) return;
+      this.loss = status;
+    }
+    this.sendStatus(status, { expected: false, code, signal, ...this.adapterStderrTailExtra() });
+  }
+
   private setupDapEventHandlers(): void {
     if (!this.dapClient || !this.connectionManager) return;
 
@@ -1251,6 +1261,7 @@ export class DapProxyWorker {
       });
     }
 
+    this.dapClient.on('transportLost', () => this.reportLoss('dap_connection_closed'));
     this.connectionManager.setupEventHandlers(this.dapClient, {
       onInitialized: async () => {
         // Nothing awaits this listener — a rejection escaping it has no
@@ -1410,15 +1421,16 @@ export class DapProxyWorker {
           this.shutdownUnlessChildrenLive();
         });
       },
-      onError: (err, socketDestroyed) => {
+      onError: (err) => {
         this.logger!.error('[Worker] DAP client error:', err);
         if (this.inDirectConnectHandshake()) {
           this.reportDirectConnectDrop(err);
           return;
         }
-        // On a reset the synchronous error would tear down the parent
-        // listeners before the close status can settle pending requests.
-        if (socketDestroyed && this.state === ProxyState.CONNECTED) return;
+        if (this.state === ProxyState.CONNECTED) {
+          this.reportLoss('dap_connection_closed');
+          return;
+        }
         this.sendError(`DAP client error: ${err.message}`);
       },
       onClose: () => {
@@ -1429,10 +1441,9 @@ export class DapProxyWorker {
         if (this.inDirectConnectHandshake()) {
           this.reportDirectConnectDrop(new Error('DAP client disconnected'));
         }
-        // Adapters that close the DAP socket at debuggee exit (rdbg) race the
-        // exit-time stdio flush exactly like terminated does — the parent
-        // reacts to dap_connection_closed by tearing down its listeners, so
-        // hold this path behind the same drain barrier (issue #222).
+        // A live connection loss precedes request failures. Orderly endings
+        // still wait behind exited/terminated and their output drain (#222).
+        this.reportLoss('dap_connection_closed');
         return this.enqueueTerminalSignal('dap_connection_closed', async () => {
           await this.waitForAdapterStdioDrain();
           await this.waitForChildEventFlush();
@@ -1440,11 +1451,7 @@ export class DapProxyWorker {
           // "Could not connect to debug target" to stderr and drops the
           // socket 2 ms later with its process still alive, so this — not
           // adapter_exited — is the message that can carry the line.
-          this.sendStatus('dap_connection_closed', {
-            // Process exit can arrive during the drain. The parent consumes only the first status.
-            ...(!this.isTerminationExpected() && this.adapterExitCode !== undefined
-              ? { code: this.adapterExitCode, signal: this.adapterProcess?.signalCode }
-              : {}),
+          if (!this.loss) this.sendStatus('dap_connection_closed', {
             expected: this.isTerminationExpected(),
             ...this.adapterStderrTailExtra()
           });
@@ -3237,12 +3244,6 @@ export class DapProxyWorker {
       } : {}),
       ...(success ? {} : { error })
     };
-    // Socket cleanup rejects requests synchronously after close. Keep their
-    // failures behind the ordered terminal status, including the stdio drain.
-    if (!success && sessionId === this.currentSessionId && this.unexpectedLoss) {
-      void this.unexpectedLoss.then(() => this.dependencies.messageSender.send(message));
-      return;
-    }
     this.dependencies.messageSender.send(message);
   }
 
@@ -3633,9 +3634,6 @@ export class DapProxyWorker {
       .catch((err) => {
         this.logger?.error(`[Worker] Terminal signal '${label}' failed:`, err);
       });
-    if ((label === 'adapter_exited' || label === 'dap_connection_closed') && !this.isTerminationExpected()) {
-      this.unexpectedLoss ??= tail;
-    }
     this.terminalSignalQueue = tail;
     return tail;
   }
@@ -3649,6 +3647,7 @@ export class DapProxyWorker {
   private isTerminationExpected(): boolean {
     return (
       this.terminalDapEventForwarded ||
+      this.dapDisconnectSent ||
       this.state === ProxyState.SHUTTING_DOWN ||
       this.state === ProxyState.TERMINATED
     );

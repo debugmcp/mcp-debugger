@@ -378,7 +378,7 @@ export class DapConnectionManager {
       onBreakpoint?: (body: DebugProtocol.BreakpointEvent['body']) => void;
       /** A capabilities update after initialize (the Flutter adapter advertises restart this way, issue #876). */
       onCapabilities?: (body: DebugProtocol.CapabilitiesEvent['body']) => void;
-      onError?: (err: Error, socketDestroyed?: boolean) => void;
+      onError?: (err: Error) => void;
       onClose?: () => void;
     }
   ): void {

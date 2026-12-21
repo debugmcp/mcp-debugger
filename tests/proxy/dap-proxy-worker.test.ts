@@ -2104,7 +2104,7 @@ describe('DapProxyWorker', () => {
           expect(errorsSent()).toEqual([]);
         });
 
-        it('a socket error on an established direct connection keeps the plain report: it is not an init failure', () => {
+        it('an established direct connection reports loss synchronously on socket error', () => {
           const stubs = makeStubs(async () => ({}));
           wireWorker(rubyAttachPayload(), stubs.processStub, stubs.connectionStub, RubyAdapterPolicy);
           (worker as any).dapClient = mockDapClient;
@@ -2114,7 +2114,10 @@ describe('DapProxyWorker', () => {
 
           socketError(stubs)(new Error('read ECONNRESET'));
 
-          expect(errorsSent()).toEqual(['DAP client error: read ECONNRESET']);
+          expect(errorsSent()).toEqual([]);
+          expect(mockMessageSender.send).toHaveBeenCalledWith(expect.objectContaining({
+            status: 'dap_connection_closed', expected: false
+          }));
         });
 
         it('a spawned adapter keeps its two reports for a reset during the handshake', async () => {

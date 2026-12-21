@@ -3177,8 +3177,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       const stateBeforeExit = session.state;
       // Publish the cause before state listeners (including wait_for_stop) wake.
       if (!isTerminalSessionState(stateBeforeExit) &&
-          (expected === false || (expected === undefined && (code || signal)))) {
-        session.programEndExplanation = { note: unexpectedExitReason(code, signal, expected === undefined) };
+          ((expected === false && code !== 0) || (expected === undefined && (code || signal)))) {
+        session.programEndExplanation = proxyManager.loss ?? { note: unexpectedExitReason(code, signal, expected === undefined) };
       }
       const exitFacts = { exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
       if (!isTerminalSessionState(session.state)) {

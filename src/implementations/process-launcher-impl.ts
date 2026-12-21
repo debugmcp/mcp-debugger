@@ -116,6 +116,12 @@ class ProxyProcessAdapter extends EventEmitter implements IProxyProcess {
     };
     
     // Add listeners and track them
+    const disconnected = () => {
+      // An exit held for IPC drain is now deliverable. Preserve its code.
+      if (this.heldExit) this.deliverHeldExit();
+      else if (!this.rawExit) this.emit('disconnect');
+    };
+    childProcess.on('disconnect', disconnected);
     childProcess.on('exit', exitHandler);
     childProcess.on('close', closeHandler);
     childProcess.on('error', errorHandler);
@@ -124,6 +130,7 @@ class ProxyProcessAdapter extends EventEmitter implements IProxyProcess {
     
     // Track all listeners for cleanup
     this.childProcessListeners.push(
+      { event: 'disconnect', listener: disconnected },
       { event: 'exit', listener: exitHandler },
       { event: 'close', listener: closeHandler },
       { event: 'error', listener: errorHandler },

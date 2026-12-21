@@ -270,7 +270,7 @@ export class ExecutionController {
     );
 
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, operation, session.programEndExplanation?.note);
+      throw new ProxyNotRunningError(sessionId, operation, isTerminalSessionState(session.state) && session.lastProxyExit ? session.programEndExplanation?.note : undefined);
     }
     if (session.state !== SessionState.PAUSED) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] Not paused. State: ${session.state}`);
@@ -307,7 +307,7 @@ export class ExecutionController {
       throw new SessionTerminatedError(sessionId);
     }
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, operation, session.programEndExplanation?.note);
+      throw new ProxyNotRunningError(sessionId, operation, isTerminalSessionState(session.state) && session.lastProxyExit ? session.programEndExplanation?.note : undefined);
     }
     if (session.state !== SessionState.PAUSED) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No longer paused after the origin read. State: ${session.state}`);
@@ -598,7 +598,7 @@ export class ExecutionController {
       const onTerminated = () => settleEnded(options.terminatedMessage);
       const onExited = () => settleEnded(options.exitedMessage);
       const onExit = () => {
-        if (session.programEndExplanation?.note && session.lastProxyExit?.expected !== true) {
+        if (session.state === SessionState.ERROR && session.programEndExplanation?.note) {
           settle({ success: false, state: session.state, error: session.programEndExplanation.note });
           return;
         }

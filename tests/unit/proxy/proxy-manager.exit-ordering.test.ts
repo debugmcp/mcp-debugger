@@ -205,6 +205,21 @@ describe('ProxyManager while the worker exit is held for the IPC drain (issue #7
     expect(proxyManager.isRunning()).toBe(false);
   });
 
+  it('IPC loss before process exit rejects the request once and keeps the later signal', async () => {
+    await proxyManager.start(config);
+    const ended = vi.fn();
+    proxyManager.on('exit', ended);
+    const pending = proxyManager.sendDapRequest('stackTrace', { threadId: 1 });
+    child.connected = false;
+    child.emit('disconnect');
+    expect(ended).toHaveBeenCalledTimes(1);
+    child.emit('error', new Error('write EPIPE'));
+    child.emit('exit', null, 'SIGKILL');
+    await expect(pending).rejects.toThrow(/IPC disconnected/);
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(proxyManager.loss?.note).toMatch(/IPC disconnected.*SIGKILL/);
+  });
+
   it('stop() during the hold resolves on the delivered exit, not before it', async () => {
     await proxyManager.start(config);
     child.emit('exit', 0, null);
