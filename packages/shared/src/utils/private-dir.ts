@@ -6,11 +6,11 @@
  * shared between accounts on most Linux machines, and so is any world-writable directory a
  * source file may sit in: whoever creates a name there first owns it. So:
  *
- * - The state directory (logs, session files, caches) is `<tmp>/debug-mcp-server` only where
- *   the temp directory itself is this account's own: macOS's per-user temp, a private TMPDIR,
- *   and Windows, where it is per user. Where the temp directory is shared it is under the home
- *   directory (`$XDG_STATE_HOME/mcp-debugger`, by default `~/.local/state/mcp-debugger`). A
- *   fresh random directory in the temp directory is the last resort.
+ * - DEBUG_MCP_STATE_DIR selects an absolute directory for logs, session files and caches.
+ *   Windows defaults to %LOCALAPPDATA%\mcp-debugger (or <home>\AppData\Local\mcp-debugger
+ *   when LOCALAPPDATA is missing or relative). On POSIX a private temp directory
+ *   gives <tmp>/debug-mcp-server. With shared temp the default is $XDG_STATE_HOME/mcp-debugger
+ *   or ~/.local/state/mcp-debugger. A fresh random temp directory is the last resort.
  * - A directory whose content is used (the state directory, a build cache next to a source)
  *   is this account's own when it is a real directory (not a link), this account owns it, and
  *   nobody else can write into it: not everyone, and not its group. Whether a group is the
@@ -31,6 +31,7 @@
  * to join names onto by hand. The choice is checked again at each use.
  *
  * On Windows `fs` reports neither owner nor mode, so only the link check applies there.
+ * DEBUG_MCP_STATE_DIR is used as given, so on Windows choose a directory only your account can write to.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -167,6 +168,10 @@ export interface PrivateStateDirOptions {
   home?: string;
   /** `XDG_STATE_HOME`; the environment's by default. Used only when it is an absolute path. */
   xdgStateHome?: string;
+  /** Windows app data folder, defaulting to LOCALAPPDATA. */
+  localAppData?: string;
+  /** Explicit state directory, defaulting to DEBUG_MCP_STATE_DIR. */
+  stateDir?: string;
   uid?: number;
   platform?: NodeJS.Platform;
 }
@@ -183,13 +188,61 @@ interface ChosenStateDir {
    */
   verified: boolean;
   /**
-   * Set for a fresh directory: the device and inode it had when this process made it. Its
-   * random name is no claim to it, so at each use the directory under that name has to be
-   * this very one.
+   * Set for a fresh directory: what it is, as opposed to what it is called. Its random name is
+   * no claim to it, so at each use the directory under that name has to be this very one.
    */
-  identity?: { dev: number; ino: number };
+  identity?: DirectoryIdentity;
   /** Why the usual directory is not the one in use. */
   notice?: string;
+}
+
+/**
+ * A directory's identity: its device and file id as the file system reports them, in full.
+ * As JS numbers they would hold only 53 bits exactly, and NTFS keeps a reuse counter in the
+ * high bits of its 64-bit ids, so two directories that exist at the same time can differ only
+ * in bits a number drops. We rely on an open handle keeping the record or inode allocated
+ * while the directory is in use. Without a matching handle we compare the full ID alone.
+ */
+interface DirectoryIdentity {
+  dev: bigint;
+  ino: bigint;
+  /** Held open while the directory is in use; undefined where it could not be opened. */
+  fd?: number;
+}
+
+/**
+ * Open the directory just made, without following a link where the platform can refuse one,
+ * and keep the handle only when it is on that very directory. It is kept for the life of the
+ * process, or until the directory is replaced; the system closes it at exit. libuv opens it
+ * close-on-exec (on Windows, without inheritable security attributes), so the processes the
+ * server starts do not hold it.
+ */
+function holdDirectory(dir: string): DirectoryIdentity {
+  const made = fs.lstatSync(dir, { bigint: true });
+  const identity: DirectoryIdentity = { dev: made.dev, ino: made.ino };
+  const { O_RDONLY, O_DIRECTORY = 0, O_NOFOLLOW = 0 } = fs.constants;
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    const held = fs.fstatSync(fd, { bigint: true });
+    if (held.isDirectory() && held.dev === made.dev && held.ino === made.ino) {
+      identity.fd = fd;
+      fd = undefined;
+    }
+  } catch {
+    // Not held: the full id alone is compared.
+  } finally {
+    if (fd !== undefined) closeQuietly(fd);
+  }
+  return identity;
+}
+
+function closeQuietly(fd: number): void {
+  try {
+    fs.closeSync(fd);
+  } catch {
+    // Best effort. A close error does not tell us whether the handle is still open.
+  }
 }
 
 /**
@@ -223,6 +276,23 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
   const platform = options.platform ?? process.platform;
   const uid = options.uid ?? process.getuid?.();
   const refusals: string[] = [];
+  const requested = options.stateDir ?? process.env.DEBUG_MCP_STATE_DIR;
+  if (requested !== undefined) {
+    if (path.isAbsolute(requested)) {
+      // Remove trailing separators before lstat so the final component is checked as a link.
+      const dir = path.resolve(requested);
+      try {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      } catch {
+        // Judged below, including an existing file or link.
+      }
+      const reason = whyNotOwnDirectory(dir, { uid, platform });
+      if (!reason) return { dir, verified: true };
+      refusals.push(`Ignoring DEBUG_MCP_STATE_DIR: ${dir} is not used: ${reason}`);
+    } else {
+      refusals.push('Ignoring DEBUG_MCP_STATE_DIR because it is not an absolute path');
+    }
+  }
   const settle = (chain: OwnDirectoryChain): ChosenStateDir | undefined => {
     if ('refused' in chain) {
       refusals.push(chain.refused);
@@ -231,8 +301,29 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
     if (platform !== 'win32' && fs.statSync(chain.dir).mode & 0o077) {
       fs.chmodSync(chain.dir, 0o700); // ours, in a place only we can reach: close it
     }
-    return { dir: chain.dir, verified: true };
+    return {
+      dir: chain.dir, verified: true,
+      notice: refusals.length ? `${reasons(refusals)}. Using ${chain.dir}.` : undefined
+    };
   };
+  if (platform === 'win32') {
+    const local = options.localAppData ?? process.env.LOCALAPPDATA;
+    const hasLocal = local && path.isAbsolute(local);
+    const base = hasLocal ? local : options.home ?? os.homedir();
+    if (base && path.isAbsolute(base)) {
+      const folder = hasLocal ? path.resolve(base) : path.join(base, 'AppData', 'Local');
+      try {
+        fs.mkdirSync(folder, { recursive: true });
+      } catch {
+        // The leaf creation below reports an unavailable parent.
+      }
+      const chosen = settle(ensureOwnDirectoryChain(folder, [HOME_STATE_DIR_NAME], { platform }));
+      if (chosen) return chosen;
+    } else {
+      refusals.push('no local app data or home directory');
+    }
+  }
+
   try {
     // TMPDIR may name a directory nobody has made yet; earlier versions made it on the way.
     fs.mkdirSync(tmp, { recursive: true, mode: 0o700 });
@@ -240,7 +331,7 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
     // The attempts below report what is wrong with it.
   }
 
-  const tmpIsOurs = whyNotOwnDirectory(tmp, { uid, platform }) === undefined;
+  const tmpIsOurs = platform !== 'win32' && whyNotOwnDirectory(tmp, { uid, platform }) === undefined;
   if (tmpIsOurs) {
     const inTmp = settle(ensureOwnDirectoryChain(tmp, [STATE_DIR_NAME], { uid, platform }));
     if (inTmp) {
@@ -275,15 +366,17 @@ function chooseStateDir(options: PrivateStateDirOptions): ChosenStateDir {
   }
 
   const fresh = fs.mkdtempSync(path.join(tmp, `${STATE_DIR_NAME}-tmp-`));
-  const made = fs.lstatSync(fresh);
+  const identity = holdDirectory(fresh);
   return {
     dir: fresh,
     // Just made by this process, so ours and closed. A file system that says otherwise does not
     // report owners; only then are owner and mode left out of the later checks, for this
-    // directory and what is created inside it, and the identity below is what holds.
+    // directory and what is created inside it, and the identity is what holds.
     verified: whyNotOwnDirectory(fresh, { uid, platform }) === undefined,
-    identity: { dev: made.dev, ino: made.ino },
-    notice: `${reasons(refusals)}. Using ${fresh} for this process only.`
+    identity,
+    notice: `${reasons(refusals)}. Using ${fresh} for this process only${
+      identity.fd === undefined ? ', and only the directory ID will be compared' : ''
+    }.`
   };
 }
 
@@ -292,7 +385,7 @@ export interface PrivateState {
   dir(): string;
   /** A directory inside it, created one checked directory at a time. Throws when one is not this account's own. */
   path(...segments: string[]): string;
-  /** Why a fresh directory had to be made, when neither the temp nor the home location could be used; undefined otherwise. */
+  /** Why an override was ignored or a fresh directory was needed. */
   notice(): string | undefined;
 }
 
@@ -307,7 +400,7 @@ export function createPrivateState(options: PrivateStateDirOptions = {}): Privat
       return true;
     }
     try {
-      const now = fs.lstatSync(state.dir);
+      const now = fs.lstatSync(state.dir, { bigint: true });
       return now.dev === state.identity.dev && now.ino === state.identity.ino;
     } catch {
       return false; // gone between the two looks
@@ -315,7 +408,10 @@ export function createPrivateState(options: PrivateStateDirOptions = {}): Privat
   };
   const current = (): ChosenStateDir => {
     if (!chosen || !stillOurs(chosen)) {
+      const previous = chosen?.identity?.fd;
       chosen = chooseStateDir(options);
+      // Closed only after the new choice, so the old record or inode cannot be the new one.
+      if (previous !== undefined) closeQuietly(previous);
     }
     return chosen;
   };
@@ -343,7 +439,7 @@ export function privateStatePath(...segments: string[]): string {
   return shared.path(...segments);
 }
 
-/** Why a fresh state directory had to be made, for the log; undefined when the usual one is in use. */
+/** Why an override was ignored or a fresh directory was needed, for the log. */
 export function privateStateNotice(): string | undefined {
   return shared.notice();
 }

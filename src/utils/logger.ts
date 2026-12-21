@@ -178,7 +178,7 @@ export function createLogger(namespace: string, options: LoggerOptions = {}): Wi
   }
   
   // Default host log location: this account's private state directory, which
-  // the per-session logs use too (normally <temp>/debug-mcp-server). The old
+  // the per-session logs use too. The old
   // default was derived from the module location (<module>/../../logs), which
   // put logs inside the package tree - packages/logs/ from a source checkout's
   // bundle, and the consumer's node_modules for an installed CLI, where the
