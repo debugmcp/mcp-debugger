@@ -84,7 +84,7 @@ export interface ChildReportedEvent {
 export interface ProxyManagerEvents {
   // DAP events
   'stopped': (threadId: number | undefined, reason: string, data?: DebugProtocol.StoppedEvent['body']) => void;
-  'continued': () => void;
+  'continued': (body?: DebugProtocol.ContinuedEvent['body']) => void;
   'terminated': () => void;
   'exited': (exitCode?: number) => void;
   'output': (body: DebugProtocol.OutputEvent['body']) => void;

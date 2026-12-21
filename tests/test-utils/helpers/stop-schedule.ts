@@ -178,8 +178,8 @@ export class StopSchedule {
       .replace(/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/gi, id => this.ids.get(id) ?? id);
   }
 
-  async launch() {
-    const result = await this.call('start_debugging', { scriptPath: program, dapLaunchArgs: { stopOnEntry: true } });
+  async launch(stopOnEntry = true) {
+    const result = await this.call('start_debugging', { scriptPath: program, dapLaunchArgs: { stopOnEntry } });
     if (!JSON.parse(result).success) throw Error(result);
     return result;
   }
