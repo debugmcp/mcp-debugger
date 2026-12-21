@@ -238,6 +238,13 @@ describe('state directory settings', () => {
     expect(fs.existsSync(path.join(tmp, 'debug-mcp-server'))).toBe(false);
   });
 
+  it('uses fresh temp and says so when there is neither app data nor a home directory', () => {
+    const state = createPrivateState({ ...windows(), localAppData: '', home: 'not-absolute' });
+    expect(path.basename(state.dir())).toMatch(/^debug-mcp-server-tmp-.{6}$/);
+    expect(state.notice()).toContain('no local app data or home directory');
+    expect(fs.existsSync(path.join(tmp, 'debug-mcp-server'))).toBe(false);
+  });
+
   it('creates the absolute override verbatim', () => {
     const stateDir = path.join(tmp, 'custom', 'state');
     vi.stubEnv('DEBUG_MCP_STATE_DIR', stateDir);
