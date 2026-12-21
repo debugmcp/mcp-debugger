@@ -550,8 +550,37 @@ it('M4 Dart sibling resumes leave held entries and pending drops on their own th
   expect(s.lastStop).toEqual({ reason: 'step', threadId: 2 });
 });
 
-it('M4 Dart entry matched', () => dartEntry({ threadId: 1, allThreadsContinued: false }, ['output']));
-it('M4 Dart entry omitted scope cancels hold', () => dartEntry({ threadId: 2 }, ['output']));
+it.each([{ threadId: 2 }, { threadId: 2, allThreadsContinued: true }])(
+  'M4 Dart entry cancelled by %j also resumes the published breakpoint',
+  async resume => {
+    await s.open();
+    policy({ suppressesAdapterEntryStop: true });
+    await s.launch();
+    await s.stop('breakpoint', 2);
+    expect(s.lastStop).toEqual({ reason: 'breakpoint', threadId: 2 });
+    const seen = once(s.proxy, 'output');
+    s.dap.send(stopped('entry', 1), event('continued', resume), event('output', { output: 'barrier' }));
+    await seen;
+    expect(s.events.slice(1)).toEqual(['breakpoint/2', 'continued', 'output']);
+    expect(s.lastStop).toBeNull();
+  }
+);
+
+it('M4 Dart entry drop cannot swallow the next breakpoint resume', async () => {
+  await s.open();
+  policy({ suppressesAdapterEntryStop: true });
+  await s.launch();
+  const seen = once(s.proxy, 'output');
+  s.dap.send(stopped('entry', 1), stopped('step', 2),
+    event('continued', { threadId: 2, allThreadsContinued: true }), stopped('breakpoint', 1),
+    event('continued', { threadId: 1, allThreadsContinued: false }), event('output', { output: 'barrier' }));
+  await seen;
+  expect(s.events.slice(1)).toEqual(['step/2', 'continued', 'breakpoint/1', 'continued', 'output']);
+  expect(s.lastStop).toBeNull();
+});
+
+it('M4 Dart entry matched', () => dartEntry({ threadId: 1, allThreadsContinued: false }, ['continued', 'output']));
+it('M4 Dart entry omitted scope cancels hold', () => dartEntry({ threadId: 2 }, ['continued', 'output']));
 it('M4 Dart entry other thread preserves hold', () =>
   dartEntry({ threadId: 2, allThreadsContinued: false }, ['continued', 'output', 'entry/1']));
 it('M4 Dart entry superseded drops bookkeeping resume', () =>

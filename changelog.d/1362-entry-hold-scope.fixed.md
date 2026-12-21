@@ -1,1 +1,1 @@
-Dart now cancels a held entry stop when a resume omits its thread scope and forwards all-thread resumes after another stop supersedes the entry.
+Dart now forwards resumes that cover a published stop even while an isolate entry is held, and no longer drops a later resume after an all-thread resume or a fresh stop.

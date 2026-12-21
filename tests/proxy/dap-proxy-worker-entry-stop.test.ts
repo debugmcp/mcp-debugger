@@ -176,13 +176,34 @@ describe('DapProxyWorker entry stop (issue #790)', () => {
     }
   });
 
-  it('holds an entry stop that names no thread before discovering one, so the resume in the same tick still cancels it', async () => {
+  it.each([
+    { label: 'the first single-thread resume', events: [['continued', { threadId: 1, allThreadsContinued: false }]], count: 0 },
+    { label: 'an all-thread resume', events: [['continued', { threadId: 2, allThreadsContinued: true }]], count: 1 },
+    { label: 'an omitted scope', events: [['continued', { threadId: 2 }]], count: 1 },
+    { label: 'a new stop on the entry thread', events: [
+      ['stopped', { reason: 'breakpoint', threadId: 1 }],
+      ['stopped', { reason: 'step', threadId: 2 }]
+    ], count: 0 },
+  ] as const)('forgets a superseded entry drop after $label', async ({ events, count }) => {
+    await configure(initPayload({ stopOnEntry: false }), entryPolicy());
+    mockDapClient.emit('stopped', { reason: 'entry', threadId: 1 });
+    mockDapClient.emit('stopped', { reason: 'step', threadId: 2 });
+    for (const [name, body] of events) mockDapClient.emit(name, body);
+    const resumes = () => sent().filter(m => m.type === 'dapEvent' && m.event === 'continued');
+    expect(resumes()).toHaveLength(count);
+    const resume = { threadId: 1, allThreadsContinued: false };
+    mockDapClient.emit('continued', resume);
+    expect(resumes()).toHaveLength(count + 1);
+    expect(resumes().at(-1)?.body).toEqual(resume);
+  });
+
+  it.each([{ threadId: 7 }, { threadId: 7, allThreadsContinued: false }])('cancels a held entry that names no thread on %j before discovery', async resume => {
     vi.useFakeTimers();
     try {
       await configure(initPayload({ stopOnEntry: false }), entryPolicy());
       mockDapClient.sendRequest = vi.fn(async () => ({ seq: 1, type: 'response', request_seq: 1, success: true, command: 'threads', body: { threads: [{ id: 7, name: 'main' }] } })) as typeof mockDapClient.sendRequest;
       mockDapClient.emit('stopped', { reason: 'entry' });
-      mockDapClient.emit('continued', { threadId: 7 });
+      mockDapClient.emit('continued', resume);
       await vi.advanceTimersByTimeAsync(1000);
       expect(forwardedStops()).toEqual([]);
       expect(sent().some((m) => m.type === 'dapEvent' && m.event === 'continued')).toBe(false);

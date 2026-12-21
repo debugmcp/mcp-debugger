@@ -1738,12 +1738,10 @@ exports[`M4 Dart entry matched 1`] = `
 {
   "events": [
     "breakpoint/1",
+    "continued",
     "output",
   ],
-  "replay": {
-    "reason": "breakpoint",
-    "threadId": 1,
-  },
+  "replay": null,
   "thread": 1,
 }
 `;
@@ -1774,12 +1772,10 @@ exports[`M4 Dart entry omitted scope cancels hold 1`] = `
 {
   "events": [
     "breakpoint/1",
+    "continued",
     "output",
   ],
-  "replay": {
-    "reason": "breakpoint",
-    "threadId": 1,
-  },
+  "replay": null,
   "thread": 1,
 }
 `;

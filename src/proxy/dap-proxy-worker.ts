@@ -1285,6 +1285,10 @@ export class DapProxyWorker {
         if (this.heldEntryStop) {
           this.supersedeHeldEntryStop();
         }
+        // A fresh stop owns the next resume, even if it just superseded an entry on this thread.
+        if (typeof body.threadId === 'number') {
+          this.forgetResumeDrop(body.threadId);
+        }
         // Adapters whose own entry stop is bookkeeping (the Dart SDK adapters pause each new
         // isolate to configure it and resume it themselves a millisecond later, issue #790):
         // hold it, and let the resume that follows cancel it — the session never sees that
@@ -1308,31 +1312,35 @@ export class DapProxyWorker {
         return this.forwardOrBackfillStop(body);
       },
       onContinued: (body) => {
-        // The adapter resuming the entry stop it reported a millisecond ago: neither reaches
-        // the session (issue #790). A held stop that named no thread cannot be matched, so any
-        // resume within its hold is taken as the adapter's.
         const scope = resumeScope(body);
         const held = this.heldEntryStop;
-        if (held && scope.covers(held.body.threadId)) {
-          clearTimeout(held.timer);
-          this.heldEntryStop = undefined;
-          this.logger!.info('[Worker] Dropping the adapter\'s own entry stop and its resume (policy suppressesAdapterEntryStop)');
-          return;
+        const cancelsEntry = held !== undefined && scope.covers(held.body.threadId);
+        if (cancelsEntry) {
+          this.dropHeldEntryStop('continued');
         }
-        // Only swallow a resume confined to the superseded entry thread.
+
+        // An all-thread resume retires every pending drop but is never a
+        // single isolate's delayed bookkeeping resume.
         const { singleThreadId } = scope;
-        if (singleThreadId !== undefined && this.pendingResumeDrops.has(singleThreadId)) {
-          clearTimeout(this.pendingResumeDrops.get(singleThreadId));
-          this.pendingResumeDrops.delete(singleThreadId);
-          this.logger!.info(`[Worker] Dropping the adapter's own resume of the superseded entry stop on thread ${singleThreadId}`);
-          return;
+        let resumesSupersededEntry = false;
+        if (singleThreadId === undefined) {
+          for (const id of this.pendingResumeDrops.keys()) {
+            this.forgetResumeDrop(id);
+          }
+        } else {
+          resumesSupersededEntry = this.forgetResumeDrop(singleThreadId);
         }
-        this.logger!.info('[Worker] DAP event: continued', body);
-        if (scope.covers(this.lastStop?.threadId)) {
+
+        // A resume can cover both an unpublished entry and the published stop.
+        const resumesPublishedStop = this.lastStop !== null && scope.covers(this.lastStop.threadId);
+        if (resumesPublishedStop) {
           this.lastStop = null;
         }
-        this.mirrorServer?.broadcastEvent('continued', body ?? {});
-        this.sendDapEvent('continued', body);
+        if (resumesPublishedStop || (!cancelsEntry && !resumesSupersededEntry)) {
+          this.logger!.info('[Worker] DAP event: continued', body);
+          this.mirrorServer?.broadcastEvent('continued', body ?? {});
+          this.sendDapEvent('continued', body);
+        }
       },
       onThread: (body) => {
         this.logger!.debug('[Worker] DAP event: thread', body);
@@ -1516,6 +1524,16 @@ export class DapProxyWorker {
     }
   }
 
+  private forgetResumeDrop(threadId: number): boolean {
+    const timer = this.pendingResumeDrops.get(threadId);
+    if (!timer) {
+      return false;
+    }
+    clearTimeout(timer);
+    this.pendingResumeDrops.delete(threadId);
+    return true;
+  }
+
   /** A later stop superseded the held entry stop; its thread's own resume is still due. */
   private supersedeHeldEntryStop(): void {
     const held = this.heldEntryStop;
@@ -1531,10 +1549,10 @@ export class DapProxyWorker {
       forget.unref?.();
       this.pendingResumeDrops.set(threadId, forget);
     }
-    this.logger!.info(`[Worker] A later stop supersedes the held entry stop${typeof threadId === 'number' ? ` (thread ${threadId}'s resume will be swallowed)` : ''}`);
+    this.logger!.info(`[Worker] A later stop supersedes the held entry stop${typeof threadId === 'number' ? ` (thread ${threadId})` : ''}`);
   }
 
-  /** Nothing to forward once the program is gone. */
+  /** Discard an unpublished entry and cancel its promotion timer. */
   private dropHeldEntryStop(why: string): void {
     const held = this.heldEntryStop;
     if (!held) {
