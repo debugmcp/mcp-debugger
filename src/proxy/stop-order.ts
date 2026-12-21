@@ -1,4 +1,4 @@
-// DAP defaults an omitted flag to all threads. Only two known, different IDs
+// A continued event defaults an omitted flag to all threads. Only two known, different IDs
 // can establish that an explicit single-thread resume excludes a stop.
 export function resumeScope(body: { threadId?: number; allThreadsContinued?: boolean } | undefined) {
   const singleThreadId = body?.allThreadsContinued === false && typeof body.threadId === 'number'
@@ -14,15 +14,23 @@ export function movement(command: string): boolean {
   return ['continue', 'next', 'stepIn', 'stepOut'].includes(command);
 }
 
+// Unlike continued events, moving replies need evidence before they can
+// supersede a sibling's stop. An explicit continue flag takes precedence.
+export function resumesAll(command: string, reported?: boolean, originAllStopped = false): boolean {
+  return reported === true || ((command !== 'continue' || reported === undefined) && originAllStopped);
+}
+
 // A later single-thread acknowledgement must not erase an earlier all-thread
 // boundary while a lookup is still holding stops back.
 export class StopOrder {
   private all = 0;
   private any = 0;
   private readonly threads = new Map<number, number>();
+  originAllStopped = false;
   readonly numbers = new WeakMap<object, number>();
 
-  resume(seq: number, threadId?: number, allThreadsContinued?: boolean): void {
+  resume(seq: number, threadId: number | undefined, allThreadsContinued: boolean): void {
+    if (!allThreadsContinued && threadId === undefined) return;
     const single = resumeScope({ threadId, allThreadsContinued }).singleThreadId;
     this.any = Math.max(this.any, seq);
     if (single === undefined) {

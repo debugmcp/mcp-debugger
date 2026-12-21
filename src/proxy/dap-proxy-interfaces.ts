@@ -62,6 +62,8 @@ export interface ProxyInitPayload {
 export interface DapCommandPayload extends QueuedDapCommand {
   cmd: 'dap';
   sessionId: string;
+  /** Snapshot of the origin at dispatch, before any intervening stopped event. */
+  originAllStopped?: boolean;
   /**
    * Per-request timeout override (ms) for the worker request tracker and the
    * DAP socket. Absent = layer defaults (30s). Issue #142.

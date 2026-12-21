@@ -1,7 +1,7 @@
 /**
  * ProxyManager - Handles spawning and communication with debug proxy processes
  */
-import { stopOrder } from './stop-order.js';
+import { movement, resumesAll, stopOrder } from './stop-order.js';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { v4 as uuidv4 } from 'uuid';
@@ -308,6 +308,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     reject: (error: Error) => void;
     command: string;
     threadId?: number;
+    originAllStopped: boolean;
     /** The session the request was sent for: the root's, or a child view's (issue #1081). */
     sessionId: string | null;
     /** Parent-side backstop timer; must be cleared wherever the entry settles (issue #420). */
@@ -815,7 +816,10 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     const forRoot = sessionId === this.sessionId;
     const barrier = forRoot ? this.adapter?.createLaunchBarrier?.(command, args) : undefined;
     const requestId = uuidv4();
+    const view = forRoot ? this : this.childViews.get(sessionId ?? '');
+    const originAllStopped = movement(command) && !!view && stopOrder(view).originAllStopped;
     const commandToSend = {
+      ...(originAllStopped && { originAllStopped }),
       cmd: 'dap',
       sessionId,
       requestId,
@@ -917,6 +921,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         resolve: resolve as (value: DebugProtocol.Response) => void,
         reject,
         command,
+        originAllStopped,
         threadId: (args as { threadId?: number } | undefined)?.threadId,
         sessionId,
         timer,
@@ -1601,8 +1606,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (message.type === 'dapEvent' && message.event === 'stopped') {
       const view = message.sessionId === this.sessionId ? this : this.childViews.get(message.sessionId);
       if (message.stopSeq === undefined) this.logger.warn('[ProxyManager] Unnumbered stop, using arrival order');
-      else if (view && message.body && typeof message.body === 'object') {
-        stopOrder(view).numbers.set(message.body, message.stopSeq);
+      if (view) {
+        const order = stopOrder(view);
+        const body = message.body as DebugProtocol.StoppedEvent['body'] | undefined;
+        order.originAllStopped = body?.allThreadsStopped === true;
+        if (body && typeof body === 'object' && message.stopSeq !== undefined) order.numbers.set(body, message.stopSeq);
       }
     }
 
@@ -1736,7 +1744,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         const target = pending.sessionId === this.sessionId ? this : this.childViews.get(pending.sessionId ?? '');
         if (target && message.writtenAfter !== undefined) {
           const all = (message.response as DebugProtocol.ContinueResponse | undefined)?.body?.allThreadsContinued;
-          stopOrder(target).resume(message.writtenAfter, pending.threadId, pending.command === 'continue' ? all : true);
+          stopOrder(target).resume(message.writtenAfter, pending.threadId, resumesAll(pending.command, all, pending.originAllStopped));
         }
         if (pending.command === 'threads' && target && target.getCurrentThreadId() == null) {
           const resp = (message.response || message.body) as DebugProtocol.ThreadsResponse | undefined;
@@ -1810,6 +1818,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         // remains a real adapter event — SessionManager records lastStop before
         // entering PAUSED — and is deduped when the normal dapEvent arrived.
         if (message.lastStop && !this.initializationStopSeen) {
+          stopOrder(this).originAllStopped = message.lastStop.allThreadsStopped === true;
           if (message.stopSeq !== undefined) stopOrder(this).numbers.set(message.lastStop, message.stopSeq);
           this.handleDapEvent({
             type: 'dapEvent',

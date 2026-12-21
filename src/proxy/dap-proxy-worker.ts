@@ -3,7 +3,7 @@
  * Uses the Adapter Policy pattern to eliminate language-specific hardcoding
  */
 
-import { movement, resumeScope, StopOrder } from './stop-order.js';
+import { movement, resumesAll, resumeScope, StopOrder } from './stop-order.js';
 import { ChildProcess } from 'child_process';
 import { launchConfigIsAttach } from './proxy-config.js';
 import { adapterSpawnCwd } from './adapter-cwd.js';
@@ -2422,7 +2422,7 @@ export class DapProxyWorker {
       if (payload.dapCommand === 'disconnect') {
         this.reportDetach(true);
       }
-      this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId));
+      this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId), payload.originAllStopped);
       this.sendDapResponse(payload.requestId, true, response);
 
       // Ensure initial stop after launch if needed
@@ -2489,7 +2489,7 @@ export class DapProxyWorker {
         if (payload.dapCommand === 'disconnect') {
           this.reportDetach(true);
         }
-        this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId));
+        this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId), payload.originAllStopped);
         this.sendDapResponse(payload.requestId, true, response);
 
         const initBehavior = this.adapterPolicy.getInitializationBehavior();
@@ -2946,7 +2946,7 @@ export class DapProxyWorker {
       const response = await this.dapClient.sendRequest<DebugProtocol.ContinueResponse>(
         'continue', args, PRE_DETACH_RESUME_TIMEOUT_MS, () => { writtenAfter ??= this.stopSeq; }
       );
-      this.noteResumeCommand('continue', args, response, writtenAfter);
+      this.noteResumeCommand('continue', args, response, writtenAfter, stop.allThreadsStopped);
       this.logger?.info(`[Worker] Pre-detach resume (${trigger}): continued thread ${stop.threadId} ahead of the disconnect (issue #763)`);
       this.sendStatusSafely('pre_detach_resume', { trigger, threadId: stop.threadId, resumed: true });
     } catch (error) {
@@ -3110,7 +3110,7 @@ export class DapProxyWorker {
       : client.sendRequest(payload.dapCommand, args);
   }
 
-  private noteResumeCommand(command: string, args: unknown, response: unknown, writtenAfter?: number): void {
+  private noteResumeCommand(command: string, args: unknown, response: unknown, writtenAfter?: number, originAllStopped?: boolean): void {
     // `restart` resumes too: the program re-runs from main; so do the live-update commands the
     // policy names (Flutter's hotReload reassembles; issue #876).
     const resumes = ['goto', 'restart', ...(this.adapterPolicy.liveUpdate?.resumeCommands ?? [])];
@@ -3118,12 +3118,12 @@ export class DapProxyWorker {
       return;
     }
     const threadId = (args as { threadId?: number } | undefined)?.threadId;
-    const allThreadsContinued =
-      ((response as DebugProtocol.ContinueResponse | undefined)?.body?.allThreadsContinued) ?? true;
+    const reported = (response as DebugProtocol.ContinueResponse | undefined)?.body?.allThreadsContinued;
+    const allThreadsContinued = movement(command) ? resumesAll(command, reported, originAllStopped) : reported ?? true;
     // A late answer after the tracker timed out has lost its boundary.
     if (movement(command) && writtenAfter === undefined && this.replaySeq > 0) return;
     if (writtenAfter !== undefined) {
-      this.order.resume(writtenAfter, threadId, command === 'continue' ? allThreadsContinued : true);
+      this.order.resume(writtenAfter, threadId, allThreadsContinued);
       if (!this.order.resumed(this.replaySeq, this.lastStop?.threadId)) return;
     }
     if (!this.lastStop) return;

@@ -656,6 +656,7 @@ export class ExecutionController {
       proxyManager
         .sendDapRequest(options.command, { threadId: options.threadId })
         .then(() => {
+          // TODO(#1362 row 4) Reconcile a late acknowledgement with a candidate already reported at grace expiry.
           if (this.resumedCurrentStop(session, proxyManager)) {
             if (!settled) session.inFlightStep = inFlightRecord;
             markRunning();
