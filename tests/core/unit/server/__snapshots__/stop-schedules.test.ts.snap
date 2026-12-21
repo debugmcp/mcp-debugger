@@ -450,7 +450,7 @@ exports[`A7 TODAY: wait settle selects B consistently 1`] = `
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: Java publication order 1`] = `
+exports[`B1 B3 C3 C4 TODAY: Java breakpoint prefetch answered first publication order 2`] = `
 {
   "events": [
     "entry/1",
@@ -470,7 +470,7 @@ exports[`B1 B3 C3 C4 TODAY: Java publication order 1`] = `
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: Java publication order 2`] = `
+exports[`B1 B3 C3 C4 TODAY: Java breakpoint prefetch answered first publication order 3`] = `
 {
   "frames": [
     {
@@ -492,9 +492,56 @@ exports[`B1 B3 C3 C4 TODAY: Java publication order 2`] = `
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: Java publication order 3`] = `
+exports[`B1 B3 C3 C4 TODAY: Java breakpoint prefetch answered first publication order 4`] = `
 {
   "threadId": 1,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: Java pause prefetch answered first publication order 2`] = `
+{
+  "events": [
+    "entry/1",
+    "pause/1",
+    "breakpoint/2",
+  ],
+  "mirror": [
+    "stopped",
+    "stopped",
+  ],
+  "replay": {
+    "reason": "breakpoint",
+    "threadId": 2,
+  },
+  "thread": 2,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: Java pause prefetch answered first publication order 3`] = `
+{
+  "frames": [
+    {
+      "column": 1,
+      "file": "app.mock",
+      "id": 320,
+      "line": 32,
+      "name": "A",
+    },
+  ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 2,
+    "timestamp": 0,
+  },
+  "reason": "breakpoint",
+  "success": true,
+  "threadId": 2,
+}
+`;
+
+exports[`B1 B3 C3 C4 TODAY: Java pause prefetch answered first publication order 4`] = `
+{
+  "threadId": 2,
 }
 `;
 

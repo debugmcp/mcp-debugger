@@ -268,26 +268,47 @@ it.each(['held B', 'reload'])('C2 TODAY: step without warning after %s', async m
 
 // Required: described in observation order. The same lastStop feeds the
 // mirror's getLastStop and the configured status replay.
-it.each(['control', 'missing id', 'Java', 'all threads'])('B1 B3 C3 C4 TODAY: %s publication order', async mode => {
+it.each([
+  ['control', undefined],
+  ['missing id', undefined],
+  ['Java pause prefetch answered first', 'pause'],
+  ['Java breakpoint prefetch answered first', 'breakpoint'],
+  ['all threads', undefined]
+] as const)('B1 B3 C3 C4 TODAY: %s publication order', async (mode, firstReply) => {
   await s.open();
-  if (mode === 'Java') policy({ name: 'java' });
+  const java = firstReply !== undefined;
+  if (java) policy({ name: 'java' });
   await s.launch();
   const mirror = { broadcastEvent: (name: string) => s.mirror.push(name), close: async () => {} };
   Object.assign(s.worker, { mirrorServer: mirror });
-  const first = mode !== 'control' && s.dap.hold('threads');
   if (mode === 'control') {
     await s.stop('breakpoint', 2);
     const seen = once(s.proxy, 'continued');
     s.dap.send(event('continued', { threadId: 2 }));
     await seen;
   } else {
-    const java = mode === 'Java';
+    // Java prefetches once per stop, even with explicit thread IDs.
+    // Claim both before writing so neither can be auto-answered by the
+    // adapter's data callback ahead of the test's promise continuation.
+    const pause = s.dap.hold('threads');
+    const breakpoint = java && s.dap.hold('threads');
+    const prefetch = java && vi.spyOn(s.client, 'sendRequest');
+    const decoded = gate();
+    if (java) s.client.once('stopped', () => s.client.once('stopped', decoded.release));
     const both = s.observe(2);
     s.dap.send(event('stopped', { reason: 'pause', threadId: java ? 1 : undefined, allThreadsStopped: true }),
       mode === 'missing id' ? event('continued', { threadId: 2 }) : stopped('breakpoint', 2));
-    const r = await first;
-    if (!r) throw Error('missing backfill');
-    s.dap.send(response(r, threads));
+    const replies = [response(await pause, threads)];
+    if (breakpoint && prefetch) {
+      // PR 3 may serialize prefetches. Check concurrency after both inputs
+      // reach the client so serialization produces a diff instead of waiting
+      // forever for a request blocked behind the held pause response.
+      await decoded.wait;
+      expect(prefetch.mock.calls.filter(([command]) => command === 'threads').length).toMatchInlineSnapshot('2');
+      replies.push(response(await breakpoint, threads));
+    }
+    if (firstReply === 'breakpoint') replies.reverse();
+    s.dap.send(...replies);
     await both;
   }
   expect({ events: s.events, mirror: s.mirror, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
