@@ -3,11 +3,12 @@
  * keyed by toolName), continue_execution, wait_for_stop, pause_execution,
  * list_threads.
  */
-import { isTerminalSessionState } from '@debugmcp/shared';
+import { isTerminalSessionState, SessionState } from '@debugmcp/shared';
+import { SessionNotFoundError } from '../../errors/debug-errors.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import type { DebugResult, StepResultData } from '../../session/session-manager-core.js';
 import { requireSessionId } from '../tool-validation.js';
-import { hoistProgramEnd, hoistStopLanding, hoistTreeFields } from './shared.js';
+import { emittableStopInfo, hoistProgramEnd, hoistStopLanding, hoistTreeFields } from './shared.js';
 import {
   failureResult,
   jsonResult,
@@ -107,9 +108,56 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
     if (!continueResult.success) {
       return failureResult(continueResult.error ?? 'Failed to continue execution', { state: continueResult.state });
     }
-    // state is usually "running", but honestly reports "paused" when a
-    // breakpoint fired before the continue acknowledgement resolved.
-    return jsonResult({ success: true, message: 'Continued execution', state: continueResult.state });
+    const acknowledged = (state: DebugResult['state']) =>
+      jsonResult({ success: true, message: 'Continued execution', state });
+    if (continueResult.state !== SessionState.PAUSED) {
+      return acknowledged(continueResult.state);
+    }
+
+    // A paused root is selected synchronously by waitForStop. Never start a
+    // wait for a future stop if another caller has already resumed it.
+    const readSession = () => {
+      const current = ctx.sessionManager.getSession(args.sessionId);
+      if (!current) throw new SessionNotFoundError(args.sessionId);
+      return current;
+    };
+    const session = readSession();
+    if (session.state !== SessionState.PAUSED) {
+      return acknowledged(session.state);
+    }
+    const stop = session.lastStop;
+    const resumed = 'Continued execution and paused again';
+    let response: Record<string, unknown> | undefined;
+    try {
+      const landing = await ctx.waitForStop(args.sessionId);
+      const data = landing.data;
+      if (landing.success && landing.state === SessionState.PAUSED && data?.lastStop) {
+        const sessionId = data.sessionId ?? args.sessionId;
+        const message = data.message?.match(/^Paused\b/)
+          ? resumed + data.message.slice('Paused'.length)
+          : data.message ? `${resumed}. ${data.message}` : resumed;
+        response = { success: true, state: landing.state, message, sessionId, lastStop: data.lastStop };
+        hoistTreeFields(response, data);
+        await hoistStopLanding(ctx, response, data, sessionId, 'continue_execution result');
+      }
+    } catch (error) {
+      ctx.logger.debug('Could not read the stop after continue', { error });
+    }
+    const current = readSession();
+    if (current.state !== SessionState.PAUSED) {
+      return acknowledged(current.state);
+    }
+    const replaced = current !== session || current.lastStop !== stop;
+    if (!replaced && response) return jsonResult(response);
+
+    // The resume succeeded even if inspection failed. Never attach the old
+    // stack or locals to a stop that arrived during that inspection.
+    return jsonResult({
+      success: true, state: current.state,
+      message: replaced ? `${resumed}. A newer stop arrived and wait_for_stop describes it.` : resumed,
+      sessionId: current.id,
+      lastStop: current.lastStop && emittableStopInfo(ctx, current.lastStop)
+    });
   } catch (error) {
     // Same contract as the step tools: typed session errors and other
     // expected Errors report as {success: false}; non-Errors escape.

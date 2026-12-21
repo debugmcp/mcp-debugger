@@ -1267,7 +1267,7 @@ export class DapProxyWorker {
         this.sendDapEvent('output', body);
       },
       onCapabilities: (body) => this.mergeAdapterCapabilities(body),
-      onStopped: async (body) => {
+      onStopped: (body) => {
         this.logger!.info(`[Worker] DAP event: stopped reason=${body.reason} threadId=${body.threadId} allThreadsStopped=${body.allThreadsStopped}`);
         // A stop that arrives while an entry stop is held supersedes it: the program moved on.
         if (this.heldEntryStop) {
@@ -1286,15 +1286,14 @@ export class DapProxyWorker {
           const timer = setTimeout(() => {
             this.heldEntryStop = undefined;
             this.logger!.info(`[Worker] Entry stop outlived the ${holdMs} ms hold: forwarding it as durable`);
-            void this.backfillThreadId(held).then(() => this.forwardStop(held));
+            void this.forwardOrBackfillStop(held);
           }, holdMs);
           timer.unref?.();
           this.heldEntryStop = { body: held, timer };
           this.logger!.info(`[Worker] Holding the adapter's entry stop for ${holdMs} ms (policy suppressesAdapterEntryStop)`);
           return;
         }
-        await this.backfillThreadId(body);
-        this.forwardStop(body);
+        return this.forwardOrBackfillStop(body);
       },
       onContinued: (body) => {
         // The adapter resuming the entry stop it reported a millisecond ago: neither reaches
@@ -1315,7 +1314,13 @@ export class DapProxyWorker {
           return;
         }
         this.logger!.info('[Worker] DAP event: continued', body);
-        this.lastStop = null;
+        // Only an explicit single-thread resume can exclude a known stopped thread.
+        const resumesOtherThread = body?.allThreadsContinued === false &&
+          typeof body.threadId === 'number' && typeof this.lastStop?.threadId === 'number' &&
+          body.threadId !== this.lastStop.threadId;
+        if (!resumesOtherThread) {
+          this.lastStop = null;
+        }
         this.mirrorServer?.broadcastEvent('continued', body ?? {});
         this.sendDapEvent('continued', body);
       },
@@ -1475,37 +1480,29 @@ export class DapProxyWorker {
     return { ...body, breakpoint: { ...bp, source: { path: file } } };
   }
 
-  /**
-   * Some adapters (Delve, the JDI bridge) omit `threadId` from stopped events or want fresh
-   * thread data: a `threads` request discovers a thread for the body, or pre-fetches for Java.
-   */
+  private async forwardOrBackfillStop(body: DebugProtocol.StoppedEvent['body']): Promise<void> {
+    // Yielding even to a resolved promise lets later events in this chunk overtake the stop.
+    if (typeof body.threadId !== 'number') {
+      await this.backfillThreadId(body);
+    }
+    this.forwardStop(body);
+  }
+
   private async backfillThreadId(body: DebugProtocol.StoppedEvent['body']): Promise<void> {
     if (!this.dapClient) {
       return;
     }
-    if (typeof body.threadId !== 'number') {
-      try {
-        const resp = await this.dapClient.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
-        this.logger!.info('[Worker] Auto-discovered threads after stopped event (no threadId)', resp);
-        const threads = resp.body?.threads;
-        if (Array.isArray(threads) && threads.length > 0 && typeof threads[0]?.id === 'number') {
-          body.threadId = threads[0].id;
-          this.logger!.info(`[Worker] Set missing threadId to ${body.threadId} from threads response`);
-        }
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.logger!.warn('[Worker] Failed to auto-discover threads:', msg);
+    try {
+      const resp = await this.dapClient.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
+      this.logger!.info('[Worker] Auto-discovered threads after stopped event (no threadId)', resp);
+      const threads = resp.body?.threads;
+      if (Array.isArray(threads) && threads.length > 0 && typeof threads[0]?.id === 'number') {
+        body.threadId = threads[0].id;
+        this.logger!.info(`[Worker] Set missing threadId to ${body.threadId} from threads response`);
       }
-    } else if (this.adapterPolicy?.name === 'java') {
-      // JDI bridge (Java adapter) benefits from a 'threads' request after stopped
-      // to ensure thread data is fresh before stackTrace requests.
-      try {
-        const resp = await this.dapClient.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
-        this.logger!.info('[Worker] Pre-fetched threads after stopped event', resp);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.logger!.warn('[Worker] Failed to pre-fetch threads:', msg);
-      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger!.warn('[Worker] Failed to auto-discover threads:', msg);
     }
   }
 

@@ -629,18 +629,107 @@ describe('execution tool handlers', () => {
       expect(payload).toEqual({ success: false, error: 'No current thread ID', state: 'running' });
     });
 
-    it('includes the observed state on success (can be "paused" when a breakpoint fired mid-continue)', async () => {
-      ctx.sessionManager.getSession.mockReturnValue({
-        run: {},
-        id: 'test-session',
-        sessionLifecycle: SessionLifecycleState.ACTIVE
-      });
+    function pausedContinue() {
+      const lastStop = { reason: 'breakpoint', threadId: 2, timestamp: 10 };
+      const session = { run: {}, id: 'test-session', sessionLifecycle: SessionLifecycleState.ACTIVE, state: 'paused', lastStop };
+      ctx.sessionManager.getSession.mockReturnValue(session);
       ctx.sessionManager.continue.mockResolvedValue({ success: true, state: 'paused' });
+      return session;
+    }
+
+    it('reports the recorded landing when paused at acknowledgement', async () => {
+      const { lastStop } = pausedContinue();
+      const location = { file: 'app.mock', line: 22 };
+      const snapshot = { locals: { n: 2 } };
+      ctx.sessionManager.waitForStop.mockResolvedValue({
+        success: true, state: 'paused', data: { lastStop, location, snapshot, message: 'Paused (breakpoint) at app.mock:22' }
+      });
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        success: true, state: 'paused', message: 'Continued execution and paused again (breakpoint) at app.mock:22',
+        sessionId: 'test-session', lastStop, location, snapshot
+      });
+    });
+
+    it.each(['running', 'stopped'])('answers %s without waiting if the pause ended before inspection', async state => {
+      const session = pausedContinue();
+      ctx.sessionManager.continue.mockImplementationOnce(async () => {
+        const acknowledgement = { success: true, state: session.state };
+        session.state = state;
+        return acknowledgement;
+      });
 
       const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
-      const payload = JSON.parse(result.content[0].text);
 
-      expect(payload).toEqual({ success: true, message: 'Continued execution', state: 'paused' });
+      expect(JSON.parse(result.content[0].text)).toEqual({ success: true, message: 'Continued execution', state });
+      expect(ctx.sessionManager.waitForStop).not.toHaveBeenCalled();
+    });
+
+    it.each(['running', 'stopped'])('reports %s if the session moves during the landing read', async state => {
+      const session = pausedContinue();
+      ctx.sessionManager.waitForStop.mockImplementation(async () => {
+        session.state = state;
+        if (state === 'stopped') throw new Error('adapter exited');
+        return { success: true, state: 'paused', data: { location: { file: 'old', line: 1 } } };
+      });
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual({ success: true, message: 'Continued execution', state });
+    });
+
+    it('discards the landing if a different stop replaces it during the read', async () => {
+      const session = pausedContinue();
+      ctx.sessionManager.waitForStop.mockImplementation(async () => {
+        const lastStop = session.lastStop;
+        session.lastStop = { ...lastStop, threadId: 3 };
+        return { success: true, state: 'paused', data: { lastStop, location: { file: 'old', line: 1 }, snapshot: { locals: { old: true } } } };
+      });
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        success: true, state: 'paused', sessionId: 'test-session', lastStop: session.lastStop,
+        message: 'Continued execution and paused again. A newer stop arrived and wait_for_stop describes it.'
+      });
+    });
+
+    it('reports a missing session if it disappears while reading the stop', async () => {
+      pausedContinue();
+      ctx.sessionManager.waitForStop.mockImplementation(async () => {
+        ctx.sessionManager.getSession.mockReturnValue(undefined);
+        throw new Error('session closed');
+      });
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual({ success: false, error: 'Session not found: test-session' });
+    });
+
+    it('keeps the recorded stop if inspection throws while still paused', async () => {
+      const { lastStop } = pausedContinue();
+      ctx.sessionManager.waitForStop.mockRejectedValue(new Error('inspection failed'));
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        success: true, state: 'paused', sessionId: 'test-session', lastStop,
+        message: 'Continued execution and paused again'
+      });
+    });
+
+    it('still names the resume if wait changes its paused wording', async () => {
+      const { lastStop } = pausedContinue();
+      ctx.sessionManager.waitForStop.mockResolvedValue({
+        success: true, state: 'paused', data: { lastStop, message: 'Breakpoint reached.' }
+      });
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text).message).toBe('Continued execution and paused again. Breakpoint reached.');
+    });
+
+    it('keeps the available stop and tree fields without a location', async () => {
+      const { lastStop } = pausedContinue();
+      const fields = { sessionId: 'test-session', lastStop, childrenReleased: 1, note: 'No frame', threadId: 2 };
+      ctx.sessionManager.waitForStop.mockResolvedValue({
+        success: true, state: 'paused', data: { ...fields, message: 'Paused (breakpoint). One child was released.' }
+      });
+      const result = await continueExecutionTool(ctx, { sessionId: 'test-session' }, 'continue_execution');
+      expect(JSON.parse(result.content[0].text)).toEqual({
+        success: true, state: 'paused', ...fields,
+        message: 'Continued execution and paused again (breakpoint). One child was released.'
+      });
     });
 
     it('still converts typed session errors into success:false results', async () => {
