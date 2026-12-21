@@ -1,6 +1,7 @@
 /**
  * ProxyManager - Handles spawning and communication with debug proxy processes
  */
+import { unexpectedExitReason } from './exit-reason.js';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { v4 as uuidv4 } from 'uuid';
@@ -1595,6 +1596,22 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       }
     }
 
+    // Reject before exit listeners start shutdown and cancel requests. Promise
+    // consumers resume after the synchronous exit handlers publish the state.
+    if (message.type === 'status' &&
+        (message.status === 'adapter_exited' || message.status === 'dap_connection_closed') &&
+        message.expected === false) {
+      const wholeTree = message.status === 'adapter_exited' && message.sessionId === this.sessionId;
+      for (const [requestId, pending] of this.pendingDapRequests) {
+        if (wholeTree || pending.sessionId === message.sessionId) {
+          this.handleDapResponse({
+            type: 'dapResponse', requestId, sessionId: pending.sessionId ?? message.sessionId,
+            success: false, error: unexpectedExitReason(message.code ?? null, message.signal)
+          });
+        }
+      }
+    }
+
     // The session tree (issue #1081): a message tagged with an adopted child's
     // id goes to its view, except responses handled by the shared request
     // map after the tag check above. An unknown event tag is rejected before the root's
@@ -1924,7 +1941,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     this.pendingDapRequests.forEach(pending => {
       if (pending.timer) clearTimeout(pending.timer);
       pending.detach?.();
-      pending.reject(new Error('Proxy exited'));
+      pending.reject(new Error(code || signal ? unexpectedExitReason(code, signal, true) : 'Proxy exited'));
     });
     this.pendingDapRequests.clear();
 

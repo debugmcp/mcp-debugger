@@ -16,7 +16,8 @@ import {
   FunctionBreakpoint,
   AdapterPolicy,
   getPolicyForLanguage,
-  isSettledSessionState
+  isSettledSessionState,
+  isTerminalSessionState
 } from '@debugmcp/shared';
 import type { AttachFootprint, AttachLocality, ExceptionBreakMode, ProgramEndExplanation, SessionStopInfo } from '@debugmcp/shared';
 import { SessionNotFoundError } from '../errors/debug-errors.js';
@@ -573,7 +574,7 @@ export class SessionStore {
         : {}),
       exitCode: s.exitCode,
       // What the adapter read into the program's end (issue #877), once it has ended.
-      ...(s.programEndExplanation && s.state === SessionState.STOPPED ? { programEnd: s.programEndExplanation } : {}),
+      ...(s.programEndExplanation && isTerminalSessionState(s.state) ? { programEnd: s.programEndExplanation } : {}),
       ...(s.state === SessionState.ERROR && s.failureDiagnostics
         ? { diagnostics: s.failureDiagnostics }
         : {}),

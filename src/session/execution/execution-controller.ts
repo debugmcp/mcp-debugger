@@ -262,7 +262,7 @@ export class ExecutionController {
     );
 
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, operation);
+      throw new ProxyNotRunningError(sessionId, operation, session.programEndExplanation?.note);
     }
     if (session.state !== SessionState.PAUSED) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] Not paused. State: ${session.state}`);
@@ -299,7 +299,7 @@ export class ExecutionController {
       throw new SessionTerminatedError(sessionId);
     }
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, operation);
+      throw new ProxyNotRunningError(sessionId, operation, session.programEndExplanation?.note);
     }
     if (session.state !== SessionState.PAUSED) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No longer paused after the origin read. State: ${session.state}`);
@@ -569,7 +569,13 @@ export class ExecutionController {
 
       const onTerminated = () => settleEnded(options.terminatedMessage);
       const onExited = () => settleEnded(options.exitedMessage);
-      const onExit = () => settleEnded(options.exitedMessage);
+      const onExit = () => {
+        if (session.programEndExplanation?.note && session.lastProxyExit?.expected !== true) {
+          settle({ success: false, state: session.state, error: session.programEndExplanation.note });
+          return;
+        }
+        settleEnded(options.exitedMessage);
+      };
 
       const timeout = setTimeout(() => {
         // Rule 1: the stop already arrived, so onStopped owns the settle and
@@ -1221,7 +1227,8 @@ export class ExecutionController {
       };
     }
     if (state === SessionState.ERROR) {
-      const detail = target.lastProxyError ? `: ${target.lastProxyError}` : '';
+      const reason = target.lastProxyError ?? target.programEndExplanation?.note;
+      const detail = reason ? `: ${reason}` : '';
       const which = target === session ? 'The debug session' : `Child session ${target.id}`;
       return {
         success: true,

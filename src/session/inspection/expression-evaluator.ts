@@ -134,7 +134,7 @@ export class ExpressionEvaluator {
     // Validate session state
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
       this.ctx.logger.warn(`[SM evaluateExpression ${sessionId}] No active proxy or proxy not running`);
-      return { success: false, error: 'No active debug session' };
+      return { success: false, error: session.programEndExplanation?.note ?? 'No active debug session' };
     }
 
     if (session.state !== SessionState.PAUSED) {

@@ -1,3 +1,4 @@
+import { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { JsStepper } from '../../../../src/proxy/js-stepper.js';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -1118,4 +1119,85 @@ it('delivers unrelated and lookup responses without advancing the stop timer', a
   await discovered;
   expect(s.events).toEqual(['entry/1', 'pause/2']);
   await answer;
+});
+
+it.each(['paused', 'running'])('adapter loss while %s', async state => {
+  await s.open();
+  s.adapterProcess = new ChildProcess();
+  await s.launch();
+  if (state === 'running') await s.call('continue_execution');
+  expect(s.manager.getSession(s.id)?.state).toBe(state);
+  const waiting = state === 'running' && s.call('wait_for_stop');
+  const exited = once(s.proxy, 'exit');
+  s.adapterProcess.emit('exit', 17, null);
+  await exited;
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  expect(await (waiting || s.call('wait_for_stop'))).toMatch(/adapter exited unexpectedly.*17/i);
+});
+
+it('adapter loss on socket close settles the pending read before any follow-up', async () => {
+  await s.open();
+  await s.launch();
+  const held = s.dap.hold('stackTrace');
+  const pending = s.call('get_stack_trace');
+  await held;
+  void s.dap.close();
+  const reason = /adapter connection closed unexpectedly/i;
+  expect(await pending).toMatch(reason);
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  expect(JSON.parse(await s.call('list_debug_sessions')).sessions).toMatchObject([
+    { state: 'error', endNote: expect.stringMatching(reason) }
+  ]);
+  for (const name of ['wait_for_stop', 'step_over', 'evaluate_expression', 'get_stack_trace']) {
+    expect(await s.call(name, name === 'evaluate_expression' ? { expression: 'x' } : {})).toMatch(reason);
+  }
+});
+
+it('adapter loss on a reset keeps the close reason when error precedes close', async () => {
+  await s.open();
+  await s.launch();
+  const held = s.dap.hold('stackTrace');
+  const pending = s.call('get_stack_trace');
+  await held;
+  const { socket } = s.client as unknown as { socket: import('node:net').Socket };
+  socket.destroy(new Error('read ECONNRESET'));
+  expect(await pending).toMatch(/adapter connection closed unexpectedly/i);
+  expect(await s.call('wait_for_stop')).toMatch(/adapter connection closed unexpectedly/i);
+});
+
+it('adapter loss during a step reports the signal', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('next');
+  const pending = s.call('step_over');
+  await sent;
+  s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, signal: 'SIGKILL' });
+  expect(await pending).toMatch(/adapter exited unexpectedly.*SIGKILL/i);
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+});
+
+it('adapter loss through worker crash', async () => {
+  await s.open();
+  await s.launch();
+  s.ipc.emit('exit', null, 'SIGKILL');
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  expect(await s.call('wait_for_stop')).toMatch(/proxy exited unexpectedly.*SIGKILL/i);
+});
+
+it('adapter loss on a child socket leaves its root paused', async () => {
+  await s.open();
+  policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  await s.launch();
+  const adopted = once(s.manager, 'child-session-adopted');
+  const child = s.dap.reportChild();
+  const [id] = await adopted;
+  await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('paused'));
+  const held = child.hold('stackTrace');
+  const pending = s.call('get_stack_trace', { sessionId: id });
+  await held;
+  await child.close();
+  expect(await pending).toMatch(/adapter connection closed unexpectedly/i);
+  await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('error'));
+  expect(s.manager.getSession(s.id)?.state).toBe('paused');
+  expect(await s.call('wait_for_stop', { sessionId: id })).toMatch(/adapter connection closed unexpectedly/i);
 });

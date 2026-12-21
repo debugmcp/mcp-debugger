@@ -827,7 +827,8 @@ export class ChildConnections extends EventEmitter {
         .then(() => settled)
         .then(held(() => this.sendEvent(sessionId, 'terminated', body)));
     });
-    client.on('error', (error: unknown) => {
+    client.on('error', (error: unknown, socketDestroyed?: boolean) => {
+      if (socketDestroyed) return; // The ordered close below owns this ending.
       const message: ErrorMessage = {
         type: 'error',
         sessionId,

@@ -561,7 +561,10 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         // Only emit error events after successful connection
         // During connection, just reject the promise
         if (connected) {
-          this.emit('error', err);
+          // A destroyed socket will also emit close. Let the worker order that
+          // terminal signal without losing the original error for other listeners.
+          if (socket.destroyed) this.emit('error', err, true);
+          else this.emit('error', err);
         } else if (!connectionRejected) {
           connectionRejected = true;
           reject(err);

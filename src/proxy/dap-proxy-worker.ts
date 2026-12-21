@@ -259,6 +259,7 @@ export class DapProxyWorker {
   private terminalDapEventForwarded: boolean = false;
   /** True once any terminal signal has been queued (exit, terminated, closure): the program is over (#746). */
   private terminalSignalArrived: boolean = false;
+  private unexpectedLoss?: Promise<void>;
   // Adapter-exit exitCode synthesis (issue #258): armed by policies whose
   // adapter process exit status IS the debuggee's (rdbg -c). The exit is
   // recorded synchronously so the terminated slot can synthesize a DAP
@@ -1406,12 +1407,15 @@ export class DapProxyWorker {
           this.shutdownUnlessChildrenLive();
         });
       },
-      onError: (err) => {
+      onError: (err, socketDestroyed) => {
         this.logger!.error('[Worker] DAP client error:', err);
         if (this.inDirectConnectHandshake()) {
           this.reportDirectConnectDrop(err);
           return;
         }
+        // On a reset the synchronous error would tear down the parent
+        // listeners before the close status can settle pending requests.
+        if (socketDestroyed && this.state === ProxyState.CONNECTED) return;
         this.sendError(`DAP client error: ${err.message}`);
       },
       onClose: () => {
@@ -1434,6 +1438,10 @@ export class DapProxyWorker {
           // socket 2 ms later with its process still alive, so this — not
           // adapter_exited — is the message that can carry the line.
           this.sendStatus('dap_connection_closed', {
+            // Process exit can arrive during the drain. The parent consumes only the first status.
+            ...(!this.isTerminationExpected() && this.adapterExitCode !== undefined
+              ? { code: this.adapterExitCode, signal: this.adapterProcess?.signalCode }
+              : {}),
             expected: this.isTerminationExpected(),
             ...this.adapterStderrTailExtra()
           });
@@ -3207,6 +3215,12 @@ export class DapProxyWorker {
       } : {}),
       ...(success ? {} : { error })
     };
+    // Socket cleanup rejects requests synchronously after close. Keep their
+    // failures behind the ordered terminal status, including the stdio drain.
+    if (!success && sessionId === this.currentSessionId && this.unexpectedLoss) {
+      void this.unexpectedLoss.then(() => this.dependencies.messageSender.send(message));
+      return;
+    }
     this.dependencies.messageSender.send(message);
   }
 
@@ -3597,6 +3611,9 @@ export class DapProxyWorker {
       .catch((err) => {
         this.logger?.error(`[Worker] Terminal signal '${label}' failed:`, err);
       });
+    if ((label === 'adapter_exited' || label === 'dap_connection_closed') && !this.isTerminationExpected()) {
+      this.unexpectedLoss ??= tail;
+    }
     this.terminalSignalQueue = tail;
     return tail;
   }

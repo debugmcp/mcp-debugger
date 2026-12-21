@@ -31,6 +31,7 @@ import { isSnapshotEnabled } from '../utils/snapshot-mode.js';
 import { getVariableAccessMode, type VariableAccessMode } from '../utils/variable-access.js';
 import type { FrameSummary } from './inspection/frame-anchor-resolver.js';
 import { ValidationResultCache } from '../utils/language-availability.js';
+import { unexpectedExitReason } from '../proxy/exit-reason.js';
 import { SessionStore, ManagedSession, borrowsProgram } from './session-store.js';
 import type { UnhitBreakpointSummary } from './breakpoints/launch-warnings.js';
 import type { ChildReleaseCause, ToolchainValidationState } from './session-store.js';
@@ -3169,6 +3170,11 @@ export abstract class SessionManagerCore extends EventEmitter {
       const stderrLine = lastAdapterStderrLine(proxyManager.getAdapterStderrTail?.());
       session.lastProxyExit = { code, signal, expected, ...(stderrLine ? { stderrLine } : {}) };
       const stateBeforeExit = session.state;
+      // Publish the cause before state listeners (including wait_for_stop) wake.
+      if (!isTerminalSessionState(stateBeforeExit) &&
+          (expected === false || (expected === undefined && (code || signal)))) {
+        session.programEndExplanation = { note: unexpectedExitReason(code, signal, expected === undefined) };
+      }
       const exitFacts = { exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
       if (!isTerminalSessionState(session.state)) {
         if (expected === true) {
