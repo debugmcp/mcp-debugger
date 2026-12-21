@@ -43,16 +43,22 @@ it('accepts a copied bootstrap with fractional milliseconds lost and checks fres
 // State is a separate observation. SessionManagerCore ignores continued
 // while paused as stale, so paused alone says nothing about delivery order.
 it.each([
-  { label: 'stop, continue, output', tail: [event('continued', { threadId: 2 }), event('output', { output: 'after' })] },
-  { label: 'stop, output', tail: [event('output', { output: 'after' })] },
-  { label: 'stop, other thread continues', tail: [event('continued', { threadId: 1, allThreadsContinued: false })] },
-  { label: 'two stops', tail: [stopped('step', 1)] }
-])('TODAY: same-write root event order, replay slot and state for $label', async ({ tail }) => {
+  { label: 'stop, continue, output', expected: ['continued', 'output'], clearsReplay: true,
+    tail: [event('continued', { threadId: 2 }), event('output', { output: 'after' })] },
+  { label: 'stop, output', expected: ['output'], tail: [event('output', { output: 'after' })] },
+  { label: 'stop, other thread continues', expected: ['continued'],
+    tail: [event('continued', { threadId: 1, allThreadsContinued: false })] },
+  { label: 'two stops', expected: ['step/1'], tail: [stopped('step', 1)], secondStop: true }
+])('same-write root event order, replay slot and state for $label', async ({ tail, expected, clearsReplay, secondStop }) => {
   await s.open();
   await s.launch();
   const all = s.observe(1 + tail.length);
   s.dap.send(stopped('breakpoint', 2), ...tail);
   await all;
+  const last = secondStop ? { reason: 'step', threadId: 1 } : { reason: 'breakpoint', threadId: 2 };
+  expect(s.events.slice(1)).toEqual(['breakpoint/2', ...expected]);
+  expect(s.proxy.getCurrentThreadId()).toBe(last.threadId);
+  expect(s.lastStop).toEqual(clearsReplay ? null : last);
   expect({
     events: s.events.slice(1), state: s.manager.getSession(s.id)?.state,
     anchor: s.proxy.getCurrentThreadId(), replay: s.lastStop
@@ -268,16 +274,12 @@ it.each(['held B', 'reload'])('C2 TODAY: step without warning after %s', async m
 
 // Required: described in observation order. The same lastStop feeds the
 // mirror's getLastStop and the configured status replay.
-it.each([
-  ['control', undefined],
-  ['missing id', undefined],
-  ['Java pause prefetch answered first', 'pause'],
-  ['Java breakpoint prefetch answered first', 'breakpoint'],
-  ['all threads', undefined]
-] as const)('B1 B3 C3 C4 TODAY: %s publication order', async (mode, firstReply) => {
+it.each(['control', 'missing id', 'all threads'])('B1 B3 C3 C4 TODAY: %s publication order', publicationOrder);
+it('B1 B3 C3 C4 Java publication order', () => publicationOrder('Java'));
+
+async function publicationOrder(mode: string) {
   await s.open();
-  const java = firstReply !== undefined;
-  if (java) policy({ name: 'java' });
+  if (mode === 'Java') policy({ name: 'java' });
   await s.launch();
   const mirror = { broadcastEvent: (name: string) => s.mirror.push(name), close: async () => {} };
   Object.assign(s.worker, { mirrorServer: mirror });
@@ -286,29 +288,21 @@ it.each([
     const seen = once(s.proxy, 'continued');
     s.dap.send(event('continued', { threadId: 2 }));
     await seen;
-  } else {
-    // Java prefetches once per stop, even with explicit thread IDs.
-    // Claim both before writing so neither can be auto-answered by the
-    // adapter's data callback ahead of the test's promise continuation.
-    const pause = s.dap.hold('threads');
-    const breakpoint = java && s.dap.hold('threads');
-    const prefetch = java && vi.spyOn(s.client, 'sendRequest');
-    const decoded = gate();
-    if (java) s.client.once('stopped', () => s.client.once('stopped', decoded.release));
+  } else if (mode === 'Java') {
+    const send = vi.spyOn(s.client, 'sendRequest');
     const both = s.observe(2);
-    s.dap.send(event('stopped', { reason: 'pause', threadId: java ? 1 : undefined, allThreadsStopped: true }),
+    s.dap.send(event('stopped', { reason: 'pause', threadId: 1, allThreadsStopped: true }), stopped('breakpoint', 2));
+    await both;
+    expect(send.mock.calls.map(([command]) => command)).not.toContain('threads');
+    expect(s.events.slice(1)).toEqual(['pause/1', 'breakpoint/2']);
+    expect(s.lastStop).toEqual({ reason: 'breakpoint', threadId: 2 });
+    expect(s.proxy.getCurrentThreadId()).toBe(2);
+  } else {
+    const pause = s.dap.hold('threads');
+    const both = s.observe(2);
+    s.dap.send(event('stopped', { reason: 'pause', allThreadsStopped: true }),
       mode === 'missing id' ? event('continued', { threadId: 2 }) : stopped('breakpoint', 2));
-    const replies = [response(await pause, threads)];
-    if (breakpoint && prefetch) {
-      // PR 3 may serialize prefetches. Check concurrency after both inputs
-      // reach the client so serialization produces a diff instead of waiting
-      // forever for a request blocked behind the held pause response.
-      await decoded.wait;
-      expect(prefetch.mock.calls.filter(([command]) => command === 'threads').length).toMatchInlineSnapshot('2');
-      replies.push(response(await breakpoint, threads));
-    }
-    if (firstReply === 'breakpoint') replies.reverse();
-    s.dap.send(...replies);
+    s.dap.send(response(await pause, threads));
     await both;
   }
   expect({ events: s.events, mirror: s.mirror, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
@@ -320,7 +314,7 @@ it.each([
   await answer;
   Object.assign(s.worker, { mirrorServer: undefined });
   expect(request.arguments).toMatchSnapshot();
-});
+}
 
 function gate() {
   let release!: () => void;
@@ -485,9 +479,21 @@ it('B5 TODAY: ordered early stop still has a duplicate replay', async () => {
   expect({ statuses, events: s.events }).toMatchSnapshot();
 });
 
-// Required: changed for omitted allThreadsContinued. Supersession's
-// genuine all-thread resume cannot be identified by thread id alone.
-it.each(['omitted', 'superseded', 'matched'])('M4 TODAY: Dart entry %s', async mode => {
+it('M4 Dart sibling resumes leave held entries and pending drops on their own threads', async () => {
+  await s.open();
+  policy({ suppressesAdapterEntryStop: true });
+  s.dap.initial = 'breakpoint';
+  await s.launch();
+  const seen = once(s.proxy, 'output');
+  const resume = (threadId: number) => event('continued', { threadId, allThreadsContinued: false });
+  s.dap.send(stopped('entry', 1), resume(2), stopped('step', 2), resume(3), resume(1),
+    event('output', { output: 'barrier' }));
+  await seen;
+  expect(s.events.slice(1)).toEqual(['continued', 'step/2', 'continued', 'output']);
+  expect(s.lastStop).toEqual({ reason: 'step', threadId: 2 });
+});
+
+it.each(['omitted', 'superseded', 'matched'])('M4 Dart entry %s', async mode => {
   await s.open();
   policy({ suppressesAdapterEntryStop: true });
   s.dap.initial = 'breakpoint';
@@ -498,13 +504,15 @@ it.each(['omitted', 'superseded', 'matched'])('M4 TODAY: Dart entry %s', async m
     event('continued', mode === 'omitted' ? { threadId: 2 } : { threadId: 1, allThreadsContinued: mode === 'superseded' }),
     event('output', { output: 'barrier' }));
   await seen;
-  // PR 3 may move the private promotion timer. Flush queued IPC too,
-  // even if the entry was discarded and no stopped event was emitted.
   await vi.advanceTimersByTimeAsync((s.worker.constructor as unknown as { ENTRY_STOP_HOLD_MS: number }).ENTRY_STOP_HOLD_MS);
-  // PR 3 receipt ordering: replace this one-turn drain with a queue barrier
-  // if promotion gains another hop before parent delivery.
+  // Drain queued IPC after the hold expires.
   await new Promise<void>(resolve => setImmediate(resolve));
   vi.useRealTimers();
+  if (mode === 'superseded') {
+    expect(s.events.slice(1)).toEqual(['step/2', 'output']);
+    expect(s.lastStop).toEqual({ reason: 'step', threadId: 2 });
+    expect(s.proxy.getCurrentThreadId()).toBe(2);
+  }
   expect({ events: s.events, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();
   expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
 });

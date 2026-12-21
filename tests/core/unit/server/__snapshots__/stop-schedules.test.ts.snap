@@ -450,55 +450,7 @@ exports[`A7 TODAY: wait settle selects B consistently 1`] = `
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: Java breakpoint prefetch answered first publication order 2`] = `
-{
-  "events": [
-    "entry/1",
-    "breakpoint/2",
-    "pause/1",
-  ],
-  "mirror": [
-    "stopped",
-    "stopped",
-  ],
-  "replay": {
-    "allThreadsStopped": true,
-    "reason": "pause",
-    "threadId": 1,
-  },
-  "thread": 1,
-}
-`;
-
-exports[`B1 B3 C3 C4 TODAY: Java breakpoint prefetch answered first publication order 3`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 310,
-      "line": 31,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "pause",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "pause",
-  "success": true,
-  "threadId": 1,
-}
-`;
-
-exports[`B1 B3 C3 C4 TODAY: Java breakpoint prefetch answered first publication order 4`] = `
-{
-  "threadId": 1,
-}
-`;
-
-exports[`B1 B3 C3 C4 TODAY: Java pause prefetch answered first publication order 2`] = `
+exports[`B1 B3 C3 C4 Java publication order 1`] = `
 {
   "events": [
     "entry/1",
@@ -517,7 +469,7 @@ exports[`B1 B3 C3 C4 TODAY: Java pause prefetch answered first publication order
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: Java pause prefetch answered first publication order 3`] = `
+exports[`B1 B3 C3 C4 Java publication order 2`] = `
 {
   "frames": [
     {
@@ -539,7 +491,7 @@ exports[`B1 B3 C3 C4 TODAY: Java pause prefetch answered first publication order
 }
 `;
 
-exports[`B1 B3 C3 C4 TODAY: Java pause prefetch answered first publication order 4`] = `
+exports[`B1 B3 C3 C4 Java publication order 3`] = `
 {
   "threadId": 2,
 }
@@ -1782,7 +1734,7 @@ exports[`M3 TODAY: wait after prepare then reselect 4`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry matched 1`] = `
+exports[`M4 Dart entry matched 1`] = `
 {
   "events": [
     "breakpoint/1",
@@ -1796,7 +1748,7 @@ exports[`M4 TODAY: Dart entry matched 1`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry matched 2`] = `
+exports[`M4 Dart entry matched 2`] = `
 {
   "frames": [
     {
@@ -1818,7 +1770,7 @@ exports[`M4 TODAY: Dart entry matched 2`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry omitted 1`] = `
+exports[`M4 Dart entry omitted 1`] = `
 {
   "events": [
     "breakpoint/1",
@@ -1834,7 +1786,7 @@ exports[`M4 TODAY: Dart entry omitted 1`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry omitted 2`] = `
+exports[`M4 Dart entry omitted 2`] = `
 {
   "frames": [
     {
@@ -1856,12 +1808,12 @@ exports[`M4 TODAY: Dart entry omitted 2`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry superseded 1`] = `
+exports[`M4 Dart entry superseded 1`] = `
 {
   "events": [
     "breakpoint/1",
-    "output",
     "step/2",
+    "output",
   ],
   "replay": {
     "reason": "step",
@@ -1871,7 +1823,7 @@ exports[`M4 TODAY: Dart entry superseded 1`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry superseded 2`] = `
+exports[`M4 Dart entry superseded 2`] = `
 {
   "frames": [
     {
@@ -2147,155 +2099,6 @@ exports[`TODAY: restart_debugging mixes A and B across a stack read 1`] = `
 }
 `;
 
-exports[`TODAY: same-write root event order, replay slot and state for 'stop, continue, output' 1`] = `
-{
-  "anchor": 2,
-  "events": [
-    "continued",
-    "output",
-    "breakpoint/2",
-  ],
-  "replay": {
-    "reason": "breakpoint",
-    "threadId": 2,
-  },
-  "state": "paused",
-}
-`;
-
-exports[`TODAY: same-write root event order, replay slot and state for 'stop, continue, output' 2`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 220,
-      "line": 22,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "breakpoint",
-    "threadId": 2,
-    "timestamp": 0,
-  },
-  "reason": "breakpoint",
-  "success": true,
-  "threadId": 2,
-}
-`;
-
-exports[`TODAY: same-write root event order, replay slot and state for 'stop, other thread continues' 1`] = `
-{
-  "anchor": 2,
-  "events": [
-    "continued",
-    "breakpoint/2",
-  ],
-  "replay": {
-    "reason": "breakpoint",
-    "threadId": 2,
-  },
-  "state": "paused",
-}
-`;
-
-exports[`TODAY: same-write root event order, replay slot and state for 'stop, other thread continues' 2`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 220,
-      "line": 22,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "breakpoint",
-    "threadId": 2,
-    "timestamp": 0,
-  },
-  "reason": "breakpoint",
-  "success": true,
-  "threadId": 2,
-}
-`;
-
-exports[`TODAY: same-write root event order, replay slot and state for 'stop, output' 1`] = `
-{
-  "anchor": 2,
-  "events": [
-    "output",
-    "breakpoint/2",
-  ],
-  "replay": {
-    "reason": "breakpoint",
-    "threadId": 2,
-  },
-  "state": "paused",
-}
-`;
-
-exports[`TODAY: same-write root event order, replay slot and state for 'stop, output' 2`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 220,
-      "line": 22,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "breakpoint",
-    "threadId": 2,
-    "timestamp": 0,
-  },
-  "reason": "breakpoint",
-  "success": true,
-  "threadId": 2,
-}
-`;
-
-exports[`TODAY: same-write root event order, replay slot and state for 'two stops' 1`] = `
-{
-  "anchor": 1,
-  "events": [
-    "breakpoint/2",
-    "step/1",
-  ],
-  "replay": {
-    "reason": "step",
-    "threadId": 1,
-  },
-  "state": "paused",
-}
-`;
-
-exports[`TODAY: same-write root event order, replay slot and state for 'two stops' 2`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 310,
-      "line": 31,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "step",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "step",
-  "success": true,
-  "threadId": 1,
-}
-`;
-
 exports[`TODAY: start_debugging mixes A and B across a stack read 1`] = `
 {
   "frames": [
@@ -2457,3 +2260,149 @@ exports[`ordinary entry, breakpoint, two threads, step diff and end 7`] = `"{"su
 exports[`ordinary entry, breakpoint, two threads, step diff and end 8`] = `"{"success":true,"state":"stopped","message":"The program ran to completion (exit code 0).","sessionId":"session-0","exitCode":0}"`;
 
 exports[`ordinary restart 1`] = `"{"success":true,"state":"paused","message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","data":{"message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","hotRestart":true,"breakpointsReapplied":0,"reason":"breakpoint","location":{"file":"app.mock","line":21,"column":1}},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":21}],"locals":{"who":"A","origin":"stop 2 ref 211"}},"location":{"file":"app.mock","line":21,"column":1}}"`;
+
+exports[`same-write root event order, replay slot and state for 'stop, continue, output' 1`] = `
+{
+  "anchor": 2,
+  "events": [
+    "breakpoint/2",
+    "continued",
+    "output",
+  ],
+  "replay": null,
+  "state": "paused",
+}
+`;
+
+exports[`same-write root event order, replay slot and state for 'stop, continue, output' 2`] = `
+{
+  "frames": [
+    {
+      "column": 1,
+      "file": "app.mock",
+      "id": 220,
+      "line": 22,
+      "name": "A",
+    },
+  ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 2,
+    "timestamp": 0,
+  },
+  "reason": "breakpoint",
+  "success": true,
+  "threadId": 2,
+}
+`;
+
+exports[`same-write root event order, replay slot and state for 'stop, other thread continues' 1`] = `
+{
+  "anchor": 2,
+  "events": [
+    "breakpoint/2",
+    "continued",
+  ],
+  "replay": {
+    "reason": "breakpoint",
+    "threadId": 2,
+  },
+  "state": "paused",
+}
+`;
+
+exports[`same-write root event order, replay slot and state for 'stop, other thread continues' 2`] = `
+{
+  "frames": [
+    {
+      "column": 1,
+      "file": "app.mock",
+      "id": 220,
+      "line": 22,
+      "name": "A",
+    },
+  ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 2,
+    "timestamp": 0,
+  },
+  "reason": "breakpoint",
+  "success": true,
+  "threadId": 2,
+}
+`;
+
+exports[`same-write root event order, replay slot and state for 'stop, output' 1`] = `
+{
+  "anchor": 2,
+  "events": [
+    "breakpoint/2",
+    "output",
+  ],
+  "replay": {
+    "reason": "breakpoint",
+    "threadId": 2,
+  },
+  "state": "paused",
+}
+`;
+
+exports[`same-write root event order, replay slot and state for 'stop, output' 2`] = `
+{
+  "frames": [
+    {
+      "column": 1,
+      "file": "app.mock",
+      "id": 220,
+      "line": 22,
+      "name": "A",
+    },
+  ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 2,
+    "timestamp": 0,
+  },
+  "reason": "breakpoint",
+  "success": true,
+  "threadId": 2,
+}
+`;
+
+exports[`same-write root event order, replay slot and state for 'two stops' 1`] = `
+{
+  "anchor": 1,
+  "events": [
+    "breakpoint/2",
+    "step/1",
+  ],
+  "replay": {
+    "reason": "step",
+    "threadId": 1,
+  },
+  "state": "paused",
+}
+`;
+
+exports[`same-write root event order, replay slot and state for 'two stops' 2`] = `
+{
+  "frames": [
+    {
+      "column": 1,
+      "file": "app.mock",
+      "id": 310,
+      "line": 31,
+      "name": "A",
+    },
+  ],
+  "lastStop": {
+    "reason": "step",
+    "threadId": 1,
+    "timestamp": 0,
+  },
+  "reason": "step",
+  "success": true,
+  "threadId": 1,
+}
+`;
