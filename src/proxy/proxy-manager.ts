@@ -1569,7 +1569,14 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // with the backstop's timer not yet run, is dropped as a later one is.
     if (message.type === 'dapResponse') {
       const requestId = (message as ProxyDapResponseMessage).requestId;
-      const held = this.pendingDapRequests.get(requestId)?.held;
+      const pending = this.pendingDapRequests.get(requestId);
+      if (pending && message.sessionId !== pending.sessionId) {
+        this.logger.debug(
+          `[ProxyManager] Ignoring mistagged response for request ${requestId}: expected ${pending.sessionId}, got ${message.sessionId}`
+        );
+        return;
+      }
+      const held = pending?.held;
       if (held && !held()) {
         this.logger.debug(`[ProxyManager] Dropping response for request ${requestId}: its deadline abandoned it`);
         return;
@@ -1588,8 +1595,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
 
     // The session tree (issue #1081): a message tagged with an adopted child's
-    // id is that child's view's; a response resolves by request id whatever
-    // its tag. A tag this manager never knew is rejected before the root's
+    // id goes to its view, except responses handled by the shared request
+    // map after the tag check above. An unknown event tag is rejected before the root's
     // event handlers; one whose view was detached is dropped quietly.
     if (this.sessionId !== null && message.sessionId !== this.sessionId) {
       if (message.type === 'dapResponse') {
