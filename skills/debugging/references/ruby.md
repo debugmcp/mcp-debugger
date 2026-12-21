@@ -84,7 +84,7 @@ For containers/pods, use the **debuggee's** filesystem paths in `set_breakpoint`
 | Symptom | Cause | Fix |
 |---|---|---|
 | `rdbg not found` | debug gem missing or not on PATH | `gem install debug`, or set `RDBG_PATH` (and `RUBY_PATH` if ruby itself isn't found) |
-| Connect timeout on launch | Slow Ruby startup, or spawn failed | Retry; check the session log in the temp directory for the spawn command and rdbg's stderr |
+| Connect timeout on launch | Slow Ruby startup, or spawn failed | Retry; check the session log in the state directory (`%LOCALAPPDATA%\mcp-debugger` by default on Windows, overridable with `DEBUG_MCP_STATE_DIR`) for the spawn command and rdbg's stderr |
 | Connect refused on attach | Target not listening | Start it with `rdbg --open --host <h> --port <p>`; rdbg prints `Debugger can attach via TCP/IP` when ready; verify port-forwarding |
 | Breakpoint not verified on attach | Host path used for a remote/container target | Use the path as the debuggee sees it (e.g. `/app/app.rb` from `get_stack_trace`) |
 | Locals empty | Session not paused | Hit a breakpoint or `pause_execution` first — rdbg reports locals only while stopped |

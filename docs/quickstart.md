@@ -214,9 +214,9 @@ close_debug_session {"sessionId": "550e8400-..."}
    `dist/index.js` (`pnpm run build`), and keep `stdio` in the args.
 3. **Python debugging not working**: `python -m pip install debugpy` for the *same* interpreter
    the session uses, or pin it with `PYTHON_PATH` or `executablePath` on `create_debug_session`.
-4. **Session terminated unexpectedly**: rerun with `--log-level debug --log-file`, then read
+4. **Session terminated unexpectedly**: rerun with `--log-level debug`, then read
    `proxy-<sessionId>.log` under
-   `<system temp dir>/debug-mcp-server/sessions/<sessionId>/run-<timestamp>/` (on Linux: `~/.local/state/mcp-debugger/sessions/…`).
+   `<state directory>/sessions/<sessionId>/run-<timestamp>/`. The state directory defaults to `%LOCALAPPDATA%\mcp-debugger` on Windows, usually `~/.local/state/mcp-debugger` on Linux and `<os.tmpdir()>/debug-mcp-server` on macOS. Set `DEBUG_MCP_STATE_DIR` to an absolute path to override it.
 
 More: [Troubleshooting](./troubleshooting.md) · [Diagnostics](./diagnostics.md)
 

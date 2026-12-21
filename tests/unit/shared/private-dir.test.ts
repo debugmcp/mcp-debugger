@@ -4,7 +4,7 @@
  * Linux machines, so a directory there is used only when this account owns it and nobody else can
  * write into it.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,12 +16,53 @@ const modeOf = (p: string): number => fs.statSync(p).mode & 0o777;
 /** A directory link that needs no privilege on Windows either. */
 const linkDir = (target: string, link: string): void => fs.symlinkSync(target, link, 'junction');
 
+/**
+ * Make every directory report an id above 2^53: the n-th directory seen gets `2^60 + n`. As
+ * 64-bit values these are all distinct; as JS numbers (a step of 256 at that size) the first 128
+ * are all `2^60`. Files keep their own ids. Returns the undo.
+ */
+function withIdsAbove53Bits(): () => void {
+  const base = 1n << 60n;
+  const ids = new Map<string, bigint>();
+  const idOf = (real: fs.BigIntStats): bigint | undefined => {
+    if (!real.isDirectory()) return undefined;
+    const key = `${real.dev}:${real.ino}`;
+    let id = ids.get(key);
+    if (id === undefined) {
+      id = base + BigInt(ids.size);
+      ids.set(key, id);
+    }
+    return id;
+  };
+  type AnyStat = (target: unknown, options?: { bigint?: boolean }) => fs.Stats | fs.BigIntStats | undefined;
+  const wrap = (name: 'lstatSync' | 'statSync' | 'fstatSync'): (() => void) => {
+    const original = fs[name] as unknown as AnyStat;
+    const standIn: AnyStat = (target, options) => {
+      const result = original(target, options);
+      if (result === undefined) return result;
+      const real = (options?.bigint ? result : original(target, { ...options, bigint: true })) as fs.BigIntStats;
+      const id = idOf(real);
+      if (id !== undefined) (result as { ino: bigint | number }).ino = options?.bigint ? id : Number(id);
+      return result;
+    };
+    const spy = vi.spyOn(fs, name).mockImplementation(standIn as never);
+    return () => spy.mockRestore();
+  };
+  const undo = [wrap('lstatSync'), wrap('statSync'), wrap('fstatSync')];
+  expect(Number(base + 1n)).toBe(Number(base));
+  return () => undo.forEach((u) => u());
+}
+
 let tmp: string;
-beforeEach(() => { tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-private-dir-'))); });
-afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+beforeEach(() => {
+  tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-private-dir-')));
+  vi.stubEnv('LOCALAPPDATA', tmp);
+  vi.stubEnv('DEBUG_MCP_STATE_DIR', undefined);
+});
+afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(tmp, { recursive: true, force: true }); });
 
 // Per-user state does not belong in a namespace that is shared. Where the temp directory is this
-// account's own (macOS, a private TMPDIR; Windows, where it is per user) the state directory
+// account's own (macOS, a private TMPDIR) the state directory
 // stays `<tmp>/debug-mcp-server`. Where the temp directory is shared (Linux /tmp) it is under
 // the home directory. A fresh random directory is the last resort.
 describe('where the state directory is', () => {
@@ -39,7 +80,7 @@ describe('where the state directory is', () => {
     return shared;
   };
 
-  it('is <tmp>/debug-mcp-server when the temp directory is this account\'s own', () => {
+  it.skipIf(!posix)('is <tmp>/debug-mcp-server when the temp directory is this account\'s own', () => {
     const state = createPrivateState({ tmp, home });
     expect(state.dir()).toBe(inTmp());
     expect(state.notice()).toBeUndefined();
@@ -47,7 +88,7 @@ describe('where the state directory is', () => {
     expect(fs.existsSync(path.join(home, '.local'))).toBe(false);
   });
 
-  it('creates a temp directory that does not exist yet, as the versions before did', () => {
+  it.skipIf(!posix)('creates a temp directory that does not exist yet, as the versions before did', () => {
     const nested = path.join(tmp, 'not', 'there', 'yet');
     expect(createPrivateState({ tmp: nested, home }).dir()).toBe(path.join(nested, 'debug-mcp-server'));
     if (posix) expect(modeOf(nested)).toBe(0o700);
@@ -138,18 +179,19 @@ describe('where the state directory is', () => {
   it('does not follow a link at the name, or use a file there', () => {
     const elsewhere = path.join(tmp, 'elsewhere');
     fs.mkdirSync(elsewhere);
-    linkDir(elsewhere, inTmp());
+    const location = posix ? inTmp() : path.join(tmp, 'mcp-debugger');
+    linkDir(elsewhere, location);
     const linked = createPrivateState({ tmp, home }).dir();
-    expect(linked).not.toBe(inTmp());
+    expect(linked).not.toBe(location);
     expect(fs.readdirSync(elsewhere)).toEqual([]);
-    fs.rmSync(inTmp(), { recursive: true });
-    fs.writeFileSync(inTmp(), '');
-    expect(createPrivateState({ tmp, home }).dir()).not.toBe(inTmp());
+    fs.rmSync(location, { recursive: true });
+    fs.writeFileSync(location, '');
+    expect(createPrivateState({ tmp, home }).dir()).not.toBe(location);
   });
 
   it('makes a fresh directory under a random name, never a name someone could wait for', () => {
-    fs.writeFileSync(inTmp(), '');
-    const options = { tmp, home: path.join(tmp, 'no-home'), platform: 'win32' as const };
+    fs.writeFileSync(path.join(tmp, 'no-home'), '');
+    const options = { tmp, localAppData: '', home: path.join(tmp, 'no-home'), platform: 'win32' as const };
     const one = createPrivateState(options).dir();
     const two = createPrivateState(options).dir();
     expect(one).not.toBe(two);
@@ -157,10 +199,81 @@ describe('where the state directory is', () => {
   });
 });
 
+describe('state directory settings', () => {
+  const windows = () => ({ platform: 'win32' as const, tmp, home: path.join(tmp, 'home') });
+
+  it('uses local app data without migrating old temp state', () => {
+    const old = path.join(tmp, 'debug-mcp-server');
+    fs.mkdirSync(old);
+    fs.writeFileSync(path.join(old, 'marker'), 'old');
+    const localAppData = path.join(tmp, 'local');
+    const state = createPrivateState({ ...windows(), localAppData });
+    const read = vi.spyOn(fs, 'readFileSync');
+    const list = vi.spyOn(fs, 'readdirSync');
+    try {
+      expect(state.dir()).toBe(path.join(localAppData, 'mcp-debugger'));
+      expect(read.mock.calls.some(([file]) => String(file).startsWith(old))).toBe(false);
+      expect(list.mock.calls.some(([dir]) => String(dir).startsWith(old))).toBe(false);
+    } finally {
+      read.mockRestore();
+      list.mockRestore();
+    }
+    expect(fs.readdirSync(state.dir())).toEqual([]);
+    expect(fs.readFileSync(path.join(old, 'marker'), 'utf8')).toBe('old');
+    expect(state.notice()).toBeUndefined();
+  });
+
+  it.each([undefined, '', 'relative'])('uses home for LOCALAPPDATA=%j', localAppData => {
+    vi.stubEnv('LOCALAPPDATA', localAppData);
+    const options = windows();
+    expect(createPrivateState(options).dir()).toBe(path.join(options.home, 'AppData', 'Local', 'mcp-debugger'));
+  });
+
+  it('uses fresh temp with notice when home fallback fails', () => {
+    const options = windows();
+    fs.writeFileSync(options.home, '');
+    const state = createPrivateState({ ...options, localAppData: '' });
+    expect(path.basename(state.dir())).toMatch(/^debug-mcp-server-tmp-.{6}$/);
+    expect(state.notice()).toContain(state.dir());
+    expect(fs.existsSync(path.join(tmp, 'debug-mcp-server'))).toBe(false);
+  });
+
+  it('creates the absolute override verbatim', () => {
+    const stateDir = path.join(tmp, 'custom', 'state');
+    vi.stubEnv('DEBUG_MCP_STATE_DIR', stateDir);
+    const state = createPrivateState({ tmp });
+    expect(state.dir()).toBe(stateDir);
+    expect(fs.statSync(stateDir).isDirectory()).toBe(true);
+    expect(state.notice()).toBeUndefined();
+  });
+
+  it('reports an ignored relative override', () => {
+    const state = createPrivateState({ tmp, stateDir: 'relative' });
+    expect(state.notice()).toMatch(/DEBUG_MCP_STATE_DIR.*absolute/);
+    expect(state.dir()).toBe(path.join(tmp, posix ? 'debug-mcp-server' : 'mcp-debugger'));
+  });
+
+  it('ignores a file supplied as the override', () => {
+    const stateDir = path.join(tmp, 'file');
+    fs.writeFileSync(stateDir, '');
+    const state = createPrivateState({ tmp, stateDir });
+    expect(state.notice()).toMatch(/not a directory/);
+    expect(state.dir()).not.toBe(stateDir);
+  });
+
+  it('refuses a linked override', () => {
+    const link = path.join(tmp, 'link');
+    linkDir(tmp, link);
+    const state = createPrivateState({ tmp, stateDir: link + path.sep });
+    expect(state.notice()).toMatch(/link/);
+    expect(state.dir()).not.toBe(link);
+  });
+});
+
 // A server runs for days. The choice is checked again at each use, and a path inside it is
 // built one checked directory at a time.
 describe('createPrivateState', () => {
-  const plain = (): string => path.join(tmp, 'debug-mcp-server');
+  const plain = (): string => path.join(tmp, posix ? 'debug-mcp-server' : 'mcp-debugger');
   const noHome = (): string => path.join(tmp, 'no-home');
 
   it('answers the same directory while it stays its own', () => {
@@ -223,6 +336,35 @@ describe('createPrivateState', () => {
     expect(next).not.toBe(fresh);
     expect(fs.readdirSync(fresh)).toEqual([]);
     expect(state.path('sessions')).toBe(path.join(next, 'sessions'));
+  });
+
+  // A file system reports a directory's identity as a 64-bit number, and Node's default `Stats`
+  // carry it as a JS number, which holds only 53 bits exactly. NTFS puts a reuse counter in the
+  // high bits, so on a volume whose records have been reused many times two directories that
+  // exist at the same time can have ids that differ only in bits a JS number drops. The stand-in
+  // below gives every directory such an id: distinct as 64-bit values, equal as numbers. It
+  // stands in for every `stat` the code could make (by path, by link, by handle), so the test
+  // holds whichever of them the code uses.
+  it('tells two directories apart whose ids are equal only as JS numbers', () => {
+    const restore = withIdsAbove53Bits();
+    try {
+      fs.writeFileSync(plain(), '');
+      const state = createPrivateState({ tmp, home: noHome() });
+      const fresh = state.dir();
+      expect(state.dir()).toBe(fresh);
+      const other = path.join(tmp, 'made-by-someone-else');
+      fs.mkdirSync(other);
+      fs.rmSync(fresh, { recursive: true });
+      fs.renameSync(other, fresh);
+      expect(fs.lstatSync(fresh).ino).toBe(fs.lstatSync(tmp).ino); // the stand-in is in place
+
+      const next = state.dir();
+
+      expect(next).not.toBe(fresh);
+      expect(fs.readdirSync(fresh)).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 
   it('answers a new directory, without throwing, when the fresh one has vanished', () => {
