@@ -1,0 +1,1 @@
+**Windows state directory** now defaults to `%LOCALAPPDATA%\mcp-debugger` for logs, sessions and caches. Existing temp files stay in place. Set `DEBUG_MCP_STATE_DIR` to an absolute path to choose a directory on any platform. The fresh fallback directory is now recognised by its full 64-bit file id, which ends an intermittent mismatch on NTFS.

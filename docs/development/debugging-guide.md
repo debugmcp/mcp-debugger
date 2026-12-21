@@ -345,17 +345,19 @@ tcpdump -i lo0 port 5678
 
 ### 3. File System Monitoring
 
-The main server log and the per-session logs both live under the OS temp dir
-(since #637 — the server log used to sit in the repo's `logs/`); a stale mental
-model of the old location is the most common way to conclude "there are no logs".
+The main server log and session logs share the [state directory](../diagnostics.md).
+On Windows this defaults to `%LOCALAPPDATA%\mcp-debugger`. Set `DEBUG_MCP_STATE_DIR`
+to an absolute directory to override the default on any platform.
 
 ```bash
 # Main server log (per-pid, issue #121). STATE is the server's state directory:
-# ~/.local/state/mcp-debugger on Linux, "$TMPDIR"/debug-mcp-server on macOS.
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/mcp-debugger"; [ -d "$STATE" ] || STATE="${TMPDIR:-/tmp}/debug-mcp-server"
+# Typical Linux and macOS defaults
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/mcp-debugger"
+[ -d "$STATE" ] || STATE="${TMPDIR:-/tmp}/debug-mcp-server"
+STATE="${DEBUG_MCP_STATE_DIR:-$STATE}"
 tail -f "$STATE"/debug-mcp-server-*.log
 
-# Per-session logs: one directory per LAUNCH ATTEMPT, under the OS temp dir.
+# Per-session logs: one directory per LAUNCH ATTEMPT in the state directory.
 # Names come from src/proxy/session-log-layout.ts, so they cannot drift from
 # the files actually written.
 ls "$STATE"/sessions/<sessionId>/run-*/

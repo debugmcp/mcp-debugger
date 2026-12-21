@@ -270,7 +270,7 @@ target with `<path> is not available`. That warning is topology, not breakage:
 | Symptom | Likely cause / fix |
 |---|---|
 | `rdbg not found` | `gem install debug`, or set `RDBG_PATH` to the rdbg executable |
-| Connect timeout on launch | Ruby startup can take a few seconds; check the session log under the temp directory for the spawn command and rdbg's stderr |
+| Connect timeout on launch | Ruby startup can take a few seconds; check the session log under the [state directory](../diagnostics.md) for the spawn command and rdbg's stderr |
 | Launch warns `'initialized' event arrived but the 'initialize' response is still missing` | rdbg intermittently drops the initialize response frame; the session recovers automatically and continues (adapter capabilities unknown for that run). See the [case study](../case-studies/rdbg-initialize-response-stall.md) |
 | Connect refused on attach | Verify the target was started with `--open --host --port` and the port is reachable (`rdbg` prints `Debugger can attach via TCP/IP`) |
 | Breakpoint not verified on attach | If both sides share paths, pass `adapterConfig.localfs: true` and use the target path. Otherwise pass `adapterConfig.localfsMap` as `target_prefix:client_prefix`; Windows drive-letter mappings are ambiguous in rdbg's colon-separated format |
