@@ -27,6 +27,7 @@ export class ScriptedDapAdapter {
   name = 'A';
   private stop = 0;
   reuseReference = false;
+  fixedOrigin?: string;
 
   frame(thread = 1) {
     return stack(this.name, this.stop, thread);
@@ -104,7 +105,7 @@ export class ScriptedDapAdapter {
       }
       case 'variables': return this.send(response(r, { variables: [
         { name: 'who', value: this.name, variablesReference: 0 },
-        { name: 'origin', value: 'stop ' + this.stop + ' ref ' + r.arguments.variablesReference, variablesReference: 0 }
+        { name: 'origin', value: this.fixedOrigin ?? ('stop ' + this.stop + ' ref ' + r.arguments.variablesReference), variablesReference: 0 }
       ] }));
       default: return this.send(response(r));
     }

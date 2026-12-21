@@ -2,7 +2,27 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it } from 'vitest';
 
-// PR 3 review inventory. Paths relative to src/, lines at 2c9a3934.
+// PR 3 review inventory. The scan matches selected property calls by name.
+// It misses aliased or bare calls, element access, renamed wrappers and raw
+// socket.write(encodeDapMessage(...)) writers. It doesn't classify setVariable
+// or setExpression, both of which can execute code like evaluate.
+//
+// Manual inventory (repository paths at 13009f5c). Review these separately
+// from the call counts below, including the direction of each transport.
+// src/proxy/minimal-dap.ts:897,907              DAP request to adapter
+// src/proxy/minimal-dap.ts:998,1001             generic DAP message to adapter
+// src/proxy/cdp-proxy-client.ts:147             CDP method to engine
+// src/proxy/dap-mirror-server.ts:425            outbound to mirror client
+// packages/adapter-cobol/src/shim/engine-client.ts:133   DAP to engine
+// packages/adapter-cobol/src/shim/client-connection.ts:144   DAP to client
+// packages/adapter-dart/src/bridge/dap-stdio-bridge-core.ts:237   stdin relay
+// packages/adapter-dotnet/src/utils/netcoredbg-bridge-core.ts:175 stdin relay
+// packages/shared/src/interfaces/adapter-policy-js.ts:1584,1585
+//   setVariable and setExpression route to the child through generic dispatch.
+// packages/adapter-cobol/src/shim/router.ts:358,359,878
+//   setVariable and setExpression forward unless rejected for COBOL data.
+//
+// Scanned inventory. Paths relative to src/, lines at 2c9a3934.
 // Compare the multiset of calls, not line numbers: adding an import should
 // not require touching this table. Include dynamic dispatch and implicit
 // execution as well as explicit movers. The latter two need different

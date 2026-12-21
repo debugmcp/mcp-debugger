@@ -13,7 +13,7 @@ vi.mock('../../../../src/utils/logger.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../../src/utils/logger.js')>(),
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() })
 }));
-beforeAll(requireScheduleBuild);
+beforeAll(() => requireScheduleBuild('scripted'));
 let s: StopSchedule;
 beforeEach(() => {
   s = new StopSchedule();
@@ -23,14 +23,31 @@ afterEach(async () => {
   await s.close();
 });
 
+it('accepts a copied bootstrap with fractional milliseconds lost and checks freshness only for A1', () => {
+  const files = {
+    exists: () => true,
+    read: () => Buffer.from('bootstrap'),
+    list: () => ['worker.ts'],
+    modified: (file: string) => file === 'src/proxy/proxy-bootstrap.js' ? 1000.75 : 1000
+  };
+  expect(() => requireScheduleBuild('built', files)).not.toThrow();
+  const edited = { ...files, modified: (file: string) => file.endsWith('.ts') ? 1001 : 1000 };
+  expect(() => requireScheduleBuild('scripted', edited)).not.toThrow();
+  expect(() => requireScheduleBuild('built', edited)).toThrow(/pnpm build/);
+  expect(() => requireScheduleBuild('built', { ...files, read: file => Buffer.from(file) })).toThrow(/pnpm build/);
+  expect(() => requireScheduleBuild('scripted', { ...files, exists: () => false })).toThrow(/pnpm build/);
+});
+
 // Plain root, no backfill request or artificial hold. Required: described
 // in receipt order. A single socket write feeds all the frames together.
+// State is a separate observation. SessionManagerCore ignores continued
+// while paused as stale, so paused alone says nothing about delivery order.
 it.each([
   { label: 'stop, continue, output', tail: [event('continued', { threadId: 2 }), event('output', { output: 'after' })] },
   { label: 'stop, output', tail: [event('output', { output: 'after' })] },
   { label: 'stop, other thread continues', tail: [event('continued', { threadId: 1, allThreadsContinued: false })] },
   { label: 'two stops', tail: [stopped('step', 1)] }
-])('TODAY: ordinary root in one chunk without a hold, $label', async ({ tail }) => {
+])('TODAY: same-write root event order, replay slot and state for $label', async ({ tail }) => {
   await s.open();
   await s.launch();
   const all = s.observe(1 + tail.length);
@@ -81,6 +98,8 @@ it('ordinary entry, breakpoint, two threads, step diff and end', async () => {
   expect(await s.call('wait_for_stop')).toMatchSnapshot();
   expect(await s.call('get_stack_trace', { threadId: 1 })).toMatchSnapshot();
   for (const [tool, command] of [['step_over', 'next'], ['step_into', 'stepIn'], ['step_out', 'stepOut']]) {
+    // The step into a new line preserves both locals, including origin.
+    s.dap.fixedOrigin = command === 'stepOut' ? undefined : 'ordinary';
     const sent = s.dap.hold(command);
     const answer = s.call(tool);
     const request = await sent;
@@ -461,6 +480,8 @@ it.each(['omitted', 'superseded', 'matched'])('M4 TODAY: Dart entry %s', async m
   // PR 3 may move the private promotion timer. Flush queued IPC too,
   // even if the entry was discarded and no stopped event was emitted.
   await vi.advanceTimersByTimeAsync((s.worker.constructor as unknown as { ENTRY_STOP_HOLD_MS: number }).ENTRY_STOP_HOLD_MS);
+  // PR 3 receipt ordering: replace this one-turn drain with a queue barrier
+  // if promotion gains another hop before parent delivery.
   await new Promise<void>(resolve => setImmediate(resolve));
   vi.useRealTimers();
   expect({ events: s.events, replay: s.lastStop, thread: s.proxy.getCurrentThreadId() }).toMatchSnapshot();

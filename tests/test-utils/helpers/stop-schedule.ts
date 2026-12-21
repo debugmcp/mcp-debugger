@@ -1,5 +1,5 @@
 import { EventEmitter, once } from 'node:events';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { vi } from 'vitest';
 import { DebugLanguage, MockAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
@@ -19,18 +19,29 @@ import { createMockLogger } from './test-dependencies.js';
 type Handler = (request: unknown, context: unknown) => Promise<{ content: Array<{ text: string }> }>;
 export const program = resolve('examples/python/fibonacci.py');
 
-// Even the in-process launcher is reached only after findProxyScript.
-// A1 also actually executes the compiled worker and mock adapter.
-export function requireScheduleBuild() {
-  const stale = (dir: string, output: string) => {
-    if (!existsSync(output)) return true;
-    const built = statSync(output).mtimeMs;
-    return readdirSync(dir, { recursive: true, encoding: 'utf8' }).some(file =>
-      file.endsWith('.ts') && statSync(resolve(dir, file)).mtimeMs > built);
-  };
+const buildFiles = {
+  exists: (file: string) => existsSync(file),
+  read: (file: string) => readFileSync(file),
+  modified: (file: string) => statSync(file).mtimeMs,
+  list: (dir: string) => readdirSync(dir, { recursive: true, encoding: 'utf8' })
+};
+
+export function requireScheduleBuild(mode: 'scripted' | 'built', files = buildFiles) {
+  // Even the in-process launcher is reached only after findProxyScript.
   const bootstrap = 'dist/proxy/proxy-bootstrap.js';
-  if (!existsSync(bootstrap) || !existsSync('dist/proxy/dap-proxy.js') ||
-      statSync('src/proxy/proxy-bootstrap.js').mtimeMs > statSync(bootstrap).mtimeMs ||
+  if (!files.exists(bootstrap)) throw Error('Missing ' + bootstrap + '. Run pnpm build before rerunning this file.');
+  if (mode === 'scripted') return;
+
+  // Only A1 runs the compiled worker and mock. The bootstrap is copied
+  // with preserveTimestamps, which can lose fractions of a millisecond.
+  const stale = (dir: string, output: string) => {
+    if (!files.exists(output)) return true;
+    const built = files.modified(output);
+    return files.list(dir).some(file =>
+      file.endsWith('.ts') && files.modified(resolve(dir, file)) > built);
+  };
+  if (!files.exists('dist/proxy/dap-proxy.js') ||
+      !files.read('src/proxy/proxy-bootstrap.js').equals(files.read(bootstrap)) ||
       stale('src', 'dist/proxy/dap-proxy-worker.js') ||
       stale('packages/adapter-mock/src', 'packages/adapter-mock/dist/mock-adapter-process.js')) {
     throw Error('Stop schedules need a current worker and mock adapter. Run pnpm build before rerunning this file.');
@@ -78,6 +89,7 @@ export class StopSchedule {
   policy: AdapterPolicy = MockAdapterPolicy;
 
   async open(scripted = true) {
+    if (!scripted) requireScheduleBuild('built');
     registerToolHandlers({ setRequestHandler: (method: string, handler: Handler) => {
       if (method === 'tools/call') this.handler = handler;
     } } as never, this.server);
@@ -206,6 +218,8 @@ export class StopSchedule {
         const result = handle(m);
         if (m.type === 'response' && m.command === command) {
           spy.mockRestore();
+          // PR 3 receipt ordering: replace this two-turn drain with a queue
+          // barrier if a hop is added between decoding and parent delivery.
           setImmediate(() => setImmediate(resolve));
         }
         return result;
