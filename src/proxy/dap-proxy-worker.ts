@@ -152,6 +152,18 @@ const TERMINATE_BEFORE_DISCONNECT_TIMEOUT_MS = 2000;
  */
 const ADAPTER_STDERR_SETTLE_MS = 200;
 
+// DAP defaults an omitted flag to all threads. Only two known, different IDs
+// can establish that an explicit single-thread resume excludes a stop.
+function resumeScope(body: DebugProtocol.ContinuedEvent['body'] | undefined) {
+  const singleThreadId = body?.allThreadsContinued === false && typeof body.threadId === 'number'
+    ? body.threadId : undefined;
+  return {
+    singleThreadId,
+    covers: (threadId?: number) =>
+      singleThreadId === undefined || typeof threadId !== 'number' || singleThreadId === threadId
+  };
+}
+
 export class DapProxyWorker {
   private logger: ILogger | null = null;
   private dapClient: IDapClient | null = null;
@@ -1299,26 +1311,24 @@ export class DapProxyWorker {
         // The adapter resuming the entry stop it reported a millisecond ago: neither reaches
         // the session (issue #790). A held stop that named no thread cannot be matched, so any
         // resume within its hold is taken as the adapter's.
+        const scope = resumeScope(body);
         const held = this.heldEntryStop;
-        if (held && (body?.threadId === undefined || held.body.threadId === undefined || body.threadId === held.body.threadId || body.allThreadsContinued === true)) {
+        if (held && scope.covers(held.body.threadId)) {
           clearTimeout(held.timer);
           this.heldEntryStop = undefined;
           this.logger!.info('[Worker] Dropping the adapter\'s own entry stop and its resume (policy suppressesAdapterEntryStop)');
           return;
         }
-        // The resume of an entry stop a later stop superseded: swallowed once.
-        if (typeof body?.threadId === 'number' && this.pendingResumeDrops.has(body.threadId)) {
-          clearTimeout(this.pendingResumeDrops.get(body.threadId));
-          this.pendingResumeDrops.delete(body.threadId);
-          this.logger!.info(`[Worker] Dropping the adapter's own resume of the superseded entry stop on thread ${body.threadId}`);
+        // Only swallow a resume confined to the superseded entry thread.
+        const { singleThreadId } = scope;
+        if (singleThreadId !== undefined && this.pendingResumeDrops.has(singleThreadId)) {
+          clearTimeout(this.pendingResumeDrops.get(singleThreadId));
+          this.pendingResumeDrops.delete(singleThreadId);
+          this.logger!.info(`[Worker] Dropping the adapter's own resume of the superseded entry stop on thread ${singleThreadId}`);
           return;
         }
         this.logger!.info('[Worker] DAP event: continued', body);
-        // Only an explicit single-thread resume can exclude a known stopped thread.
-        const resumesOtherThread = body?.allThreadsContinued === false &&
-          typeof body.threadId === 'number' && typeof this.lastStop?.threadId === 'number' &&
-          body.threadId !== this.lastStop.threadId;
-        if (!resumesOtherThread) {
+        if (scope.covers(this.lastStop?.threadId)) {
           this.lastStop = null;
         }
         this.mirrorServer?.broadcastEvent('continued', body ?? {});
