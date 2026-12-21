@@ -213,7 +213,13 @@ export const CobolAdapterPolicy = {
   // `{WS-NAME}` is interpolated by the shim at the stop (its COBOL evaluator,
   // `/nat` for C expressions), which then resumes; the engine never sees a
   // logMessage — CodeLLDB's own interpolation aborts on a COBOL name.
-  supportsLogPoints: true,
+  logpoints: {
+    supported: true,
+    grammar: 'cobol',
+    category: 'console',
+    honoursCondition: true,
+    hold: 'shim',
+  },
   // Paragraph, section and PROGRAM-ID names are resolved by the shim to a
   // source breakpoint on the range's first statement (cobc emits them as C
   // labels, which LLDB cannot bind by name); a C symbol still binds natively.

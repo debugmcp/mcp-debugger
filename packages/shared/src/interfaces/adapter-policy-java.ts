@@ -1,4 +1,4 @@
-﻿/**
+/**
  * JavaAdapterPolicy - policy for Java Debug Adapter (JDI bridge / JdiDapServer)
  *
  * JdiDapServer speaks DAP over TCP natively using JDI. It uses a non-standard
@@ -59,7 +59,7 @@ export const JavaAdapterPolicy = {
     isAdapterLine: (category: 'stdout' | 'stderr', line: string): boolean =>
       category === 'stdout' && /^Listening for transport dt_socket at address: \S+$/.test(line),
   },
-  supportsLogPoints: false,
+  logpoints: { supported: false },
   // JdiDapServer implements setFunctionBreakpoints natively: BreakpointRequests
   // at each concrete overload's entry location, with ClassPrepareRequest
   // deferral for classes not yet loaded (issue #292)

@@ -1,6 +1,6 @@
 {
   "policyMembers": {
-    "count": 100,
+    "count": 98,
     "items": [
       "annotateOutputEvent",
       "buildChildStartArgs",
@@ -74,6 +74,7 @@
       "isNonFileSourceIdentifier",
       "launchTargetKeys",
       "liveUpdate",
+      "logpoints",
       "matchesAdapter",
       "name",
       "normalizeExceptionTypeName",
@@ -92,21 +93,18 @@
       "stepsByTokenPosition",
       "stopNeedsSourceLine",
       "supportsFunctionBreakpoints",
-      "supportsLogPoints",
       "supportsReverseStartDebugging",
       "suppressesAdapterEntryStop",
       "terminateBeforeDisconnect",
-      "toWireBreakpoint",
       "updateStateOnCommand",
       "updateStateOnEvent",
       "updateStateOnResponse",
-      "validateExecutable",
-      "validateLogMessage"
+      "validateExecutable"
     ],
     "accepted": []
   },
   "oneAdapterMembers": {
-    "count": 46,
+    "count": 45,
     "items": [
       "annotateOutputEvent [rust]",
       "debuggeeExitCodeFromOutput [go]",
@@ -152,7 +150,6 @@
       "supportsReverseStartDebugging [js-debug]",
       "suppressesAdapterEntryStop [dart]",
       "terminateBeforeDisconnect [dart]",
-      "toWireBreakpoint [js-debug]",
       "updateStateOnResponse [js-debug]"
     ],
     "accepted": []

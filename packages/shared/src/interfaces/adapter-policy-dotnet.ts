@@ -1,4 +1,4 @@
-﻿/**
+/**
  * DotnetAdapterPolicy - DAP proxy policy for the .NET debug adapter (netcoredbg)
  *
  * This policy encodes all netcoredbg-specific behaviors that the DAP proxy worker
@@ -68,7 +68,7 @@ function hostedAssembly(launchConfig: Record<string, unknown> | undefined): stri
 
 export const DotnetAdapterPolicy = {
   name: 'dotnet',
-  supportsLogPoints: false,
+  logpoints: { supported: false },
   supportsFunctionBreakpoints: true,
   supportsReverseStartDebugging: false,
   childSessionStrategy: 'none',

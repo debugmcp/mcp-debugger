@@ -550,7 +550,7 @@ export class DapConnectionManager {
     client: IDapClient,
     sourcePath: string,
     breakpoints: BreakpointFields[],
-    policy?: Pick<AdapterPolicy, 'toWireBreakpoint'> | null
+    policy?: Pick<AdapterPolicy, 'logpoints'> | null
   ): Promise<DebugProtocol.SetBreakpointsResponse> {
     const sourceBreakpoints: DebugProtocol.SourceBreakpoint[] = breakpoints.map((bp) => toWireSourceBreakpoint(bp, policy));
 
