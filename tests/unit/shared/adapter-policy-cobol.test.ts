@@ -45,7 +45,7 @@ describe('CobolAdapterPolicy identity and pins', () => {
 
   it('pins the measured CodeLLDB noDebug behaviour and the M3-deferred breakpoint kinds', () => {
     expect(CobolAdapterPolicy.honoursNoDebug).toBe(true);
-    expect(CobolAdapterPolicy.supportsLogPoints).toBe(true);
+    expect(CobolAdapterPolicy.logpoints.supported).toBe(true);
     expect(CobolAdapterPolicy.supportsFunctionBreakpoints).toBe(true);
   });
 

@@ -20,7 +20,7 @@ export const RubyAdapterPolicy = {
   // rdbg does not advertise supportsLogPoints and its setBreakpoints ignores
   // logMessage, silently downgrading a logpoint into a pausing breakpoint —
   // the inverse of what a logpoint promises. Reject up front (issue #469).
-  supportsLogPoints: false,
+  logpoints: { supported: false },
   // rdbg's initialize response advertises supportsFunctionBreakpoints, but the
   // gem's DAP handler is an acknowledge-and-ignore stub (debug 1.11.0
   // server_dap.rb: `when 'setFunctionBreakpoints' then send_response req`) —

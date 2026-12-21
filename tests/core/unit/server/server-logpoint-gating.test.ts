@@ -2,7 +2,7 @@
  * set_breakpoint logMessage (logpoint) gating tests (issue #235).
  *
  * Hybrid static-first gating: a known-unsupported adapter (policy
- * supportsLogPoints === false, or live capabilities false) is a hard error;
+ * logpoints.supported === false, or live capabilities false) is a hard error;
  * known-supported passes; unknown support (policy undefined, e.g. ruby)
  * passes with a warning and is validated again at launch via the
  * capability drift warning.
@@ -90,14 +90,14 @@ describe('set_breakpoint logMessage gating', () => {
   }
 
   it('rejects logMessage when the adapter policy declares no logpoint support', async () => {
-    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'java', supportsLogPoints: false });
+    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'java', logpoints: { supported: false } });
 
     await expect(callSetBreakpoint()).rejects.toThrow(/[Ll]ogpoint/);
     expect(mockSessionManager.setBreakpoint).not.toHaveBeenCalled();
   });
 
   it('rejects logMessage when live adapter capabilities deny logpoints', async () => {
-    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'python', supportsLogPoints: true });
+    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'python', logpoints: { supported: true } });
     mockSessionManager.getSession.mockReturnValue({
       run: {},
       id: 'test-session',
@@ -109,7 +109,7 @@ describe('set_breakpoint logMessage gating', () => {
   });
 
   it('accepts and forwards logMessage when the policy supports logpoints', async () => {
-    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'python', supportsLogPoints: true });
+    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'python', logpoints: { supported: true } });
 
     const result = await callSetBreakpoint();
 
@@ -140,10 +140,12 @@ describe('set_breakpoint logMessage gating', () => {
   it("refuses a logMessage the policy's own compiler rejects, with the compiler's words (issue #853)", async () => {
     mockSessionManager.getSessionPolicy.mockReturnValue({
       name: 'js-debug',
-      supportsLogPoints: true,
-      validateLogMessage: (logMessage: string, condition?: string) =>
-        logMessage === 'x is {x +}' ? { status: 'refused', reason: `logMessage expression {x +}: Unexpected token ')'` } :
-        condition === 'x >=' ? { status: 'refused', reason: 'condition "x >=": Unexpected token' } : { status: 'runs' }
+      logpoints: {
+        supported: true,
+        validate: (logMessage: string, condition?: string) =>
+          logMessage === 'x is {x +}' ? { status: 'refused', reason: `logMessage expression {x +}: Unexpected token ')'` } :
+          condition === 'x >=' ? { status: 'refused', reason: 'condition "x >=": Unexpected token' } : { status: 'runs' }
+      }
     });
 
     await expect(callSetBreakpoint({ logMessage: 'x is {x +}' })).rejects.toThrow(/Unexpected token/);
@@ -157,8 +159,10 @@ describe('set_breakpoint logMessage gating', () => {
   it('validates against live capabilities too: a known-supported adapter still runs the policy check', async () => {
     mockSessionManager.getSessionPolicy.mockReturnValue({
       name: 'js-debug',
-      supportsLogPoints: true,
-      validateLogMessage: () => ({ status: 'refused', reason: 'bad interpolation' })
+      logpoints: {
+        supported: true,
+        validate: () => ({ status: 'refused', reason: 'bad interpolation' })
+      }
     });
     mockSessionManager.getSession.mockReturnValue({
       run: {},
@@ -174,11 +178,13 @@ describe('set_breakpoint logMessage gating', () => {
     const checks: unknown[] = [];
     mockSessionManager.getSessionPolicy.mockReturnValue({
       name: 'python',
-      supportsLogPoints: true,
-      // What the Python policy does without a checker: nothing; and a check that would need one, a promise.
-      validateLogMessage: (logMessage: string, _condition?: string, checker?: unknown) => {
-        checks.push(checker);
-        return logMessage === '{x!r}' ? Promise.resolve({ status: 'fails', note: 'cannot run' }) : undefined;
+      logpoints: {
+        supported: true,
+        // What the Python policy does without a checker: nothing; and a check that would need one, a promise.
+        validate: (logMessage: string, _condition?: string, checker?: unknown) => {
+          checks.push(checker);
+          return logMessage === '{x!r}' ? Promise.resolve({ status: 'fails', note: 'cannot run' }) : undefined;
+        }
       }
     });
 
@@ -198,10 +204,12 @@ describe('set_breakpoint logMessage gating', () => {
     try {
       mockSessionManager.getSessionPolicy.mockReturnValue({
         name: 'python',
-        supportsLogPoints: true,
-        validateLogMessage: (logMessage: string) => logMessage === 'refused'
-          ? Promise.resolve({ status: 'refused', reason: 'a promised refusal' })
-          : Promise.reject(new Error('the check failed'))
+        logpoints: {
+          supported: true,
+          validate: (logMessage: string) => logMessage === 'refused'
+            ? Promise.resolve({ status: 'refused', reason: 'a promised refusal' })
+            : Promise.reject(new Error('the check failed'))
+        }
       });
       const refused = await callSetBreakpoint({ logMessage: 'refused' });
       expect(JSON.parse(refused.content[0].text).success).toBe(true);
@@ -217,7 +225,7 @@ describe('set_breakpoint logMessage gating', () => {
   });
 
   it('applies no gating when logMessage is absent', async () => {
-    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'java', supportsLogPoints: false });
+    mockSessionManager.getSessionPolicy.mockReturnValue({ name: 'java', logpoints: { supported: false } });
     mockSessionManager.setBreakpoint.mockResolvedValue({
       breakpoint: { id: 'bp-2', file: '/path/to/test.py', line: 10, verified: false }
     });

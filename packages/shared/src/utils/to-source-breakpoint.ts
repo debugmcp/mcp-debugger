@@ -1,3 +1,4 @@
+import type { AdapterPolicy } from '../interfaces/adapter-policy.js';
 /**
  * The single mapper from stored breakpoint fields to a DAP SourceBreakpoint.
  *
@@ -64,15 +65,15 @@ export function toInitialBreakpoint(bp: BreakpointFields & { id?: string; file: 
 
 /**
  * The wire form a given adapter must receive (issue #850): the policy's
- * toWireBreakpoint when it declares one (js-debug compiles logpoints into
+ * logpoints.toWire when it declares one (js-debug compiles logpoints into
  * conditions), otherwise the plain mapping above. Use this at every
  * setBreakpoints construction site that knows its policy.
  */
 export function toWireSourceBreakpoint(
   bp: BreakpointFields,
-  policy?: { toWireBreakpoint?(bp: BreakpointFields): DebugProtocol.SourceBreakpoint } | null
+  policy?: Pick<AdapterPolicy, 'logpoints'> | null
 ): DebugProtocol.SourceBreakpoint {
-  return policy?.toWireBreakpoint?.(bp) ?? toSourceBreakpoint(bp);
+  return policy?.logpoints?.toWire?.(bp) ?? toSourceBreakpoint(bp);
 }
 
 export interface FunctionBreakpointFields {

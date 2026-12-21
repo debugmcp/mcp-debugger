@@ -178,7 +178,13 @@ export const DartAdapterPolicy = {
   programOutput: {
     explicitConsoleIsProgram: true,
   },
-  supportsLogPoints: true,
+  logpoints: {
+    supported: true,
+    grammar: 'dart',
+    category: 'console',
+    honoursCondition: false,
+    hold: 'sdk',
+  },
   supportsFunctionBreakpoints: false,
   honoursNoDebug: true,
   terminateBeforeDisconnect: true,

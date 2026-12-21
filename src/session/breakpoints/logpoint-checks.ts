@@ -1,6 +1,6 @@
 /**
  * A run's check of its logpoint messages, on the stored records (issues
- * #1334, #1349). The verdict comes from the policy (`validateLogMessage` with
+ * #1334, #1349). The verdict comes from the policy (`logpoints.validate` with
  * the run's checker); the record keeps the caller's `logMessage` and gains the
  * verdict and, for a checked repair only, the wire. Language-free: nothing
  * here reads a message.
@@ -50,16 +50,16 @@ export function applyLogMessageVerdict(bp: Breakpoint, verdict: LogMessageVerdic
  * written — a failure of the check is never a verdict on the message.
  */
 export async function verdictFor(
-  policy: Pick<AdapterPolicy, 'validateLogMessage'> | undefined,
+  policy: Pick<AdapterPolicy, 'logpoints'> | undefined,
   logMessage: string,
   condition: string | undefined,
   checker: LogMessageChecker | undefined
 ): Promise<LogMessageVerdict | undefined> {
-  if (!policy?.validateLogMessage) {
+  if (!policy?.logpoints?.validate) {
     return undefined;
   }
   try {
-    return await policy.validateLogMessage(logMessage, condition, checker);
+    return await policy.logpoints.validate(logMessage, condition, checker);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { status: 'unchecked', note: `Not checked (the check failed: ${reason}); sent as written.` };
@@ -72,13 +72,13 @@ export async function verdictFor(
  * record left the store (`isStored`): a verdict never outlives its run.
  */
 export async function checkLogpoints(
-  policy: Pick<AdapterPolicy, 'validateLogMessage'> | undefined,
+  policy: Pick<AdapterPolicy, 'logpoints'> | undefined,
   records: Breakpoint[],
   checker: LogMessageChecker | undefined,
   isCurrent: () => boolean,
   isStored: (bp: Breakpoint) => boolean
 ): Promise<void> {
-  if (!policy?.validateLogMessage) {
+  if (!policy?.logpoints?.validate) {
     return;
   }
   const logpoints = records.filter((bp): bp is Breakpoint & { logMessage: string } => bp.logMessage !== undefined);

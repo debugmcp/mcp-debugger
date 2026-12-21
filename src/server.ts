@@ -188,8 +188,8 @@ export class DebugMcpServer implements ToolContext {
 
   /**
    * Hybrid logpoint gating (issue #235): a known-unsupported adapter — the
-   * live DAP capabilities (post-launch) or the static policy table says
-   * supportsLogPoints is false — is a hard error; known-supported passes;
+   * live DAP capabilities (post-launch) or the static policy rules out
+   * logpoints — is a hard error; known-supported passes;
    * unknown support passes with a warning and is re-checked against the
    * adapter's real capabilities at launch (drift warning).
    * @internal ToolContext service.
@@ -207,7 +207,7 @@ export class DebugMcpServer implements ToolContext {
     // runtime (Python, issue #1334) runs in the session layer, with the run's
     // checker, and refuses nothing.
     const compileCheck = (): void => {
-      const verdict = logMessage !== undefined ? policy.validateLogMessage?.(logMessage, condition) : undefined;
+      const verdict = logMessage !== undefined ? policy.logpoints?.validate?.(logMessage, condition) : undefined;
       if (verdict instanceof Promise) {
         verdict.catch(() => undefined);
         return;
@@ -225,11 +225,11 @@ export class DebugMcpServer implements ToolContext {
       throw new UnsupportedFeatureError('Logpoints (logMessage)', String(language),
         'the adapter did not advertise supportsLogPoints');
     }
-    if (policy.supportsLogPoints === false) {
+    if (policy.logpoints?.supported === false) {
       throw new UnsupportedFeatureError('Logpoints (logMessage)', String(language));
     }
     compileCheck();
-    if (policy.supportsLogPoints === true) {
+    if (policy.logpoints?.supported === true) {
       return {};
     }
     return {

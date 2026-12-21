@@ -18,6 +18,7 @@ import { describe, it, expect, vi } from 'vitest';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import {
   DebugLanguage,
+  toWireSourceBreakpoint,
   DefaultAdapterPolicy,
   emptyLocalVariableExtraction,
   getLldbAttachBehavior,
@@ -140,8 +141,16 @@ interface PinnedCapabilities {
   policyName: string;
   /** Static function-breakpoint verdict; `undefined` means "unknown, re-check live". */
   supportsFunctionBreakpoints: boolean | undefined;
-  /** Static logpoint verdict; `undefined` means "unknown, re-check live". */
-  supportsLogPoints: boolean | undefined;
+  /** Static support and delivery for one logpoint on its line. */
+  logpoints: { supported: false } | {
+    supported: true;
+    grammar: string;
+    category: string;
+    honoursCondition: boolean;
+    hold: string;
+    wire: 'native' | 'condition';
+    check: 'none' | 'checker' | 'compile';
+  };
   /** Out-of-band function-breakpoint delivery; `undefined` means the standard DAP request. */
   functionBreakpointsVia: 'dap' | 'cdp' | undefined;
   /** Whether verified:false at launch is by design rather than a warning. */
@@ -213,7 +222,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.PYTHON]: {
     policyName: 'python',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: true,
+    logpoints: { supported: true, grammar: 'debugpy', category: 'stdout', honoursCondition: true, hold: 'none', wire: 'native', check: 'checker' }, // #1265 / #1279 shares stdout
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: true,
@@ -235,7 +244,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.RUBY]: {
     policyName: 'ruby',
     supportsFunctionBreakpoints: false,
-    supportsLogPoints: false,
+    logpoints: { supported: false },
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: true,
@@ -257,7 +266,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.JAVASCRIPT]: {
     policyName: 'js-debug',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: true,
+    logpoints: { supported: true, grammar: 'javascript', category: 'console', honoursCondition: true, hold: 'none', wire: 'condition', check: 'compile' },
     functionBreakpointsVia: 'cdp',
     functionBreakpointsBindLate: true,
     describeUnboundBreakpoint: false,
@@ -279,7 +288,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.RUST]: {
     policyName: 'rust',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: true,
+    logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'none' }, // #1358 {result:?} can crash CodeLLDB
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: false,
@@ -301,7 +310,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.GO]: {
     policyName: 'go',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: true,
+    logpoints: { supported: true, grammar: 'delve', category: 'stdout', honoursCondition: true, hold: 'engine', wire: 'native', check: 'none' }, // Shares stdout (ordering concern like #1279)
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: false,
@@ -323,7 +332,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.JAVA]: {
     policyName: 'java',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: false,
+    logpoints: { supported: false },
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: true,
     describeUnboundBreakpoint: false,
@@ -345,7 +354,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.DOTNET]: {
     policyName: 'dotnet',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: false,
+    logpoints: { supported: false },
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: false,
@@ -367,7 +376,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.CPP]: {
     policyName: 'cpp',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: true,
+    logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'none' }, // #1358 {result:?} can crash CodeLLDB
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: false,
@@ -389,7 +398,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.COBOL]: {
     policyName: 'cobol',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: true,
+    logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'native', check: 'none' }, // #759 shim holds the debuggee through evaluation
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: true,
     describeUnboundBreakpoint: false,
@@ -411,7 +420,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.DART]: {
     policyName: 'dart',
     supportsFunctionBreakpoints: false,
-    supportsLogPoints: true,
+    logpoints: { supported: true, grammar: 'dart', category: 'console', honoursCondition: false, hold: 'sdk', wire: 'native', check: 'none' }, // #790 SDK ignores the condition and resumes the isolate
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: false,
@@ -433,7 +442,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.MOCK]: {
     policyName: 'mock',
     supportsFunctionBreakpoints: true,
-    supportsLogPoints: true,
+    logpoints: { supported: true, grammar: 'mock', category: 'console', honoursCondition: false, hold: 'none', wire: 'native', check: 'none' },
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
     describeUnboundBreakpoint: false,
@@ -486,6 +495,7 @@ describe('AdapterPolicy contract — dispatch', () => {
 
   it('falls back to DefaultAdapterPolicy for an unknown language', () => {
     expect(getPolicyForLanguage('klingon')).toBe(DefaultAdapterPolicy);
+    expect(getPolicyForLanguage('klingon').logpoints).toBeUndefined();
   });
 });
 
@@ -597,24 +607,31 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
 
   it('declares the pinned breakpoint capabilities', () => {
     expect(policy.supportsFunctionBreakpoints).toBe(pinned.supportsFunctionBreakpoints);
-    expect(policy.supportsLogPoints).toBe(pinned.supportsLogPoints);
   });
 
-  // The logpoint check (issues #853, #1334): two policies have one, and only
-  // js-debug's own compile refuses. Without a checker the answer is
-  // synchronous — the set_breakpoint gate reads it there — and a message
-  // that runs is never refused.
-  it('checks logpoint messages only where pinned, synchronously without a checker, refusing only js-debug\'s compile errors', () => {
-    const checks = language === DebugLanguage.PYTHON || language === DebugLanguage.JAVASCRIPT;
-    expect(typeof policy.validateLogMessage === 'function').toBe(checks);
-    if (policy.validateLogMessage) {
-      expect(policy.supportsLogPoints).toBe(true);
-      const plain = policy.validateLogMessage('x={x}');
-      expect(plain === undefined || (!(plain instanceof Promise) && plain.status === 'runs')).toBe(true);
-      const broken = policy.validateLogMessage('x={x +}');
-      expect(broken instanceof Promise).toBe(false);
-      expect(!(broken instanceof Promise) && broken?.status === 'refused').toBe(language === DebugLanguage.JAVASCRIPT);
+  it('pins logpoint delivery, wire format and synchronous refusals', () => {
+    const actual = policy.logpoints;
+    const expected = pinned.logpoints;
+    expect(actual).toBeDefined();
+    if (!expected.supported) {
+      expect(actual).toEqual(expected);
+      return;
     }
+    const { wire, check, ...facts } = expected;
+    expect(actual).toMatchObject(facts);
+    expect(typeof actual?.toWire === 'function').toBe(wire === 'condition');
+    // #1358 characterizes our unchecked pass-through, without running CodeLLDB.
+    const logMessage = facts.grammar === 'codelldb' ? '{result:?}' : 'x={x}';
+    const bp = { line: 3, condition: 'x > 1', logMessage };
+    expect(toWireSourceBreakpoint({ ...bp }, policy)).toEqual(wire === 'condition'
+      ? { line: 3, condition: expect.stringContaining('x > 1') }
+      : bp);
+    expect(typeof actual?.validate === 'function').toBe(check !== 'none');
+    // Without a run checker only the JS compiler can refuse synchronously.
+    expect(actual?.validate?.(bp.logMessage)).toEqual(check === 'compile' ? { status: 'runs' } : undefined);
+    expect(actual?.validate?.('x={x +}')).toEqual(check === 'compile'
+      ? expect.objectContaining({ status: 'refused' })
+      : undefined);
   });
 
   it('pins whether a noDebug launch turns the debugger off', () => {
