@@ -89,7 +89,7 @@ export function forwardDapEvent(sink: DapEventSink, event: string, body: unknown
       break;
     }
     case 'continued':
-      sink.emit('continued');
+      sink.emit('continued', body);
       break;
     case 'terminated':
       sink.emit('terminated');
