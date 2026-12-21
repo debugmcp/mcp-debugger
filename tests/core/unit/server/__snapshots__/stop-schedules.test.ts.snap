@@ -1738,12 +1738,10 @@ exports[`M4 Dart entry matched 1`] = `
 {
   "events": [
     "breakpoint/1",
+    "continued",
     "output",
   ],
-  "replay": {
-    "reason": "breakpoint",
-    "threadId": 1,
-  },
+  "replay": null,
   "thread": 1,
 }
 `;
@@ -1770,7 +1768,41 @@ exports[`M4 Dart entry matched 2`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry omitted 1`] = `
+exports[`M4 Dart entry omitted scope cancels hold 1`] = `
+{
+  "events": [
+    "breakpoint/1",
+    "continued",
+    "output",
+  ],
+  "replay": null,
+  "thread": 1,
+}
+`;
+
+exports[`M4 Dart entry omitted scope cancels hold 2`] = `
+{
+  "frames": [
+    {
+      "column": 1,
+      "file": "app.mock",
+      "id": 210,
+      "line": 21,
+      "name": "A",
+    },
+  ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 1,
+    "timestamp": 0,
+  },
+  "reason": "breakpoint",
+  "success": true,
+  "threadId": 1,
+}
+`;
+
+exports[`M4 Dart entry other thread preserves hold 1`] = `
 {
   "events": [
     "breakpoint/1",
@@ -1786,7 +1818,7 @@ exports[`M4 TODAY: Dart entry omitted 1`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry omitted 2`] = `
+exports[`M4 Dart entry other thread preserves hold 2`] = `
 {
   "frames": [
     {
@@ -1808,7 +1840,7 @@ exports[`M4 TODAY: Dart entry omitted 2`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry superseded 1`] = `
+exports[`M4 Dart entry superseded drops bookkeeping resume 1`] = `
 {
   "events": [
     "breakpoint/1",
@@ -1823,7 +1855,42 @@ exports[`M4 TODAY: Dart entry superseded 1`] = `
 }
 `;
 
-exports[`M4 TODAY: Dart entry superseded 2`] = `
+exports[`M4 Dart entry superseded drops bookkeeping resume 2`] = `
+{
+  "frames": [
+    {
+      "column": 1,
+      "file": "app.mock",
+      "id": 320,
+      "line": 32,
+      "name": "A",
+    },
+  ],
+  "lastStop": {
+    "reason": "step",
+    "threadId": 2,
+    "timestamp": 0,
+  },
+  "reason": "step",
+  "success": true,
+  "threadId": 2,
+}
+`;
+
+exports[`M4 Dart entry superseded forwards all-thread resume and clears replay 1`] = `
+{
+  "events": [
+    "breakpoint/1",
+    "step/2",
+    "continued",
+    "output",
+  ],
+  "replay": null,
+  "thread": 2,
+}
+`;
+
+exports[`M4 Dart entry superseded forwards all-thread resume and clears replay 2`] = `
 {
   "frames": [
     {
