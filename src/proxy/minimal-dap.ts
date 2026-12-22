@@ -31,6 +31,7 @@ import { ERR_DAP_SELF_CONNECT, type IDapClient } from './dap-proxy-interfaces.js
 export { ERR_DAP_SELF_CONNECT };
 import { markChildMirrorUnanswered, markChildOrigin, markChildSourced } from '../utils/child-origin-events.js';
 import { getErrorMessage } from '../errors/debug-errors.js';
+import { EndingLatch } from './ending-latch.js';
 import { DapFrameDecoder, encodeDapMessage } from './dap-framing.js';
 
 // redirectable: the proxy worker re-points this logger into the per-session
@@ -72,6 +73,7 @@ const CHILD_MIRROR_TIMEOUT_MS = 3000;
 
 export class MinimalDapClient extends EventEmitter implements IDapClient {
   private socket: Socket | null = null;
+  readonly ending = new EndingLatch();
   private decoder = new DapFrameDecoder({
     onError: (error, context) => {
       if (context === 'header' || context === 'overflow') {
@@ -145,6 +147,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         ((opts: ChildSessionOptions) => new ChildSessionManager(opts));
 
       this.childSessionManager = createChildSessionManager({
+        onTerminalDecode: evt => this.ending.event(evt.event, evt.body),
         policy: this.policy,
         host,
         port,
@@ -267,10 +270,11 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     // onto the log line's own message string.
     if (message.type === 'response') {
       const resp = message as DebugProtocol.Response;
+      const errorMessage = resp.success ? undefined : dapResponseErrorText(resp);
+      this.ending.response(resp, errorMessage);
       debugInfo.success = resp.success;
       debugInfo.request_seq = resp.request_seq;
       if (resp.success === false) {
-        const errorMessage = dapResponseErrorText(resp);
         if (errorMessage) {
           debugInfo.errorMessage = errorMessage;
         }
@@ -279,7 +283,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
     // Add event if it's an event
     if (message.type === 'event') {
-      debugInfo.event = (message as DebugProtocol.Event).event;
+      const event = message as DebugProtocol.Event;
+      this.ending.event(event.event, event.body);
+      debugInfo.event = event.event;
     }
     
     // Log all incoming DAP messages
@@ -579,6 +585,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         // Closing a discarded socket must not clean up a subsequent retry.
         if (connectionRejected && this.socket !== socket) return;
         logger.info('[MinimalDapClient] Socket closed');
+        if (connected) this.ending.decide({ kind: 'connection-closed', expected: this.isDisconnectingOrDisconnected });
         this.emit('close');
         this.cleanup();
         
@@ -595,6 +602,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
   private reportTransportLoss(): void {
     if (this.transportLost || this.isDisconnectingOrDisconnected) return;
+    this.ending.decide({ kind: 'connection-closed', expected: false });
     this.transportLost = true;
     this.emit('transportLost');
   }
@@ -970,6 +978,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       };
       try {
         this.socket.write(message, (err) => { if (err) failedWrite(err); });
+        this.ending.submitted(request);
       } catch (error) {
         failedWrite(error);
       }

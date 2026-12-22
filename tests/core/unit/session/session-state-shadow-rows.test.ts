@@ -182,7 +182,7 @@ const FLOWS: Flow[] = [
   },
   {
     name: 'a launch whose program ends during the start, then fails',
-    rows: ['terminated', 'start-failed-ended'],
+    rows: ['terminated', 'start-failed-evidence'],
     async run(h) {
       const session = await h.manager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
       const proxy = h.deps.mockProxyManager;
@@ -192,7 +192,7 @@ const FLOWS: Flow[] = [
       });
       const result = await h.manager.startDebugging(session.id, 'test.py');
       expect(result.success).toBe(false);
-      expect(h.session(session.id).state).toBe(SessionState.ERROR);
+      expect(h.session(session.id).state).toBe(SessionState.STOPPED);
     }
   },
   {

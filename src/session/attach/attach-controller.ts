@@ -586,6 +586,9 @@ export class AttachController {
         session.ending.observe({ kind: 'error', message });
         this.ctx.updateState(session, SessionState.ERROR, { site: 'attach.failed', event: 'start-failed' });
       }
+      if (state === SessionState.STOPPED && session.ending !== previousEnding) {
+        session.ending?.observe({ kind: 'start-failed', message });
+      }
       // What the attach left in the target before it failed (issue #1261).
       const data: AttachResultData = {
         ...diagnosticData,

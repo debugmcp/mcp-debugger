@@ -1,0 +1,1 @@
+A failed attach now explains when the adapter ended the session, closed the connection, or refused the request during the handshake. A launch failure after the adapter accepted the launch and ended the session now preserves the stopped state and any reported program exit code.

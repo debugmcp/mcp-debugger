@@ -1381,7 +1381,7 @@ export class ExecutionController {
       };
     }
     if (state === SessionState.ERROR) {
-      const reason = target.lastProxyError ?? target.programEndExplanation?.note;
+      const reason = handshakeNote(target.ending) ?? target.lastProxyError ?? target.programEndExplanation?.note;
       const detail = reason ? `: ${reason}` : '';
       const which = target === session ? 'The debug session' : `Child session ${target.id}`;
       return {
@@ -1399,7 +1399,9 @@ export class ExecutionController {
       // ends inside its hold (issues #701, #1033); it already joins the
       // adapter's reading of the end (issue #877). A program resumed past a
       // stop keeps the plain message: its breakpoints were not all missed.
-      const adapterNote = target.ending?.adapterExitNote();
+      const adapterNote = target.ending?.adapterExitNote() ?? (target.ending?.context.borrowed &&
+        target.ending.first?.kind === 'terminated' && target.ending.startFailure && !target.ending.firstExit
+        ? 'The debug adapter ended the session; whether the process still runs was not observed.' : undefined);
       const ranPast = target.lastStop || adapterNote ? undefined : buildRunToCompletionSummary(target);
       const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
       return {
@@ -1705,4 +1707,18 @@ export class ExecutionController {
     }
   }
 
+}
+
+function handshakeNote(ending?: import('../endings/evidence.js').EndingEvidence): string | undefined {
+  if (!ending) return;
+  const { first, context } = ending;
+  if (first?.kind === 'start-refused') return first.message;
+  if (context.start !== 'pending' && context.start !== 'not-sent') return;
+  const action = context.borrowed ? 'attach' : 'launch';
+  switch (first?.kind) {
+    case 'terminated': return `The ${action} did not complete: the debug adapter ended the session during the handshake.`;
+    case 'connection-closed': return 'The connection closed during the handshake.';
+    case 'adapter-exit': return 'The debug adapter exited during the handshake.';
+    case 'worker-exit': return 'The worker exited during the handshake.';
+  }
 }

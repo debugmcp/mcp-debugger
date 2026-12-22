@@ -51,6 +51,7 @@ const GUARD_CONTEXTS: Record<GuardName, { holds: GuardContext; fails: GuardConte
     fails: { stop: STOP_A, lastShownStop: STOP_A, runNow: 1, since: TOKEN_A }
   },
   'shown-stop-kept': { holds: { stop: STOP_A, lastShownStop: STOP_A }, fails: { stop: STOP_B, lastShownStop: STOP_A } },
+  'program-end': { holds: { first: 'terminated', start: 'succeeded' }, fails: { first: 'terminated', start: 'pending' } },
   'clean-exit': { holds: { exit: { code: 0, expected: false } }, fails: { exit: { code: 1, expected: false } } }
 };
 
@@ -63,6 +64,7 @@ const MISSING_FACTS: Record<GuardName, GuardContext> = {
   'no-continued-since': { runNow: 1, continuedNow: 0 },
   'newer-stop-shown': { stop: STOP_B, lastShownStop: STOP_B, runNow: 1 },
   'shown-stop-kept': { stop: STOP_A },
+  'program-end': {},
   'clean-exit': {}
 };
 
@@ -107,7 +109,6 @@ const FUTURE: Record<string, string> = {
 
 /** The rows kept for today's behaviour, and the stage that removes each. */
 const LEGACY: Record<string, string> = {
-  'start-failed-ended': 'endings',
   'stop-hidden': 'hidden-stop',
   'resume-unseen': 'hidden-stop',
 };
@@ -231,6 +232,7 @@ describe('the transition table', () => {
                 { since: { runId: boundary.runId, continued: boundary.continued, fromStop: lastStop } },
                 { since: { runId: boundary.runId, continued: boundary.continued + 1, fromStop: lastStop } },
                 { since: { runId: boundary.runId, continued: boundary.continued, fromStop: STOP_B } },
+                { first: 'terminated', start: 'pending' },
                 { exit: { code: 0, expected: true } },
                 { exit: { code: 1, expected: false } }
               ];
@@ -352,9 +354,8 @@ describe('the transition table', () => {
         'error', 'start-failed', 'release', 'close'] as const) {
         for (const phase of ['ended', 'failed'] as const) {
           expect(evaluateTransition(phase, event, phase).verdict).toBe('legal');
-          const legacy = phase === 'ended' && event === 'start-failed';
           expect(evaluateTransition(phase, event, phase === 'ended' ? 'failed' : 'ended').verdict)
-            .toBe(legacy ? 'legacy' : 'no-row');
+            .toBe('no-row');
         }
       }
     });

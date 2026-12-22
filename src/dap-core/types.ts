@@ -99,4 +99,6 @@ export type ProxyErrorMessage = {
   data?: unknown 
 };
 
-export type ProxyMessage = ProxyStatusMessage | ProxyDapEventMessage | ProxyDapResponseMessage | ProxyErrorMessage;
+export type ProxyMessage = (ProxyStatusMessage | ProxyDapEventMessage | ProxyDapResponseMessage | ProxyErrorMessage) & {
+  ending?: import('../proxy/ending-latch.js').DecodeEvidence;
+};

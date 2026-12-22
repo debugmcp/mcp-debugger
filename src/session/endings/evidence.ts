@@ -1,7 +1,6 @@
 type ExitReport = {
   kind: 'exited';
   code?: number;
-  // Absent until the worker carries provenance.
   source?: 'adapter' | 'exit-file' | 'console-line' | 'adapter-process-status';
   afterWrite?: boolean;
 };
