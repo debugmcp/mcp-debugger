@@ -11,6 +11,9 @@ export function accepting<T extends (...args: any[]) => any>(view: object, send:
   return new Proxy(send, {
     apply(target, self, args) {
       const read = (args[2] as DapRequestOptions | undefined)?.boundRead;
+      if (['next', 'stepIn', 'stepOut'].includes(args[0])) {
+        stopOrder(view).dispatch(args[0], args[1]?.threadId, false, args[2]?.stepOwner);
+      }
       const response = Reflect.apply(target, self, args);
       if (!read) return response;
       return Promise.resolve(response).then(value => {

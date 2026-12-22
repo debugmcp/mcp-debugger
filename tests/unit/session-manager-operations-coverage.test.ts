@@ -60,7 +60,7 @@ import { setSessionStateForTest } from '../test-utils/helpers/session-state.js';
  * tests only ever cared about the frames, so wrap a frame list (or a promise
  * of one) the way the resolver would answer it.
  */
-const detailedFrom = async (opts: ResolveFrameAnchorOptions | undefined, frames: unknown[] | Promise<unknown[]>) => {
+const detailedFrom = async (opts: Partial<ResolveFrameAnchorOptions> | undefined, frames: unknown[] | Promise<unknown[]>) => {
   await opts?.reader?.sendDapRequest('stackTrace', {});
   return Promise.resolve(frames).then((list) => ({
     frames: list, totalFrameCount: list.length, hiddenFrameCount: 0, allFramesInternal: false
@@ -571,6 +571,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it("appends the policy's explanation to a pending step when the adapter can explain a lost step (issue #678)", async () => {
+      prepareInspection();
       vi.useFakeTimers();
       try {
         setSessionStateForTest(mockSession, SessionState.PAUSED);
@@ -582,9 +583,10 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         const describePendingStop = vi.fn().mockReturnValue('Explained by the policy.');
         vi.spyOn(operations as any, 'selectPolicy').mockReturnValue({ describePendingStop } as any);
         const rawTop = { id: 7, name: 'handle', file: '/app/node_modules/router/index.js', line: 160 };
-        const detailed = vi.spyOn(operations, 'getStackTraceDetailed').mockResolvedValue({
-          frames: [rawTop], totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false
-        } as never);
+        const detailed = vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(async (_id, _thread, _all, opts) => {
+          await opts!.reader!.sendDapRequest('stackTrace', { threadId: 1 });
+          return { frames: [rawTop], totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false } as never;
+        });
 
         const promise = operations.stepOver('test-session');
         await vi.advanceTimersByTimeAsync(5100);
@@ -593,7 +595,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         expect(result.data?.pending).toBe(true);
         expect(result.data?.message).toBe(`${ErrorMessages.stepStillRunning(5)} Explained by the policy.`);
         // The raw paused frame, not the filtered display: internals included, no readiness wait
-        expect(detailed).toHaveBeenCalledWith('test-session', 1, true, { ensureStackReady: false });
+        expect(detailed).toHaveBeenCalledWith('test-session', 1, true, { ensureStackReady: false, reader: expect.anything() });
         expect(describePendingStop).toHaveBeenCalledWith({
           operation: 'step',
           attachMode: false,
@@ -607,6 +609,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('keeps the pending-step message free of policy text while still reading the origin stack for provenance (issues #678, #1180)', async () => {
+      prepareInspection();
       vi.useFakeTimers();
       try {
         setSessionStateForTest(mockSession, SessionState.PAUSED);
@@ -621,13 +624,14 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         expect(result.data?.pending).toBe(true);
         expect(result.data?.message).toBe(ErrorMessages.stepStillRunning(5));
-        expect(detailed).toHaveBeenCalledWith('test-session', 1, true, { ensureStackReady: false });
+        expect(detailed).toHaveBeenCalledWith('test-session', 1, true, { ensureStackReady: false, reader: expect.anything() });
       } finally {
         vi.useRealTimers();
       }
     });
 
     it('refuses the step, sending nothing, when the session stops being paused during the origin read (issue #678 review)', async () => {
+      prepareInspection();
       vi.useFakeTimers();
       try {
         setSessionStateForTest(mockSession, SessionState.PAUSED);
@@ -644,7 +648,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         expect(result.success).toBe(false);
         expect(result.error).toBe('Not paused');
-        expect(mockProxyManager.sendDapRequest).not.toHaveBeenCalledWith('next', expect.anything());
+        expect(mockProxyManager.sendDapRequest.mock.calls.map(([command]) => command)).not.toContain('next');
         expect(mockSession.state).toBe(SessionState.RUNNING);
       } finally {
         vi.useRealTimers();
@@ -652,6 +656,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('sends the step after a bounded wait when the origin read hangs (issue #678 review)', async () => {
+      prepareInspection();
       vi.useFakeTimers();
       try {
         setSessionStateForTest(mockSession, SessionState.PAUSED);
@@ -663,7 +668,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         const promise = operations.stepOver('test-session');
         // A fifth of the step grace window, not the 30s DAP request timeout.
         await vi.advanceTimersByTimeAsync(1100);
-        expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('next', expect.objectContaining({ threadId: 1 }));
+        expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('next', { threadId: 1 }, { stepOwner: expect.anything() });
         await vi.advanceTimersByTimeAsync(5100);
         const result = await promise;
         expect(result.data?.pending).toBe(true);
@@ -812,7 +817,13 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
   });
 
+  function prepareInspection() {
+    mockSession.lastStop = { reason: 'breakpoint', timestamp: 1, threadId: 1 };
+    scriptedStops(mockSession);
+  }
+
   describe('Get Variables Error Scenarios', () => {
+    beforeEach(prepareInspection);
     it('should handle getVariables with no proxy', async () => {
       mockSession.proxyManager = undefined;
 
@@ -843,6 +854,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
   });
 
   describe('Get Stack Trace Error Scenarios', () => {
+    beforeEach(prepareInspection);
     it('should handle getStackTrace with no proxy', async () => {
       mockSession.proxyManager = undefined;
 
@@ -898,6 +910,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
   });
 
   describe('Get Scopes Error Scenarios', () => {
+    beforeEach(prepareInspection);
     it('should handle getScopes with no proxy', async () => {
       mockSession.proxyManager = undefined;
 
@@ -941,6 +954,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
   });
 
   describe('Evaluate Expression Error Scenarios', () => {
+    beforeEach(prepareInspection);
     it('should handle evaluateExpression with no proxy', async () => {
       mockSession.proxyManager = undefined;
 
@@ -1035,6 +1049,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
   });
 
   describe('Evaluate Expression Success Scenarios', () => {
+    beforeEach(prepareInspection);
     it('evaluates expression after resolving stack trace frame', async () => {
       setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.isRunning.mockReturnValue(true);
@@ -1071,16 +1086,17 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(result.type).toBe('int');
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith(
         'stackTrace',
-        expect.objectContaining({ threadId: 5 })
+        expect.objectContaining({ threadId: 5 }), { boundRead: expect.anything() }
       );
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith(
         'evaluate',
-        expect.objectContaining({ expression: '6*7', frameId: 123 })
+        expect.objectContaining({ expression: '6*7', frameId: 123 }), { boundRead: expect.anything() }
       );
     });
   });
 
   describe('Evaluate Expression timeout override (issue #142)', () => {
+    beforeEach(prepareInspection);
     beforeEach(() => {
       setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
@@ -1098,15 +1114,15 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       const result = await operations.evaluateExpression('test-session', '6*7', undefined, 120000);
 
       expect(result.success).toBe(true);
-      // The internal stackTrace pre-request keeps the default timeout (2-arg call)
+      // The internal stackTrace pre-request keeps the default timeout
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith(
         'stackTrace',
-        expect.objectContaining({ threadId: 1 })
+        expect.objectContaining({ threadId: 1 }), { boundRead: expect.anything() }
       );
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith(
         'evaluate',
         expect.objectContaining({ expression: '6*7', frameId: 123 }),
-        { timeoutMs: 120000 }
+        { timeoutMs: 120000, boundRead: expect.anything() }
       );
     });
 
@@ -1127,7 +1143,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith(
         'evaluate',
         expect.objectContaining({ expression: 'x', frameId: 123 }),
-        { timeoutMs: 600000 }
+        { timeoutMs: 600000, boundRead: expect.anything() }
       );
       expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('600000'));
     });
@@ -1543,6 +1559,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         mockSession.proxyManager = proxyStub;
         // Mirror core ordering: lastStop is recorded before PAUSED. (This
         // suite's auto-continue is a no-op, so the session stays there.)
+        scriptedStops(mockSession);
         moveSessionTo(SessionState.PAUSED, { reason: 'entry', threadId: 1, timestamp: Date.now() });
         return {};
       });
@@ -1579,6 +1596,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       setSessionStateForTest(mockSession, SessionState.CREATED);
       const startProxySpy = vi.spyOn(internals(operations).proxyLauncher, 'start').mockImplementation(async () => {
         mockSession.proxyManager = proxyStub;
+        scriptedStops(mockSession);
         moveSessionTo(SessionState.PAUSED, { reason: 'breakpoint', threadId: 1, timestamp: Date.now() });
         return {};
       });
@@ -1817,6 +1835,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         try {
           const startPromise = operations.startDebugging('test-session', 'server.py');
           await vi.advanceTimersByTimeAsync(Math.floor(holdMs() / 2));
+          scriptedStops(mockSession);
           moveSessionTo(SessionState.PAUSED, { reason: 'breakpoint', threadId: 1, timestamp: Date.now() });
           // A launch that stopped reads where (issue #951): the landing read's
           // short settle has to elapse before the answer is built.
@@ -1904,7 +1923,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(result.success).toBe(true);
       expect(result.data?.message).toBe('Step completed.');
       expect(proxyStub.off).toHaveBeenCalledWith('stopped', expect.any(Function));
-      expect(proxyStub.sendDapRequest).toHaveBeenCalledWith('next', { threadId: 1 });
+      expect(proxyStub.sendDapRequest).toHaveBeenCalledWith('next', { threadId: 1 }, { stepOwner: undefined });
       expect(mockSessionStore.updateState).toHaveBeenCalledWith(session.id, SessionState.RUNNING);
     });
 
@@ -4217,6 +4236,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     });
 
     it('should apply dotnet filtering in getStackTrace for dotnet session', async () => {
+      prepareInspection();
       mockSession.language = DebugLanguage.DOTNET;
       setSessionStateForTest(mockSession, SessionState.PAUSED);
       mockProxyManager.isRunning.mockReturnValue(true);

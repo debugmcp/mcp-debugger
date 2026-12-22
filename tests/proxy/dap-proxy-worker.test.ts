@@ -4549,7 +4549,8 @@ describe('DapProxyWorker', () => {
       await worker.handleCommand(payload);
 
       expect(trackSpy).toHaveBeenCalledWith('req-timeout-fwd', 'evaluate', 60000);
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 60000);
+      // An evaluate carries the engine-wire funnel's unchecked hook after onWrite (issue #1487).
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 60000, undefined, expect.any(Function));
 
       trackSpy.mockRestore();
       mockDapClient.sendRequest = vi.fn().mockResolvedValue({ body: {} });
@@ -4716,7 +4717,7 @@ describe('DapProxyWorker', () => {
       await worker.handleCommand(payload);
 
       expect(trackSpy).toHaveBeenCalledWith('req-queue-timeout', 'evaluate', 45000);
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 45000);
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 45000, undefined, expect.any(Function));
 
       trackSpy.mockRestore();
       mockDapClient.sendRequest = vi.fn().mockResolvedValue({ body: {} });

@@ -541,7 +541,7 @@
       },
       {
         "name": "get_variables",
-        "description": "Get variables (scope is variablesReference: number). Responses are size-guarded: oversized values are cut (truncated:true) and very large scopes return a capped list with a truncation notice — pass names:[...] to fetch specific variables in full. When redaction is on (the default; starting the server with DEBUG_MCP_NO_REDACT=1 or true turns it off, and a change takes a restart), credential-shaped values (API keys, tokens, private keys) and the values of sensitive names (password, api_key, ...) are shown as <redacted:rule-id>: only the display is masked, the program's state is unchanged, and the answer's redaction field says what was masked.",
+        "description": "Get variables (scope is variablesReference: number). Use a current reference. If the stop changes during the read, returns empty variables with state and note. Responses are size-guarded: oversized values are cut (truncated:true) and very large scopes return a capped list with a truncation notice — pass names:[...] to fetch specific variables in full. When redaction is on (the default; starting the server with DEBUG_MCP_NO_REDACT=1 or true turns it off, and a change takes a restart), credential-shaped values (API keys, tokens, private keys) and the values of sensitive names (password, api_key, ...) are shown as <redacted:rule-id>: only the display is masked, the program's state is unchanged, and the answer's redaction field says what was masked.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -569,7 +569,7 @@
       },
       {
         "name": "get_local_variables",
-        "description": "Get local variables for the shared inspection anchor. If the stopped thread is frameless, a sibling with policy-recognized user frames is preferred, adopted, and disclosed in note. At a breakpoint or step inside a frame the stack display hides as internal (a node_modules dependency), the anchor is that frame — the one the program stopped in — and note says so. A JavaScript frame with no Local/block scope returns empty with guidance instead of mislabeling Global bindings. Responses are size-guarded; pass names:[...] to fetch specific variables in full. Values may show as <redacted:rule-id>: see get_variables for the redaction rule.",
+        "description": "Get local variables for the shared inspection anchor. If the stop changes, retries once, then returns empty variables with state and note. If the stopped thread is frameless, a sibling with policy-recognized user frames is preferred, adopted, and disclosed in note. At a breakpoint or step inside a frame the stack display hides as internal (a node_modules dependency), the anchor is that frame — the one the program stopped in — and note says so. A JavaScript frame with no Local/block scope returns empty with guidance instead of mislabeling Global bindings. Responses are size-guarded; pass names:[...] to fetch specific variables in full. Values may show as <redacted:rule-id>: see get_variables for the redaction rule.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -619,7 +619,7 @@
       },
       {
         "name": "get_scopes",
-        "description": "Get scopes for a stack frame",
+        "description": "Get scopes for a stack frame. Use a current frameId. If the stop changes during the read, returns empty scopes with state and note.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -639,7 +639,7 @@
       },
       {
         "name": "evaluate_expression",
-        "description": "Evaluate expression in the current debug context. Without frameId, uses the same adopted top frame as stack and locals — at a breakpoint or step that is the frame the program stopped in even when the stack display would hide it — and discloses an automatic thread switch or a hidden paused frame in anchorNote; frame names the frame that was used, on success and on failure. Expressions can read and modify program state. Waits up to 30s by default. Values may show as <redacted:rule-id>: see get_variables for the redaction rule.",
+        "description": "Evaluate expression in the current debug context. Without frameId, uses the same adopted top frame as stack and locals — at a breakpoint or step that is the frame the program stopped in even when the stack display would hide it — and discloses an automatic thread switch or a hidden paused frame in anchorNote; frame names the frame used when verified. Evaluation runs at most once. If the stop changes during evaluation, anchorNote explains why frame is omitted. Expressions can read and modify program state. Waits up to 30s by default. Values may show as <redacted:rule-id>: see get_variables for the redaction rule.",
         "inputSchema": {
           "type": "object",
           "properties": {

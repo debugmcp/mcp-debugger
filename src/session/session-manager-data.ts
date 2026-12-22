@@ -2,7 +2,8 @@
  * Data retrieval operations for session management including variables,
  * stack traces, and scopes.
  */
-import type { BoundStopReader } from './inspection/bound-stop-reader.js';
+import { changedMessage, publish, unreadStop } from './inspection/arrival.js';
+import { bindInspection, type BoundStopReader } from './inspection/bound-stop-reader.js';
 import {
   Variable,
   StackFrame,
@@ -29,6 +30,12 @@ import {
   type FrameSummary,
   type StackTraceResult
 } from './inspection/frame-anchor-resolver.js';
+
+export class InspectionChanged extends Error {
+  constructor(readonly state: SessionState, note?: string) {
+    super(note ?? changedMessage(state, 'inspection'));
+  }
+}
 
 export type { FrameSummary, StackTraceResult } from './inspection/frame-anchor-resolver.js';
 
@@ -189,9 +196,11 @@ export abstract class SessionManagerData extends SessionManagerCore {
       return { variables: [], readFailed: true };
     }
     
+    if (!reader) return this.inspect(sessionId, false, bound =>
+      this.getVariablesDetailed(sessionId, variablesReference, names, bound));
     try {
       this.logger.info(`[SM getVariables ${sessionId}] Sending DAP 'variables' for variablesReference ${variablesReference}.`);
-      const response = await (reader ?? session.proxyManager).sendDapRequest<DebugProtocol.VariablesResponse>('variables', { variablesReference });
+      const response = await reader.sendDapRequest<DebugProtocol.VariablesResponse>('variables', { variablesReference });
       // Count only — the raw body carries unredacted values (issue #237); the
       // parsed (post-redaction) values are logged below.
       this.logger.info(`[SM getVariables ${sessionId}] DAP 'variables' response received. ${response?.body?.variables?.length ?? 0} variable(s).`);
@@ -238,7 +247,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
   }
 
   async getStackTrace(sessionId: string, threadId?: number, includeInternals: boolean = false): Promise<StackFrame[]> {
-    return (await this.frameAnchorResolver.resolve(sessionId, threadId, includeInternals)).frames;
+    return (await this.frameAnchorResolver.resolveDirect(sessionId, threadId, includeInternals)).frames;
   }
 
   /**
@@ -263,15 +272,20 @@ export abstract class SessionManagerData extends SessionManagerCore {
     includeInternals: boolean = false,
     opts?: { ensureStackReady?: boolean; reader?: BoundStopReader }
   ): Promise<StackTraceResult> {
-    return this.frameAnchorResolver.resolve(sessionId, threadId, includeInternals, opts);
+    return opts?.reader
+      ? this.frameAnchorResolver.resolve(sessionId, threadId, includeInternals, { ...opts, reader: opts.reader })
+      : this.frameAnchorResolver.resolveDirect(sessionId, threadId, includeInternals, opts?.ensureStackReady);
   }
 
   async getScopes(sessionId: string, frameId: number): Promise<DebugProtocol.Scope[]> {
-    return (await this.readScopes(sessionId, frameId, 'public')).scopes;
+    const session = this._getSessionById(sessionId);
+    if (session.state !== SessionState.PAUSED || !session.proxyManager?.isRunning()) return [];
+    return this.inspect(sessionId, false, async reader =>
+      (await this.readScopes(sessionId, frameId, 'public', reader)).scopes);
   }
 
   /** Internal frame-walk probe: an unsupported/frameless candidate is expected. */
-  private async probeScopes(sessionId: string, frameId: number, reader?: BoundStopReader): Promise<{
+  private async probeScopes(sessionId: string, frameId: number, reader: BoundStopReader): Promise<{
     scopes: DebugProtocol.Scope[];
     readFailed?: true;
   }> {
@@ -282,7 +296,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
     sessionId: string,
     frameId: number,
     purpose: 'public' | 'probe',
-    reader?: BoundStopReader
+    reader: BoundStopReader
   ): Promise<{ scopes: DebugProtocol.Scope[]; readFailed?: true }> {
     const session = this._getSessionById(sessionId);
     const prefix = purpose === 'public' ? 'getScopes' : 'scopeProbe';
@@ -301,7 +315,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
     
     try {
       this.logger.info(`[SM ${prefix} ${sessionId}] Sending DAP 'scopes' for frameId ${frameId}.`);
-      const response = await (reader ?? session.proxyManager).sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId });
+      const response = await reader.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId });
       this.logger.info(`[SM ${prefix} ${sessionId}] DAP 'scopes' response received. Body:`, response?.body);
       if (response?.success === false) {
         throw new Error(response.message || `DAP 'scopes' request failed`);
@@ -350,21 +364,38 @@ export abstract class SessionManagerData extends SessionManagerCore {
       return { variables: [], frame: null, scopeName: null };
     }
 
-    let stackResult: StackTraceResult;
-    try {
-      stackResult = await this.frameAnchorResolver.resolve(
-        sessionId,
-        undefined,
-        false,
-        { ensureStackReady: true }
-      );
-    } catch (error) {
-      // Do not flatten failures (e.g. a stack trace that could not be
-      // retrieved) into an empty-but-successful result (issue #124).
-      this.logger.error(`[SM getLocalVariables ${sessionId}] Error getting local variables:`, error);
-      throw error instanceof Error ? error : new Error(String(error));
+    return this.inspect(sessionId, true, async reader => {
+      const stack = await this.frameAnchorResolver.resolve(sessionId, undefined, false, { ensureStackReady: true, reader });
+      return this.extractLocalsFromResolved(sessionId, stack, { includeSpecial, names, reader });
+    });
+  }
+
+  // A numeric DAP handle has no generation. Never replay one against a
+  // replacement stop. Locals can instead repeat the entire walk.
+  private async inspect<T extends DebugProtocol.Scope[] | { variables: Variable[]; frame?: FrameSummary | null }>(
+    sessionId: string, locals: boolean, read: (reader: BoundStopReader) => Promise<T>
+  ): Promise<T> {
+    const session = this._getSessionById(sessionId);
+    for (let attempt = 0; attempt < (locals ? 2 : 1); attempt++) {
+      const reader = bindInspection({ getSession: id => this._getSessionById(id) }, session, locals ? 'optionalLocals' : undefined);
+      if (!reader) {
+        if (!attempt) throw new InspectionChanged(session.state, session.proxyManager?.loss?.note ?? unreadStop);
+        break;
+      }
+      try {
+        const answer = await read(reader);
+        if (publish(reader, session, 'inspection')) return answer;
+        if (reader.current()) {
+          // Preserve a stable empty/error answer (including adapter refusals).
+          // A skipped read can never publish a frame or partial values.
+          if (Array.isArray(answer) ? !answer.length : !answer.frame && !answer.variables.length) return answer;
+          break;
+        }
+      } catch (error) {
+        if (reader.current()) throw error;
+      }
     }
-    return this.extractLocalsFromResolved(sessionId, stackResult, { includeSpecial, names });
+    throw new InspectionChanged(session.state, session.proxyManager?.loss?.note);
   }
 
   /**
@@ -377,7 +408,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
   protected async extractLocalsFromResolved(
     sessionId: string,
     stackResult: StackTraceResult,
-    opts: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; reader?: BoundStopReader } = {}
+    opts: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; reader: BoundStopReader }
   ): Promise<LocalVariablesResult> {
     const session = this._getSessionById(sessionId);
     const includeSpecial = opts.includeSpecial ?? false;

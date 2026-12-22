@@ -411,6 +411,7 @@ export {
 } from './utils/engine-text.js';
 export { CODELLDB_UNICODE_VERSION } from './utils/codelldb-unicode-16.js';
 export {
+  ENGINE_EXPRESSION_COMMANDS,
   ENGINE_GUARD_UNCHECKED_FIELD,
   guardFailureNote,
   runGuard,

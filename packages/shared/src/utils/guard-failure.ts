@@ -30,3 +30,6 @@ export function runGuard<T>(check: () => T): GuardOutcome<T> {
  * reports it as `unchecked`.
  */
 export const ENGINE_GUARD_UNCHECKED_FIELD = '__mcpDebuggerUnchecked';
+
+/** The requests whose expression the engine-wire funnel judges (`EngineExpressionRequest`). */
+export const ENGINE_EXPRESSION_COMMANDS: ReadonlySet<string> = new Set(['evaluate', 'dataBreakpointInfo']);

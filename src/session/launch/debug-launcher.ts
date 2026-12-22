@@ -36,6 +36,7 @@ import type { ManagedSession, ToolchainValidationState } from '../session-store.
 import type { LaunchContext } from '../operations-context.js';
 import { landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { describeReleasedChildren, describeTreeAnswer, selectSettledInTree, withReleasedChildren } from '../execution/tree-settle.js';
+import { bindStop } from '../inspection/bound-stop-reader.js';
 import { prepareArrival, publish, changedMessage, unreadStop } from '../inspection/arrival.js';
 import type { BreakpointController, ResyncOutcome } from '../breakpoints/breakpoint-controller.js';
 import { reresolveAnchors, type AnchorResolution } from '../breakpoints/anchor-resolution.js';
@@ -757,7 +758,7 @@ export class DebugLauncher {
       // re-read (issue #849) sees the RUNNING the continue sets in the same
       // call stack. Best effort, like every landing read: a stack that cannot
       // be read leaves the answer as it was.
-      const { landing, snapshot, pausedChild, childMessage } = await this.describeLaunchStop(finalSession, readiness === 'running');
+      const { landing, snapshot, pausedChild, childMessage, rootReason } = await this.describeLaunchStop(finalSession, readiness === 'running');
       finalState = finalSession.state;
       // The policy's word is a static pin; a stop that arrived anyway is the
       // stronger evidence (an adapter build that ignores the flag after all):
@@ -878,7 +879,7 @@ export class DebugLauncher {
           // otherwise — never a fabricated 'breakpoint' (issue #255).
           reason:
             finalState === SessionState.PAUSED
-              ? finalSession.lastStop?.reason ??
+              ? rootReason ?? bindStop(this.ctx, sessionId, finalSession)?.stop.reason ??
                 (effectiveLaunchArgs?.stopOnEntry ? 'entry' : 'unknown')
               : undefined,
           stopOnEntrySuccessful: !!effectiveLaunchArgs?.stopOnEntry && finalState === SessionState.PAUSED,
@@ -1090,6 +1091,7 @@ export class DebugLauncher {
   /** Launch and in-place restart share one retry across the entire tree. */
   private async describeLaunchStop(root: ManagedSession, includeChildren: boolean): Promise<{
     landing: StopLanding;
+    rootReason?: string;
     snapshot?: StopSnapshot;
     pausedChild?: PausedChildSummary;
     childMessage?: string;
@@ -1111,7 +1113,7 @@ export class DebugLauncher {
         if (reader.selected()) return { landing: { note: unreadStop } };
         continue;
       }
-      if (target === root) return { landing, snapshot };
+      if (target === root) return { landing, snapshot, rootReason: reader.stop.reason };
       const reason = reader.stop.reason;
       return {
         landing: {},
@@ -1193,7 +1195,7 @@ export class DebugLauncher {
       holdMs: this.ctx.tunables.launchHoldMs,
     });
     const finalSession = this.ctx.getSession(sessionId);
-    const { landing, snapshot, pausedChild, childMessage } = await this.describeLaunchStop(finalSession, readiness === 'running');
+    const { landing, snapshot, pausedChild, childMessage, rootReason } = await this.describeLaunchStop(finalSession, readiness === 'running');
     const finalState = finalSession.state;
     const runToCompletion = finalState === SessionState.STOPPED
       ? buildRunToCompletionSummary(finalSession)
@@ -1233,7 +1235,7 @@ export class DebugLauncher {
         ...(warning ? { warning } : {}),
         ...(stillRunning ? { pending: true } : {}),
         ...(runToCompletion?.data ?? {}),
-        reason: finalState === SessionState.PAUSED ? finalSession.lastStop?.reason ?? 'unknown' : undefined,
+        reason: finalState === SessionState.PAUSED ? rootReason ?? bindStop(this.ctx, sessionId, finalSession)?.stop.reason ?? 'unknown' : undefined,
         ...landingFields(landing),
         ...(snapshot ? { snapshot } : {}),
         // A hot restart keeps the process and its children (issue #1081).

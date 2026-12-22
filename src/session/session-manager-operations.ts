@@ -197,8 +197,6 @@ export abstract class SessionManagerOperations extends SessionManagerData {
       releaseDescendants: (session) => this.releaseDescendants(session),
       beginSubtreeClose: (sessionId) => this.beginSubtreeClose(sessionId),
       settleInFlightChildReleases: (sessionId, options) => this.settleInFlightChildReleases(sessionId, options),
-      getStackTrace: (sessionId, threadId, includeInternals) =>
-        this.getStackTrace(sessionId, threadId, includeInternals),
       getStackTraceDetailed: (sessionId, threadId, includeInternals, opts) =>
         this.getStackTraceDetailed(sessionId, threadId, includeInternals, opts),
       extractLocalsFromResolved: (sessionId, stackResult, opts) =>

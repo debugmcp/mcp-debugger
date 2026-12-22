@@ -1,3 +1,4 @@
+import { accepting, numberStop } from '../../../../test-utils/helpers/numbered-stop.js';
 /**
  * The frame-anchor resolver's wait for a ready stack keeps its stated bound
  * (the session layer's first loop on the shared Deadline).
@@ -181,6 +182,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
 
   function resolver(proxyManager: IProxyManager = root): FrameAnchorResolver {
     session.proxyManager = proxyManager;
+    numberStop(proxyManager, session.lastStop!);
     const ctx: FrameAnchorContext = {
       logger,
       tunables: { pausedStackReadyTimeoutMs: WINDOW_MS, pausedStackReadyIntervalMs: intervalMs },
@@ -202,7 +204,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
     error?: Error;
   }> {
     const outcome: { at?: number; result?: StackTraceResult; error?: Error } = {};
-    void resolver(proxyManager).resolve('s1', undefined, false, { ensureStackReady: true }).then(
+    void resolver(proxyManager).resolveDirect('s1', undefined, false, true).then(
       (result) => { outcome.at = Date.now() - started; outcome.result = result; },
       (error: Error) => { outcome.at = Date.now() - started; outcome.error = error; }
     );
@@ -307,6 +309,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
       })
     }) as unknown as IProxyManager;
 
+    deaf.sendDapRequest = accepting(deaf, deaf.sendDapRequest);
     const { at, result, error } = await read(40_000, deaf);
 
     expect(error).toBeUndefined();

@@ -603,7 +603,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     command: string,
     args?: unknown,
     timeoutMs: number = 30000,
-    onWrite?: () => void
+    onWrite?: () => void,
+    onUnchecked?: (note: string) => void
   ): Promise<T> {
     if (!this.socket || this.socket.destroyed) {
       this.reportTransportLoss();
@@ -616,7 +617,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
     return this.wireFunnel.send<T>(command, args, (filteredCommand, filteredArgs) =>
       this.sendUnfilteredRequest<T>(filteredCommand, filteredArgs, timeoutMs, onWrite)
-    );
+    , { onUnchecked });
   }
 
   private async sendUnfilteredRequest<T extends DebugProtocol.Response>(

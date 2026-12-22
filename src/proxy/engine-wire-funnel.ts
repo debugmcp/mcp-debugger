@@ -123,7 +123,8 @@ export class EngineWireFunnel {
   async send<T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,
     args: unknown,
-    rawSend: (filteredCommand: string, filteredArgs: unknown) => Promise<T>
+    rawSend: (filteredCommand: string, filteredArgs: unknown) => Promise<T>,
+    hooks: { onUnchecked?: (note: string) => void } = {}
   ): Promise<T> {
     if (command === 'evaluate' || command === 'dataBreakpointInfo') {
       const refuse = this.policy?.logpoints?.withholdExpressionFromWire;
@@ -132,6 +133,8 @@ export class EngineWireFunnel {
           refuse({ command, args } as EngineExpressionRequest, this.currentGate())
         );
         if (unchecked !== undefined) {
+          // Before the write: the caller learns it even if no answer ever comes.
+          hooks.onUnchecked?.(unchecked);
           let response: T;
           try {
             response = await rawSend(command, args);
@@ -404,11 +407,13 @@ export function attachEngineWireFunnel(
   client.sendRequest = <T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,
     args?: unknown,
-    timeoutMs?: number
+    timeoutMs?: number,
+    _onWrite?: () => void,
+    onUnchecked?: (note: string) => void
   ): Promise<T> =>
     funnel.send<T>(command, args, (filteredCmd, filteredArgs) =>
       rawSendRequest<T>(filteredCmd, filteredArgs, timeoutMs)
-    );
+    , { onUnchecked });
   aware.setBreakpointGate = (nextGate) => funnel.setGate(nextGate);
   WRAPPED_CLIENTS.set(client, funnel);
   return client;

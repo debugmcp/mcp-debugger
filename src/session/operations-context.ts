@@ -23,8 +23,7 @@ import type {
   IFileSystem,
   ILogger,
   LogMessageChecker,
-  SessionState,
-  StackFrame
+  SessionState
 } from '@debugmcp/shared';
 import type { ManagedSession } from './session-store.js';
 import type { LogMessageCheckers } from './log-message-checkers.js';
@@ -166,17 +165,12 @@ export interface OperationsContext {
   ): Promise<void>;
   /** The detach cascade (issue #1081): release every descendant, deepest first; resolves with how many. */
   releaseDescendants(session: ManagedSession): Promise<number>;
-  getStackTrace(
-    sessionId: string,
-    threadId?: number,
-    includeInternals?: boolean
-  ): Promise<StackFrame[]>;
   /** The data layer's `getStackTraceDetailed`: frames plus the filtering metadata. */
   getStackTraceDetailed(
     sessionId: string,
-    threadId?: number,
-    includeInternals?: boolean,
-    opts?: { ensureStackReady?: boolean; reader?: BoundStopReader }
+    threadId: number | undefined,
+    includeInternals: boolean,
+    opts: { ensureStackReady?: boolean; reader: BoundStopReader }
   ): Promise<StackTraceResult>;
   /**
    * The locals pipeline behind an already-resolved stack (issue #982): the
@@ -185,7 +179,7 @@ export interface OperationsContext {
   extractLocalsFromResolved(
     sessionId: string,
     stackResult: StackTraceResult,
-    opts?: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; reader?: BoundStopReader }
+    opts: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; reader: BoundStopReader }
   ): Promise<LocalVariablesResult>;
   redactionEnabled(): boolean;
   /** Stop-snapshot switch (issue #982): DEBUG_MCP_NO_SNAPSHOT opts out. */

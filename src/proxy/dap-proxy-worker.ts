@@ -32,7 +32,9 @@ import {
   CHILD_CLOSE_COMMAND,
   type ChildAdoptArgs,
   type ChildCloseArgs,
-  type ChildReleaseArgs
+  type ChildReleaseArgs,
+  DAP_REQUEST_NOTE,
+  type DapRequestNoteMessage
 } from './dap-proxy-interfaces.js';
 import type { IDapMirrorServer, MirrorEndpoint } from './dap-mirror-server.js';
 import { CallbackRequestTracker } from './dap-proxy-request-tracker.js';
@@ -67,7 +69,8 @@ import {
   resolveExceptionFilters,
   sanitizePayloadForLogging,
   deadline,
-  DeadlineExpired
+  DeadlineExpired,
+  ENGINE_EXPRESSION_COMMANDS
 } from '@debugmcp/shared';
 
 export type DapProxyWorkerHooks = {
@@ -2171,7 +2174,7 @@ export class DapProxyWorker {
       }
       const response = stepped
         ? await stepped
-        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, ...(onWrite ? [onWrite] : []));
+        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, ...this.requestHooks(payload, onWrite));
       this.sendDapResponse(payload.requestId, true, response, undefined, payload.sessionId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -3129,9 +3132,33 @@ export class DapProxyWorker {
     this.logger?.info(`[Worker] restart: the entry breakpoint ${this.entryBreakpointAdapterId} at ${this.entryBreakpoint.file}:${this.entryBreakpoint.line} will report the re-run's entry stop`);
   }
 
+  /**
+   * For a request whose expression the engine-wire funnel judges: tell the
+   * parent at once when the guard fails and the request goes out unchecked, so
+   * the note reaches the answer even if the adapter is lost first (issue #1487).
+   */
+  private uncheckedObserver(payload: DapCommandPayload): ((note: string) => void) | undefined {
+    if (!ENGINE_EXPRESSION_COMMANDS.has(payload.dapCommand)) return undefined;
+    return (note) => {
+      const message: DapRequestNoteMessage = {
+        type: DAP_REQUEST_NOTE, sessionId: payload.sessionId, requestId: payload.requestId, unchecked: note
+      };
+      this.dependencies.messageSender.send(message);
+    };
+  }
+
+  /** `sendRequest`'s trailing hooks: `[onWrite]`, `[onWrite, onUnchecked]`, or none. */
+  private requestHooks(
+    payload: DapCommandPayload, onWrite: (() => void) | undefined
+  ): [onWrite?: () => void, onUnchecked?: (note: string) => void] {
+    const onUnchecked = this.uncheckedObserver(payload);
+    if (onUnchecked) return [onWrite, onUnchecked];
+    return onWrite ? [onWrite] : [];
+  }
+
   private sendTrackedRequest(client: IDapClient, payload: DapCommandPayload, args: unknown) {
-    const onWrite = this.writeObserver(payload);
-    if (onWrite) return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, onWrite);
+    const hooks = this.requestHooks(payload, this.writeObserver(payload));
+    if (hooks.length > 0) return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, ...hooks);
     return payload.timeoutMs !== undefined
       ? client.sendRequest(payload.dapCommand, args, payload.timeoutMs)
       : client.sendRequest(payload.dapCommand, args);

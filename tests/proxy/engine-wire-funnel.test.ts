@@ -252,15 +252,23 @@ describe('EngineWireFunnel — structural single-route proof across src/', () =>
     // A wrapped test double gets the funnel whenever the policy has either guard.
     expect(funnelSource).toMatch(/!policy\?\.logpoints\?\.withholdFromWire && !policy\?\.logpoints\?\.withholdExpressionFromWire/);
 
-    // 2. Server-side senders of `evaluate` in src/: the evaluate tool and the JS pause wake, both via
-    //    `proxyManager.sendDapRequest` (-> worker IPC -> the root client's `sendRequest`).
+    // 2. Server-side senders of `evaluate` in src/: the evaluate tool (since #1498 through the bound
+    //    reader's `evaluateOnce`, its one send) and the JS pause wake, both via `sendDapRequest`
+    //    (-> worker IPC -> the connection's `sendRequest` -> this funnel).
     const evaluateSenders = allSrcFiles
       .filter((file) => /sendDapRequest[^(]*\(\s*'evaluate'/.test(fs.readFileSync(file, 'utf8')))
       .map(rel);
     expect(evaluateSenders).toEqual([
       'src/session/execution/pause-coordinator.ts',
-      'src/session/inspection/expression-evaluator.ts'
+      'src/session/inspection/bound-stop-reader.ts'
     ]);
+    // The evaluate tool sends once (#1498): its only send is the reader's `evaluateOnce`, whose only
+    // request is one `sendDapRequest('evaluate')`, so the funnel judges the text once, before that send.
+    const evaluator = stripComments(fs.readFileSync(path.join(SRC_ROOT, 'session', 'inspection', 'expression-evaluator.ts'), 'utf8'));
+    expect(evaluator.match(/\.evaluateOnce\(/g) ?? []).toHaveLength(1);
+    expect(evaluator).not.toMatch(/sendDapRequest/);
+    const reader = stripComments(fs.readFileSync(path.join(SRC_ROOT, 'session', 'inspection', 'bound-stop-reader.ts'), 'utf8'));
+    expect(reader.match(/sendDapRequest<[^>]*>\('evaluate'/g) ?? []).toHaveLength(1);
     // Nothing in src/ sends `dataBreakpointInfo`, `setExpression`, `_adapterSettings`, or a `hitCondition`
     // (CodeLLDB 1.12.3 parses `hitCondition` with the same `unsigned`, `hit_condition.rs:20-27`).
     for (const file of allSrcFiles.filter((f) => rel(f) !== 'src/proxy/engine-wire-funnel.ts')) {

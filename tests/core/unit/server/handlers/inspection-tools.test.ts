@@ -710,7 +710,7 @@ describe('inspection tool handlers', () => {
     ctx.getStackTrace = vi.fn().mockImplementation(async () => {
       // The fire-and-forget enrichment merges in place during the fetch.
       stored.exceptionInfo = { exceptionId: 'AuthError', breakMode: 'unhandled' };
-      return { frames: [], threadId: 1, totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false };
+      return { stopAtRead: stored, frames: [], threadId: 1, totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false };
     });
 
     const result = await getStackTraceTool(ctx, { sessionId: 'test-session' }, 'get_stack_trace');
@@ -739,6 +739,7 @@ describe('inspection tool handlers', () => {
         lastStop: stored
       });
       ctx.getStackTrace = vi.fn().mockResolvedValue({
+        stopAtRead: stored,
         frames: [],
         threadId: 1,
         totalFrameCount: 0,

@@ -81,7 +81,7 @@ import { debuggerOffWhy, isDebuggerOff, type DebuggerOffView } from '../debugger
 import { samePath } from '../breakpoints/hit-verification.js';
 import type { ExecutionContext } from '../operations-context.js';
 import { runFactsOf, type RunFacts } from '../run-facts.js';
-import { arrival, prepareArrival, publish, publishRecord, snapshotFor, changedMessage, unreadStop } from '../inspection/arrival.js';
+import { arrival, prepareArrival, publish, publishRecord, emitStop, terminalHistory, snapshotFor, changedMessage, unreadStop } from '../inspection/arrival.js';
 import { bindStop, type BoundStopReader, stepAt, recordDeliveredStepFilterHint, recordStepProvenance } from '../inspection/bound-stop-reader.js';
 import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
@@ -176,6 +176,7 @@ export interface StepOperationOptions {
   toolName?: 'step_over' | 'step_into' | 'step_out';
   /** Full starting stack captured before sending the step (issues #1180, #1183, #1184). */
   stepOrigin?: StepOrigin;
+  stepOwner?: InFlightStep['owner'];
   /** Adapter policy note explaining why `step_into` skipped callees (issue #1184). */
   stepFilterHint?: string;
   /**
@@ -293,9 +294,37 @@ export class ExecutionController {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] Not paused. State: ${session.state}`);
       return { success: false, error: notPausedError(session), state: session.state };
     }
-    const discover = threadId == null;
-    if (discover) {
-      threadId = await this.discoverResumeThread(sessionId);
+    // Retry only the preamble. Once the command is dispatched no rebind
+    // can establish where it started.
+    let discover = false;
+    let origin: StepOrigin | undefined;
+    let stepOwner: InFlightStep['owner'];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reader = bindStop(this.ctx, sessionId, session);
+      threadId = (unknownState(session) ? session.lastStop?.threadId : undefined) ?? session.proxyManager?.getCurrentThreadId();
+      discover = threadId == null;
+      if (reader) {
+        stepOwner = stopOrder(session.proxyManager).beginStep(threadId ?? undefined);
+        if (discover) {
+          try {
+            const response = await reader.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
+            threadId = response.body.threads[0]?.id;
+          } catch {
+            threadId = undefined;
+          }
+        }
+        if (typeof threadId === 'number') {
+          origin = await this.readStepOrigin(session, sessionId, threadId, reader);
+        }
+        if (reader.current()) break;
+        stepOwner = undefined;
+        origin = undefined;
+        if (session.state !== SessionState.PAUSED) break;
+        if (attempt) return { success: false, error: changedMessage(session.state, 'inspection'), state: session.state };
+        continue;
+      }
+      if (discover && unknownState(session)) threadId = await this.discoverResumeThread(sessionId);
+      break;
     }
     if (typeof threadId !== 'number') {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No current thread ID.`);
@@ -308,7 +337,7 @@ export class ExecutionController {
     // changedVariables call identity, issues #1183/#1184).
     const repeatsOnSameLine =
       kind === 'stepOver' && this.ctx.selectPolicy(session.language).stepsByTokenPosition === true;
-    const origin = unknownState(session) ? undefined : await this.readStepOrigin(session, sessionId, threadId);
+
     const fromFrame = origin?.rawTop;
     const stepFilterHint = kind === 'stepInto' ? this.describeStepInFilter(session, sessionId) : undefined;
     const describePending = (record: StepperRecord | undefined): string | undefined =>
@@ -350,6 +379,7 @@ export class ExecutionController {
         logTag,
         successMessage,
         describePending,
+        stepOwner,
         ...(origin ? { stepOrigin: origin } : {}),
         ...(stepFilterHint ? { stepFilterHint } : {}),
         ...(fromFrame ? { origin: { file: fromFrame.file, line: fromFrame.line, column: fromFrame.column } } : {}),
@@ -439,6 +469,7 @@ export class ExecutionController {
       threadId: options.threadId,
       sentAt: Date.now(),
       ...(unknownState(session) && { unbound: true }),
+      owner: options.stepOwner,
       ...(options.stepOrigin ? { origin: options.stepOrigin } : {})
     };
 
@@ -572,11 +603,12 @@ export class ExecutionController {
         // A stop recorded for THIS step whose reason is not the step: name it,
         // and for a breakpoint or exception say so in the wording too — with
         // the lost-step signature when it is on the line the step left from.
-        const ownStop = session.lastStop && session.lastStop !== lastStopBefore ? session.lastStop : undefined;
+        const ownStop = reader.stop !== lastStopBefore ? reader.stop : undefined;
         const stoppedOnRequestedThread = ownStop?.threadId === undefined || ownStop.threadId === options.threadId;
         const landedOnRequestedThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === options.threadId;
-        if (!inFlightRecord.unbound && ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopRef !== ownStop) {
+        const certified = !inFlightRecord.unbound && order.ownsLanding(inFlightRecord.owner, reader.seq);
+        if (certified && ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopRef !== ownStop) {
           recordStepProvenance(session, {
             stopRef: ownStop,
             flavor,
@@ -589,11 +621,11 @@ export class ExecutionController {
             ...(ownStop.rawReason ? { rawStopReason: ownStop.rawReason } : {})
           };
           const backAtOrigin =
-            !options.suppressBackAtOrigin &&
+            certified && !options.suppressBackAtOrigin &&
             options.origin !== undefined &&
             location !== undefined &&
             isSameLine(options.origin, location);
-          const message = USER_BREAK_REASONS.has(ownStop.reason)
+          const message = certified && USER_BREAK_REASONS.has(ownStop.reason)
             ? ErrorMessages.stepStoppedOn(options.successMessage, ownStop.reason, { backAtOrigin })
             : options.successMessage;
           success(message, landing, stop);
@@ -609,7 +641,7 @@ export class ExecutionController {
             this.ctx.redactionEnabled() ? redactStopInfo(ownStop).description : ownStop.description;
           const adapterDescription = meaningfulStepStopDescription(rawDescription);
           const candidateHint = this.undeliveredStepFilterHint(session, options.stepFilterHint);
-          const provenanceNote = inFlightRecord.unbound ? undefined : compareStepOriginAndLanding(
+          const provenanceNote = !certified ? undefined : compareStepOriginAndLanding(
             flavor,
             stoppedOnRequestedThread && landedOnRequestedThread ? options.stepOrigin : undefined,
             landing.stackResult?.frames ?? [],
@@ -719,7 +751,8 @@ export class ExecutionController {
       if (!fromUnknown) markRunning();
 
       proxyManager
-        .sendDapRequest(options.command, { threadId: options.threadId })
+        .sendDapRequest(options.command, { threadId: options.threadId },
+          { stepOwner: options.stepOwner })
         .then(() => {
           if (session.proxyManager !== proxyManager || isTerminalSessionState(session.state)) return;
           if (this.resumedCurrentStop(session, proxyManager)) {
@@ -935,13 +968,14 @@ export class ExecutionController {
     }
 
     if (session.state === SessionState.PAUSED) {
+      const stop = bindStop(this.ctx, sessionId, session)?.stop;
       return {
         success: true,
         state: session.state,
         data: {
           message: 'Already paused',
-          ...(session.lastStop?.reason ? { stopReason: session.lastStop.reason } : {}),
-          ...(session.lastStop?.rawReason ? { rawStopReason: session.lastStop.rawReason } : {})
+          ...(stop?.reason ? { stopReason: stop.reason } : {}),
+          ...(stop?.rawReason ? { rawStopReason: stop.rawReason } : {})
         }
       };
     }
@@ -1025,13 +1059,13 @@ export class ExecutionController {
       isTerminalSessionState(session.state);
 
     /** The stop reason, but only when core recorded a NEW stop for this pause. */
-    const ownStopReason = (): Pick<PauseResultData, 'stopReason' | 'rawStopReason'> => {
-      if (!session.lastStop || session.lastStop === lastStopBefore) {
+    const ownStopReason = (stop: SessionStopInfo | undefined): Pick<PauseResultData, 'stopReason' | 'rawStopReason'> => {
+      if (!stop || stop === lastStopBefore) {
         return {};
       }
       return {
-        stopReason: session.lastStop.reason,
-        ...(session.lastStop.rawReason ? { rawStopReason: session.lastStop.rawReason } : {})
+        stopReason: stop.reason,
+        ...(stop.rawReason ? { rawStopReason: stop.rawReason } : {})
       };
     };
 
@@ -1048,10 +1082,10 @@ export class ExecutionController {
         return {
           success: true,
           state: session.state,
-          data: { message: PAUSED_THEN_ENDED_MESSAGE, ...ownStopReason() }
+          data: { message: PAUSED_THEN_ENDED_MESSAGE, ...ownStopReason(session.lastStop) }
         };
       }
-      if (!reader) return { success: true, state: session.state, data: { message: landing.note, ...ownStopReason() } };
+      if (!reader) return { success: true, state: session.state, data: { message: landing.note, ...ownStopReason(bindStop(this.ctx, sessionId, session)?.stop) } };
       this.ctx.logger.info(
         `[SessionManager pause] Paused session ${sessionId}. Current state: ${session.state}`
       );
@@ -1060,7 +1094,7 @@ export class ExecutionController {
         state: session.state,
         data: {
           message: 'Paused',
-          ...ownStopReason(),
+          ...ownStopReason(reader.stop),
           ...landingFields(landing),
           ...(snapshot ? { snapshot } : {})
         }
@@ -1254,13 +1288,13 @@ export class ExecutionController {
       }
       const removed = target !== session && !this.ctx.descendantsOf(sessionId).includes(target);
       if (paused && (removed || !isTerminalSessionState(target.state)) && (!allowed() || !answerReader?.ready())) {
-        if (answerReader && publishRecord(answerReader, target, allowed)) {
+        const stop = answerReader && publishRecord(answerReader, target, allowed);
+        if (stop) {
           // A refused stack leaves the observed event intact. Discard all
           // attempted reads and report only the current record.
-          const stop = answerReader.stop;
           return { success: true, state: target.state, data: {
             sessionId: target.id, message: `Paused (${stop.reason})`,
-            lastStop: this.ctx.redactionEnabled() ? redactStopInfo(stop) : stop,
+            lastStop: emitStop(stop, this.ctx.redactionEnabled()),
             ...describeTreeAnswer(session, this.ctx.descendantsOf(sessionId))
           } };
         }
@@ -1288,17 +1322,14 @@ export class ExecutionController {
     // Emit a redacted copy of the stop record (issue #982); the stored record
     // keeps its identity — the exceptionInfo merge and `lastStop !== before`
     // guards depend on it.
-    const emitStop = (stop: SessionStopInfo): SessionStopInfo =>
-      this.ctx.redactionEnabled() ? redactStopInfo(stop) : stop;
-
     const state = target.state;
     // Rule 2 of the settle contract: a session that is over by now is
     // reported as ended, with the stop that landed during this wait if there
     // was one — an exception stop and the exit can arrive in one tick. A stop
     // from before the wait is not this wait's to report: the program was
     // resumed past it.
-    const stopDuringWait =
-      target.lastStop && target.lastStop !== lastStopBefore.get(target.id) ? { lastStop: emitStop(target.lastStop) } : {};
+    const history = terminalHistory(target, lastStopBefore.get(target.id));
+    const stopDuringWait = history ? { lastStop: emitStop(history, this.ctx.redactionEnabled()) } : {};
     if (state === SessionState.PAUSED && stopAtLanding && answerReader) {
       const where = location ? ` at ${location.file}:${location.line}` : '';
       let waitLanding = landing;
@@ -1329,7 +1360,8 @@ export class ExecutionController {
           };
         }
       }
-      if (!publish(answerReader, target, 'arrival', allowed)) {
+      const published = publish(answerReader, target, 'arrival', allowed);
+      if (!published) {
         return { success: true, state: target.state, data: { sessionId: target.id, message: changedMessage(target.state) } };
       }
       return {
@@ -1338,7 +1370,7 @@ export class ExecutionController {
         data: {
           sessionId: target.id,
           message: explained(`Paused (${stopAtLanding.reason})${where}`),
-          lastStop: emitStop(stopAtLanding),
+          lastStop: emitStop(published, this.ctx.redactionEnabled()),
           ...landingFields(waitLanding),
           ...(snapshot ? { snapshot } : {}),
           ...tree()
@@ -1432,7 +1464,8 @@ export class ExecutionController {
   private async readStepOrigin(
     session: ManagedSession,
     sessionId: string,
-    threadId: number
+    threadId: number,
+    reader: BoundStopReader
   ): Promise<StepOrigin | undefined> {
     const boundMs = Math.max(1, Math.floor(this.ctx.tunables.stepGraceMs / 5));
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1441,7 +1474,7 @@ export class ExecutionController {
     });
     try {
       const detailed = await Promise.race([
-        this.ctx.getStackTraceDetailed(sessionId, threadId, true, { ensureStackReady: false }),
+        this.ctx.getStackTraceDetailed(sessionId, threadId, true, { ensureStackReady: false, reader }),
         late
       ]);
       if (!detailed) {
@@ -1449,7 +1482,8 @@ export class ExecutionController {
         return undefined;
       }
       const policy = this.ctx.selectPolicy(session.language);
-      return captureStepOrigin(detailed.frames, policy, threadId, session.lastStop?.reason);
+      return reader.ready('inspection')
+        ? captureStepOrigin(detailed.frames, policy, threadId, reader.stop.reason) : undefined;
     } catch (error) {
       this.ctx.logger.debug(`[SM step ${sessionId}] Could not read the origin stack before stepping:`, error);
       return undefined;
@@ -1506,13 +1540,16 @@ export class ExecutionController {
         rereadFailedOnSameLine = true;
         break;
       }
-      const here = await this.readStepOrigin(session, sessionId, threadId);
+      const reader = bindStop(this.ctx, sessionId, session);
+      const order = stopOrder(session.proxyManager);
+      if (!order.ownsLanding(stepOptions.stepOwner, reader?.seq)) break;
+      const here = reader && await this.readStepOrigin(session, sessionId, threadId, reader);
       // Re-check after the read, as the step preamble does: a continue or
       // another step may have resumed the thread meanwhile.
       if (session.state !== SessionState.PAUSED) {
         break;
       }
-      if (!here) {
+      if (!here || !reader?.current() || !order.ownsLanding(stepOptions.stepOwner, reader.seq)) {
         rereadFailedOnSameLine = true;
         break;
       }
@@ -1527,6 +1564,7 @@ export class ExecutionController {
       // suppressing `backAtOrigin` because execution moved within the line (#879).
       const repeatOptions: StepOperationOptions = {
         ...stepOptions,
+        stepOrigin: here,
         origin: data.location,
         suppressBackAtOrigin: true
       };

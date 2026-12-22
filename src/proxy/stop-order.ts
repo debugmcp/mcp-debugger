@@ -1,12 +1,16 @@
 // A continued event defaults an omitted flag to all threads. Only two known, different IDs
 // can establish that an explicit single-thread resume excludes a stop.
+function isUnanchored(threadId?: number): threadId is undefined {
+  return typeof threadId !== 'number';
+}
+
 export function resumeScope(body: { threadId?: number; allThreadsContinued?: boolean } | undefined) {
   const singleThreadId = body?.allThreadsContinued === false && typeof body.threadId === 'number'
     ? body.threadId : undefined;
   return {
     singleThreadId,
     covers: (threadId?: number) =>
-      singleThreadId === undefined || typeof threadId !== 'number' || singleThreadId === threadId
+      singleThreadId === undefined || isUnanchored(threadId) || singleThreadId === threadId
   };
 }
 
@@ -20,6 +24,13 @@ export function resumesAll(command: string, reported?: boolean, originAllStopped
   return reported === true || ((command !== 'continue' || reported === undefined) && originAllStopped);
 }
 
+// Parent-only identity shared by all dispatches of one tool step.
+export interface StepOwner {
+  readonly boundary: object;
+  readonly threadId?: number;
+  readonly motionAtBind: number;
+}
+
 // A later single-thread acknowledgement must not erase an earlier all-thread
 // boundary while a lookup is still holding stops back.
 export class StopOrder {
@@ -29,12 +40,30 @@ export class StopOrder {
   private allMotion = 0;
   private readonly threadMotion = new Map<number, number>();
   private reportedMissing = false;
+  private boundary = {};
+  private step?: { owner: StepOwner; threadId: number; landing?: number };
+
+  beginStep(threadId?: number): StepOwner {
+    return { boundary: this.boundary, threadId, motionAtBind: this.motionFor(threadId) };
+  }
+
+  ownsLanding(owner?: StepOwner, seq?: number): boolean {
+    return !!owner && seq !== undefined && this.step?.owner === owner && this.step.landing === seq;
+  }
+
+  // A pause can interrupt an engine walk without resuming a paused thread.
+  // Invalidate attribution separately from Rule B and read acceptance.
+  interruptStep(): void {
+    this.boundary = {};
+    this.step = undefined;
+  }
+
   latestStopSeq?: number;
 
   // Only a known sibling is excluded by a single-thread resume. An
   // unanchored stop sees every motion, just as it does in resumed().
   motionFor(threadId?: number): number {
-    return threadId === undefined ? this.motionSeq : this.threadMotion.get(threadId) ?? this.allMotion;
+    return isUnanchored(threadId) ? this.motionSeq : this.threadMotion.get(threadId) ?? this.allMotion;
   }
 
   private advance(scope = resumeScope(undefined)): void {
@@ -50,7 +79,15 @@ export class StopOrder {
 
   // Before the reply only the origin can establish all-thread coverage.
   // A refusal still invalidates in-flight reads, without superseding the stop.
-  dispatch(command: string, threadId: number | undefined, originAllStopped: boolean): void {
+  dispatch(command: string, threadId: number | undefined, originAllStopped: boolean, owner?: StepOwner): void {
+    // First dispatch requires an uninterrupted bind. A token-position
+    // repeat instead has to own the immediately preceding landing.
+    const first = owner && owner.boundary === this.boundary &&
+      (owner.threadId === undefined || owner.threadId === threadId) &&
+      owner.motionAtBind === this.motionFor(owner.threadId);
+    const repeat = this.ownsLanding(owner, this.latestStopSeq) && this.step?.threadId === threadId;
+    this.interruptStep();
+    if (owner && threadId !== undefined && (first || repeat)) this.step = { owner, threadId };
     this.advance(movement(command)
       ? resumeScope({ threadId, allThreadsContinued: resumesAll(command, undefined, originAllStopped) })
       : undefined);
@@ -68,14 +105,27 @@ export class StopOrder {
       seq = (this.latestStopSeq ?? 0) + 1;
     }
     this.originAllStopped = 'allThreadsStopped' in body && body.allThreadsStopped === true;
+    // Only the first stop after an owned write is a candidate. Even a
+    // held stop that Rule B later classifies as resumed breaks the chain.
+    this.boundary = {};
+    if (this.step && this.step.landing === undefined) this.step.landing = seq;
+    else this.step = undefined;
     this.latestStopSeq = seq;
     this.numbers.set(body, seq);
     this.advance();
   }
 
   observe(event: string, body?: Parameters<typeof resumeScope>[0]): void {
-    if (event === 'continued') this.advance(resumeScope(body));
-    else if (event === 'exited' || event === 'terminated') this.advance();
+    if (event === 'continued') {
+      const scope = resumeScope(body);
+      // While dispatched, any covering continued acknowledges this step.
+      // After landing it is a new resume. Siblings do not cover this thread.
+      if (this.step?.landing !== undefined && scope.covers(this.step.threadId)) this.interruptStep();
+      this.advance(scope);
+    } else if (event === 'exited' || event === 'terminated') {
+      this.interruptStep();
+      this.advance();
+    }
   }
 
   unanswered(seq?: number): boolean {
@@ -106,11 +156,11 @@ export class StopOrder {
   // With no thread on an uncertain stop, only an all-thread success
   // establishes motion. Keep Rule B's replay comparison separate.
   confirmed(seq: number | undefined, threadId: number | undefined): boolean {
-    return threadId === undefined ? seq !== undefined && seq <= this.all : this.resumed(seq, threadId);
+    return isUnanchored(threadId) ? seq !== undefined && seq <= this.all : this.resumed(seq, threadId);
   }
 
   resumed(seq?: number, threadId?: number): boolean {
-    const through = threadId === undefined ? this.any : this.threads.get(threadId) ?? 0;
+    const through = isUnanchored(threadId) ? this.any : this.threads.get(threadId) ?? 0;
     return seq !== undefined && seq <= Math.max(this.all, through);
   }
 }

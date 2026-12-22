@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
 import { DebugLanguage, SessionState, JsDebugAdapterPolicy } from '@debugmcp/shared';
 import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
+import { stopOrder } from '../../../../src/proxy/stop-order.js';
 import { ErrorMessages } from '../../../../src/utils/error-messages.js';
 import { SessionNotFoundError } from '../../../../src/errors/debug-errors.js';
 import type { DebugResult, WaitForStopResultData } from '../../../../src/session/session-manager-core.js';
@@ -300,7 +301,7 @@ describe('SessionManager - waitForStop (issue #849)', () => {
     }
   );
 
-  it('uses the saved origin to explain a delayed step_out landing in the same function', async () => {
+  it.each([false, true])('uses the saved origin to explain a delayed step_out landing in the same function, continued=%s', async continued => {
     const sessionId = await runningSession();
     dependencies.mockProxyManager.simulateStopped(1, 'breakpoint');
     await afterStop();
@@ -324,6 +325,7 @@ describe('SessionManager - waitForStop (issue #849)', () => {
     const step = sessionManager.stepOut(sessionId);
     await vi.advanceTimersByTimeAsync(5_000);
     expect((await step).data?.pending).toBe(true);
+    if (continued) stopOrder(dependencies.mockProxyManager).observe('continued', { threadId: 1, allThreadsContinued: true });
 
     const wait = track(sessionManager.waitForStop(sessionId, 10_000));
     dependencies.mockProxyManager.simulateStopped(1, 'step');

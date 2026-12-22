@@ -162,7 +162,8 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
     // The resume succeeded even if inspection failed. Bind the current
     // event afresh, without any of the attempted landing's reads.
     const record = bindStop({ getSession: readSession, descendantsOf: () => [] }, current.id, current);
-    if (!record || !publishRecord(record, current)) {
+    const published = record && publishRecord(record, current);
+    if (!published) {
       return jsonResult({ success: true, state: current.state, message: unreadStop });
     }
     return jsonResult({
@@ -170,7 +171,7 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
       ...(note && { note }),
       message: replaced ? `${resumed}. A newer stop arrived and wait_for_stop describes it.` : resumed,
       sessionId: current.id,
-      lastStop: emittableStopInfo(ctx, record.stop)
+      lastStop: emittableStopInfo(ctx, published)
     });
   } catch (error) {
     // Same contract as the step tools: typed session errors and other

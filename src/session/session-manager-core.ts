@@ -19,7 +19,6 @@ import type {
   LogMessageChecker,
   LogpointGateContext,
   ProgramEndExplanation,
-  SessionStopInfo,
   StackFrame,
   StopTopFrameLine
 } from '@debugmcp/shared';
@@ -36,7 +35,7 @@ import { ValidationResultCache } from '../utils/language-availability.js';
 import { unexpectedExitReason } from '../proxy/exit-reason.js';
 import { SessionStore, ManagedSession, borrowsProgram } from './session-store.js';
 import type { UnhitBreakpointSummary } from './breakpoints/launch-warnings.js';
-import type { ChildReleaseCause, ToolchainValidationState } from './session-store.js';
+import type { ListedSession, ChildReleaseCause, ToolchainValidationState } from './session-store.js';
 import { OutputRingBuffer } from './output-buffer.js';
 import {
   beginProxyGeneration,
@@ -339,7 +338,7 @@ export type WaitForStopResultData = DebugResultData & StopAnswerFields & TreeAns
    */
   sessionId: string;
   message: string;
-  lastStop?: SessionStopInfo;
+  lastStop?: import('./inspection/arrival.js').PublishedStop;
   /**
    * What the adapter read into the program's end (issue #877; e.g. the Dart policy's
    * `availableDevices`), for a session that ended — the same shape the session listing
@@ -687,7 +686,7 @@ export abstract class SessionManagerCore extends EventEmitter {
    * lookup by id: a lookup can be hidden for the current call (session-scope),
    * and a session whose key cannot be read must not pass for an anonymous one.
    */
-  getSessionsVisibleTo(callerKey: string | undefined): DebugSessionInfo[] {
+  getSessionsVisibleTo(callerKey: string | undefined): ListedSession[] {
     const visible = new Set(
       this.sessionStore.getAllManaged()
         .filter((session) => visibleTo(session.ownerKey, callerKey))
@@ -1191,7 +1190,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     return this.sessionStore.get(sessionId);
   }
   
-  public getAllSessions(): DebugSessionInfo[] { 
+  public getAllSessions(): ListedSession[] {
     return this.sessionStore.getAll();
   }
   
@@ -2517,7 +2516,8 @@ export abstract class SessionManagerCore extends EventEmitter {
         if (session.inFlightStep) {
           // Another thread may interrupt the step. Its stack cannot prove
           // anything about motion on the thread that received the command.
-          if (!session.inFlightStep.unbound && (threadId === undefined || threadId === session.inFlightStep.threadId)) {
+          if (!session.inFlightStep.unbound && order.ownsLanding(session.inFlightStep.owner, seq) &&
+              (threadId === undefined || threadId === session.inFlightStep.threadId)) {
             observeStep({
               stopRef: session.lastStop,
               flavor: session.inFlightStep.flavor,

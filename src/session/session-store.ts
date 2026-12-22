@@ -130,6 +130,7 @@ export interface InFlightStep {
   threadId: number;
   sentAt: number;
   unbound?: boolean;
+  owner?: import('../proxy/stop-order.js').StepOwner;
   origin?: StepOrigin;
 }
 
@@ -278,7 +279,17 @@ export interface Run {
   deliveredStepFilterHints?: Set<string>;
 }
 
+declare const listed: unique symbol;
+export type ListedStop = Readonly<SessionStopInfo> & { readonly [listed]: true };
+
+/** Only the synchronous listing projects current or terminal event history. */
+export interface ListedSession extends DebugSessionInfo {
+  readonly lastStop?: ListedStop;
+}
+
 export interface ManagedSession extends DebugSessionInfo {
+  /** Identity key for stop order, enrichment and step ownership. */
+  lastStop?: SessionStopInfo;
   /**
    * In shipped code, written only by this module: callers go through the
    * state gate, and one of them through the rollback function below, which
@@ -555,7 +566,7 @@ export class SessionStore {
   /**
    * Gets all sessions as DebugSessionInfo (public interface)
    */
-  getAll(): DebugSessionInfo[] {
+  getAll(): ListedSession[] {
     return Array.from(this.sessions.values()).map(s => ({
       id: s.id,
       name: s.name,
@@ -571,7 +582,7 @@ export class SessionStore {
       // in one handler: this is the single DebugSessionInfo list source, so
       // every consumer of it inherits the gate.
       ...(s.lastStop && isSettledSessionState(s.state)
-        ? { lastStop: s.lastStop }
+        ? { lastStop: { ...s.lastStop } as ListedStop }
         : {}),
       exitCode: s.exitCode,
       // What the adapter read into the program's end (issue #877), once it has ended.
