@@ -28,8 +28,7 @@ import {
 import { ProtocolError } from '@modelcontextprotocol/server';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { stopOrder } from '../../proxy/stop-order.js';
-import { isDapRequestTimeout } from '../dap-request-helpers.js';
-import { DapResponseError } from '../../proxy/dap-response-error.js';
+import { unanswered } from '../../proxy/dap-response-error.js';
 import { checkLaunchToolchain, resolveBackendVersion } from '../../utils/language-availability.js';
 import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary } from '../session-manager-core.js';
@@ -1178,7 +1177,7 @@ export class DebugLauncher {
     try {
       await proxyManager.sendDapRequest('restart', {});
     } catch (error) {
-      const missing = !(error instanceof DapResponseError) && isDapRequestTimeout(error);
+      const missing = unanswered(error);
       if (wasPaused && session.proxyManager === proxyManager && continued === stopOrder(proxyManager).coveringContinues &&
           this.ctx.getSession(sessionId).state === SessionState.RUNNING) {
         // Refused by the adapter, or no answer at all (see continue's catch).

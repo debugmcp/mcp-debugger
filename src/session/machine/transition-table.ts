@@ -158,7 +158,7 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { id: 'resume-unseen-failed-paused', event: 'resume-unseen-failed', kind: 'observation', from: ['paused'], to: 'same', guard: 'newer-stop-shown', note: 'a newer stop was shown while the resume was pending; it is kept' },
   { id: 'resume', event: 'resume', kind: 'request', from: ['paused', 'unknown'], to: 'running', note: 'step, continue' },
   { id: 'hot-restart', event: 'hot-restart', kind: 'request', from: ['paused', 'running'], to: 'running', note: 'the same run goes on' },
-  { id: 'resume-refused', event: 'resume-refused', kind: 'observation', from: ['running'], to: 'paused', guard: 'refused-before-resume', note: 'the adapter refused before the program resumed, at the stop the request started from' },
+  { id: 'resume-refused', event: 'resume-refused', kind: 'observation', from: ['running', 'unknown'], to: 'paused', guard: 'refused-before-resume', note: 'the adapter refused before the program resumed, at the stop the request started from' },
   { id: 'resume-refused-paused', event: 'resume-refused', kind: 'observation', from: ['paused'], to: 'same', guard: 'newer-stop-shown', note: 'a newer stop was shown while the request was pending; it is kept' },
   { id: 'resume-unanswered', event: 'resume-unanswered', kind: 'observation', from: ['running', 'paused'], to: 'unknown', guard: 'no-continued-since' },
   { id: 'resume-unanswered-paused', event: 'resume-unanswered', kind: 'observation', from: ['paused'], to: 'same', guard: 'newer-stop-shown', note: 'a newer stop was shown while the request was pending; it is kept' },

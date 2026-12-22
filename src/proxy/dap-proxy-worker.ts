@@ -48,7 +48,7 @@ import {
 import { 
   validateProxyInitPayload
 } from '../utils/type-guards.js';
-import { DapResponseError } from './dap-response-error.js';
+import { DapRequestFailure, DapResponseError, type WorkerFailureKind } from './dap-response-error.js';
 import { ErrorMessages, type DirectConnectEndpoint } from '../utils/error-messages.js';
 import { SilentDapCommandPayload } from './dap-extensions.js';
 // Import adapter policies from shared package
@@ -2165,7 +2165,8 @@ export class DapProxyWorker {
         payload.requestId, false,
         error instanceof DapResponseError ? error.response : undefined,
         message,
-        payload.sessionId
+        payload.sessionId,
+        DapRequestFailure.workerKind(error)
       );
     }
   }
@@ -2441,7 +2442,8 @@ export class DapProxyWorker {
       if (payload.dapCommand === 'disconnect') {
         this.reportDetach(false, message);
       }
-      this.sendDapResponse(payload.requestId, false, error instanceof DapResponseError ? error.response : undefined, message);
+      this.sendDapResponse(payload.requestId, false, error instanceof DapResponseError ? error.response : undefined, message,
+        this.currentSessionId, DapRequestFailure.workerKind(error));
     }
   }
 
@@ -2504,7 +2506,8 @@ export class DapProxyWorker {
         if (payload.dapCommand === 'disconnect') {
           this.reportDetach(false, message);
         }
-        this.sendDapResponse(payload.requestId, false, error instanceof DapResponseError ? error.response : undefined, message);
+        this.sendDapResponse(payload.requestId, false, error instanceof DapResponseError ? error.response : undefined, message,
+          this.currentSessionId, DapRequestFailure.workerKind(error));
       }
     }
   }
@@ -2619,7 +2622,8 @@ export class DapProxyWorker {
       requestId,
       false,
       undefined,
-      `Request '${command}' timed out after ${duration}`
+      `Request '${command}' timed out after ${duration}`,
+      this.currentSessionId, 'tracker'
     );
   }
 
@@ -3214,27 +3218,28 @@ export class DapProxyWorker {
    * A failed response may carry the adapter's own error response alongside
    * the error text (issue #754): the parent then rejects with a typed
    * refusal, telling "the adapter said no" from a transport failure, a
-   * timeout or a shutdown, which travel as text only.
+   * local failure, which carries its kind independently of the diagnostic.
    */
   private sendDapResponse(
     requestId: string,
     success: boolean,
     response?: unknown,
     error?: string,
-    sessionId: string | null = this.currentSessionId
+    sessionId: string | null = this.currentSessionId,
+    failureKind?: WorkerFailureKind
   ): void {
     const write = this.writes.get(requestId);
     const writtenAfter = write?.seq;
     // A timeout cannot certify motion, but the mirror must not replay the
     // origin or a held stop from before the write as a current pause.
-    if (write && !write.child && !success && !response && error &&
-        !error.startsWith('DAP write failed:') && /timed out|did not respond/i.test(error)) {
+    if (write && !write.child && (failureKind === 'tracker' || failureKind === 'socket')) {
       this.order.unansweredThrough = Math.max(this.order.unansweredThrough, write.seq);
       if (this.replaySeq <= write.seq) this.lastStop = null;
     }
     this.writes.delete(requestId);
     const message: DapResponseMessage = {
       ...(writtenAfter !== undefined && { writtenAfter }),
+      ...(failureKind && { failureKind }),
       type: 'dapResponse',
       requestId,
       success,

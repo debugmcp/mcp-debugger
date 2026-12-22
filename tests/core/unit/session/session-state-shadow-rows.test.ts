@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { DebugLanguage, MockAdapterPolicy, SessionState, type AdapterPolicy } from '@debugmcp/shared';
 import { SessionManager, type SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
+import { DapRequestFailure, DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import { IN_FORCE } from '../../../../src/session/machine/transition-table.js';
 import type { StateShadow } from '../../../../src/session/machine/shadow.js';
 import type { ManagedSession } from '../../../../src/session/session-store.js';
@@ -271,7 +271,7 @@ const FLOWS: Flow[] = [
           }
           return { success: true };
         });
-      const unanswered = () => new Error('Request cancelled during proxy shutdown: continue');
+      const unanswered = () => new DapRequestFailure('shutdown', 'Request cancelled during proxy shutdown: continue');
       for (const [failure, newerStop] of [[refusal, false], [refusal, true], [unanswered, false], [unanswered, true]] as const) {
         fail(failure, newerStop);
         if (failure === unanswered && !newerStop) {

@@ -16,10 +16,33 @@
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
 
+export type WorkerFailureKind = 'tracker' | 'socket' | 'write';
+
+/** A local failure, distinct from an adapter's refusal. Preserve the source across IPC. */
+export class DapRequestFailure extends Error {
+  constructor(
+    readonly kind: WorkerFailureKind | 'backstop' | 'shutdown',
+    message: string,
+    readonly writtenAfter?: number,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
+  }
+
+  static workerKind(error: unknown): WorkerFailureKind | undefined {
+    if (!(error instanceof DapRequestFailure) || error.kind === 'backstop' || error.kind === 'shutdown') return;
+    return error.kind;
+  }
+}
+
+export function unanswered(error: unknown): error is DapRequestFailure {
+  return error instanceof DapRequestFailure && error.kind !== 'write';
+}
+
 /**
  * A DAP error response — the adapter's own answer to a request it declined —
  * as MinimalDapClient rejects it. Distinct from a transport failure, a
- * timeout or a shutdown, which reject with a plain Error: the worker's
+ * timeout or a shutdown: the worker's
  * tolerance of a refusal under an honoured noDebug (issue #746) keys on
  * this type, so nothing else is ever relabelled an adapter refusal.
  */

@@ -7,7 +7,7 @@ import net, { Socket } from 'net';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { movement } from './stop-order.js';
-import { DEFAULT_DAP_FAILURE_MESSAGE, DapResponseError, dapResponseErrorText } from './dap-response-error.js';
+import { DEFAULT_DAP_FAILURE_MESSAGE, DapRequestFailure, DapResponseError, dapResponseErrorText } from './dap-response-error.js';
 import { createLogger } from '../utils/logger.js';
 import fs from 'fs';
 import path from 'path';
@@ -909,7 +909,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       const timer = this.timers.setTimeout(() => {
         if (this.pendingRequests.has(requestSeq)) {
           this.pendingRequests.delete(requestSeq);
-          reject(new Error(`DAP request '${command}' (seq ${requestSeq}) timed out`));
+          reject(new DapRequestFailure('socket', `DAP request '${command}' (seq ${requestSeq}) timed out`));
         }
       }, timeoutMs);
 
@@ -933,13 +933,12 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       }
 
       onWrite?.();
-      // The worker forwards only the error text for a local failure. Identify
-      // failed writes even when the OS message says only "connection reset".
+      // Distinguish a failed write from a request that never got a reply.
       const failedWrite = (error: unknown) => {
         this.timers.clearTimeout(timer);
         this.pendingRequests.delete(requestSeq);
         const why = error instanceof Error ? error.message : String(error);
-        reject(movement(command) ? new Error(`DAP write failed: ${why}`, { cause: error }) : error);
+        reject(movement(command) ? new DapRequestFailure('write', `DAP write failed: ${why}`, undefined, { cause: error }) : error);
       };
       try {
         this.socket.write(message, (err) => { if (err) failedWrite(err); });

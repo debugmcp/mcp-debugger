@@ -80,6 +80,7 @@ export type ProxyDapEventMessage = {
 export type ProxyDapResponseMessage = { 
   type: 'dapResponse';
   writtenAfter?: number;
+  failureKind?: import('../proxy/dap-response-error.js').WorkerFailureKind;
   sessionId: string; 
   requestId: string; 
   success: boolean; 

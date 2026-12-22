@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { DebugLanguage, MockAdapterPolicy, SessionState, type AdapterPolicy } from '@debugmcp/shared';
 import { SessionManager, type SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
+import { DapRequestFailure, DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import { StateShadowError, takeStrictFailures, type ShadowRecord, type StateShadow } from '../../../../src/session/machine/shadow.js';
 import type { StateWrite } from '../../../../src/session/machine/transition-table.js';
 import type { ManagedSession } from '../../../../src/session/session-store.js';
@@ -134,7 +134,7 @@ describe('the transition table shadow, through the session manager', () => {
 
     for (const [how, failure] of [
       ['refused by the adapter', (command: string) => refusal(command)],
-      ['with no answer', () => new Error('restart timed out after resuming (injected)')]
+      ['with no answer', () => new DapRequestFailure('backstop', 'restart timed out after resuming (injected)')]
     ] as const) {
       it(`from paused, ${how} after the engine reported continued, keeps running`, async () => {
         const id = await pausedSession();
@@ -181,7 +181,7 @@ describe('the transition table shadow, through the session manager', () => {
       proxy.setDapRequestHandler(async (command: string) => {
         if (command === 'continue') {
           proxy.emit('continued');
-          throw new Error('continue timed out after resuming (injected)');
+          throw new DapRequestFailure('backstop', 'continue timed out after resuming (injected)');
         }
         return { success: true };
       });
@@ -206,7 +206,7 @@ describe('the transition table shadow, through the session manager', () => {
         'legal|continue.rejected|resume-refused|running|paused': 1
       });
       dependencies.mockProxyManager.setDapRequestHandler(async (command: string) => {
-        if (command === 'continue') throw new Error('Request cancelled during proxy shutdown: continue');
+        if (command === 'continue') throw new DapRequestFailure('shutdown', 'Request cancelled during proxy shutdown: continue');
         return { success: true };
       });
       added = await delta(shadowOf(sessionManager), async () => {
@@ -220,7 +220,7 @@ describe('the transition table shadow, through the session manager', () => {
 
     for (const [how, failure, event] of [
       ['refused', (command: string) => refusal(command), 'resume-refused'],
-      ['unanswered', () => new Error('continue timed out after a newer stop (injected)'), 'resume-unanswered']
+      ['unanswered', () => new DapRequestFailure('backstop', 'continue timed out after a newer stop (injected)'), 'resume-unanswered']
     ] as const) {
       it(`${how} while a newer stop was shown keeps the session paused at that stop: the same-state row`, async () => {
         const id = await pausedSession();

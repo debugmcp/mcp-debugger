@@ -80,7 +80,7 @@ const HOLES: Partial<Record<SessionEvent, Phase[]>> = {
   'resume-unseen-failed': ['created', 'starting', 'unknown', 'ended', 'failed'],
   'resume': ['created', 'starting', 'running', 'ended', 'failed'],
   'hot-restart': ['created', 'starting', 'unknown', 'ended', 'failed'],
-  'resume-refused': ['created', 'starting', 'unknown', 'ended', 'failed'],
+  'resume-refused': ['created', 'starting', 'ended', 'failed'],
   'resume-unanswered': ['created', 'starting', 'unknown', 'ended', 'failed'],
   'resume-failed': ['created', 'starting', 'unknown', 'paused', 'ended', 'failed'],
   'answer-failed': ['created', 'starting', 'running', 'unknown', 'paused', 'ended', 'failed'],

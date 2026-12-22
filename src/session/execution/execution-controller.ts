@@ -54,7 +54,7 @@ import {
 } from '@debugmcp/shared';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { ProxyNotRunningError, SessionTerminatedError } from '../../errors/debug-errors.js';
-import { DapResponseError } from '../../proxy/dap-response-error.js';
+import { DapRequestFailure, DapResponseError, unanswered } from '../../proxy/dap-response-error.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   PROXY_STEP_LEFT_STACK_EVENT,
@@ -86,7 +86,7 @@ import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
 import type { PauseCoordinator } from './pause-coordinator.js';
 import { waitForSubtreeSettle } from './session-state-wait.js';
 import { describeReleasedChildren, describeTreeAnswer, withReleasedChildren } from './tree-settle.js';
-import { isDapRequestTimeout, resolveDapTimeoutOverride } from '../dap-request-helpers.js';
+import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
 import {
   buildRunToCompletionSummary,
   buildPendingAttachBreakpointClause,
@@ -230,16 +230,11 @@ function unknownState(session: ManagedSession): boolean {
   return session.state === SessionState.UNKNOWN;
 }
 
-function unanswered(error: unknown): boolean {
-  if (error instanceof DapResponseError || getErrorMessage(error).startsWith('DAP write failed:')) return false;
-  return isDapRequestTimeout(error) || /cancelled during proxy shutdown/i.test(getErrorMessage(error));
-}
-
 // A timeout can carry the same write boundary as an acknowledgement.
 // Without one only a stop seen after dispatch can supply new evidence.
-function uncertainStop(session: ManagedSession, error: unknown, origin: ManagedSession['lastStop']): boolean {
+function uncertainStop(session: ManagedSession, error: DapRequestFailure, origin: ManagedSession['lastStop']): boolean {
   const order = stopOrder(session.proxyManager!);
-  const boundary = (error as { writtenAfter?: number } | null)?.writtenAfter;
+  const boundary = error.writtenAfter;
   if (boundary !== undefined) order.unansweredThrough = Math.max(order.unansweredThrough, boundary);
   const seq = session.lastStop && order.numbers.get(session.lastStop);
   return session.lastStop === origin || (seq !== undefined && seq <= order.unansweredThrough);
@@ -621,7 +616,10 @@ export class ExecutionController {
           // A numbered candidate may predate the write. Never report it as a landing at grace.
           if (!unknownState(session)) classifyStep(SessionState.UNKNOWN);
           settle({ success: true, state: session.state, data: {
-            pending: true, message: 'Step unanswered, state unknown. Call wait_for_stop or pause_execution.'
+            pending: true,
+            message: answered
+              ? 'Step acknowledged, state unknown. No event confirmed that the program moved or stopped. Call wait_for_stop or pause_execution.'
+              : 'Step unanswered, state unknown. Call wait_for_stop or pause_execution.'
           } });
           return;
         }
@@ -702,6 +700,7 @@ export class ExecutionController {
         })
         .catch((error: unknown) => {
           const errorMessage = getErrorMessage(error);
+          const refused = error instanceof DapResponseError || (error instanceof DapRequestFailure && error.kind === 'write');
           if (!stopSeen && session.proxyManager === proxyManager && !isTerminalSessionState(session.state)) {
             const missing = unanswered(error);
             if (missing && !continuedSeen()) {
@@ -709,7 +708,13 @@ export class ExecutionController {
               if (uncertain && !unknownState(session)) classifyStep(SessionState.UNKNOWN);
               if (!uncertain) confirmLateCandidate();
             }
-            if (unknownState(session) || continuedSeen() || candidate || missing) {
+            // Grace only settled the tool answer. A late refusal can still
+            // restore its pause, unless a subsequent operation owns the session.
+            const canRestore = refused && !fromUnknown && !continuedSeen();
+            if (canRestore) confirmLateCandidate();
+            const restoreOrigin = canRestore && settled && session.inFlightStep === inFlightRecord &&
+              session.lastStop === lastStopBefore;
+            if (!restoreOrigin && (unknownState(session) || continuedSeen() || candidate || missing)) {
               settle({ success: false, error: unknownState(session) ? `${errorMessage}, state unknown` : errorMessage, state: session.state });
               return;
             }
@@ -737,7 +742,7 @@ export class ExecutionController {
           // is still paused where it was — revert to PAUSED so inspection,
           // other steps, and continue_execution stay available.
           if (
-            (error instanceof DapResponseError || errorMessage.startsWith('DAP write failed:')) &&
+            refused &&
             !fromUnknown && !continuedSeen() &&
             !isTerminalSessionState(session.state)
           ) {

@@ -2273,7 +2273,7 @@ describe('SessionManager - DAP Operations', () => {
         if (continued) dependencies.mockProxyManager.emit('continued');
         rejectStep!(stepRefusal());
         await vi.advanceTimersByTimeAsync(0);
-        expect(sessionManager.getSession(session.id)?.state).toBe(continued ? SessionState.RUNNING : SessionState.UNKNOWN);
+        expect(sessionManager.getSession(session.id)?.state).toBe(continued ? SessionState.RUNNING : SessionState.PAUSED);
         expect(sessionManager.getSession(session.id)?.inFlightStep).toBeUndefined();
       });
 
