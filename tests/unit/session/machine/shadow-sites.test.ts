@@ -63,7 +63,7 @@ const EXPECTED: Array<{ file: string; site: string; kind: Kind; events: string[]
   { file: 'execution/execution-controller.ts', site: 'executeStep.sent', kind: 'gate', events: ['resume'] }, // PAUSED -> RUNNING, the step request goes out
   { file: 'execution/execution-controller.ts', site: 'executeStep.refused', kind: 'gate', events: ['resume-refused'] }, // -> PAUSED, the adapter refused, no continued
   { file: 'execution/execution-controller.ts', site: 'executeStep.refused-unrecorded', kind: 'direct', events: ['resume-refused'] }, // -> PAUSED by the store's rollback function, no stop recorded
-  { file: 'execution/execution-controller.ts', site: 'executeStep.failed', kind: 'gate', events: ['resume-failed'] }, // -> ERROR, the step request failed otherwise
+  { file: 'execution/execution-controller.ts', site: 'executeStep.classified', kind: 'gate', events: ['resume-failed', 'resume-unanswered', 'stop-shown'] },
   { file: 'execution/execution-controller.ts', site: 'continue.sent', kind: 'gate', events: ['resume', 'resume-unseen'] }, // PAUSED -> RUNNING, the caller's or the core's own
   { file: 'execution/execution-controller.ts', site: 'continue.rejected', kind: 'gate', events: ['resume-refused', 'resume-unanswered', 'resume-unseen-failed'] }, // -> PAUSED unless terminal
   // debug-launcher.ts
@@ -81,7 +81,7 @@ const EXPECTED: Array<{ file: string; site: string; kind: Kind; events: string[]
   { file: 'session-manager-core.ts', site: 'settleStop.hidden', kind: 'gate', events: ['stop-hidden'] }, // -> PAUSED transiently, an unseen entry stop
   { file: 'session-manager-core.ts', site: 'settleStop.shown', kind: 'gate', events: ['stop-shown'] }, // -> PAUSED, a shown stop
   { file: 'session-manager-core.ts', site: 'handleContinued', kind: 'note', events: ['continued'] }, // while PAUSED: stale, no state written
-  { file: 'session-manager-core.ts', site: 'handleContinued', kind: 'gate', events: ['continued'] }, // -> RUNNING unless PAUSED
+  { file: 'session-manager-core.ts', site: 'handleContinued', kind: 'gate', events: ['continued', 'continued-uncertain'] }, // -> RUNNING unless PAUSED
   { file: 'session-manager-core.ts', site: 'handleTerminated', kind: 'gate', events: ['terminated'] }, // -> STOPPED, DAP terminated
   { file: 'session-manager-core.ts', site: 'handleExited', kind: 'gate', events: ['exited'] }, // -> STOPPED, DAP exited
   { file: 'session-manager-core.ts', site: 'handleAdapterConfigured', kind: 'gate', events: ['adapter-configured'] }, // -> RUNNING unless PAUSED or stopOnEntry

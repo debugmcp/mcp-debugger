@@ -177,7 +177,7 @@ protected setupProxyEventHandlers(
   const handleStopped = (threadId: number | undefined, reason: string) => {
     // Auto-continue for stopOnEntry=false on 'entry' stops.
     // Must set PAUSED synchronously before handleAutoContinue, because
-    // continue() requires session.state === SessionState.PAUSED.
+    // Record the transient stop before the automatic continue.
     if (!effectiveLaunchArgs.stopOnEntry && reason === 'entry') {
       this._updateSessionState(session, SessionState.PAUSED, { site: 'settleStop.hidden', event: 'stop-hidden' });
       this.handleAutoContinue(sessionId).catch(err => { /* log error */ });

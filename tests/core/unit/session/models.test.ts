@@ -248,9 +248,9 @@ describe('Session Models', () => {
         expect(ExecutionState.ERROR).toBe('error');
       });
 
-      it('should have exactly 5 execution states', () => {
+      it('should have exactly 6 execution states', () => {
         const states = Object.values(ExecutionState);
-        expect(states).toHaveLength(5);
+        expect(states).toHaveLength(6);
       });
     });
 
@@ -265,9 +265,9 @@ describe('Session Models', () => {
         expect(SessionState.ERROR).toBe('error');
       });
 
-      it('should have exactly 7 legacy states', () => {
+      it('should have exactly 8 legacy states', () => {
         const states = Object.values(SessionState);
-        expect(states).toHaveLength(7);
+        expect(states).toHaveLength(8);
       });
     });
   });

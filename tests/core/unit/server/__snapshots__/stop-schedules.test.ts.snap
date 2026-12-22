@@ -874,96 +874,43 @@ exports[`B4 C2 M1 TODAY: continue continued 1`] = `
 
 exports[`B4 C2 M1 TODAY: continue continued 2`] = `
 {
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 110,
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
+  "frames": [],
+  "note": "Session is not paused (state: running); stack traces are only available while paused.",
   "success": true,
-  "threadId": 1,
 }
 `;
 
 exports[`B4 C2 M1 TODAY: continue continued 3`] = `
 {
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 110,
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
+  "frames": [],
+  "note": "Session is not paused (state: running); stack traces are only available while paused.",
   "success": true,
-  "threadId": 1,
 }
 `;
 
 exports[`B4 C2 M1 TODAY: continue dropped 1`] = `
 {
-  "error": "DAP request 'continue' timed out",
+  "error": "DAP request 'continue' timed out, state unknown",
+  "state": "unknown",
   "success": false,
 }
 `;
 
 exports[`B4 C2 M1 TODAY: continue dropped 2`] = `
 {
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 110,
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
+  "frames": [],
+  "note": "Session not paused (state: unknown) - the last resume got no answer; whether the program is paused is unknown; call pause_execution or wait_for_stop",
+  "state": "unknown",
   "success": true,
-  "threadId": 1,
 }
 `;
 
 exports[`B4 C2 M1 TODAY: continue dropped 3`] = `
 {
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 110,
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
+  "frames": [],
+  "note": "Session not paused (state: unknown) - the last resume got no answer; whether the program is paused is unknown; call pause_execution or wait_for_stop",
+  "state": "unknown",
   "success": true,
-  "threadId": 1,
 }
 `;
 
@@ -1020,7 +967,7 @@ exports[`B4 C2 M1 TODAY: continue refused 3`] = `
 
 exports[`B4 C2 M1 TODAY: continue write failure 1`] = `
 {
-  "error": "local write failed",
+  "error": "DAP write failed: local write failed",
   "success": false,
 }
 `;
@@ -1073,37 +1020,23 @@ exports[`B4 TODAY: restart_debugging refused after continued 1`] = `
 {
   "error": "The adapter refused the restart request: refused",
   "message": "The adapter refused the restart request: refused",
-  "state": "paused",
+  "state": "running",
   "success": false,
 }
 `;
 
 exports[`B4 TODAY: restart_debugging refused after continued 2`] = `
 {
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 110,
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
+  "frames": [],
+  "note": "Session is not paused (state: running); stack traces are only available while paused.",
   "success": true,
-  "threadId": 1,
 }
 `;
 
 exports[`B4 TODAY: step_over refused after continued 1`] = `
 {
   "error": "refused",
-  "state": "error",
+  "state": "running",
   "success": false,
 }
 `;
@@ -1111,13 +1044,7 @@ exports[`B4 TODAY: step_over refused after continued 1`] = `
 exports[`B4 TODAY: step_over refused after continued 2`] = `
 {
   "frames": [],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "note": "Session is not paused (state: error); stack traces are only available while paused.",
-  "reason": "entry",
+  "note": "Session is not paused (state: running); stack traces are only available while paused.",
   "success": true,
 }
 `;

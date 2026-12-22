@@ -124,6 +124,8 @@ export enum ExecutionState {
   INITIALIZING = 'initializing',
   /** Program is running */
   RUNNING = 'running',
+  /** A resume may have run without confirmation. */
+  UNKNOWN = 'unknown',
   /** Program is paused (at breakpoint, step, etc.) */
   PAUSED = 'paused',
   /** Program has terminated but session is still active */
@@ -145,6 +147,8 @@ export enum SessionState {
   READY = 'ready',
   /** Session is running */
   RUNNING = 'running',
+  /** A resume may have run without confirmation. */
+  UNKNOWN = 'unknown',
   /** Session is paused at a breakpoint */
   PAUSED = 'paused',
   /** Session has stopped */
@@ -194,6 +198,8 @@ export function mapLegacyState(legacyState: SessionState): { lifecycle: SessionL
     case SessionState.INITIALIZING:
     case SessionState.READY:
       return { lifecycle: SessionLifecycleState.ACTIVE, execution: ExecutionState.INITIALIZING };
+    case SessionState.UNKNOWN:
+      return { lifecycle: SessionLifecycleState.ACTIVE, execution: ExecutionState.UNKNOWN };
     case SessionState.RUNNING:
       return { lifecycle: SessionLifecycleState.ACTIVE, execution: ExecutionState.RUNNING };
     case SessionState.PAUSED:
@@ -223,6 +229,8 @@ export function mapToLegacyState(lifecycle: SessionLifecycleState, execution?: E
   switch (execution) {
     case ExecutionState.INITIALIZING:
       return SessionState.INITIALIZING;
+    case ExecutionState.UNKNOWN:
+      return SessionState.UNKNOWN;
     case ExecutionState.RUNNING:
       return SessionState.RUNNING;
     case ExecutionState.PAUSED:

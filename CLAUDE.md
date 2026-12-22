@@ -359,11 +359,13 @@ The system supports dynamic adapter loading through:
 ### State Management
 
 Sessions use **`SessionState`** as the primary state model, stored directly on each `ManagedSession` and checked throughout the codebase:
-- **SessionState**: `CREATED` → `INITIALIZING` → `READY` → `RUNNING` ⇄ `PAUSED` → `STOPPED` | `ERROR`
+- **SessionState**: `CREATED` → `INITIALIZING` → `READY` → (`RUNNING` | `PAUSED` | `UNKNOWN`) → `STOPPED` | `ERROR`
+
+An unanswered resume can leave the session `UNKNOWN` (active with execution state `UNKNOWN`). Inspection requires a confirmed pause. Call `pause_execution` or `wait_for_stop`, or explicitly resume with continue or a step. A fresh stop, an end or a confirmed resume resolves the uncertainty.
 
 A dual-state overlay (`SessionLifecycleState` + `ExecutionState`) is derived from `SessionState` via `mapLegacyState()` in `_updateSessionState()`:
 - **SessionLifecycleState**: `CREATED` → `ACTIVE` → `TERMINATED` (coarse lifecycle)
-- **ExecutionState**: `INITIALIZING` → `RUNNING` ⇄ `PAUSED` → `TERMINATED` | `ERROR` (fine-grained execution)
+- **ExecutionState**: `INITIALIZING` → (`RUNNING` | `PAUSED` | `UNKNOWN`) → `TERMINATED` | `ERROR` (fine-grained execution)
 
 `SessionState` is the actively used model; the dual-state fields are kept in sync as a secondary representation.
 

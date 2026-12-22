@@ -1,0 +1,1 @@
+An unanswered continue or step can now report state `unknown`. Use `pause_execution` or `wait_for_stop` to collect a fresh stop. A refused step after another thread resumes keeps the original thread paused.

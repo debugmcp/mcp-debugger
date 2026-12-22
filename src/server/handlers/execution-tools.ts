@@ -110,7 +110,8 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
     }
     const note = continueResult.data?.message;
     const acknowledged = (state: DebugResult['state']) =>
-      jsonResult({ success: true, message: 'Continued execution', state, ...(note && { note }) });
+      jsonResult({ success: true, message: state === SessionState.UNKNOWN
+        ? 'Continue acknowledged, state unknown' : 'Continued execution', state, ...(note && { note }) });
     if (continueResult.state !== SessionState.PAUSED) {
       return acknowledged(continueResult.state);
     }

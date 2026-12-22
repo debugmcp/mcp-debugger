@@ -68,30 +68,31 @@ const MISSING_FACTS: Record<GuardName, GuardContext> = {
 
 /** Every (event, phase) pair no row in force covers. A change to the table's coverage shows here. */
 const HOLES: Partial<Record<SessionEvent, Phase[]>> = {
-  'start': ['starting', 'running', 'paused'],
+  'start': ['starting', 'running', 'unknown', 'paused'],
   'replace': ['created'],
-  'start-refused': ['created', 'running', 'paused', 'ended', 'failed'],
+  'start-refused': ['created', 'running', 'unknown', 'paused', 'ended', 'failed'],
   'start-failed': ['created'],
-  'adapter-configured': ['created', 'paused', 'ended', 'failed'],
-  'attach-verified': ['created', 'paused', 'ended', 'failed'],
+  'adapter-configured': ['created', 'unknown', 'paused', 'ended', 'failed'],
+  'attach-verified': ['created', 'unknown', 'paused', 'ended', 'failed'],
   'stop-shown': ['created', 'ended', 'failed'],
-  'stop-hidden': ['created', 'paused', 'ended', 'failed'],
-  'resume-unseen': ['created', 'starting', 'running', 'ended', 'failed'],
-  'resume-unseen-failed': ['created', 'starting', 'ended', 'failed'],
+  'stop-hidden': ['created', 'unknown', 'paused', 'ended', 'failed'],
+  'resume-unseen': ['created', 'starting', 'running', 'unknown', 'ended', 'failed'],
+  'resume-unseen-failed': ['created', 'starting', 'unknown', 'ended', 'failed'],
   'resume': ['created', 'starting', 'running', 'ended', 'failed'],
-  'hot-restart': ['created', 'starting', 'ended', 'failed'],
+  'hot-restart': ['created', 'starting', 'unknown', 'ended', 'failed'],
   'resume-refused': ['created', 'starting', 'ended', 'failed'],
-  'resume-unanswered': ['created', 'starting', 'ended', 'failed'],
-  'resume-failed': ['created', 'starting', 'paused', 'ended', 'failed'],
-  'answer-failed': ['created', 'starting', 'running', 'paused', 'ended', 'failed'],
+  'resume-unanswered': ['created', 'starting', 'unknown', 'ended', 'failed'],
+  'resume-failed': ['created', 'starting', 'unknown', 'paused', 'ended', 'failed'],
+  'answer-failed': ['created', 'starting', 'running', 'unknown', 'paused', 'ended', 'failed'],
+  'continued-uncertain': ['created', 'starting', 'unknown', 'ended', 'failed'],
   'continued': ['created', 'ended', 'failed'],
   'terminated': ['created', 'ended', 'failed'],
   'exited': ['created', 'ended', 'failed'],
   'worker-exit': ['created', 'ended', 'failed'],
   'error': ['created', 'ended', 'failed'],
-  'adopt': ['starting', 'running', 'paused', 'ended', 'failed'],
+  'adopt': ['starting', 'running', 'unknown', 'paused', 'ended', 'failed'],
   'release': ['created', 'starting', 'failed'],
-  'stale': ['created', 'starting', 'running', 'paused', 'ended', 'failed']
+  'stale': ['created', 'starting', 'running', 'unknown', 'paused', 'ended', 'failed']
 };
 
 /** The rows that are data for a later stage, and that stage. */
@@ -112,7 +113,6 @@ const LEGACY: Record<string, string> = {
   'start-failed-ended': 'endings',
   'stop-hidden': 'hidden-stop',
   'resume-unseen': 'hidden-stop',
-  'resume-unanswered': 'admission',
   'close-failed': 'endings'
 };
 
@@ -212,6 +212,7 @@ describe('the transition table', () => {
       created: SessionState.CREATED,
       starting: SessionState.INITIALIZING,
       running: SessionState.RUNNING,
+      unknown: SessionState.UNKNOWN,
       paused: SessionState.PAUSED,
       ended: SessionState.STOPPED,
       failed: SessionState.ERROR
@@ -315,10 +316,10 @@ describe('the transition table', () => {
       expect(verdict.why).toContain("guard 'refused-before-resume' not met");
     });
 
-    it('a request with no answer rolls back as legacy, and is guard-not-met once continued was seen', () => {
+    it('a request with no answer leaves state unknown, and is guard-not-met once continued was seen', () => {
       const before = { runNow: 1, continuedNow: 0, since: { runId: 1, continued: 0, fromStop: STOP_A } };
-      expect(evaluateTransition('running', 'resume-unanswered', 'paused', before)).toMatchObject({ verdict: 'legacy', row: { id: 'resume-unanswered' } });
-      expect(evaluateTransition('running', 'resume-unanswered', 'paused', { ...before, continuedNow: 1 }).verdict).toBe('guard-not-met');
+      expect(evaluateTransition('running', 'resume-unanswered', 'unknown', before)).toMatchObject({ verdict: 'legal', row: { id: 'resume-unanswered' } });
+      expect(evaluateTransition('running', 'resume-unanswered', 'unknown', { ...before, continuedNow: 1 }).verdict).toBe('guard-not-met');
     });
 
     it('a refusal with no stop to return to is guard-not-met (the direct write)', () => {

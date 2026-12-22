@@ -209,6 +209,9 @@ export class LiveUpdateController {
         ...(snapshot ? { snapshot } : {}),
       };
     }
+    if (state === SessionState.UNKNOWN && raced) {
+      return { state, pending: true, note: 'Update sent, state unknown. Call wait_for_stop.' };
+    }
     if (state === SessionState.RUNNING && raced) {
       return {
         state,

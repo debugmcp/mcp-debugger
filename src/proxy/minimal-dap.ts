@@ -6,7 +6,8 @@
 import net, { Socket } from 'net';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
-import { DEFAULT_DAP_FAILURE_MESSAGE, DapResponseError, dapResponseErrorText } from './dap-response-error.js';
+import { movement } from './stop-order.js';
+import { DEFAULT_DAP_FAILURE_MESSAGE, DapRequestFailure, DapResponseError, dapResponseErrorText } from './dap-response-error.js';
 import { createLogger } from '../utils/logger.js';
 import fs from 'fs';
 import path from 'path';
@@ -927,7 +928,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       const timer = this.timers.setTimeout(() => {
         if (this.pendingRequests.has(requestSeq)) {
           this.pendingRequests.delete(requestSeq);
-          reject(new Error(`DAP request '${command}' (seq ${requestSeq}) timed out`));
+          reject(new DapRequestFailure('socket', `DAP request '${command}' (seq ${requestSeq}) timed out`));
         }
       }, timeoutMs);
 
@@ -955,16 +956,20 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       const failedWrite = (error: unknown) => {
         this.timers.clearTimeout(timer);
         this.pendingRequests.delete(requestSeq);
-        // A local encoding/write refusal alone does not establish loss.
         const code = (error as NodeJS.ErrnoException)?.code;
+        const why = error instanceof Error ? error.message : String(error);
+        // Signal transport loss before rejecting the request. Only a local
+        // refusal on a live connection permits a moving request to roll back.
         if (!this.socket || this.socket.destroyed ||
-            /\b(ECONNRESET|EPIPE|ENOTCONN|ECONNABORTED|ERR_STREAM_DESTROYED|ERR_SOCKET_CLOSED)\b/.test(code ?? String(error))) {
+            /\b(ECONNRESET|EPIPE|ENOTCONN|ECONNABORTED|ERR_STREAM_DESTROYED|ERR_SOCKET_CLOSED|connection reset)\b/i.test(code ?? why)) {
           this.reportTransportLoss();
+          reject(error);
+          return;
         }
-        reject(error);
+        reject(movement(command) ? new DapRequestFailure('write', `DAP write failed: ${why}`, undefined, { cause: error }) : error);
       };
       try {
-        this.socket.write(message, err => { if (err) failedWrite(err); });
+        this.socket.write(message, (err) => { if (err) failedWrite(err); });
       } catch (error) {
         failedWrite(error);
       }

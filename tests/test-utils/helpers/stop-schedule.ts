@@ -91,8 +91,9 @@ export class StopSchedule {
   adapterProcess?: ChildProcess;
   policy: AdapterPolicy = MockAdapterPolicy;
 
-  async open(scripted = true) {
-    if (!scripted) requireScheduleBuild('built');
+  async open(scripted: boolean | 'built-scripted' = true) {
+    if (scripted === 'built-scripted') this.port = await this.dap.listen();
+    if (scripted !== true) requireScheduleBuild('built');
     registerToolHandlers({ setRequestHandler: (method: string, handler: Handler) => {
       if (method === 'tools/call') this.handler = handler;
     } } as never, this.server);
@@ -110,6 +111,11 @@ export class StopSchedule {
     const start = ProxyManager.prototype.start;
     vi.spyOn(ProxyManager.prototype, 'start').mockImplementation(function (this: ProxyManager, config) {
       schedule.proxy = this;
+      if (scripted === 'built-scripted') {
+        // Use the built worker's TCP attach path with the scripted DAP endpoint.
+        config.language = DebugLanguage.PYTHON;
+        config.launchConfig = { request: 'attach', connect: { host: '127.0.0.1', port: schedule.port } };
+      }
       if (!scripted && config.adapterCommand) {
         // Vitest aliases adapter-mock to src, but the runner is built JS.
         config.adapterCommand.args[0] = resolve('packages/adapter-mock/dist/mock-adapter-process.js');
@@ -120,7 +126,7 @@ export class StopSchedule {
       }
       return start.call(this, config);
     });
-    if (!scripted) return;
+    if (scripted !== true) return;
     const port = this.port = await this.dap.listen();
     // Already listening. Skip the spawn retry delay and expose the client's
     // timeout callback so a dropped request needs no wall-clock sleep.

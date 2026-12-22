@@ -126,9 +126,13 @@ Lists all active debugging sessions — the whole process's list, whichever MCP 
 - `"stopped"`: Session stopped (program terminated)
 - `"error"`: Session encountered an error
 
+**State `unknown`** means the server cannot confirm whether the program is paused. An unanswered continue, a step with no reply after the five-second grace period, or a thread-specific resume against a stop with no thread can cause this. The listing omits `lastStop`. Stack, local, scope, variable and expression inspection explain why a confirmed pause is required.
+
+Call `pause_execution` or `wait_for_stop`. Without a stop or an end they can return `pending: true` with state `unknown`. Continue and step requests still go to the adapter. A refusal leaves the state unknown. A confirmed resume covering the stopped thread establishes `running`, a fresh stop establishes `paused`, and an end closes the wait. A step from unknown has no starting stack for comparison.
+
 **`lastStop`:** present while the session is `paused` (the stop it is at: `reason`, `threadId`, `timestamp`, the adapter's `description`/`text`, and `exceptionInfo` for exception stops) and after it reaches `stopped`/`error` (the last stop before it ended). A `running` session never carries one, so a poller that calls this after `continue_execution` or a step sees `state: "running"` with no stop record until the next stop lands — the record of the stop it just left is not repeated as if the program were still paused.
 
-**`debuggerDisabled`:** present (`true`) while the current launch runs with the debugger off — `dapLaunchArgs.noDebug: true` on an adapter that honours it (see `start_debugging`) — and the launch is live (`initializing`, `running` or `paused`). Cleared by the next launch or attach, and by a `stopped` event only a live debugger produces: a breakpoint the adapter itself reports (or names in `hitBreakpointIds`), an exception stop, or an entry stop — not a pause, a step, or a `debugger;` statement js-debug relabels as a breakpoint. Omitted otherwise (issue #749).
+**`debuggerDisabled`:** present (`true`) while the current launch runs with the debugger off — `dapLaunchArgs.noDebug: true` on an adapter that honours it (see `start_debugging`) — and the launch is live (`initializing`, `running`, `unknown` or `paused`). Cleared by the next launch or attach, and by a `stopped` event only a live debugger produces: a breakpoint the adapter itself reports (or names in `hitBreakpointIds`), an exception stop, or an entry stop — not a pause, a step, or a `debugger;` statement js-debug relabels as a breakpoint. Omitted otherwise (issue #749).
 
 Errored sessions include optional `diagnostics` with the current launch attempt's server-host `proxyLogPath` and remote-safe `proxyLogResource`. The record is retained for proxy initialization failures and for proxy/adapter deaths after initialization, and is cleared when a new launch or attach attempt begins.
 
@@ -463,7 +467,7 @@ Lists all breakpoints in a session with their current verified state and adapter
 
 **Notes:**
 
-When at least one breakpoint is listed and the attach is still running or paused
+When at least one breakpoint is listed and the attach is still running, paused or in state `unknown`
 with child debugging off, the session-level `warning` adds:
 
 > Verified says the breakpoint is bound in the attached process, not that a process the target starts will stop on it; see adapterConfig.autoAttachChildProcesses in the attach_to_process description.
@@ -481,7 +485,7 @@ with child debugging off, the session-level `warning` adds:
 
 ### remove_breakpoint
 
-Removes one breakpoint by id, every function breakpoint with a given name, or every breakpoint at a `file` + `line` location. Takes effect immediately while the program is running or paused (the file's remaining breakpoint set is re-sent to the adapter); also works after the program exits, so breakpoints can be adjusted before a relaunch.
+Removes one breakpoint by id, every function breakpoint with a given name, or every breakpoint at a `file` + `line` location. Takes effect immediately while the program is running, paused or in state `unknown` (the file's remaining breakpoint set is re-sent to the adapter); also works after the program exits, so breakpoints can be adjusted before a relaunch.
 
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
@@ -830,7 +834,7 @@ thread; a step that was ended by a `pause` from elsewhere is read as a pause and
 
 #### Pending steps
 
-`step_over`, `step_into`, and `step_out` share one contract. The DAP step request only acknowledges that the debugger accepted the command — where the program lands arrives later, as a `stopped` event — so each tool waits up to ~5s for it. If the step has not paused when that grace window elapses (e.g. stepping over a long-running call, or a step the engine dropped), the call still **succeeds**, with `state: "running"`, a top-level `pending: true`, and no `location`:
+`step_over`, `step_into`, and `step_out` share one contract. The DAP step request only acknowledges that the debugger accepted the command — where the program lands arrives later, as a `stopped` event — so each tool waits up to ~5s for it. If the adapter has not answered and motion is unconfirmed at grace expiry, the answer has `state: "unknown"` and `pending: true`. A stop that might predate the write has no reported landing location until the reply classifies it. If the adapter confirmed the resume but the step has not paused when that grace window elapses (e.g. stepping over a long-running call), the call still **succeeds**, with `state: "running"`, a top-level `pending: true`, and no `location`:
 
 ```json
 {
@@ -880,7 +884,7 @@ So match a pending step by its `pending: true` flag, not by the message text.
 
 Once a stop has been observed, the stop path owns the answer — a step that demonstrably landed is never reported as pending afterwards, at the cost of the response then being bounded by the stack-trace round trip rather than by the ~5s window. If the debuggee ends before the step pauses, the result is a success with a terminal `state`, `exitCode` when the debuggee reported one (plus `outputTail` on a non-zero exit when program output was captured, issues #1254, #1277), and a truthful message that never claims the step landed — e.g. `"The step did not pause. The program ran to completion (exit code 0)."` or `"The step did not pause: the session ended."` (issues #1177, #1190).
 
-When the debug adapter itself refuses a step request without resuming execution (for example `netcoredbg` refusing `step_out` from an async iterator with `0x80004005`, or JDI refusing an unknown thread ID), the tool returns `success: false` with `state: "paused"` and the session stays paused where it was so inspection, other steps, and `continue_execution` continue to work (issue #1179). Stepping when the session is not paused returns `success: false` with `state` showing the session's actual state; stepping in a terminated session returns an application-level failure (see [Error Handling](#error-handling)).
+When the debug adapter itself refuses a step request from paused without resuming execution (for example `netcoredbg` refusing `step_out` from an async iterator with `0x80004005`, or JDI refusing an unknown thread ID), the tool returns `success: false` with `state: "paused"` and the session stays paused where it was so inspection, other steps, and `continue_execution` continue to work (issue #1179). Stepping from a state other than paused or unknown returns `success: false` with `state` showing the session's actual state; stepping in a terminated session returns an application-level failure (see [Error Handling](#error-handling)).
 
 ---
 
@@ -1094,7 +1098,7 @@ in this run, appends this clause to `message` (#1288):
 - A session that is already paused answers at once with its current stop, and asking twice without resuming returns the same stop twice. After `continue_execution` (or a step that answered `pending: true`) the session is `running`, so the next call waits for the next stop.
 - `lastStop` is the record `list_debug_sessions` reports: `reason`, `rawReason` when the adapter's own reason was normalized, `threadId`, and `description`/`text` for an exception — emitted as a secret-redacted copy, like variable values (issue #982). `lastStop.exceptionInfo` is filled in a moment after an exception stop — re-query `list_debug_sessions` if it is absent. `location` and `context` are best-effort: they appear when the stack could be read, and `location` is the first visible frame, as for the step tools; `threadId` and `note` appear as for `pause_execution` (a pause collected by the wait is anchored the same way). The [stop snapshot](#the-stop-snapshot) rides on every paused answer; here it carries no `exception` key — `lastStop.description`/`text` already are the exception.
 - `exitCode` is present only when the debuggee reported one. When `exitCode` is non-zero and program output was captured on that session's buffer, `outputTail` and the `get_output` clause in `message` appear by the same rule as on [`start_debugging`](#start_debugging) (issues #1254, #1136, #1277; reading only the named session's own buffer without walking the tree). What the adapter read into the program's end joins the answer, its note in `message` and its data beside it under the adapter's own keys — a Flutter `flutter run` whose `deviceId` matched no device answers `requestedDeviceId` and `availableDevices` (`id`, `name`, `kind`, `targetPlatform`, and `supportedByProject: false` when the project has no platform for the device) with a note that says to pass one of them, or flutter's own remedy (issue #877); a key the answer already has is never overwritten by the adapter's data; `list_debug_sessions` carries the same note as `endNote` with the data beside it. A session that ended in an error answers `state: "error"` with the reason in `message`. A finished session keeps answering the same way until it is closed. When a stop landed during the wait and the program ended before it could be inspected — an uncaught exception and the exit arriving together — the ended answer carries that stop as `lastStop`; a stop from before the wait is not repeated.
-- `pending: true` sits at the top level, as for the step tools. The message says what the wait is still for: with breakpoints (or `breakOnExceptions: "all"`) armed it names them and says they stay armed, and when a step sent earlier has still not paused it names that step and its age as well (`; a step_out sent 20s ago has not paused`, issue #1178); with nothing armed it promises no pause — the program will stop only for an uncaught exception the debugger catches, or report its exit — so a caller is not sent round a loop that cannot end in a stop. When the launch runs with the debugger off (`dapLaunchArgs.noDebug`, honoured), the message says so and that the wait is for the program's exit; when the launch or attach itself has not completed, it says the session is still starting.
+- `pending: true` sits at the top level, as for the step tools. While state is `unknown` the message says so and offers another wait or pause. While running, the message says what the wait is still for: with breakpoints (or `breakOnExceptions: "all"`) armed it names them and says they stay armed, and when a step sent earlier has still not paused it names that step and its age as well (`; a step_out sent 20s ago has not paused`, issue #1178); with nothing armed it promises no pause — the program will stop only for an uncaught exception the debugger catches, or report its exit — so a caller is not sent round a loop that cannot end in a stop. When the launch runs with the debugger off (`dapLaunchArgs.noDebug`, honoured), the message says so and that the wait is for the program's exit; when the launch or attach itself has not completed, it says the session is still starting.
 - A session that was never started answers `success: false` (`Nothing to wait for: this session has not been started…`). So does a session closed while the call was waiting, and a `timeout` that is not a positive number.
 - Several calls may wait on one session at once. A call whose request is cancelled, or whose client disconnects, releases its wait.
 
@@ -1235,12 +1239,12 @@ it is asked for while a step is still pending — except when a `step_into` is p
 in native code or idle, where it stops inside the server's wake evaluation at `repl:1`, issue #1208.)
 
 **Notes:**
-- The `"state"` field is the session state at the moment the tool answers: `"paused"` once the stop has been observed, and `"running"` **only on the pending path** — the request was delivered but the program has not stopped yet. On that path, call [`wait_for_stop`](#wait_for_stop) to block until the state flips to `"paused"` when the target next executes code (or poll `list_debug_sessions`).
+- The `"state"` field is the session state at the moment the tool answers: `"paused"` once the stop has been observed, and `"running"` or `"unknown"` **on the pending path** — the request was delivered but the program has not stopped yet. On that path, call [`wait_for_stop`](#wait_for_stop) to block until the state flips to `"paused"` when the target next executes code (or poll `list_debug_sessions`).
 - `pending`, `message`, `stopReason`/`rawStopReason`, `location`, `threadId`, `note` and `context` sit at the top level, as for the step tools and `wait_for_stop`; `data` keeps the controller's own copy (issue #906).
 - `location` is best-effort: it appears on the observed path when the post-stop stack trace could be read, and is the first visible frame. `threadId` is present only when the answer is anchored on a thread other than the one the stop was reported on (and the stop named a thread), and `note` says why: a `pause` reported on a thread with no program frame moves to the first sibling whose stack reaches the program (issue #898), or, when no thread has one, says that no program frame is active (issue #900). Breakpoint, step, exception and entry stops stay on the thread they were reported on.
 - When the stop is observed before the tool returns, `data.stopReason` carries the (normalized) stop reason and — if the adapter reported a misleading raw reason that was normalized — `data.rawStopReason` carries the original. Example: CodeLLDB delivers an explicit pause via SIGSTOP and reports `"exception"`; the result is `stopReason: "pause", rawStopReason: "exception"`. js-debug similarly reports pauses as `"step"`. The same raw reason appears as `lastStop.rawReason` in `list_debug_sessions`. Stale stops from before the pause request are never echoed.
 - The observed path carries the [stop snapshot](#the-stop-snapshot) beside the landing (issue #982).
-- The session must be in a `"running"` state; pausing an already-paused session returns success immediately with `"Already paused"` (plus the current `stopReason`) — no landing read and no snapshot on that fast path; `wait_for_stop` answers at once with both for the current stop. Any other state fails with `Cannot pause in state: <state>`.
+- The session may be `"running"` or `"unknown"`. Pausing an already-paused session returns success immediately with `"Already paused"` (plus the current `stopReason`) — no landing read and no snapshot on that fast path; `wait_for_stop` answers at once with both for the current stop. Any other state fails with `Cannot pause in state: <state>`.
 - If the debuggee ends before the pause takes effect, the call still succeeds, reporting `"Session ended before pause took effect"`.
 - A session with no debuggable target to pause (e.g. a JavaScript attach whose target session was never adopted, or has ended) fails with an actionable error instead of hanging.
 - After pausing, you can inspect variables, evaluate expressions, and step through code
@@ -1983,7 +1987,7 @@ The DAP mirror (issue #217) lets a human attach an IDE — VS Code, nvim-dap, an
 
 ### expose_session
 
-Starts a per-session DAP server endpoint on `127.0.0.1` (ephemeral port) inside the session's debug proxy. Requires an active session (launched or attached); works while running or paused. Idempotent — calling it again returns the same endpoint and token.
+Starts a per-session DAP server endpoint on `127.0.0.1` (ephemeral port) inside the session's debug proxy. Requires an active session (launched or attached); works while running, paused or in state `unknown`. A late join cannot replay a stop superseded by an unanswered resume. Idempotent — calling it again returns the same endpoint and token.
 
 **Parameters:**
 - `sessionId` (string, required): The debug session ID

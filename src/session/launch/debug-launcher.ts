@@ -25,10 +25,10 @@ import {
   type AdapterPolicy,
   type ExceptionBreakMode
 } from '@debugmcp/shared';
-import { isTerminalSessionState } from '@debugmcp/shared';
 import { ProtocolError } from '@modelcontextprotocol/server';
 import { ErrorMessages } from '../../utils/error-messages.js';
-import { DapResponseError } from '../../proxy/dap-response-error.js';
+import { stopOrder } from '../../proxy/stop-order.js';
+import { unanswered } from '../../proxy/dap-response-error.js';
 import { checkLaunchToolchain, resolveBackendVersion } from '../../utils/language-availability.js';
 import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary } from '../session-manager-core.js';
@@ -1165,22 +1165,25 @@ export class DebugLauncher {
     // resumes), so the adapter's own resume of the paused thread would not
     // move it, and the hold below would read the stop the restart replaces.
     const wasPaused = session.state === SessionState.PAUSED;
+    const continued = stopOrder(proxyManager).coveringContinues;
     // Where the restart started, for the shadow's judgement of a refusal.
     const resumeToken = this.ctx.stateShadow.token(session);
     if (wasPaused) {
       this.ctx.updateState(session, SessionState.RUNNING, { site: 'hotRestart.sent', event: 'hot-restart' });
-    } else {
+    } else if (session.state === SessionState.RUNNING) {
       // From a running program no state is written; the table's row is recorded.
       this.ctx.stateShadow.note(session, { site: 'hotRestart.sent', event: 'hot-restart' });
     }
     try {
       await proxyManager.sendDapRequest('restart', {});
     } catch (error) {
-      if (wasPaused && !isTerminalSessionState(session.state)) {
+      const missing = unanswered(error);
+      if (wasPaused && session.proxyManager === proxyManager && continued === stopOrder(proxyManager).coveringContinues &&
+          this.ctx.getSession(sessionId).state === SessionState.RUNNING) {
         // Refused by the adapter, or no answer at all (see continue's catch).
-        this.ctx.updateState(session, SessionState.PAUSED, {
+        this.ctx.updateState(session, missing ? SessionState.UNKNOWN : SessionState.PAUSED, {
           site: 'hotRestart.rejected',
-          event: error instanceof DapResponseError ? 'resume-refused' : 'resume-unanswered',
+          event: missing ? 'resume-unanswered' : 'resume-refused',
           facts: { since: resumeToken }
         });
       }
@@ -1188,7 +1191,7 @@ export class DebugLauncher {
       return {
         success: false,
         state: session.state,
-        error: `The adapter refused the restart request: ${message}`
+        error: missing ? message : `The adapter refused the restart request: ${message}`
       };
     }
 

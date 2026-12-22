@@ -91,7 +91,7 @@
       },
       {
         "name": "list_debug_sessions",
-        "description": "List all active debugging sessions. Paused sessions include lastStop with the reason for the most recent stop (e.g. \"breakpoint\" vs \"exception\")",
+        "description": "List all active debugging sessions. State \"unknown\" means a resume was unconfirmed. Use pause_execution or wait_for_stop before inspection. Paused sessions include lastStop with the reason for the most recent stop (e.g. \"breakpoint\" vs \"exception\")",
         "inputSchema": {
           "type": "object",
           "properties": {}
@@ -140,7 +140,7 @@
       },
       {
         "name": "list_breakpoints",
-        "description": "List all breakpoints in a session with their verified state and adapter-assigned ids. Session-global function breakpoints appear separately as functionBreakpoints (omitted when filtering by file). Works before launch (queued, verified=false), while running or paused, and after the program exits",
+        "description": "List all breakpoints in a session with their verified state and adapter-assigned ids. Session-global function breakpoints appear separately as functionBreakpoints (omitted when filtering by file). Works before launch (queued, verified=false), while running, paused or in state \"unknown\", and after the program exits",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -159,7 +159,7 @@
       },
       {
         "name": "remove_breakpoint",
-        "description": "Remove a breakpoint by breakpointId (returned by set_breakpoint / list_breakpoints), by function name, or by file + line (removes all breakpoints at that location). Takes effect immediately while the program is running or paused; also works after the program exits, before a relaunch",
+        "description": "Remove a breakpoint by breakpointId (returned by set_breakpoint / list_breakpoints), by function name, or by file + line (removes all breakpoints at that location). Takes effect immediately while the program is running, paused or in state \"unknown\"; also works after the program exits, before a relaunch",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -190,7 +190,7 @@
       },
       {
         "name": "clear_breakpoints",
-        "description": "Remove all breakpoints in a session, or all breakpoints in one file. Clearing zero breakpoints is success. Takes effect immediately while the program is running or paused",
+        "description": "Remove all breakpoints in a session, or all breakpoints in one file. Clearing zero breakpoints is success. Takes effect immediately while the program is running, paused or in state \"unknown\"",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -280,7 +280,7 @@
       },
       {
         "name": "restart_debugging",
-        "description": "Restart the debuggee: terminate the current program (if still running) and relaunch it with the same configuration as the last start_debugging. All current breakpoints are re-applied automatically. The get_output buffer starts fresh — read from since=0 after a restart. A Flutter session hot-restarts in place instead, an attached one included: same process, output buffer kept, and the answer carries hotRestart: true. Works while running, paused, or after the program has exited. Not available for sessions never launched, or for attach sessions of the other adapters (detach and re-attach). Answers like start_debugging, including \"running\" with pending:true when the relaunch has not stopped within the same short hold (then call wait_for_stop)",
+        "description": "Restart the debuggee: terminate the current program (if still running) and relaunch it with the same configuration as the last start_debugging. All current breakpoints are re-applied automatically. The get_output buffer starts fresh — read from since=0 after a restart. A Flutter session hot-restarts in place instead, an attached one included: same process, output buffer kept, and the answer carries hotRestart: true. Works while running, paused, in state \"unknown\", or after the program has exited. Not available for sessions never launched, or for attach sessions of the other adapters (detach and re-attach). Answers like start_debugging, including \"running\" with pending:true when the relaunch has not stopped within the same short hold (then call wait_for_stop)",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -383,7 +383,7 @@
       },
       {
         "name": "expose_session",
-        "description": "Expose a debug session as a read-only DAP mirror endpoint on 127.0.0.1 so an IDE (e.g. VS Code) can attach as a second debug client and inspect live state: threads, stack, scopes, variables, evaluate. Returns host, port, and a session token the IDE must include as \"mirrorToken\" in its attach configuration. The mirror never drives execution — continue/step/pause and breakpoint changes are rejected; control stays with this MCP session. Requires an active session (launched or attached); works while running or paused. Calling it again returns the same endpoint. The endpoint closes on unexpose_session, close_debug_session, restart, or debuggee exit. Relay host, port and token to the person who will look: in VS Code, a launch.json attach configuration with \"debugServer\": <port>, \"mirrorToken\": \"<token>\" and the language's debug type. Call unexpose_session when they are done",
+        "description": "Expose a debug session as a read-only DAP mirror endpoint on 127.0.0.1 so an IDE (e.g. VS Code) can attach as a second debug client and inspect live state: threads, stack, scopes, variables, evaluate. Returns host, port, and a session token the IDE must include as \"mirrorToken\" in its attach configuration. The mirror never drives execution — continue/step/pause and breakpoint changes are rejected; control stays with this MCP session. Requires an active session (launched or attached); works while running, paused or in state \"unknown\". Calling it again returns the same endpoint. The endpoint closes on unexpose_session, close_debug_session, restart, or debuggee exit. Relay host, port and token to the person who will look: in VS Code, a launch.json attach configuration with \"debugServer\": <port>, \"mirrorToken\": \"<token>\" and the language's debug type. Call unexpose_session when they are done",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -428,7 +428,7 @@
       },
       {
         "name": "step_over",
-        "description": "Step over the current line. Waits briefly for the program to stop; if the step is still executing after ~5s (e.g. stepping over a long-running call), returns success with state \"running\" and pending:true — the step is still in effect and the session becomes \"paused\" when it completes (call wait_for_stop to block until then, or pause_execution to interrupt). Read any snapshot in the answer first (what it carries: see wait_for_stop; here it holds an exception's type and message, when reported, in snapshot.exception).",
+        "description": "Step over the current line. Allowed from paused or unknown. An unanswered step returns pending:true with state \"unknown\" at grace expiry. Waits briefly for the program to stop; if the step is still executing after ~5s (e.g. stepping over a long-running call), returns success with state \"running\" and pending:true — the step is still in effect and the session becomes \"paused\" when it completes (call wait_for_stop to block until then, or pause_execution to interrupt). Read any snapshot in the answer first (what it carries: see wait_for_stop; here it holds an exception's type and message, when reported, in snapshot.exception).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -443,7 +443,7 @@
       },
       {
         "name": "step_into",
-        "description": "Step into the current call. Waits briefly for the program to stop; if the step is still executing after ~5s, returns success with state \"running\" and pending:true — the session becomes \"paused\" when the step completes (call wait_for_stop to block until then). Read any snapshot in the answer first (what it carries: see wait_for_stop; here it holds an exception's type and message, when reported, in snapshot.exception).",
+        "description": "Step into the current call. Allowed from paused or unknown. An unanswered step returns pending:true with state \"unknown\" at grace expiry. Waits briefly for the program to stop; if the step is still executing after ~5s, returns success with state \"running\" and pending:true — the session becomes \"paused\" when the step completes (call wait_for_stop to block until then). Read any snapshot in the answer first (what it carries: see wait_for_stop; here it holds an exception's type and message, when reported, in snapshot.exception).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -458,7 +458,7 @@
       },
       {
         "name": "step_out",
-        "description": "Step out of the current function. Waits briefly for the program to stop; if the step is still executing after ~5s (e.g. the rest of the function is long-running), returns success with state \"running\" and pending:true — the session becomes \"paused\" when the step completes (call wait_for_stop to block until then). Read any snapshot in the answer first (what it carries: see wait_for_stop; here it holds an exception's type and message, when reported, in snapshot.exception).",
+        "description": "Step out of the current function. Allowed from paused or unknown. An unanswered step returns pending:true with state \"unknown\" at grace expiry. Waits briefly for the program to stop; if the step is still executing after ~5s (e.g. the rest of the function is long-running), returns success with state \"running\" and pending:true — the session becomes \"paused\" when the step completes (call wait_for_stop to block until then). Read any snapshot in the answer first (what it carries: see wait_for_stop; here it holds an exception's type and message, when reported, in snapshot.exception).",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -473,7 +473,7 @@
       },
       {
         "name": "continue_execution",
-        "description": "Resume execution without waiting for the next stop. If already paused again at acknowledgement, the answer includes lastStop and, when available, the location and a snapshot. Otherwise, call wait_for_stop to block until the program stops again or ends — it reports why (lastStop, e.g. \"breakpoint\" vs \"exception\") and where; list_debug_sessions and get_stack_trace show the same without waiting. Use get_output to read the program's stdout/stderr",
+        "description": "Resume execution from paused or unknown without waiting for the next stop. An unanswered resume leaves state \"unknown\" until a stop, end or confirmed resume. If already paused again at acknowledgement, the answer includes lastStop and, when available, the location and a snapshot. Otherwise, call wait_for_stop to block until the program stops again or ends — it reports why (lastStop, e.g. \"breakpoint\" vs \"exception\") and where; list_debug_sessions and get_stack_trace show the same without waiting. Use get_output to read the program's stdout/stderr",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -488,7 +488,7 @@
       },
       {
         "name": "wait_for_stop",
-        "description": "Block until the session next pauses or ends, then say why and where. Call it after continue_execution (which does not wait) and whenever a tool answers pending:true, instead of polling list_debug_sessions. Answers at once when the session is already paused (state \"paused\" with lastStop — the same record list_debug_sessions shows — and the top frame, when there is one, as location) or already over (the terminal state, with exitCode when the debuggee reported one); note says when the answer is anchored on a thread other than the one the stop was reported on, or when no frame of the shown stack is program code. If neither happens within the timeout it answers state \"running\" with pending:true: nothing was cancelled, breakpoints and exception filters stay armed — call it again to keep waiting, or pause_execution to interrupt. A session whose program spawned child sessions (Python and JavaScript launches, on by default: dapLaunchArgs subProcess: false or autoAttachChildProcesses: false opts a launch out; a JavaScript attach needs adapterConfig: { autoAttachChildProcesses: true }, whose costs the attach_to_process description states) is waited on as a tree: sessionId names the session the answer is about — the session itself when it is paused, else the first paused descendant, else the session itself when it has ended — and children lists every descendant with its state; an ended child alone never completes the parent's wait. A non-zero exit with program output also carries outputTail. When snapshots are on (the default; DEBUG_MCP_NO_SNAPSHOT=1 or true turns them off), an answer at a stop other than an entry stop may carry snapshot: up to 3 top frames; this server withholds the locals (least-privilege mode), and snapshot.note says so. At an exception stop, lastStop may include the exception's type and message. Read the snapshot first.",
+        "description": "Block until the session next pauses or ends, then say why and where. Call it after continue_execution (which does not wait) and whenever a tool answers pending:true, instead of polling list_debug_sessions. Answers at once when the session is already paused (state \"paused\" with lastStop — the same record list_debug_sessions shows — and the top frame, when there is one, as location) or already over (the terminal state, with exitCode when the debuggee reported one); note says when the answer is anchored on a thread other than the one the stop was reported on, or when no frame of the shown stack is program code. If neither happens within the timeout it answers state \"running\" or \"unknown\" with pending:true: nothing was cancelled, breakpoints and exception filters stay armed — call it again to keep waiting, or pause_execution to interrupt. A session whose program spawned child sessions (Python and JavaScript launches, on by default: dapLaunchArgs subProcess: false or autoAttachChildProcesses: false opts a launch out; a JavaScript attach needs adapterConfig: { autoAttachChildProcesses: true }, whose costs the attach_to_process description states) is waited on as a tree: sessionId names the session the answer is about — the session itself when it is paused, else the first paused descendant, else the session itself when it has ended — and children lists every descendant with its state; an ended child alone never completes the parent's wait. A non-zero exit with program output also carries outputTail. When snapshots are on (the default; DEBUG_MCP_NO_SNAPSHOT=1 or true turns them off), an answer at a stop other than an entry stop may carry snapshot: up to 3 top frames; this server withholds the locals (least-privilege mode), and snapshot.note says so. At an exception stop, lastStop may include the exception's type and message. Read the snapshot first.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -507,7 +507,7 @@
       },
       {
         "name": "pause_execution",
-        "description": "Pause a running program. Waits briefly for the stop; if the program cannot stop within ~5s (e.g. blocked in native code, or an idle server waiting for input), returns success with pending:true and the session reports \"paused\" the next time the program runs code (call wait_for_stop to block until then). An observed stop answers with stopReason, the first visible frame, when there is one, as location (with its source context), and note when the stop was reported on a thread with no program frame — a sibling thread in program code is shown instead, or, when none has one, the note says no program frame is active. Fails with an actionable error if the session has no debuggable target to pause (e.g. a js attach whose target session was never adopted or has ended). Read any snapshot in the answer first (what it carries: see wait_for_stop; here it holds an exception's type and message, when reported, in snapshot.exception).",
+        "description": "Pause a running program or send pause when state is \"unknown\". Without a stop, unknown stays unknown. Waits briefly for the stop; if the program cannot stop within ~5s (e.g. blocked in native code, or an idle server waiting for input), returns success with pending:true and the session reports \"paused\" the next time the program runs code (call wait_for_stop to block until then). An observed stop answers with stopReason, the first visible frame, when there is one, as location (with its source context), and note when the stop was reported on a thread with no program frame — a sibling thread in program code is shown instead, or, when none has one, the note says no program frame is active. Fails with an actionable error if the session has no debuggable target to pause (e.g. a js attach whose target session was never adopted or has ended). Read any snapshot in the answer first (what it carries: see wait_for_stop; here it holds an exception's type and message, when reported, in snapshot.exception).",
         "inputSchema": {
           "type": "object",
           "properties": {

@@ -129,6 +129,7 @@ export interface InFlightStep {
   command: 'next' | 'stepIn' | 'stepOut';
   threadId: number;
   sentAt: number;
+  unbound?: boolean;
   origin?: StepOrigin;
 }
 

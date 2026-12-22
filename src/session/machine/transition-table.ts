@@ -36,17 +36,18 @@
  */
 import { SessionState } from '@debugmcp/shared';
 
-export type Phase = 'created' | 'starting' | 'running' | 'paused' | 'ended' | 'failed';
+export type Phase = 'created' | 'starting' | 'running' | 'unknown' | 'paused' | 'ended' | 'failed';
 
-export const PHASES: readonly Phase[] = ['created', 'starting', 'running', 'paused', 'ended', 'failed'];
+export const PHASES: readonly Phase[] = ['created', 'starting', 'running', 'unknown', 'paused', 'ended', 'failed'];
 
-const LIVE: readonly Phase[] = ['starting', 'running', 'paused'];
+const LIVE: readonly Phase[] = ['starting', 'running', 'unknown', 'paused'];
 
 /** Public state to phase. READY is never written and reads as starting. */
 export const PHASE_OF_STATE: Readonly<Record<SessionState, Phase>> = {
   [SessionState.CREATED]: 'created',
   [SessionState.INITIALIZING]: 'starting',
   [SessionState.READY]: 'starting',
+  [SessionState.UNKNOWN]: 'unknown',
   [SessionState.RUNNING]: 'running',
   [SessionState.PAUSED]: 'paused',
   [SessionState.STOPPED]: 'ended',
@@ -75,6 +76,7 @@ export const SESSION_EVENTS = [
   'resume-unanswered',
   'resume-failed',
   'answer-failed',
+  'continued-uncertain',
   'continued',
   'terminated',
   'exited',
@@ -154,14 +156,15 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { id: 'resume-unseen-same', event: 'resume-unseen', kind: 'request', from: ['starting', 'running'], to: 'same', future: 'hidden-stop', note: 'the resume of a hidden stop leaves the phase alone' },
   { id: 'resume-unseen-failed', event: 'resume-unseen-failed', kind: 'observation', from: ['running'], to: 'paused', note: 'the hidden stop becomes the stop the session is at' },
   { id: 'resume-unseen-failed-paused', event: 'resume-unseen-failed', kind: 'observation', from: ['paused'], to: 'same', guard: 'newer-stop-shown', note: 'a newer stop was shown while the resume was pending; it is kept' },
-  { id: 'resume', event: 'resume', kind: 'request', from: ['paused'], to: 'running', note: 'step, continue' },
+  { id: 'resume', event: 'resume', kind: 'request', from: ['paused', 'unknown'], to: 'running', note: 'step, continue' },
   { id: 'hot-restart', event: 'hot-restart', kind: 'request', from: ['paused', 'running'], to: 'running', note: 'the same run goes on' },
-  { id: 'resume-refused', event: 'resume-refused', kind: 'observation', from: ['running'], to: 'paused', guard: 'refused-before-resume', note: 'the adapter refused before the program resumed, at the stop the request started from' },
+  { id: 'resume-refused', event: 'resume-refused', kind: 'observation', from: ['running', 'unknown'], to: 'paused', guard: 'refused-before-resume', note: 'the adapter refused before the program resumed, at the stop the request started from' },
   { id: 'resume-refused-paused', event: 'resume-refused', kind: 'observation', from: ['paused'], to: 'same', guard: 'newer-stop-shown', note: 'a newer stop was shown while the request was pending; it is kept' },
-  { id: 'resume-unanswered', event: 'resume-unanswered', kind: 'observation', from: ['running'], to: 'paused', guard: 'no-continued-since', legacy: 'admission', note: 'the request got no answer (a timeout, a cancellation): the rollback to paused is a guess' },
+  { id: 'resume-unanswered', event: 'resume-unanswered', kind: 'observation', from: ['running', 'paused'], to: 'unknown', guard: 'no-continued-since' },
   { id: 'resume-unanswered-paused', event: 'resume-unanswered', kind: 'observation', from: ['paused'], to: 'same', guard: 'newer-stop-shown', note: 'a newer stop was shown while the request was pending; it is kept' },
   { id: 'resume-failed', event: 'resume-failed', kind: 'observation', from: ['running'], to: 'failed' },
-  { id: 'continued', event: 'continued', kind: 'observation', from: ['starting', 'running'], to: 'running' },
+  { id: 'continued-uncertain', event: 'continued-uncertain', kind: 'observation', from: ['paused', 'running'], to: 'unknown' },
+  { id: 'continued', event: 'continued', kind: 'observation', from: ['starting', 'running', 'unknown'], to: 'running' },
   { id: 'continued-stale', event: 'continued', kind: 'observation', from: ['paused'], to: 'same', note: 'stale: recorded, no change' },
   { id: 'terminated', event: 'terminated', kind: 'observation', from: LIVE, to: 'ended' },
   { id: 'exited', event: 'exited', kind: 'observation', from: LIVE, to: 'ended' },
@@ -172,7 +175,7 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { id: 'worker-exit-evidence', event: 'worker-exit', kind: 'observation', from: ['ended', 'failed'], to: 'same', future: 'endings', note: 'evidence for the one ending' },
   { id: 'error-evidence', event: 'error', kind: 'observation', from: ['ended', 'failed'], to: 'same', future: 'endings', note: 'evidence for the one ending' },
   { id: 'adopt', event: 'adopt', kind: 'request', from: ['created'], to: 'running', note: 'a child session' },
-  { id: 'release', event: 'release', kind: 'request', from: ['running', 'paused'], to: 'ended', note: 'a plain detach, or the detach cascade; the row is kept' },
+  { id: 'release', event: 'release', kind: 'request', from: ['running', 'unknown', 'paused'], to: 'ended', note: 'a plain detach, or the detach cascade; the row is kept' },
   { id: 'release-ended', event: 'release', kind: 'request', from: ['ended'], to: 'same', note: 'the adapter answered the release with terminated, which ended the session first' },
   { id: 'close', event: 'close', kind: 'request', from: ['created', ...LIVE, 'ended'], to: 'ended', note: 'then removed' },
   { id: 'close-failed', event: 'close', kind: 'request', from: ['failed'], to: 'ended', legacy: 'endings', note: 'the close writes stopped over a failure before removing the row' },
@@ -388,7 +391,7 @@ export function evaluateVirtual(from: Phase, event: SessionEvent, context: Guard
  * - a continue or a hot restart that fails was refused by the adapter
  *   (`resume-refused`, the adapter answered with a failure) or got no answer
  *   (`resume-unanswered`: a timeout, a cancellation at shutdown); the core's
- *   own resume failing either way is `resume-unseen-failed`;
+ *   own refused resume is `resume-unseen-failed`;
  * - a step call that throws before its step has landed is `resume-failed`,
  *   and one that throws after (reading the answer) is `answer-failed`, which
  *   has no row.
@@ -414,7 +417,7 @@ export const EVENT_OF_SITE = {
   'executeStep.sent': ['resume'],
   'executeStep.refused': ['resume-refused'],
   'executeStep.refused-unrecorded': ['resume-refused'], // (note) the direct assignment
-  'executeStep.failed': ['resume-failed'],
+  'executeStep.classified': ['resume-failed', 'resume-unanswered', 'stop-shown'],
   'continue.sent': ['resume', 'resume-unseen'],
   'continue.rejected': ['resume-refused', 'resume-unanswered', 'resume-unseen-failed'],
   // debug-launcher.ts
@@ -430,7 +433,7 @@ export const EVENT_OF_SITE = {
   'adoptReportedChild': ['adopt'],
   'settleStop.hidden': ['stop-hidden'],
   'settleStop.shown': ['stop-shown'],
-  'handleContinued': ['continued'], // a note while paused
+  'handleContinued': ['continued', 'continued-uncertain'], // a note while paused
   'handleTerminated': ['terminated'],
   'handleExited': ['exited'],
   'handleAdapterConfigured': ['adapter-configured'],

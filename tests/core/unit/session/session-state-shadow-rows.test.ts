@@ -10,7 +10,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { DebugLanguage, MockAdapterPolicy, SessionState, type AdapterPolicy } from '@debugmcp/shared';
 import { SessionManager, type SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
+import { DapRequestFailure, DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import { IN_FORCE } from '../../../../src/session/machine/transition-table.js';
 import type { StateShadow } from '../../../../src/session/machine/shadow.js';
 import type { ManagedSession } from '../../../../src/session/session-store.js';
@@ -70,11 +70,13 @@ const FLOWS: Flow[] = [
   },
   {
     name: 'a continued that arrives while paused is stale',
-    rows: ['continued-stale'],
+    rows: ['continued-stale', 'continued-uncertain'],
     async run(h) {
       const id = await h.paused();
       h.deps.mockProxyManager.emit('continued');
       expect(h.session(id).state).toBe(SessionState.PAUSED);
+      h.deps.mockProxyManager.emit('continued', { allThreadsContinued: false });
+      expect(h.session(id).state).toBe(SessionState.UNKNOWN);
     }
   },
   {
@@ -269,10 +271,15 @@ const FLOWS: Flow[] = [
           }
           return { success: true };
         });
-      const unanswered = () => new Error('Request cancelled during proxy shutdown: continue');
+      const unanswered = () => new DapRequestFailure('shutdown', 'Request cancelled during proxy shutdown: continue');
       for (const [failure, newerStop] of [[refusal, false], [refusal, true], [unanswered, false], [unanswered, true]] as const) {
         fail(failure, newerStop);
-        await expect(h.manager.continue(id)).rejects.toThrow();
+        if (failure === unanswered && !newerStop) {
+          expect((await h.manager.continue(id)).state).toBe(SessionState.UNKNOWN);
+          proxy.simulateStopped(1, 'pause');
+        } else {
+          await expect(h.manager.continue(id)).rejects.toThrow();
+        }
         expect(h.session(id).state).toBe(SessionState.PAUSED);
       }
     }

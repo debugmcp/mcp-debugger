@@ -268,7 +268,7 @@ Two measured effects the answers name:
   policy, not the termination rule for an explicit child close above. `close_debug_session`
   detaches the root with the release `detach_from_process` sends (`src/session/attach/target-release.ts`,
   same request, same 10 s bound, issue #1325) before the worker is stopped, from the moment the
-  attach has put the root in `RUNNING` or `PAUSED` (which can be before `attach_to_process`
+  attach has put the root in `RUNNING`, `PAUSED` or `UNKNOWN` (which can be before `attach_to_process`
   returns); the worker's own auto-detach on attach-mode close (`handleTerminate` and
   `performShutdown` in `src/proxy/dap-proxy-worker.ts`, 1 s cap) remains for the closes that do
   not go through it: a close while the root is still `INITIALIZING`, the server's exit, and the

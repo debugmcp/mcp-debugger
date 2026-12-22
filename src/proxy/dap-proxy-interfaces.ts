@@ -198,6 +198,7 @@ export interface FunctionBreakpointSyncResult {
 export interface DapResponseMessage extends ProxyMessage {
   type: 'dapResponse';
   writtenAfter?: number;
+  failureKind?: import('./dap-response-error.js').WorkerFailureKind;
   requestId: string;
   success: boolean;
   body?: unknown;

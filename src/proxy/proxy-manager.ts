@@ -28,7 +28,7 @@ import type {
   ProxyDapResponseMessage,
   ProxyMessage
 } from '../dap-core/types.js';
-import { DapResponseError } from './dap-response-error.js';
+import { DapRequestFailure, DapResponseError } from './dap-response-error.js';
 import { THROWAWAY_RELEASE_TIMEOUT_MS } from './throwaway-release.js';
 import { disposeAdapterQuietly } from '../adapters/adapter-disposal.js';
 import { ErrorMessages, ProxyInitProgress } from '../utils/error-messages.js';
@@ -921,7 +921,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         timer = setTimeout(() => {
           if (this.pendingDapRequests.has(requestId)) {
             removeEntry();
-            reject(new Error(ErrorMessages.dapRequestTimeout(command, Math.round(effectiveTimeoutMs / 1000))));
+            reject(new DapRequestFailure('backstop', ErrorMessages.dapRequestTimeout(command, Math.round(effectiveTimeoutMs / 1000))));
           }
         }, effectiveTimeoutMs);
         timer.unref?.();
@@ -1822,11 +1822,13 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     } else {
       // The adapter's own error response travels as `response` (issue #754):
       // reject with DapResponseError so a caller can tell a refusal from a
-      // transport failure, a timeout or a shutdown, which reject plainly.
+      // transport failure, a timeout or a shutdown.
       pending.reject(
         message.response
           ? new DapResponseError(message.response)
-          : new Error(message.error || `DAP request '${pending.command}' failed`)
+          : message.failureKind
+            ? new DapRequestFailure(message.failureKind, message.error ?? 'DAP request failed', message.writtenAfter)
+            : new Error(message.error || `DAP request '${pending.command}' failed`)
       );
     }
   }
@@ -2061,7 +2063,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       for (const pending of this.pendingDapRequests.values()) {
         if (pending.timer) clearTimeout(pending.timer);
         pending.detach?.();
-        pending.reject(new Error(`Request cancelled during proxy shutdown: ${pending.command}`));
+        pending.reject(new DapRequestFailure('shutdown', `Request cancelled during proxy shutdown: ${pending.command}`));
       }
       this.pendingDapRequests.clear();
     }
