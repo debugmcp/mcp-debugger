@@ -1403,9 +1403,20 @@ it('a read after silent socket destruction reports loss before close', async () 
   const onClose = vi.fn();
   socket.once('close', onClose);
   const read = vi.spyOn(s.client, 'sendRequest');
+  // Hold the socket's own close until the read has answered: Linux emits it sooner than
+  // Windows, and the window under test is the one before it.
+  const emit = socket.emit.bind(socket);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(socket, 'emit').mockImplementation((event: string | symbol, ...args: unknown[]) => {
+    if (event !== 'close') return emit(event, ...args);
+    void held.then(() => emit(event, ...args));
+    return true;
+  });
   socket.destroy();
   const answer = await s.call('get_stack_trace');
   expect(s.manager.getSession(s.id)?.state).toBe('error');
+  release();
   await closed;
   expect(read.mock.calls[0][0]).toBe('stackTrace');
   expect(read).toHaveBeenCalledBefore(onClose);
