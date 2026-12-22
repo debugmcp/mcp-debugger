@@ -204,7 +204,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
     error?: Error;
   }> {
     const outcome: { at?: number; result?: StackTraceResult; error?: Error } = {};
-    void resolver(proxyManager).resolve('s1', undefined, false, { ensureStackReady: true }).then(
+    void resolver(proxyManager).resolveDirect('s1', undefined, false, true).then(
       (result) => { outcome.at = Date.now() - started; outcome.result = result; },
       (error: Error) => { outcome.at = Date.now() - started; outcome.error = error; }
     );

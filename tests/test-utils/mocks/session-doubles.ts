@@ -14,7 +14,7 @@
 import { vi, type Mock } from 'vitest';
 import type { SessionState } from '@debugmcp/shared';
 import type { IProxyManager } from '../../../src/proxy/proxy-manager.js';
-import type { ManagedSession, SessionStore } from '../../../src/session/session-store.js';
+import { type ManagedSession, SessionStore } from '../../../src/session/session-store.js';
 import { setSessionStateForTest } from '../helpers/session-state.js';
 
 /** The store members the operations suites drive. The rest of SessionStore is never reached. */
@@ -33,6 +33,8 @@ export type PartialSessionStoreMock = { [K in keyof PartialSessionStore]: Mock<P
  * Captured by reference — mutate the session, not the binding.
  */
 export function createPartialSessionStore(session: ManagedSession): PartialSessionStoreMock {
+  const listing = new SessionStore();
+  listing.set(session.id, session);
   return {
     get: vi.fn<PartialSessionStore['get']>().mockReturnValue(session),
     getOrThrow: vi.fn<PartialSessionStore['getOrThrow']>().mockReturnValue(session),
@@ -43,7 +45,7 @@ export function createPartialSessionStore(session: ManagedSession): PartialSessi
       }
     ),
     remove: vi.fn<PartialSessionStore['remove']>().mockReturnValue(true),
-    getAll: vi.fn<PartialSessionStore['getAll']>().mockReturnValue([session])
+    getAll: vi.fn<PartialSessionStore['getAll']>().mockImplementation(() => listing.getAll())
   };
 }
 

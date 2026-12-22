@@ -475,7 +475,7 @@ export interface SessionFailureDiagnostics {
 /**
  * Public session snapshot returned by create/list operations. Unlike the
  * internal DebugSession, it carries no live handles and adds observed
- * runtime facts (lastStop, exitCode, exposure).
+ * runtime facts (exitCode, exposure). The session list adds a stop projection.
  */
 export interface DebugSessionInfo {
   id: string;
@@ -488,14 +488,6 @@ export interface DebugSessionInfo {
   readonly state: SessionState;
   createdAt: Date;
   updatedAt?: Date; // Optional, as it might not always be present or needed for list views
-  /**
-   * Why the session last stopped. Projected only while the session is
-   * `paused` (the stop it is at) or once it is terminal — `stopped`/`error`
-   * (the last stop before it ended). A `running` session omits it even though
-   * the internal model still holds that record, so the listing never repeats
-   * a stop the session has already left (issue #720).
-   */
-  lastStop?: SessionStopInfo;
   /** Debuggee exit code from the DAP 'exited' event, when the adapter reports one */
   exitCode?: number;
   /** The adapter's reading of the program's end (issue #877): a note and data such as `availableDevices`. */

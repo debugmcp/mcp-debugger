@@ -247,7 +247,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
   }
 
   async getStackTrace(sessionId: string, threadId?: number, includeInternals: boolean = false): Promise<StackFrame[]> {
-    return (await this.frameAnchorResolver.resolve(sessionId, threadId, includeInternals)).frames;
+    return (await this.frameAnchorResolver.resolveDirect(sessionId, threadId, includeInternals)).frames;
   }
 
   /**
@@ -272,7 +272,9 @@ export abstract class SessionManagerData extends SessionManagerCore {
     includeInternals: boolean = false,
     opts?: { ensureStackReady?: boolean; reader?: BoundStopReader }
   ): Promise<StackTraceResult> {
-    return this.frameAnchorResolver.resolve(sessionId, threadId, includeInternals, opts);
+    return opts?.reader
+      ? this.frameAnchorResolver.resolve(sessionId, threadId, includeInternals, { ...opts, reader: opts.reader })
+      : this.frameAnchorResolver.resolveDirect(sessionId, threadId, includeInternals, opts?.ensureStackReady);
   }
 
   async getScopes(sessionId: string, frameId: number): Promise<DebugProtocol.Scope[]> {

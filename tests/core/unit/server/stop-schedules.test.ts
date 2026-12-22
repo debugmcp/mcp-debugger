@@ -457,6 +457,43 @@ it.each(['all', 'single', 'child', 'multiple'])('step ownership: step_into keeps
   expect(s.manager.getSession(s.id)?.lastStepProvenance?.origin).toBeDefined();
 });
 
+it.each([true, false])('step ownership: continued after landing (all=%s)', async allThreadsContinued => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('stepIn');
+  const answer = s.call('step_into');
+  const request = await sent;
+  const owner = s.manager.getSession(s.id)?.inFlightStep?.owner;
+  expect(owner).toBeDefined();
+  s.dap.send(response(request), stopped('step'), event('continued', { threadId: 2, allThreadsContinued }));
+  const result = today(await answer);
+  const order = stopOrder(s.proxy);
+  expect(order.ownsLanding(owner, order.latestStopSeq)).toBe(!allThreadsContinued);
+  if (allThreadsContinued) expect(result.note).toBeUndefined();
+  else expect(result.note).toContain('same visible call-stack depth');
+});
+
+it.each([true, false])('pending step_out collected by wait_for_stop (foreign pause=%s)', async foreign => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('stepOut');
+  const answer = s.call('step_out');
+  s.dap.send(response(await sent));
+  await s.proxy.sendDapRequest('threads', {});
+  await vi.advanceTimersByTimeAsync(5100);
+  expect(today(await answer).pending).toBe(true);
+  vi.useRealTimers();
+  if (foreign) await s.proxy.sendDapRequest('pause', { threadId: 1 });
+  expect(s.manager.getSession(s.id)?.inFlightStep?.owner).toBeDefined();
+  await s.stop('step', 1);
+  const result = today(await s.call('wait_for_stop'));
+  expect(result.state).toBe('paused');
+  expect(!!s.manager.getSession(s.id)?.lastStepProvenance).toBe(!foreign);
+  if (foreign) expect(result.note).toBeUndefined();
+  else expect(result.note).toContain('same visible call-stack depth');
+});
+
 it('step ownership: Dart token positions take three acknowledged next requests', async () => {
   await s.open();
   policy({ stepsByTokenPosition: true });

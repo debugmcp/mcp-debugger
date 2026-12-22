@@ -60,7 +60,7 @@ import { setSessionStateForTest } from '../test-utils/helpers/session-state.js';
  * tests only ever cared about the frames, so wrap a frame list (or a promise
  * of one) the way the resolver would answer it.
  */
-const detailedFrom = async (opts: ResolveFrameAnchorOptions | undefined, frames: unknown[] | Promise<unknown[]>) => {
+const detailedFrom = async (opts: Partial<ResolveFrameAnchorOptions> | undefined, frames: unknown[] | Promise<unknown[]>) => {
   await opts?.reader?.sendDapRequest('stackTrace', {});
   return Promise.resolve(frames).then((list) => ({
     frames: list, totalFrameCount: list.length, hiddenFrameCount: 0, allFramesInternal: false

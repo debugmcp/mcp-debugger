@@ -53,6 +53,25 @@ function setup(child = false) {
 }
 
 describe('bound stop reads', () => {
+  it('an all-thread continued invalidates a read bound after single-thread motion', async () => {
+    const { ctx, order, session, reply } = setup();
+    order.observe('continued', { threadId: 1, allThreadsContinued: false });
+    const reader = bindStop(ctx, session.id, session)!;
+    const read = reader.sendDapRequest('stackTrace');
+    order.observe('continued', { threadId: 2, allThreadsContinued: true });
+    reply();
+    await expect(read).rejects.toThrow('not accepted');
+    expect(reader.finalize('inspection')).toBe(false);
+  });
+
+  it('an unanchored stop sees even a single-thread continued', () => {
+    const { ctx, order, session } = setup();
+    delete session.lastStop!.threadId;
+    const reader = bindStop(ctx, session.id, session)!;
+    order.observe('continued', { threadId: 2, allThreadsContinued: false });
+    expect(reader.current()).toBe(false);
+  });
+
   it('refuses to bind a record already behind the view at bind time', () => {
     const { event, session, ctx } = setup();
     // The proxy has seen B, but the session still holds A. A new binding

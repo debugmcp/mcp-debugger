@@ -81,7 +81,7 @@ import { debuggerOffWhy, isDebuggerOff, type DebuggerOffView } from '../debugger
 import { samePath } from '../breakpoints/hit-verification.js';
 import type { ExecutionContext } from '../operations-context.js';
 import { runFactsOf, type RunFacts } from '../run-facts.js';
-import { arrival, prepareArrival, publish, publishRecord, snapshotFor, changedMessage, unreadStop } from '../inspection/arrival.js';
+import { arrival, prepareArrival, publish, publishRecord, emitStop, terminalHistory, snapshotFor, changedMessage, unreadStop } from '../inspection/arrival.js';
 import { bindStop, type BoundStopReader, stepAt, recordDeliveredStepFilterHint, recordStepProvenance } from '../inspection/bound-stop-reader.js';
 import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
@@ -1288,13 +1288,13 @@ export class ExecutionController {
       }
       const removed = target !== session && !this.ctx.descendantsOf(sessionId).includes(target);
       if (paused && (removed || !isTerminalSessionState(target.state)) && (!allowed() || !answerReader?.ready())) {
-        if (answerReader && publishRecord(answerReader, target, allowed)) {
+        const stop = answerReader && publishRecord(answerReader, target, allowed);
+        if (stop) {
           // A refused stack leaves the observed event intact. Discard all
           // attempted reads and report only the current record.
-          const stop = answerReader.stop;
           return { success: true, state: target.state, data: {
             sessionId: target.id, message: `Paused (${stop.reason})`,
-            lastStop: this.ctx.redactionEnabled() ? redactStopInfo(stop) : stop,
+            lastStop: emitStop(stop, this.ctx.redactionEnabled()),
             ...describeTreeAnswer(session, this.ctx.descendantsOf(sessionId))
           } };
         }
@@ -1322,17 +1322,14 @@ export class ExecutionController {
     // Emit a redacted copy of the stop record (issue #982); the stored record
     // keeps its identity — the exceptionInfo merge and `lastStop !== before`
     // guards depend on it.
-    const emitStop = (stop: SessionStopInfo): SessionStopInfo =>
-      this.ctx.redactionEnabled() ? redactStopInfo(stop) : stop;
-
     const state = target.state;
     // Rule 2 of the settle contract: a session that is over by now is
     // reported as ended, with the stop that landed during this wait if there
     // was one — an exception stop and the exit can arrive in one tick. A stop
     // from before the wait is not this wait's to report: the program was
     // resumed past it.
-    const stopDuringWait =
-      target.lastStop && target.lastStop !== lastStopBefore.get(target.id) ? { lastStop: emitStop(target.lastStop) } : {};
+    const history = terminalHistory(target, lastStopBefore.get(target.id));
+    const stopDuringWait = history ? { lastStop: emitStop(history, this.ctx.redactionEnabled()) } : {};
     if (state === SessionState.PAUSED && stopAtLanding && answerReader) {
       const where = location ? ` at ${location.file}:${location.line}` : '';
       let waitLanding = landing;
@@ -1363,7 +1360,8 @@ export class ExecutionController {
           };
         }
       }
-      if (!publish(answerReader, target, 'arrival', allowed)) {
+      const published = publish(answerReader, target, 'arrival', allowed);
+      if (!published) {
         return { success: true, state: target.state, data: { sessionId: target.id, message: changedMessage(target.state) } };
       }
       return {
@@ -1372,7 +1370,7 @@ export class ExecutionController {
         data: {
           sessionId: target.id,
           message: explained(`Paused (${stopAtLanding.reason})${where}`),
-          lastStop: emitStop(stopAtLanding),
+          lastStop: emitStop(published, this.ctx.redactionEnabled()),
           ...landingFields(waitLanding),
           ...(snapshot ? { snapshot } : {}),
           ...tree()

@@ -743,7 +743,8 @@ export class DebugMcpServer implements ToolContext {
         const result = await this.sessionManager.getStackTraceDetailed(sessionId, current ?? undefined,
           includeInternals, { ensureStackReady: threadId === undefined, reader });
         if (threadId !== undefined && result.frames.length) reader.setCurrentThreadId(threadId);
-        if (publish(reader, session, 'inspection')) return { ...result, stopAtRead: { ...reader.stop } };
+        const published = publish(reader, session, 'inspection');
+        if (published) return { ...result, stopAtRead: { ...published } };
         if (reader.current() && !result.frames.length) return { ...result, stopAtRead: null };
         if (reader.current()) break;
       } catch (error) {

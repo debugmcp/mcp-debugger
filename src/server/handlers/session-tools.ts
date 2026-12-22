@@ -2,7 +2,7 @@
  * Session lifecycle tools: create_debug_session, list_debug_sessions,
  * close_debug_session.
  */
-import { DebugLanguage, DebugSessionInfo } from '@debugmcp/shared';
+import { DebugLanguage } from '@debugmcp/shared';
 import { UnsupportedLanguageError } from '../../errors/debug-errors.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { checkLaunchToolchain } from '../../utils/language-availability.js';
@@ -171,8 +171,8 @@ export async function handleListDebugSessions(ctx: ToolContext, callerKey?: stri
   try {
     // The whole process's list, in the caller's scope (issue #1025, step 2):
     // with no authentication every caller is anonymous and sees everything.
-    const sessionsInfo: DebugSessionInfo[] = ctx.sessionManager.getSessionsVisibleTo(callerKey);
-    const sessionData = sessionsInfo.map((session: DebugSessionInfo) => {
+    const sessionsInfo = ctx.sessionManager.getSessionsVisibleTo(callerKey);
+    const sessionData = sessionsInfo.map((session) => {
       const mappedSession: Record<string, unknown> = { 
           id: session.id, 
           name: session.name, 

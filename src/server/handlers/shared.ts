@@ -415,11 +415,12 @@ export async function hoistStopLanding(
  * copy unless redaction is off. The stored record is never mutated — the
  * exceptionInfo merge guard and `lastStop !== before` checks compare by
  * identity. wait_for_stop redacts in the session layer (its snapshot is
- * built from the same copy); this helper serves the handlers that read
- * `session.lastStop` directly (get_stack_trace, list_debug_sessions).
+ * built from the same copy). Other handlers take a publication or listing.
  */
-export function emittableStopInfo(ctx: ToolContext, stop: SessionStopInfo): SessionStopInfo {
-  return isRedactionEnabled(ctx.environment) ? redactStopInfo(stop) : stop;
+export function emittableStopInfo(ctx: ToolContext, stop:
+  import('../../session/inspection/arrival.js').PublishedStop | import('../../session/session-store.js').ListedStop
+): SessionStopInfo {
+  return isRedactionEnabled(ctx.environment) ? redactStopInfo(stop) : { ...stop };
 }
 
 /**
