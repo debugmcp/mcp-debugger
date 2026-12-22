@@ -1,5 +1,7 @@
+import { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { JsStepper } from '../../../../src/proxy/js-stepper.js';
+import { stopOrder } from '../../../../src/proxy/stop-order.js';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { DartAdapterPolicy, JsDebugAdapterPolicy, MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
@@ -1120,6 +1122,126 @@ it('delivers unrelated and lookup responses without advancing the stop timer', a
   await answer;
 });
 
+it.each(['paused', 'running'])('adapter loss while %s', async state => {
+  await s.open();
+  s.adapterProcess = new ChildProcess();
+  await s.launch();
+  if (state === 'running') await s.call('continue_execution');
+  expect(s.manager.getSession(s.id)?.state).toBe(state);
+  const waiting = state === 'running' && s.call('wait_for_stop');
+  const exited = once(s.proxy, 'exit');
+  s.adapterProcess.emit('exit', 17, null);
+  await exited;
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  expect(await (waiting || s.call('wait_for_stop'))).toMatch(/adapter exited unexpectedly.*17/i);
+});
+
+it('adapter loss on socket close settles the pending read before any follow-up', async () => {
+  await s.open();
+  await s.launch();
+  const held = s.dap.hold('stackTrace');
+  const pending = s.call('get_stack_trace');
+  await held;
+  void s.dap.close();
+  const reason = /adapter connection closed unexpectedly/i;
+  expect(await pending).toMatch(reason);
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  expect(JSON.parse(await s.call('list_debug_sessions')).sessions).toMatchObject([
+    { state: 'error', endNote: expect.stringMatching(reason) }
+  ]);
+  for (const name of ['wait_for_stop', 'step_over', 'evaluate_expression', 'get_stack_trace']) {
+    expect(await s.call(name, name === 'evaluate_expression' ? { expression: 'x' } : {})).toMatch(reason);
+  }
+});
+
+it('adapter loss on a reset keeps the close reason when error precedes close', async () => {
+  await s.open();
+  await s.launch();
+  const held = s.dap.hold('stackTrace');
+  const pending = s.call('get_stack_trace');
+  await held;
+  const { socket } = s.client as unknown as { socket: import('node:net').Socket };
+  socket.destroy(new Error('read ECONNRESET'));
+  expect(await pending).toMatch(/adapter connection closed unexpectedly/i);
+  expect(await s.call('wait_for_stop')).toMatch(/adapter connection closed unexpectedly/i);
+});
+
+it('adapter loss during a step reports the signal', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('next');
+  const pending = s.call('step_over');
+  await sent;
+  s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, signal: 'SIGKILL' });
+  expect(await pending).toMatch(/adapter exited unexpectedly.*SIGKILL/i);
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+});
+
+it('adapter loss rejects a written continue without a Rule B boundary', async () => {
+  await s.open();
+  await launchWithScope(true);
+  const order = stopOrder(s.proxy);
+  expect(order.originAllStopped).toBe(true);
+  const resume = vi.spyOn(order, 'resume');
+  const sent = s.dap.hold('continue');
+  const pending = s.proxy.sendDapRequest('continue', { threadId: 1 });
+  await sent;
+  void s.dap.close();
+  await expect(pending).rejects.toThrow(/adapter connection closed unexpectedly/i);
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  expect(resume).not.toHaveBeenCalled();
+});
+
+it.each(['stop first', 'loss first'])('adapter loss and numbered stop in one tick, %s', async order => {
+  await s.open();
+  await launchWithScope(true);
+  const sent = s.dap.hold('next');
+  const pending = s.call('step_over');
+  await sent;
+  const body = { reason: 'breakpoint', threadId: 2, allThreadsStopped: false };
+  const stop = { type: 'dapEvent', event: 'stopped', sessionId: s.id, stopSeq: 2, body };
+  const loss = { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, code: 17 };
+  for (const message of order === 'stop first' ? [stop, loss] : [loss, stop]) {
+    s.ipc.emit('message', message);
+  }
+  expect(await pending).toMatch(/adapter exited unexpectedly.*17/i);
+  const session = s.manager.getSession(s.id)!;
+  expect(session.state).toBe('error');
+  expect(session.lastStop?.threadId).toBe(order === 'stop first' ? 2 : 1);
+  const sequence = stopOrder(s.proxy);
+  expect(sequence.resumed(1, 1)).toBe(false);
+  if (order === 'stop first') {
+    expect(sequence.numbers.get(body)).toBe(2);
+    expect(sequence.originAllStopped).toBe(false);
+  }
+});
+
+it('adapter loss through worker crash', async () => {
+  await s.open();
+  await s.launch();
+  s.ipc.emit('exit', null, 'SIGKILL');
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  expect(await s.call('wait_for_stop')).toMatch(/proxy exited unexpectedly.*SIGKILL/i);
+});
+
+it('adapter loss on a child socket leaves its root paused', async () => {
+  await s.open();
+  policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  await s.launch();
+  const adopted = once(s.manager, 'child-session-adopted');
+  const child = s.dap.reportChild();
+  const [id] = await adopted;
+  await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('paused'));
+  const held = child.hold('stackTrace');
+  const pending = s.call('get_stack_trace', { sessionId: id });
+  await held;
+  await child.close();
+  expect(await pending).toMatch(/adapter connection closed unexpectedly/i);
+  await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('error'));
+  expect(s.manager.getSession(s.id)?.state).toBe('paused');
+  expect(await s.call('wait_for_stop', { sessionId: id })).toMatch(/adapter connection closed unexpectedly/i);
+});
+
 it.each(['R1', 'R2', 'R3', 'R4', 'R6'])('%s continue classifies B by write order and scope', async row => {
   await s.open();
   await s.launch();
@@ -1570,7 +1692,9 @@ it.each(['socket', 'tracker'])('review early step %s timeout with reworded diagn
   expect(JSON.parse(await result)).toMatchObject({ state: 'paused', stopReason: 'pause' });
 });
 
-it('MA1 failed write after grace restores A', async () => {
+it.each([
+  ['local', true], ['ECONNRESET', false], ['ECONNRESET', true], ['EPIPE', false], ['destroyed', true], ['reset text', true]
+] as const)('MA1 write %s after grace=%s', async (failure, late) => {
   await s.open();
   await s.launch();
   const { socket } = s.client as unknown as { socket: import('node:net').Socket };
@@ -1581,7 +1705,12 @@ it('MA1 failed write after grace restores A', async () => {
     if (args[0] === 'next') {
       vi.spyOn(socket, 'write').mockImplementationOnce((_data, callback: unknown) => {
         if (typeof callback !== 'function') throw Error('missing write callback');
-        fail = () => callback(new Error('connection reset'));
+        fail = () => {
+          if (failure === 'destroyed') vi.spyOn(socket, 'destroyed', 'get').mockReturnValue(true);
+          callback(failure === 'local'
+            ? new Error('local write refused')
+            : Object.assign(new Error('connection reset'), { code: failure === 'reset text' ? undefined : failure }));
+        };
         writing.release();
         return false;
       });
@@ -1591,13 +1720,115 @@ it('MA1 failed write after grace restores A', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const answer = s.call('step_over');
   await writing.wait;
+  if (late) {
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(JSON.parse(await answer)).toMatchObject({ pending: true, state: 'unknown' });
+  }
+  vi.useRealTimers();
+  const kinds: string[] = [];
+  s.ipc.on('message', message => { if (message.failureKind) kinds.push(message.failureKind); });
+  const changes: unknown[] = [];
+  const manager = s.manager as unknown as { onSessionStateChange(id: string, fn: () => void): () => void };
+  const unsubscribe = manager.onSessionStateChange(s.id, () => changes.push(state()));
+  fail();
+  await vi.waitFor(() => expect(changes.length).toBeGreaterThan(0));
+  unsubscribe();
+  if (failure === 'local') {
+    expect(changes).toEqual(['paused']);
+    expect(kinds).toContain('write');
+    expect(s.lastStop).toMatchObject({ threadId: 1 });
+  } else {
+    expect(changes).toEqual(['error']);
+    expect(kinds).not.toContain('write');
+    expect(await lossRow()).toMatchObject({ state: 'error', endNote: expect.stringMatching(connectionLost) });
+    if (!late) expect(await answer).toMatch(connectionLost);
+  }
+});
+
+const connectionLost = /adapter connection closed unexpectedly/i;
+
+it.each(['adapter', 'socket', 'worker'])('P2 loss of %s settles wait from unknown', async source => {
+  await unanswered();
+  expect(state()).toBe('unknown');
+  const waiting = s.call('wait_for_stop', { timeout: 2000 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  if (source === 'worker') s.ipc.emit('exit', null, 'SIGKILL');
+  else if (source === 'adapter') {
+    s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, code: 17 });
+  } else clientSocket(s.client).destroy(new Error('read ECONNRESET'));
+  const cause = source === 'worker' ? /proxy exited unexpectedly.*SIGKILL/i
+    : source === 'adapter' ? /adapter exited unexpectedly.*17/i : connectionLost;
+  const answer = JSON.parse(await waiting);
+  expect(answer).toMatchObject({ state: 'error', message: expect.stringMatching(cause) });
+  expect(await lossRow()).toMatchObject({ state: 'error', endNote: expect.stringMatching(cause) });
+});
+
+it.each([
+  ['tracker', true], ['tracker', false], ['socket', true], ['socket', false]
+] as const)('P2 %s timeout and loss, loss first=%s', async (timer, lossFirst) => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  if (timer === 'tracker') {
+    (s.worker as unknown as { requestTracker: { defaultTimeoutMs: number } }).requestTracker.defaultTimeoutMs = 300;
+  }
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  await sent;
+  const lose = async () => {
+    const exit = once(s.proxy, 'exit');
+    clientSocket(s.client).emit('error', new Error('read ECONNRESET'));
+    await exit;
+  };
+  if (lossFirst) await lose();
+  if (timer === 'tracker') await vi.advanceTimersByTimeAsync(300);
+  else s.expire!();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  vi.useRealTimers();
+  if (lossFirst) expect(await answer).toMatch(connectionLost);
+  else {
+    expect(JSON.parse(await answer).state).toBe('unknown');
+    await lose();
+  }
+  expect(await lossRow()).toMatchObject({ state: 'error', endNote: expect.stringMatching(connectionLost) });
+});
+
+it.each(['unknown origin', 'covered B'])('P2 late refusal cannot restore %s', async mode => {
+  if (mode === 'unknown origin') await unanswered();
+  else {
+    await s.open();
+    await launchWithScope(true);
+  }
+  // Hold B before the write, but start the fake clock only afterwards
+  // so the lookup does not expire with the step grace.
+  const release = mode === 'covered B' && await delayedStop();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('next');
+  const answer = s.call('step_over');
+  const request = await sent;
   await vi.advanceTimersByTimeAsync(5001);
   vi.useRealTimers();
   expect(JSON.parse(await answer)).toMatchObject({ pending: true, state: 'unknown' });
-  fail();
+  if (release) {
+    const step = s.manager.getSession(s.id)?.inFlightStep;
+    // A separate acknowledged wire resume covers B without replacing the
+    // controller's step owner. The only changed fact is the latest record.
+    await s.proxy.sendDapRequest('continue', { threadId: 1 });
+    const seen = once(s.proxy, 'stopped');
+    await release();
+    await seen;
+    const session = s.manager.getSession(s.id)!;
+    expect(session.lastStop).toMatchObject({ threadId: 2 });
+    expect(step).toBeDefined();
+    expect(session.inFlightStep).toBe(step);
+    const order = stopOrder(s.proxy);
+    expect(order.resumed(order.numbers.get(session.lastStop!), 2)).toBe(true);
+    expect(state()).toBe('unknown');
+  }
+  s.dap.send(response(request, {}, 'step refused'));
   await s.proxy.sendDapRequest('threads', {});
-  expect(state()).toBe('paused');
-  expect(s.lastStop).toMatchObject({ threadId: 1 });
+  expect(state()).toBe('unknown');
+  expect(JSON.parse(await s.call('get_stack_trace')).stackFrames).toEqual([]);
 });
 
 it('review built worker timeout carries the write boundary', async () => {
@@ -1608,4 +1839,263 @@ it('review built worker timeout carries the write boundary', async () => {
   const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 300 }).catch(error => error);
   await sent;
   expect(await result).toMatchObject({ kind: 'tracker', writtenAfter: 1, message: "Request 'continue' timed out after 300ms" });
+});
+
+function clientSocket(client: unknown) {
+  return (client as { socket: import('node:net').Socket }).socket;
+}
+
+async function lossRow() {
+  return JSON.parse(await s.call('list_debug_sessions')).sessions[0];
+}
+
+it('a read after silent socket destruction reports loss before close', async () => {
+  await s.open();
+  await s.launch();
+  const socket = clientSocket(s.client);
+  const closed = once(socket, 'close');
+  const onClose = vi.fn();
+  socket.once('close', onClose);
+  const read = vi.spyOn(s.client, 'sendRequest');
+  // Hold the socket's own close until the read has answered: Linux emits it sooner than
+  // Windows, and the window under test is the one before it.
+  const emit = socket.emit.bind(socket);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(socket, 'emit').mockImplementation((event: string | symbol, ...args: unknown[]) => {
+    if (event !== 'close') return emit(event, ...args);
+    void held.then(() => emit(event, ...args));
+    return true;
+  });
+  socket.destroy();
+  const answer = await s.call('get_stack_trace');
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  release();
+  await closed;
+  expect(read.mock.calls[0][0]).toBe('stackTrace');
+  expect(read).toHaveBeenCalledBefore(onClose);
+  expect(answer).toMatch(/adapter connection closed unexpectedly/i);
+});
+
+it('detach succeeds without a loss note when the adapter drops disconnect', async () => {
+  await s.open();
+  await attach();
+  const sent = s.dap.hold('disconnect');
+  const answer = s.call('detach_from_process');
+  expect((await sent).arguments.terminateDebuggee).toBe(false);
+  await s.dap.close();
+  expect(JSON.parse(await answer)).toMatchObject({
+    success: true, message: expect.stringContaining('did not confirm the release')
+  });
+  const row = await lossRow();
+  expect(row.state).toBe('stopped');
+  expect(row.endNote).toBeUndefined();
+});
+
+it.each([false, true])('loss PROBE4 immediate read on reset, child flush=%s', async flush => {
+  await s.open();
+  await s.launch();
+  if (flush) vi.spyOn(s.client, 'flushChildEvents').mockResolvedValue(undefined);
+  clientSocket(s.client).destroy(new Error('read ECONNRESET'));
+  const answer = await s.call('get_stack_trace');
+  expect.soft(s.manager.getSession(s.id)?.state).toBe('error');
+  expect(answer).toMatch(/adapter connection closed unexpectedly/i);
+});
+
+it.each([0, 26])('loss PROBE1 close before adapter exit zero after %i ms', async delay => {
+  await s.open();
+  s.adapterProcess = new ChildProcess();
+  await s.launch();
+  vi.spyOn(s.client, 'flushChildEvents').mockResolvedValue(undefined);
+  const held = s.dap.hold('stackTrace');
+  const answer = s.call('get_stack_trace');
+  await held;
+  const exit = () => s.adapterProcess!.emit('exit', 0, null);
+  s.client.once('close', () => delay ? setTimeout(exit, delay) : exit());
+  void s.dap.close();
+  expect.soft(await answer).toMatch(/adapter connection closed unexpectedly/i);
+  await vi.waitFor(async () => expect(await lossRow()).toMatchObject({
+    state: 'error', endNote: expect.stringMatching(/connection closed.*adapter exited.*code=0/i)
+  }));
+  expect(await s.call('wait_for_stop')).toMatch(/error.*code=0/i);
+});
+
+it.each(['error', 'disconnect', 'throw'])('loss IPC %s before exit preserves the cause', async sign => {
+  await s.open();
+  await s.launch();
+  const cause = sign === 'disconnect' ? /IPC disconnected/i : /EPIPE/;
+  const held = s.dap.hold('stackTrace');
+  if (sign === 'throw') Object.assign(s.ipc, { sendCommand() { throw new Error('write EPIPE'); } });
+  const answer = s.call('get_stack_trace');
+  if (sign !== 'throw') {
+    await held;
+    s.ipc.emit(sign, new Error('write EPIPE'));
+  }
+  if (sign !== 'throw') expect.soft(s.manager.getSession(s.id)?.state).toBe('error');
+  if (sign === 'disconnect') s.ipc.emit('exit', 9, null);
+  expect.soft(await answer).toMatch(cause);
+  if (sign !== 'disconnect') s.ipc.emit('exit', 9, null);
+  expect.soft(await lossRow()).toMatchObject({ state: 'error', endNote: expect.stringMatching(cause) });
+  for (const tool of ['wait_for_stop', 'evaluate_expression', 'get_stack_trace', 'step_over']) {
+    expect.soft(await s.call(tool, tool === 'evaluate_expression' ? { expression: 'x' } : {})).toMatch(cause);
+  }
+  expect((await lossRow()).endNote).toMatch(/code=9/);
+});
+
+it.each(['clean', 'expected', 'ended'])('loss guard preserves %s ending', async mode => {
+  await s.open();
+  await s.launch();
+  const session = s.manager.getSession(s.id)!;
+  if (mode === 'ended') {
+    // Simulate a late callback after another end. The shadow's evidence row is future work.
+    vi.spyOn((s.manager as unknown as { stateShadow: { note(): void } }).stateShadow, 'note').mockImplementationOnce(() => {});
+    Object.assign(session, { state: 'stopped', programEndExplanation: { note: 'Already ended' } });
+  }
+  s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id,
+    expected: mode === 'expected', code: mode === 'clean' ? 0 : 17 });
+  expect(session.state).toBe('stopped');
+  expect((await lossRow()).endNote).toBe(mode === 'ended' ? 'Already ended' : undefined);
+});
+
+it.each(['end', 'close', 'restart', 'detach'])('no loss on ordinary %s', async mode => {
+  await s.open();
+  if (mode === 'detach') {
+    await attach();
+    expect(JSON.parse(await s.call('detach_from_process')).success).toBe(true);
+  } else {
+    if (mode === 'restart') policy({ restartViaDapRequest: true });
+    await s.launch();
+    if (mode === 'close') {
+      expect(JSON.parse(await s.call('close_debug_session')).success).toBe(true);
+      expect(await lossRow()).toBeUndefined();
+      return;
+    }
+    if (mode === 'restart') await move('restart_debugging', 'restart', 'breakpoint');
+    const exited = once(s.proxy, 'exited');
+    s.dap.send(event('exited', { exitCode: 0 }), event('terminated', {}));
+    await exited;
+  }
+  const row = await lossRow();
+  expect(row.state).toBe('stopped');
+  expect(row.endNote).toBeUndefined();
+});
+
+it.each(['adapter', 'child reset', 'root closed'])('loss with concurrent tree reads: %s', async mode => {
+  await s.open();
+  policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  await s.launch();
+  const adopted = once(s.manager, 'child-session-adopted');
+  const child = s.dap.reportChild();
+  const [id] = await adopted;
+  await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('paused'));
+  const held = child.hold('stackTrace');
+  const pending = s.call('get_stack_trace', { sessionId: id });
+  const read = await held;
+  if (mode === 'adapter') {
+    s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, code: 17 });
+    child.send(response(read, {}, 'late reply'));
+    expect(await pending).toMatch(/adapter exited unexpectedly.*17/i);
+    return;
+  }
+  if (mode === 'root closed') {
+    // A live child's refusal must not wait for the root's output drain.
+    const flush = gate();
+    vi.spyOn(s.client, 'flushChildEvents').mockReturnValue(flush.wait);
+    const closed = once(s.client, 'close');
+    clientSocket(s.client).destroy();
+    await closed;
+    child.send(response(read, {}, 'child refused'));
+    try {
+      const blocked = new Promise(resolve => setTimeout(() => resolve('blocked by root drain'), 1000));
+      expect(await Promise.race([pending, blocked])).toContain('child refused');
+    } finally {
+      flush.release();
+    }
+    expect(s.manager.getSession(id)?.state).toBe('paused');
+    return;
+  }
+  const rootHeld = s.dap.hold('stackTrace');
+  const root = s.call('get_stack_trace');
+  const request = await rootHeld;
+  const worker = s.worker as unknown as { childConnections: { clientOf(id: string): unknown } };
+  clientSocket(worker.childConnections.clientOf(id)).destroy(new Error('read ECONNRESET'));
+  expect(await pending).toMatch(/adapter connection closed unexpectedly/i);
+  s.dap.send(response(request, s.dap.frame(1)));
+  expect(JSON.parse(await root).success).toBe(true);
+  expect(await s.call('wait_for_stop', { sessionId: id })).toMatch(/connection closed unexpectedly/i);
+});
+
+it('loss on a write callback before socket close', async () => {
+  await s.open();
+  await s.launch();
+  const socket = clientSocket(s.client);
+  vi.spyOn(socket, 'write').mockImplementationOnce(((_data: unknown, callback: (error: Error) => void) => {
+    callback(new Error('write ECONNRESET'));
+    return false;
+  }) as typeof socket.write);
+  expect(await s.call('get_stack_trace')).toMatch(/adapter connection/i);
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+});
+
+it.each(['worker', 'adapter'])('loss on %s exit zero with a pending request is an error', async source => {
+  await s.open();
+  await s.launch();
+  const held = s.dap.hold('stackTrace');
+  const answer = s.call('get_stack_trace');
+  await held;
+  if (source === 'worker') s.ipc.emit('exit', 0, null);
+  else s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, code: 0 });
+  expect(await answer).toMatch(/code=0/);
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+});
+
+it('a program target closing behind bridge-held terminated ends normally', async () => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true });
+  await s.launch();
+  const { manager, child, target } = await s.target();
+  const bridge = gate();
+  Object.assign(manager, { cdpBridge: {}, bridgeAttachSettled: bridge.wait });
+  try {
+    const received = once(target, 'terminated');
+    child.send(event('terminated', {}));
+    await received;
+    const closed = once(target, 'close');
+    clientSocket(target).destroy();
+    await closed;
+    // Drain IPC while the program target alone knows about terminated.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(s.manager.getSession(s.id)?.state).toBe('paused');
+  } finally {
+    bridge.release();
+  }
+  await vi.waitFor(() => expect(s.manager.getSession(s.id)?.state).toBe('stopped'));
+  expect((await lossRow()).endNote).toBeUndefined();
+});
+
+it.each(['reset', 'terminated'])('program target loss during a routed stack read: %s', async mode => {
+  await s.open();
+  const childRoutedCommands = new Set<string>();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands
+  }) });
+  await s.launch();
+  const { child, target } = await s.target();
+  childRoutedCommands.add('stackTrace');
+  const held = child.hold('stackTrace');
+  const answer = s.call('get_stack_trace');
+  await held;
+  if (mode === 'terminated') {
+    const ended = once(target, 'terminated');
+    child.send(event('terminated', {}));
+    await ended;
+    clientSocket(target).destroy();
+    await answer;
+    await vi.waitFor(() => expect(s.manager.getSession(s.id)?.state).toBe('stopped'));
+    expect((await lossRow()).endNote).toBeUndefined();
+    return;
+  }
+  clientSocket(target).destroy(new Error('read ECONNRESET'));
+  expect(await answer).toMatch(/adapter connection closed unexpectedly/i);
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
 });

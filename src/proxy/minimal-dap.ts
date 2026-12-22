@@ -188,6 +188,10 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         this.relayChildReport(held.request, held.report, held.client);
       });
 
+      this.childSessionManager.on('targetLost', (child: MinimalDapClient) => {
+        if (this.activeChild === child) this.reportTransportLoss();
+      });
+
       this.childSessionManager.on('childClosed', () => {
         logger.info(`[MinimalDapClient] childClosed event: Clearing activeChild`);
         this.childSessions.clear();
@@ -541,6 +545,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         resolve();
       });
       this.socket = socket;
+      this.transportLost = false;
       
       // Set up all handlers immediately
       socket.on('data', (data: Buffer) => {
@@ -562,6 +567,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         // Only emit error events after successful connection
         // During connection, just reject the promise
         if (connected) {
+          this.reportTransportLoss();
           this.emit('error', err);
         } else if (!connectionRejected) {
           connectionRejected = true;
@@ -585,6 +591,14 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     });
   }
 
+  private transportLost = false;
+
+  private reportTransportLoss(): void {
+    if (this.transportLost || this.isDisconnectingOrDisconnected) return;
+    this.transportLost = true;
+    this.emit('transportLost');
+  }
+
   public async sendRequest<T extends DebugProtocol.Response>(
     command: string,
     args?: unknown,
@@ -592,6 +606,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     onWrite?: () => void
   ): Promise<T> {
     if (!this.socket || this.socket.destroyed) {
+      this.reportTransportLoss();
       throw new Error('Socket not connected or destroyed');
     }
     
@@ -621,6 +636,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     ) {
       await this.childSessionManager.beforeRelease();
       if (!this.socket || this.socket.destroyed) {
+        this.reportTransportLoss();
         throw new Error('Socket not connected or destroyed');
       }
       if (this.isDisconnectingOrDisconnected) {
@@ -789,6 +805,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
           return await this.activeChild.sendRequest<T>(command, args, timeoutMs, ...(onWrite ? [onWrite] : []));
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
+          // The program target was lost. Retrying on the launcher can
+          // return a different stack or invent a successful resume.
+          if (this.transportLost) throw err;
           const treatAsGracefulCompletion =
             command === 'continue' || command === 'disconnect' || command === 'terminate';
           if (
@@ -928,16 +947,25 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       if (!this.socket) {
         this.timers.clearTimeout(timer);
         this.pendingRequests.delete(requestSeq);
+        this.reportTransportLoss();
         reject(new Error('Socket unexpectedly null'));
         return;
       }
 
       onWrite?.();
-      // Distinguish a failed write from a request that never got a reply.
       const failedWrite = (error: unknown) => {
         this.timers.clearTimeout(timer);
         this.pendingRequests.delete(requestSeq);
+        const code = (error as NodeJS.ErrnoException)?.code;
         const why = error instanceof Error ? error.message : String(error);
+        // Signal transport loss before rejecting the request. Only a local
+        // refusal on a live connection permits a moving request to roll back.
+        if (!this.socket || this.socket.destroyed ||
+            /\b(ECONNRESET|EPIPE|ENOTCONN|ECONNABORTED|ERR_STREAM_DESTROYED|ERR_SOCKET_CLOSED|connection reset)\b/i.test(code ?? why)) {
+          this.reportTransportLoss();
+          reject(error);
+          return;
+        }
         reject(movement(command) ? new DapRequestFailure('write', `DAP write failed: ${why}`, undefined, { cause: error }) : error);
       };
       try {

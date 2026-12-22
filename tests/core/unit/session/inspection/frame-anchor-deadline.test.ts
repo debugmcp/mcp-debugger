@@ -386,7 +386,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
 
     expect(at!).toBeLessThanOrEqual(WINDOW_MS + GRACE_MS);
     expect(error).toBeInstanceOf(Error);
-    expect(error!.message).toBe('Proxy exited');
+    expect(error!.message).toBe('Proxy exited unexpectedly (code=1)');
   });
 
   it('the worker\'s own timeout, which it was given the window\'s remaining time for, is the window\'s answer', async () => {

@@ -1,3 +1,4 @@
+import type { ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -9,6 +10,7 @@ import { registerToolHandlers } from '../../../src/server/tool-dispatch.js';
 import { ProxyProcessLauncherImpl } from '../../../src/implementations/process-launcher-impl.js';
 import { ProxyManager } from '../../../src/proxy/proxy-manager.js';
 import { createProductionDependencies } from '../../../src/proxy/dap-proxy-dependencies.js';
+import { GenericAdapterManager } from '../../../src/proxy/dap-proxy-adapter-manager.js';
 import { DapProxyWorker } from '../../../src/proxy/dap-proxy-worker.js';
 import { MinimalDapClient } from '../../../src/proxy/minimal-dap.js';
 import { DapConnectionManager } from '../../../src/proxy/dap-proxy-connection-manager.js';
@@ -86,6 +88,7 @@ export class StopSchedule {
   }
   readonly events: string[] = [];
   ipc!: EventEmitter;
+  adapterProcess?: ChildProcess;
   policy: AdapterPolicy = MockAdapterPolicy;
 
   async open(scripted: boolean | 'built-scripted' = true) {
@@ -146,6 +149,9 @@ export class StopSchedule {
     vi.spyOn(ProxyProcessLauncherImpl.prototype, 'launchProxy').mockImplementation(() => {
       const ipc = this.ipc = new EventEmitter();
       const exit = () => ipc.emit('exit', 0, null);
+      if (this.adapterProcess) {
+        vi.spyOn(GenericAdapterManager.prototype, 'spawn').mockResolvedValueOnce({ process: this.adapterProcess, pid: -1 });
+      }
       const worker = this.worker = new DapProxyWorker({
         ...createProductionDependencies(),
         redirectProxyLoggers: undefined,
@@ -158,7 +164,9 @@ export class StopSchedule {
       }, { exit, createTraceFile: () => undefined });
       vi.spyOn(this.worker as unknown as { selectAdapterPolicy(): AdapterPolicy }, 'selectAdapterPolicy')
         .mockImplementation(() => ({
-          ...this.policy, getAdapterSpawnConfig: ({ logDir }) => ({ mode: 'connect', host: '127.0.0.1', port, logDir })
+          ...this.policy, getAdapterSpawnConfig: ({ logDir }) => this.adapterProcess
+            ? { mode: 'spawn', command: 'scripted', args: [], host: '127.0.0.1', port, logDir }
+            : { mode: 'connect', host: '127.0.0.1', port, logDir }
         }));
       const send = (command: ParentCommand) => {
         const copy = JSON.parse(JSON.stringify(command));
