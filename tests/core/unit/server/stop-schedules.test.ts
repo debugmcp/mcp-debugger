@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { JsStepper } from '../../../../src/proxy/js-stepper.js';
@@ -123,6 +124,10 @@ it.each([
     expect(session.state).toBe('paused');
     expect(session.lastStop).toMatchObject({ reason: 'breakpoint', threadId: expectedThread });
     if (name === 'stopped') expect(session.lastStop).toBe(beforeRelease);
+    expectNumbered();
+    expect(today(await s.call('wait_for_stop'))).toMatchObject({
+      location: expect.anything(), frames: [expect.anything()]
+    });
   }
 });
 
@@ -271,7 +276,12 @@ it.each(['response first', 'write first', 'unsupported F mixes B frames'])('C1 #
   }
   held.release();
   s.dap.send(response(c));
-  expect(today(await answer)).toMatchSnapshot();
+  const stackAnswer = today(await answer);
+  if (order === 'response first') expect(stackAnswer).toMatchSnapshot();
+  else expect(stackAnswer).toEqual({
+    success: true, state: 'running', frames: [],
+    note: 'The program moved while the stack was being read. Call wait_for_stop or pause_execution.'
+  });
   expect(today(await resume)).toMatchSnapshot();
 });
 
@@ -483,7 +493,7 @@ it('A7 TODAY: wait settle selects B consistently', async () => {
 
 // Required: changed or described. Both the root and the child are real
 // connections. Hold the root's first motion until adoption has completed.
-it.each(['ordinary', 'A frame with B locals'])('A4 child launch: %s', async mode => {
+it.each(['ordinary', 'A frame with B locals', 'root overtakes child'])('A4 child launch: %s', async mode => {
   const overlap = mode !== 'ordinary';
   await s.open();
   policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
@@ -505,14 +515,25 @@ it.each(['ordinary', 'A frame with B locals'])('A4 child launch: %s', async mode
   await vi.advanceTimersByTimeAsync((s.manager as unknown as { launchHoldMs: number }).launchHoldMs);
   vi.useRealTimers();
   const r = await read;
-  if (overlap) {
+  if (mode === 'root overtakes child') {
+    s.dap.name = 'B';
+    await s.stop('breakpoint', 2);
+  } else if (overlap) {
     const seen = once(s.manager.getSession(id)!.proxyManager!, 'stopped');
     child.name = 'B';
     child.send(stopped('step', 2));
     await seen;
   }
   child.send(response(r, stack('A', 1)));
-  expect(overlap ? today(await answer) : await answer).toMatchSnapshot();
+  expectNumbered(id);
+  if (mode === 'root overtakes child') {
+    const result = today(await answer);
+    expect(result).toMatchObject({ state: 'paused', reason: 'breakpoint', frames: [{ name: 'B' }], locals: { who: 'B' } });
+    expect(result.child).toBeUndefined();
+    expect(result.pending).toBeUndefined();
+    expect(s.manager.getSession(id)?.snapshotDiffBase).toBeUndefined();
+  } else if (overlap) expect(today(await answer)).toMatchObject({ locals: { who: 'B' }, frames: [{ name: 'B', file: 'app.mock', line: 22 }] });
+  else expect(await answer).toMatchSnapshot();
 });
 
 // Required: changed after motion. Characterize each independent refusal path.
@@ -698,7 +719,7 @@ it.each(['incomplete', 'rejected extraction'])('A5 TODAY: refused variables with
 
 // Required: described or changed. A refusal absorbed by extraction still
 // hits the identity guard. A timeout or rejected extraction bypasses it.
-it.each(['scopes', 'variables', 'failure', 'timeout'])('A5 TODAY: wait across %s', async mode => {
+it.each(['scopes', 'variables', 'failure', 'timeout'])('A5 rebinds wait across %s', async mode => {
   await s.open();
   await s.launch();
   await s.stop('breakpoint');
@@ -719,7 +740,7 @@ it.each(['scopes', 'variables', 'failure', 'timeout'])('A5 TODAY: wait across %s
   }
   if (mode === 'scopes') s.dap.send(response(r, { scopes: [{ name: 'Locals', variablesReference: 311 }] }));
   else if (mode !== 'timeout') s.dap.send(response(r, { variables: [] }, mode === 'failure' ? 'lost' : undefined));
-  expect(today(await answer)).toMatchSnapshot();
+  expect(today(await answer)).toMatchObject({ locals: { who: 'B' }, frames: [expect.objectContaining({ name: 'B' })] });
   if (mode === 'timeout') s.dap.send(response(r, { variables: [] }));
   expect(today(await s.call('wait_for_stop'))).toMatchSnapshot();
 });
@@ -737,7 +758,7 @@ it('M2 reused reference 7 reads the current value', async () => {
 });
 
 // Required: changed or described at re-selection. No speculative effects.
-it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after prepare then %s', async mode => {
+it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 wait after prepare then %s', async mode => {
   await s.open();
   policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
   await s.launch();
@@ -747,7 +768,7 @@ it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after pre
   const [id] = await adopted;
   const child = s.manager.getSession(id)!;
   const entered = gate(), held = gate();
-  // PR 4 should gate between prepare and finalize instead of settlement.
+  // Hold the release barrier between preparation and publication.
   const operations = s.manager as unknown as { settleInFlightChildReleases(): Promise<void> };
   vi.spyOn(operations, 'settleInFlightChildReleases').mockImplementationOnce(() => {
     entered.release();
@@ -760,7 +781,7 @@ it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after pre
     base: child.snapshotDiffBase?.rendered, thread: child.proxyManager?.getCurrentThreadId(),
     provenance: child.lastStepProvenance?.flavor, hints: Array.from(child.run.deliveredStepFilterHints ?? [])
   });
-  expect(effects()).toMatchSnapshot();
+  expect(effects()).toMatchObject({ base: undefined, hints: [], provenance: undefined });
   if (mode === 'release') await s.call('close_debug_session', { sessionId: id });
   else await s.call('continue_execution', { sessionId: id });
   if (mode === 'cancel') controller.abort();
@@ -770,9 +791,16 @@ it.each(['release', 'cancel', 'deadline', 'reselect'])('M3 TODAY: wait after pre
   }
   if (mode === 'reselect' || mode === 'release') await s.stop('breakpoint', 2);
   held.release();
-  expect(today(await answer)).toMatchSnapshot();
+  const result = today(await answer);
+  if (mode === 'release' || mode === 'reselect') {
+    expect(result).toMatchObject({ sessionId: 'session-0', state: 'paused', lastStop: { threadId: 2 } });
+  } else {
+    expect(result).toMatchObject({ state: 'running', pending: true });
+    expect(result.frames).toBeUndefined();
+  }
+  expect(result).toMatchSnapshot();
   if (mode === 'deadline') vi.mocked(Date.now).mockRestore();
-  expect(effects()).toMatchSnapshot();
+  expect(effects().base).toBeUndefined();
   if (mode !== 'release') {
     const next = s.dap.child!;
     const stoppedAgain = once(child.proxyManager!, 'stopped');
@@ -827,7 +855,7 @@ it.each(['discovery', 'explicit'])('A6 M3 M6 TODAY: %s returns B frames under en
   await s.open();
   await s.launch();
   const discovery = mode === 'discovery';
-  // Harness-dependent missing anchor. PR 4 must revisit this resolver setup.
+  // Force implicit discovery without changing the explicit-thread control.
   if (discovery) Object.assign(s.proxy, { currentThreadId: null });
   const read = s.dap.hold(discovery ? 'threads' : 'stackTrace');
   const answer = s.call('get_stack_trace', discovery ? {} : { threadId: 1 });
@@ -835,14 +863,15 @@ it.each(['discovery', 'explicit'])('A6 M3 M6 TODAY: %s returns B frames under en
   await s.stop('breakpoint', 2);
   s.dap.name = 'B';
   s.dap.send(response(request, discovery ? threads : stack('B', 2)));
-  expect(today(await answer)).toMatchSnapshot();
+  if (discovery) expect(today(await answer)).toMatchObject({ reason: 'breakpoint', frames: [expect.objectContaining({ name: 'B' })], threadId: 2 });
+  else expect(today(await answer)).toMatchSnapshot();
   const listed = s.manager.getAllSessions().find(row => row.id === s.id);
   expect({ anchor: s.proxy.getCurrentThreadId(), listed: listed?.lastStop?.threadId }).toMatchSnapshot();
 });
 
 // Required: changed. Hold after acceptance so the old worker can finish
 // shutdown normally and a new proxy can start for the same session id.
-it('M5 TODAY: wait mixes old stack and new locals across proxy replacement', async () => {
+it('M5 wait rebinds across proxy replacement', async () => {
   await s.open();
   await s.launch();
   const previous = s.proxy;
@@ -862,7 +891,7 @@ it('M5 TODAY: wait mixes old stack and new locals across proxy replacement', asy
   held.release();
   expect(today(restart)).toMatchSnapshot();
   expect(s.proxy === previous).toMatchSnapshot();
-  expect(today(await answer)).toMatchSnapshot();
+  expect(today(await answer)).toMatchObject({ locals: { who: 'B' }, frames: [expect.objectContaining({ name: 'B' })] });
 });
 
 // Required: unchanged. Begin inside the stepper's afterLeaving window,
@@ -898,7 +927,7 @@ it('M4 TODAY: stepper cancellation discards the held stop and resume', async () 
 
 // Required: described (A) or retry at B. The hand reproduction, with
 // production process creation, adapter and unchanged accepted response.
-it('A1 real mock TODAY: wait_for_stop combines entry stack and step reason', async () => {
+it('A1 real mock wait_for_stop rebinds to the step', async () => {
   vi.spyOn(console, 'log').mockImplementation(() => {}); // ProxyProcessLauncher environment dump
   await s.open(false);
   await s.launch();
@@ -915,13 +944,13 @@ it('A1 real mock TODAY: wait_for_stop combines entry stack and step reason', asy
   });
   const wait = await s.call('wait_for_stop', { timeout: 1500 });
   expect(today(step!)).toMatchSnapshot();
-  expect(today(wait)).toMatchSnapshot();
+  expect(today(wait)).toMatchObject({ location: { line: 2 }, lastStop: { reason: 'step' } });
 });
 
 // Required: described or changed, never A frames with B reason/locals.
 it.each(['wait_for_stop', 'get_stack_trace', 'step_over', 'step_into', 'step_out',
   'pause_execution', 'start_debugging', 'restart_debugging', 'attach_to_process', 'hot_reload'])
-('TODAY: %s mixes A and B across a stack read', async tool => {
+('%s rebinds after movement across a stack read', async tool => {
   await s.open();
   if (tool === 'restart_debugging') policy({ restartViaDapRequest: true });
   const launching = tool === 'start_debugging' || tool === 'attach_to_process';
@@ -959,7 +988,11 @@ it.each(['wait_for_stop', 'get_stack_trace', 'step_over', 'step_into', 'step_out
   s.dap.name = 'B';
   await s.stop('breakpoint', 2);
   s.dap.send(response(request, tool === 'get_stack_trace' ? s.dap.frame(request.arguments.threadId) : prior));
-  expect(today(await answer)).toMatchSnapshot();
+  const result = today(await answer);
+  expect(result).toMatchObject({ frames: [expect.objectContaining({ name: 'B' })] });
+  if (tool === 'get_stack_trace') expect(result.reason).toBe('breakpoint');
+  else expect(result.locals).toMatchObject({ who: 'B' });
+  expect(result).toMatchSnapshot();
   if (reload) s.dap.send(response(reload));
 });
 
@@ -2098,4 +2131,228 @@ it.each(['reset', 'terminated'])('program target loss during a routed stack read
   clientSocket(target).destroy(new Error('read ECONNRESET'));
   expect(await answer).toMatch(/adapter connection closed unexpectedly/i);
   expect(s.manager.getSession(s.id)?.state).toBe('error');
+});
+
+it('plain step and stack request counts', async () => {
+  await s.open();
+  await s.launch();
+  for (const tool of ['step_over', 'get_stack_trace']) {
+    const before = s.dap.requests.length;
+    const step = tool === 'step_over' && s.dap.hold('next');
+    const answer = s.call(tool);
+    if (step) s.dap.send(response(await step), stopped('step'));
+    await answer;
+    expect(s.dap.requests.slice(before).map(r => r.command)).toEqual(step
+      ? ['stackTrace', 'next', 'stackTrace', 'scopes', 'variables'] : ['stackTrace']);
+  }
+});
+
+function expectNumbered(id = s.id) {
+  const session = s.manager.getSession(id)!;
+  const order = stopOrder(session.proxyManager!);
+  expect(order.latestStopSeq).toBeGreaterThan(0);
+  expect(order.numbers.get(session.lastStop!)).toBe(order.latestStopSeq);
+}
+
+it.each(['numbered', 'legacy'])('configured status replay certifies a %s stop', async mode => {
+  await s.open();
+  const ready = s.dap.hold('configurationDone');
+  const launch = s.launch();
+  const request = await ready;
+  s.ipc.prependListener('message', message => {
+    if (message.status === 'adapter_configured_and_launched') {
+      message.lastStop = { reason: 'breakpoint', threadId: 1 };
+      if (mode === 'numbered') message.stopSeq = 7;
+    }
+  });
+  s.dap.send(response(request));
+  expect(today(await launch)).toMatchObject({ location: expect.anything(), frames: [expect.anything()] });
+  expectNumbered();
+  expect(stopOrder(s.proxy).latestStopSeq).toBe(mode === 'numbered' ? 7 : 1);
+});
+
+it.each(['direct', 'legacy event', 'refusal', 'Dart entry'])('certifies the current stop after %s', async mode => {
+  await s.open();
+  s.dap.initial = 'breakpoint';
+  await s.launch();
+  const session = s.manager.getSession(s.id)!;
+  const original = session.lastStop;
+  if (mode === 'direct') s.proxy.emit('stopped', 1, 'pause');
+  if (mode === 'legacy event') s.ipc.emit('message', {
+    type: 'dapEvent', sessionId: s.id, event: 'stopped', body: { reason: 'pause', threadId: 1 }
+  });
+  if (mode === 'refusal') {
+    const sent = s.dap.hold('continue');
+    const answer = s.call('continue_execution');
+    s.dap.send(response(await sent, {}, 'refused'));
+    await answer;
+    expect(session.lastStop).toBe(original);
+  }
+  if (mode === 'Dart entry') {
+    Object.assign(s.worker, { entryBreakpointAdapterId: 99, entryHitPending: true });
+    await s.stop('breakpoint');
+    expect(session.lastStop?.reason).toBe('entry');
+  }
+  expectNumbered();
+  const answer = today(await s.call('wait_for_stop'));
+  expect(answer.location).toBeDefined();
+  if (mode === 'Dart entry') expect(answer.frames).toBeUndefined();
+  else expect(answer.frames).toHaveLength(1);
+});
+
+it('post-attach pause is certified by its stopped event', async () => {
+  await s.open();
+  s.dap.initial = '';
+  policy({
+    getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
+    getAttachBehavior: () => ({ pauseAfterAttach: true })
+  });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  const pause = s.dap.hold('pause');
+  const answer = s.call('attach_to_process', { processId: 4242, stopOnEntry: true });
+  s.dap.send(response(await pause), stopped('pause'));
+  expect(today(await answer)).toMatchObject({ location: expect.anything(), frames: [expect.anything()] });
+  expectNumbered();
+});
+
+it('fails closed on a damaged record without adapter reads', async () => {
+  await s.open();
+  await s.launch();
+  stopOrder(s.proxy).numbers.delete(s.manager.getSession(s.id)!.lastStop!);
+  const before = s.dap.requests.length;
+  expect(today(await s.call('get_stack_trace'))).toMatchObject({
+    state: 'paused', frames: [], note: expect.stringContaining('could not be verified')
+  });
+  expect(today(await s.call('wait_for_stop'))).toEqual({
+    success: true, state: 'paused', sessionId: 'session-0', message: expect.stringContaining('could not be verified')
+  });
+  expect(s.dap.requests).toHaveLength(before);
+});
+
+it('exception enrichment cannot cross a refused moving dispatch on the same record', async () => {
+  await s.open();
+  await s.launch();
+  const session = s.manager.getSession(s.id)!;
+  session.adapterCapabilities = { supportsExceptionInfoRequest: true };
+  const info = s.dap.hold('exceptionInfo');
+  await s.stop('exception');
+  const request = await info;
+  const stop = session.lastStop;
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  s.dap.send(response(await sent, {}, 'refused'));
+  await answer;
+  s.dap.send(response(request, { exceptionId: 'wrong', breakMode: 'always' }));
+  const stack = today(await s.call('get_stack_trace'));
+  expect(session.lastStop).toBe(stop);
+  expect(stack.lastStop).not.toHaveProperty('exceptionInfo');
+  expect(stop?.exceptionInfo).toBeUndefined();
+});
+
+it('discards a landing and all effects if source enrichment outlives the stop', async () => {
+  await s.open();
+  await s.launch();
+  const entered = gate(), held = gate();
+  const frame = s.dap.frame.bind(s.dap);
+  vi.spyOn(s.dap, 'frame').mockImplementation(thread => {
+    const body = frame(thread);
+    body.stackFrames[0].source.path = resolve('app.mock');
+    return body;
+  });
+  vi.spyOn(s.server.lineReader, 'getLineContext').mockImplementationOnce(async () => {
+    entered.release();
+    await held.wait;
+    return undefined as never;
+  });
+  const sent = s.dap.hold('next');
+  const answer = s.call('step_over');
+  s.dap.send(response(await sent), stopped('step'));
+  await entered.wait;
+  const session = s.manager.getSession(s.id)!;
+  expect(session.snapshotDiffBase).toBeUndefined();
+  expect(session.lastStepProvenance).toBeUndefined();
+  await s.stop('breakpoint', 2);
+  held.release();
+  expect(today(await answer)).toEqual({ success: true, state: 'paused', message: expect.stringContaining('stop changed') });
+  expect(session.snapshotDiffBase).toBeUndefined();
+  expect(session.lastStepProvenance).toBeUndefined();
+});
+
+it('continue rebinds its landing without sending another resume', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('continue');
+  const answer = s.call('continue_execution');
+  const request = await sent;
+  const read = s.dap.hold('stackTrace');
+  s.dap.send(response(request), stopped('breakpoint'));
+  const first = await read;
+  s.dap.name = 'B';
+  await s.stop('step', 2);
+  s.dap.send(response(first, stack('A', 2)));
+  expect(today(await answer)).toMatchObject({
+    lastStop: { reason: 'step', threadId: 2 }, frames: [{ name: 'B' }], locals: { who: 'B' }
+  });
+  expect(s.dap.requests.filter(r => r.command === 'continue')).toHaveLength(1);
+});
+
+it('one pure rebind exhausts the wait budget for movement', async () => {
+  await s.open();
+  await s.launch();
+  const read = s.dap.hold('stackTrace');
+  const before = s.dap.requests.length;
+  const answer = s.call('wait_for_stop');
+  const first = await read;
+  const retry = s.dap.hold('stackTrace');
+  await s.stop('step');
+  s.dap.send(response(first, stack('A', 1)));
+  const second = await retry;
+  await s.stop('breakpoint', 2);
+  s.dap.send(response(second, stack('B', 2)));
+  expect(today(await answer)).toEqual({
+    success: true, state: 'paused', sessionId: 'session-0', message: expect.stringContaining('stop changed')
+  });
+  expect(s.dap.requests.slice(before).map(r => r.command)).toEqual(['stackTrace', 'stackTrace']);
+  expect(s.manager.getSession(s.id)?.snapshotDiffBase).toBeUndefined();
+});
+
+it('in-place restart reports the still-paused child of a running root', async () => {
+  await s.open();
+  policy({ restartViaDapRequest: true, childAdoption: PythonAdapterPolicy.childAdoption,
+    getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  await s.launch();
+  const adopted = once(s.manager, 'child-session-adopted');
+  s.dap.reportChild();
+  const [id] = await adopted;
+  const sent = s.dap.hold('restart');
+  const answer = s.call('restart_debugging');
+  const request = await sent;
+  const continued = once(s.proxy, 'continued');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  s.dap.send(response(request), event('continued', { threadId: 1 }));
+  await continued;
+  await vi.advanceTimersByTimeAsync((s.manager as unknown as { launchHoldMs: number }).launchHoldMs);
+  vi.useRealTimers();
+  expectNumbered(id);
+  expect(today(await answer)).toMatchObject({
+    state: 'running', child: 'session-1', reason: 'breakpoint', location: expect.anything(), frames: [expect.anything()]
+  });
+});
+
+it('a refused automatic continue exposes the same numbered entry', async () => {
+  await s.open();
+  s.dap.initial = '';
+  await s.launch(false);
+  const sent = s.dap.hold('continue');
+  await s.stop('entry');
+  const request = await sent;
+  const session = s.manager.getSession(s.id)!;
+  const entry = session.lastStop;
+  s.dap.send(response(request, {}, 'refused'));
+  await vi.waitFor(() => expect(session.state).toBe('paused'));
+  expect(session.lastStop).toBe(entry);
+  expectNumbered();
+  const wait = today(await s.call('wait_for_stop'));
+  expect(wait).toMatchObject({ lastStop: { reason: 'entry' }, location: expect.anything() });
+  expect(wait.frames).toBeUndefined();
 });

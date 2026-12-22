@@ -4,6 +4,10 @@ This guide explains how to correctly use the MCP Debugger tools when testing deb
 
 ## Key Concepts
 
+### Reading a stop
+
+A stop answer pairs its location, stack and snapshot with the same pause. If the program moves during the read, the debugger may read the new stop once. When it cannot verify the result, it omits the location and snapshot. An implicit `get_stack_trace` can then return `state`, empty `stackFrames` and a `note`. Call `wait_for_stop` to wait for another pause or `pause_execution` to interrupt a running program. A stack accepted before a resume can still describe the earlier stop.
+
 ### JavaScript Debugging Behavior
 
 **What to expect:**

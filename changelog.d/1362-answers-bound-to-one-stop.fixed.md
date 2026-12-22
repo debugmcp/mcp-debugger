@@ -1,0 +1,1 @@
+Stop answers now keep frames, locations and locals together across concurrent moves. An implicit `get_stack_trace` accepted after a resume reports the current state and next action if it cannot read a fresh stack. This covers C1's implicit stack in row 5b. Row 6 retains step provenance (#1374).

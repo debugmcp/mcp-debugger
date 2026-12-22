@@ -28,6 +28,13 @@ export class StopOrder {
   motionSeq = 0;
   latestStopSeq?: number;
 
+  /** Keep worker numbers intact for writtenAfter comparisons. A direct
+   * view event or legacy replay without a worker number takes the next one. */
+  recordStop(body: object, seq = (this.latestStopSeq ?? 0) + 1): void {
+    this.observe('stopped', seq);
+    this.numbers.set(body, seq);
+  }
+
   observe(event: string, seq?: number): void {
     if (event === 'stopped') this.latestStopSeq = seq;
     else if (!['continued', 'exited', 'terminated'].includes(event)) return;

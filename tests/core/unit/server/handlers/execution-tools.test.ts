@@ -1,3 +1,4 @@
+import { scriptedStops } from '../../../../test-utils/helpers/numbered-stop.js';
 /**
  * Execution-control tool handlers (pause_execution, list_threads), driven
  * directly against a ToolContext. (Moved out of
@@ -631,7 +632,8 @@ describe('execution tool handlers', () => {
 
     function pausedContinue() {
       const lastStop = { reason: 'breakpoint', threadId: 2, timestamp: 10 };
-      const session = { run: {}, id: 'test-session', sessionLifecycle: SessionLifecycleState.ACTIVE, state: 'paused', lastStop };
+      const session = { run: {}, id: 'test-session', sessionLifecycle: SessionLifecycleState.ACTIVE, state: 'paused', lastStop, proxyManager: {} };
+      scriptedStops(session);
       ctx.sessionManager.getSession.mockReturnValue(session);
       ctx.sessionManager.continue.mockResolvedValue({ success: true, state: 'paused' });
       return session;

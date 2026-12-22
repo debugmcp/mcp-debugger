@@ -110,9 +110,11 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
     // stored record is never mutated.
     const storedStop = carriesLastStop(sessionBefore?.state) ? sessionBefore?.lastStop : undefined;
     const stackTrace = await ctx.getStackTrace(args.sessionId, includeInternals, args.threadId);
-    const lastStop = storedStop ? emittableStopInfo(ctx, storedStop) : undefined;
+    const record = stackTrace.stopAtRead === undefined ? storedStop : stackTrace.stopAtRead;
+    const lastStop = record ? emittableStopInfo(ctx, record) : undefined;
     const payload: Record<string, unknown> = {
       success: true,
+      ...(stackTrace.changedState && { state: stackTrace.changedState }),
       stackFrames: stackTrace.frames,
       count: stackTrace.frames.length,
       ...(typeof stackTrace.threadId === 'number' ? { threadId: stackTrace.threadId } : {}),

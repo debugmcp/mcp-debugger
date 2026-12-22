@@ -1,4 +1,5 @@
-﻿/**
+﻿import { scriptedStops } from '../test-utils/helpers/numbered-stop.js';
+/**
  * Targeted tests to improve coverage for server.ts
  * Focus on error paths and edge cases
  */
@@ -213,13 +214,16 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
         isRunning: () => true,
         sendDapRequest: vi.fn().mockResolvedValue({ body: { threads: [{ id: 5, name: 'main' }] } })
       };
-      mockSessionManager.getSession.mockReturnValue({
+      const session = {
+        lastStop: { reason: 'pause', timestamp: 1 },
         run: {},
         id: 'test-session',
         state: SessionState.PAUSED,
         sessionLifecycle: SessionLifecycleState.ACTIVE,
         proxyManager: mockProxy
-      });
+      };
+      scriptedStops(session);
+      mockSessionManager.getSession.mockReturnValue(session);
       mockSessionManager.getStackTraceDetailed.mockResolvedValue({
         frames: [{ id: 1, name: 'main', file: 'test.go', line: 10 }],
         totalFrameCount: 1, hiddenFrameCount: 0, allFramesInternal: false
@@ -227,8 +231,8 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
 
       const result = await server.getStackTrace('test-session');
 
-      expect(mockProxy.sendDapRequest).toHaveBeenCalledWith('threads', {});
-      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', 5, false, { ensureStackReady: true });
+      expect(mockProxy.sendDapRequest).toHaveBeenCalledWith('threads', {}, expect.anything());
+      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', 5, false, { ensureStackReady: true, reader: expect.anything() });
       expect(result.frames).toHaveLength(1);
     });
 
@@ -243,23 +247,26 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
         isRunning: () => true,
         sendDapRequest: vi.fn().mockRejectedValue(new Error('not connected'))
       };
-      mockSessionManager.getSession.mockReturnValue({
+      const session = {
+        lastStop: { reason: 'pause', timestamp: 1 },
         run: {},
         id: 'test-session',
         state: SessionState.PAUSED,
         sessionLifecycle: SessionLifecycleState.ACTIVE,
         proxyManager: mockProxy
-      });
+      };
+      scriptedStops(session);
+      mockSessionManager.getSession.mockReturnValue(session);
       const noThread = {
         frames: [], totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false,
         note: 'No stopped thread is known for this session.'
       };
       mockSessionManager.getStackTraceDetailed.mockResolvedValue(noThread);
 
-      await expect(server.getStackTrace('test-session')).resolves.toBe(noThread);
+      await expect(server.getStackTrace('test-session')).resolves.toMatchObject(noThread);
 
-      expect(mockProxy.sendDapRequest).toHaveBeenCalledWith('threads', {});
-      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false);
+      expect(mockProxy.sendDapRequest).toHaveBeenCalledWith('threads', {}, expect.anything());
+      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false, expect.anything());
     });
 
     it('hands a paused session with no thread to the session layer when the threads response is empty', async () => {
@@ -268,22 +275,25 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
         isRunning: () => true,
         sendDapRequest: vi.fn().mockResolvedValue({ body: { threads: [] } })
       };
-      mockSessionManager.getSession.mockReturnValue({
+      const session = {
+        lastStop: { reason: 'pause', timestamp: 1 },
         run: {},
         id: 'test-session',
         state: SessionState.PAUSED,
         sessionLifecycle: SessionLifecycleState.ACTIVE,
         proxyManager: mockProxy
-      });
+      };
+      scriptedStops(session);
+      mockSessionManager.getSession.mockReturnValue(session);
       const noThread = {
         frames: [], totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false,
         note: 'No stopped thread is known for this session.'
       };
       mockSessionManager.getStackTraceDetailed.mockResolvedValue(noThread);
 
-      await expect(server.getStackTrace('test-session')).resolves.toBe(noThread);
+      await expect(server.getStackTrace('test-session')).resolves.toMatchObject(noThread);
 
-      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false);
+      expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith('test-session', undefined, false, expect.anything());
     });
 
     it('answers a session that is not paused without asking the adapter for threads (issue #749)', async () => {

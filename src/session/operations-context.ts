@@ -278,6 +278,7 @@ export type AttachContext = Pick<
   | 'cleanupProxyEventHandlers'
   | 'closeSession'
   | 'closeSessionReporting'
+  | 'descendantsOf'
   | 'releaseDescendants'
   | 'beginSubtreeClose'
   | 'tunables'

@@ -6,10 +6,15 @@ import { describe, it, expect, vi } from 'vitest';
 import { SessionState } from '@debugmcp/shared';
 import type { StackTraceResult } from '../../../../../src/session/inspection/frame-anchor-resolver.js';
 import {
-  describeStopLocation,
+  describeStopLocation as readLanding,
   landingFields,
   type StopLandingContext
 } from '../../../../../src/session/inspection/stop-location.js';
+import type { BoundStopReader } from '../../../../../src/session/inspection/bound-stop-reader.js';
+
+function describeStopLocation(ctx: StopLandingContext, id: string, tag: string) {
+  return readLanding(ctx, id, tag, { stop: ctx.getSession(id).lastStop, skip: vi.fn() } as unknown as BoundStopReader);
+}
 
 const MAIN = { id: 6, name: 'main', file: '/proj/pause_test.cpp', line: 20, column: 36 };
 const IDLE = { id: 0, name: '<anonymous>', file: '<unknown_source>', line: 1, column: 1 };
@@ -61,7 +66,7 @@ describe('describeStopLocation (issue #904)', () => {
 
     await describeStopLocation(ctx, 'sid', 'pause');
 
-    expect(getStackTraceDetailed).toHaveBeenCalledWith('sid', undefined, false, { ensureStackReady: true });
+    expect(getStackTraceDetailed).toHaveBeenCalledWith('sid', undefined, false, { ensureStackReady: true, reader: expect.anything() });
   });
 
   it.each(['step', 'breakpoint', 'exception', 'entry'])('reads a %s stop plainly: it belongs to its thread', async (reason) => {
@@ -69,7 +74,7 @@ describe('describeStopLocation (issue #904)', () => {
 
     await describeStopLocation(ctx, 'sid', 'stepOver');
 
-    expect(getStackTraceDetailed).toHaveBeenCalledWith('sid');
+    expect(getStackTraceDetailed).toHaveBeenCalledWith('sid', undefined, false, { reader: expect.anything() });
   });
 
   it('answers the first visible frame as location, carrying the read itself for the snapshot (issue #982)', async () => {

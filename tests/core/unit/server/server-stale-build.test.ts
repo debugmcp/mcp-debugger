@@ -1,3 +1,4 @@
+import { scriptedStops } from '../../../test-utils/helpers/numbered-stop.js';
 /**
  * set_breakpoint's stale-build warning (issue #938), through the full server
  * over a mocked container: a TypeScript breakpoint whose compiled file (found
@@ -238,19 +239,25 @@ describe('set_breakpoint stale-build warning (#938)', () => {
     it('get_stack_trace carries the sentence as note when its top frame is in the source (issue #951)', async () => {
       // Paused with a current thread: the server reads the stack through the
       // session layer's detailed read, which the mock answers below.
-      mockSessionManager.getSession.mockReturnValue({
+      const session = {
+        lastStop: { reason: 'pause', timestamp: 1 },
         id: 'test-session',
         sessionLifecycle: 'active',
         state: 'paused',
-        proxyManager: { getCurrentThreadId: () => 1, setCurrentThreadId: vi.fn() },
+        proxyManager: { sendDapRequest: vi.fn().mockResolvedValue({}), getCurrentThreadId: () => 1, setCurrentThreadId: vi.fn() },
         run: { transformedLaunch: launched }
-      });
-      mockSessionManager.getStackTraceDetailed.mockResolvedValue({
-        frames: [{ id: 1, name: 'HelloWorld.Add', file: CS, line: 4, column: 1 }],
-        threadId: 1,
-        totalFrameCount: 1,
-        hiddenFrameCount: 0,
-        allFramesInternal: false
+      };
+      scriptedStops(session);
+      mockSessionManager.getSession.mockReturnValue(session);
+      mockSessionManager.getStackTraceDetailed.mockImplementation(async (_id: string, _thread: number, _include: boolean, opts: any) => {
+        await opts.reader.sendDapRequest('stackTrace');
+        return {
+          frames: [{ id: 1, name: 'HelloWorld.Add', file: CS, line: 4, column: 1 }],
+          threadId: 1,
+          totalFrameCount: 1,
+          hiddenFrameCount: 0,
+          allFramesInternal: false
+        };
       });
 
       const result = await callToolHandler({

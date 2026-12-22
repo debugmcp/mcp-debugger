@@ -46,18 +46,17 @@ export async function describeStopLocation(
   ctx: StopLandingContext,
   sessionId: string,
   logTag: string,
-  reader?: BoundStopReader
+  reader: BoundStopReader,
+  threadId?: number,
+  settle = true
 ): Promise<StopLanding> {
   try {
     // A brief settle after the stopped event, as every reader here always had.
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const stop = reader?.stop ?? ctx.getSession(sessionId).lastStop;
-    const ready = isProgramNeutralStopReason(stop?.reason);
-    const result = ready || reader
-      ? await ctx.getStackTraceDetailed(sessionId, undefined, false, {
-        ...(ready && { ensureStackReady: true }), ...(reader && { reader })
-      })
-      : await ctx.getStackTraceDetailed(sessionId);
+    if (settle) await new Promise((resolve) => setTimeout(resolve, 10));
+    const stop = reader.stop;
+    const result = await ctx.getStackTraceDetailed(sessionId, threadId, false, {
+      ...(isProgramNeutralStopReason(stop.reason) && { ensureStackReady: true }), reader
+    });
     const top = result.frames[0];
     const landing: StopLanding = { stackResult: result };
     // The frames read are the landing even if the session left PAUSED under
@@ -110,7 +109,7 @@ export async function describeStopLocation(
     }
     return landing;
   } catch (error) {
-    reader?.skip();
+    reader.skip();
     ctx.logger.debug(`[SessionManager ${logTag} ${sessionId}] Could not capture location:`, error);
     return {};
   }

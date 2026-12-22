@@ -1686,13 +1686,15 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
 
     if (message.type === 'dapEvent') {
       const view = message.sessionId === this.sessionId ? this : this.childViews.get(message.sessionId);
-      if (view) stopOrder(view).observe(message.event, message.stopSeq);
-      if (message.event === 'stopped' && message.stopSeq === undefined) this.logger.warn('[ProxyManager] Unnumbered stop, using arrival order');
       if (view && message.event === 'stopped') {
         const order = stopOrder(view);
-        const body = message.body as DebugProtocol.StoppedEvent['body'] | undefined;
-        order.originAllStopped = body?.allThreadsStopped === true;
-        if (body && typeof body === 'object' && message.stopSeq !== undefined) order.numbers.set(body, message.stopSeq);
+        if (message.stopSeq === undefined) this.logger.warn('[ProxyManager] Unnumbered stop, using arrival order');
+        if (!message.body || typeof message.body !== 'object') message.body = { reason: 'unknown' };
+        const body = message.body as DebugProtocol.StoppedEvent['body'];
+        order.originAllStopped = body.allThreadsStopped === true;
+        order.recordStop(body, message.stopSeq);
+      } else if (view) {
+        stopOrder(view).observe(message.event);
       }
     }
 
@@ -1909,9 +1911,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         // remains a real adapter event — SessionManager records lastStop before
         // entering PAUSED — and is deduped when the normal dapEvent arrived.
         if (message.lastStop && !this.initializationStopSeen) {
-          stopOrder(this).observe('stopped', message.stopSeq);
+          stopOrder(this).recordStop(message.lastStop, message.stopSeq);
           stopOrder(this).originAllStopped = message.lastStop.allThreadsStopped === true;
-          if (message.stopSeq !== undefined) stopOrder(this).numbers.set(message.lastStop, message.stopSeq);
           this.handleDapEvent({
             type: 'dapEvent',
             sessionId: message.sessionId,

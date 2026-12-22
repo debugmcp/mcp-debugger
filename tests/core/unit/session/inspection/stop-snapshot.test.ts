@@ -9,9 +9,17 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SessionState, PythonAdapterPolicy } from '@debugmcp/shared';
 import type { StackTraceResult } from '../../../../../src/session/inspection/frame-anchor-resolver.js';
 import {
-  composeStopSnapshot,
+  composeStopSnapshot as readSnapshot,
   type StopSnapshotContext
 } from '../../../../../src/session/inspection/stop-snapshot.js';
+
+function composeStopSnapshot(ctx: StopSnapshotContext, id: string, stack: StackTraceResult | undefined,
+  tag: string, opts: { omitException?: boolean } = {}) {
+  const reader = {
+    get stop() { return ctx.getSession(id).lastStop; }, skip: vi.fn(), defer: (effect: () => void) => effect()
+  } as unknown as import('../../../../../src/session/inspection/bound-stop-reader.js').BoundStopReader;
+  return readSnapshot(ctx, id, stack, tag, { ...opts, reader });
+}
 
 const FRAMES = [
   { id: 1, name: 'compute', file: '/proj/app.py', line: 44, column: 0 },
@@ -139,7 +147,7 @@ describe('composeStopSnapshot frames and locals', () => {
     ]);
     expect(snapshot?.locals).toEqual({ subtotal: '125.0', user: "'ada'" });
     expect(snapshot?.exception).toBeUndefined();
-    expect(extractLocalsFromResolved).toHaveBeenCalledWith('sid', read, { maxFrames: 3 });
+    expect(extractLocalsFromResolved).toHaveBeenCalledWith('sid', read, { maxFrames: 3, reader: expect.anything() });
   });
 
   it('keeps the first value when a name repeats, and stores exotic names safely', async () => {

@@ -1,3 +1,5 @@
+import { scriptedStops } from '../test-utils/helpers/numbered-stop.js';
+import type { ResolveFrameAnchorOptions } from '../../src/session/inspection/frame-anchor-resolver.js';
 /**
  * Targeted tests to improve coverage for session-manager-operations.ts
  * Focus on error paths and edge cases (aligned with new APIs)
@@ -58,10 +60,12 @@ import { setSessionStateForTest } from '../test-utils/helpers/session-state.js';
  * tests only ever cared about the frames, so wrap a frame list (or a promise
  * of one) the way the resolver would answer it.
  */
-const detailedFrom = (frames: unknown[] | Promise<unknown[]>) =>
-  Promise.resolve(frames).then((list) => ({
+const detailedFrom = async (opts: ResolveFrameAnchorOptions | undefined, frames: unknown[] | Promise<unknown[]>) => {
+  await opts?.reader?.sendDapRequest('stackTrace', {});
+  return Promise.resolve(frames).then((list) => ({
     frames: list, totalFrameCount: list.length, hiddenFrameCount: 0, allFramesInternal: false
   }));
+};
 
 /**
  * Launch args as callers actually send them.
@@ -1864,6 +1868,14 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(result.error).toBe('Proxy manager unavailable');
     });
 
+    function deliverStepStop(session: ManagedSession, handlers: Record<string, Function>) {
+      mockSessionStore.getOrThrow.mockReturnValue(session);
+      scriptedStops(session);
+      session.lastStop = { reason: 'step', threadId: 1, timestamp: Date.now() };
+      vi.mocked(session.proxyManager!.sendDapRequest).mockResolvedValueOnce({ body: { stackFrames: [] } } as never);
+      handlers['stopped']?.();
+    }
+
     it('resolves success when stopped event fires', async () => {
       const handlers: Record<string, Function> = {};
       const proxyStub: any = {
@@ -1884,7 +1896,8 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
 
       expect(proxyStub.on).toHaveBeenCalledWith('stopped', expect.any(Function));
-      handlers['stopped']?.();
+      vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, []) as never);
+      deliverStepStop(session, handlers);
 
       const result = await promise;
 
@@ -1915,7 +1928,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         let releaseStack: (frames: unknown[]) => void = () => {};
         const stackRead = new Promise<unknown[]>(resolve => { releaseStack = resolve; });
-        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(() => detailedFrom(stackRead) as never);
+        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, stackRead) as never);
 
         const promise = internals(operations).execution.executeStep(session, session.id, {
           command: 'next',
@@ -1924,7 +1937,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           successMessage: 'Step completed.',
         });
 
-        handlers['stopped']?.();
+        deliverStepStop(session, handlers);
         await vi.advanceTimersByTimeAsync(10);  // into the held stack read
         setSessionStateForTest(session, SessionState.STOPPED);   // the core, with no event left to deliver
         releaseStack([{ file: '/app/main.py', line: 42, column: 5 }]);
@@ -1961,7 +1974,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         let releaseStack: (frames: unknown[]) => void = () => {};
         const stackRead = new Promise<unknown[]>(resolve => { releaseStack = resolve; });
-        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(() => detailedFrom(stackRead) as never);
+        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, stackRead) as never);
 
         const promise = internals(operations).execution.executeStep(session, session.id, {
           command: 'next',
@@ -1970,7 +1983,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           successMessage: 'Step completed.',
         });
 
-        handlers['stopped']?.();
+        deliverStepStop(session, handlers);
         await vi.advanceTimersByTimeAsync(10);
         rejectStep(new Error('Proxy exited'));
         await vi.advanceTimersByTimeAsync(0);
@@ -2007,7 +2020,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         let releaseStack: (frames: unknown[]) => void = () => {};
         const stackRead = new Promise<unknown[]>(resolve => { releaseStack = resolve; });
-        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(() => detailedFrom(stackRead) as never);
+        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, stackRead) as never);
 
         const promise = internals(operations).execution.executeStep(session, session.id, {
           command: 'next',
@@ -2016,7 +2029,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           successMessage: 'Step completed.',
         });
 
-        handlers['stopped']?.();
+        deliverStepStop(session, handlers);
         await vi.advanceTimersByTimeAsync(10);   // the post-stop settle delay
         await vi.advanceTimersByTimeAsync(5000); // the grace window elapses
         releaseStack([{ file: '/app/main.py', line: 42, column: 5 }]);
@@ -4296,6 +4309,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
     };
 
     beforeEach(() => {
+      scriptedStops(mockSession);
       handlers = {};
       mockProxyManager.on.mockImplementation((event: string, handler: Function) => {
         (handlers[event] ??= []).push(handler);
@@ -4581,7 +4595,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         return Promise.resolve({});
       });
       vi.spyOn(operations, 'getStackTraceDetailed')
-        .mockImplementation(() => detailedFrom([{ file: '/app/server.rb', line: 17, column: 3 }]) as never);
+        .mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, [{ file: '/app/server.rb', line: 17, column: 3 }]) as never);
 
       const result = await operations.pause('test-session');
 
@@ -4606,10 +4620,11 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           mockSession.lastStop = raceStop;
           return Promise.resolve({ body: { threads: [{ id: 3, name: 'Main' }] } });
         }
+        if (command === 'stackTrace') return Promise.resolve({});
         return Promise.reject(new Error('Cannot pause: process is already stopped'));
       });
       vi.spyOn(operations, 'getStackTraceDetailed')
-        .mockImplementation(() => detailedFrom([{ file: '/app/server.rb', line: 17, column: 3 }]) as never);
+        .mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, [{ file: '/app/server.rb', line: 17, column: 3 }]) as never);
 
       const result = await operations.pause('test-session');
 
@@ -4642,7 +4657,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       });
       let releaseStack: (frames: unknown[]) => void = () => {};
       const stackRead = new Promise<unknown[]>(resolve => { releaseStack = resolve; });
-      vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(() => detailedFrom(stackRead) as never);
+      vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, stackRead) as never);
       return { release: () => releaseStack([{ file: '/app/server.rb', line: 17, column: 3 }]) };
     };
 
@@ -4725,7 +4740,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         });
         let releaseStack: (frames: unknown[]) => void = () => {};
         const stackRead = new Promise<unknown[]>(resolve => { releaseStack = resolve; });
-        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(() => detailedFrom(stackRead) as never);
+        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, stackRead) as never);
 
         const promise = operations.pause('test-session', 1);
         await vi.advanceTimersByTimeAsync(0);
@@ -4872,7 +4887,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         let releaseStack: (frames: unknown[]) => void = () => {};
         const stackRead = new Promise<unknown[]>(resolve => { releaseStack = resolve; });
-        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(() => detailedFrom(stackRead) as never);
+        vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation((_id, _thread, _internal, opts) => detailedFrom(opts, stackRead) as never);
 
         const promise = operations.pause('test-session', 1);
         await vi.advanceTimersByTimeAsync(0);    // let the pause response resolve

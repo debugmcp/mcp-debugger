@@ -14,10 +14,15 @@ import { CppAdapterPolicy, JavaAdapterPolicy, JsDebugAdapterPolicy, PythonAdapte
 import { frameSummary, type StackTraceResult } from '../../../../../src/session/inspection/frame-anchor-resolver.js';
 import { programFrames } from '../../../../../src/session/inspection/stop-anchor.js';
 import {
-  describeStopLocation,
+  describeStopLocation as readLanding,
   landingFields,
   type StopLandingContext
 } from '../../../../../src/session/inspection/stop-location.js';
+import type { BoundStopReader } from '../../../../../src/session/inspection/bound-stop-reader.js';
+
+function describeStopLocation(ctx: StopLandingContext, id: string, tag: string) {
+  return readLanding(ctx, id, tag, { stop: ctx.getSession(id).lastStop, skip: vi.fn() } as unknown as BoundStopReader);
+}
 import { ErrorMessages } from '../../../../../src/utils/error-messages.js';
 
 const frame = (id: number, name: string, file: string, extra: Partial<StackFrame> = {}): StackFrame =>

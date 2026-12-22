@@ -31,12 +31,12 @@ import { stopOrder } from '../../proxy/stop-order.js';
 import { unanswered } from '../../proxy/dap-response-error.js';
 import { checkLaunchToolchain, resolveBackendVersion } from '../../utils/language-availability.js';
 import { setCuratedMessage } from '../breakpoints/hit-verification.js';
-import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary } from '../session-manager-core.js';
+import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary, StopSnapshot } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
-import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
+import { landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { describeReleasedChildren, describeTreeAnswer, selectSettledInTree, withReleasedChildren } from '../execution/tree-settle.js';
-import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
+import { prepareArrival, publish, changedMessage, unreadStop } from '../inspection/arrival.js';
 import type { BreakpointController, ResyncOutcome } from '../breakpoints/breakpoint-controller.js';
 import { reresolveAnchors, type AnchorResolution } from '../breakpoints/anchor-resolution.js';
 import { logpointChecksField } from '../breakpoints/logpoint-checks.js';
@@ -681,7 +681,7 @@ export class DebugLauncher {
 
       // Re-fetch session to get the most up-to-date state
       const finalSession = this.ctx.getSession(sessionId);
-      const finalState = finalSession.state;
+      let finalState = finalSession.state;
 
       // Readiness resolves on terminal events as well as a usable debugger.
       // Do not turn an adapter/proxy crash into a successful start merely
@@ -757,14 +757,8 @@ export class DebugLauncher {
       // re-read (issue #849) sees the RUNNING the continue sets in the same
       // call stack. Best effort, like every landing read: a stack that cannot
       // be read leaves the answer as it was.
-      const landing: StopLanding = finalState === SessionState.PAUSED
-        ? await describeStopLocation(this.ctx, sessionId, 'launch')
-        : {};
-      // The bounded state snapshot the landing read pays for (issue #982):
-      // frames and locals from the same resolver result. An entry stop and a
-      // launch that is not paused answer no snapshot (composer gates).
-      const snapshot = await composeStopSnapshot(this.ctx, sessionId, landing.stackResult, 'launch');
-
+      const { landing, snapshot, pausedChild, childMessage } = await this.describeLaunchStop(finalSession, readiness === 'running');
+      finalState = finalSession.state;
       // The policy's word is a static pin; a stop that arrived anyway is the
       // stronger evidence (an adapter build that ignores the flag after all):
       // a stop only a live debugger produces — the core's stopped handler
@@ -849,57 +843,15 @@ export class DebugLauncher {
       // during the hold is named (issue #826). The arming no longer decides
       // how long the launch waits; it only words this answer. The stop, if
       // one comes, is collected with wait_for_stop.
-      let stillRunning: string | undefined;
-      let pausedChild: PausedChildSummary | undefined;
-      if (readiness === 'running' && finalState === SessionState.RUNNING) {
-        const descendants = this.ctx.descendantsOf(sessionId);
-        const settledInTree = selectSettledInTree(finalSession, descendants);
-        if (settledInTree && settledInTree !== finalSession && settledInTree.state === SessionState.PAUSED) {
-          const childLanding = await describeStopLocation(this.ctx, settledInTree.id, 'launch');
-          const childSnapshot = await composeStopSnapshot(
-            this.ctx,
-            settledInTree.id,
-            childLanding.stackResult,
-            'launch'
-          );
-          if (
-            settledInTree.state === SessionState.PAUSED &&
-            this.ctx.descendantsOf(sessionId).includes(settledInTree)
-          ) {
-            const childReason = settledInTree.lastStop?.reason ?? 'unknown';
-            pausedChild = {
-              sessionId: settledInTree.id,
-              name: settledInTree.name,
-              state: SessionState.PAUSED,
-              reason: childReason,
-              ...landingFields(childLanding),
-              ...(childSnapshot ? { snapshot: childSnapshot } : {})
-            };
-            stillRunning = ErrorMessages.launchRunningWithPausedChild(
-              settledInTree.name,
-              settledInTree.id,
-              childReason,
-              childLanding.location,
-              childSnapshot !== undefined
-            );
-          }
-        } else if (settledInTree && settledInTree !== finalSession && settledInTree.state === SessionState.ERROR) {
-          // Never populate `pausedChild` for an errored child: it is not paused.
-          stillRunning = ErrorMessages.launchRunningWithErroredChild(
-            settledInTree.name,
-            settledInTree.id,
-            settledInTree.lastProxyError
-          );
-        }
-        if (!stillRunning) {
-          const arming = describeLaunchArming(finalSession, effectiveLaunchArgs?.stopOnEntry);
-          stillRunning = ErrorMessages.launchStillRunning(
-            arming.armed ? arming.summary : undefined,
-            debuggerOnAnyway ? undefined : debuggerOffWhy(finalSession),
-            arming.loggingSummary,
-            arming.noUncaughtStop
-          );
-        }
+      let stillRunning = childMessage;
+      if (!stillRunning && readiness === 'running' && finalState === SessionState.RUNNING) {
+        const arming = describeLaunchArming(finalSession, effectiveLaunchArgs?.stopOnEntry);
+        stillRunning = ErrorMessages.launchStillRunning(
+          arming.armed ? arming.summary : undefined,
+          debuggerOnAnyway ? undefined : debuggerOffWhy(finalSession),
+          arming.loggingSummary,
+          arming.noUncaughtStop
+        );
       }
 
       return {
@@ -1135,6 +1087,46 @@ export class DebugLauncher {
     return result;
   }
 
+  /** Launch and in-place restart share one retry across the entire tree. */
+  private async describeLaunchStop(root: ManagedSession, includeChildren: boolean): Promise<{
+    landing: StopLanding;
+    snapshot?: StopSnapshot;
+    pausedChild?: PausedChildSummary;
+    childMessage?: string;
+  }> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const target = root.state === SessionState.RUNNING && includeChildren
+        ? selectSettledInTree(root, this.ctx.descendantsOf(root.id))
+        : root;
+      if (target && target !== root && target.state === SessionState.ERROR) {
+        return { landing: {}, childMessage: ErrorMessages.launchRunningWithErroredChild(
+          target.name, target.id, target.lastProxyError
+        ) };
+      }
+      if (target?.state !== SessionState.PAUSED) break;
+      const prepared = await prepareArrival(this.ctx, root.id, target, 'launch', undefined, undefined, !attempt);
+      if (!prepared) return { landing: { note: unreadStop }, ...(target !== root && { childMessage: unreadStop }) };
+      const { reader, landing, snapshot } = prepared;
+      if (!publish(reader, root, 'arrival', () => target === root || root.state === SessionState.RUNNING)) {
+        if (reader.selected()) return { landing: { note: unreadStop } };
+        continue;
+      }
+      if (target === root) return { landing, snapshot };
+      const reason = reader.stop.reason;
+      return {
+        landing: {},
+        pausedChild: {
+          sessionId: target.id, name: target.name, state: SessionState.PAUSED, reason,
+          ...landingFields(landing), ...(snapshot && { snapshot })
+        },
+        childMessage: ErrorMessages.launchRunningWithPausedChild(
+          target.name, target.id, reason, landing.location, snapshot !== undefined
+        )
+      };
+    }
+    return { landing: root.state === SessionState.PAUSED ? { note: changedMessage(root.state) } : {} };
+  }
+
   /**
    * The adapter's own restart (issue #876): `restart` goes out and the
    * session goes on in place — the same process, so the output buffer is
@@ -1201,16 +1193,13 @@ export class DebugLauncher {
       holdMs: this.ctx.tunables.launchHoldMs,
     });
     const finalSession = this.ctx.getSession(sessionId);
+    const { landing, snapshot, pausedChild, childMessage } = await this.describeLaunchStop(finalSession, readiness === 'running');
     const finalState = finalSession.state;
-    const landing: StopLanding = finalState === SessionState.PAUSED
-      ? await describeStopLocation(this.ctx, sessionId, 'launch')
-      : {};
-    const snapshot = await composeStopSnapshot(this.ctx, sessionId, landing.stackResult, 'launch');
     const runToCompletion = finalState === SessionState.STOPPED
       ? buildRunToCompletionSummary(finalSession)
       : undefined;
-    let stillRunning: string | undefined;
-    if (readiness === 'running' && finalState === SessionState.RUNNING) {
+    let stillRunning = childMessage;
+    if (!stillRunning && readiness === 'running' && finalState === SessionState.RUNNING) {
       const requestedEntry = finalSession.run.lastLaunch?.dapLaunchArgs?.stopOnEntry;
       const arming = describeLaunchArming(finalSession, typeof requestedEntry === 'boolean' ? requestedEntry : undefined);
       stillRunning = ErrorMessages.launchStillRunning(
@@ -1238,6 +1227,7 @@ export class DebugLauncher {
           describeReleasedChildren(finalSession)
         ),
         hotRestart: true,
+        ...(pausedChild && { pausedChild }),
         breakpointsReapplied: finalSession.breakpoints.size,
         ...(anchorResolution ? { anchorResolution } : {}),
         ...(warning ? { warning } : {}),

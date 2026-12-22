@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`A1 real mock TODAY: wait_for_stop combines entry stack and step reason 1`] = `
+exports[`A1 real mock wait_for_stop rebinds to the step 1`] = `
 {
   "frames": [
     {
@@ -26,77 +26,6 @@ exports[`A1 real mock TODAY: wait_for_stop combines entry stack and step reason 
   },
   "message": "Stepped over",
   "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`A1 real mock TODAY: wait_for_stop combines entry stack and step reason 2`] = `
-{
-  "frames": [
-    {
-      "file": "<root>/main.mock",
-      "line": 1,
-      "name": "main",
-    },
-    {
-      "file": "<root>/lib.mock",
-      "line": 42,
-      "name": "mockFunction",
-    },
-  ],
-  "lastStop": {
-    "reason": "step",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "locals": {
-    "result": "30",
-    "x": "10",
-    "y": "20",
-  },
-  "location": {
-    "column": 0,
-    "file": "<root>/main.mock",
-    "line": 1,
-  },
-  "message": "Paused (step) at <root>/main.mock:1",
-  "sessionId": "session-0",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`A4 child launch: A frame with B locals 1`] = `
-{
-  "child": "session-1",
-  "children": [
-    {
-      "name": "Child",
-      "parentSessionId": "session-0",
-      "sessionId": "session-1",
-      "state": "paused",
-    },
-  ],
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "locals": {
-    "origin": "stop 2 ref 211",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 11,
-  },
-  "message": "Debugging started for <program>. Current state: running. The launched process is running, and child session 'Child' (session-1) is already paused (step) at app.mock:11. Inspect, step, or continue session session-1 directly (pausedChild carries its stop snapshot).",
-  "pending": true,
-  "reason": "step",
-  "state": "running",
   "success": true,
 }
 `;
@@ -157,26 +86,7 @@ exports[`A5 TODAY: refused variables without overlap, rejected extraction 1`] = 
 }
 `;
 
-exports[`A5 TODAY: wait across failure 1`] = `
-{
-  "lastStop": {
-    "reason": "breakpoint",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Paused (breakpoint) at app.mock:21",
-  "sessionId": "session-0",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`A5 TODAY: wait across failure 2`] = `
+exports[`A5 rebinds wait across failure 1`] = `
 {
   "frames": [
     {
@@ -206,26 +116,7 @@ exports[`A5 TODAY: wait across failure 2`] = `
 }
 `;
 
-exports[`A5 TODAY: wait across scopes 1`] = `
-{
-  "lastStop": {
-    "reason": "breakpoint",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Paused (breakpoint) at app.mock:21",
-  "sessionId": "session-0",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`A5 TODAY: wait across scopes 2`] = `
+exports[`A5 rebinds wait across scopes 1`] = `
 {
   "frames": [
     {
@@ -255,34 +146,7 @@ exports[`A5 TODAY: wait across scopes 2`] = `
 }
 `;
 
-exports[`A5 TODAY: wait across timeout 1`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 21,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "breakpoint",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Paused (breakpoint) at app.mock:21",
-  "sessionId": "session-0",
-  "snapshotNote": "locals omitted: the locals read exceeded 2000ms; get_local_variables reads them",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`A5 TODAY: wait across timeout 2`] = `
+exports[`A5 rebinds wait across timeout 1`] = `
 {
   "frames": [
     {
@@ -312,26 +176,7 @@ exports[`A5 TODAY: wait across timeout 2`] = `
 }
 `;
 
-exports[`A5 TODAY: wait across variables 1`] = `
-{
-  "lastStop": {
-    "reason": "breakpoint",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Paused (breakpoint) at app.mock:21",
-  "sessionId": "session-0",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`A5 TODAY: wait across variables 2`] = `
+exports[`A5 rebinds wait across variables 1`] = `
 {
   "frames": [
     {
@@ -362,29 +207,6 @@ exports[`A5 TODAY: wait across variables 2`] = `
 `;
 
 exports[`A6 M3 M6 TODAY: discovery returns B frames under entry 1`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 210,
-      "line": 21,
-      "name": "B",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "note": "The stop was reported on thread 2; inspection is anchored on thread 1.",
-  "reason": "entry",
-  "success": true,
-  "threadId": 1,
-}
-`;
-
-exports[`A6 M3 M6 TODAY: discovery returns B frames under entry 2`] = `
 {
   "anchor": 2,
   "listed": 2,
@@ -1166,28 +988,6 @@ exports[`C1 #720 TODAY: response first under entry reason 2`] = `
 
 exports[`C1 #720 TODAY: unsupported F mixes B frames under entry reason 1`] = `
 {
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 210,
-      "line": 21,
-      "name": "B",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
-  "success": true,
-  "threadId": 1,
-}
-`;
-
-exports[`C1 #720 TODAY: unsupported F mixes B frames under entry reason 2`] = `
-{
   "message": "Continued execution",
   "state": "running",
   "success": true,
@@ -1195,28 +995,6 @@ exports[`C1 #720 TODAY: unsupported F mixes B frames under entry reason 2`] = `
 `;
 
 exports[`C1 #720 TODAY: write first under entry reason 1`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 110,
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
-  "success": true,
-  "threadId": 1,
-}
-`;
-
-exports[`C1 #720 TODAY: write first under entry reason 2`] = `
 {
   "message": "Continued execution",
   "state": "running",
@@ -1362,19 +1140,7 @@ exports[`M2 reused reference 7 reads the current value 2`] = `
 }
 `;
 
-exports[`M3 TODAY: wait after prepare then cancel 1`] = `
-{
-  "base": {
-    "origin": "stop 1 ref 111",
-    "who": "A",
-  },
-  "hints": [],
-  "provenance": undefined,
-  "thread": 1,
-}
-`;
-
-exports[`M3 TODAY: wait after prepare then cancel 2`] = `
+exports[`M3 wait after prepare then cancel 1`] = `
 {
   "children": [
     {
@@ -1384,7 +1150,7 @@ exports[`M3 TODAY: wait after prepare then cancel 2`] = `
       "state": "running",
     },
   ],
-  "message": "The program is still running after 3s, and no breakpoint or caught-exception filter is armed to stop it: unless a step or a pause is still in flight, it will stop only for an uncaught exception the debugger catches by default, or report its exit. Call wait_for_stop again to wait for either, or pause_execution to interrupt it.",
+  "message": "The stop changed while this answer was being read. Call wait_for_stop or pause_execution.",
   "pending": true,
   "sessionId": "session-0",
   "state": "running",
@@ -1392,26 +1158,8 @@ exports[`M3 TODAY: wait after prepare then cancel 2`] = `
 }
 `;
 
-exports[`M3 TODAY: wait after prepare then cancel 3`] = `
+exports[`M3 wait after prepare then cancel 2`] = `
 {
-  "base": {
-    "origin": "stop 1 ref 111",
-    "who": "A",
-  },
-  "hints": [],
-  "provenance": undefined,
-  "thread": 1,
-}
-`;
-
-exports[`M3 TODAY: wait after prepare then cancel 4`] = `
-{
-  "changedVariables": {
-    "origin": {
-      "after": "stop 2 ref 211",
-      "before": "stop 1 ref 111",
-    },
-  },
   "frames": [
     {
       "file": "app.mock",
@@ -1423,6 +1171,10 @@ exports[`M3 TODAY: wait after prepare then cancel 4`] = `
     "reason": "step",
     "threadId": 1,
     "timestamp": 0,
+  },
+  "locals": {
+    "origin": "stop 2 ref 211",
+    "who": "A",
   },
   "location": {
     "column": 1,
@@ -1436,19 +1188,7 @@ exports[`M3 TODAY: wait after prepare then cancel 4`] = `
 }
 `;
 
-exports[`M3 TODAY: wait after prepare then deadline 1`] = `
-{
-  "base": {
-    "origin": "stop 1 ref 111",
-    "who": "A",
-  },
-  "hints": [],
-  "provenance": undefined,
-  "thread": 1,
-}
-`;
-
-exports[`M3 TODAY: wait after prepare then deadline 2`] = `
+exports[`M3 wait after prepare then deadline 1`] = `
 {
   "children": [
     {
@@ -1458,7 +1198,7 @@ exports[`M3 TODAY: wait after prepare then deadline 2`] = `
       "state": "running",
     },
   ],
-  "message": "The program is still running after 3s, and no breakpoint or caught-exception filter is armed to stop it: unless a step or a pause is still in flight, it will stop only for an uncaught exception the debugger catches by default, or report its exit. Call wait_for_stop again to wait for either, or pause_execution to interrupt it.",
+  "message": "The stop changed while this answer was being read. Call wait_for_stop or pause_execution.",
   "pending": true,
   "sessionId": "session-0",
   "state": "running",
@@ -1466,26 +1206,8 @@ exports[`M3 TODAY: wait after prepare then deadline 2`] = `
 }
 `;
 
-exports[`M3 TODAY: wait after prepare then deadline 3`] = `
+exports[`M3 wait after prepare then deadline 2`] = `
 {
-  "base": {
-    "origin": "stop 1 ref 111",
-    "who": "A",
-  },
-  "hints": [],
-  "provenance": undefined,
-  "thread": 1,
-}
-`;
-
-exports[`M3 TODAY: wait after prepare then deadline 4`] = `
-{
-  "changedVariables": {
-    "origin": {
-      "after": "stop 2 ref 211",
-      "before": "stop 1 ref 111",
-    },
-  },
   "frames": [
     {
       "file": "app.mock",
@@ -1497,6 +1219,10 @@ exports[`M3 TODAY: wait after prepare then deadline 4`] = `
     "reason": "step",
     "threadId": 1,
     "timestamp": 0,
+  },
+  "locals": {
+    "origin": "stop 2 ref 211",
+    "who": "A",
   },
   "location": {
     "column": 1,
@@ -1510,19 +1236,7 @@ exports[`M3 TODAY: wait after prepare then deadline 4`] = `
 }
 `;
 
-exports[`M3 TODAY: wait after prepare then release 1`] = `
-{
-  "base": {
-    "origin": "stop 1 ref 111",
-    "who": "A",
-  },
-  "hints": [],
-  "provenance": undefined,
-  "thread": 1,
-}
-`;
-
-exports[`M3 TODAY: wait after prepare then release 2`] = `
+exports[`M3 wait after prepare then release 1`] = `
 {
   "frames": [
     {
@@ -1552,31 +1266,7 @@ exports[`M3 TODAY: wait after prepare then release 2`] = `
 }
 `;
 
-exports[`M3 TODAY: wait after prepare then release 3`] = `
-{
-  "base": {
-    "origin": "stop 1 ref 111",
-    "who": "A",
-  },
-  "hints": [],
-  "provenance": undefined,
-  "thread": undefined,
-}
-`;
-
-exports[`M3 TODAY: wait after prepare then reselect 1`] = `
-{
-  "base": {
-    "origin": "stop 1 ref 111",
-    "who": "A",
-  },
-  "hints": [],
-  "provenance": undefined,
-  "thread": 1,
-}
-`;
-
-exports[`M3 TODAY: wait after prepare then reselect 2`] = `
+exports[`M3 wait after prepare then reselect 1`] = `
 {
   "children": [
     {
@@ -1614,26 +1304,8 @@ exports[`M3 TODAY: wait after prepare then reselect 2`] = `
 }
 `;
 
-exports[`M3 TODAY: wait after prepare then reselect 3`] = `
+exports[`M3 wait after prepare then reselect 2`] = `
 {
-  "base": {
-    "origin": "stop 1 ref 111",
-    "who": "A",
-  },
-  "hints": [],
-  "provenance": undefined,
-  "thread": 1,
-}
-`;
-
-exports[`M3 TODAY: wait after prepare then reselect 4`] = `
-{
-  "changedVariables": {
-    "origin": {
-      "after": "stop 2 ref 211",
-      "before": "stop 1 ref 111",
-    },
-  },
   "frames": [
     {
       "file": "app.mock",
@@ -1645,6 +1317,10 @@ exports[`M3 TODAY: wait after prepare then reselect 4`] = `
     "reason": "step",
     "threadId": 1,
     "timestamp": 0,
+  },
+  "locals": {
+    "origin": "stop 2 ref 211",
+    "who": "A",
   },
   "location": {
     "column": 1,
@@ -1891,63 +1567,6 @@ exports[`M5 TODAY: root stack during child motion, wrong tag=false 1`] = `
 }
 `;
 
-exports[`M5 TODAY: wait mixes old stack and new locals across proxy replacement 1`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 21,
-      "name": "B",
-    },
-  ],
-  "locals": {
-    "origin": "stop 2 ref 211",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Debugging started for <program>. Current state: paused",
-  "reason": "breakpoint",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`M5 TODAY: wait mixes old stack and new locals across proxy replacement 2`] = `false`;
-
-exports[`M5 TODAY: wait mixes old stack and new locals across proxy replacement 3`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "lastStop": {
-    "reason": "breakpoint",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "locals": {
-    "origin": "stop 2 ref 211",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 11,
-  },
-  "message": "Paused (breakpoint) at app.mock:11",
-  "sessionId": "session-0",
-  "state": "paused",
-  "success": true,
-}
-`;
-
 exports[`M5 rejects a wrong tag and waits for the root stack during child motion 1`] = `
 {
   "frames": [
@@ -1970,135 +1589,15 @@ exports[`M5 rejects a wrong tag and waits for the root stack during child motion
 }
 `;
 
-exports[`TODAY: attach_to_process mixes A and B across a stack read 1`] = `
+exports[`M5 wait rebinds across proxy replacement 1`] = `
 {
   "frames": [
     {
       "file": "app.mock",
-      "line": 11,
-      "name": "A",
-    },
-  ],
-  "locals": {
-    "origin": "stop 2 ref 211",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 11,
-  },
-  "message": "Attached to process PID 4242",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`TODAY: get_stack_trace mixes A and B across a stack read 1`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 210,
       "line": 21,
       "name": "B",
     },
   ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
-  "success": true,
-  "threadId": 1,
-}
-`;
-
-exports[`TODAY: hot_reload mixes A and B across a stack read 1`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 21,
-      "name": "A",
-    },
-  ],
-  "locals": {
-    "origin": "stop 3 ref 311",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "reason": "breakpoint",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`TODAY: pause_execution mixes A and B across a stack read 1`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 21,
-      "name": "A",
-    },
-  ],
-  "locals": {
-    "origin": "stop 3 ref 311",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Paused",
-  "reason": "breakpoint",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`TODAY: restart_debugging mixes A and B across a stack read 1`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 21,
-      "name": "A",
-    },
-  ],
-  "locals": {
-    "origin": "stop 3 ref 311",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Restarted <program> in place (the adapter's hot restart). Current state: paused",
-  "reason": "breakpoint",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`TODAY: start_debugging mixes A and B across a stack read 1`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 11,
-      "name": "A",
-    },
-  ],
   "locals": {
     "origin": "stop 2 ref 211",
     "who": "B",
@@ -2106,7 +1605,7 @@ exports[`TODAY: start_debugging mixes A and B across a stack read 1`] = `
   "location": {
     "column": 1,
     "file": "app.mock",
-    "line": 11,
+    "line": 21,
   },
   "message": "Debugging started for <program>. Current state: paused",
   "reason": "breakpoint",
@@ -2115,88 +1614,41 @@ exports[`TODAY: start_debugging mixes A and B across a stack read 1`] = `
 }
 `;
 
-exports[`TODAY: step_into mixes A and B across a stack read 1`] = `
+exports[`M5 wait rebinds across proxy replacement 2`] = `false`;
+
+exports[`attach_to_process rebinds after movement across a stack read 1`] = `
 {
   "frames": [
     {
       "file": "app.mock",
-      "line": 21,
-      "name": "A",
+      "line": 22,
+      "name": "B",
     },
   ],
   "locals": {
-    "origin": "stop 3 ref 311",
+    "origin": "stop 2 ref 221",
     "who": "B",
   },
   "location": {
     "column": 1,
     "file": "app.mock",
-    "line": 21,
+    "line": 22,
   },
-  "message": "Stepped into; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
-  "reason": "breakpoint",
+  "message": "Attached to process PID 4242",
   "state": "paused",
   "success": true,
 }
 `;
 
-exports[`TODAY: step_out mixes A and B across a stack read 1`] = `
+exports[`get_stack_trace rebinds after movement across a stack read 1`] = `
 {
   "frames": [
     {
+      "column": 1,
       "file": "app.mock",
-      "line": 21,
-      "name": "A",
-    },
-  ],
-  "locals": {
-    "origin": "stop 3 ref 311",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Stepped out; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
-  "reason": "breakpoint",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`TODAY: step_over mixes A and B across a stack read 1`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 21,
-      "name": "A",
-    },
-  ],
-  "locals": {
-    "origin": "stop 3 ref 311",
-    "who": "B",
-  },
-  "location": {
-    "column": 1,
-    "file": "app.mock",
-    "line": 21,
-  },
-  "message": "Stepped over; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
-  "reason": "breakpoint",
-  "state": "paused",
-  "success": true,
-}
-`;
-
-exports[`TODAY: wait_for_stop mixes A and B across a stack read 1`] = `
-{
-  "frames": [
-    {
-      "file": "app.mock",
-      "line": 11,
-      "name": "A",
+      "id": 220,
+      "line": 22,
+      "name": "B",
     },
   ],
   "lastStop": {
@@ -2204,17 +1656,31 @@ exports[`TODAY: wait_for_stop mixes A and B across a stack read 1`] = `
     "threadId": 2,
     "timestamp": 0,
   },
+  "reason": "breakpoint",
+  "success": true,
+  "threadId": 2,
+}
+`;
+
+exports[`hot_reload rebinds after movement across a stack read 1`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 32,
+      "name": "B",
+    },
+  ],
   "locals": {
-    "origin": "stop 2 ref 211",
+    "origin": "stop 3 ref 321",
     "who": "B",
   },
   "location": {
     "column": 1,
     "file": "app.mock",
-    "line": 11,
+    "line": 32,
   },
-  "message": "Paused (breakpoint) at app.mock:11",
-  "sessionId": "session-0",
+  "reason": "breakpoint",
   "state": "paused",
   "success": true,
 }
@@ -2251,6 +1717,56 @@ exports[`ordinary entry, breakpoint, two threads, step diff and end 7`] = `"{"su
 exports[`ordinary entry, breakpoint, two threads, step diff and end 8`] = `"{"success":true,"state":"stopped","message":"The program ran to completion (exit code 0).","sessionId":"session-0","exitCode":0}"`;
 
 exports[`ordinary restart 1`] = `"{"success":true,"state":"paused","message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","data":{"message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","hotRestart":true,"breakpointsReapplied":0,"reason":"breakpoint","location":{"file":"app.mock","line":21,"column":1}},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":21}],"locals":{"who":"A","origin":"stop 2 ref 211"}},"location":{"file":"app.mock","line":21,"column":1}}"`;
+
+exports[`pause_execution rebinds after movement across a stack read 1`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 32,
+      "name": "B",
+    },
+  ],
+  "locals": {
+    "origin": "stop 3 ref 321",
+    "who": "B",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 32,
+  },
+  "message": "Paused",
+  "reason": "breakpoint",
+  "state": "paused",
+  "success": true,
+}
+`;
+
+exports[`restart_debugging rebinds after movement across a stack read 1`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 32,
+      "name": "B",
+    },
+  ],
+  "locals": {
+    "origin": "stop 3 ref 321",
+    "who": "B",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 32,
+  },
+  "message": "Restarted <program> in place (the adapter's hot restart). Current state: paused",
+  "reason": "breakpoint",
+  "state": "paused",
+  "success": true,
+}
+`;
 
 exports[`same-write root event order, replay slot and state for 'stop, continue, output' 1`] = `
 {
@@ -2395,5 +1911,135 @@ exports[`same-write root event order, replay slot and state for 'two stops' 2`] 
   "reason": "step",
   "success": true,
   "threadId": 1,
+}
+`;
+
+exports[`start_debugging rebinds after movement across a stack read 1`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 22,
+      "name": "B",
+    },
+  ],
+  "locals": {
+    "origin": "stop 2 ref 221",
+    "who": "B",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 22,
+  },
+  "message": "Debugging started for <program>. Current state: paused",
+  "reason": "breakpoint",
+  "state": "paused",
+  "success": true,
+}
+`;
+
+exports[`step_into rebinds after movement across a stack read 1`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 32,
+      "name": "B",
+    },
+  ],
+  "locals": {
+    "origin": "stop 3 ref 321",
+    "who": "B",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 32,
+  },
+  "message": "Stepped into; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
+  "reason": "breakpoint",
+  "state": "paused",
+  "success": true,
+}
+`;
+
+exports[`step_out rebinds after movement across a stack read 1`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 32,
+      "name": "B",
+    },
+  ],
+  "locals": {
+    "origin": "stop 3 ref 321",
+    "who": "B",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 32,
+  },
+  "message": "Stepped out; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
+  "reason": "breakpoint",
+  "state": "paused",
+  "success": true,
+}
+`;
+
+exports[`step_over rebinds after movement across a stack read 1`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 32,
+      "name": "B",
+    },
+  ],
+  "locals": {
+    "origin": "stop 3 ref 321",
+    "who": "B",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 32,
+  },
+  "message": "Stepped over; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
+  "reason": "breakpoint",
+  "state": "paused",
+  "success": true,
+}
+`;
+
+exports[`wait_for_stop rebinds after movement across a stack read 1`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 22,
+      "name": "B",
+    },
+  ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 2,
+    "timestamp": 0,
+  },
+  "locals": {
+    "origin": "stop 2 ref 221",
+    "who": "B",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 22,
+  },
+  "message": "Paused (breakpoint) at app.mock:22",
+  "sessionId": "session-0",
+  "state": "paused",
+  "success": true,
 }
 `;
