@@ -1395,6 +1395,38 @@ async function lossRow() {
   return JSON.parse(await s.call('list_debug_sessions')).sessions[0];
 }
 
+it('a read after silent socket destruction reports loss before close', async () => {
+  await s.open();
+  await s.launch();
+  const socket = clientSocket(s.client);
+  const closed = once(socket, 'close');
+  const onClose = vi.fn();
+  socket.once('close', onClose);
+  const read = vi.spyOn(s.client, 'sendRequest');
+  socket.destroy();
+  const answer = await s.call('get_stack_trace');
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  await closed;
+  expect(read.mock.calls[0][0]).toBe('stackTrace');
+  expect(read).toHaveBeenCalledBefore(onClose);
+  expect(answer).toMatch(/adapter connection closed unexpectedly/i);
+});
+
+it('detach succeeds without a loss note when the adapter drops disconnect', async () => {
+  await s.open();
+  await attach();
+  const sent = s.dap.hold('disconnect');
+  const answer = s.call('detach_from_process');
+  expect((await sent).arguments.terminateDebuggee).toBe(false);
+  await s.dap.close();
+  expect(JSON.parse(await answer)).toMatchObject({
+    success: true, message: expect.stringContaining('did not confirm the release')
+  });
+  const row = await lossRow();
+  expect(row.state).toBe('stopped');
+  expect(row.endNote).toBeUndefined();
+});
+
 it.each([false, true])('loss PROBE4 immediate read on reset, child flush=%s', async flush => {
   await s.open();
   await s.launch();
@@ -1550,6 +1582,30 @@ it.each(['worker', 'adapter'])('loss on %s exit zero with a pending request is a
   else s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, code: 0 });
   expect(await answer).toMatch(/code=0/);
   expect(s.manager.getSession(s.id)?.state).toBe('error');
+});
+
+it('a program target closing behind bridge-held terminated ends normally', async () => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true });
+  await s.launch();
+  const { manager, child, target } = await s.target();
+  const bridge = gate();
+  Object.assign(manager, { cdpBridge: {}, bridgeAttachSettled: bridge.wait });
+  try {
+    const received = once(target, 'terminated');
+    child.send(event('terminated', {}));
+    await received;
+    const closed = once(target, 'close');
+    clientSocket(target).destroy();
+    await closed;
+    // Drain IPC while the program target alone knows about terminated.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(s.manager.getSession(s.id)?.state).toBe('paused');
+  } finally {
+    bridge.release();
+  }
+  await vi.waitFor(() => expect(s.manager.getSession(s.id)?.state).toBe('stopped'));
+  expect((await lossRow()).endNote).toBeUndefined();
 });
 
 it.each(['reset', 'terminated'])('program target loss during a routed stack read: %s', async mode => {

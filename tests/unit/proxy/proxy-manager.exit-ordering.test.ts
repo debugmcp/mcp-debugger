@@ -220,6 +220,32 @@ describe('ProxyManager while the worker exit is held for the IPC drain (issue #7
     expect(proxyManager.loss?.note).toMatch(/IPC disconnected.*SIGKILL/);
   });
 
+  it('stop reaps a live worker after IPC disconnect even when terminate cannot be sent', async () => {
+    await proxyManager.start(config);
+    child.connected = false;
+    child.emit('disconnect');
+    child.send.mockImplementation(() => { throw new Error('write EPIPE'); });
+    vi.useFakeTimers();
+    try {
+      const stopping = proxyManager.stop();
+      await vi.advanceTimersByTimeAsync(25_000);
+      await stopping;
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a new request after IPC loss without writing to the worker', async () => {
+    await proxyManager.start(config);
+    child.connected = false;
+    child.emit('disconnect');
+    child.send.mockClear().mockImplementation(() => { throw new Error('unexpected send'); });
+    await expect(proxyManager.sendDapRequest('threads')).rejects.toThrow(/IPC disconnected/);
+    expect(child.send).not.toHaveBeenCalled();
+    child.emit('exit', 1, null);
+  });
+
   it('stop() during the hold resolves on the delivered exit, not before it', async () => {
     await proxyManager.start(config);
     child.emit('exit', 0, null);

@@ -265,6 +265,15 @@ describe('ChildConnections: adopting a reported child', () => {
     expect(onEmpty).toHaveBeenCalledTimes(1);
   });
 
+  it('a child that reports exited alone has an expected socket close', async () => {
+    await adopted();
+    childClient.emit('exited', { exitCode: 0 });
+    childClient.emit('close');
+    expect(sentOf('status', m => m.status === 'dap_connection_closed')).toEqual([
+      expect.objectContaining({ sessionId: 'child-1', expected: true })
+    ]);
+  });
+
   it('a child connection that drops before terminated reports an unexpected close', async () => {
     await adopted();
 
