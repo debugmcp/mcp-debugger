@@ -421,6 +421,7 @@ export class ExecutionController {
       const errorMessage = getErrorMessage(error);
       this.ctx.logger.error(`[SM ${logTag} ${sessionId}] Error during step:`, error);
       if (!(error instanceof DapResponseError) && !isTerminalSessionState(session.state)) {
+        session.ending?.observe({ kind: 'error', message: errorMessage });
         this.ctx.updateState(
           session,
           SessionState.ERROR,
@@ -546,7 +547,8 @@ export class ExecutionController {
         const message = stopSeen
           ? endedDuringReadMessage
           : overrideMessage ?? ErrorMessages.stepSessionEnded(session.exitCode);
-        success(withOutputTailClause(message, extra.outputTail), undefined, extra);
+        const note = session.ending?.adapterExitNote();
+        success(withOutputTailClause(note ? `${message} ${note}` : message, extra.outputTail), undefined, extra);
       };
 
       /** Rule 2: has the session reached a terminal state by settle time? */
@@ -851,6 +853,7 @@ export class ExecutionController {
             error
           );
           if (!isTerminalSessionState(session.state)) {
+            session.ending?.observe({ kind: 'error', message: errorMessage });
             classifyStep(SessionState.ERROR);
           }
           settle({ success: false, error: errorMessage, state: session.state });
@@ -1396,16 +1399,16 @@ export class ExecutionController {
       // ends inside its hold (issues #701, #1033); it already joins the
       // adapter's reading of the end (issue #877). A program resumed past a
       // stop keeps the plain message: its breakpoints were not all missed.
-      const ranPast = target.lastStop ? undefined : buildRunToCompletionSummary(target);
+      const adapterNote = target.ending?.adapterExitNote();
+      const ranPast = target.lastStop || adapterNote ? undefined : buildRunToCompletionSummary(target);
       const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
       return {
         success: true,
         state,
         data: {
           sessionId: target.id,
-          message: explained(ranPast
-            ? ranPast.summary
-            : `${withOutputTailClause(`${describeProgramEnd(target.exitCode)}.`, outputTail)}${target.programEndExplanation?.note ? ` ${target.programEndExplanation.note}` : ''}`),
+          message: explained(adapterNote ?? ranPast?.summary
+            ?? `${withOutputTailClause(`${describeProgramEnd(target.exitCode)}.`, outputTail)}${target.programEndExplanation?.note ? ` ${target.programEndExplanation.note}` : ''}`),
           ...(typeof target.exitCode === 'number' ? { exitCode: target.exitCode } : {}),
           ...(outputTail ? { outputTail } : {}),
           ...(ranPast?.data ?? {}),

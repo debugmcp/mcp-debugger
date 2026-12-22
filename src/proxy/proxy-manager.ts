@@ -163,7 +163,16 @@ export type PreDetachResume = Omit<
   'type' | 'sessionId' | 'status' | 'data'
 >;
 
+interface RawExit {
+  kind: 'adapter-exit' | 'connection-closed' | 'worker-exit' | 'ipc-loss';
+  code: number | null;
+  signal?: string;
+  expected?: boolean;
+  interrupted: boolean;
+}
+
 export interface IProxyManager extends EventEmitter {
+  rawExit?: RawExit;
   /** Shared with this run's end record so a late exit can supply detail. */
   loss?: { note: string };
   start(config: ProxyConfig): Promise<void>;
@@ -377,6 +386,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   private activeLaunchBarrierRequestId: string | null = null;
   private proxyMessageCounter = 0;
   private exitEmitted = false;
+  rawExit?: RawExit;
   loss?: { note: string };
   private workerLoss?: { note: string };
   private connectionLoss?: { sessionId: string; record: { note: string } };
@@ -435,6 +445,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // (issue #729's drain) emit it a second time on a manager the session had
     // already discarded (issue #735).
     this.exitEmitted = false;
+    this.rawExit = undefined;
     this.loss = this.workerLoss = undefined;
     this.connectionLoss = undefined;
 
@@ -1657,6 +1668,22 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       }
     }
 
+    // Keep the original status for each addressed view before zero is
+    // normalized and before rejecting requests clears the pending bit.
+    if (message.type === 'status' &&
+        (message.status === 'adapter_exited' || message.status === 'dap_connection_closed')) {
+      const view = message.sessionId === this.sessionId ? this : this.childViews.get(message.sessionId);
+      const raw: RawExit = {
+        kind: message.status === 'adapter_exited' ? 'adapter-exit' : 'connection-closed',
+        code: message.code ?? null, signal: message.signal || undefined, expected: message.expected,
+        interrupted: this.pendingDapRequests.size > 0
+      };
+      if (view) view.rawExit = raw;
+      if (view === this && raw.kind === 'adapter-exit') {
+        for (const child of this.childViews.values()) child.rawExit = raw;
+      }
+    }
+
     // Reject before exit listeners start shutdown and cancel requests. Promise
     // consumers resume after the synchronous exit handlers publish the state.
     if (message.type === 'status' &&
@@ -2057,6 +2084,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
     const ipcLoss = ipcCause !== undefined;
     const interrupted = this.isInitialized && this.pendingDapRequests.size > 0 && code === 0;
+    this.rawExit = {
+      kind: ipcLoss ? 'ipc-loss' : 'worker-exit', code, signal: signal || undefined,
+      interrupted: this.isInitialized && this.pendingDapRequests.size > 0
+    };
+    for (const child of this.childViews.values()) child.rawExit = this.rawExit;
     const loss = ipcLoss
       ? { note: 'Proxy connection lost: ' + sanitizeStderr([ipcCause])[0] }
       : code || signal || interrupted ? { note: unexpectedExitReason(code, signal, true) } : undefined;

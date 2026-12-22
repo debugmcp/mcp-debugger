@@ -2245,14 +2245,20 @@ it.each(['clean', 'expected', 'ended'])('loss guard preserves %s ending', async 
   await s.launch();
   const session = s.manager.getSession(s.id)!;
   if (mode === 'ended') {
-    // Simulate a late callback after another end. The shadow's evidence row is future work.
-    vi.spyOn((s.manager as unknown as { stateShadow: { note(): void } }).stateShadow, 'note').mockImplementationOnce(() => {});
+    // Simulate a late callback after another end.
     Object.assign(session, { state: 'stopped', programEndExplanation: { note: 'Already ended' } });
   }
   s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id,
     expected: mode === 'expected', code: mode === 'clean' ? 0 : 17 });
   expect(session.state).toBe('stopped');
-  expect((await lossRow()).endNote).toBe(mode === 'ended' ? 'Already ended' : undefined);
+  const row = await lossRow();
+  if (mode === 'expected') {
+    // E4a with status 17. Adapter detail is not a loss or a program code.
+    expect(row.endNote).toBe("The debug adapter exited with 17. The program's own exit was not observed.");
+    expect(row.exitCode).toBeUndefined();
+  } else {
+    expect(row.endNote).toBe(mode === 'ended' ? 'Already ended' : undefined);
+  }
 });
 
 it.each(['end', 'close', 'restart', 'detach'])('no loss on ordinary %s', async mode => {

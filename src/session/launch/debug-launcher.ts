@@ -32,6 +32,7 @@ import { unanswered } from '../../proxy/dap-response-error.js';
 import { checkLaunchToolchain, resolveBackendVersion } from '../../utils/language-availability.js';
 import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary, StopSnapshot } from '../session-manager-core.js';
+import { EndingEvidence } from '../endings/evidence.js';
 import type { ManagedSession, ToolchainValidationState } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
 import { landingFields, type StopLanding } from '../inspection/stop-location.js';
@@ -501,6 +502,7 @@ export class DebugLauncher {
     this.ctx.stateShadow.noteReplacement(session, 'launch.replace', replacing);
 
     // Update to INITIALIZING state and set lifecycle to ACTIVE
+    const previousEnding = session.ending;
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'launch', event: 'start' });
 
     // Explicitly set lifecycle state to ACTIVE when starting debugging.
@@ -943,7 +945,13 @@ export class DebugLauncher {
           sessionLifecycle: SessionLifecycleState.CREATED,
         });
         this.ctx.stateShadow.lifecycle(session, SessionLifecycleState.CREATED, 'launch.refused');
+      } else if (session.state === SessionState.STOPPED && session.ending?.firstExit) {
+        session.ending.observe({ kind: 'start-failed', message: errorMessage });
+        this.ctx.stateShadow.note(session, { site: 'launch.failed', event: 'start-failed' });
       } else {
+        // Preparation can fail before this run installs its proxy handlers.
+        if (!session.ending || session.ending === previousEnding) session.ending = new EndingEvidence();
+        session.ending.observe({ kind: 'error', message: errorMessage });
         this.ctx.updateState(session, SessionState.ERROR, { site: 'launch.failed', event: 'start-failed' });
       }
 

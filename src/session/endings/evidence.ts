@@ -1,0 +1,141 @@
+type ExitReport = {
+  kind: 'exited';
+  code?: number;
+  // Absent until the worker carries provenance.
+  source?: 'adapter' | 'exit-file' | 'console-line' | 'adapter-process-status';
+  afterWrite?: boolean;
+};
+
+export type Disappearance = {
+  kind: 'connection-closed' | 'adapter-exit' | 'worker-exit' | 'ipc-loss';
+  code?: number | null;
+  signal?: string;
+  expected?: boolean;
+  interrupted?: boolean;
+};
+
+// Decisive observations are exited, terminated, disappearance, a refused
+// start, or error (including a parent-side step, launch or attach failure).
+type Decisive = ExitReport | Disappearance
+  | { kind: 'terminated'; detachMatched?: boolean }
+  | { kind: 'error' | 'start-refused'; message: string };
+
+export type Observation = Decisive | { kind: 'start-failed'; message: string } | { kind: 'motion-refused'; message: string };
+
+export interface Context {
+  start?: 'not-sent' | 'pending' | 'succeeded' | 'refused';
+  borrowed?: boolean;
+  interrupted?: boolean;
+  moving?: boolean;
+  teardown?: 'complete' | 'failed';
+}
+
+export type Act = (
+  | { kind: 'detach' | 'terminate-disconnect' | 'terminate';
+      outcome: 'answered' | 'refused' | 'not-sent' | 'synthetic' | 'socket' | 'tracker' | 'unknown' }
+  | { kind: 'kill'; outcome: 'accepted' | 'rejected' | 'threw' }
+) & { message?: string };
+
+function bounded<T extends Observation | Act>(fact: T): T {
+  if ('message' in fact && fact.message) return { ...fact, message: fact.message.slice(0, 200) };
+  if ('signal' in fact && fact.signal) return { ...fact, signal: fact.signal.slice(0, 200) };
+  return { ...fact };
+}
+
+// Canonical keys keep deduplication and projection independent of property order.
+function key(fact: Observation): string {
+  return JSON.stringify(fact, Object.keys(fact).sort());
+}
+
+export class EndingEvidence {
+  first?: Decisive;
+  context: Context = {};
+  firstExit?: ExitReport;
+  startFailure?: string;
+  readonly details: Observation[] = [];
+  readonly acts: Act[] = [];
+
+  adapterExitNote(): string | undefined {
+    const first = this.first;
+    if (first?.kind !== 'adapter-exit' || !first.expected || this.firstExit || typeof first.code !== 'number') {
+      return undefined;
+    }
+    return `The debug adapter exited with ${first.code}. The program's own exit was not observed.`;
+  }
+
+  recordAct(act: Act): void {
+    this.acts.push(Object.freeze(bounded(act)));
+  }
+
+  observe(observation: Observation, context: Context = {}): void {
+    const fact = Object.freeze(bounded(observation));
+    if (fact.kind === 'start-refused' || fact.kind === 'start-failed') this.startFailure ??= fact.message;
+    if (fact.kind === 'exited') this.firstExit ??= fact;
+    if (!this.first && fact.kind !== 'start-failed' && fact.kind !== 'motion-refused') {
+      this.first = fact;
+      this.context = Object.freeze({ ...context });
+    } else if (fact !== this.firstExit && this.details.length < 16 &&
+        !this.details.some(d => key(d) === key(fact))) {
+      this.details.push(fact);
+    }
+  }
+}
+
+type Evidence = Omit<EndingEvidence, 'observe' | 'recordAct' | 'adapterExitNote'>;
+
+// R2 rows 1–14. Only the decisive observation and its receipt context
+// participate. In particular a later exit cannot repair a loss.
+function phaseOf({ first, context }: Evidence) {
+  if (!first) {
+    if (context.teardown === 'failed') return 'failed';
+    if (context.teardown === 'complete') return 'ended';
+    return context.moving ? 'unknown' : undefined;
+  }
+  if (first.kind === 'exited') return 'ended';
+  if (context.start === 'pending' || context.start === 'not-sent') return 'failed';
+  switch (first.kind) {
+    case 'terminated': return 'ended';
+    case 'connection-closed': return first.expected ? 'ended' : 'failed';
+    case 'worker-exit':
+    case 'adapter-exit':
+      if (first.expected) return 'ended';
+      if (first.signal || (first.code === 0 && (context.interrupted || first.interrupted))) return 'failed';
+      return first.code === 0 || (first.kind === 'worker-exit' && first.code === null && first.expected === undefined)
+        ? 'ended' : 'failed';
+    default: return 'failed';
+  }
+}
+
+// Rows 15–24 preserve the attempt and its actual outcome, including
+// contradictory replies. Wording belongs to the answer projection.
+export function classifyEnding(evidence: Evidence) {
+  const { first, firstExit, context } = evidence;
+  const phase = phaseOf(evidence);
+  const details = [...evidence.details].sort((a, b) => {
+    const left = key(a), right = key(b);
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
+  const acts = evidence.acts;
+  const exit = phase === 'ended' ? firstExit : undefined;
+  const matched = first?.kind === 'terminated' && first.detachMatched && phase === 'ended';
+  const channel = matched ? 'terminated'
+    : acts.some(a => a.kind === 'detach' && a.outcome === 'answered') ? 'response' : undefined;
+  const fate = exit ? 'exited'
+    : channel && !firstExit ? 'released'
+    : phase === 'ended' && first?.kind === 'terminated' && !context.borrowed ? 'program-ended'
+    : 'unknown';
+  const diagnosticExit = phase === 'failed' ? firstExit?.code : undefined;
+  const late = diagnosticExit === undefined ? undefined
+    : first?.kind === 'ipc-loss' || first?.kind === 'worker-exit' ? 'received-after-loss'
+    : first?.kind === 'adapter-exit' || first?.kind === 'connection-closed' ? 'after-loss'
+    : 'after-failure';
+  return {
+    phase, fate, channel, first, context, cause: first?.kind, details, acts,
+    exitCode: exit?.code, source: firstExit?.source, afterWrite: firstExit?.afterWrite,
+    processEnded: exit ? true : undefined,
+    success: context.teardown === undefined ? undefined : context.teardown === 'complete',
+    startFailure: evidence.startFailure,
+    diagnosticExit, late,
+    laterCodes: details.flatMap(d => d.kind === 'exited' && d.code !== firstExit?.code ? [d.code] : [])
+  };
+}

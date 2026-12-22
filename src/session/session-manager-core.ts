@@ -25,7 +25,7 @@ import type {
 import { toInitialBreakpoint } from '@debugmcp/shared';
 import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS, privateStateNotice, privateStatePath } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
-import { StateShadow } from './machine/shadow.js';
+import { StateShadow, shadowMode } from './machine/shadow.js';
 import type { StateWrite, TestSetupWrite } from './machine/transition-table.js';
 import { isRedactionEnabled } from '../utils/redaction-mode.js';
 import { isSnapshotEnabled } from '../utils/snapshot-mode.js';
@@ -33,6 +33,8 @@ import { getVariableAccessMode, type VariableAccessMode } from '../utils/variabl
 import type { FrameSummary } from './inspection/frame-anchor-resolver.js';
 import { ValidationResultCache } from '../utils/language-availability.js';
 import { unexpectedExitReason } from '../proxy/exit-reason.js';
+import { EndingEvidence, classifyEnding } from './endings/evidence.js';
+
 import { SessionStore, ManagedSession, borrowsProgram } from './session-store.js';
 import type { UnhitBreakpointSummary } from './breakpoints/launch-warnings.js';
 import type { ListedSession, ChildReleaseCause, ToolchainValidationState } from './session-store.js';
@@ -467,6 +469,12 @@ export interface SessionManagerDependencies {
   sessionStoreFactory: ISessionStoreFactory;
   environment: IEnvironment;
   adapterRegistry: IAdapterRegistry;
+}
+
+declare module './session-store.js' {
+  interface ManagedSession {
+    ending?: EndingEvidence;
+  }
 }
 
 /**
@@ -1542,15 +1550,15 @@ export abstract class SessionManagerCore extends EventEmitter {
     // The run's logpoint checkers end before the close answers (issue #1334).
     await this.logMessageCheckers.closeSession(sessionId);
 
-    this._updateSessionState(session, SessionState.STOPPED, { site: 'closeSingleSession', event: 'close' });
+    if (session.state === SessionState.ERROR) {
+      this.stateShadow.note(session, { site: 'closeSingleSession', event: 'close' });
+    } else {
+      this._updateSessionState(session, SessionState.STOPPED, { site: 'closeSingleSession', event: 'close' });
+      this.sessionStore.update(sessionId, { sessionLifecycle: SessionLifecycleState.TERMINATED });
+      this.stateShadow.lifecycle(session, SessionLifecycleState.TERMINATED, 'closeSingleSession');
+    }
 
-    // Also update session lifecycle to TERMINATED
-    this.sessionStore.update(sessionId, {
-      sessionLifecycle: SessionLifecycleState.TERMINATED
-    });
-    this.stateShadow.lifecycle(session, SessionLifecycleState.TERMINATED, 'closeSingleSession');
-
-    this.logger.info(`Session ${sessionId} marked as STOPPED/TERMINATED.`);
+    this.logger.info(`Removing session ${sessionId} in state ${session.state}.`);
     this.sessionStore.remove(sessionId);
     this.lastActivityAt.delete(sessionId);
     this.idleHolds.delete(sessionId);
@@ -2170,6 +2178,18 @@ export abstract class SessionManagerCore extends EventEmitter {
   ): void {
     const sessionId = session.id;
     const generation = beginProxyGeneration(session);
+    // Children share the run object, but each connection has its own ending.
+    const ending = new EndingEvidence();
+    session.ending = ending;
+    const context = { borrowed: borrowsProgram(session) };
+    const endingState = (result = classifyEnding(ending)) => {
+      if (result.phase === 'ended') return SessionState.STOPPED;
+      if (result.phase === 'failed') return SessionState.ERROR;
+      const message = `[SessionManager ${sessionId}] Terminal event classified as nonterminal phase ${result.phase}`;
+      if (shadowMode() === 'strict') throw new Error(message);
+      this.logger.error(message);
+      return SessionState.ERROR;
+    };
     const handlers = new Map<string, (...args: any[]) => void>(); // eslint-disable-line @typescript-eslint/no-explicit-any -- Event handlers require flexible argument signatures to support various event types
 
     // Reset first-stop tracking for this launch — a session may be re-launched.
@@ -2857,6 +2877,8 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Named function for terminated event
     const handleTerminated = () => {
+      ending.observe({ kind: 'terminated' }, context);
+      const state = endingState();
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleTerminated: session=${sessionId} currentState=${session.state}`);
@@ -2872,7 +2894,11 @@ export abstract class SessionManagerCore extends EventEmitter {
 
       this.noteUnboundFunctionBreakpoints(session, outputBuffer);
       this.recordProgramEndExplanation(session, outputBuffer);
-      this._updateSessionState(session, SessionState.STOPPED, { site: 'handleTerminated', event: 'terminated' });
+      if (isTerminalSessionState(session.state)) {
+        this.stateShadow.note(session, { site: 'handleTerminated', event: 'terminated' });
+      } else {
+        this._updateSessionState(session, state, { site: 'handleTerminated', event: 'terminated' });
+      }
 
       // Clean up listeners since proxy is gone
       this.cleanupProxyEventHandlers(session, proxyManager);
@@ -2892,18 +2918,28 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Named function for exited event
     const handleExited = (exitCode?: number) => {
+      ending.observe({ kind: 'exited', code: exitCode }, context);
+      const result = classifyEnding(ending);
+      const state = endingState(result);
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleExited: session=${sessionId} currentState=${session.state} exitCode=${exitCode}`);
       this.logger.info(`[ProxyManager ${sessionId}] Exited event (exitCode=${exitCode})`);
-      // Record the debuggee exit code so a crash (non-zero) is
-      // distinguishable from a clean exit after the fact (issue #220)
-      if (typeof exitCode === 'number') {
-        session.exitCode = exitCode;
+      if (result.exitCode !== undefined) {
+        session.exitCode = result.exitCode;
       }
       this.noteUnboundFunctionBreakpoints(session, outputBuffer);
       this.recordProgramEndExplanation(session, outputBuffer);
-      this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExited', event: 'exited' });
+      if (result.diagnosticExit !== undefined) {
+        const previous = session.programEndExplanation;
+        const diagnostic = `Exit code ${result.diagnosticExit} was reported after the failure.`;
+        session.programEndExplanation = { ...previous, note: [previous?.note, diagnostic].filter(Boolean).join(' ') };
+      }
+      if (isTerminalSessionState(session.state)) {
+        this.stateShadow.note(session, { site: 'handleExited', event: 'exited' });
+      } else {
+        this._updateSessionState(session, state, { site: 'handleExited', event: 'exited' });
+      }
 
       // Clean up listeners since proxy is gone
       this.cleanupProxyEventHandlers(session, proxyManager);
@@ -3156,6 +3192,8 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Named function for error event
     const handleError = (error: Error) => {
+      ending.observe({ kind: 'error', message: error.message }, context);
+      const state = endingState();
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] 'error' event handler called for session ${sessionId}`);
@@ -3168,7 +3206,11 @@ export abstract class SessionManagerCore extends EventEmitter {
       session.lastProxyError = stderrLine && !quotesAdapterStderrLine(error.message, stderrLine)
         ? `${error.message}; adapter stderr: "${stderrLine}"`
         : error.message;
-      this._updateSessionState(session, SessionState.ERROR, { site: 'handleError', event: 'error' });
+      if (isTerminalSessionState(session.state)) {
+        this.stateShadow.note(session, { site: 'handleError', event: 'error' });
+      } else {
+        this._updateSessionState(session, state, { site: 'handleError', event: 'error' });
+      }
       this.recordProxyFailure(session, error);
 
       // Clean up listeners since proxy is in error state
@@ -3192,44 +3234,30 @@ export abstract class SessionManagerCore extends EventEmitter {
       // The adapter's own last word, when the worker sent one (issue #897).
       const stderrLine = lastAdapterStderrLine(proxyManager.getAdapterStderrTail?.());
       session.lastProxyExit = { code, signal, expected, ...(stderrLine ? { stderrLine } : {}) };
+      const raw = proxyManager.rawExit ?? { kind: 'worker-exit', code, signal, expected };
+      ending.observe(raw, { ...context, interrupted: proxyManager.rawExit?.interrupted });
       const stateBeforeExit = session.state;
       // Publish the cause before state listeners (including wait_for_stop) wake.
-      if (!isTerminalSessionState(stateBeforeExit) &&
-          ((expected === false && code !== 0) || (expected === undefined && (code || signal)))) {
-        session.programEndExplanation = proxyManager.loss ?? { note: unexpectedExitReason(code, signal, expected === undefined) };
-      }
+      const state = endingState();
       const exitFacts = { exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
-      if (!isTerminalSessionState(session.state)) {
-        if (expected === true) {
-          // Orderly debuggee termination (issue #258): the worker saw a
-          // terminated/exited DAP event or was already shutting down. A
-          // non-zero code here is the debuggee's own exit status (rdbg -c
-          // propagates it) — a normal debugging outcome, not an error.
-          if (typeof code === 'number' && session.exitCode === undefined) {
-            session.exitCode = code;
-          }
-          this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExit.expected', event: 'worker-exit', facts: exitFacts });
-        } else if (expected === false) {
-          // The adapter died or dropped the socket with no preceding
-          // terminal DAP event. Only a clean code 0 counts as normal.
-          this._updateSessionState(
-            session,
-            code === 0 ? SessionState.STOPPED : SessionState.ERROR,
-            { site: 'handleExit.unexpected', event: 'worker-exit', facts: exitFacts }
-          );
-        } else {
-          // Legacy path (real proxy-process exit): clean exit is code 0 or
-          // null with no signal; anything else is an infrastructure error.
-          if (code === 0 || (code === null && !signal)) {
-            this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExit.clean', event: 'worker-exit', facts: exitFacts });
-          } else {
-            this._updateSessionState(session, SessionState.ERROR, { site: 'handleExit.crashed', event: 'worker-exit', facts: exitFacts });
-          }
-        }
+      if (isTerminalSessionState(stateBeforeExit)) {
+        this.stateShadow.note(session, {
+          site: 'handleExit.ended',
+          event: raw.kind === 'adapter-exit' ? 'adapter-exit' : raw.kind === 'connection-closed' ? 'connection-closed' : 'worker-exit',
+          facts: exitFacts
+        });
       } else {
-        // Already ended or failed: no state is written, and the exit is
-        // evidence for the ending the table records.
-        this.stateShadow.note(session, { site: 'handleExit.ended', event: 'worker-exit', facts: exitFacts });
+        if (state === SessionState.ERROR) {
+          session.programEndExplanation = proxyManager.loss ?? { note: unexpectedExitReason(code, signal, expected === undefined) };
+        } else {
+          const note = ending.adapterExitNote();
+          if (note) session.programEndExplanation = { note };
+        }
+        this._updateSessionState(session, state, {
+          site: 'handleExit',
+          event: raw.kind === 'adapter-exit' ? 'adapter-exit' : raw.kind === 'connection-closed' ? 'connection-closed' : 'worker-exit',
+          facts: exitFacts
+        });
       }
 
       if (stateBeforeExit !== SessionState.ERROR && session.state === SessionState.ERROR) {

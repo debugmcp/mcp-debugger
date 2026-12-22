@@ -80,6 +80,8 @@ export const SESSION_EVENTS = [
   'continued',
   'terminated',
   'exited',
+  'connection-closed',
+  'adapter-exit',
   'worker-exit',
   'error',
   'adopt',
@@ -144,7 +146,10 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { id: 'start-refused', event: 'start-refused', kind: 'request', from: ['starting'], to: 'created', note: 'an incompatible toolchain: back to created, also on a replacement attempt' },
   { id: 'start-failed', event: 'start-failed', kind: 'observation', from: LIVE, to: 'failed', note: 'a launch or attach failing, also after it projected running' },
   { id: 'start-failed-again', event: 'start-failed', kind: 'observation', from: ['failed'], to: 'same', note: 'a launch or attach fails after the session already failed: its catch writes ERROR over ERROR' },
-  { id: 'start-failed-ended', event: 'start-failed', kind: 'observation', from: ['ended'], to: 'failed', legacy: 'endings', note: 'the launch catch rewrites an ending the program reached during the launch' },
+  // Until PR 2 latches start status at decode, only an observed program
+  // exit protects an ended launch against the handshake failure rewrite.
+  { id: 'start-failed-ended', event: 'start-failed', kind: 'observation', from: ['ended'], to: 'failed', legacy: 'endings' },
+  { id: 'start-failed-evidence', event: 'start-failed', kind: 'observation', from: ['ended'], to: 'same' },
   { id: 'adapter-configured', event: 'adapter-configured', kind: 'observation', from: ['starting'], to: 'running', guard: 'entry-stop-off', note: 'the site writes nothing when stopOnEntry is set or the session is paused' },
   { id: 'adapter-configured-running', event: 'adapter-configured', kind: 'observation', from: ['running'], to: 'same' },
   { id: 'attach-verified', event: 'attach-verified', kind: 'request', from: ['starting', 'running'], to: 'running', note: 'the site writes nothing when the session is paused at a stop' },
@@ -168,18 +173,22 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { id: 'continued-stale', event: 'continued', kind: 'observation', from: ['paused'], to: 'same', note: 'stale: recorded, no change' },
   { id: 'terminated', event: 'terminated', kind: 'observation', from: LIVE, to: 'ended' },
   { id: 'exited', event: 'exited', kind: 'observation', from: LIVE, to: 'ended' },
+  { id: 'connection-closed', event: 'connection-closed', kind: 'observation', from: LIVE, to: 'ended', guard: 'clean-exit', otherwise: 'failed' },
+  { id: 'adapter-exit', event: 'adapter-exit', kind: 'observation', from: LIVE, to: 'ended', guard: 'clean-exit', otherwise: 'failed' },
   { id: 'worker-exit', event: 'worker-exit', kind: 'observation', from: LIVE, to: 'ended', guard: 'clean-exit', otherwise: 'failed' },
   { id: 'error', event: 'error', kind: 'observation', from: LIVE, to: 'failed' },
-  { id: 'terminated-evidence', event: 'terminated', kind: 'observation', from: ['ended', 'failed'], to: 'same', future: 'endings', note: 'evidence for the one ending' },
-  { id: 'exited-evidence', event: 'exited', kind: 'observation', from: ['ended', 'failed'], to: 'same', future: 'endings', note: 'evidence for the one ending' },
-  { id: 'worker-exit-evidence', event: 'worker-exit', kind: 'observation', from: ['ended', 'failed'], to: 'same', future: 'endings', note: 'evidence for the one ending' },
-  { id: 'error-evidence', event: 'error', kind: 'observation', from: ['ended', 'failed'], to: 'same', future: 'endings', note: 'evidence for the one ending' },
+  { id: 'terminated-evidence', event: 'terminated', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
+  { id: 'exited-evidence', event: 'exited', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
+  { id: 'connection-closed-evidence', event: 'connection-closed', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
+  { id: 'adapter-exit-evidence', event: 'adapter-exit', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
+  { id: 'worker-exit-evidence', event: 'worker-exit', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
+  { id: 'error-evidence', event: 'error', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
   { id: 'adopt', event: 'adopt', kind: 'request', from: ['created'], to: 'running', note: 'a child session' },
   { id: 'release', event: 'release', kind: 'request', from: ['running', 'unknown', 'paused'], to: 'ended', note: 'a plain detach, or the detach cascade; the row is kept' },
+  { id: 'release-failed', event: 'release', kind: 'request', from: ['failed'], to: 'same' },
   { id: 'release-ended', event: 'release', kind: 'request', from: ['ended'], to: 'same', note: 'the adapter answered the release with terminated, which ended the session first' },
   { id: 'close', event: 'close', kind: 'request', from: ['created', ...LIVE, 'ended'], to: 'ended', note: 'then removed' },
-  { id: 'close-failed', event: 'close', kind: 'request', from: ['failed'], to: 'ended', legacy: 'endings', note: 'the close writes stopped over a failure before removing the row' },
-  { id: 'close-failed-kept', event: 'close', kind: 'request', from: ['failed'], to: 'same', future: 'endings', note: 'a failure stays a failure until the row is removed' },
+  { id: 'close-failed-kept', event: 'close', kind: 'request', from: ['failed'], to: 'same', note: 'a failure stays a failure until the row is removed' },
   { id: 'stale', event: 'stale', kind: 'observation', from: PHASES, to: 'same', future: 'stop-record', note: 'an older run, a closed connection or an older sequence number: kept, reported' }
 ];
 
@@ -396,12 +405,6 @@ export function evaluateVirtual(from: Phase, event: SessionEvent, context: Guard
  *   and one that throws after (reading the answer) is `answer-failed`, which
  *   has no row.
  *
- * `worker-exit` is a name of the channel, not of the process: the proxy
- * reports a worker's exit, a closed adapter connection and the synthetic
- * exit `ProxyManager.stop()` fans out to child views the same way, and the
- * sites cannot tell them apart until the endings stage records each as its
- * own observation.
- *
  * Sites marked (note) make no gate call: today's code writes nothing there,
  * or (the refused step with no stop recorded) assigns the state directly.
  */
@@ -438,11 +441,8 @@ export const EVENT_OF_SITE = {
   'handleExited': ['exited'],
   'handleAdapterConfigured': ['adapter-configured'],
   'handleError': ['error'],
-  'handleExit.expected': ['worker-exit'],
-  'handleExit.unexpected': ['worker-exit'],
-  'handleExit.clean': ['worker-exit'],
-  'handleExit.crashed': ['worker-exit'],
-  'handleExit.ended': ['worker-exit'] // (note) after the ending: evidence the endings stage collects
+  'handleExit': ['connection-closed', 'adapter-exit', 'worker-exit'],
+  'handleExit.ended': ['connection-closed', 'adapter-exit', 'worker-exit']
 } as const satisfies Record<string, readonly SessionEvent[]>;
 
 export type GateSite = keyof typeof EVENT_OF_SITE;
