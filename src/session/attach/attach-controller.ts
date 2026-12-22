@@ -618,7 +618,8 @@ export class AttachController {
         const response = await proxyManager.sendDapRequest<DebugProtocol.StackTraceResponse>(
           'stackTrace',
           { threadId, startFrame: 0, levels: 32 },
-          { timeoutMs: unwindTimeoutMs }
+          // A refused unwind skips the thread; it must not drop the anchor.
+          { timeoutMs: unwindTimeoutMs, probe: true }
         );
         return response?.body?.stackFrames ?? [];
       },
