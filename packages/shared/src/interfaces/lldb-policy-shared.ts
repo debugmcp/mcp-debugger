@@ -11,6 +11,7 @@ import type {
   AdapterSpawnPayload,
   AdapterSpecificState,
   CommandHandling,
+  EngineExpressionRequest,
   GeneratedFileCandidate,
   GeneratedFileContext,
   LocalVariableExtraction,
@@ -25,10 +26,15 @@ import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import {
   CODELLDB_LOGPOINT_PORT_VERSION,
+  checkCodeLldbEvaluate,
+  checkCodeLldbPreparedExpression,
   evaluateCodeLldbCondition,
   evaluateCodeLldbLogpoint,
-  resolveCodeLldbExpressionMode
+  resolveCodeLldbEvaluateDispatch,
+  resolveCodeLldbExpressionMode,
+  type CodeLldbEvaluateFailure
 } from '../utils/codelldb-logpoint.js';
+import { cobolLogMessageFields } from '../utils/cobol-logpoint.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
 
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */
@@ -779,7 +785,7 @@ export function codelldbVersionUncheckedNote(resolvedVersion: string | null | un
 
 /**
  * Prefix stamped on `Breakpoint.message` / `FunctionBreakpoint.message` by the
- * DAP-write funnel (`BreakpointWireFunnel`) when a breakpoint is withheld from
+ * DAP-write funnel (`EngineWireFunnel`) when a breakpoint is withheld from
  * CodeLLDB 1.12.3 rather than sent over the wire (issue #1358).
  */
 export const WITHHELD_BREAKPOINT_PREFIX = 'Withheld (not sent to ';
@@ -913,7 +919,7 @@ export function validateLldbCondition(
 
 /**
  * `AdapterPolicy.logpoints.withholdFromWire` shared by Rust and C/C++ (issue
- * #1358). Evaluated at the single DAP-write funnel (`BreakpointWireFunnel`)
+ * #1358). Evaluated at the single DAP-write funnel (`EngineWireFunnel`)
  * once the run's real engine version and transformed launch/attach config are
  * known (`gate.runConfig ?? {}` is always concrete, so `defaultType` is never
  * `'unknown'`). Returns the stored withholding explanation iff sending `bp`
@@ -950,4 +956,164 @@ export function withholdLldbBreakpointFromWire(
     }
   }
   return undefined;
+}
+
+/**
+ * Prefix of the reason an `evaluate` or `dataBreakpointInfo` request carries
+ * when the engine-wire funnel (`EngineWireFunnel`) refuses to write it to
+ * CodeLLDB 1.12.3 (issue #1487); the breakpoint counterpart is
+ * `WITHHELD_BREAKPOINT_PREFIX`.
+ */
+export const REFUSED_EXPRESSION_PREFIX = 'Refused (not sent to ';
+
+/** Whether an error text is the engine-wire funnel's refusal of an expression. */
+export function isRefusedExpressionMessage(message: string | undefined): boolean {
+  return typeof message === 'string' && message.startsWith(REFUSED_EXPRESSION_PREFIX);
+}
+
+/** The caller-facing text of a refused expression request. */
+export function formatLldbRefusedExpressionReason(reason: string): string {
+  return (
+    `${REFUSED_EXPRESSION_PREFIX}CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}): ${reason} ` +
+    'Nothing was sent to the debugger; the session is unchanged.'
+  );
+}
+
+/**
+ * `AdapterPolicy.logpoints.withholdExpressionFromWire` shared by Rust, C/C++ and COBOL
+ * (issue #1487), evaluated at the engine-wire funnel once the run's engine
+ * version and transformed start configuration are known. Refuses exactly what
+ * CodeLLDB 1.12.3's preparer aborts on in that request's dispatch path, and
+ * stands down for any other engine version.
+ *
+ * COBOL: the shim answers a COBOL data reference itself and forwards every
+ * other `evaluate` to CodeLLDB with its expression and context unchanged
+ * (`router.ts` `onEvaluate`); no text in the abort set tokenizes as a COBOL
+ * reference (`.` and `[` are not COBOL tokens), so the engine's decision is the
+ * shim's decision. `dataBreakpointInfo` is forwarded unless it names COBOL data.
+ */
+export function withholdLldbExpressionFromWire(
+  request: EngineExpressionRequest,
+  gate: LogpointGateContext,
+  options: Pick<LldbPolicyGuardOptions, 'allowsExpressionsOverride'>
+): string | undefined {
+  if (gate.backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
+    return undefined;
+  }
+  const runConfig = gate.runConfig ?? {};
+  const defaultType = resolveCodeLldbExpressionMode(runConfig, options.allowsExpressionsOverride);
+  // `resolveCodeLldbExpressionMode` only answers 'unknown' for an undefined config.
+  const mode = defaultType === 'unknown' ? 'simple' : defaultType;
+  const dispatch = resolveCodeLldbEvaluateDispatch(runConfig);
+  let failure: CodeLldbEvaluateFailure | undefined;
+  let label: string;
+  if (request.command === 'evaluate') {
+    const expression = request.args.expression;
+    if (typeof expression !== 'string') {
+      return undefined;
+    }
+    failure = checkCodeLldbEvaluate({ expression, context: request.args.context }, mode, dispatch);
+    label = 'evaluate';
+  } else {
+    // `handle_data_breakpoint_info` (`debug_session.rs:1040-1127`): only a
+    // request with no variablesReference and no asAddress prepares its name.
+    const { name, variablesReference, asAddress } = request.args;
+    if (dispatch.noDebug || typeof name !== 'string' || variablesReference !== undefined && variablesReference !== null || asAddress === true) {
+      return undefined;
+    }
+    failure = checkCodeLldbPreparedExpression(name, mode);
+    label = 'dataBreakpointInfo';
+  }
+  return failure === undefined ? undefined : formatLldbRefusedExpressionReason(`${label} ${failure.reason}`);
+}
+
+/** The first COBOL logpoint field the shim would send to CodeLLDB 1.12.3 as an aborting `evaluate`. */
+function cobolLogpointAbort(
+  logMessage: string,
+  defaultType: 'simple' | 'native' | 'python'
+): CodeLldbEvaluateFailure | undefined {
+  // A field that is not COBOL data is sent to CodeLLDB as an `evaluate` in the
+  // `watch` context at the hit (`router.ts` `evaluateForLog`).
+  for (const field of cobolLogMessageFields(logMessage)) {
+    const failure = checkCodeLldbEvaluate({ expression: field, context: 'watch' }, defaultType);
+    if (failure !== undefined) {
+      return failure;
+    }
+  }
+  return undefined;
+}
+
+function cobolLogpointReason(failure: CodeLldbEvaluateFailure): string {
+  return (
+    `logMessage field ${failure.reason.replace(/^expression /, '')} ` +
+    'The COBOL shim evaluates such a field on CodeLLDB at every hit.'
+  ).replace(' when evaluated;', ' when the logpoint is hit;');
+}
+
+/**
+ * `CobolAdapterPolicy.logpoints.withholdFromWire` (issues #1358, #1487): the
+ * breakpoint's `condition` reaches CodeLLDB verbatim (trimmed) as in Rust and
+ * C/C++; its `logMessage` never does, but the shim sends each field that is not
+ * COBOL data to CodeLLDB as an `evaluate` at every hit, so a field in the
+ * evaluate abort set withholds the breakpoint.
+ */
+export function withholdCobolBreakpointFromWire(
+  bp: { readonly logMessage?: string; readonly condition?: string },
+  gate: LogpointGateContext
+): string | undefined {
+  const condition = withholdLldbBreakpointFromWire({ condition: bp.condition }, gate, {
+    supportsNativeExpressions: true,
+    allowsExpressionsOverride: true
+  });
+  if (condition !== undefined || bp.logMessage === undefined || gate.backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
+    return condition;
+  }
+  const mode = resolveCodeLldbExpressionMode(gate.runConfig ?? {}, true);
+  const failure = cobolLogpointAbort(bp.logMessage, mode === 'unknown' ? 'simple' : mode);
+  return failure === undefined ? undefined : formatLldbWithheldReason(cobolLogpointReason(failure));
+}
+
+/**
+ * `CobolAdapterPolicy.logpoints.validate` (issues #1358, #1487): the condition
+ * check of Rust and C/C++, plus the logMessage fields the shim sends to
+ * CodeLLDB. Before the run's `expressions` mode is known, only a field that
+ * aborts in every mode (a `,[N]` array length) is refused; a Simple-only one is
+ * accepted with the note that the launch will withhold it.
+ */
+export function validateCobolBreakpoint(
+  logMessage: string | undefined,
+  condition: string | undefined,
+  checker: LogMessageChecker | undefined,
+  gate: LogpointGateContext | undefined
+): LogMessageVerdict | undefined {
+  const options = { supportsNativeExpressions: true, allowsExpressionsOverride: true };
+  const conditionVerdict = condition !== undefined ? validateLldbCondition(condition, checker, gate, options) : undefined;
+  if (conditionVerdict?.status === 'refused' || logMessage === undefined) {
+    return conditionVerdict;
+  }
+  if (gate === undefined && checker !== undefined && checker.backendVersion === undefined) {
+    return conditionVerdict;
+  }
+  const backendVersion = gate?.backendVersion ?? checker?.backendVersion;
+  if (backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
+    // The condition check already carries the version note when there is a condition.
+    return conditionVerdict;
+  }
+  const runConfig = gate?.runConfig ?? checker?.runConfig ?? checker?.launchConfig;
+  const mode = resolveCodeLldbExpressionMode(runConfig, true);
+  if (mode !== 'unknown') {
+    const failure = cobolLogpointAbort(logMessage, mode);
+    return failure !== undefined ? { status: 'refused', reason: cobolLogpointReason(failure) } : conditionVerdict;
+  }
+  const everyMode = (['simple', 'native', 'python'] as const).map((m) => cobolLogpointAbort(logMessage, m));
+  if (everyMode.every((f) => f !== undefined)) {
+    return { status: 'refused', reason: cobolLogpointReason(everyMode[0]!) };
+  }
+  if (everyMode[0] !== undefined) {
+    return {
+      status: 'unchecked',
+      note: formatCppPrelaunchDeferredNote(cobolLogpointReason(everyMode[0]), 'logpoint')
+    };
+  }
+  return conditionVerdict;
 }

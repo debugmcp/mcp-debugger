@@ -7,7 +7,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { CppAdapterPolicy, DebugLanguage, JsDebugAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
+import { CppAdapterPolicy, DebugLanguage, JsDebugAdapterPolicy, SessionState, type AdapterPolicy } from '@debugmcp/shared';
+import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import { createMockDependencies } from './session-manager-test-utils.js';
 
 function makeManager(launchArgs: { stopOnEntry: boolean } = { stopOnEntry: true }) {
@@ -411,5 +412,37 @@ describe('SessionManager.evaluateExpression default-frame resolution', () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain('Unable to determine current frame');
     expect(result.error).toContain('stack machine jammed');
+  });
+
+  it('answers an expression the engine-wire funnel refused with its reason as written, and stays paused (issue #1487)', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createRunningSession(sessionManager, dependencies);
+    // The worker's answer for a request the funnel never wrote: a failed response carrying the refusal.
+    const refusal =
+      'Refused (not sent to CodeLLDB 1.12.3): evaluate expression "frame.4294967296": tuple index \'4294967296\' exceeds ' +
+      'u32::MAX (4294967295) and aborts CodeLLDB 1.12.3 when evaluated; use a tuple field index <= 4294967295 ' +
+      '(for example frame.0). Nothing was sent to the debugger; the session is unchanged.';
+    dependencies.mockProxyManager.setDapRequestHandler(async (command: string, args?: unknown) => {
+      if (command === 'stackTrace') {
+        return { body: { stackFrames: [{ id: 99, name: 'top', line: 1, column: 1 }] } };
+      }
+      if (command === 'evaluate') {
+        if ((args as { expression: string }).expression === 'frame.4294967296') {
+          throw new DapResponseError({ type: 'response', seq: -1, request_seq: 0, success: false, command, message: refusal });
+        }
+        return { body: { result: '7', type: 'int', variablesReference: 0 } };
+      }
+      return { success: true };
+    });
+
+    const refused = await sessionManager.evaluateExpression(session.id, 'frame.4294967296');
+    expect(refused.success).toBe(false);
+    // Not relabelled "Invalid frame context: ..." although the caller's expression names a frame.
+    expect(refused.error).toBe(refusal);
+    expect(sessionManager.getSession(session.id)!.state).toBe(SessionState.PAUSED);
+
+    const next = await sessionManager.evaluateExpression(session.id, 'frame.0');
+    expect(next).toMatchObject({ success: true, result: '7' });
+    expect(sessionManager.getSession(session.id)!.state).toBe(SessionState.PAUSED);
   });
 });

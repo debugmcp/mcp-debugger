@@ -1,9 +1,9 @@
 /**
- * Structural and dynamic proof that `BreakpointWireFunnel` is the sole route by
- * which `setBreakpoints` and `setFunctionBreakpoints` reach a debug engine
- * (issue #1358, Pass 2):
+ * Structural and dynamic proof that `EngineWireFunnel` is the sole route by
+ * which `setBreakpoints` and `setFunctionBreakpoints` (issue #1358, Pass 2),
+ * and `evaluate` and `dataBreakpointInfo` (issue #1487), reach a debug engine:
  *   1. Structural scan of `src/`: every DAP-frame encoder and `IDapClient`
- *      creation site passes through `BreakpointWireFunnel`.
+ *      creation site passes through `EngineWireFunnel`.
  *   2. Real TCP `MinimalDapClient` frame test: aborting CodeLLDB 1.12.3
  *      logpoints and conditions are stripped before bytes hit the socket,
  *      index positions are preserved 1-to-1, unarmed all-withheld requests send
@@ -12,7 +12,7 @@
  *   3. 5-route DAP-write boundary spy (`launch`, `attach`, `live-set` /
  *      mid-launch resync, `restart`, and `child` adoption + live child forward):
  *      every raw `setBreakpoints` / `setFunctionBreakpoints` write traverses
- *      `BreakpointWireFunnel.prototype.send` and zero aborting entries reach
+ *      `EngineWireFunnel.prototype.send` and zero aborting entries reach
  *      the raw transport.
  *   4. Launch/dry-run/exit warning and launch-arming helpers report withheld
  *      breakpoints without double-counting them as unbound or unhit.
@@ -33,6 +33,7 @@ import {
   RustAdapterPolicy,
   encodeDapMessage,
   formatLldbWithheldReason,
+  isRefusedExpressionMessage,
   isWithheldBreakpointMessage,
   validateCodeLldbCondition,
   validateCodeLldbLogpoint,
@@ -44,7 +45,9 @@ import {
   type IProxyProcess,
   type IProxyProcessLauncher
 } from '@debugmcp/shared';
-import { BreakpointWireFunnel } from '../../src/proxy/breakpoint-wire-funnel.js';
+import { EngineWireFunnel } from '../../src/proxy/engine-wire-funnel.js';
+import { DapResponseError } from '../../src/proxy/dap-response-error.js';
+import { parseCobolExpression } from '../../packages/adapter-cobol/src/shim/cobol-expression.js';
 import { ChildConnections, type ChildAdoptionDeps } from '../../src/proxy/child-connections.js';
 import { DapConnectionManager } from '../../src/proxy/dap-proxy-connection-manager.js';
 import type {
@@ -95,8 +98,8 @@ function collectTsFiles(dir: string): string[] {
   return results.sort();
 }
 
-describe('BreakpointWireFunnel — structural single-route proof across src/', () => {
-  it('routes every DAP socket encoder and IDapClient creation site through BreakpointWireFunnel', () => {
+describe('EngineWireFunnel — structural single-route proof across src/', () => {
+  it('routes every DAP socket encoder and IDapClient creation site through EngineWireFunnel', () => {
     const allSrcFiles = collectTsFiles(SRC_ROOT);
     const rel = (p: string): string => path.relative(ROOT, p).replace(/\\/g, '/');
 
@@ -111,18 +114,18 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
     ]);
 
     // 2. `MinimalDapClient.sendRequest` delegates every outbound DAP request to
-    //    `this.breakpointFunnel.send(...)` before `this.sendUnfilteredRequest(...)`,
+    //    `this.wireFunnel.send(...)` before `this.sendUnfilteredRequest(...)`,
     //    and `sendUnfilteredRequest` is private with no other caller.
     const minimalDapSource = fs.readFileSync(path.join(SRC_ROOT, 'proxy', 'minimal-dap.ts'), 'utf8');
     expect(minimalDapSource).toMatch(
-      /public async sendRequest[\s\S]*?return this\.breakpointFunnel\.send<T>\([\s\S]*?this\.sendUnfilteredRequest<T>/
+      /public async sendRequest[\s\S]*?return this\.wireFunnel\.send<T>\([\s\S]*?this\.sendUnfilteredRequest<T>/
     );
     const unfilteredMatches = minimalDapSource.match(/\bsendUnfilteredRequest\b/g) ?? [];
     expect(unfilteredMatches).toHaveLength(2); // 1 call inside sendRequest + 1 private declaration
 
     // 3. Only `dap-proxy-dependencies.ts` and `child-session-manager.ts` construct
     //    `new MinimalDapClient(...)`, so in-session child adoption automatically
-    //    inherits `MinimalDapClient`'s embedded `BreakpointWireFunnel`.
+    //    inherits `MinimalDapClient`'s embedded `EngineWireFunnel`.
     const minimalDapConstructors = allSrcFiles
       .filter((file) => /\bnew MinimalDapClient\s*\(/.test(fs.readFileSync(file, 'utf8')))
       .map(rel);
@@ -132,7 +135,7 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
     ]);
 
     // 4. Only `dap-proxy-connection-manager.ts` and `child-connections.ts` call
-    //    `dapClientFactory.create(...)`, and both invoke `attachBreakpointWireFunnel(`
+    //    `dapClientFactory.create(...)`, and both invoke `attachEngineWireFunnel(`
     //    in executable code (ignoring `import` statements so a leftover import cannot mask F5).
     const factoryCallers = allSrcFiles
       .filter((file) => /\bdapClientFactory\.create\s*\(/.test(fs.readFileSync(file, 'utf8')))
@@ -145,8 +148,8 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
       const content = fs
         .readFileSync(path.join(ROOT, caller), 'utf8')
         .replace(/^\s*import\b[\s\S]*?from\s+['"][^'"]+['"];?/gm, '');
-      expect(content, `${caller} must invoke attachBreakpointWireFunnel(`).toContain(
-        'attachBreakpointWireFunnel('
+      expect(content, `${caller} must invoke attachEngineWireFunnel(`).toContain(
+        'attachEngineWireFunnel('
       );
     }
 
@@ -204,7 +207,7 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
     }
 
     // 3b. `setFunctionBreakpoints` to the engine occurs solely in `sendEngineFunctionBreakpoints`,
-    //     combining client `setFunctionBreakpoints` (already filtered by `BreakpointWireFunnel` under
+    //     combining client `setFunctionBreakpoints` (already filtered by `EngineWireFunnel` under
     //     `CobolAdapterPolicy.logpoints.withholdFromWire`) with internal `{ name: RUNTIME_ERROR_FUNCTION }`
     //     (which carries no `condition`).
     const fnMatches = [...routerSource.matchAll(/engine\.request\(\s*'setFunctionBreakpoints'/g)];
@@ -235,9 +238,109 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
     expect(engineSendSlice).not.toContain('logMessage');
     expect(tableSource).not.toContain('parseCobolExpression');
   });
+
+  it('accounts for every route by which an expression reaches the engine\'s preparer (issue #1487)', () => {
+    const allSrcFiles = collectTsFiles(SRC_ROOT);
+    const rel = (p: string): string => path.relative(ROOT, p).replace(/\\/g, '/');
+    const stripComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+
+    // 1. The funnel owns `evaluate` and `dataBreakpointInfo` before anything is written.
+    const funnelSource = fs.readFileSync(path.join(SRC_ROOT, 'proxy', 'engine-wire-funnel.ts'), 'utf8');
+    expect(funnelSource).toMatch(/command === 'evaluate' \|\| command === 'dataBreakpointInfo'/);
+    expect(funnelSource).toMatch(/withholdExpressionFromWire/);
+    // A wrapped test double gets the funnel whenever the policy has either guard.
+    expect(funnelSource).toMatch(/!policy\?\.logpoints\?\.withholdFromWire && !policy\?\.logpoints\?\.withholdExpressionFromWire/);
+
+    // 2. Server-side senders of `evaluate` in src/: the evaluate tool and the JS pause wake, both via
+    //    `proxyManager.sendDapRequest` (-> worker IPC -> the root client's `sendRequest`).
+    const evaluateSenders = allSrcFiles
+      .filter((file) => /sendDapRequest[^(]*\(\s*'evaluate'/.test(fs.readFileSync(file, 'utf8')))
+      .map(rel);
+    expect(evaluateSenders).toEqual([
+      'src/session/execution/pause-coordinator.ts',
+      'src/session/inspection/expression-evaluator.ts'
+    ]);
+    // Nothing in src/ sends `dataBreakpointInfo`, `setExpression`, `_adapterSettings`, or a `hitCondition`
+    // (CodeLLDB 1.12.3 parses `hitCondition` with the same `unsigned`, `hit_condition.rs:20-27`).
+    for (const file of allSrcFiles.filter((f) => rel(f) !== 'src/proxy/engine-wire-funnel.ts')) {
+      const code = stripComments(fs.readFileSync(file, 'utf8'));
+      expect(code, rel(file)).not.toMatch(/['"](?:dataBreakpointInfo|setExpression|_adapterSettings)['"]/);
+      expect(code, rel(file)).not.toMatch(/\bhitCondition\b/);
+    }
+
+    // 3. The mirror (expose_session) forwards an IDE's `evaluate`, with any context, and nothing else
+    //    that prepares an expression, through the worker's root client.
+    const mirrorSource = fs.readFileSync(path.join(SRC_ROOT, 'proxy', 'dap-mirror-server.ts'), 'utf8');
+    const forwarded = /const FORWARDED_REQUESTS = new Set\(\[([\s\S]*?)\]\)/.exec(mirrorSource)?.[1] ?? '';
+    const forwardedCommands = [...forwarded.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(forwardedCommands).toContain('evaluate');
+    for (const command of ['dataBreakpointInfo', 'setExpression', 'setVariable', '_adapterSettings', 'completions']) {
+      expect(forwardedCommands).not.toContain(command);
+    }
+    const workerSource = fs.readFileSync(path.join(SRC_ROOT, 'proxy', 'dap-proxy-worker.ts'), 'utf8');
+    expect(workerSource).toMatch(
+      /forwardRequest: async \(command, args\) => \{[\s\S]*?const client = this\.dapClient;[\s\S]*?return client\.sendRequest<DebugProtocol\.Response>\(command, args\);/
+    );
+
+    // 4. The COBOL shim: every engine `evaluate` it sends. Only two carry client text: the client's own
+    //    request forwarded with only its frameId remapped (`onEvaluate`), and a logpoint field
+    //    (`evaluateForLog`), whose breakpoint the funnel withholds when the field aborts. The rest build
+    //    their text from the symbol manifest or fixed libcob names.
+    const shimFiles = collectTsFiles(COBOL_SHIM_ROOT);
+    const evaluateSites = shimFiles.flatMap((file) =>
+      [...fs.readFileSync(file, 'utf8').matchAll(/engine\.request\(\s*'evaluate'\s*,\s*\{([^}]*)\}/g)].map(
+        (m) => `${rel(file)}: ${m[1].trim()}`
+      )
+    );
+    expect(evaluateSites).toEqual([
+      "packages/adapter-cobol/src/shim/memory-reader.ts: expression, frameId, context: 'variables'",
+      "packages/adapter-cobol/src/shim/perform-escape.ts: expression, frameId, context: 'variables'",
+      "packages/adapter-cobol/src/shim/perform-frames.ts: expression: DEPTH_EXPRESSION, frameId, context: 'variables'",
+      "packages/adapter-cobol/src/shim/perform-frames.ts: expression, frameId, context: 'variables'",
+      "packages/adapter-cobol/src/shim/perform-frames.ts: expression, frameId, context: 'variables'",
+      "packages/adapter-cobol/src/shim/perform-frames.ts: expression, frameId, context: 'variables'",
+      "packages/adapter-cobol/src/shim/router.ts: expression: text, frameId: top?.id, context: 'watch'"
+    ]);
+    const runtimeMessage = fs.readFileSync(path.join(COBOL_SHIM_ROOT, 'runtime-message.ts'), 'utf8');
+    expect(runtimeMessage).toMatch(/request\('evaluate', \{ expression, frameId, context: 'variables' \}\)/);
+    const routerSource = fs.readFileSync(path.join(COBOL_SHIM_ROOT, 'router.ts'), 'utf8');
+    const onEvaluate = routerSource.slice(
+      routerSource.indexOf('private onEvaluate('),
+      routerSource.indexOf('private async anchorFrame(')
+    );
+    expect(onEvaluate).toContain('const engineArgs: DebugProtocol.EvaluateArguments = cachedFrame?.evalFrameId !== undefined ? { ...args, frameId: cachedFrame.evalFrameId } : args;');
+    expect(onEvaluate).not.toMatch(/expression:/);
+    // One COBOL logpoint grammar: the shim interpolates with the splitter the COBOL policy guards with.
+    expect(routerSource).toContain('for (const part of splitCobolLogMessage(message)) {');
+    expect(routerSource).toContain('await this.evaluateForLog(part.expression, top)');
+    const lldbShared = fs.readFileSync(path.join(ROOT, 'packages', 'shared', 'src', 'interfaces', 'lldb-policy-shared.ts'), 'utf8');
+    expect(lldbShared).toContain('for (const field of cobolLogMessageFields(logMessage)) {');
+  });
+
+  it('never refuses a text the COBOL shim would answer itself (issue #1487)', () => {
+    const refusedTexts = [
+      'result.4294967296',
+      'x . 4294967296',
+      'WS-TOTAL.4294967296',
+      '&result,[4294967296]',
+      'WS-TOTAL,[4294967296]',
+      '/hex WS-TOTAL,[4294967296]',
+      '/nat x,[4294967296]',
+      '?x.4294967296'
+    ];
+    for (const text of refusedTexts) {
+      const refused = CobolAdapterPolicy.logpoints.withholdExpressionFromWire!(
+        { command: 'evaluate', args: { expression: text, context: text.startsWith('?') ? 'repl' : 'variables' } },
+        { backendVersion: '1.12.3', runConfig: {} }
+      );
+      expect(refused, text).toBeDefined();
+      expect(parseCobolExpression(text), text).toBeUndefined();
+      expect(parseCobolExpression(text.trim().replace(/^\?/, '')), text).toBeUndefined();
+    }
+  });
 });
 
-describe('BreakpointWireFunnel — real TCP wire proof on MinimalDapClient', () => {
+describe('EngineWireFunnel — real TCP wire proof on MinimalDapClient', () => {
   const closers: Array<() => Promise<void>> = [];
 
   afterEach(async () => {
@@ -416,7 +519,7 @@ describe('BreakpointWireFunnel — real TCP wire proof on MinimalDapClient', () 
   });
 });
 
-describe('BreakpointWireFunnel — 5-route DAP-write boundary spy (launch, attach, live-set, restart, child)', () => {
+describe('EngineWireFunnel — 5-route DAP-write boundary spy (launch, attach, live-set, restart, child)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -550,7 +653,7 @@ describe('BreakpointWireFunnel — 5-route DAP-write boundary spy (launch, attac
   }
 
   it('enforces withholding at the DAP-write boundary across launch, attach, live-set, restart, and child adoption', async () => {
-    const funnelSpy = vi.spyOn(BreakpointWireFunnel.prototype, 'send');
+    const funnelSpy = vi.spyOn(EngineWireFunnel.prototype, 'send');
     const rawCalls: RawTransportRecord[] = [];
 
     // --- Route 1: Launch (`DapProxyWorker.handleInitCommand` -> `handleInitializedEvent` + `sendInitialFunctionBreakpoints`) ---
@@ -657,7 +760,7 @@ describe('BreakpointWireFunnel — 5-route DAP-write boundary spy (launch, attac
 
     // --- Route 5 (F5 fence): Adopted child constructed via production `new MinimalDapClient` over real TCP ---
     // A fresh `MinimalDapClient` starts with `backendVersion: undefined` and ONLY withholds when
-    // `ChildConnections.adopt` applies `attachBreakpointWireFunnel` with `deps.getBreakpointGate`!
+    // `ChildConnections.adopt` applies `attachEngineWireFunnel` with `deps.getBreakpointGate`!
     let nextChildBpId = 900;
     const childTcpServer = net.createServer((socket) => {
       const decoder = new DapFrameDecoder();
@@ -827,7 +930,7 @@ describe('BreakpointWireFunnel — 5-route DAP-write boundary spy (launch, attac
       ).toBe(true);
     }
 
-    // Every raw breakpoint write traversed `BreakpointWireFunnel.prototype.send`:
+    // Every raw breakpoint write traversed `EngineWireFunnel.prototype.send`:
     const funnelBpCalls = funnelSpy.mock.calls.filter(
       ([cmd]) => cmd === 'setBreakpoints' || cmd === 'setFunctionBreakpoints'
     );
@@ -840,6 +943,178 @@ describe('BreakpointWireFunnel — 5-route DAP-write boundary spy (launch, attac
       expect(serialized, `aborting payload leaked on route ${call.route}`).not.toContain('count,z');
       expect(serialized, `aborting condition leaked on route ${call.route}`).not.toContain('4294967296');
     }
+  });
+
+  it('never writes an aborting evaluate on the server route or the mirror route, and the session answers the next request (issue #1487)', async () => {
+    const funnelSpy = vi.spyOn(EngineWireFunnel.prototype, 'send');
+    const rawCalls: RawTransportRecord[] = [];
+    const run = await driveWorkerHandshake('evaluate', rawCalls, {
+      launchConfig: { type: 'lldb', request: 'launch', program: '/app/hello_world' },
+      initialBreakpoints: [{ id: 'bp-ok', file: '/app/hello_world.cpp', line: 18 }],
+      initialFunctionBreakpoints: []
+    });
+
+    // Server route: `evaluate_expression` -> ProxyManager -> IPC 'dap' -> DapProxyWorker.handleDapCommand.
+    await run.worker.handleCommand({
+      cmd: 'dap',
+      sessionId: 'sess-evaluate',
+      requestId: 'req-eval-bad',
+      dapCommand: 'evaluate',
+      dapArgs: { expression: 'result.4294967296', frameId: 1000, context: 'variables' }
+    });
+    const refused = run.messages.find((m) => m.type === 'dapResponse' && m.requestId === 'req-eval-bad') as
+      | { success?: boolean; error?: string; response?: DebugProtocol.Response }
+      | undefined;
+    expect(refused?.success).toBe(false);
+    expect(refused?.error).toMatch(/^Refused \(not sent to CodeLLDB 1\.12\.3\): evaluate expression "result\.4294967296": tuple index '4294967296' exceeds u32::MAX/);
+    expect(refused?.response?.success).toBe(false);
+    expect(refused?.response?.command).toBe('evaluate');
+    expect((refused as { writtenAfter?: number } | undefined)?.writtenAfter).toBeUndefined();
+
+    // The same connection answers the next evaluate, and a REPL command line (never prepared) is sent as is.
+    for (const [requestId, dapArgs] of [
+      ['req-eval-ok', { expression: 'result.0', frameId: 1000, context: 'variables' }],
+      ['req-eval-repl-command', { expression: 'p result.4294967296', frameId: 1000, context: 'repl' }]
+    ] as const) {
+      await run.worker.handleCommand({ cmd: 'dap', sessionId: 'sess-evaluate', requestId, dapCommand: 'evaluate', dapArgs });
+      const answer = run.messages.find((m) => m.type === 'dapResponse' && m.requestId === requestId) as { success?: boolean } | undefined;
+      expect(answer?.success, requestId).toBe(true);
+    }
+
+    // Mirror route (`expose_session`): DapMirrorServer -> host.forwardRequest -> this.dapClient.sendRequest.
+    const mirrorClient = (run.worker as unknown as { dapClient: IDapClient }).dapClient;
+    await expect(
+      mirrorClient.sendRequest('evaluate', { expression: '?x.4294967296', frameId: 1000, context: 'repl' })
+    ).rejects.toThrow(/^Refused \(not sent to CodeLLDB 1\.12\.3\): evaluate expression "x\.4294967296"/);
+    await expect(
+      mirrorClient.sendRequest('evaluate', { expression: '&result,[4294967296]', context: 'hover' })
+    ).rejects.toThrow(/array length '4294967296'/);
+    await expect(
+      mirrorClient.sendRequest('dataBreakpointInfo', { name: 'result.4294967296', frameId: 1000 })
+    ).rejects.toThrow(/^Refused \(not sent to CodeLLDB 1\.12\.3\): dataBreakpointInfo expression/);
+
+    const rawEvaluates = rawCalls.filter((c) => c.command === 'evaluate' || c.command === 'dataBreakpointInfo');
+    expect(rawEvaluates.map((c) => (c.args as { expression?: string }).expression)).toEqual([
+      'result.0',
+      'p result.4294967296'
+    ]);
+    const funnelEvaluates = funnelSpy.mock.calls.filter(([cmd]) => cmd === 'evaluate' || cmd === 'dataBreakpointInfo');
+    expect(funnelEvaluates).toHaveLength(6);
+  });
+});
+
+describe('EngineWireFunnel — evaluate on the real TCP wire (issue #1487)', () => {
+  const closers: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (closers.length > 0) {
+      await closers.pop()!();
+    }
+  });
+
+  async function wireClient(policy: AdapterPolicy, gate: () => { backendVersion?: string | null; runConfig?: Record<string, unknown> }) {
+    const wireRequests: DebugProtocol.Request[] = [];
+    const server = net.createServer((socket) => {
+      const decoder = new DapFrameDecoder();
+      let serverSeq = 1;
+      socket.on('data', (chunk: Buffer) => {
+        for (const msg of decoder.push(chunk)) {
+          if (msg.type !== 'request') continue;
+          const req = msg as DebugProtocol.Request;
+          wireRequests.push(req);
+          socket.write(
+            encodeDapMessage({
+              seq: serverSeq++,
+              type: 'response',
+              request_seq: req.seq,
+              success: true,
+              command: req.command,
+              body: req.command === 'evaluate' ? { result: '40', variablesReference: 0 } : {}
+            } as DebugProtocol.Response)
+          );
+        }
+      });
+    });
+    const port = await new Promise<number>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') {
+          reject(new Error('Failed binding ephemeral TCP server'));
+          return;
+        }
+        resolve(addr.port);
+      });
+    });
+    const client = new MinimalDapClient('127.0.0.1', port, policy);
+    closers.push(async () => {
+      client.shutdown('test cleanup');
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    client.setBreakpointGate(gate);
+    await client.connect();
+    return { client, wireRequests };
+  }
+
+  it('writes zero bytes for a refused evaluate, rejects it as a failed response, and writes the controls', async () => {
+    let runConfig: Record<string, unknown> = {};
+    const { client, wireRequests } = await wireClient(CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig }));
+
+    const refusal = await client.sendRequest('evaluate', { expression: 'result.4294967296', frameId: 1000, context: 'variables' })
+      .then(() => undefined, (error: unknown) => error);
+    expect(refusal).toBeInstanceOf(DapResponseError);
+    expect((refusal as DapResponseError).response).toMatchObject({ success: false, command: 'evaluate' });
+    expect(isRefusedExpressionMessage((refusal as Error).message)).toBe(true);
+    expect(wireRequests).toHaveLength(0);
+
+    for (const args of [
+      { expression: 'result', frameId: 1000, context: 'variables' },
+      { expression: 'result:?', frameId: 1000, context: 'variables' },
+      { expression: 'result.4294967296,z', context: 'watch' },
+      { expression: 'result.4294967296', context: 'repl' },
+      { expression: 'result.4294967296', context: '_command' }
+    ]) {
+      await expect(client.sendRequest('evaluate', args)).resolves.toMatchObject({ success: true });
+    }
+    expect(wireRequests.map((r) => (r.arguments as { expression: string }).expression)).toEqual([
+      'result',
+      'result:?',
+      'result.4294967296,z',
+      'result.4294967296',
+      'result.4294967296'
+    ]);
+
+    // An `_adapterSettings` request on the wire switches the console mode the funnel reads.
+    await client.sendRequest('_adapterSettings', { consoleMode: 'evaluate' });
+    await expect(client.sendRequest('evaluate', { expression: 'result.4294967296', context: 'repl' })).rejects.toThrow(
+      /^Refused \(not sent to CodeLLDB 1\.12\.3\)/
+    );
+    await expect(client.sendRequest('evaluate', { expression: '`p result.4294967296', context: 'repl' })).resolves.toMatchObject({
+      success: true
+    });
+
+    // The run's `expressions` mode decides: native skips the Simple parser, a /se prefix does not.
+    runConfig = { expressions: 'native' };
+    await expect(client.sendRequest('evaluate', { expression: 'result.4294967296', context: 'variables' })).resolves.toMatchObject({
+      success: true
+    });
+    await expect(client.sendRequest('evaluate', { expression: '/se result.4294967296', context: 'variables' })).rejects.toThrow(
+      /Refused/
+    );
+    expect(wireRequests.filter((r) => r.command === 'evaluate')).toHaveLength(7);
+  });
+
+  it('stands down for an engine that is not the pinned version, and for adapters without the guard', async () => {
+    const other = await wireClient(CppAdapterPolicy, () => ({ backendVersion: '1.12.4', runConfig: {} }));
+    await expect(other.client.sendRequest('evaluate', { expression: 'result.4294967296', context: 'variables' })).resolves.toMatchObject({
+      success: true
+    });
+    const python = await wireClient(PythonAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
+    await expect(python.client.sendRequest('evaluate', { expression: 'result.4294967296', context: 'variables' })).resolves.toMatchObject({
+      success: true
+    });
+    expect(other.wireRequests).toHaveLength(1);
+    expect(python.wireRequests).toHaveLength(1);
   });
 });
 

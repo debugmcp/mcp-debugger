@@ -29,7 +29,8 @@ import {
   isLldbAdapterOutputLine,
   validateLldbCondition,
   validateLldbLogpoint,
-  withholdLldbBreakpointFromWire
+  withholdLldbBreakpointFromWire,
+  withholdLldbExpressionFromWire
 } from './lldb-policy-shared.js';
 
 /** The sources CodeLLDB binds through the binary's DWARF (issue #950). */
@@ -78,6 +79,10 @@ export const RustAdapterPolicy = {
         supportsNativeExpressions: false,
         allowsExpressionsOverride: false
       }),
+    // An expression CodeLLDB 1.12.3's preparer aborts on in an `evaluate` or
+    // `dataBreakpointInfo` request is never written (issue #1487).
+    withholdExpressionFromWire: (request, gate) =>
+      withholdLldbExpressionFromWire(request, gate, { allowsExpressionsOverride: false }),
   },
   supportsFunctionBreakpoints: true,
   /**

@@ -35,8 +35,10 @@ import {
   describeLldbUnresolvedSource,
   lldbShouldSuppressOutputEvent,
   isLldbAdapterOutputLine,
+  validateCobolBreakpoint,
   validateLldbCondition,
-  withholdLldbBreakpointFromWire
+  withholdCobolBreakpointFromWire,
+  withholdLldbExpressionFromWire
 } from './lldb-policy-shared.js';
 
 /**
@@ -214,10 +216,13 @@ export const CobolAdapterPolicy = {
   honoursNoDebug: true,
   // `{WS-NAME}` is interpolated by the shim at the stop (its COBOL evaluator,
   // `/nat` for C expressions), which then resumes; the engine never sees a
-  // logMessage — CodeLLDB's own interpolation aborts on a COBOL name.
-  // Breakpoint `condition`s, however, ARE forwarded verbatim (trimmed) by the
-  // shim to CodeLLDB (`breakpoint-table.ts:136, 173, 182`, `router.ts:493, 536`)
-  // and honour `expressions` (`'simple' | 'native' | 'python'`), so conditions
+  // logMessage — CodeLLDB's own interpolation aborts on a COBOL name. A field
+  // that is not COBOL data, however, the shim sends to CodeLLDB as an
+  // `evaluate` at every hit (`router.ts` `evaluateForLog`), so a field in the
+  // pinned engine's evaluate abort set withholds the logpoint (issue #1487).
+  // Breakpoint `condition`s ARE forwarded verbatim (trimmed) by the shim to
+  // CodeLLDB (`breakpoint-table.ts:136, 173, 182`, `router.ts:493, 536`) and
+  // honour `expressions` (`'simple' | 'native' | 'python'`), so conditions
   // carry the CodeLLDB 1.12.3 `.N` `u32`-overflow guard (issue #1358).
   logpoints: {
     supported: true,
@@ -225,27 +230,19 @@ export const CobolAdapterPolicy = {
     category: 'console',
     honoursCondition: true,
     hold: 'shim',
-    validate: (_logMessage, condition, checker, gate) =>
-      condition !== undefined
-        ? validateLldbCondition(condition, checker, gate, {
-            supportsNativeExpressions: true,
-            allowsExpressionsOverride: true
-          })
-        : undefined,
+    validate: (logMessage, condition, checker, gate) =>
+      validateCobolBreakpoint(logMessage, condition, checker, gate),
     validateCondition: (condition, checker, gate) =>
       validateLldbCondition(condition, checker, gate, {
         supportsNativeExpressions: true,
         allowsExpressionsOverride: true
       }),
-    withholdFromWire: (bp, gate) =>
-      withholdLldbBreakpointFromWire(
-        { condition: bp.condition },
-        gate,
-        {
-          supportsNativeExpressions: true,
-          allowsExpressionsOverride: true
-        }
-      ),
+    withholdFromWire: (bp, gate) => withholdCobolBreakpointFromWire(bp, gate),
+    // The shim forwards every `evaluate` that is not COBOL data to CodeLLDB
+    // unchanged (`router.ts` `onEvaluate`), so the engine's evaluate abort set
+    // is refused before it reaches the shim (issue #1487).
+    withholdExpressionFromWire: (request, gate) =>
+      withholdLldbExpressionFromWire(request, gate, { allowsExpressionsOverride: true }),
   },
   // Paragraph, section and PROGRAM-ID names are resolved by the shim to a
   // source breakpoint on the range's first statement (cobc emits them as C

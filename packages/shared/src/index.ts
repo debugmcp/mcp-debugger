@@ -201,6 +201,7 @@ export type {
   LogMessageCheckerSpec,
   LogMessageCheckerReply,
   LogpointGateContext,
+  EngineExpressionRequest,
   ChildSessionStrategy,
   AdapterSpecificState,
   CommandHandling,
@@ -260,6 +261,12 @@ export {
   validateLldbCondition,
   validateLldbLogpoint,
   withholdLldbBreakpointFromWire,
+  withholdLldbExpressionFromWire,
+  withholdCobolBreakpointFromWire,
+  validateCobolBreakpoint,
+  REFUSED_EXPRESSION_PREFIX,
+  isRefusedExpressionMessage,
+  formatLldbRefusedExpressionReason,
   type LldbPolicyGuardOptions
 } from './interfaces/lldb-policy-shared.js';
 export { CobolAdapterPolicy, COBOL_SCOPE_NAMES, COBOL_RUNTIME_ERROR_FILTER } from './interfaces/adapter-policy-cobol.js';
@@ -379,6 +386,13 @@ export {
   validateCodeLldbLogpoint,
   evaluateCodeLldbCondition,
   validateCodeLldbCondition,
+  resolveCodeLldbEvaluateDispatch,
+  codelldbEvaluatePreparerInput,
+  checkCodeLldbPreparedExpression,
+  checkCodeLldbEvaluate,
+  type CodeLldbConsoleMode,
+  type CodeLldbEvaluateDispatch,
+  type CodeLldbEvaluateFailure,
   type CodeLldbCheckOptions,
   type CodeLldbConditionDecision,
   type CodeLldbConditionFailure,
@@ -387,6 +401,11 @@ export {
   type CodeLldbLogpointDecision,
   type CodeLldbLogpointFailure
 } from './utils/codelldb-logpoint.js';
+export {
+  splitCobolLogMessage,
+  cobolLogMessageFields,
+  type CobolLogMessagePart
+} from './utils/cobol-logpoint.js';
 // Argv marker constants shared by spawn-time tagging and the startup orphan
 // reapers (issues #343, #431).
 export {

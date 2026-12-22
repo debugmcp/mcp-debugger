@@ -15,6 +15,7 @@
  */
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
+import { splitCobolLogMessage } from '@debugmcp/shared';
 import type { CobolSection } from '../manifest/schema.js';
 import { COBOL_PRIVATE_KEY, type CobolShimSessionOptions } from '../shim-protocol.js';
 import type { ClientConnection, ClientInbound, OutputSlot } from './client-connection.js';
@@ -1199,15 +1200,10 @@ export class Router {
   }
 
   private async interpolateLogMessage(message: string, top: DebugProtocol.StackFrame | undefined): Promise<string> {
-    const parts = message.split(/(\{[^{}]*\})/);
+    // The one COBOL logpoint grammar, shared with the COBOL policy's engine guard (issue #1487).
     let out = '';
-    for (const part of parts) {
-      if (!(part.startsWith('{') && part.endsWith('}') && part.length > 2)) {
-        out += part;
-        continue;
-      }
-      const expression = part.slice(1, -1).trim();
-      out += await this.evaluateForLog(expression, top);
+    for (const part of splitCobolLogMessage(message)) {
+      out += part.kind === 'text' ? part.text : await this.evaluateForLog(part.expression, top);
     }
     return out;
   }

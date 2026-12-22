@@ -33,6 +33,16 @@
  *     - src/codelldb/src/expressions/qualified_ident.rs
  *       (`ident`, `template_param`, `template_params`, `qident_segment`,
  *       `qualified_ident` L27-67)
+ *     - src/codelldb/src/debug_session/variables.rs
+ *       (`handle_evaluate` context / console-mode dispatch L423-476;
+ *       `handle_evaluate_expression` `prepare_with_format(..).map_err(..)?`
+ *       L515-524; issue #1487)
+ *     - src/codelldb/src/debug_session.rs
+ *       (noDebug bail L425-426; `handle_data_breakpoint_info` expression
+ *       branch L1125-1127; default `console_mode: Commands` L177)
+ *     - src/codelldb-types/src/lib.rs
+ *       (`ConsoleMode` L27-34; `AdapterSettings.console_mode` L178,
+ *       `evaluate_for_hovers` L181; `_adapterSettings` L220-222)
  *
  * Upstream license (MIT):
  *
@@ -1369,4 +1379,176 @@ export function validateCodeLldbCondition(
 ): string | undefined {
   const decision = evaluateCodeLldbCondition(condition, options);
   return decision.status === 'refused' ? decision.failure.reason : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// `evaluate` and `dataBreakpointInfo` (issue #1487)
+// ---------------------------------------------------------------------------
+
+/** CodeLLDB's debug-console mode (`codelldb-types/src/lib.rs` `ConsoleMode`, camelCase on the wire). */
+export type CodeLldbConsoleMode = 'commands' | 'evaluate' | 'split';
+
+/** The run settings `handle_evaluate` dispatches on before any expression is prepared. */
+export interface CodeLldbEvaluateDispatch {
+  /** `_adapterSettings.consoleMode`; CodeLLDB's default is `commands` (`debug_session.rs:177`). */
+  readonly consoleMode?: CodeLldbConsoleMode;
+  /** `_adapterSettings.evaluateForHovers`; default `true`. */
+  readonly evaluateForHovers?: boolean;
+  /**
+   * A `noDebug` launch answers every `evaluate` "Not supported in noDebug mode."
+   * (`debug_session.rs:425-426`). Only `handle_launch` reads the flag
+   * (`launch.rs:23`): an attach is never `noDebug`, whatever its arguments say.
+   */
+  readonly noDebug?: boolean;
+}
+
+/**
+ * Whether a start configuration is an attach: DAP's `request`, or the marker
+ * mcp-debugger's attach transforms leave on it (`__attachMode`).
+ */
+function isAttachConfig(runConfig: Readonly<Record<string, unknown>> | undefined): boolean {
+  return runConfig?.request === 'attach' || runConfig?.__attachMode === true;
+}
+
+/**
+ * Read the dispatch settings from a run's launch or attach configuration as
+ * CodeLLDB receives it. mcp-debugger passes no `--settings` on CodeLLDB's
+ * command line, so `_adapterSettings` in the start request is the only source;
+ * a value CodeLLDB would not parse leaves its default in place.
+ */
+export function resolveCodeLldbEvaluateDispatch(
+  runConfig: Readonly<Record<string, unknown>> | undefined
+): Required<CodeLldbEvaluateDispatch> {
+  const settings = runConfig?._adapterSettings;
+  const record = settings !== null && typeof settings === 'object' ? (settings as Record<string, unknown>) : {};
+  const mode = record.consoleMode;
+  return {
+    consoleMode: mode === 'evaluate' || mode === 'split' ? mode : 'commands',
+    evaluateForHovers: record.evaluateForHovers === false ? false : true,
+    noDebug: runConfig?.noDebug === true && !isAttachConfig(runConfig)
+  };
+}
+
+/**
+ * The text CodeLLDB 1.12.3's `handle_evaluate` (`variables.rs:423-476`) passes
+ * to `prepare_with_format`, or `undefined` when the request never reaches the
+ * expression preparer: an LLDB command line (`repl` in `commands` mode without
+ * a leading `?`; `repl` in `evaluate` or `split` mode after a backtick or
+ * `/cmd `; the `_command` context), a hover with hovers disabled, or any
+ * request of a `noDebug` run. The expression is not trimmed: CodeLLDB does not.
+ */
+export function codelldbEvaluatePreparerInput(
+  expression: string,
+  context: string | undefined,
+  dispatch?: CodeLldbEvaluateDispatch
+): string | undefined {
+  if (dispatch?.noDebug === true) {
+    return undefined;
+  }
+  switch (context) {
+    case 'repl':
+      if ((dispatch?.consoleMode ?? 'commands') === 'commands') {
+        return expression.startsWith('?') ? expression.slice(1) : undefined;
+      }
+      return expression.startsWith('`') || expression.startsWith('/cmd ') ? undefined : expression;
+    case '_command':
+      return undefined;
+    case 'hover':
+      return dispatch?.evaluateForHovers === false ? undefined : expression;
+    default:
+      // `clipboard`, `watch`, `variables`, none, and every other context.
+      return expression;
+  }
+}
+
+/** Why `prepare_with_format` aborts CodeLLDB 1.12.3 on a text (`expressions/mod.rs:30`). */
+export interface CodeLldbEvaluateFailure {
+  kind: 'u32_overflow';
+  where: 'array_length' | 'tuple_index';
+  /** The text that reached the preparer. */
+  expression: string;
+  digits: string;
+  reason: string;
+}
+
+const TUPLE_RECEIVER = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\d+/;
+
+/**
+ * Decide whether `prepare_with_format(text, defaultType)` aborts CodeLLDB
+ * 1.12.3. Unlike a logpoint (whose formatter unwraps every preparer error,
+ * `breakpoints.rs:763`), `evaluate` and `dataBreakpointInfo` turn a preparer
+ * error into an error response (`variables.rs:523`, `debug_session.rs:1127`),
+ * so the only abort is `unsigned`'s unwrap: a format-spec array length
+ * (`,[N]`, parsed before the expression type matters) or a Simple tuple index
+ * (`.N`, when the parser reaches it) above `u32::MAX`. Everything else is sent.
+ */
+export function checkCodeLldbPreparedExpression(
+  text: string,
+  defaultType: CodeLldbExpressionType
+): CodeLldbEvaluateFailure | undefined {
+  const { prefix, body, type } = getExpressionType(text, defaultType);
+  const formatted = getExpressionFormat(body);
+  if (!formatted.ok) {
+    if (formatted.kind !== 'u32_overflow') {
+      return undefined;
+    }
+    const spec = body.slice(formatted.baseExpr.length + 1);
+    const fixedSpec = spec.replace(`[${formatted.digits}]`, '[1]');
+    const candidate = `${prefix}${formatted.baseExpr},${fixedSpec}`;
+    const example =
+      formatted.baseExpr.trim().length > 0 && checkCodeLldbPreparedExpression(candidate, defaultType) === undefined
+        ? candidate
+        : 'x,[1]';
+    return {
+      kind: 'u32_overflow',
+      where: 'array_length',
+      expression: text,
+      digits: formatted.digits,
+      reason:
+        `expression ${JSON.stringify(text)}: array length '${formatted.digits}' exceeds u32::MAX (4294967295) ` +
+        `and aborts CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when evaluated; use a length <= 4294967295 ` +
+        `(for example ${example}).`
+    };
+  }
+  if (type !== 'simple') {
+    return undefined;
+  }
+  const parsed = parseSimpleExpression(formatted.expr);
+  if (parsed.status !== 'panic') {
+    return undefined;
+  }
+  const receiver = TUPLE_RECEIVER.exec(formatted.expr)?.[1];
+  const replaced = formatted.expr.replace(new RegExp(`\\.\\s*${parsed.digits}`), '.0');
+  const candidates = [
+    ...(receiver !== undefined ? [`${prefix}${receiver}.0`] : []),
+    `${prefix}${replaced.trim()}`
+  ];
+  const example =
+    candidates.find((c) => checkCodeLldbPreparedExpression(c, defaultType) === undefined && isAcceptedSimpleExpr(getExpressionType(c, defaultType).body)) ??
+    'x.0';
+  return {
+    kind: 'u32_overflow',
+    where: 'tuple_index',
+    expression: text,
+    digits: parsed.digits,
+    reason:
+      `expression ${JSON.stringify(text)}: tuple index '${parsed.digits}' exceeds u32::MAX (4294967295) ` +
+      `and aborts CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when evaluated; use a tuple field index <= 4294967295 ` +
+      `(for example ${example}).`
+  };
+}
+
+/**
+ * Decide whether an `evaluate` request aborts CodeLLDB 1.12.3: the context and
+ * console mode decide what reaches the preparer (`codelldbEvaluatePreparerInput`),
+ * the expression type decides what the preparer aborts on
+ * (`checkCodeLldbPreparedExpression`).
+ */
+export function checkCodeLldbEvaluate(
+  request: { readonly expression: string; readonly context?: string },
+  defaultType: CodeLldbExpressionType,
+  dispatch?: CodeLldbEvaluateDispatch
+): CodeLldbEvaluateFailure | undefined {
+  const text = codelldbEvaluatePreparerInput(request.expression, request.context, dispatch);
+  return text === undefined ? undefined : checkCodeLldbPreparedExpression(text, defaultType);
 }

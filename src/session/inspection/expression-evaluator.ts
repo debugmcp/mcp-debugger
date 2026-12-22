@@ -13,6 +13,7 @@ import { hasPausingBreakpoint } from '../launch/launch-arming.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   buildRedactionNotice,
+  isRefusedExpressionMessage,
   isSensitiveName,
   redactSecretsDeep,
   redactVariableValue,
@@ -318,9 +319,13 @@ export class ExpressionEvaluator {
 
       this.ctx.logger.error(`[SM evaluateExpression ${sessionId}] Error evaluating expression:`, error);
 
-      // Determine error type for better user feedback
+      // Determine error type for better user feedback. A request the
+      // engine-wire funnel refused (issue #1487) already says what, why and
+      // what to write instead; it is passed on as written.
       let userError = errorMessage;
-      if (errorMessage.includes('SyntaxError')) {
+      if (isRefusedExpressionMessage(errorMessage)) {
+        userError = errorMessage;
+      } else if (errorMessage.includes('SyntaxError')) {
         userError = `Syntax error in expression: ${errorMessage}`;
       } else if (errorMessage.includes('NameError')) {
         userError = `Name not found: ${errorMessage}`;

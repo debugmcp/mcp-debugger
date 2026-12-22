@@ -1,48 +1,61 @@
 /**
- * Single DAP-write funnel for `setBreakpoints` and `setFunctionBreakpoints`
- * (issue #1358).
+ * The single DAP-write funnel between mcp-debugger and a debug engine: every
+ * request a connection writes passes `EngineWireFunnel.send` at the
+ * `IDapClient.sendRequest` boundary (`MinimalDapClient.sendRequest`, plus
+ * `attachEngineWireFunnel` for injected mock `IDapClient` doubles in unit
+ * tests). It is where the server refuses on an engine's behalf, and only what
+ * the active policy proves the resolved engine aborts on under the run's real
+ * configuration.
  *
- * Every breakpoint request that leaves mcp-debugger for a debug adapter —
- * pre-launch / pre-attach initial sets (`DapProxyWorker.handleInitializedEvent`,
+ * Breakpoints (issue #1358): every `setBreakpoints` and `setFunctionBreakpoints`
+ * — pre-launch / pre-attach initial sets (`DapProxyWorker.handleInitializedEvent`,
  * `DapProxyWorker.sendInitialFunctionBreakpoints`), live mutations and
  * mid-launch / post-launch / post-attach / hot-restart re-syncs
  * (`BreakpointController.sendFile`, `BreakpointController.sendFunctions`),
  * `restart_debugging` replays, in-session child mirroring (`ChildSessionManager`),
- * and multi-process adopted child connections (`ChildConnections`) — passes
- * through `BreakpointWireFunnel.send` at the `IDapClient.sendRequest` boundary
- * (`MinimalDapClient.sendRequest`, plus `attachBreakpointWireFunnel` for
- * injected mock `IDapClient` doubles in unit tests).
+ * and multi-process adopted child connections (`ChildConnections`). When the
+ * policy's `logpoints.withholdFromWire` proves an entry would abort or wedge
+ * the engine, that entry is stripped before anything is written and spliced
+ * back into the response at its original index as `{ verified: false, message }`.
  *
- * When the active policy's `logpoints.withholdFromWire` proves an entry would
- * abort or wedge the resolved engine under the run's real configuration, that
- * entry is stripped before anything is written to the engine and spliced back
- * into the response at its original index as `{ verified: false, message }`.
+ * Expressions (issue #1487): every `evaluate` — the `evaluate_expression` tool,
+ * the JS pause wake, an IDE on the `expose_session` mirror (any context) — and
+ * every `dataBreakpointInfo`. When the policy's `logpoints.withholdExpressionFromWire`
+ * proves the engine's expression preparer aborts on the request, nothing is
+ * written and the request fails with a `DapResponseError` carrying the reason:
+ * the caller sees a failed response, and the session is left as it was.
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import type { AdapterPolicy, LogpointGateContext } from '@debugmcp/shared';
+import type { AdapterPolicy, EngineExpressionRequest, LogpointGateContext } from '@debugmcp/shared';
 import type { IDapClient } from './dap-proxy-interfaces.js';
+import { DapResponseError } from './dap-response-error.js';
 
-export interface BreakpointFunnelAwareClient {
+/** The policy members the funnel enforces. */
+export type EngineWirePolicy = Pick<AdapterPolicy, 'logpoints'>;
+
+export interface WireFunnelAwareClient {
   setBreakpointGate?(getGate: () => LogpointGateContext): void;
 }
 
-export class BreakpointWireFunnel {
-  private policy: Pick<AdapterPolicy, 'logpoints'> | undefined;
+export class EngineWireFunnel {
+  private policy: EngineWirePolicy | undefined;
   private getGate: () => LogpointGateContext;
   private observedRunConfig: Readonly<Record<string, unknown>> | undefined;
+  /** `_adapterSettings` requests answered on this connection, on top of the start request's (issue #1487). */
+  private observedAdapterSettings: Readonly<Record<string, unknown>> | undefined;
   private readonly armedFiles = new Set<string>();
   private armedFunctions = false;
   private syntheticSeq = -1;
 
   constructor(
-    policy?: Pick<AdapterPolicy, 'logpoints'>,
+    policy?: EngineWirePolicy,
     getGate: () => LogpointGateContext = () => ({})
   ) {
     this.policy = policy;
     this.getGate = getGate;
   }
 
-  setPolicy(policy: Pick<AdapterPolicy, 'logpoints'> | undefined): void {
+  setPolicy(policy: EngineWirePolicy | undefined): void {
     this.policy = policy;
   }
 
@@ -50,9 +63,11 @@ export class BreakpointWireFunnel {
     this.getGate = getGate;
   }
 
-  observeStartConfig(args: unknown): void {
+  observeStartConfig(args: unknown, command?: 'launch' | 'attach'): void {
     if (args !== null && typeof args === 'object') {
-      this.observedRunConfig = { ...(args as Record<string, unknown>) };
+      // The wire command says launch or attach whatever the arguments carry
+      // (CodeLLDB reads `noDebug` only on a launch, issue #1487).
+      this.observedRunConfig = { ...(args as Record<string, unknown>), ...(command ? { request: command } : {}) };
     }
   }
 
@@ -62,9 +77,20 @@ export class BreakpointWireFunnel {
 
   private currentGate(): LogpointGateContext {
     const gate = this.getGate();
+    const runConfig = gate.runConfig ?? this.observedRunConfig;
+    if (this.observedAdapterSettings === undefined) {
+      return { backendVersion: gate.backendVersion, runConfig };
+    }
+    const started = runConfig?._adapterSettings;
     return {
       backendVersion: gate.backendVersion,
-      runConfig: gate.runConfig ?? this.observedRunConfig
+      runConfig: {
+        ...(runConfig ?? {}),
+        _adapterSettings: {
+          ...(started !== null && typeof started === 'object' ? (started as Record<string, unknown>) : {}),
+          ...this.observedAdapterSettings
+        }
+      }
     };
   }
 
@@ -74,8 +100,34 @@ export class BreakpointWireFunnel {
     rawSend: (filteredCommand: string, filteredArgs: unknown) => Promise<T>
   ): Promise<T> {
     if (command === 'launch' || command === 'attach') {
-      this.observeStartConfig(args);
+      this.observeStartConfig(args, command);
       return rawSend(command, args);
+    }
+
+    if (command === 'evaluate' || command === 'dataBreakpointInfo') {
+      const refuse = this.policy?.logpoints?.withholdExpressionFromWire;
+      if (refuse && args !== null && typeof args === 'object') {
+        const reason = refuse({ command, args } as EngineExpressionRequest, this.currentGate());
+        if (reason !== undefined) {
+          throw new DapResponseError({
+            type: 'response',
+            seq: this.syntheticSeq--,
+            request_seq: 0,
+            success: false,
+            command,
+            message: reason
+          });
+        }
+      }
+      return rawSend(command, args);
+    }
+
+    if (command === '_adapterSettings') {
+      const response = await rawSend(command, args);
+      if (args !== null && typeof args === 'object') {
+        this.observedAdapterSettings = { ...(this.observedAdapterSettings ?? {}), ...(args as Record<string, unknown>) };
+      }
+      return response;
     }
 
     if (command !== 'setBreakpoints' && command !== 'setFunctionBreakpoints') {
@@ -260,19 +312,20 @@ export class BreakpointWireFunnel {
   }
 }
 
-const WRAPPED_CLIENTS = new WeakMap<IDapClient, BreakpointWireFunnel>();
+const WRAPPED_CLIENTS = new WeakMap<IDapClient, EngineWireFunnel>();
 
 /**
- * Configure or wrap an `IDapClient` with `BreakpointWireFunnel`.
- * `MinimalDapClient` embeds its own `BreakpointWireFunnel` directly inside
+ * Configure or wrap an `IDapClient` with `EngineWireFunnel`.
+ * `MinimalDapClient` embeds its own `EngineWireFunnel` directly inside
  * `sendRequest` and exposes `setBreakpointGate`, so it is configured in place.
  * For mock `IDapClient` test doubles without `setBreakpointGate`, `sendRequest`
- * is wrapped in place when `policy.logpoints.withholdFromWire` is defined
- * (leaving `vi.fn()` spies untouched on policies with no wire-withholding rule).
+ * is wrapped in place when `policy.logpoints.withholdFromWire` or
+ * `policy.logpoints.withholdExpressionFromWire` is defined (leaving `vi.fn()` spies
+ * untouched on policies with no wire-withholding rule).
  */
-export function attachBreakpointWireFunnel(
+export function attachEngineWireFunnel(
   client: IDapClient,
-  policy: Pick<AdapterPolicy, 'logpoints'> | undefined,
+  policy: EngineWirePolicy | undefined,
   getGate: () => LogpointGateContext
 ): IDapClient {
   const existing = WRAPPED_CLIENTS.get(client);
@@ -281,15 +334,15 @@ export function attachBreakpointWireFunnel(
     existing.setGate(getGate);
     return client;
   }
-  const aware = client as IDapClient & BreakpointFunnelAwareClient;
+  const aware = client as IDapClient & WireFunnelAwareClient;
   if (typeof aware.setBreakpointGate === 'function') {
     aware.setBreakpointGate(getGate);
     return client;
   }
-  if (!policy?.logpoints?.withholdFromWire) {
+  if (!policy?.logpoints?.withholdFromWire && !policy?.logpoints?.withholdExpressionFromWire) {
     return client;
   }
-  const funnel = new BreakpointWireFunnel(policy, getGate);
+  const funnel = new EngineWireFunnel(policy, getGate);
   const rawSendRequest = client.sendRequest.bind(client);
   client.sendRequest = <T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,
