@@ -1,12 +1,16 @@
 // A continued event defaults an omitted flag to all threads. Only two known, different IDs
 // can establish that an explicit single-thread resume excludes a stop.
+function isUnanchored(threadId?: number): threadId is undefined {
+  return typeof threadId !== 'number';
+}
+
 export function resumeScope(body: { threadId?: number; allThreadsContinued?: boolean } | undefined) {
   const singleThreadId = body?.allThreadsContinued === false && typeof body.threadId === 'number'
     ? body.threadId : undefined;
   return {
     singleThreadId,
     covers: (threadId?: number) =>
-      singleThreadId === undefined || typeof threadId !== 'number' || singleThreadId === threadId
+      singleThreadId === undefined || isUnanchored(threadId) || singleThreadId === threadId
   };
 }
 
@@ -59,7 +63,7 @@ export class StopOrder {
   // Only a known sibling is excluded by a single-thread resume. An
   // unanchored stop sees every motion, just as it does in resumed().
   motionFor(threadId?: number): number {
-    return threadId === undefined ? this.motionSeq : this.threadMotion.get(threadId) ?? this.allMotion;
+    return isUnanchored(threadId) ? this.motionSeq : this.threadMotion.get(threadId) ?? this.allMotion;
   }
 
   private advance(scope = resumeScope(undefined)): void {
@@ -152,11 +156,11 @@ export class StopOrder {
   // With no thread on an uncertain stop, only an all-thread success
   // establishes motion. Keep Rule B's replay comparison separate.
   confirmed(seq: number | undefined, threadId: number | undefined): boolean {
-    return threadId === undefined ? seq !== undefined && seq <= this.all : this.resumed(seq, threadId);
+    return isUnanchored(threadId) ? seq !== undefined && seq <= this.all : this.resumed(seq, threadId);
   }
 
   resumed(seq?: number, threadId?: number): boolean {
-    const through = threadId === undefined ? this.any : this.threads.get(threadId) ?? 0;
+    const through = isUnanchored(threadId) ? this.any : this.threads.get(threadId) ?? 0;
     return seq !== undefined && seq <= Math.max(this.all, through);
   }
 }

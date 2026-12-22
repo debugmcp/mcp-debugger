@@ -10,7 +10,9 @@ type ReadContext = Pick<OperationsContext, 'getSession' | 'descendantsOf'>;
 
 type StopRead = 'stackTrace' | 'threads' | 'scopes' | 'variables' | 'exceptionInfo' | 'source';
 
+const binding: unique symbol = Symbol('bound stop');
 export type StopReadPort = Pick<IProxyManager, 'setCurrentThreadId'> & {
+  readonly [binding]: true;
   sendDapRequest<T extends DebugProtocol.Response>(command: StopRead, args?: unknown, options?: DapRequestOptions): Promise<T>;
   defer: (effect: () => void) => void;
 };
@@ -51,7 +53,7 @@ export function recordDeliveredStepFilterHint(
  * selected session (pausedChild). Rebinding and deadlines belong to the
  * caller. Unnumbered stops cannot certify an answer.
  */
-export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSession, purpose?: 'optionalLocals') {
+export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSession, purpose?: 'optionalLocals'): BoundStopReader | undefined {
   const view = session.proxyManager;
   const stop = session.lastStop;
   if (!view || !stop) return;
@@ -174,8 +176,25 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
     return true;
   }
 
-  return { stop, seq, get loss() { return view.loss; }, current, selected, ready, evaluateOnce, sendDapRequest, setCurrentThreadId, defer, skip, finalize,
-    get acceptedSeq() { return acceptedSeq; } };
+  return {
+    [binding]: true, stop, seq, get loss() { return view.loss; },
+    current, selected, ready, evaluateOnce, sendDapRequest, setCurrentThreadId, defer, skip, finalize,
+    get acceptedSeq() { return acceptedSeq; }
+  };
 }
 
-export type BoundStopReader = NonNullable<ReturnType<typeof bindStop>>;
+export interface BoundStopReader extends StopReadPort {
+  readonly stop: NonNullable<ManagedSession['lastStop']>;
+  readonly seq: number;
+  readonly loss: IProxyManager['loss'];
+  readonly acceptedSeq: number | undefined;
+  current(): boolean;
+  selected(): boolean;
+  ready(kind?: 'arrival' | 'inspection'): boolean;
+  finalize(kind?: 'arrival' | 'inspection'): boolean;
+  skip(): void;
+  evaluateOnce(args: DebugProtocol.EvaluateArguments, timeoutMs?: number): Promise<{
+    response: DebugProtocol.EvaluateResponse;
+    certified: boolean;
+  }>;
+}

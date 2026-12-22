@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { SessionState } from '@debugmcp/shared';
+import { SessionState, isTerminalSessionState, redactStopInfo, type SessionStopInfo } from '@debugmcp/shared';
 import type { ManagedSession } from '../session-store.js';
 import type { OperationsContext } from '../operations-context.js';
 import { bindStop, type BoundStopReader } from './bound-stop-reader.js';
@@ -28,28 +28,42 @@ export interface Publication {
 }
 export const stopPublication = new AsyncLocalStorage<Publication>();
 
+// A live projection must have passed finalize or registered the final check
+// with tool dispatch. The brand is type-only and never travels over DAP.
+declare const published: unique symbol;
+export type PublishedStop = SessionStopInfo & { readonly [published]: true };
+
+export function terminalHistory(session: ManagedSession, before?: SessionStopInfo) {
+  const stop = session.lastStop;
+  return isTerminalSessionState(session.state) && stop && stop !== before ? stop as PublishedStop : undefined;
+}
+
+export function emitStop(stop: PublishedStop, redact: boolean): PublishedStop {
+  return redact ? redactStopInfo(stop) as PublishedStop : { ...stop };
+}
+
 export function publish(reader: BoundStopReader, session: ManagedSession,
-  kind: 'arrival' | 'inspection' = 'arrival', allowed = () => true): boolean {
+  kind: 'arrival' | 'inspection' = 'arrival', allowed = () => true): PublishedStop | undefined {
   const call = stopPublication.getStore();
-  if (!call) return allowed() && reader.finalize(kind);
-  if (!allowed() || !reader.ready(kind)) return false;
+  if (!call) return allowed() && reader.finalize(kind) ? reader.stop as PublishedStop : undefined;
+  if (!allowed() || !reader.ready(kind)) return undefined;
   call.stop = reader.stop;
   call.finish = () => allowed() && reader.finalize(kind) ? undefined : {
     state: session.state, message: reader.loss?.note ?? changedMessage(session.state, kind)
   };
-  return true;
+  return reader.stop as PublishedStop;
 }
 
 // A refused stack can still leave a fully observed stopped event. Publish
 // only that event, without finalizing the failed reads or their effects.
 export function publishRecord(reader: BoundStopReader, session: ManagedSession, allowed = () => true) {
-  if (!allowed() || !reader.selected()) return false;
+  if (!allowed() || !reader.selected()) return undefined;
   const call = stopPublication.getStore();
   if (call) {
     call.stop = reader.stop;
     call.finish = () => allowed() && reader.selected() ? undefined : { state: session.state, message: changedMessage(session.state) };
   }
-  return true;
+  return reader.stop as PublishedStop;
 }
 
 export async function prepareArrival(ctx: Context, rootId: string, session: ManagedSession,

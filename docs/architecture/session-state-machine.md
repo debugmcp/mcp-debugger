@@ -15,6 +15,27 @@ The code is in [`src/session/machine/`](../../src/session/machine/):
 guards and the map of sites, and [`shadow.ts`](../../src/session/machine/shadow.ts) holds the
 check.
 
+## How a stop reaches an answer
+
+The worker numbers stops per proxy view. A moving reply carries the last stop number
+seen at the write (`writtenAfter`). A successful resume supersedes records through
+that number on the threads it covers. Only distinct known thread IDs can exclude a
+stop from a single-thread resume. An unanswered resume leaves the state unknown
+until fresh evidence resolves it.
+
+The [bound reader](../../src/session/inspection/bound-stop-reader.ts) pins the session,
+view, record, sequence and motion on the stopped thread. The proxy checks each reply
+at acceptance, before promise continuations run. An inspection can retain data accepted
+before later motion. An arrival must still describe the selected paused member of the
+requested tree at finalization. [Publication](../../src/session/inspection/arrival.ts)
+defers that check until tool dispatch returns the answer. Only a current reader commits
+effects such as a new thread anchor or a snapshot baseline. A failed stack can leave
+an event-only answer. Listings and terminal history project events synchronously.
+
+A step owns its first landing only across its own dispatch and acknowledgements.
+Token repeats must own the previous landing. An intervening command or a covering
+resume after landing breaks ownership, so even a later wait omits the provenance note.
+
 ## Read-only state
 
 `state` is `readonly` on `ManagedSession`, on the public `DebugSessionInfo` it
