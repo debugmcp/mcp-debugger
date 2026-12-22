@@ -2929,6 +2929,37 @@ it.each(['list refusal', 'malformed list', 'unwind refusal', 'malformed stack', 
   expect(today(await second)).toMatchObject({ threadId: mode === 'accepted empty' ? 1 : 2 });
 });
 
+it('stops after two refused scans but still allows an explicit thread and a fresh stop', async () => {
+  await s.open();
+  await s.launch();
+  const pause = async () => {
+    const seen = s.observe(1);
+    s.dap.send(stopped('pause'));
+    await seen;
+  };
+  await pause();
+  for (let i = 0; i < 2; i++) {
+    const primary = s.dap.hold('stackTrace');
+    const sibling = s.dap.hold('stackTrace');
+    const read = s.call('get_stack_trace');
+    s.dap.send(response(await primary, noSource));
+    s.dap.send(response(await sibling, {}, 'thread is running'));
+    expect(today(await read)).toMatchObject({ threadId: 1 });
+  }
+  const implicit = async () => {
+    const primary = s.dap.hold('stackTrace');
+    const read = s.call('get_stack_trace');
+    s.dap.send(response(await primary, noSource));
+    return today(await read);
+  };
+  const before = s.dap.requests.length;
+  expect(await implicit()).toMatchObject({ threadId: 1 });
+  expect(s.dap.requests.slice(before).map(r => r.command)).toEqual(['stackTrace']);
+  expect(today(await s.call('get_stack_trace', { threadId: 2 }))).toMatchObject({ threadId: 2, frames: [{ line: 22 }] });
+  await pause();
+  expect(await implicit()).toMatchObject({ threadId: 2, frames: [{ line: 32 }] });
+});
+
 it.each(['root', 'child', 'child loss', 'js-debug', 'replacement'])('implicit sibling probe on %s', async mode => {
   await s.open();
   const adopted = mode.startsWith('child');

@@ -211,11 +211,16 @@ class MalformedStackResponse extends Error {}
 
 export class FrameAnchorResolver {
   /**
-   * Cache each stop's selection, including a negative scan cut short by
-   * its budget or a timeout. A negative after an answered refusal or
-   * malformed reply can be retried on the next implicit read.
+   * On successful publication, commit the first implicit scan's verdict
+   * unless it was negative after a refusal or malformed reply, with no
+   * timeout or budget exhaustion. In that case record one retry instead.
+   * The next published scan commits any result, even another refusal.
+   * Failed publication consumes nothing. Each new stop has its own key.
    */
-  private readonly verdicts = new WeakMap<StopRecord, { verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[] }>();
+  private readonly verdicts = new WeakMap<StopRecord, 'retry' | {
+    verdict: StopAnchorVerdict;
+    threads: DebugProtocol.Thread[];
+  }>();
 
   constructor(private readonly ctx: FrameAnchorContext) {}
 
@@ -641,10 +646,10 @@ export class FrameAnchorResolver {
    * The thread to show for a program-neutral stop reported on a thread whose
    * stack is all runtime (issue #898): the first sibling whose stack reaches
    * the program, by the shared verdict, within the readiness window. A
-   * persistent fast refusal can cost each implicit read one threads request
-   * plus one stackTrace per listed sibling up to the scan budget. Timeouts
-   * and budget exhaustion prevent rescans. Returns undefined if the stop
-   * changed or no different thread reached the program.
+   * persistent refusal costs at most two published scans per stop, each with
+   * one threads request plus one stackTrace per sibling up to the budget.
+   * Returns undefined if the stop changed or no different thread reached
+   * the program.
    */
   private async adoptProgramThread(
     sessionId: string,
@@ -655,7 +660,8 @@ export class FrameAnchorResolver {
     stopAtGate: ManagedSession['lastStop'],
     policy: AdapterPolicy
   ): Promise<{ frames: DebugProtocol.StackFrame[]; threadId: number; note: string } | undefined> {
-    const remembered = stopAtGate ? this.verdicts.get(stopAtGate) : undefined;
+    const cached = stopAtGate ? this.verdicts.get(stopAtGate) : undefined;
+    const remembered = cached === 'retry' ? undefined : cached;
     const { verdict, threads, retryNegative } = remembered ? { ...remembered, retryNegative: false } : await this.verdictFor(
       sessionId,
       proxyManager,
@@ -664,11 +670,16 @@ export class FrameAnchorResolver {
       policy,
       this.ctx.tunables.pausedStackReadyTimeoutMs
     );
-    // Keep a successful adoption even if an earlier candidate refused.
-    if (!remembered && stopAtGate && (verdict.programThreadId !== undefined || !retryNegative)) {
-      proxyManager.defer(() => this.verdicts.set(stopAtGate, { verdict, threads }));
-    }
     const programThreadId = verdict.programThreadId;
+    if (!remembered && stopAtGate) {
+      proxyManager.defer(() => {
+        // Count in publication order, even if two readers started together.
+        const current = this.verdicts.get(stopAtGate);
+        if (current && current !== 'retry') return;
+        const retry = !current && programThreadId === undefined && retryNegative;
+        this.verdicts.set(stopAtGate, retry ? 'retry' : { verdict, threads });
+      });
+    }
     if (programThreadId === undefined || programThreadId === stoppedThreadId) {
       return undefined;
     }
