@@ -130,6 +130,8 @@ export interface InFlightStep {
   threadId: number;
   sentAt: number;
   unbound?: boolean;
+  /** Origin motion plus the step dispatch and its landing. */
+  landingMotion?: number;
   origin?: StepOrigin;
 }
 

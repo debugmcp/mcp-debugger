@@ -710,23 +710,6 @@ export class DebugMcpServer implements ToolContext {
     if (!session || !session.proxyManager) {
         throw new ProxyNotRunningError(sessionId || 'unknown', 'get stack trace', session?.state === SessionState.ERROR ? session.programEndExplanation?.note : undefined);
     }
-    // An explicit threadId (issue #465) targets that thread AND adopts it as
-    // current when it reports frames, so follow-up scopes/locals/evaluate
-    // anchor to it — this is the escape hatch when the session anchored to a
-    // frameless thread.
-    if (typeof threadId === 'number') {
-      // No ensureStackReady here: the caller asked about THIS thread, so an
-      // empty answer for it is the honest one — the session layer may look
-      // at sibling threads to *suggest* an alternative in `note` (issue
-      // #553), but never silently re-anchors to one.
-      const result = await this.sessionManager.getStackTraceDetailed(
-        sessionId, threadId, includeInternals
-      );
-      if (result.frames.length > 0) {
-        session.proxyManager.setCurrentThreadId(threadId);
-      }
-      return result;
-    }
     // A session that is not paused has no stack to read, and the session
     // layer's answer — "not paused", with the why when the launch runs with
     // the debugger off (issue #749) — needs no thread. Say so before asking
@@ -735,7 +718,7 @@ export class DebugMcpServer implements ToolContext {
     // is not available") — a wasted round trip at best, the DAP timeout on
     // a wedged adapter at worst.
     if (session.state !== SessionState.PAUSED) {
-      return this.sessionManager.getStackTraceDetailed(sessionId, undefined, includeInternals);
+      return this.sessionManager.getStackTraceDetailed(sessionId, threadId, includeInternals);
     }
     const view = session.proxyManager;
     let attempted = false;
@@ -748,7 +731,7 @@ export class DebugMcpServer implements ToolContext {
       if (!reader) break;
       attempted = true;
       try {
-        let current = view.getCurrentThreadId();
+        let current = threadId ?? session.proxyManager?.getCurrentThreadId();
         if (typeof current !== 'number') {
           try {
             const response = await reader.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
@@ -758,7 +741,8 @@ export class DebugMcpServer implements ToolContext {
           }
         }
         const result = await this.sessionManager.getStackTraceDetailed(sessionId, current ?? undefined,
-          includeInternals, { ensureStackReady: true, reader });
+          includeInternals, { ensureStackReady: threadId === undefined, reader });
+        if (threadId !== undefined && result.frames.length) reader.setCurrentThreadId(threadId);
         if (publish(reader, session, 'inspection')) return { ...result, stopAtRead: { ...reader.stop } };
         if (reader.current() && !result.frames.length) return { ...result, stopAtRead: null };
         if (reader.current()) break;

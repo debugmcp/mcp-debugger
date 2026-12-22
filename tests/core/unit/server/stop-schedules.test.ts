@@ -338,7 +338,91 @@ it.each(['refused', 'dropped', 'write failure', 'continued', 'B held before writ
   expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
 });
 
-// Required: changed (uncertified action origin) on overlap, unchanged otherwise.
+it.each(['get_local_variables', 'evaluate_expression', 'step_over', 'step_into', 'step_out', 'get_scopes', 'get_variables'])('#1374 %s binds A then B', async tool => {
+  await s.open();
+  await s.launch();
+  const handle = tool === 'get_scopes' || tool === 'get_variables';
+  const held = s.dap.hold(handle ? tool.slice(4) : 'stackTrace');
+  const command = ({ step_over: 'next', step_into: 'stepIn', step_out: 'stepOut', evaluate_expression: 'evaluate' } as Record<string, string>)[tool];
+  const action = command && s.dap.hold(command);
+  const answer = s.call(tool, tool === 'get_scopes' ? { frameId: 110 } : tool === 'get_variables' ? { scope: 111 } :
+    tool === 'evaluate_expression' ? { expression: 'increment()' } : {});
+  const request = await held;
+  await s.stop('breakpoint', 2);
+  s.dap.name = 'B';
+  s.dap.send(response(request, handle ? { scopes: [{ name: 'wrong', variablesReference: 7 }], variables: [{ name: 'wrong', value: 'B', variablesReference: 0 }] } : stack('A', 1)));
+  if (action) {
+    const sent = await action;
+    if (command === 'evaluate') s.dap.send(response(sent, { result: 'B', variablesReference: 0 }));
+    else s.dap.send(response(sent), stopped('step', 2));
+    expect.soft(sent.arguments).toMatchObject(command === 'evaluate' ? { frameId: 220 } : { threadId: 2 });
+  }
+  const result = JSON.parse(await answer);
+  if (handle) expect(result).toMatchObject({ state: 'paused', note: expect.stringContaining('get_stack_trace'), [tool.slice(4)]: [] });
+  else if (!tool.startsWith('step')) expect(result.frame).toMatchObject({ line: 22, name: 'B' });
+  if (command) expect(s.dap.requests.filter(r => r.command === command)).toHaveLength(1);
+});
+
+it.each([false, true])('#1374 locals restarts the walk after scopes, second interruption=%s', async twice => {
+  await s.open();
+  await s.launch();
+  const start = s.dap.requests.length;
+  const first = s.dap.hold('scopes');
+  const second = twice && s.dap.hold('variables');
+  const answer = s.call('get_local_variables');
+  const scopes = await first;
+  await s.stop('breakpoint', 2);
+  s.dap.name = 'B';
+  s.dap.send(response(scopes, { scopes: [{ name: 'Locals', variablesReference: 111, expensive: false }] }));
+  if (second) {
+    const variables = await second;
+    await s.stop('breakpoint', 1);
+    s.dap.send(response(variables, { variables: [{ name: 'who', value: 'C', variablesReference: 0 }] }));
+  }
+  const result = JSON.parse(await answer);
+  if (twice) {
+    expect(result).toMatchObject({ variables: [], state: 'paused', note: expect.stringContaining('get_stack_trace') });
+    expect(result).not.toHaveProperty('frame');
+  } else {
+    expect(result.frame).toMatchObject({ name: 'B', line: 22 });
+    expect(result.variables[0]).toMatchObject({ name: 'who', value: 'B' });
+  }
+  expect(s.dap.requests.slice(start).map(r => r.command)).toEqual(['stackTrace', 'scopes', 'stackTrace', 'scopes', 'variables']);
+});
+
+it('#1374 unchanged answers and request counts', async () => {
+  await s.open();
+  await s.launch();
+  for (const [tool, args, commands] of [
+    ['get_local_variables', {}, ['stackTrace', 'scopes', 'variables']],
+    ['evaluate_expression', { expression: 'who' }, ['stackTrace', 'evaluate']],
+    ['get_scopes', { frameId: 110 }, ['scopes']],
+    ['get_variables', { scope: 111 }, ['variables']],
+    ['step_over', {}, ['stackTrace', 'next', 'stackTrace', 'scopes', 'variables']]
+  ] as const) {
+    const start = s.dap.requests.length;
+    const held = tool === 'step_over' ? s.dap.hold('next') : undefined;
+    const answer = s.call(tool, args);
+    if (held) s.dap.send(response(await held), stopped('step'));
+    expect(await answer).toMatchSnapshot();
+    expect(s.dap.requests.slice(start).map(r => r.command)).toEqual(commands);
+  }
+});
+
+it('#1374 default evaluation loses the frame after send and keeps the value', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('evaluate');
+  const answer = s.call('evaluate_expression', { expression: 'increment()' });
+  const request = await sent;
+  await s.stop('breakpoint', 2);
+  s.dap.send(response(request, { result: '1', variablesReference: 0 }));
+  const result = JSON.parse(await answer);
+  expect(result).toMatchObject({ result: '1', anchorNote: expect.stringMatching(/evaluated.*frame/i) });
+  expect(result).not.toHaveProperty('frame');
+  expect(s.dap.requests.filter(r => r.command === 'evaluate')).toHaveLength(1);
+});
+
 it.each([false, true])('M2 evaluate once, motion=%s', async motion => {
   await s.open();
   await s.launch();
@@ -347,11 +431,15 @@ it.each([false, true])('M2 evaluate once, motion=%s', async motion => {
   const r = await sent;
   if (motion) await s.stop('breakpoint', 2);
   s.dap.send(response(r, { result: '1', variablesReference: 0 }));
-  expect(today(await answer)).toMatchSnapshot();
+  const result = await answer;
+  if (motion) expect(JSON.parse(result)).toMatchObject({ result: '1', anchorNote: expect.stringMatching(/evaluated.*frame/i) });
+  else expect(today(result)).toMatchSnapshot();
   expect(s.dap.requests.filter(r => r.command === 'evaluate')).toHaveLength(1);
 });
 
-it.each(['held B', 'reload'])('C2 TODAY: step without warning after %s', async mode => {
+it.each(['held B', 'reload', 'held B same thread', 'reload same thread'])('C2: step provenance after %s', async label => {
+  const mode = label.startsWith('reload') ? 'reload' : 'held B';
+  const same = label.endsWith('same thread');
   await s.open();
   // Required: changed origin for held B, unchanged for a write marker alone.
   if (mode === 'reload') await flutter();
@@ -377,8 +465,12 @@ it.each(['held B', 'reload'])('C2 TODAY: step without warning after %s', async m
   if (update) s.dap.send(response(update));
   if (updating) expect(today(await updating)).toMatchSnapshot();
   if (release) await release();
-  s.dap.send(response(r), stopped('step', 2));
-  expect(today(await answer)).toMatchSnapshot();
+  s.dap.send(response(r), stopped('step', same ? 1 : 2));
+  const result = await answer;
+  const provenance = s.manager.getSession(s.id)?.lastStepProvenance;
+  if (!same || mode === 'held B') expect(provenance).toBeUndefined();
+  else expect(provenance?.origin).toBeDefined();
+  expect(today(result)).toMatchSnapshot();
   expect(s.dap.requests.filter(r => r.command === 'next')).toHaveLength(1);
 });
 
@@ -851,7 +943,22 @@ it.each<[string, boolean]>([
 
 // Required: described or changed. The listing projection itself is
 // unchanged. A type fence (M6) has no runtime interleaving.
-it.each(['discovery', 'explicit'])('A6 M3 M6 TODAY: %s returns B frames under entry', async mode => {
+it('A6 explicit stack accepted before B keeps its frames without adopting its thread', async () => {
+  await s.open();
+  await s.launch();
+  const get = s.server.getStackTrace.bind(s.server);
+  vi.spyOn(s.server, 'getStackTrace').mockImplementationOnce(async (...args) => {
+    const result = await get(...args);
+    expect(s.proxy.getCurrentThreadId()).toBe(1);
+    await s.stop('breakpoint', 1);
+    return result;
+  });
+  const result = today(await s.call('get_stack_trace', { threadId: 2 }));
+  expect(result).toMatchObject({ reason: 'entry', threadId: 2, frames: [expect.objectContaining({ line: 12 })] });
+  expect(s.proxy.getCurrentThreadId()).toBe(1);
+});
+
+it.each(['discovery', 'explicit'])('A6 M3 M6: %s returns B frames with B stop', async mode => {
   await s.open();
   await s.launch();
   const discovery = mode === 'discovery';
@@ -863,10 +970,11 @@ it.each(['discovery', 'explicit'])('A6 M3 M6 TODAY: %s returns B frames under en
   await s.stop('breakpoint', 2);
   s.dap.name = 'B';
   s.dap.send(response(request, discovery ? threads : stack('B', 2)));
-  if (discovery) expect(today(await answer)).toMatchObject({ reason: 'breakpoint', frames: [expect.objectContaining({ name: 'B' })], threadId: 2 });
-  else expect(today(await answer)).toMatchSnapshot();
+  expect(today(await answer)).toMatchObject({
+    reason: 'breakpoint', threadId: discovery ? 2 : 1, frames: [expect.objectContaining({ name: 'B' })]
+  });
   const listed = s.manager.getAllSessions().find(row => row.id === s.id);
-  expect({ anchor: s.proxy.getCurrentThreadId(), listed: listed?.lastStop?.threadId }).toMatchSnapshot();
+  expect({ anchor: s.proxy.getCurrentThreadId(), listed: listed?.lastStop?.threadId }).toEqual({ anchor: discovery ? 2 : 1, listed: 2 });
 });
 
 // Required: changed. Hold after acceptance so the old worker can finish
@@ -992,6 +1100,11 @@ it.each(['wait_for_stop', 'get_stack_trace', 'step_over', 'step_into', 'step_out
   expect(result).toMatchObject({ frames: [expect.objectContaining({ name: 'B' })] });
   if (tool === 'get_stack_trace') expect(result.reason).toBe('breakpoint');
   else expect(result.locals).toMatchObject({ who: 'B' });
+  if (tool.startsWith('step_')) {
+    expect(result.reason).toBe('breakpoint');
+    expect(result.message).not.toContain('rather than on the step itself');
+    expect(s.manager.getSession(s.id)?.lastStepProvenance).toBeUndefined();
+  }
   expect(result).toMatchSnapshot();
   if (reload) s.dap.send(response(reload));
 });

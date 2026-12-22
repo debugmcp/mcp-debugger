@@ -126,6 +126,22 @@ evaluate_expression(sessionId=session_id, expression="a + b")  # Returns: "3"
 # always returned as strings, even for numbers.
 ```
 
+### Inspecting a program that can stop on another thread
+
+Use frame IDs and variable references only at the stop that produced them.
+Adapters can reuse numbers. After another stop, start again with
+`get_stack_trace` and `get_scopes`. If the stop changes during a handle read,
+`get_scopes` and `get_variables` return an empty list with `state` and `note`.
+`get_local_variables` can repeat the entire read once before giving that advice.
+
+Without a frame ID, `evaluate_expression` can resolve the frame again before
+sending the expression. It sends the expression at most once. If the stop
+changes during evaluation, the result comes with an `anchorNote` and no frame.
+Check the result before repeating an expression that changes program state.
+
+A step chooses its thread and starting frame together. Extra motion before
+the landing can leave the step without a verified starting line.
+
 ## Common Issues and Solutions
 
 ### Issue: JavaScript shows Node.js internals in stack trace

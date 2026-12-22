@@ -19,7 +19,7 @@ import {
 } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import path from 'path';
-import { stopEffect, type BoundStopReader, type StopReadPort } from './bound-stop-reader.js';
+import { bindInspection, type BoundStopReader, type StopReadPort } from './bound-stop-reader.js';
 import type { ManagedSession } from '../session-store.js';
 import { debuggerOffWhy } from '../debugger-off.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
@@ -255,9 +255,21 @@ export class FrameAnchorResolver {
     // The stop this stack belongs to. A new stop landing while the stack is
     // in flight makes the frames stale; the paused-frame rule below and every
     // adoption only apply when the stop they reason about is still current.
-    const stopAtGate = session.lastStop;
-
-    const proxyManager = opts?.reader ?? session.proxyManager;
+    if (!opts?.reader) {
+      const reader = bindInspection(this.ctx, session);
+      if (!reader) return emptyResult('The current stop could not be verified.', threadId);
+      try {
+        const result = await this.resolve(sessionId, threadId, includeInternals, { ...opts, reader });
+        if (reader.finalize('inspection') || (reader.current() && !result.frames.length)) return result;
+      } catch (error) {
+        if (reader.current() || reader.loss) throw error;
+      }
+      return emptyResult(reader.loss?.note ?? (session.state === SessionState.PAUSED
+        ? 'The stack could not be read consistently. Call get_stack_trace again.'
+        : ErrorMessages.stackTraceNotPaused(session.state, debuggerOffWhy(session))));
+    }
+    const stopAtGate = opts.reader.stop;
+    const proxyManager = opts.reader;
     const policy = this.ctx.selectPolicy(session.language);
     try {
       let rawFrames = await this.requestRawStackFrames(sessionId, proxyManager, effectiveThreadId);
@@ -644,7 +656,7 @@ export class FrameAnchorResolver {
       // Kept whatever the outcome: a scan cut short by its budget or by
       // rejecting siblings is not retried by the locals and evaluate reads
       // that follow — one bounded scan per stop, by design.
-      stopEffect(proxyManager, () => this.verdicts.set(stopAtGate, { verdict, threads }));
+      proxyManager.defer(() => this.verdicts.set(stopAtGate, { verdict, threads }));
     }
     const programThreadId = verdict.programThreadId;
     if (programThreadId === undefined || programThreadId === stoppedThreadId) {

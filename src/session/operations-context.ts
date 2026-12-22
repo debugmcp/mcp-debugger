@@ -185,7 +185,7 @@ export interface OperationsContext {
   extractLocalsFromResolved(
     sessionId: string,
     stackResult: StackTraceResult,
-    opts?: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; reader?: BoundStopReader }
+    opts: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; reader: BoundStopReader }
   ): Promise<LocalVariablesResult>;
   redactionEnabled(): boolean;
   /** Stop-snapshot switch (issue #982): DEBUG_MCP_NO_SNAPSHOT opts out. */

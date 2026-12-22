@@ -11,11 +11,13 @@ import { SessionManager, SessionManagerConfig } from '../../../../src/session/se
 import { DebugLanguage } from '@debugmcp/shared';
 import { createMockDependencies, createMockEnvironment } from './session-manager-test-utils.js';
 
+import { bindInspection, type BoundStopReader } from '../../../../src/session/inspection/bound-stop-reader.js';
+
 type LocalsInternals = {
   extractLocalsFromResolved(
     sessionId: string,
     stackResult: unknown,
-    opts?: { includeSpecial?: boolean; names?: string[]; maxFrames?: number }
+    opts: { reader: BoundStopReader; includeSpecial?: boolean; names?: string[]; maxFrames?: number }
   ): Promise<{ variables: Array<{ name: string }>; frame: { name: string } | null }>;
   getStackTraceDetailed(sessionId: string): Promise<{ frames: Array<{ id: number }> }>;
 };
@@ -96,25 +98,27 @@ describe('extractLocalsFromResolved (issue #982)', () => {
     const counters = stubDeepStack(dependencies);
 
     const internals = sessionManager as unknown as LocalsInternals;
-    const stack = await internals.getStackTraceDetailed(session.id);
+    const reader = bindInspection({ getSession: id => sessionManager.getSession(id)! }, sessionManager.getSession(session.id)!)!;
+    const stack = await sessionManager.getStackTraceDetailed(session.id, undefined, false, { reader });
     expect(stack.frames.length).toBe(10);
 
     counters.scopes = 0;
-    const result = await internals.extractLocalsFromResolved(session.id, stack, { maxFrames: 3 });
+    const result = await internals.extractLocalsFromResolved(session.id, stack, { reader, maxFrames: 3 });
 
     expect(counters.scopes).toBe(3);
     expect(result.variables.map(v => v.name)).toEqual(['x']);
     expect(result.frame?.name).toBe('fn_0');
   });
 
-  it('omitting the options argument preserves the full probe and returns top-frame locals', async () => {
+  it('omitting optional filters preserves the full probe and returns top-frame locals', async () => {
     const { sessionManager, dependencies } = makeManager();
     const session = await createPausedSession(sessionManager, dependencies);
     const counters = stubDeepStack(dependencies);
     const internals = sessionManager as unknown as LocalsInternals;
-    const stack = await internals.getStackTraceDetailed(session.id);
+    const reader = bindInspection({ getSession: id => sessionManager.getSession(id)! }, sessionManager.getSession(session.id)!)!;
+    const stack = await sessionManager.getStackTraceDetailed(session.id, undefined, false, { reader });
 
-    const result = await internals.extractLocalsFromResolved(session.id, stack);
+    const result = await internals.extractLocalsFromResolved(session.id, stack, { reader });
     expect(counters.scopes).toBe(10);
     expect(result.frame?.name).toBe('fn_0');
     expect(result.variables.map(v => v.name)).toEqual(['x']);
@@ -126,10 +130,11 @@ describe('extractLocalsFromResolved (issue #982)', () => {
     const counters = stubDeepStack(dependencies);
 
     const internals = sessionManager as unknown as LocalsInternals;
-    const stack = await internals.getStackTraceDetailed(session.id);
+    const reader = bindInspection({ getSession: id => sessionManager.getSession(id)! }, sessionManager.getSession(session.id)!)!;
+    const stack = await sessionManager.getStackTraceDetailed(session.id, undefined, false, { reader });
 
     counters.scopes = 0;
-    await internals.extractLocalsFromResolved(session.id, stack, {});
+    await internals.extractLocalsFromResolved(session.id, stack, { reader });
     expect(counters.scopes).toBe(10);
   });
 

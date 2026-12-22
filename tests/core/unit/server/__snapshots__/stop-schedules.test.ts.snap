@@ -1,5 +1,15 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`#1374 unchanged answers and request counts 1`] = `"{"success":true,"variables":[{"name":"who","value":"A","type":"<unknown_type>","variablesReference":0,"expandable":false},{"name":"origin","value":"stop 1 ref 111","type":"<unknown_type>","variablesReference":0,"expandable":false}],"count":2,"frame":{"name":"A","file":"app.mock","line":11},"scopeName":"Locals"}"`;
+
+exports[`#1374 unchanged answers and request counts 2`] = `"{"success":true,"result":"","variablesReference":0,"frame":{"name":"A","file":"app.mock","line":11}}"`;
+
+exports[`#1374 unchanged answers and request counts 3`] = `"{"success":true,"scopes":[{"name":"Locals","variablesReference":111,"expensive":false}]}"`;
+
+exports[`#1374 unchanged answers and request counts 4`] = `"{"success":true,"variables":[{"name":"who","value":"A","type":"<unknown_type>","variablesReference":0,"expandable":false},{"name":"origin","value":"stop 1 ref 111","type":"<unknown_type>","variablesReference":0,"expandable":false}],"count":2,"variablesReference":111}"`;
+
+exports[`#1374 unchanged answers and request counts 5`] = `"{"success":true,"message":"Stepped over","state":"paused","snapshot":{"frames":[{"name":"A","file":"app.mock","line":21}],"locals":{"who":"A","origin":"stop 2 ref 211"}},"location":{"file":"app.mock","line":21,"column":1}}"`;
+
 exports[`A1 real mock wait_for_stop rebinds to the step 1`] = `
 {
   "frames": [
@@ -203,42 +213,6 @@ exports[`A5 rebinds wait across variables 1`] = `
   "sessionId": "session-0",
   "state": "paused",
   "success": true,
-}
-`;
-
-exports[`A6 M3 M6 TODAY: discovery returns B frames under entry 1`] = `
-{
-  "anchor": 2,
-  "listed": 2,
-}
-`;
-
-exports[`A6 M3 M6 TODAY: explicit returns B frames under entry 1`] = `
-{
-  "frames": [
-    {
-      "column": 1,
-      "file": "app.mock",
-      "id": 210,
-      "line": 21,
-      "name": "B",
-    },
-  ],
-  "lastStop": {
-    "reason": "entry",
-    "threadId": 1,
-    "timestamp": 0,
-  },
-  "reason": "entry",
-  "success": true,
-  "threadId": 1,
-}
-`;
-
-exports[`A6 M3 M6 TODAY: explicit returns B frames under entry 2`] = `
-{
-  "anchor": 1,
-  "listed": 2,
 }
 `;
 
@@ -1002,13 +976,13 @@ exports[`C1 #720 TODAY: write first under entry reason 1`] = `
 }
 `;
 
-exports[`C2 TODAY: step without warning after held B 1`] = `
+exports[`C2: step provenance after held B 1`] = `
 {
   "threadId": 1,
 }
 `;
 
-exports[`C2 TODAY: step without warning after held B 2`] = `
+exports[`C2: step provenance after held B 2`] = `
 {
   "frames": [
     {
@@ -1032,13 +1006,43 @@ exports[`C2 TODAY: step without warning after held B 2`] = `
 }
 `;
 
-exports[`C2 TODAY: step without warning after reload 1`] = `
+exports[`C2: step provenance after held B same thread 1`] = `
 {
   "threadId": 1,
 }
 `;
 
-exports[`C2 TODAY: step without warning after reload 2`] = `
+exports[`C2: step provenance after held B same thread 2`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 31,
+      "name": "A",
+    },
+  ],
+  "locals": {
+    "origin": "stop 3 ref 311",
+    "who": "A",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 31,
+  },
+  "message": "Stepped over",
+  "state": "paused",
+  "success": true,
+}
+`;
+
+exports[`C2: step provenance after reload 1`] = `
+{
+  "threadId": 1,
+}
+`;
+
+exports[`C2: step provenance after reload 2`] = `
 {
   "note": "The program is paused: the reloaded code runs when it resumes (continue_execution). A breakpoint the reassemble reaches is then reported as a stop.",
   "state": "running",
@@ -1046,7 +1050,7 @@ exports[`C2 TODAY: step without warning after reload 2`] = `
 }
 `;
 
-exports[`C2 TODAY: step without warning after reload 3`] = `
+exports[`C2: step provenance after reload 3`] = `
 {
   "frames": [
     {
@@ -1070,6 +1074,44 @@ exports[`C2 TODAY: step without warning after reload 3`] = `
 }
 `;
 
+exports[`C2: step provenance after reload same thread 1`] = `
+{
+  "threadId": 1,
+}
+`;
+
+exports[`C2: step provenance after reload same thread 2`] = `
+{
+  "note": "The program is paused: the reloaded code runs when it resumes (continue_execution). A breakpoint the reassemble reaches is then reported as a stop.",
+  "state": "running",
+  "success": true,
+}
+`;
+
+exports[`C2: step provenance after reload same thread 3`] = `
+{
+  "frames": [
+    {
+      "file": "app.mock",
+      "line": 21,
+      "name": "A",
+    },
+  ],
+  "locals": {
+    "origin": "stop 2 ref 211",
+    "who": "A",
+  },
+  "location": {
+    "column": 1,
+    "file": "app.mock",
+    "line": 21,
+  },
+  "message": "Stepped over",
+  "state": "paused",
+  "success": true,
+}
+`;
+
 exports[`M1 paused Flutter reload has no stop and both reads work 1`] = `
 "{
   "success": true,
@@ -1083,13 +1125,6 @@ exports[`M1 paused Flutter reload has no stop and both reads work 2`] = `"{"succ
 exports[`M1 paused Flutter reload has no stop and both reads work 3`] = `"{"success":true,"stackFrames":[{"id":110,"name":"A","file":"app.mock","line":11,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
 
 exports[`M2 evaluate once, motion=false 1`] = `
-{
-  "result": "1",
-  "success": true,
-}
-`;
-
-exports[`M2 evaluate once, motion=true 1`] = `
 {
   "result": "1",
   "success": true,
@@ -1957,7 +1992,7 @@ exports[`step_into rebinds after movement across a stack read 1`] = `
     "file": "app.mock",
     "line": 32,
   },
-  "message": "Stepped into; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
+  "message": "Stepped into",
   "reason": "breakpoint",
   "state": "paused",
   "success": true,
@@ -1982,7 +2017,7 @@ exports[`step_out rebinds after movement across a stack read 1`] = `
     "file": "app.mock",
     "line": 32,
   },
-  "message": "Stepped out; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
+  "message": "Stepped out",
   "reason": "breakpoint",
   "state": "paused",
   "success": true,
@@ -2007,7 +2042,7 @@ exports[`step_over rebinds after movement across a stack read 1`] = `
     "file": "app.mock",
     "line": 32,
   },
-  "message": "Stepped over; stopped on 'breakpoint' rather than on the step itself (see stopReason).",
+  "message": "Stepped over",
   "reason": "breakpoint",
   "state": "paused",
   "success": true,
