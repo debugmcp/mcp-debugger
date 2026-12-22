@@ -23,7 +23,7 @@ import { bindInspection, type BoundStopReader, type StopReadPort } from './bound
 import type { ManagedSession } from '../session-store.js';
 import { debuggerOffWhy } from '../debugger-off.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
-import { DapResponseError } from '../../proxy/dap-response-error.js';
+import { DapRequestFailure, DapResponseError } from '../../proxy/dap-response-error.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   isProgramNeutralStopReason,
@@ -207,12 +207,13 @@ function threadLabel(id: number, threads: DebugProtocol.Thread[] | undefined): s
   return name ? `${id} (${name})` : String(id);
 }
 
+class MalformedStackResponse extends Error {}
+
 export class FrameAnchorResolver {
   /**
-   * Cache conclusive verdicts on internal-only stops: a stop that no
-   * sibling can improve on (an idle js-debug pause) is scanned when first
-   * resolved, not again by every locals or evaluate read that follows. Keyed
-   * by the stop record itself, which the core replaces on every stop.
+   * Cache each stop's selection, including a negative scan cut short by
+   * its budget or a timeout. A negative after an answered refusal or
+   * malformed reply can be retried on the next implicit read.
    */
   private readonly verdicts = new WeakMap<StopRecord, { verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[] }>();
 
@@ -472,14 +473,14 @@ export class FrameAnchorResolver {
         )
         : await proxyManager.sendDapRequest<DebugProtocol.StackTraceResponse>('stackTrace', { threadId });
     if (response?.success === false) {
-      throw new Error(response.message || `DAP 'stackTrace' request failed`);
+      throw new DapResponseError(response);
     }
-    if (!response?.body?.stackFrames) {
+    if (!Array.isArray(response?.body?.stackFrames)) {
       this.ctx.logger.warn(
         `[FrameAnchor ${sessionId}] No stackFrames in response body. Response:`,
         response
       );
-      throw new Error(`DAP 'stackTrace' response did not include stack frames`);
+      throw new MalformedStackResponse(`DAP 'stackTrace' response did not include stack frames`);
     }
     return response.body.stackFrames;
   }
@@ -639,10 +640,11 @@ export class FrameAnchorResolver {
   /**
    * The thread to show for a program-neutral stop reported on a thread whose
    * stack is all runtime (issue #898): the first sibling whose stack reaches
-   * the program, by the shared verdict, within the readiness window. The
-   * verdict is kept per stop so later reads of the same stop do not scan
-   * again. Undefined when no sibling reaches the program, when the stop
-   * changed under the scan, or when the verdict is the reported thread.
+   * the program, by the shared verdict, within the readiness window. A
+   * persistent fast refusal can cost each implicit read one threads request
+   * plus one stackTrace per listed sibling up to the scan budget. Timeouts
+   * and budget exhaustion prevent rescans. Returns undefined if the stop
+   * changed or no different thread reached the program.
    */
   private async adoptProgramThread(
     sessionId: string,
@@ -654,7 +656,7 @@ export class FrameAnchorResolver {
     policy: AdapterPolicy
   ): Promise<{ frames: DebugProtocol.StackFrame[]; threadId: number; note: string } | undefined> {
     const remembered = stopAtGate ? this.verdicts.get(stopAtGate) : undefined;
-    const { verdict, threads, refused } = remembered ? { ...remembered, refused: false } : await this.verdictFor(
+    const { verdict, threads, retryNegative } = remembered ? { ...remembered, retryNegative: false } : await this.verdictFor(
       sessionId,
       proxyManager,
       stoppedThreadId,
@@ -662,9 +664,8 @@ export class FrameAnchorResolver {
       policy,
       this.ctx.tunables.pausedStackReadyTimeoutMs
     );
-    // A refused list or unwind leaves a negative answer provisional. Keep
-    // successful adoptions even if an earlier candidate refused.
-    if (!remembered && stopAtGate && (verdict.programThreadId !== undefined || !refused)) {
+    // Keep a successful adoption even if an earlier candidate refused.
+    if (!remembered && stopAtGate && (verdict.programThreadId !== undefined || !retryNegative)) {
       proxyManager.defer(() => this.verdicts.set(stopAtGate, { verdict, threads }));
     }
     const programThreadId = verdict.programThreadId;
@@ -714,9 +715,10 @@ export class FrameAnchorResolver {
     threads?: DebugProtocol.Thread[],
     unwindTimeoutMs: number = SIBLING_UNWIND_TIMEOUT_MS,
     within?: Deadline
-  ): Promise<{ verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[]; refused: boolean }> {
+  ): Promise<{ verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[]; retryNegative: boolean }> {
     const result = threads ?? await this.listThreadsForScan(sessionId, proxyManager, within);
     let refused = result === null;
+    let localFailure = false;
     const listed = result ?? [];
     const verdict = await selectStopAnchor({
       stoppedThreadId,
@@ -733,13 +735,14 @@ export class FrameAnchorResolver {
         try {
           return await this.requestRawStackFrames(sessionId, proxyManager, threadId, { timeoutMs, within, probe: true });
         } catch (error) {
-          refused = true;
+          if (error instanceof DapResponseError || error instanceof MalformedStackResponse) refused = true;
+          if (error instanceof DapRequestFailure) localFailure = true;
           throw error;
         }
       },
       log: (message) => this.ctx.logger.debug(`[FrameAnchor ${sessionId}] ${message}`)
     });
-    return { verdict, threads: listed, refused };
+    return { verdict, threads: listed, retryNegative: refused && !localFailure && !verdict.budgetExhausted };
   }
 
   /**
@@ -835,7 +838,9 @@ export class FrameAnchorResolver {
       this.ctx.logger.warn(
         `[FrameAnchor ${sessionId}] Could not list threads: ${error instanceof Error ? error.message : String(error)}`
       );
-      return null;
+      // Null signals a reply worth retrying. Local failures (including
+      // tracker, socket and parent timeouts) end discovery for this stop.
+      return error instanceof DapResponseError ? null : [];
     }
   }
 }

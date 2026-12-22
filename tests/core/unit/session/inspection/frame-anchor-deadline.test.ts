@@ -72,7 +72,7 @@ type WorkerAnswer =
   | { body: unknown }
   | { body: unknown; afterMs: number }
   /** A failure: the adapter's refusal (a DAP error response), or the worker's own (no DAP response, as its timeout is sent). */
-  | { fail: string; refusal?: boolean; afterMs: number }
+  | { fail: string; refusal?: boolean; failureKind?: 'tracker' | 'socket'; afterMs: number }
   | 'never';
 
 const config: ProxyConfig = {
@@ -99,7 +99,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
   const sent = (): DapCommand[] =>
     fakeProcess.sendCommand.mock.calls.map(([cmd]) => cmd as DapCommand).filter((cmd) => cmd.cmd === 'dap');
 
-  function failWith(command: DapCommand, message: string, refusal: boolean): void {
+  function failWith(command: DapCommand, message: string, refusal: boolean, failureKind?: 'tracker' | 'socket'): void {
     fakeProcess.emit('message', {
       type: 'dapResponse',
       sessionId: command.sessionId,
@@ -107,7 +107,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
       success: false,
       ...(refusal
         ? { response: { type: 'response', seq: 1, request_seq: 1, success: false, command: command.dapCommand, message } }
-        : { error: message })
+        : { error: message, failureKind })
     });
   }
 
@@ -140,7 +140,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
       const what = answer(cmd, Date.now() - started);
       if (what === 'never') return;
       if ('fail' in what) {
-        setTimeout(() => failWith(cmd, what.fail, what.refusal === true), what.afterMs);
+        setTimeout(() => failWith(cmd, what.fail, what.refusal === true, what.failureKind), what.afterMs);
         return;
       }
       if ('afterMs' in what) {
@@ -195,6 +195,75 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
       ['stackTrace', undefined], ['stackTrace', undefined], ['threads', true], ['stackTrace', undefined]
     ]);
     expect(reader.finalize('inspection')).toBe(false);
+  });
+
+  const runtime = { stackFrames: [{ ...FRAME, source: undefined }] };
+  const listed = { threads: [1, 2, 3, 4].map(id => ({ id, name: String(id) })) };
+
+  it.each(['tracker', 'socket'] as const)('ten implicit reads pay for one unanswered sibling (%s)', async failureKind => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    answer = command => {
+      if (command.dapCommand === 'threads') return { body: listed };
+      switch (command.dapArgs?.threadId) {
+        case 1: return { body: runtime };
+        case 2: return { fail: 'no reply', failureKind, afterMs: WINDOW_MS };
+        default: return { body: { stackFrames: [SIBLING_FRAME] } };
+      }
+    };
+    for (let i = 0; i < 10; i++) {
+      const pending = anchor.resolveDirect(session.id, undefined, false, true);
+      await vi.runAllTimersAsync();
+      expect((await pending).threadId).toBe(1);
+    }
+    expect(Date.now() - started).toBe(WINDOW_MS);
+    expect(sent().map(c => c.dapArgs?.threadId ?? c.dapCommand)).toEqual([1, 'threads', 2, ...Array(9).fill(1)]);
+  });
+
+  it('commits a negative if the budget runs out after a refusal', async () => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    answer = command => {
+      if (command.dapCommand === 'threads') return { body: listed };
+      if (command.dapArgs?.threadId === 2) return { fail: 'busy', refusal: true, afterMs: 1 };
+      if (command.dapArgs?.threadId === 3) return { body: runtime, afterMs: WINDOW_MS - 1 };
+      return { body: runtime };
+    };
+    const first = anchor.resolveDirect(session.id, undefined, false, true);
+    await vi.runAllTimersAsync();
+    await first;
+    const second = anchor.resolveDirect(session.id, undefined, false, true);
+    await vi.runAllTimersAsync();
+    await second;
+    expect(sent().map(c => c.dapArgs?.threadId ?? c.dapCommand)).toEqual([1, 'threads', 2, 3, 1]);
+  });
+
+  it('caches a thread list timeout', async () => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    answer = command => command.dapCommand === 'threads'
+      ? { fail: 'no reply', failureKind: 'socket', afterMs: 100 }
+      : { body: runtime };
+    for (let i = 0; i < 2; i++) {
+      const pending = anchor.resolveDirect(session.id, undefined, false, true);
+      await vi.runAllTimersAsync();
+      await pending;
+    }
+    expect(sent().map(c => c.dapCommand)).toEqual(['stackTrace', 'threads', 'stackTrace']);
+  });
+
+  it('discards a negative verdict when publication fails on the same stop', async () => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    const reader = bindStop({ getSession: () => session, descendantsOf: () => [] }, session.id, session)!;
+    answer = command => ({ body: command.dapCommand === 'threads' ? listed : runtime });
+    const first = await anchor.resolve(session.id, undefined, false, { reader, ensureStackReady: true });
+    expect(first.threadId).toBe(1);
+    reader.skip();
+    expect(reader.finalize('inspection')).toBe(false);
+    answer = command => ({ body: command.dapCommand === 'threads' ? listed :
+      command.dapArgs?.threadId === 2 ? { stackFrames: [SIBLING_FRAME] } : runtime });
+    expect((await anchor.resolveDirect(session.id, undefined, false, true)).threadId).toBe(2);
   });
 
   let intervalMs = INTERVAL_MS;

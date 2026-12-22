@@ -2896,7 +2896,7 @@ it.each([true, false])('review5b sibling continue reply all=%s applies Rule B be
 const noSource = { stackFrames: [{ id: 10, name: 'runtime', line: 0, column: 0 }] };
 const threeThreads = { threads: [...threads.threads, { id: 3, name: 'program' }] };
 
-it.each(['list refusal', 'unwind refusal', 'accepted empty'])('implicit scan cache after %s', async mode => {
+it.each(['list refusal', 'malformed list', 'unwind refusal', 'malformed stack', 'refusal then runtime', 'accepted empty'])('implicit scan cache after %s', async mode => {
   await s.open();
   await s.launch();
   const seen = s.observe(1);
@@ -2906,17 +2906,26 @@ it.each(['list refusal', 'unwind refusal', 'accepted empty'])('implicit scan cac
   const list = s.dap.hold('threads');
   const first = s.call('get_stack_trace');
   s.dap.send(response(await primary, noSource));
-  if (mode === 'list refusal') {
-    s.dap.send(response(await list, {}, 'not ready'));
+  if (mode === 'list refusal' || mode === 'malformed list') {
+    s.dap.send(response(await list, { threads: {} }, mode === 'list refusal' ? 'timed out' : undefined));
+  } else if (mode === 'refusal then runtime') {
+    const refused = s.dap.hold('stackTrace');
+    const runtime = s.dap.hold('stackTrace');
+    s.dap.send(response(await list, threeThreads));
+    s.dap.send(response(await refused, {}, 'thread is running'));
+    s.dap.send(response(await runtime, noSource));
   } else {
     const sibling = s.dap.hold('stackTrace');
     s.dap.send(response(await list, threads));
-    s.dap.send(response(await sibling, { stackFrames: [] }, mode === 'unwind refusal' ? 'not ready' : undefined));
+    const body = mode === 'malformed stack' ? {} : { stackFrames: [] };
+    s.dap.send(response(await sibling, body, mode === 'unwind refusal' ? 'timed out' : undefined));
   }
   expect(today(await first)).toMatchObject({ threadId: 1, lastStop: { reason: 'pause' } });
   const next = s.dap.hold('stackTrace');
+  const retryList = mode === 'refusal then runtime' && s.dap.hold('threads');
   const second = s.call('get_stack_trace');
   s.dap.send(response(await next, noSource));
+  if (retryList) void retryList.then(request => s.dap.send(response(request, threeThreads)));
   expect(today(await second)).toMatchObject({ threadId: mode === 'accepted empty' ? 1 : 2 });
 });
 

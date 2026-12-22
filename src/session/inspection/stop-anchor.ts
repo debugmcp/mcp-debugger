@@ -156,6 +156,8 @@ export interface StopAnchorInput {
 }
 
 export interface StopAnchorVerdict {
+  /** The budget prevented dispatch to a remaining candidate. */
+  budgetExhausted?: true;
   /**
    * The first listed thread whose stack reaches the program — the stopped
    * thread first, then threads named `main`, then listed order. Absent when
@@ -202,6 +204,7 @@ export async function selectStopAnchor(input: StopAnchorInput): Promise<StopAnch
   let programThreadId: number | undefined;
   let framedSiblingId: number | undefined;
 
+  let budgetExhausted = false;
   const deadline = Date.now() + bounds.budgetMs;
   const candidates = orderCandidates(threads, stoppedThreadId).slice(0, bounds.maxThreads);
   for (const threadId of candidates) {
@@ -209,6 +212,7 @@ export async function selectStopAnchor(input: StopAnchorInput): Promise<StopAnch
     if (!frames) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
+        budgetExhausted = true;
         log?.(`stop-anchor scan: budget spent before thread ${threadId}; keeping the reported thread`);
         break;
       }
@@ -233,6 +237,7 @@ export async function selectStopAnchor(input: StopAnchorInput): Promise<StopAnch
   }
 
   return {
+    ...(budgetExhausted && { budgetExhausted: true as const }),
     ...(programThreadId !== undefined ? { programThreadId } : {}),
     ...(framedSiblingId !== undefined ? { framedSiblingId } : {}),
     stopped,
