@@ -14,7 +14,8 @@ import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   ENGINE_GUARD_UNCHECKED_FIELD,
   buildRedactionNotice,
-  isRefusedExpressionMessage,
+  isEngineGuardRefusal,
+  uncheckedNoteField,
   isSensitiveName,
   redactSecretsDeep,
   redactVariableValue,
@@ -76,12 +77,9 @@ export interface EvaluateResult {
  * engine's error answer's body, or on the error the parent settled the request
  * with when the adapter was lost first (issue #1487).
  */
-function uncheckedNoteOf(error: unknown): string | undefined {
-  const own = (error as { unchecked?: unknown } | undefined)?.unchecked;
-  if (typeof own === 'string') return own;
-  const body = (error as { response?: { body?: Record<string, unknown> } } | undefined)?.response?.body;
-  const field = body?.[ENGINE_GUARD_UNCHECKED_FIELD];
-  return typeof field === 'string' ? field : undefined;
+function uncheckedNoteOfError(error: unknown): string | undefined {
+  return uncheckedNoteField((error as { unchecked?: unknown } | undefined)?.unchecked) ??
+    uncheckedNoteField((error as { response?: { body?: Record<string, unknown> } } | undefined)?.response?.body?.[ENGINE_GUARD_UNCHECKED_FIELD]);
 }
 
 /** The disclosure fields every return of a default-anchored evaluation carries. */
@@ -282,8 +280,8 @@ export class ExpressionEvaluator {
           presentationHint: body.presentationHint,
           ...anchorFields
         };
-        const unchecked = (body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD];
-        if (typeof unchecked === 'string') {
+        const unchecked = uncheckedNoteField((body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]);
+        if (unchecked !== undefined) {
           result.unchecked = unchecked;
         }
 
@@ -365,11 +363,12 @@ export class ExpressionEvaluator {
 
       // A request the funnel sent unchecked says so on an error answer too,
       // and on a loss that settled it before any answer (issue #1487).
-      const unchecked = uncheckedNoteOf(error);
+      const unchecked = uncheckedNoteOfError(error);
       // A refused request was never written (issue #1487): it was evaluated in
       // no frame and the program cannot have moved under it, so the answer is
       // the refusal alone.
-      if (isRefusedExpressionMessage(errorMessage)) {
+      // Recognised by the funnel's typed marker, never by the wording (issue #1487).
+      if (isEngineGuardRefusal(error)) {
         return { success: false, error: errorMessage };
       }
 

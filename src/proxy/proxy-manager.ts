@@ -9,7 +9,9 @@ import { v4 as uuidv4 } from 'uuid';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { 
+  ENGINE_EXPRESSION_COMMANDS,
   ENGINE_GUARD_UNCHECKED_FIELD,
+  uncheckedNoteField,
   IFileSystem,
   ILogger
 } from '@debugmcp/shared';
@@ -963,9 +965,13 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         const effectiveTimeoutMs =
           (options?.timeoutMs ?? this.defaultDapRequestTimeoutMs) + this.dapParentMarginMs;
         timer = setTimeout(() => {
-          if (this.pendingDapRequests.has(requestId)) {
+          const entry = this.pendingDapRequests.get(requestId);
+          if (entry) {
             removeEntry();
-            reject(new DapRequestFailure('backstop', ErrorMessages.dapRequestTimeout(command, Math.round(effectiveTimeoutMs / 1000))));
+            reject(withUnchecked(
+              new DapRequestFailure('backstop', ErrorMessages.dapRequestTimeout(command, Math.round(effectiveTimeoutMs / 1000))),
+              entry.unchecked
+            ));
           }
         }, effectiveTimeoutMs);
         timer.unref?.();
@@ -1616,9 +1622,15 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
     if ((rawMessage as { type?: string })?.type === DAP_REQUEST_NOTE) {
       // Before the request's answer, and before a loss settles it (issue #1487).
-      const note = rawMessage as DapRequestNoteMessage;
-      const pending = this.pendingDapRequests.get(note.requestId);
-      if (pending && typeof note.unchecked === 'string') pending.unchecked = note.unchecked;
+      // Accepted only for a pending request of that session whose expression
+      // the funnel judges, bounded; anything else is ignored.
+      const note = rawMessage as Partial<DapRequestNoteMessage>;
+      const pending = typeof note.requestId === 'string' ? this.pendingDapRequests.get(note.requestId) : undefined;
+      const unchecked = uncheckedNoteField(note.unchecked);
+      if (pending && unchecked !== undefined && note.sessionId === pending.sessionId &&
+          ENGINE_EXPRESSION_COMMANDS.has(pending.command)) {
+        pending.unchecked = unchecked;
+      }
       return;
     }
     if ((rawMessage as { type?: string })?.type === IPC_HEARTBEAT) {

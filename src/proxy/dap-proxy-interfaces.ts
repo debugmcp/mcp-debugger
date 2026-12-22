@@ -173,6 +173,8 @@ export interface BreakpointSyncResult {
    * record accordingly.
    */
   refused?: boolean;
+  /** The engine-wire funnel's "Not checked" note for this entry (issue #1487): a typed field, never in `message`. */
+  uncheckedNote?: string;
 }
 
 /** One entry of StatusMessage.functionBreakpoints (issue #302). */
@@ -186,6 +188,8 @@ export interface FunctionBreakpointSyncResult {
   message?: string;
   /** `message` is the refusal of the whole set, not a verdict on this breakpoint (#754). */
   refused?: boolean;
+  /** The engine-wire funnel's "Not checked" note for this entry (issue #1487): a typed field, never in `message`. */
+  uncheckedNote?: string;
   /**
    * On terminal statuses (issue #258): true when the worker had already seen
    * orderly debuggee termination (a terminated/exited DAP event was forwarded

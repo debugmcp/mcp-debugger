@@ -70,7 +70,8 @@ import {
   sanitizePayloadForLogging,
   deadline,
   DeadlineExpired,
-  ENGINE_EXPRESSION_COMMANDS
+  ENGINE_EXPRESSION_COMMANDS,
+  uncheckedNoteOf
 } from '@debugmcp/shared';
 
 export type DapProxyWorkerHooks = {
@@ -1826,7 +1827,8 @@ export class DapProxyWorker {
               verified: resultBps[i]?.verified === true,
               ...(typeof resultBps[i]?.id === 'number' ? { adapterId: resultBps[i].id } : {}),
               ...(typeof resultBps[i]?.line === 'number' ? { boundLine: resultBps[i].line } : {}),
-              ...(resultBps[i]?.message !== undefined ? { message: resultBps[i].message } : {})
+              ...(resultBps[i]?.message !== undefined ? { message: resultBps[i].message } : {}),
+              ...(uncheckedNoteOf(resultBps[i]) !== undefined ? { uncheckedNote: uncheckedNoteOf(resultBps[i]) } : {})
             });
           });
         }
@@ -2077,7 +2079,8 @@ export class DapProxyWorker {
           ...(results[i]?.source?.path ? { source: results[i].source.path } : {}),
           // The adapter's own words about the entry (issue #754), as the
           // line-breakpoint echo carries them.
-          ...(results[i]?.message !== undefined ? { message: results[i].message } : {})
+          ...(results[i]?.message !== undefined ? { message: results[i].message } : {}),
+          ...(uncheckedNoteOf(results[i]) !== undefined ? { uncheckedNote: uncheckedNoteOf(results[i]) } : {})
         }))
       });
     } catch (err) {

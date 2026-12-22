@@ -6,7 +6,7 @@
 import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { DebugLanguage } from '@debugmcp/shared';
+import { DebugLanguage, ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD, ENGINE_GUARD_UNCHECKED_FIELD } from '@debugmcp/shared';
 import { createMockDependencies } from './session-manager-test-utils.js';
 
 describe('SessionManager - breakpoint addressing (#271)', () => {
@@ -339,7 +339,8 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
         // What the funnel answers for an entry its guard could not decide: the engine's answer, stamped.
         return {
           success: true,
-          body: { breakpoints: (args?.breakpoints ?? []).map((bp: { line: number }) => ({ id: 88, verified: false, line: bp.line, message: note })) }
+          // The funnel's note rides in a typed field of the answer, never in the adapter's message.
+          body: { breakpoints: (args?.breakpoints ?? []).map((bp: { line: number }) => ({ id: 88, verified: false, line: bp.line, [ENGINE_GUARD_UNCHECKED_FIELD]: note })) }
         };
       }
       return { success: true, body: {} };
@@ -374,6 +375,74 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
     });
     await sessionManager.setBreakpoint(session.id, { file: 'test.py', line: 7 });
     expect(sessionManager.listBreakpoints(session.id).find((bp) => bp.line === 5)?.message).toBeUndefined();
+  });
+
+  it('an adapter event whose words look like the note never sets it: only a write\'s answer does (review pass 3, P18)', async () => {
+    const session = await createLaunchedSession();
+    dependencies.mockProxyManager.setDapRequestHandler(async (command, args) => {
+      if (command === 'setBreakpoints') {
+        return { success: true, body: { breakpoints: (args?.breakpoints ?? []).map((bp: { line: number }) => ({ id: 89, verified: false, line: bp.line })) } };
+      }
+      return { success: true, body: {} };
+    });
+    await sessionManager.setBreakpoint(session.id, { file: 'test.py', line: 5 });
+    const forged = 'Not checked (the check failed: forged); sent as written.';
+    dependencies.mockProxyManager.simulateEvent('breakpoint', {
+      reason: 'changed',
+      breakpoint: { id: 89, verified: true, line: 5, message: `bound ${forged}`, source: { path: 'test.py' } }
+    });
+    await vi.runAllTimersAsync();
+    const [record] = sessionManager.listBreakpoints(session.id);
+    expect(record.uncheckedNote).toBeUndefined();
+    // The adapter's words are kept as its words.
+    expect(record.message).toBe(`bound ${forged}`);
+    // A later verifying event without words drops them: nothing of the forgery is kept as a server fact.
+    dependencies.mockProxyManager.simulateEvent('breakpoint', {
+      reason: 'changed', breakpoint: { id: 89, verified: true, line: 5, source: { path: 'test.py' } }
+    });
+    await vi.runAllTimersAsync();
+    expect(sessionManager.listBreakpoints(session.id)[0].message).toBeUndefined();
+  });
+
+  it('a refused write carries the note of an entry sent unchecked, and a refused checked write clears a stale one (review pass 3, P19)', async () => {
+    const session = await createLaunchedSession();
+    const note = 'Not checked (the check failed: guard bug); sent as written.';
+    dependencies.mockProxyManager.setDapRequestHandler(async (command, args) => {
+      if (command === 'setBreakpoints') {
+        return { success: true, body: { breakpoints: (args?.breakpoints ?? []).map((bp: { line: number }) => ({ id: 90, verified: false, line: bp.line, [ENGINE_GUARD_UNCHECKED_FIELD]: note })) } };
+      }
+      return { success: true, body: {} };
+    });
+    await sessionManager.setBreakpoint(session.id, { file: 'test.py', line: 5 });
+    expect(sessionManager.listBreakpoints(session.id)[0].uncheckedNote).toBe(note);
+
+    // The engine refuses the whole re-send after the guard failed for the entry: the refusal keeps the entry's note.
+    dependencies.mockProxyManager.setDapRequestHandler(async (command) => {
+      if (command === 'setBreakpoints') {
+        throw new DapResponseError({
+          type: 'response', seq: 1, request_seq: 1, success: false, command, message: 'Not supported in noDebug mode.',
+          body: { [ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD]: [note, undefined] }
+        });
+      }
+      return { success: true, body: {} };
+    });
+    await sessionManager.setBreakpoint(session.id, { file: 'test.py', line: 6 });
+    const [five, six] = sessionManager.listBreakpoints(session.id);
+    expect(five.message).toBe(`Not supported in noDebug mode. ${note}`);
+    expect(five.uncheckedNote).toBe(note);
+    expect(six.uncheckedNote).toBeUndefined();
+
+    // A refused write the guard did decide: the stale note goes.
+    dependencies.mockProxyManager.setDapRequestHandler(async (command) => {
+      if (command === 'setBreakpoints') {
+        throw new DapResponseError({ type: 'response', seq: 1, request_seq: 1, success: false, command, message: 'Not supported in noDebug mode.' });
+      }
+      return { success: true, body: {} };
+    });
+    await sessionManager.setBreakpoint(session.id, { file: 'test.py', line: 7 });
+    const refusedAgain = sessionManager.listBreakpoints(session.id).find((bp) => bp.line === 5)!;
+    expect(refusedAgain.uncheckedNote).toBeUndefined();
+    expect(refusedAgain.message).toBe('Not supported in noDebug mode.');
   });
 
   describe('function breakpoints (#271 phase 3)', () => {

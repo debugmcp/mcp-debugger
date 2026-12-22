@@ -32,6 +32,8 @@
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import {
+  ENGINE_GUARD_REFUSED_FIELD,
+  ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD,
   ENGINE_GUARD_UNCHECKED_FIELD,
   clipUtf16,
   runGuard,
@@ -123,9 +125,16 @@ export class EngineWireFunnel {
   async send<T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,
     args: unknown,
-    rawSend: (filteredCommand: string, filteredArgs: unknown) => Promise<T>,
+    adapterSend: (filteredCommand: string, filteredArgs: unknown) => Promise<T>,
     hooks: { onUnchecked?: (note: string) => void } = {}
   ): Promise<T> {
+    // The server's reserved fields are this funnel's to write: whatever the
+    // adapter put under those names is dropped before anything else reads its
+    // answer, on every path, so an adapter cannot assert a server fact.
+    const rawSend = (filteredCommand: string, filteredArgs: unknown): Promise<T> =>
+      adapterSend(filteredCommand, filteredArgs).then(withoutReservedFields, (error: unknown) => {
+        throw error instanceof DapResponseError ? withoutReservedFieldsError(error) : error;
+      });
     if (command === 'evaluate' || command === 'dataBreakpointInfo') {
       const refuse = this.policy?.logpoints?.withholdExpressionFromWire;
       if (refuse && args !== null && typeof args === 'object') {
@@ -160,7 +169,9 @@ export class EngineWireFunnel {
             request_seq: 0,
             success: false,
             command,
-            message: reason
+            message: reason,
+            // The typed marker consumers compare; `message` is for people.
+            body: { [ENGINE_GUARD_REFUSED_FIELD]: true }
           });
         }
       }
@@ -225,7 +236,7 @@ export class EngineWireFunnel {
       } else {
         this.armedFiles.delete(fileKey);
       }
-      return stampUnchecked(await rawSend('setBreakpoints', bpArgs), unchecked);
+      return stampUnchecked(await sendCarrying(() => rawSend('setBreakpoints', bpArgs), unchecked), unchecked);
     }
 
     let baseResp: DebugProtocol.Response | undefined;
@@ -236,7 +247,7 @@ export class EngineWireFunnel {
       } else {
         this.armedFiles.delete(fileKey);
       }
-      baseResp = await rawSend('setBreakpoints', { ...bpArgs, breakpoints: allowed });
+      baseResp = await sendCarrying(() => rawSend('setBreakpoints', { ...bpArgs, breakpoints: allowed }), unchecked);
       engineBps =
         ((baseResp as DebugProtocol.SetBreakpointsResponse | undefined)?.body?.breakpoints) ?? [];
     }
@@ -307,14 +318,14 @@ export class EngineWireFunnel {
 
     if (withheldCount === 0) {
       this.armedFunctions = requested.length > 0;
-      return stampUnchecked(await rawSend('setFunctionBreakpoints', fnArgs), unchecked);
+      return stampUnchecked(await sendCarrying(() => rawSend('setFunctionBreakpoints', fnArgs), unchecked), unchecked);
     }
 
     let baseResp: DebugProtocol.Response | undefined;
     let engineBps: DebugProtocol.Breakpoint[] = [];
     if (allowed.length > 0 || this.armedFunctions) {
       this.armedFunctions = allowed.length > 0;
-      baseResp = await rawSend('setFunctionBreakpoints', { ...fnArgs, breakpoints: allowed });
+      baseResp = await sendCarrying(() => rawSend('setFunctionBreakpoints', { ...fnArgs, breakpoints: allowed }), unchecked);
       engineBps =
         ((baseResp as DebugProtocol.SetFunctionBreakpointsResponse | undefined)?.body?.breakpoints) ??
         [];
@@ -356,9 +367,10 @@ export class EngineWireFunnel {
 }
 
 /**
- * Put each "Not checked" note on the breakpoint answered at its index, after
- * any message of the engine's own, so `set_breakpoint` and `list_breakpoints`
- * say the entry was sent unchecked (issue #1487 follow-up).
+ * Put each "Not checked" note on the breakpoint answered at its index, in a
+ * typed field beside the engine's own `message` (never inside it), so the
+ * session layer stores it as the server's fact and `set_breakpoint` and
+ * `list_breakpoints` say the entry was sent unchecked (issue #1487).
  */
 function stampUnchecked<T extends DebugProtocol.Response>(response: T, notes: ReadonlyArray<string | undefined>): T {
   if (!notes.some((note) => note !== undefined)) {
@@ -367,9 +379,76 @@ function stampUnchecked<T extends DebugProtocol.Response>(response: T, notes: Re
   const body = (response.body ?? {}) as { breakpoints?: DebugProtocol.Breakpoint[] };
   const breakpoints = (body.breakpoints ?? []).map((bp, index) => {
     const note = notes[index];
-    return note === undefined ? bp : { ...bp, message: bp.message ? `${bp.message} ${note}` : note };
+    return note === undefined ? bp : { ...bp, [ENGINE_GUARD_UNCHECKED_FIELD]: note };
   });
   return { ...response, body: { ...body, breakpoints } } as T;
+}
+
+const RESERVED_FIELDS = [ENGINE_GUARD_UNCHECKED_FIELD, ENGINE_GUARD_REFUSED_FIELD, ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD] as const;
+
+function hasReserved(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && RESERVED_FIELDS.some((key) => Object.prototype.hasOwnProperty.call(value, key));
+}
+
+function stripReserved(value: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...value };
+  for (const key of RESERVED_FIELDS) {
+    delete copy[key];
+  }
+  return copy;
+}
+
+/** A response body (and its `breakpoints` entries) without the server's reserved fields. */
+function withoutReservedBody(body: unknown): unknown {
+  if (body === null || typeof body !== 'object') {
+    return body;
+  }
+  const entries = (body as { breakpoints?: unknown }).breakpoints;
+  const dirtyEntries = Array.isArray(entries) && entries.some(hasReserved);
+  if (!hasReserved(body) && !dirtyEntries) {
+    return body;
+  }
+  const clean = stripReserved(body as Record<string, unknown>);
+  if (dirtyEntries) {
+    clean.breakpoints = (entries as unknown[]).map((entry) => (hasReserved(entry) ? stripReserved(entry) : entry));
+  }
+  return clean;
+}
+
+function withoutReservedFields<T extends DebugProtocol.Response>(response: T): T {
+  if (response === null || typeof response !== 'object') {
+    return response;
+  }
+  const body = withoutReservedBody(response.body);
+  return body === response.body ? response : ({ ...response, body } as T);
+}
+
+function withoutReservedFieldsError(error: DapResponseError): DapResponseError {
+  const body = withoutReservedBody(error.response.body);
+  return body === error.response.body ? error : new DapResponseError({ ...error.response, body });
+}
+
+/**
+ * A breakpoint write some of whose entries went out unchecked, refused by the
+ * engine as a whole: the refusal keeps those entries' notes, aligned with the
+ * request (`ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD`), so the refusal stamped on
+ * each record carries its own (issue #1487).
+ */
+async function sendCarrying<T extends DebugProtocol.Response>(
+  send: () => Promise<T>,
+  notes: ReadonlyArray<string | undefined>
+): Promise<T> {
+  try {
+    return await send();
+  } catch (error) {
+    if (error instanceof DapResponseError && notes.some((note) => note !== undefined)) {
+      throw new DapResponseError({
+        ...error.response,
+        body: { ...((error.response.body as Record<string, unknown> | undefined) ?? {}), [ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD]: [...notes] }
+      });
+    }
+    throw error;
+  }
 }
 
 const WRAPPED_CLIENTS = new WeakMap<IDapClient, EngineWireFunnel>();

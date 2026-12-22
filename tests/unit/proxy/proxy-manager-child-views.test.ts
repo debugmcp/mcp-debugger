@@ -13,10 +13,11 @@ import type { IChildProxyView } from '../../../src/proxy/child-proxy-view.js';
 import {
   CHILD_ADOPT_COMMAND,
   CHILD_CLOSE_COMMAND,
-  CHILD_RELEASE_COMMAND
+  CHILD_RELEASE_COMMAND,
+  DAP_REQUEST_NOTE
 } from '../../../src/proxy/dap-proxy-interfaces.js';
 import type { ProxyConfig } from '../../../src/proxy/proxy-config.js';
-import { DebugLanguage, type IProxyProcess, type IProxyProcessLauncher, type IFileSystem, type ILogger } from '@debugmcp/shared';
+import { DebugLanguage, ENGINE_GUARD_UNCHECKED_FIELD, type IProxyProcess, type IProxyProcessLauncher, type IFileSystem, type ILogger } from '@debugmcp/shared';
 
 class FakeProxyProcess extends EventEmitter implements IProxyProcess {
   sessionId = 'root';
@@ -354,5 +355,24 @@ describe('ProxyManager child views (issue #1081)', () => {
     fakeProcess.emit('exit', 1, null);
     expect(exit).toHaveBeenCalledExactlyOnceWith(1, undefined, false);
     expect(child.isRunning()).toBe(false);
+  });
+
+  it('P3 on one view: two evaluates in flight on an adopted child, each "Not checked" note on its own request (issue #1487)', async () => {
+    const view = await adoptedView();
+    fakeProcess.sendCommand.mockClear();
+    const first = view.sendDapRequest('evaluate', { expression: 'a' });
+    const second = view.sendDapRequest('evaluate', { expression: 'b' });
+    await new Promise((resolve) => setImmediate(resolve));
+    const [a, b] = sentDap();
+    expect([a.sessionId, b.sessionId]).toEqual(['c1', 'c1']);
+    const note = 'Not checked (the check failed: only b); sent as written.';
+    // The worker names the request's own session: the child's, which is what the pending entry holds.
+    fakeProcess.emit('message', { type: DAP_REQUEST_NOTE, sessionId: b.sessionId, requestId: b.requestId, unchecked: note });
+    // The root's id on a child's request is another session: ignored.
+    fakeProcess.emit('message', { type: DAP_REQUEST_NOTE, sessionId: 'root', requestId: a.requestId, unchecked: note });
+    fakeProcess.emit('message', dapResponse('c1', a.requestId, 'evaluate', { result: '1', variablesReference: 0 }));
+    fakeProcess.emit('message', dapResponse('c1', b.requestId, 'evaluate', { result: '2', variablesReference: 0 }));
+    expect((await first).body).not.toHaveProperty(ENGINE_GUARD_UNCHECKED_FIELD);
+    expect(((await second).body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toBe(note);
   });
 });

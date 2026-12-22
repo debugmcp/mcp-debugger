@@ -265,7 +265,6 @@ export {
   withholdCobolBreakpointFromWire,
   validateCobolBreakpoint,
   REFUSED_EXPRESSION_PREFIX,
-  isRefusedExpressionMessage,
   formatLldbRefusedExpressionReason,
   type LldbPolicyGuardOptions
 } from './interfaces/lldb-policy-shared.js';
@@ -412,7 +411,13 @@ export {
 export { CODELLDB_UNICODE_VERSION } from './utils/codelldb-unicode-16.js';
 export {
   ENGINE_EXPRESSION_COMMANDS,
+  ENGINE_GUARD_REFUSED_FIELD,
+  ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD,
   ENGINE_GUARD_UNCHECKED_FIELD,
+  UNCHECKED_NOTE_LIMIT,
+  isEngineGuardRefusal,
+  uncheckedNoteField,
+  uncheckedNoteOf,
   guardFailureNote,
   runGuard,
   type GuardOutcome

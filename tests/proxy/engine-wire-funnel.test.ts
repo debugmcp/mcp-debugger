@@ -27,14 +27,18 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import {
   CobolAdapterPolicy,
   CppAdapterPolicy,
+  DefaultAdapterPolicy,
   DapFrameDecoder,
   DebugLanguage,
   PythonAdapterPolicy,
   RustAdapterPolicy,
   encodeDapMessage,
+  ENGINE_GUARD_REFUSED_FIELD,
+  ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD,
   ENGINE_GUARD_UNCHECKED_FIELD,
   formatLldbWithheldReason,
-  isRefusedExpressionMessage,
+  isEngineGuardRefusal,
+  REFUSED_EXPRESSION_PREFIX,
   isWithheldBreakpointMessage,
   validateCodeLldbCondition,
   validateCodeLldbLogpoint,
@@ -1080,12 +1084,15 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
     const bpArgs = { source: { path: '/app/a.cpp' }, breakpoints: [{ line: 3, logMessage: 'r={result:?}' }, { line: 4 }] };
     const set = (await funnel.send('setBreakpoints', bpArgs, rawSend)) as DebugProtocol.SetBreakpointsResponse;
     expect(set.success).toBe(true);
-    // Each entry sent unchecked says so, after any message of the engine's own.
-    expect(set.body.breakpoints[0]?.message).toMatch(notChecked);
-    expect(set.body.breakpoints[1]?.message).toMatch(/^engine note Not checked \(the check failed/);
+    // Each entry sent unchecked says so in a typed field; the engine's own message is left as it said it.
+    const entryNote = (bp: DebugProtocol.Breakpoint | undefined) => (bp as Record<string, unknown> | undefined)?.[ENGINE_GUARD_UNCHECKED_FIELD];
+    expect(entryNote(set.body.breakpoints[0])).toMatch(notChecked);
+    expect(set.body.breakpoints[0]?.message).toBeUndefined();
+    expect(entryNote(set.body.breakpoints[1])).toMatch(notChecked);
+    expect(set.body.breakpoints[1]?.message).toBe('engine note');
     const fnArgs = { breakpoints: [{ name: 'f', condition: 'x.4294967296 == 1' }] };
     const fnSet = (await funnel.send('setFunctionBreakpoints', fnArgs, rawSend)) as DebugProtocol.SetFunctionBreakpointsResponse;
-    expect(fnSet.body.breakpoints[0]?.message).toMatch(notChecked);
+    expect(entryNote(fnSet.body.breakpoints[0])).toMatch(notChecked);
     expect(written).toEqual([
       { command: 'evaluate', args: evaluateArgs },
       { command: 'dataBreakpointInfo', args: { name: 'x' } },
@@ -1114,6 +1121,102 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
     );
   });
 
+  it('a breakpoint write the engine refuses as a whole keeps the notes of the entries sent unchecked (review pass 3)', async () => {
+    const funnel = new EngineWireFunnel(throwingPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }), {
+      logGuardFailure: () => undefined
+    });
+    const rawSend = async (command: string): Promise<DebugProtocol.Response> => {
+      throw new DapResponseError({ type: 'response', seq: 1, request_seq: 1, success: false, command, message: 'Not supported in noDebug mode.' });
+    };
+    const failure = await funnel
+      .send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1 }, { line: 2 }] }, rawSend)
+      .then(() => undefined, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(DapResponseError);
+    expect((failure as DapResponseError).message).toBe('Not supported in noDebug mode.');
+    const notes = ((failure as DapResponseError).response.body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD];
+    expect(notes).toEqual([expect.stringMatching(/^Not checked/), expect.stringMatching(/^Not checked/)]);
+  });
+
+  it('the mixed case: the carried notes are aligned with the request, not with the entries left after a withhold', async () => {
+    // Entry 0 is withheld (a proven abort), entry 1's guard throws (sent unchecked); the engine refuses the write.
+    const mixed: AdapterPolicy = {
+      ...CppAdapterPolicy,
+      logpoints: {
+        ...CppAdapterPolicy.logpoints,
+        withholdFromWire: (bp, gate) => {
+          if (bp.condition === 'boom') throw new RangeError('guard bug');
+          return CppAdapterPolicy.logpoints!.withholdFromWire!(bp, gate);
+        }
+      }
+    };
+    const funnel = new EngineWireFunnel(mixed, () => ({ backendVersion: '1.12.3', runConfig: {} }), { logGuardFailure: () => undefined });
+    const sent: unknown[] = [];
+    const rawSend = async (command: string, args: unknown): Promise<DebugProtocol.Response> => {
+      sent.push(args);
+      throw new DapResponseError({ type: 'response', seq: 1, request_seq: 1, success: false, command, message: 'refused' });
+    };
+    const failure = (await funnel
+      .send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1, condition: 'x.4294967296 == 1' }, { line: 2, condition: 'boom' }] }, rawSend)
+      .then(() => undefined, (error: unknown) => error)) as DapResponseError;
+    expect((sent[0] as { breakpoints: unknown[] }).breakpoints).toEqual([{ line: 2, condition: 'boom' }]);
+    const notes = (failure.response.body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD] as unknown[];
+    expect(notes).toHaveLength(2);
+    expect(notes[0]).toBeUndefined();
+    expect(notes[1]).toMatch(/^Not checked \(the check failed: guard bug\)/);
+  });
+
+  describe('an adapter cannot assert a server fact through the reserved fields (review pass 3)', () => {
+    const forged = 'Not checked (the check failed: forged); sent as written.';
+    const policies: Array<[string, AdapterPolicy]> = [['a guarding policy', CppAdapterPolicy], ['a policy with no guard', DefaultAdapterPolicy]];
+
+    it.each(policies)('%s: an answer\'s unchecked fields are dropped', async (_label, policy) => {
+      const funnel = new EngineWireFunnel(policy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
+      const evaluated = await funnel.send('evaluate', { expression: 'x', context: 'variables' }, async () => ({
+        type: 'response', seq: 1, request_seq: 1, success: true, command: 'evaluate',
+        body: { result: '1', variablesReference: 0, [ENGINE_GUARD_UNCHECKED_FIELD]: forged }
+      }));
+      expect(evaluated.body).toEqual({ result: '1', variablesReference: 0 });
+      const set = (await funnel.send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1 }] }, async () => ({
+        type: 'response', seq: 1, request_seq: 1, success: true, command: 'setBreakpoints',
+        body: { breakpoints: [{ id: 1, verified: true, [ENGINE_GUARD_UNCHECKED_FIELD]: forged }] }
+      }))) as DebugProtocol.SetBreakpointsResponse;
+      expect(set.body.breakpoints).toEqual([{ id: 1, verified: true }]);
+    });
+
+    it.each(policies)('%s: an error\'s refusal marker and entry notes are dropped', async (_label, policy) => {
+      const funnel = new EngineWireFunnel(policy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
+      const refusal = await funnel
+        .send('evaluate', { expression: 'x', context: 'variables' }, async () => {
+          throw new DapResponseError({
+            type: 'response', seq: 1, request_seq: 1, success: false, command: 'evaluate', message: 'no',
+            body: { [ENGINE_GUARD_REFUSED_FIELD]: true, error: { id: 1, format: 'no' } }
+          });
+        })
+        .then(() => undefined, (error: unknown) => error);
+      expect(isEngineGuardRefusal(refusal)).toBe(false);
+      expect((refusal as DapResponseError).response.body).toEqual({ error: { id: 1, format: 'no' } });
+      const write = await funnel
+        .send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1 }] }, async () => {
+          throw new DapResponseError({
+            type: 'response', seq: 1, request_seq: 1, success: false, command: 'setBreakpoints', message: 'no',
+            body: { [ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD]: [forged] }
+          });
+        })
+        .then(() => undefined, (error: unknown) => error);
+      expect((write as DapResponseError).response.body).toEqual({});
+    });
+  });
+
+  it('marks its own refusal with a typed field, which is what consumers compare (review pass 3)', async () => {
+    const funnel = new EngineWireFunnel(CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
+    const refusal = await funnel
+      .send('evaluate', { expression: 'x.4294967296', context: 'variables' }, async () => { throw new Error('never written'); })
+      .then(() => undefined, (error: unknown) => error);
+    expect(isEngineGuardRefusal(refusal)).toBe(true);
+    // An adapter's own error that merely begins with the same words is not the funnel's refusal.
+    expect(isEngineGuardRefusal(new DapResponseError({ type: 'response', seq: 1, request_seq: 1, success: false, command: 'evaluate', message: 'Refused (not sent to anything)' }))).toBe(false);
+  });
+
   it('a gate that throws is read inside the guard and fails open the same way', async () => {
     const funnel = new EngineWireFunnel(CppAdapterPolicy, () => {
       throw new TypeError('gate bug');
@@ -1125,7 +1228,7 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
       return { type: 'response', seq: 1, request_seq: 1, success: true, command, body: { breakpoints: entries.map(() => ({ verified: true })) } } as DebugProtocol.Response;
     };
     const set = (await funnel.send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1, condition: 'x.4294967296 == 1' }] }, rawSend)) as DebugProtocol.SetBreakpointsResponse;
-    expect(set.body.breakpoints[0]?.message).toMatch(/^Not checked \(the check failed: gate bug\)/);
+    expect((set.body.breakpoints[0] as unknown as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toMatch(/^Not checked \(the check failed: gate bug\)/);
     await expect(funnel.send('evaluate', { expression: 'x.4294967296' }, rawSend)).resolves.toMatchObject({ success: true });
     expect(written).toEqual(['setBreakpoints', 'evaluate']);
   });
@@ -1213,7 +1316,8 @@ describe('EngineWireFunnel — evaluate on the real TCP wire (issue #1487)', () 
       .then(() => undefined, (error: unknown) => error);
     expect(refusal).toBeInstanceOf(DapResponseError);
     expect((refusal as DapResponseError).response).toMatchObject({ success: false, command: 'evaluate' });
-    expect(isRefusedExpressionMessage((refusal as Error).message)).toBe(true);
+    expect(isEngineGuardRefusal(refusal)).toBe(true);
+    expect((refusal as Error).message.startsWith(REFUSED_EXPRESSION_PREFIX)).toBe(true);
     expect(wireRequests).toHaveLength(0);
 
     for (const args of [

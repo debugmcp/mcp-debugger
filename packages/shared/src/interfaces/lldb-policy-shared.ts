@@ -973,10 +973,8 @@ export function withholdLldbBreakpointFromWire(
  */
 export const REFUSED_EXPRESSION_PREFIX = 'Refused (not sent to ';
 
-/** Whether an error text is the engine-wire funnel's refusal of an expression. */
-export function isRefusedExpressionMessage(message: string | undefined): boolean {
-  return typeof message === 'string' && message.startsWith(REFUSED_EXPRESSION_PREFIX);
-}
+// Consumers recognise the refusal by its typed marker (`isEngineGuardRefusal`,
+// the funnel's `ENGINE_GUARD_REFUSED_FIELD`), never by this wording.
 
 /** The caller-facing text of a refused expression request. */
 export function formatLldbRefusedExpressionReason(reason: string): string {

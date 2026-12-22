@@ -26,7 +26,10 @@ import {
   toWireSourceBreakpoint,
   type AdapterPolicy,
   type DebugLanguage,
-  type UnboundBreakpointContext
+  type UnboundBreakpointContext,
+  uncheckedNoteField,
+  uncheckedNoteOf,
+  ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD
 } from '@debugmcp/shared';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { consumeChildMirrorUnanswered, consumeChildSourced } from '../../utils/child-origin-events.js';
@@ -387,7 +390,7 @@ export class BreakpointController {
             // keys like js-debug's "breakpoint.provisionalBreakpoint" must
             // never sit in the store, a provisional note must not survive
             // verification, and it displaces a stamped refusal (#754).
-            setAdapterMessage(allBpsForFile[i], bpInfo.message, allBpsForFile[i].verified, 'answer');
+            setAdapterMessage(allBpsForFile[i], bpInfo.message, allBpsForFile[i].verified, { unchecked: uncheckedNoteOf(bpInfo) });
           }
           // Enhance "no symbols" message for .NET with PDB format guidance
           // eslint-disable-next-line structure/language-branch -- netcoredbg's "no symbols" gets the Portable PDB hint; dotnet's describeUnboundBreakpoint could carry it
@@ -638,7 +641,10 @@ export class BreakpointController {
     const message = getErrorMessage(error);
     const refused = error instanceof DapResponseError;
     if (refused) {
-      this.stampRefusal(records, message, childAuthoritative);
+      // The funnel's notes for entries it sent unchecked, aligned with the request (issue #1487).
+      const entries = (error.response.body as Record<string, unknown> | undefined)?.[ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD];
+      const notes = Array.isArray(entries) ? entries.map(uncheckedNoteField) : [];
+      this.stampRefusal(records, message, childAuthoritative, notes);
     }
     return {
       synced: false,
@@ -662,9 +668,10 @@ export class BreakpointController {
   private stampRefusal(
     records: Array<Breakpoint | FunctionBreakpoint>,
     message: string,
-    childAuthoritative: boolean
+    childAuthoritative: boolean,
+    notes: ReadonlyArray<string | undefined> = []
   ): void {
-    for (const record of records) {
+    for (const [index, record] of records.entries()) {
       if (record.verified === true) {
         continue;
       }
@@ -673,7 +680,7 @@ export class BreakpointController {
         record.boundFile = undefined;
         record.boundLine = undefined;
       }
-      stampRefusalMessage(record, message);
+      stampRefusalMessage(record, message, notes[index]);
     }
   }
 
@@ -951,7 +958,7 @@ export class BreakpointController {
           record.verifiedBy = record.verified ? 'adapter' : undefined;
           record.adapterId =
             typeof bpInfo.id === 'number' ? bpInfo.id : record.verified ? record.adapterId : undefined;
-          setAdapterMessage(record, bpInfo.message, record.verified, 'answer');
+          setAdapterMessage(record, bpInfo.message, record.verified, { unchecked: uncheckedNoteOf(bpInfo) });
           if (record.verified) {
             if (typeof bpInfo.line === 'number') {
               record.boundLine = bpInfo.line;

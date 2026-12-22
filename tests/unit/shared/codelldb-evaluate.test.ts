@@ -23,7 +23,6 @@ import {
   cobolLogMessageFields,
   codelldbEvaluatePreparerInput,
   splitCobolLogMessage,
-  isRefusedExpressionMessage,
   resolveCodeLldbEvaluateDispatch,
   validateCodeLldbLogpoint,
   type CodeLldbExpressionType
@@ -196,7 +195,6 @@ describe('policy.logpoints.withholdExpressionFromWire on the CodeLLDB policies (
       );
       expect(reason).toBeDefined();
       expect(reason!.startsWith(`${REFUSED_EXPRESSION_PREFIX}CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}): `)).toBe(true);
-      expect(isRefusedExpressionMessage(reason)).toBe(true);
       expect(reason).toContain("tuple index '4294967296' exceeds u32::MAX (4294967295)");
       expect(reason).toContain('(for example result.0)');
       expect(reason).toContain('the session is unchanged');
