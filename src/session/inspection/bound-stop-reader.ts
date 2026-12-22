@@ -1,6 +1,7 @@
 import { SessionState } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { DapRequestOptions, IProxyManager } from '../../proxy/proxy-manager.js';
+import { DapResponseError } from '../../proxy/dap-response-error.js';
 import { stopOrder } from '../../proxy/stop-order.js';
 import { selectSettledInTree } from '../execution/tree-settle.js';
 import type { OperationsContext } from '../operations-context.js';
@@ -133,7 +134,8 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
         case 'exceptionInfo': response = await view.sendDapRequest<T>('exceptionInfo', args, request); break;
         case 'source': response = await view.sendDapRequest<T>('source', args, request); break;
       }
-      if (!accepted || response.success === false) throw new Error(response.message || 'Stop read was not accepted');
+      if (response.success === false) throw new DapResponseError(response);
+      if (!accepted) throw new Error(response.message || 'Stop read was not accepted');
       return response;
     } catch (error) {
       // An optional scope that returned no data can be omitted, and so can a

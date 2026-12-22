@@ -280,10 +280,11 @@ describe('bound stop reads', () => {
   });
 
   it('never forwards the probe flag to the proxy', async () => {
-    const { reader, reply, sent } = setup();
+    const { reader, reply, view } = setup();
+    const send = vi.spyOn(view, 'sendDapRequest');
     const probe = reader.sendDapRequest('threads', {}, { probe: true });
     reply();
     await probe;
-    expect(JSON.stringify(sent[0])).not.toContain('probe');
+    expect(send.mock.calls[0][2]).not.toHaveProperty('probe');
   });
 });
