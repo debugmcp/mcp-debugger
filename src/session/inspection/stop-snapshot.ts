@@ -20,6 +20,7 @@ import type { OperationsContext } from '../operations-context.js';
 import type { ChangedVariable, SnapshotException, StopSnapshot } from '../session-manager-core.js';
 import type { StackTraceResult } from './frame-anchor-resolver.js';
 import { frameSummary } from './frame-anchor-resolver.js';
+import { stopEffect, type BoundStopReader } from './bound-stop-reader.js';
 import { applyVariableCaps, snapshotLocalsLimits } from '../variable-caps.js';
 import {
   buildSnapshotFrameKey,
@@ -42,6 +43,7 @@ export type StopSnapshotContext = Pick<
   Partial<Pick<OperationsContext, 'selectPolicy'>>;
 
 export interface ComposeSnapshotOptions {
+  reader?: BoundStopReader;
   /**
    * Leave the exception out: wait_for_stop's answer already carries the
    * (redacted) `lastStop`, and the same message must never ship twice.
@@ -244,7 +246,7 @@ export async function composeStopSnapshot(
         // Failure folds into a sentinel so a read that loses the race can
         // never surface later as an unhandled rejection.
         const guardedRead = ctx
-          .extractLocalsFromResolved(sessionId, stackResult, { maxFrames: SNAPSHOT_FRAMES })
+          .extractLocalsFromResolved(sessionId, stackResult, { maxFrames: SNAPSHOT_FRAMES, ...(opts.reader && { reader: opts.reader }) })
           .catch((error: unknown): typeof FAILED => {
             ctx.logger.debug(`[SessionManager ${logTag} ${sessionId}] Snapshot locals read failed:`, error);
             return FAILED;
@@ -256,10 +258,12 @@ export async function composeStopSnapshot(
           })
         ]);
         if (raced === TIMED_OUT) {
+          opts.reader?.skip();
           notes.push(
             `locals omitted: the locals read exceeded ${timeoutMs}ms; get_local_variables reads them`
           );
         } else if (raced === FAILED) {
+          opts.reader?.skip();
           notes.push('locals omitted: the locals read failed; get_local_variables reads them');
         } else if (ctx.getSession(sessionId).lastStop !== stop) {
           // The stop changed under the read: these locals belong to another
@@ -328,12 +332,13 @@ export async function composeStopSnapshot(
               snapshot.locals = flat;
             } else if (stop && base && base.frameKey === frameKey && !stepOutSameFn && !brokenCallerUnwind) {
               snapshot.changedVariables = diffLocals(base, flat, complete);
-              session.snapshotDiffBase = { stopRef: stop, frameKey, rendered: flat, complete, callerResolved };
             } else {
               snapshot.locals = flat;
-              if (stop) {
+            }
+            if (stop && base?.stopRef !== stop) {
+              stopEffect(opts.reader, () => {
                 session.snapshotDiffBase = { stopRef: stop, frameKey, rendered: flat, complete, callerResolved };
-              }
+              });
             }
           }
           const parts: string[] = [];

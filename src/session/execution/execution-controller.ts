@@ -81,6 +81,7 @@ import { debuggerOffWhy, isDebuggerOff, type DebuggerOffView } from '../debugger
 import { samePath } from '../breakpoints/hit-verification.js';
 import type { ExecutionContext } from '../operations-context.js';
 import { runFactsOf, type RunFacts } from '../run-facts.js';
+import { recordDeliveredStepFilterHint, recordStepProvenance } from '../inspection/bound-stop-reader.js';
 import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
 import type { PauseCoordinator } from './pause-coordinator.js';
@@ -551,11 +552,11 @@ export class ExecutionController {
         const landedOnRequestedThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === options.threadId;
         if (!inFlightRecord.unbound && ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopRef !== ownStop) {
-          session.lastStepProvenance = {
+          recordStepProvenance(session, {
             stopRef: ownStop,
             flavor,
             origin: options.stepOrigin
-          };
+          });
         }
         if (ownStop && ownStop.reason !== 'step') {
           const stop = {
@@ -594,7 +595,7 @@ export class ExecutionController {
             }
           );
           if (!settled) {
-            this.recordDeliveredStepFilterHint(session, candidateHint, provenanceNote);
+            recordDeliveredStepFilterHint(session, candidateHint, provenanceNote);
           }
           const mergedNotes = [adapterDescription, landing.note, provenanceNote].filter(
             (part): part is string => typeof part === 'string' && part.length > 0
@@ -1299,7 +1300,7 @@ export class ExecutionController {
           }
         );
         if (provenanceNote) {
-          this.recordDeliveredStepFilterHint(target, candidateHint, provenanceNote);
+          recordDeliveredStepFilterHint(target, candidateHint, provenanceNote);
           waitLanding = {
             ...landing,
             note: landing.note ? `${landing.note} ${provenanceNote}` : provenanceNote
@@ -1590,20 +1591,6 @@ export class ExecutionController {
     hint: string | undefined
   ): string | undefined {
     return hint && !session.run.deliveredStepFilterHints?.has(hint) ? hint : undefined;
-  }
-
-  /**
-   * Mark `hint` delivered on the tree's shared `Run` record only when the
-   * computed `provenanceNote` for the returned stop answer actually includes it.
-   */
-  private recordDeliveredStepFilterHint(
-    session: Pick<ManagedSession, 'run'>,
-    hint: string | undefined,
-    provenanceNote: string | undefined
-  ): void {
-    if (hint && provenanceNote?.endsWith(hint)) {
-      (session.run.deliveredStepFilterHints ??= new Set()).add(hint);
-    }
   }
 
   /**

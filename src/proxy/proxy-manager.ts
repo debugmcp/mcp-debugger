@@ -62,6 +62,11 @@ import type { Deadline, HandshakeProxy } from '@debugmcp/shared';
  * deadline before the request is sent.
  */
 export interface DapRequestOptions {
+  /** Parent only. A bound read owns discovery and records acceptance before promise delivery. */
+  boundRead?: {
+    defer(effect: () => void): void;
+    onAccepted(view: IProxyManager, acceptedSeq: number | undefined): void;
+  };
   timeoutMs?: number;
   deadline?: Deadline;
 }
@@ -312,6 +317,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     command: string;
     threadId?: number;
     originAllStopped: boolean;
+    read?: DapRequestOptions['boundRead'];
     /** The session the request was sent for: the root's, or a child view's (issue #1081). */
     sessionId: string | null;
     /** Parent-side backstop timer; must be cleared wherever the entry settles (issue #420). */
@@ -341,6 +347,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   private isStopped = false;
   /** Bounded wait for in-flight DAP requests to settle before stop() cancels them. */
   private stopDrainTimeoutMs = 1000;
+  private resumeCommands: readonly string[] = [];
   /** Worker exit grace, including any adapter-specific child-release handshake. */
   private stopTimeoutMs = 5000;
   /** Worker-side DAP request timeout assumed when no per-request override is given. */
@@ -433,7 +440,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // A js-debug release can need its full attach deadline before the worker
     // disconnects the root. Killing the worker at the ordinary 5s deadline
     // would strand that child; leave the normal cleanup grace after release.
-    this.stopTimeoutMs = getPolicyForLanguage(config.language).childAdoption?.releaseLever === 'throwaway-attach'
+    const policy = getPolicyForLanguage(config.language);
+    this.resumeCommands = policy.liveUpdate?.resumeCommands ?? [];
+    this.stopTimeoutMs = policy.childAdoption?.releaseLever === 'throwaway-attach'
       ? THROWAWAY_RELEASE_TIMEOUT_MS + 5000
       : 5000;
     this.isStopped = false;
@@ -762,9 +771,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (view?.loss) return Promise.reject(new Error(view.loss.note));
     const deadline = options?.deadline;
     if (deadline) {
-      return this.sendUnderDeadline<T>(sessionId, command, args, deadline, options?.timeoutMs);
+      return this.sendUnderDeadline<T>(sessionId, command, args, deadline, options?.timeoutMs, options?.boundRead);
     }
-    return this.dispatchDapRequest<T>(sessionId, command, args, options?.timeoutMs);
+    return this.dispatchDapRequest<T>(sessionId, command, args, options?.timeoutMs, options?.boundRead);
   }
 
   /**
@@ -779,7 +788,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     command: string,
     args: unknown,
     deadline: Deadline,
-    requestedTimeoutMs: number | undefined
+    requestedTimeoutMs: number | undefined,
+    read?: DapRequestOptions['boundRead']
   ): Promise<T> {
     if (!this.proxyProcess || !this.isInitialized) {
       throw new Error('Proxy not initialized');
@@ -791,6 +801,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           command,
           args,
           requestedTimeoutMs !== undefined ? Math.min(requestedTimeoutMs, remainingMs) : remainingMs,
+          read,
           { abandoned, held }
         )
       );
@@ -816,6 +827,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     command: string,
     args: unknown,
     timeoutMs: number | undefined,
+    read?: DapRequestOptions['boundRead'],
     within?: { abandoned: AbortSignal; held: () => boolean }
   ): Promise<T> {
     if (!this.proxyProcess || !this.isInitialized) {
@@ -837,6 +849,14 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       dapArgs: args,
       // Conditional so the key is truly absent (not undefined) in IPC payloads
       ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {})
+    };
+
+    const send = () => {
+      if (view && (movement(command) || ['restart', 'goto', 'disconnect', 'terminate'].includes(command) ||
+          this.resumeCommands.includes(command))) {
+        stopOrder(view).motionSeq++;
+      }
+      this.sendCommand(commandToSend);
     };
 
     if (barrier && !barrier.awaitResponse) {
@@ -862,7 +882,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       }
 
       try {
-        this.sendCommand(commandToSend);
+        send();
       } catch (error) {
         abandoned?.removeEventListener('abort', onAbandoned);
         this.clearActiveLaunchBarrier(barrier);
@@ -932,6 +952,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         reject,
         command,
         originAllStopped,
+        read,
         threadId: (args as { threadId?: number } | undefined)?.threadId,
         sessionId,
         timer,
@@ -961,7 +982,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       }
 
       try {
-        this.sendCommand(commandToSend);
+        send();
       } catch (error) {
         if (timer) clearTimeout(timer);
         detach?.();
@@ -1663,10 +1684,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       }
     }
 
-    if (message.type === 'dapEvent' && message.event === 'stopped') {
+    if (message.type === 'dapEvent') {
       const view = message.sessionId === this.sessionId ? this : this.childViews.get(message.sessionId);
-      if (message.stopSeq === undefined) this.logger.warn('[ProxyManager] Unnumbered stop, using arrival order');
-      if (view) {
+      if (view) stopOrder(view).observe(message.event, message.stopSeq);
+      if (message.event === 'stopped' && message.stopSeq === undefined) this.logger.warn('[ProxyManager] Unnumbered stop, using arrival order');
+      if (view && message.event === 'stopped') {
         const order = stopOrder(view);
         const body = message.body as DebugProtocol.StoppedEvent['body'] | undefined;
         order.originAllStopped = body?.allThreadsStopped === true;
@@ -1806,13 +1828,20 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           const all = (message.response as DebugProtocol.ContinueResponse | undefined)?.body?.allThreadsContinued;
           stopOrder(target).resume(message.writtenAfter, pending.threadId, resumesAll(pending.command, all, pending.originAllStopped));
         }
+        if (target) pending.read?.onAccepted(target, stopOrder(target).latestStopSeq);
         if (pending.command === 'threads' && target && target.getCurrentThreadId() == null) {
           const resp = (message.response || message.body) as DebugProtocol.ThreadsResponse | undefined;
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const threads = (resp && (resp as any).body && Array.isArray((resp as any).body.threads)) ? (resp as any).body.threads : [];
           const first = threads.length ? threads[0]?.id : undefined;
           if (typeof first === 'number') {
-            target.setCurrentThreadId(first);
+            if (pending.read) {
+              pending.read.defer(() => {
+                if (target.getCurrentThreadId() == null) target.setCurrentThreadId(first);
+              });
+            } else {
+              target.setCurrentThreadId(first);
+            }
           }
         }
       } catch {
@@ -1880,6 +1909,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         // remains a real adapter event — SessionManager records lastStop before
         // entering PAUSED — and is deduped when the normal dapEvent arrived.
         if (message.lastStop && !this.initializationStopSeen) {
+          stopOrder(this).observe('stopped', message.stopSeq);
           stopOrder(this).originAllStopped = message.lastStop.allThreadsStopped === true;
           if (message.stopSeq !== undefined) stopOrder(this).numbers.set(message.lastStop, message.stopSeq);
           this.handleDapEvent({

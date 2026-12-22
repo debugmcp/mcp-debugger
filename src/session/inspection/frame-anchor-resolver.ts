@@ -19,7 +19,7 @@ import {
 } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import path from 'path';
-import type { IProxyManager } from '../../proxy/proxy-manager.js';
+import { stopEffect, type BoundStopReader, type StopReadPort } from './bound-stop-reader.js';
 import type { ManagedSession } from '../session-store.js';
 import { debuggerOffWhy } from '../debugger-off.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
@@ -168,6 +168,7 @@ export interface FrameAnchorContext {
 }
 
 export interface ResolveFrameAnchorOptions {
+  reader?: BoundStopReader;
   /**
    * The caller's permission to re-anchor, passed by the implicit reads
    * (the server facade's default stack, locals, evaluate) and never with
@@ -227,10 +228,12 @@ export class FrameAnchorResolver {
     );
 
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
+      opts?.reader?.skip();
       this.ctx.logger.warn(`[FrameAnchor ${sessionId}] No active proxy.`);
       return emptyResult('No active debug process for this session.', threadId);
     }
     if (session.state !== SessionState.PAUSED) {
+      opts?.reader?.skip();
       this.ctx.logger.warn(`[FrameAnchor ${sessionId}] Session not paused: ${session.state}.`);
       // With the why, when the launch runs with the debugger off (issue #749).
       return emptyResult(ErrorMessages.stackTraceNotPaused(session.state, debuggerOffWhy(session)), threadId);
@@ -238,6 +241,7 @@ export class FrameAnchorResolver {
 
     const effectiveThreadId = threadId ?? currentThreadId;
     if (typeof effectiveThreadId !== 'number') {
+      opts?.reader?.skip();
       this.ctx.logger.warn(`[FrameAnchor ${sessionId}] No effective thread ID to use.`);
       // With its own next step: get_local_variables adds none to a stack
       // read that has spoken (issue #1132).
@@ -250,7 +254,7 @@ export class FrameAnchorResolver {
     // adoption only apply when the stop they reason about is still current.
     const stopAtGate = session.lastStop;
 
-    const proxyManager = session.proxyManager;
+    const proxyManager = opts?.reader ?? session.proxyManager;
     const policy = this.ctx.selectPolicy(session.language);
     try {
       let rawFrames = await this.requestRawStackFrames(sessionId, proxyManager, effectiveThreadId);
@@ -418,7 +422,7 @@ export class FrameAnchorResolver {
 
   private async requestRawStackFrames(
     sessionId: string,
-    proxyManager: IProxyManager,
+    proxyManager: StopReadPort,
     threadId: number,
     opts?: { timeoutMs?: number; within?: Deadline }
   ): Promise<DebugProtocol.StackFrame[]> {
@@ -458,7 +462,7 @@ export class FrameAnchorResolver {
   private async waitForReadyStack(
     sessionId: string,
     session: Pick<ManagedSession, 'state' | 'lastStop'>,
-    proxyManager: IProxyManager,
+    proxyManager: StopReadPort,
     threadId: number,
     stopAtGate: ManagedSession['lastStop'],
     policy: AdapterPolicy
@@ -579,7 +583,7 @@ export class FrameAnchorResolver {
   private adoptFramedSibling(
     sessionId: string,
     session: Pick<ManagedSession, 'state' | 'lastStop'>,
-    proxyManager: IProxyManager,
+    proxyManager: StopReadPort,
     threadId: number,
     stopAtGate: ManagedSession['lastStop'],
     scanned: { threadId: number; frames: DebugProtocol.StackFrame[] }
@@ -618,7 +622,7 @@ export class FrameAnchorResolver {
   private async adoptProgramThread(
     sessionId: string,
     session: Pick<ManagedSession, 'state' | 'lastStop'>,
-    proxyManager: IProxyManager,
+    proxyManager: StopReadPort,
     stoppedThreadId: number,
     stoppedFrames: DebugProtocol.StackFrame[],
     stopAtGate: ManagedSession['lastStop'],
@@ -637,7 +641,7 @@ export class FrameAnchorResolver {
       // Kept whatever the outcome: a scan cut short by its budget or by
       // rejecting siblings is not retried by the locals and evaluate reads
       // that follow — one bounded scan per stop, by design.
-      this.verdicts.set(stopAtGate, { verdict, threads });
+      stopEffect(proxyManager, () => this.verdicts.set(stopAtGate, { verdict, threads }));
     }
     const programThreadId = verdict.programThreadId;
     if (programThreadId === undefined || programThreadId === stoppedThreadId) {
@@ -678,7 +682,7 @@ export class FrameAnchorResolver {
 
   private async verdictFor(
     sessionId: string,
-    proxyManager: IProxyManager,
+    proxyManager: StopReadPort,
     stoppedThreadId: number,
     stoppedFrames: DebugProtocol.StackFrame[],
     policy: AdapterPolicy,
@@ -710,7 +714,7 @@ export class FrameAnchorResolver {
    */
   private async scanSiblings(
     sessionId: string,
-    proxyManager: IProxyManager,
+    proxyManager: StopReadPort,
     excludeThreadId: number,
     policy: AdapterPolicy,
     budgetMs: number,
@@ -742,7 +746,7 @@ export class FrameAnchorResolver {
 
   private async describeFramelessThread(
     sessionId: string,
-    proxyManager: IProxyManager,
+    proxyManager: StopReadPort,
     threadId: number,
     policy: AdapterPolicy,
     stopReason: string | undefined
@@ -778,7 +782,7 @@ export class FrameAnchorResolver {
 
   private async listThreadsForScan(
     sessionId: string,
-    proxyManager: IProxyManager,
+    proxyManager: StopReadPort,
     within?: Deadline
   ): Promise<DebugProtocol.Thread[] | null> {
     try {
