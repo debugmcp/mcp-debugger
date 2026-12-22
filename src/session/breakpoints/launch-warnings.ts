@@ -174,6 +174,10 @@ export function exitOutputTail(
   if (typeof session.exitCode !== 'number' || session.exitCode === 0) {
     return undefined;
   }
+  return programOutputTail(session);
+}
+
+function programOutputTail(session: Partial<Pick<ManagedSession, 'outputBuffer' | 'language'>>): string[] | undefined {
   const contract = session.language ? getPolicyForLanguage(session.language).programOutput : undefined;
   const runs = joinConsecutiveRuns(session.outputBuffer?.readBuffered() ?? []);
   const programLines: ProgramLine[] = [];
@@ -527,8 +531,8 @@ export function buildRunToCompletionSummary(
     Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
 ): RunToCompletionSummary {
   const adapterNote = session.ending?.adapterExitNote();
-  if (adapterNote) return { summary: adapterNote, data: {} };
-  const base = summarizeProgramEnd(session);
+  const base = summarizeProgramEnd(session, adapterNote ? programOutputTail(session) : exitOutputTail(session));
+  if (adapterNote) return { summary: adapterNote, data: base.data };
   // What the adapter read into the end (issue #877: the devices a Flutter launch found when
   // its deviceId matched none) joins the sentence and the data — under the policy's own
   // keys, the summary's own fields winning, as in wait_for_stop and the session listing.
@@ -544,11 +548,11 @@ export function buildRunToCompletionSummary(
 
 function summarizeProgramEnd(
   session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities'> &
-    Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
+    Partial<Pick<ManagedSession, 'run'>>,
+  outputTail: string[] | undefined
 ): RunToCompletionSummary {
   const exitCode = session.exitCode;
   const ended = describeProgramEnd(exitCode);
-  const outputTail = exitOutputTail(session);
   const data: RunToCompletionSummary['data'] = {
     ...(typeof exitCode === 'number' ? { exitCode } : {}),
     ...(outputTail ? { outputTail } : {})

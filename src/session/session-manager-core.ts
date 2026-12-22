@@ -25,7 +25,7 @@ import type {
 import { toInitialBreakpoint } from '@debugmcp/shared';
 import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS, privateStateNotice, privateStatePath } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
-import { StateShadow } from './machine/shadow.js';
+import { StateShadow, shadowMode } from './machine/shadow.js';
 import type { StateWrite, TestSetupWrite } from './machine/transition-table.js';
 import { isRedactionEnabled } from '../utils/redaction-mode.js';
 import { isSnapshotEnabled } from '../utils/snapshot-mode.js';
@@ -2182,8 +2182,14 @@ export abstract class SessionManagerCore extends EventEmitter {
     const ending = new EndingEvidence();
     session.ending = ending;
     const context = { borrowed: borrowsProgram(session) };
-    const endingState = (result = classifyEnding(ending)) =>
-      result.phase === 'failed' ? SessionState.ERROR : result.phase === 'ended' ? SessionState.STOPPED : undefined;
+    const endingState = (result = classifyEnding(ending)) => {
+      if (result.phase === 'ended') return SessionState.STOPPED;
+      if (result.phase === 'failed') return SessionState.ERROR;
+      const message = `[SessionManager ${sessionId}] Terminal event classified as nonterminal phase ${result.phase}`;
+      if (shadowMode() === 'strict') throw new Error(message);
+      this.logger.error(message);
+      return SessionState.ERROR;
+    };
     const handlers = new Map<string, (...args: any[]) => void>(); // eslint-disable-line @typescript-eslint/no-explicit-any -- Event handlers require flexible argument signatures to support various event types
 
     // Reset first-stop tracking for this launch — a session may be re-launched.
@@ -2873,7 +2879,6 @@ export abstract class SessionManagerCore extends EventEmitter {
     const handleTerminated = () => {
       ending.observe({ kind: 'terminated' }, context);
       const state = endingState();
-      if (state === undefined) return;
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleTerminated: session=${sessionId} currentState=${session.state}`);
@@ -2916,7 +2921,6 @@ export abstract class SessionManagerCore extends EventEmitter {
       ending.observe({ kind: 'exited', code: exitCode }, context);
       const result = classifyEnding(ending);
       const state = endingState(result);
-      if (state === undefined) return;
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleExited: session=${sessionId} currentState=${session.state} exitCode=${exitCode}`);
@@ -3190,7 +3194,6 @@ export abstract class SessionManagerCore extends EventEmitter {
     const handleError = (error: Error) => {
       ending.observe({ kind: 'error', message: error.message }, context);
       const state = endingState();
-      if (state === undefined) return;
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] 'error' event handler called for session ${sessionId}`);
@@ -3236,7 +3239,6 @@ export abstract class SessionManagerCore extends EventEmitter {
       const stateBeforeExit = session.state;
       // Publish the cause before state listeners (including wait_for_stop) wake.
       const state = endingState();
-      if (state === undefined) return;
       const exitFacts = { exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
       if (isTerminalSessionState(stateBeforeExit)) {
         this.stateShadow.note(session, {

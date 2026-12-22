@@ -310,6 +310,12 @@ it('adapter status alone never describes a program ending in the launch summary'
   const note = "The debug adapter exited with 0. The program's own exit was not observed.";
   const ending = new EndingEvidence();
   ending.observe({ kind: 'adapter-exit', expected: true, code: 0 });
-  const session = { breakpoints: new Map(), programEndExplanation: { note }, ending };
-  expect(build(session).summary).toBe(note);
+  const outputBuffer = new OutputRingBuffer();
+  outputBuffer.push('stderr', 'last line before disconnect\n');
+  const bp = { file: '/work/app.py', line: 21, verified: true };
+  const session = { breakpoints: new Map([['bp', bp]]), programEndExplanation: { note }, ending, outputBuffer };
+  expect(build(session)).toEqual({
+    summary: note,
+    data: { outputTail: ['last line before disconnect'], unhitBreakpoints: [bp] }
+  });
 });

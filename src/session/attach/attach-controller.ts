@@ -843,7 +843,7 @@ export class AttachController {
         }
 
         const adapterNote = session.ending?.adapterExitNote();
-        if (adapterNote) fate.message += ` ${adapterNote}`;
+        if (adapterNote) fate.message += `. ${adapterNote}`;
 
         const resume = proxyManager.getPreDetachResume();
         if (resume) {

@@ -443,6 +443,26 @@ describe('row coverage of the transition table', () => {
     h.deps.mockProxyManager.reset();
   });
 
+  it.each(['restart', 'fresh start'])('%s after exit records only the new launch failure', async mode => {
+    const id = await h.running();
+    h.deps.mockProxyManager.emit('exited', 3);
+    await h.settle();
+    const previous = h.session(id).ending;
+    expect(previous?.firstExit?.code).toBe(3);
+
+    // Fail before handler installation, where a successful launch normally resets the record.
+    vi.spyOn(internals(h.manager).proxyLauncher, 'start').mockRejectedValueOnce(new Error('replacement failed'));
+    const result = mode === 'restart'
+      ? await h.manager.restartDebugging(id)
+      : await h.manager.startDebugging(id, 'test.py');
+    expect(result).toMatchObject({ success: false, state: SessionState.ERROR });
+    const current = h.session(id);
+    expect(current.ending).not.toBe(previous);
+    expect(current.ending?.first).toMatchObject({ kind: 'error', message: 'replacement failed' });
+    expect(current.ending?.firstExit).toBeUndefined();
+    expect(current.exitCode).toBeUndefined();
+  });
+
   for (const flow of FLOWS) {
     it(`${flow.name}: ${flow.rows.join(', ')}`, async () => {
       await flow.run(h);

@@ -243,7 +243,12 @@ it.each(['root', 'attach', 'detach 0', 'detach 1', 'step'])('adapter status duri
     const answer = s.call('detach_from_process');
     await held;
     s.adapterProcess!.emit('exit', code, null);
-    expect(JSON.parse(await answer).message).toContain(note);
+    expect(JSON.parse(await answer).message).toBe(
+      'Detached, but the debug adapter did not confirm the release (Request cancelled during proxy shutdown: disconnect). ' +
+      'The debugger was stopped anyway, and its connection to the adapter was closed: if the adapter belongs to ' +
+      "the target (it was listening before this session attached), the target's debug port may have closed with it. " +
+      `Whether the process is still running is not known. ${note}`
+    );
   } else if (mode === 'step') {
     const held = s.dap.hold('next');
     const answer = s.call('step_over');
@@ -269,13 +274,30 @@ it('M7 restart pins the new generation exit', async () => {
   }
 });
 
-it.each([false, true])('nonterminal evidence never publishes stopped, moving=%s', async moving => {
-  await s.open();
-  await s.launch();
-  const session = s.manager.getSession(s.id)!;
-  const record = session.ending!;
-  record.context = { moving };
-  vi.spyOn(record, 'observe').mockImplementationOnce(() => {});
-  s.proxy.emit('terminated');
-  expect(session.state).toBe('paused');
+it.each(['strict', 'record', 'off'])('nonterminal evidence in %s shadow mode', async mode => {
+  vi.stubEnv('MCP_STATE_SHADOW', mode);
+  try {
+    await s.open();
+    await s.launch();
+    const session = s.manager.getSession(s.id)!;
+    const record = session.ending!;
+    const { logger } = s.manager as unknown as { logger: { error(message: string): void } };
+    const log = vi.spyOn(logger, 'error');
+    const stop = vi.spyOn(s.proxy, 'stop');
+    record.context = { moving: mode !== 'off' };
+    vi.spyOn(record, 'observe').mockImplementationOnce(() => {});
+    const emit = () => s.proxy.emit('terminated');
+    if (mode === 'strict') {
+      expect(emit).toThrow(/nonterminal phase unknown/i);
+      expect(session.state).toBe('paused');
+    } else {
+      emit();
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/nonterminal phase (unknown|undefined)/i));
+      expect(session.state).toBe('error');
+      expect(session.proxyManager).toBeUndefined();
+      expect(stop).toHaveBeenCalled();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
