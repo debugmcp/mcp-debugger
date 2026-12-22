@@ -8,9 +8,10 @@ import { Server, ProtocolError, ProtocolErrorCode, type CallToolResult } from '@
 import { toWireError } from '../errors/debug-errors.js';
 import { describeIdleExpiry } from '../session/idle-policy.js';
 import { runWithSessionHidden } from '../session/session-scope.js';
+import { stopPublication, type Publication } from '../session/inspection/arrival.js';
 import { ownerKeyOf } from './owner-key.js';
 import { coerceToolArguments, ToolArguments } from './tool-arguments.js';
-import { extractPayloadSuccess, failureResult, sanitizeRequest, type ToolResult } from './tool-result.js';
+import { extractPayloadSuccess, failureResult, jsonResult, sanitizeRequest, type ToolResult } from './tool-result.js';
 import { buildToolDefinitions, isToolName, TOOL_ALIASES, type ToolDefinition } from './tool-schemas.js';
 import { assertRequiredToolArguments } from './tool-validation.js';
 import type { ToolContext } from './tool-context.js';
@@ -179,9 +180,13 @@ export function registerToolHandlers(server: Pick<Server, 'setRequestHandler'>, 
           }
           assertRequiredToolArguments(definition, args as unknown as Record<string, unknown>);
           releaseIdleHold = await holdForTheCall(ctx, definition, args.sessionId, outOfScope, callerKey);
+          const publication: Publication = {};
           const result =
             idleExpiryResult(ctx, definition, args.sessionId, callerKey) ??
-            await TOOL_HANDLERS[toolName](ctx, args, requestedName, { signal: callCtx?.mcpReq.signal, callerKey });
+            await stopPublication.run(publication, () =>
+              TOOL_HANDLERS[toolName](ctx, args, requestedName, { signal: callCtx?.mcpReq.signal, callerKey }));
+          const changed = extractPayloadSuccess(result) && publication.finish?.();
+          if (changed) return jsonResult({ success: true, ...changed });
 
           // Log tool response; success mirrors the payload's own success flag (issue #397)
           ctx.logger.info('tool:response', {

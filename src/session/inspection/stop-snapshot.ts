@@ -20,7 +20,7 @@ import type { OperationsContext } from '../operations-context.js';
 import type { ChangedVariable, SnapshotException, StopSnapshot } from '../session-manager-core.js';
 import type { StackTraceResult } from './frame-anchor-resolver.js';
 import { frameSummary } from './frame-anchor-resolver.js';
-import { stopEffect, type BoundStopReader } from './bound-stop-reader.js';
+import { stepAt, type BoundStopReader } from './bound-stop-reader.js';
 import { applyVariableCaps, snapshotLocalsLimits } from '../variable-caps.js';
 import {
   buildSnapshotFrameKey,
@@ -43,7 +43,7 @@ export type StopSnapshotContext = Pick<
   Partial<Pick<OperationsContext, 'selectPolicy'>>;
 
 export interface ComposeSnapshotOptions {
-  reader?: BoundStopReader;
+  reader: BoundStopReader;
   /**
    * Leave the exception out: wait_for_stop's answer already carries the
    * (redacted) `lastStop`, and the same message must never ship twice.
@@ -157,7 +157,7 @@ export async function composeStopSnapshot(
   sessionId: string,
   stackResult: StackTraceResult | undefined,
   logTag: string,
-  opts: ComposeSnapshotOptions = {}
+  opts: ComposeSnapshotOptions
 ): Promise<StopSnapshot | undefined> {
   try {
     if (!ctx.snapshotEnabled() || !stackResult) {
@@ -167,7 +167,7 @@ export async function composeStopSnapshot(
     if (session.state !== SessionState.PAUSED) {
       return undefined;
     }
-    const stop = session.lastStop;
+    const stop = opts.reader.stop;
     if (stop?.reason === 'entry') {
       // Locals at an entry stop are module scaffolding, not state worth paying for.
       return undefined;
@@ -246,7 +246,7 @@ export async function composeStopSnapshot(
         // Failure folds into a sentinel so a read that loses the race can
         // never surface later as an unhandled rejection.
         const guardedRead = ctx
-          .extractLocalsFromResolved(sessionId, stackResult, { maxFrames: SNAPSHOT_FRAMES, ...(opts.reader && { reader: opts.reader }) })
+          .extractLocalsFromResolved(sessionId, stackResult, { maxFrames: SNAPSHOT_FRAMES, reader: opts.reader })
           .catch((error: unknown): typeof FAILED => {
             ctx.logger.debug(`[SessionManager ${logTag} ${sessionId}] Snapshot locals read failed:`, error);
             return FAILED;
@@ -258,12 +258,12 @@ export async function composeStopSnapshot(
           })
         ]);
         if (raced === TIMED_OUT) {
-          opts.reader?.skip();
+          opts.reader.skip();
           notes.push(
             `locals omitted: the locals read exceeded ${timeoutMs}ms; get_local_variables reads them`
           );
         } else if (raced === FAILED) {
-          opts.reader?.skip();
+          opts.reader.skip();
           notes.push('locals omitted: the locals read failed; get_local_variables reads them');
         } else if (ctx.getSession(sessionId).lastStop !== stop) {
           // The stop changed under the read: these locals belong to another
@@ -315,10 +315,7 @@ export async function composeStopSnapshot(
             const anchor = raced.frame ?? frames[0];
             const frameKey = buildSnapshotFrameKey(anchor, stackResult.frames, stackResult.threadId ?? stop?.threadId);
             const callerResolved = !hasUnresolvedCallerUnwind(stackResult.frames);
-            const provenance =
-              session.lastStepProvenance && session.lastStepProvenance.stopRef === stop
-                ? session.lastStepProvenance
-                : undefined;
+            const provenance = stop && stepAt(session, stop);
             const stepOutSameFn = stepOutReenteredOriginFrame(
               provenance?.flavor,
               provenance?.origin,
@@ -336,7 +333,7 @@ export async function composeStopSnapshot(
               snapshot.locals = flat;
             }
             if (stop && base?.stopRef !== stop) {
-              stopEffect(opts.reader, () => {
+              opts.reader.defer(() => {
                 session.snapshotDiffBase = { stopRef: stop, frameKey, rendered: flat, complete, callerResolved };
               });
             }

@@ -25,13 +25,57 @@ export function resumesAll(command: string, reported?: boolean, originAllStopped
 export class StopOrder {
   // stopSeq is assigned by the worker. Motion also includes dispatches
   // (even a refused one) and events that carry no new stop number.
-  motionSeq = 0;
+  private motionSeq = 0;
+  private allMotion = 0;
+  private readonly threadMotion = new Map<number, number>();
+  private reportedMissing = false;
   latestStopSeq?: number;
 
-  observe(event: string, seq?: number): void {
-    if (event === 'stopped') this.latestStopSeq = seq;
-    else if (!['continued', 'exited', 'terminated'].includes(event)) return;
+  // Only a known sibling is excluded by a single-thread resume. An
+  // unanchored stop sees every motion, just as it does in resumed().
+  motionFor(threadId?: number): number {
+    return threadId === undefined ? this.motionSeq : this.threadMotion.get(threadId) ?? this.allMotion;
+  }
+
+  private advance(scope = resumeScope(undefined)): void {
+    const id = scope.singleThreadId;
     this.motionSeq++;
+    if (id === undefined) {
+      this.allMotion = this.motionSeq;
+      this.threadMotion.clear();
+    } else {
+      this.threadMotion.set(id, this.motionSeq);
+    }
+  }
+
+  // Before the reply only the origin can establish all-thread coverage.
+  // A refusal still invalidates in-flight reads, without superseding the stop.
+  dispatch(command: string, threadId: number | undefined, originAllStopped: boolean): void {
+    this.advance(movement(command)
+      ? resumeScope({ threadId, allThreadsContinued: resumesAll(command, undefined, originAllStopped) })
+      : undefined);
+  }
+
+  /** Keep worker numbers intact for writtenAfter comparisons. A direct
+   * view event or legacy replay without a worker number takes the next one. */
+  recordStop(body: object, seq?: number, diagnostic?: { view: string; error: (message: string) => void }): void {
+    if (seq === undefined) {
+      if (diagnostic && !this.reportedMissing) {
+        this.reportedMissing = true;
+        const reason = 'reason' in body ? body.reason : 'unknown';
+        diagnostic.error(`[StopOrder ${diagnostic.view}] Unnumbered stop (reason=${reason}), using arrival order`);
+      }
+      seq = (this.latestStopSeq ?? 0) + 1;
+    }
+    this.originAllStopped = 'allThreadsStopped' in body && body.allThreadsStopped === true;
+    this.latestStopSeq = seq;
+    this.numbers.set(body, seq);
+    this.advance();
+  }
+
+  observe(event: string, body?: Parameters<typeof resumeScope>[0]): void {
+    if (event === 'continued') this.advance(resumeScope(body));
+    else if (event === 'exited' || event === 'terminated') this.advance();
   }
 
   unanswered(seq?: number): boolean {

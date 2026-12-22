@@ -409,8 +409,7 @@ describe('step answers join the snapshot with changedVariables (issue #983)', ()
       () => ({ ...basePolicy, stepsByTokenPosition: true });
 
     const step = sessionManager.stepOver(session.id);
-    await vi.advanceTimersByTimeAsync(20);
-    dependencies.mockProxyManager.simulateStopped(1, 'step'); // first stop; repeats auto-drive
+    // Every next, including the first, schedules its own stop.
     await vi.advanceTimersByTimeAsync(500);
     const result = await step;
 
@@ -523,11 +522,9 @@ describe('review fixes: answers stay coherent across the locals read (issue #982
     const result = await wait;
 
     expect(result.success).toBe(true);
-    // The wait settled on stop A: the whole answer speaks about A.
-    expect(result.data?.lastStop?.reason).toBe('breakpoint');
-    expect(result.data?.message).toContain('(breakpoint)');
-    // The snapshot never mixes stops: A's frames may ship (they are this
-    // answer's stop), but locals read under B's world may not.
+    // The wait rebinds to the new stop after A's locals time out.
+    expect(result.data?.lastStop?.reason).toBe('exception');
+    expect(result.data?.message).toContain('(exception)');
     expect(result.data?.snapshot?.locals).toBeUndefined();
     expect(result.data?.snapshot?.changedVariables).toBeUndefined();
   });

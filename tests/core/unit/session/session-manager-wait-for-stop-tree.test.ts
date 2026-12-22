@@ -332,13 +332,22 @@ describe('SessionManager - the tree-aware waitForStop (issue #1081)', () => {
     second.view.simulateStopped(1, 'breakpoint', { reason: 'breakpoint', threadId: 1, allThreadsStopped: true });
     const wait = track(sessionManager.waitForStop(rootId, 15));
 
-    // The first landing finishes at 10 ms and reselects the second child.
+    // A rebind does not pay the settle twice. Hold the second read until
+    // the original deadline instead.
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const send = second.view.sendDapRequest.bind(second.view);
+    vi.spyOn(second.view, 'sendDapRequest').mockImplementationOnce(async (...args) => {
+      await held;
+      return send(...args);
+    });
     await vi.advanceTimersByTimeAsync(5);
     await sessionManager.continue(first.id);
     await vi.advanceTimersByTimeAsync(10);
     // The second landing finishes at 20 ms. The first child is paused again,
     // but another selection now would restart work beyond the 15 ms budget.
     first.view.simulateStopped(1, 'breakpoint', { reason: 'breakpoint', threadId: 1, allThreadsStopped: true });
+    release();
     await sessionManager.continue(second.id);
     await vi.advanceTimersByTimeAsync(5);
 

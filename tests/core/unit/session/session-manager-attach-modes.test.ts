@@ -9,6 +9,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 import { SessionManagerOperations } from '../../../../src/session/session-manager-operations.js';
 import type { SessionManagerDependencies } from '../../../../src/session/session-manager-core.js';
 import { SessionStore, type ManagedSession } from '../../../../src/session/session-store.js';
+import { scriptedStops } from '../../../test-utils/helpers/numbered-stop.js';
 import { MockProxyManagerFactory } from '../../../../src/factories/proxy-manager-factory.js';
 import type { IProxyManager } from '../../../../src/proxy/proxy-manager.js';
 import { DebugLanguage, SessionLifecycleState, SessionState, type AttachFootprint } from '@debugmcp/shared';
@@ -137,6 +138,7 @@ describe('SessionManagerOperations attach modes', () => {
       executablePath: undefined
     };
 
+    scriptedStops(mockSession, mockProxyManager);
     mockSessionStore = createPartialSessionStore(mockSession);
 
     // Pre-configured helper: pathExists/ensureDir already answer true/undefined.
@@ -995,6 +997,7 @@ describe('SessionManagerOperations attach modes', () => {
           setSessionStateForTest(mockSession, SessionState.PAUSED);
           mockSession.lastStop = { reason: 'breakpoint', threadId: 7, timestamp: Date.now() };
         }
+        if (command === 'stackTrace') return { body: { stackFrames: [{ id: 1, name: 'main', line: 1, column: 1, source: { path: '/app.js' } }] } };
         return { body: { threads: [{ id: 1, name: 'main' }], breakpoints: [] } };
       });
       const result = await operations.attachToProcess('test-session', { port: 12345, stopOnEntry: false });

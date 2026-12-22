@@ -1,3 +1,4 @@
+import { scriptedStops } from '../../../test-utils/helpers/numbered-stop.js';
 /**
  * Server variable and stack inspection tools tests
  */
@@ -241,10 +242,12 @@ describe('Server Inspection Tools Tests', () => {
       const session: { state: string; lastStop: unknown; proxyManager: unknown } = {
         state: 'paused',
         lastStop: { reason: 'breakpoint', threadId: 1, timestamp: 1 },
-        proxyManager: { getCurrentThreadId: vi.fn().mockReturnValue(1), setCurrentThreadId: vi.fn() }
+        proxyManager: { sendDapRequest: vi.fn().mockResolvedValue({}), getCurrentThreadId: vi.fn().mockReturnValue(1), setCurrentThreadId: vi.fn() }
       };
+      scriptedStops(session);
       mockSessionManager.getSession.mockReturnValue(session);
-      mockSessionManager.getStackTraceDetailed.mockImplementation(async () => {
+      mockSessionManager.getStackTraceDetailed.mockImplementation(async (_id: string, _thread: number, _include: boolean, opts: any) => {
+        await opts.reader.sendDapRequest('stackTrace');
         session.state = 'running';
         return {
           frames: [{ id: 1, name: 'main', file: 'test.py', line: 10 }],
@@ -590,6 +593,7 @@ describe('Server Inspection Tools Tests', () => {
 
     it('answers a paused session with no thread to name with the session layer\'s note, not "no active proxy"', async () => {
       const mockSession = {
+        lastStop: { reason: 'pause', timestamp: 1 },
         state: SessionState.PAUSED,
         failureDiagnostics: { proxyLogPath: '/logs/proxy-test-session.log' },
         proxyManager: {
@@ -597,6 +601,7 @@ describe('Server Inspection Tools Tests', () => {
           sendDapRequest: vi.fn().mockResolvedValue({ body: { threads: [] } })
         }
       };
+      scriptedStops(mockSession);
       mockSessionManager.getSession.mockReturnValue(mockSession);
       mockSessionManager.getStackTraceDetailed.mockResolvedValue({
         frames: [], totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false,

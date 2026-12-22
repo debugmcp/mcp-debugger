@@ -102,6 +102,9 @@ export interface PausedFrameDisclosure {
 }
 
 export interface StackTraceResult {
+  /** Internal record paired with the implicit stack. Null suppresses the handler's earlier record. */
+  stopAtRead?: StopRecord | null;
+  changedState?: SessionState;
   frames: StackFrame[];
   /** Thread whose stack is represented by `frames` (or was queried when empty). */
   threadId?: number;

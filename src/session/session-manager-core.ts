@@ -2,8 +2,8 @@
  * Core session management functionality including lifecycle, state management,
  * and event handling.
  */
-import { recordStepProvenance } from './inspection/bound-stop-reader.js';
-import { stopOrder } from '../proxy/stop-order.js';
+import { bindStop, observeStep } from './inspection/bound-stop-reader.js';
+import { resumeScope, stopOrder } from '../proxy/stop-order.js';
 import { EventEmitter } from 'events';
 import { visibleTo } from '../server/owner-key.js';
 import { IDLE_EXPIRY_RECORD_LIMIT, type IdleExpiryRecord } from './idle-policy.js';
@@ -2518,7 +2518,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           // Another thread may interrupt the step. Its stack cannot prove
           // anything about motion on the thread that received the command.
           if (!session.inFlightStep.unbound && (threadId === undefined || threadId === session.inFlightStep.threadId)) {
-            recordStepProvenance(session, {
+            observeStep({
               stopRef: session.lastStop,
               flavor: session.inFlightStep.flavor,
               origin: session.inFlightStep.origin
@@ -2546,8 +2546,11 @@ export abstract class SessionManagerCore extends EventEmitter {
           session.adapterCapabilities?.supportsExceptionInfoRequest
         ) {
           const stopRef = session.lastStop;
-          proxyManager
-            .sendDapRequest<DebugProtocol.ExceptionInfoResponse>(
+          const enrichment = bindStop({
+            getSession: id => this._getSessionById(id),
+            descendantsOf: id => this.descendantsDepthFirst(id)
+          }, sessionId, session);
+          enrichment?.sendDapRequest<DebugProtocol.ExceptionInfoResponse>(
               'exceptionInfo',
               { threadId },
               { timeoutMs: 3000 }
@@ -2555,7 +2558,7 @@ export abstract class SessionManagerCore extends EventEmitter {
             .then((resp) => {
               const info = resp?.body;
               // Stale-guard: only merge while this stop is still current.
-              if (!info || session.lastStop !== stopRef || session.state !== SessionState.PAUSED) {
+              if (!info || !enrichment.finalize()) {
                 return;
               }
               const details = info.details;
@@ -2605,6 +2608,13 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Named function for stopped event
     const handleStopped = (threadId: number | undefined, rawReason: string, body?: DebugProtocol.StoppedEvent['body']) => {
       heldStop = undefined;
+      // A view may emit directly without a worker body. Number it before
+      // the source-line hold so a newer arrival can supersede this one.
+      const order = stopOrder(proxyManager);
+      body ??= { reason: rawReason, threadId };
+      if (!order.numbers.has(body)) order.recordStop(body, undefined, {
+        view: sessionId, error: text => this.logger.error(text)
+      });
       // A policy may need the source line under the stop's top frame before
       // it can name the stop (issue #1097: js-debug's leaked module-entry break
       // and a `debugger;` statement arrive with one body). The hold never
@@ -2631,10 +2641,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Named function for continued event
     const handleContinued = (body?: DebugProtocol.ContinuedEvent['body']) => {
       // Match the worker's replay rule. Omitted scope can resume every thread.
-      const resumesOtherThread = body?.allThreadsContinued === false &&
-        typeof body.threadId === 'number' && typeof heldStop?.threadId === 'number' &&
-        body.threadId !== heldStop.threadId;
-      if (!resumesOtherThread) {
+      const scope = resumeScope(body);
+      if (scope.covers(heldStop?.threadId)) {
         heldStop = undefined;
       }
       this.logger.debug(`[SessionManager] 'continued' event handler called for session ${sessionId}`);
@@ -2653,7 +2661,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const single = body?.allThreadsContinued === false;
       const uncertain = single && !!session.lastStop && (anchor === undefined || body.threadId === undefined);
       if (uncertain && session.state === SessionState.UNKNOWN) return;
-      if (!uncertain && single && anchor !== undefined && anchor !== body.threadId) return;
+      if (!scope.covers(anchor)) return;
       if (!uncertain) stopOrder(proxyManager).coveringContinues++;
       // Guard against stale continued events arriving after a breakpoint stop.
       // If the session is already paused, keep it paused so inspections still work.
