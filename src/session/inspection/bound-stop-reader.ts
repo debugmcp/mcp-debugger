@@ -174,7 +174,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
     return true;
   }
 
-  return { stop, seq, motion, get loss() { return view.loss; }, current, selected, ready, evaluateOnce, sendDapRequest, setCurrentThreadId, defer, skip, finalize,
+  return { stop, seq, get loss() { return view.loss; }, current, selected, ready, evaluateOnce, sendDapRequest, setCurrentThreadId, defer, skip, finalize,
     get acceptedSeq() { return acceptedSeq; } };
 }
 

@@ -176,7 +176,7 @@ export interface StepOperationOptions {
   toolName?: 'step_over' | 'step_into' | 'step_out';
   /** Full starting stack captured before sending the step (issues #1180, #1183, #1184). */
   stepOrigin?: StepOrigin;
-  originMotion?: number;
+  stepOwner?: InFlightStep['owner'];
   /** Adapter policy note explaining why `step_into` skipped callees (issue #1184). */
   stepFilterHint?: string;
   /**
@@ -298,12 +298,13 @@ export class ExecutionController {
     // can establish where it started.
     let discover = false;
     let origin: StepOrigin | undefined;
-    let originMotion: number | undefined;
+    let stepOwner: InFlightStep['owner'];
     for (let attempt = 0; attempt < 2; attempt++) {
       const reader = bindStop(this.ctx, sessionId, session);
       threadId = (unknownState(session) ? session.lastStop?.threadId : undefined) ?? session.proxyManager?.getCurrentThreadId();
       discover = threadId == null;
       if (reader) {
+        stepOwner = stopOrder(session.proxyManager).beginStep(threadId ?? undefined);
         if (discover) {
           try {
             const response = await reader.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
@@ -312,16 +313,11 @@ export class ExecutionController {
             threadId = undefined;
           }
         }
-        // Provenance uses the view-wide order. Individual reads still use
-        // the stop thread's coverage, as they do for every inspection.
-        const motion = stopOrder(session.proxyManager).motionFor();
         if (typeof threadId === 'number') {
           origin = await this.readStepOrigin(session, sessionId, threadId, reader);
         }
-        if (reader.current()) {
-          originMotion = motion;
-          break;
-        }
+        if (reader.current()) break;
+        stepOwner = undefined;
         origin = undefined;
         if (session.state !== SessionState.PAUSED) break;
         if (attempt) return { success: false, error: changedMessage(session.state, 'inspection'), state: session.state };
@@ -383,7 +379,7 @@ export class ExecutionController {
         logTag,
         successMessage,
         describePending,
-        originMotion,
+        stepOwner,
         ...(origin ? { stepOrigin: origin } : {}),
         ...(stepFilterHint ? { stepFilterHint } : {}),
         ...(fromFrame ? { origin: { file: fromFrame.file, line: fromFrame.line, column: fromFrame.column } } : {}),
@@ -394,8 +390,7 @@ export class ExecutionController {
         },
       };
       const first = await this.executeStep(session, sessionId, stepOptions);
-      const result = repeatsOnSameLine && origin?.rawTop && originMotion !== undefined &&
-        finalReader?.motion === originMotion + 2
+      const result = repeatsOnSameLine && origin?.rawTop
         ? await this.repeatWhileOnOriginLine(session, sessionId, stepOptions, origin, first)
         : first;
       landed = true;
@@ -474,7 +469,7 @@ export class ExecutionController {
       threadId: options.threadId,
       sentAt: Date.now(),
       ...(unknownState(session) && { unbound: true }),
-      landingMotion: options.originMotion === undefined ? undefined : options.originMotion + 2,
+      owner: options.stepOwner,
       ...(options.stepOrigin ? { origin: options.stepOrigin } : {})
     };
 
@@ -612,7 +607,7 @@ export class ExecutionController {
         const stoppedOnRequestedThread = ownStop?.threadId === undefined || ownStop.threadId === options.threadId;
         const landedOnRequestedThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === options.threadId;
-        const certified = !inFlightRecord.unbound && reader.motion === inFlightRecord.landingMotion;
+        const certified = !inFlightRecord.unbound && order.ownsLanding(inFlightRecord.owner, reader.seq);
         if (certified && ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopRef !== ownStop) {
           recordStepProvenance(session, {
             stopRef: ownStop,
@@ -756,7 +751,8 @@ export class ExecutionController {
       if (!fromUnknown) markRunning();
 
       proxyManager
-        .sendDapRequest(options.command, { threadId: options.threadId })
+        .sendDapRequest(options.command, { threadId: options.threadId },
+          { stepOwner: options.stepOwner })
         .then(() => {
           if (session.proxyManager !== proxyManager || isTerminalSessionState(session.state)) return;
           if (this.resumedCurrentStop(session, proxyManager)) {
@@ -1547,14 +1543,15 @@ export class ExecutionController {
         break;
       }
       const reader = bindStop(this.ctx, sessionId, session);
-      const originMotion = stopOrder(session.proxyManager).motionFor();
+      const order = stopOrder(session.proxyManager);
+      if (!order.ownsLanding(stepOptions.stepOwner, reader?.seq)) break;
       const here = reader && await this.readStepOrigin(session, sessionId, threadId, reader);
       // Re-check after the read, as the step preamble does: a continue or
       // another step may have resumed the thread meanwhile.
       if (session.state !== SessionState.PAUSED) {
         break;
       }
-      if (!here || !reader?.current()) {
+      if (!here || !reader?.current() || !order.ownsLanding(stepOptions.stepOwner, reader.seq)) {
         rereadFailedOnSameLine = true;
         break;
       }
@@ -1569,7 +1566,6 @@ export class ExecutionController {
       // suppressing `backAtOrigin` because execution moved within the line (#879).
       const repeatOptions: StepOperationOptions = {
         ...stepOptions,
-        originMotion,
         stepOrigin: here,
         origin: data.location,
         suppressBackAtOrigin: true

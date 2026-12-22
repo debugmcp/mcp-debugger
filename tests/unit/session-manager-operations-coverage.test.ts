@@ -648,7 +648,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
         expect(result.success).toBe(false);
         expect(result.error).toBe('Not paused');
-        expect(mockProxyManager.sendDapRequest).not.toHaveBeenCalledWith('next', expect.anything());
+        expect(mockProxyManager.sendDapRequest.mock.calls.map(([command]) => command)).not.toContain('next');
         expect(mockSession.state).toBe(SessionState.RUNNING);
       } finally {
         vi.useRealTimers();
@@ -668,7 +668,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         const promise = operations.stepOver('test-session');
         // A fifth of the step grace window, not the 30s DAP request timeout.
         await vi.advanceTimersByTimeAsync(1100);
-        expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('next', expect.objectContaining({ threadId: 1 }));
+        expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('next', { threadId: 1 }, { stepOwner: expect.anything() });
         await vi.advanceTimersByTimeAsync(5100);
         const result = await promise;
         expect(result.data?.pending).toBe(true);
@@ -1923,7 +1923,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(result.success).toBe(true);
       expect(result.data?.message).toBe('Step completed.');
       expect(proxyStub.off).toHaveBeenCalledWith('stopped', expect.any(Function));
-      expect(proxyStub.sendDapRequest).toHaveBeenCalledWith('next', { threadId: 1 });
+      expect(proxyStub.sendDapRequest).toHaveBeenCalledWith('next', { threadId: 1 }, { stepOwner: undefined });
       expect(mockSessionStore.updateState).toHaveBeenCalledWith(session.id, SessionState.RUNNING);
     });
 

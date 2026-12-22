@@ -1631,7 +1631,8 @@ describe('SessionManager - DAP Operations', () => {
       expect(result.success).toBe(true);
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'next',
-        args: { threadId: 1 }
+        args: { threadId: 1 },
+        options: { stepOwner: expect.anything() }
       });
     });
 
@@ -1643,7 +1644,8 @@ describe('SessionManager - DAP Operations', () => {
       expect(result.success).toBe(true);
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'stepIn',
-        args: { threadId: 1 }
+        args: { threadId: 1 },
+        options: { stepOwner: expect.anything() }
       });
     });
 
@@ -1655,7 +1657,8 @@ describe('SessionManager - DAP Operations', () => {
       expect(result.success).toBe(true);
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'stepOut',
-        args: { threadId: 1 }
+        args: { threadId: 1 },
+        options: { stepOwner: expect.anything() }
       });
     });
 

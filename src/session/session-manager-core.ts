@@ -2517,7 +2517,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         if (session.inFlightStep) {
           // Another thread may interrupt the step. Its stack cannot prove
           // anything about motion on the thread that received the command.
-          if (!session.inFlightStep.unbound && session.inFlightStep.landingMotion === stopOrder(session.proxyManager!).motionFor() &&
+          if (!session.inFlightStep.unbound && order.ownsLanding(session.inFlightStep.owner, seq) &&
               (threadId === undefined || threadId === session.inFlightStep.threadId)) {
             observeStep({
               stopRef: session.lastStop,

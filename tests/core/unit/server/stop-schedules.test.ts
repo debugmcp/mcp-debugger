@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { ChildProcess } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { JsStepper } from '../../../../src/proxy/js-stepper.js';
 import { stopOrder } from '../../../../src/proxy/stop-order.js';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -141,6 +141,9 @@ async function move(tool: string, command: string, reason = 'step') {
 async function flutter() {
   policy({ liveUpdate: DartAdapterPolicy.liveUpdate });
   await s.launch();
+  // ProxyManager.start looks up the mock language independently of the
+  // harness's policy override. Model the real reload dispatch there too.
+  Object.assign(s.proxy, { resumeCommands: DartAdapterPolicy.liveUpdate!.resumeCommands });
   const seen = once(s.proxy, 'output');
   s.dap.send(event('flutter.appStart', { launchMode: 'run', supportsRestart: true }),
     event('flutter.appStarted', {}), event('output', { output: 'ready' }));
@@ -435,6 +438,118 @@ it.each([false, true])('M2 evaluate once, motion=%s', async motion => {
   if (motion) expect(JSON.parse(result)).toMatchObject({ result: '1', anchorNote: expect.stringMatching(/evaluated.*frame/i) });
   else expect(today(result)).toMatchSnapshot();
   expect(s.dap.requests.filter(r => r.command === 'evaluate')).toHaveLength(1);
+});
+
+it.each(['all', 'single', 'child', 'multiple'])('step ownership: step_into keeps its note after continued (%s)', async mode => {
+  await s.open();
+  const childRoutedCommands = new Set(['stepIn']);
+  if (mode === 'child') policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands
+  }) });
+  await s.launch();
+  const dap = mode === 'child' ? (await s.target()).child : s.dap;
+  const sent = dap.hold('stepIn');
+  const answer = s.call('step_into');
+  const request = await sent;
+  const ack = event('continued', { threadId: 1, allThreadsContinued: mode === 'all' });
+  dap.send(response(request), ack, ...(mode === 'multiple' ? [ack] : []), stopped('step'));
+  expect(today(await answer).note).toContain("The stop is in 'A' at the same visible call-stack depth as before step_into.");
+  expect(s.manager.getSession(s.id)?.lastStepProvenance?.origin).toBeDefined();
+});
+
+it('step ownership: Dart token positions take three acknowledged next requests', async () => {
+  await s.open();
+  policy({ stepsByTokenPosition: true });
+  await s.launch();
+  let line = 1;
+  vi.spyOn(s.dap, 'frame').mockImplementation(() => stack('A', line));
+  const requests = [s.dap.hold('next'), s.dap.hold('next'), s.dap.hold('next')];
+  const answer = s.call('step_over');
+  for (const [index, sent] of requests.entries()) {
+    const request = await Promise.race([sent, answer]);
+    if (typeof request === 'string') throw Error('Repeat stopped early: ' + request);
+    if (index === 2) line = 2;
+    s.dap.send(response(request), event('continued', { threadId: 1, allThreadsContinued: false }), stopped('step'));
+  }
+  expect(today(await answer)).toMatchObject({ message: expect.stringContaining('in 3 steps'), location: { line: 21 } });
+  expect(s.manager.getSession(s.id)?.lastStepProvenance?.origin).toBeDefined();
+});
+
+it('step ownership: js stepper walks skipped code on the program target', async () => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: new Set(['stepIn'])
+  }) });
+  await s.launch();
+  const { manager, child } = await s.target();
+  const commands: string[] = [];
+  const frame = (scriptId: string) => ({
+    functionName: scriptId, functionLocation: { scriptId, lineNumber: 0, columnNumber: 0 },
+    location: { scriptId, lineNumber: 10 + commands.length, columnNumber: 0 }
+  });
+  const cdp = Object.assign(new EventEmitter(), {
+    isConnected: () => true,
+    async send<T>(method: string): Promise<T> {
+      if (method.startsWith('Debugger.step')) {
+        commands.push(method);
+        setImmediate(() => {
+          cdp.emit('cdp-event', 'Debugger.resumed', {});
+          stepper.withholds({ seq: 0, type: 'event', event: 'continued', body: { threadId: 1, allThreadsContinued: false } });
+          const frames = commands.length === 1 ? [frame('lib'), frame('A')] : [frame('A')];
+          cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: frames });
+          stepper.withholds({ seq: 0, type: 'event', event: 'stopped', body: { threadId: 1, reason: 'pause' } });
+        });
+      }
+      return {} as T;
+    }
+  });
+  const stepper = new JsStepper({
+    target: { sendRequest: async () => ({ body: { stackFrames: [{
+      ...stack('A', 1).stackFrames[0], presentationHint: commands.length === 1 ? 'deemphasize' : 'normal'
+    }] } }) as never },
+    deliver: evt => child.send(evt)
+  });
+  Object.assign(manager, { stepper });
+  stepper.attachCdp(cdp);
+  stepper.setEnabled(true);
+  cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame('A')] });
+  const result = today(await s.call('step_into'));
+  expect(commands).toEqual(['Debugger.stepInto', 'Debugger.stepInto']);
+  expect(result.state).toBe('paused');
+  expect(s.manager.getSession(s.id)?.lastStepProvenance?.origin).toBeDefined();
+});
+
+it.each([1, 2])('step ownership: continued on t%s before step dispatch', async threadId => {
+  await s.open();
+  await s.launch();
+  const send = s.proxy.sendDapRequest.bind(s.proxy);
+  vi.spyOn(s.proxy, 'sendDapRequest').mockImplementation(async (...args) => {
+    if (args[0] === 'stepIn') {
+      const seen = once(s.proxy, 'continued');
+      s.dap.send(event('continued', { threadId, allThreadsContinued: false }));
+      await seen;
+    }
+    return send(...args);
+  });
+  const sent = s.dap.hold('stepIn');
+  const answer = s.call('step_into');
+  s.dap.send(response(await sent), stopped('step'));
+  const result = today(await answer);
+  if (threadId === 1) expect(result.note).toBeUndefined();
+  else expect(result.note).toContain('same visible call-stack depth');
+  expect(!!s.manager.getSession(s.id)?.lastStepProvenance).toBe(threadId === 2);
+});
+
+it.each(['pause', 'continue', 'next', 'restart', 'hotReload'])('step ownership: foreign %s disowns the landing', async command => {
+  await s.open();
+  await flutter();
+  const sent = s.dap.hold('stepIn');
+  const answer = s.call('step_into');
+  const request = await sent;
+  await s.proxy.sendDapRequest(command, { threadId: 1 });
+  s.dap.send(response(request), stopped('step'));
+  expect(today(await answer).note).toBeUndefined();
+  expect(s.manager.getSession(s.id)?.lastStepProvenance).toBeUndefined();
 });
 
 it.each(['held B', 'reload', 'held B same thread', 'reload same thread'])('C2: step provenance after %s', async label => {
