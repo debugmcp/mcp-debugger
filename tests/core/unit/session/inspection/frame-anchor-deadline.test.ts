@@ -1,3 +1,4 @@
+import { bindStop } from '../../../../../src/session/inspection/bound-stop-reader.js';
 import { accepting, numberStop } from '../../../../test-utils/helpers/numbered-stop.js';
 /**
  * The frame-anchor resolver's wait for a ready stack keeps its stated bound
@@ -71,7 +72,7 @@ type WorkerAnswer =
   | { body: unknown }
   | { body: unknown; afterMs: number }
   /** A failure: the adapter's refusal (a DAP error response), or the worker's own (no DAP response, as its timeout is sent). */
-  | { fail: string; refusal?: boolean; afterMs: number }
+  | { fail: string; refusal?: boolean; failureKind?: 'tracker' | 'socket'; afterMs: number }
   | 'never';
 
 const config: ProxyConfig = {
@@ -98,7 +99,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
   const sent = (): DapCommand[] =>
     fakeProcess.sendCommand.mock.calls.map(([cmd]) => cmd as DapCommand).filter((cmd) => cmd.cmd === 'dap');
 
-  function failWith(command: DapCommand, message: string, refusal: boolean): void {
+  function failWith(command: DapCommand, message: string, refusal: boolean, failureKind?: 'tracker' | 'socket'): void {
     fakeProcess.emit('message', {
       type: 'dapResponse',
       sessionId: command.sessionId,
@@ -106,7 +107,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
       success: false,
       ...(refusal
         ? { response: { type: 'response', seq: 1, request_seq: 1, success: false, command: command.dapCommand, message } }
-        : { error: message })
+        : { error: message, failureKind })
     });
   }
 
@@ -139,7 +140,7 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
       const what = answer(cmd, Date.now() - started);
       if (what === 'never') return;
       if ('fail' in what) {
-        setTimeout(() => failWith(cmd, what.fail, what.refusal === true), what.afterMs);
+        setTimeout(() => failWith(cmd, what.fail, what.refusal === true, what.failureKind), what.afterMs);
         return;
       }
       if ('afterMs' in what) {
@@ -176,6 +177,156 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
     vi.useRealTimers();
     fakeProcess.removeAllListeners();
     root.removeAllListeners();
+  });
+
+  it('keeps the primary and readiness poll required across a refused list probe', async () => {
+    const anchor = resolver();
+    const reader = bindStop({ getSession: () => session, descendantsOf: () => [] }, session.id, session)!;
+    const send = vi.spyOn(reader, 'sendDapRequest');
+    let stacks = 0;
+    answer = command => {
+      if (command.dapCommand === 'threads') return { fail: 'temporary', refusal: true, afterMs: 0 };
+      return ++stacks <= 2 ? { body: { stackFrames: [] } } : { fail: 'required', refusal: true, afterMs: 0 };
+    };
+    const pending = expect(anchor.resolve(session.id, undefined, false, { reader, ensureStackReady: true })).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(WINDOW_MS);
+    await pending;
+    expect(send.mock.calls.map(([command, , options]) => [command, options?.probe])).toEqual([
+      ['stackTrace', undefined], ['stackTrace', undefined], ['threads', true], ['stackTrace', undefined]
+    ]);
+    expect(reader.finalize('inspection')).toBe(false);
+  });
+
+  const runtime = { stackFrames: [{ ...FRAME, source: undefined }] };
+  const listed = { threads: [1, 2, 3, 4].map(id => ({ id, name: String(id) })) };
+
+  it.each(['tracker', 'socket'] as const)('ten implicit reads pay for one unanswered sibling (%s)', async failureKind => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    answer = command => {
+      if (command.dapCommand === 'threads') return { body: listed };
+      switch (command.dapArgs?.threadId) {
+        case 1: return { body: runtime };
+        case 2: return { fail: 'no reply', failureKind, afterMs: WINDOW_MS };
+        default: return { body: { stackFrames: [SIBLING_FRAME] } };
+      }
+    };
+    for (let i = 0; i < 10; i++) {
+      const pending = anchor.resolveDirect(session.id, undefined, false, true);
+      await vi.runAllTimersAsync();
+      expect((await pending).threadId).toBe(1);
+    }
+    expect(Date.now() - started).toBe(WINDOW_MS);
+    expect(sent().map(c => c.dapArgs?.threadId ?? c.dapCommand)).toEqual([1, 'threads', 2, ...Array(9).fill(1)]);
+  });
+
+  it.each(['slow refusals', 'last sibling timeout'])('bounds ten implicit reads with %s', async mode => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    const slow = mode === 'slow refusals';
+    answer = command => {
+      if (command.dapCommand === 'threads') return { body: listed };
+      const id = command.dapArgs?.threadId;
+      if (id === 1 || (!slow && id === 3)) return { body: runtime };
+      if (!slow && id === 4) return { fail: 'silent', failureKind: 'tracker', afterMs: WINDOW_MS };
+      return { fail: 'thread is running', refusal: true, afterMs: slow ? 900 : 0 };
+    };
+    for (let i = 0; i < 10; i++) {
+      const pending = anchor.resolveDirect(session.id, undefined, false, true);
+      await vi.runAllTimersAsync();
+      expect((await pending).threadId).toBe(1);
+    }
+    expect(Date.now() - started).toBe(slow ? 5400 : WINDOW_MS);
+    const scan = [1, 'threads', 2, 3, 4];
+    expect(sent().map(c => c.dapArgs?.threadId ?? c.dapCommand)).toEqual(
+      slow ? [...scan, ...scan, ...Array(8).fill(1)] : [...scan, ...Array(9).fill(1)]
+    );
+  });
+
+  it('commits a negative if the budget runs out after a refusal', async () => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    answer = command => {
+      if (command.dapCommand === 'threads') return { body: listed };
+      if (command.dapArgs?.threadId === 2) return { fail: 'busy', refusal: true, afterMs: 1 };
+      if (command.dapArgs?.threadId === 3) return { body: runtime, afterMs: WINDOW_MS - 1 };
+      return { body: runtime };
+    };
+    const first = anchor.resolveDirect(session.id, undefined, false, true);
+    await vi.runAllTimersAsync();
+    await first;
+    const second = anchor.resolveDirect(session.id, undefined, false, true);
+    await vi.runAllTimersAsync();
+    await second;
+    expect(sent().map(c => c.dapArgs?.threadId ?? c.dapCommand)).toEqual([1, 'threads', 2, 3, 1]);
+  });
+
+  it('caches a thread list timeout', async () => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    answer = command => command.dapCommand === 'threads'
+      ? { fail: 'no reply', failureKind: 'socket', afterMs: 100 }
+      : { body: runtime };
+    for (let i = 0; i < 2; i++) {
+      const pending = anchor.resolveDirect(session.id, undefined, false, true);
+      await vi.runAllTimersAsync();
+      await pending;
+    }
+    expect(sent().map(c => c.dapCommand)).toEqual(['stackTrace', 'threads', 'stackTrace']);
+  });
+
+  it('counts two overlapping refused scans in publication order', async () => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    answer = command => command.dapCommand === 'threads'
+      ? { fail: 'busy', refusal: true, afterMs: 0 }
+      : { body: runtime };
+    const bind = () => bindStop({ getSession: () => session, descendantsOf: () => [] }, session.id, session)!;
+    const readers = [bind(), bind()];
+    const scans = readers.map(reader => anchor.resolve(session.id, undefined, false, { reader, ensureStackReady: true }));
+    await vi.runAllTimersAsync();
+    await Promise.all(scans);
+    for (const reader of readers.reverse()) expect(reader.finalize('inspection')).toBe(true);
+    const next = anchor.resolveDirect(session.id, undefined, false, true);
+    await vi.runAllTimersAsync();
+    await next;
+    expect(sent().filter(c => c.dapCommand === 'threads')).toHaveLength(2);
+  });
+
+  it('does not spend the retry when a refused scan fails publication', async () => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    answer = command => command.dapCommand === 'threads'
+      ? { fail: 'busy', refusal: true, afterMs: 0 }
+      : { body: runtime };
+    const reader = bindStop({ getSession: () => session, descendantsOf: () => [] }, session.id, session)!;
+    const abandoned = anchor.resolve(session.id, undefined, false, { reader, ensureStackReady: true });
+    await vi.runAllTimersAsync();
+    await abandoned;
+    reader.skip();
+    expect(reader.finalize('inspection')).toBe(false);
+
+    for (let i = 0; i < 3; i++) {
+      const read = anchor.resolveDirect(session.id, undefined, false, true);
+      await vi.runAllTimersAsync();
+      await read;
+    }
+    // One discarded list, then two published scans. The last read uses the cache.
+    expect(sent().filter(c => c.dapCommand === 'threads')).toHaveLength(3);
+  });
+
+  it('discards a negative verdict when publication fails on the same stop', async () => {
+    session.lastStop!.reason = 'pause';
+    const anchor = resolver();
+    const reader = bindStop({ getSession: () => session, descendantsOf: () => [] }, session.id, session)!;
+    answer = command => ({ body: command.dapCommand === 'threads' ? listed : runtime });
+    const first = await anchor.resolve(session.id, undefined, false, { reader, ensureStackReady: true });
+    expect(first.threadId).toBe(1);
+    reader.skip();
+    expect(reader.finalize('inspection')).toBe(false);
+    answer = command => ({ body: command.dapCommand === 'threads' ? listed :
+      command.dapArgs?.threadId === 2 ? { stackFrames: [SIBLING_FRAME] } : runtime });
+    expect((await anchor.resolveDirect(session.id, undefined, false, true)).threadId).toBe(2);
   });
 
   let intervalMs = INTERVAL_MS;

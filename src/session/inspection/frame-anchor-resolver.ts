@@ -23,7 +23,7 @@ import { bindInspection, type BoundStopReader, type StopReadPort } from './bound
 import type { ManagedSession } from '../session-store.js';
 import { debuggerOffWhy } from '../debugger-off.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
-import { DapResponseError } from '../../proxy/dap-response-error.js';
+import { DapRequestFailure, DapResponseError } from '../../proxy/dap-response-error.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   isProgramNeutralStopReason,
@@ -207,14 +207,20 @@ function threadLabel(id: number, threads: DebugProtocol.Thread[] | undefined): s
   return name ? `${id} (${name})` : String(id);
 }
 
+class MalformedStackResponse extends Error {}
+
 export class FrameAnchorResolver {
   /**
-   * The verdict on an internal-only stop, once per stop: a stop that no
-   * sibling can improve on (an idle js-debug pause) is scanned when first
-   * resolved, not again by every locals or evaluate read that follows. Keyed
-   * by the stop record itself, which the core replaces on every stop.
+   * On successful publication, commit the first implicit scan's verdict
+   * unless it was negative after a refusal or malformed reply, with no
+   * timeout or budget exhaustion. In that case record one retry instead.
+   * The next published scan commits any result, even another refusal.
+   * Failed publication consumes nothing. Each new stop has its own key.
    */
-  private readonly verdicts = new WeakMap<StopRecord, { verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[] }>();
+  private readonly verdicts = new WeakMap<StopRecord, 'retry' | {
+    verdict: StopAnchorVerdict;
+    threads: DebugProtocol.Thread[];
+  }>();
 
   constructor(private readonly ctx: FrameAnchorContext) {}
 
@@ -472,14 +478,14 @@ export class FrameAnchorResolver {
         )
         : await proxyManager.sendDapRequest<DebugProtocol.StackTraceResponse>('stackTrace', { threadId });
     if (response?.success === false) {
-      throw new Error(response.message || `DAP 'stackTrace' request failed`);
+      throw new DapResponseError(response);
     }
-    if (!response?.body?.stackFrames) {
+    if (!Array.isArray(response?.body?.stackFrames)) {
       this.ctx.logger.warn(
         `[FrameAnchor ${sessionId}] No stackFrames in response body. Response:`,
         response
       );
-      throw new Error(`DAP 'stackTrace' response did not include stack frames`);
+      throw new MalformedStackResponse(`DAP 'stackTrace' response did not include stack frames`);
     }
     return response.body.stackFrames;
   }
@@ -639,10 +645,11 @@ export class FrameAnchorResolver {
   /**
    * The thread to show for a program-neutral stop reported on a thread whose
    * stack is all runtime (issue #898): the first sibling whose stack reaches
-   * the program, by the shared verdict, within the readiness window. The
-   * verdict is kept per stop so later reads of the same stop do not scan
-   * again. Undefined when no sibling reaches the program, when the stop
-   * changed under the scan, or when the verdict is the reported thread.
+   * the program, by the shared verdict, within the readiness window. A
+   * persistent refusal costs at most two published scans per stop, each with
+   * one threads request plus one stackTrace per sibling up to the budget.
+   * Returns undefined if the stop changed or no different thread reached
+   * the program.
    */
   private async adoptProgramThread(
     sessionId: string,
@@ -653,8 +660,9 @@ export class FrameAnchorResolver {
     stopAtGate: ManagedSession['lastStop'],
     policy: AdapterPolicy
   ): Promise<{ frames: DebugProtocol.StackFrame[]; threadId: number; note: string } | undefined> {
-    const remembered = stopAtGate ? this.verdicts.get(stopAtGate) : undefined;
-    const { verdict, threads } = remembered ?? await this.verdictFor(
+    const cached = stopAtGate ? this.verdicts.get(stopAtGate) : undefined;
+    const remembered = cached === 'retry' ? undefined : cached;
+    const { verdict, threads, retryNegative } = remembered ? { ...remembered, retryNegative: false } : await this.verdictFor(
       sessionId,
       proxyManager,
       stoppedThreadId,
@@ -662,13 +670,16 @@ export class FrameAnchorResolver {
       policy,
       this.ctx.tunables.pausedStackReadyTimeoutMs
     );
-    if (!remembered && stopAtGate) {
-      // Kept whatever the outcome: a scan cut short by its budget or by
-      // rejecting siblings is not retried by the locals and evaluate reads
-      // that follow — one bounded scan per stop, by design.
-      proxyManager.defer(() => this.verdicts.set(stopAtGate, { verdict, threads }));
-    }
     const programThreadId = verdict.programThreadId;
+    if (!remembered && stopAtGate) {
+      proxyManager.defer(() => {
+        // Count in publication order, even if two readers started together.
+        const current = this.verdicts.get(stopAtGate);
+        if (current && current !== 'retry') return;
+        const retry = !current && programThreadId === undefined && retryNegative;
+        this.verdicts.set(stopAtGate, retry ? 'retry' : { verdict, threads });
+      });
+    }
     if (programThreadId === undefined || programThreadId === stoppedThreadId) {
       return undefined;
     }
@@ -715,8 +726,11 @@ export class FrameAnchorResolver {
     threads?: DebugProtocol.Thread[],
     unwindTimeoutMs: number = SIBLING_UNWIND_TIMEOUT_MS,
     within?: Deadline
-  ): Promise<{ verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[] }> {
-    const listed = threads ?? await this.listThreadsForScan(sessionId, proxyManager, within) ?? [];
+  ): Promise<{ verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[]; retryNegative: boolean }> {
+    const result = threads ?? await this.listThreadsForScan(sessionId, proxyManager, within);
+    let refused = result === null;
+    let localFailure = false;
+    const listed = result ?? [];
     const verdict = await selectStopAnchor({
       stoppedThreadId,
       stoppedFrames,
@@ -728,11 +742,18 @@ export class FrameAnchorResolver {
       bounds: { maxThreads: Number.POSITIVE_INFINITY, unwindTimeoutMs, budgetMs: Math.max(budgetMs, 0) },
       // A sibling the adapter refuses to unwind is skipped (selectStopAnchor),
       // so its refusal is a probe's answer, not a reason to drop the stack read.
-      unwind: (threadId, { timeoutMs }) =>
-        this.requestRawStackFrames(sessionId, proxyManager, threadId, { timeoutMs, within, probe: true }),
+      unwind: async (threadId, { timeoutMs }) => {
+        try {
+          return await this.requestRawStackFrames(sessionId, proxyManager, threadId, { timeoutMs, within, probe: true });
+        } catch (error) {
+          if (error instanceof DapResponseError || error instanceof MalformedStackResponse) refused = true;
+          if (error instanceof DapRequestFailure) localFailure = true;
+          throw error;
+        }
+      },
       log: (message) => this.ctx.logger.debug(`[FrameAnchor ${sessionId}] ${message}`)
     });
-    return { verdict, threads: listed };
+    return { verdict, threads: listed, retryNegative: refused && !localFailure && !verdict.budgetExhausted };
   }
 
   /**
@@ -828,7 +849,9 @@ export class FrameAnchorResolver {
       this.ctx.logger.warn(
         `[FrameAnchor ${sessionId}] Could not list threads: ${error instanceof Error ? error.message : String(error)}`
       );
-      return null;
+      // Null signals a reply worth retrying. Local failures (including
+      // tracker, socket and parent timeouts) end discovery for this stop.
+      return error instanceof DapResponseError ? null : [];
     }
   }
 }
