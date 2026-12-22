@@ -8,7 +8,12 @@ import { composeStopSnapshot, type StopSnapshotContext } from './stop-snapshot.j
 
 const changedStop = 'The stop changed while this answer was being read; its stack and snapshot were omitted. Call get_stack_trace again to read the current stop.';
 const movedOn = 'The stop changed while this answer was being read. Call wait_for_stop or pause_execution.';
-export function changedMessage(state: SessionState) {
+export function changedMessage(state: SessionState, kind: 'arrival' | 'inspection' = 'arrival') {
+  if (kind === 'inspection') {
+    if (state === SessionState.PAUSED) return 'The stack could not be read consistently. Call get_stack_trace again.';
+    if (state === SessionState.RUNNING) return 'The program moved while the stack was being read. Call wait_for_stop or pause_execution.';
+    return 'The stack is unavailable. Call list_debug_sessions to check the session state.';
+  }
   return state === SessionState.PAUSED ? changedStop : movedOn;
 }
 export const unreadStop = 'The current stop could not be verified, so call wait_for_stop to check it again.';
@@ -29,7 +34,9 @@ export function publish(reader: BoundStopReader, session: ManagedSession,
   if (!call) return allowed() && reader.finalize(kind);
   if (!allowed() || !reader.ready(kind)) return false;
   call.stop = reader.stop;
-  call.finish = () => allowed() && reader.finalize(kind) ? undefined : { state: session.state, message: changedMessage(session.state) };
+  call.finish = () => allowed() && reader.finalize(kind) ? undefined : {
+    state: session.state, message: reader.loss?.note ?? changedMessage(session.state, kind)
+  };
   return true;
 }
 

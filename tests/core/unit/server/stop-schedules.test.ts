@@ -2356,3 +2356,204 @@ it('a refused automatic continue exposes the same numbered entry', async () => {
   expect(wait).toMatchObject({ lastStop: { reason: 'entry' }, location: expect.anything() });
   expect(wait.frames).toBeUndefined();
 });
+
+it.each(['get_stack_trace', 'wait_for_stop', 'step_over'])('review5b sibling resumes during %s preserve t1', async tool => {
+  await s.open();
+  await launchWithScope(false);
+  if (tool === 'wait_for_stop') await s.stop('breakpoint');
+  const next = tool === 'step_over' && s.dap.hold('next');
+  const answer = s.call(tool);
+  if (next) s.dap.send(response(await next), stopped('step'));
+  const frame = s.dap.frame.bind(s.dap);
+  const reads = vi.spyOn(s.dap, 'frame').mockImplementation(thread => {
+    s.dap.send(event('continued', { threadId: 2, allThreadsContinued: false }),
+      event('continued', { threadId: 2, allThreadsContinued: false }));
+    return frame(thread);
+  });
+  expect(today(await answer).frames).toHaveLength(1);
+  expect(s.manager.getSession(s.id)!.state).toBe('paused');
+  expect(reads).toHaveBeenCalledExactlyOnceWith(1);
+});
+
+it.each([[1, false], [2, true], [2, undefined]] as const)(
+  'review5b covering continued t%s all=%s invalidates both reads', async (threadId, allThreadsContinued) => {
+    await s.open();
+    await s.launch();
+    const frame = s.dap.frame.bind(s.dap);
+    const reads = vi.spyOn(s.dap, 'frame').mockImplementation(thread => {
+      s.dap.send(event('continued', { threadId, allThreadsContinued }));
+      return frame(thread);
+    });
+    expect(today(await s.call('get_stack_trace'))).toMatchObject({
+      state: 'paused', frames: [], note: expect.stringContaining('could not be read consistently')
+    });
+    expect(reads).toHaveBeenCalledTimes(2);
+  });
+
+it.each([[2, false, 1], [2, true, 2], [1, false, 2]] as const)(
+  'review5b refused next on t%s all-stop=%s costs %s reads', async (threadId, all, count) => {
+    await s.open();
+    await launchWithScope(all);
+    const requests = s.dap.requests.length;
+    const held = s.dap.hold('stackTrace');
+    const answer = s.call('get_stack_trace');
+    const stackRead = await held;
+    const next = s.dap.hold('next');
+    const refused = s.proxy.sendDapRequest('next', { threadId }).catch(() => undefined);
+    s.dap.send(response(await next, {}, 'refused'));
+    await refused;
+    s.dap.send(response(stackRead, s.dap.frame(1)));
+    expect(today(await answer).frames).toHaveLength(1);
+    expect(s.dap.requests.slice(requests).filter(r => r.command === 'stackTrace')).toHaveLength(count);
+  });
+
+it.each(['direct', 'legacy'])('review5b logs missing numbers once per view for %s', async mode => {
+  await s.open();
+  await s.launch();
+  const owner = mode === 'direct' ? s.manager : s.proxy;
+  const log = vi.spyOn((owner as unknown as { logger: { error(message: string): void } }).logger, 'error');
+  for (const reason of ['pause', 'breakpoint']) {
+    if (mode === 'direct') s.proxy.emit('stopped', 1, reason);
+    else s.ipc.emit('message', { type: 'dapEvent', event: 'stopped', sessionId: s.id, body: { threadId: 1, reason } });
+    expectNumbered();
+  }
+  expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Unnumbered stop'));
+  expect(log.mock.calls[0][0]).toContain(s.id);
+  expect(log.mock.calls[0][0]).toContain('pause');
+});
+
+it.each(['loss', 'skip'])('review5b accepted stack blocked at publication by %s', async mode => {
+  await s.open();
+  await s.launch();
+  const get = s.manager.getStackTraceDetailed.bind(s.manager);
+  vi.spyOn(s.manager, 'getStackTraceDetailed').mockImplementationOnce(async (...args) => {
+    const result = await get(...args);
+    expect(result.frames).toHaveLength(1);
+    if (mode === 'skip') args[3]!.reader!.skip();
+    else s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, code: 17 });
+    return result;
+  });
+  const answer = today(await s.call('get_stack_trace'));
+  expect(answer).toMatchObject({ frames: [], state: mode === 'loss' ? 'error' : 'paused',
+    note: mode === 'loss' ? s.proxy.loss!.note : expect.stringContaining('could not be read consistently') });
+  expect(answer.lastStop).toBeUndefined();
+});
+
+it('review5b 50 stops cost at most two step landing reads', async () => {
+  await s.open();
+  await s.launch();
+  const next = s.dap.hold('next');
+  const answer = s.call('step_over');
+  const request = await next;
+  const before = s.dap.requests.length;
+  const first = s.dap.hold('stackTrace'), second = s.dap.hold('stackTrace');
+  s.dap.send(response(request), stopped('step'));
+  const a = await first;
+  const seen = s.observe(49);
+  s.dap.send(...Array.from({ length: 49 }, () => stopped('step')));
+  await seen;
+  s.dap.send(response(await second, s.dap.frame(1)), response(a, s.dap.frame(1)));
+  expect(today(await answer).frames).toBeUndefined();
+  expect(s.dap.requests.slice(before).filter(r => r.command === 'stackTrace')).toHaveLength(2);
+});
+
+it('review5b accepted exceptionInfo cannot enrich a replaced record', async () => {
+  await s.open();
+  await s.launch();
+  const session = s.manager.getSession(s.id)!;
+  session.adapterCapabilities = { supportsExceptionInfoRequest: true };
+  const info = s.dap.hold('exceptionInfo');
+  const send = s.proxy.sendDapRequest.bind(s.proxy);
+  const accepted = gate(), held = gate();
+  vi.spyOn(s.proxy, 'sendDapRequest').mockImplementationOnce(async (...args) => {
+    const reply = await send(...args);
+    accepted.release();
+    await held.wait;
+    return reply;
+  });
+  await s.stop('exception');
+  const old = session.lastStop!;
+  s.dap.send(response(await info, { exceptionId: 'wrong', breakMode: 'always' }));
+  await accepted.wait;
+  await s.stop('breakpoint', 2);
+  held.release();
+  await s.call('get_stack_trace');
+  expect(old.exceptionInfo).toBeUndefined();
+  expect(session.lastStop?.exceptionInfo).toBeUndefined();
+});
+
+it('review5b stale same-line landing cannot trigger a token step repeat', async () => {
+  await s.open();
+  policy({ stepsByTokenPosition: true });
+  await s.launch();
+  const next = s.dap.hold('next');
+  const answer = s.call('step_over');
+  const request = await next;
+  const landing = s.dap.hold('stackTrace');
+  const before = s.dap.requests.length;
+  const get = s.manager.getStackTraceDetailed.bind(s.manager);
+  vi.spyOn(s.manager, 'getStackTraceDetailed').mockImplementationOnce(async (...args) => {
+    const result = await get(...args);
+    s.ipc.emit('message', { type: 'dapEvent', event: 'continued', sessionId: s.id, body: { threadId: 1 } });
+    return result;
+  });
+  s.dap.send(response(request), stopped('step'));
+  const read = await landing;
+  // A depth change on any following read also stops an erroneous repeat.
+  vi.spyOn(s.dap, 'frame').mockReturnValue({
+    stackFrames: [...stack('A', 2).stackFrames, ...stack('caller', 3).stackFrames]
+  });
+  s.dap.send(response(read, stack('A', 1)));
+  expect(today(await answer).location).toMatchObject({ line: 21 });
+  expect(s.dap.requests.slice(before).filter(r => r.command === 'stackTrace')).toHaveLength(2);
+});
+
+it('review5b a skipped second scope cannot publish partial locals or seed the diff', async () => {
+  await s.open();
+  await s.launch();
+  await s.stop('breakpoint');
+  const scopes = s.dap.hold('scopes');
+  const variables = s.manager.getVariablesDetailed.bind(s.manager);
+  const reads = vi.spyOn(s.manager, 'getVariablesDetailed').mockImplementation(async (...args) => {
+    if (args[1] === 12) vi.spyOn(s.proxy, 'isRunning').mockReturnValueOnce(false);
+    return variables(...args);
+  });
+  const answer = s.call('wait_for_stop');
+  s.dap.send(response(await scopes, { scopes: [
+    { name: 'Locals', variablesReference: 11, expensive: false },
+    { name: 'Block', variablesReference: 12, expensive: false }
+  ] }));
+  const result = today(await answer);
+  expect(reads).toHaveBeenCalledTimes(2);
+  expect(result.locals).toBeUndefined();
+  expect(s.manager.getSession(s.id)!.snapshotDiffBase).toBeUndefined();
+});
+
+it('review5b loss at tool finalization replaces the prepared stack with the loss fact', async () => {
+  await s.open();
+  await s.launch();
+  const get = s.server.getStackTrace.bind(s.server);
+  vi.spyOn(s.server, 'getStackTrace').mockImplementationOnce(async (...args) => {
+    const result = await get(...args);
+    expect(result.frames).toHaveLength(1);
+    s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, code: 17 });
+    return result;
+  });
+  expect(today(await s.call('get_stack_trace'))).toEqual({ success: true, state: 'error', message: s.proxy.loss!.note });
+});
+
+it.each([true, false])('review5b sibling continue reply all=%s applies Rule B before stack acceptance', async allThreadsContinued => {
+  await s.open();
+  await launchWithScope(false);
+  const held = s.dap.hold('stackTrace');
+  const answer = s.call('get_stack_trace');
+  const request = await held;
+  const sent = s.dap.hold('continue');
+  const move = s.proxy.sendDapRequest('continue', { threadId: 2 });
+  s.dap.send(response(await sent, { allThreadsContinued }));
+  await move;
+  s.dap.send(response(request, s.dap.frame(1)));
+  const result = today(await answer);
+  expect(result.frames).toHaveLength(allThreadsContinued ? 0 : 1);
+  if (allThreadsContinued) expect(result.lastStop).toBeUndefined();
+});

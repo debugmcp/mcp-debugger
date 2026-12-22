@@ -61,7 +61,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
   const order = stopOrder(view);
   const seq = order.numbers.get(stop);
   if (seq === undefined) return;
-  const motion = order.motionSeq;
+  const motion = order.motionFor(stop.threadId);
   let root: ManagedSession;
   try {
     root = ctx.getSession(rootId);
@@ -73,7 +73,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
     try {
       return ctx.getSession(session.id) === session && session.proxyManager === view &&
         !view.loss && session.state === SessionState.PAUSED && session.lastStop === stop &&
-        order.latestStopSeq === seq && order.motionSeq === motion &&
+        order.latestStopSeq === seq && order.motionFor(stop.threadId) === motion &&
         !order.unanswered(seq) && !order.resumed(seq, stop.threadId);
     } catch {
       return false; // session removed
@@ -148,7 +148,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
 
   function ready(kind: 'arrival' | 'inspection' = 'arrival'): boolean {
     return !finished && !failed && !pending && acceptedSeq === seq &&
-      (kind === 'inspection' || selected());
+      (kind === 'inspection' ? !view?.loss : selected());
   }
 
   function finalize(kind: 'arrival' | 'inspection' = 'arrival'): boolean {
@@ -159,7 +159,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
     return true;
   }
 
-  return { stop, seq, current, selected, ready, sendDapRequest, setCurrentThreadId, defer, skip, finalize,
+  return { stop, seq, get loss() { return view.loss; }, current, selected, ready, sendDapRequest, setCurrentThreadId, defer, skip, finalize,
     get acceptedSeq() { return acceptedSeq; } };
 }
 

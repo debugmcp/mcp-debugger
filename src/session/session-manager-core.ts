@@ -3,7 +3,7 @@
  * and event handling.
  */
 import { bindStop, observeStep } from './inspection/bound-stop-reader.js';
-import { stopOrder } from '../proxy/stop-order.js';
+import { resumeScope, stopOrder } from '../proxy/stop-order.js';
 import { EventEmitter } from 'events';
 import { visibleTo } from '../server/owner-key.js';
 import { IDLE_EXPIRY_RECORD_LIMIT, type IdleExpiryRecord } from './idle-policy.js';
@@ -2612,7 +2612,9 @@ export abstract class SessionManagerCore extends EventEmitter {
       // the source-line hold so a newer arrival can supersede this one.
       const order = stopOrder(proxyManager);
       body ??= { reason: rawReason, threadId };
-      if (!order.numbers.has(body)) order.recordStop(body);
+      if (!order.numbers.has(body)) order.recordStop(body, undefined, {
+        view: sessionId, error: text => this.logger.error(text)
+      });
       // A policy may need the source line under the stop's top frame before
       // it can name the stop (issue #1097: js-debug's leaked module-entry break
       // and a `debugger;` statement arrive with one body). The hold never
@@ -2639,10 +2641,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Named function for continued event
     const handleContinued = (body?: DebugProtocol.ContinuedEvent['body']) => {
       // Match the worker's replay rule. Omitted scope can resume every thread.
-      const resumesOtherThread = body?.allThreadsContinued === false &&
-        typeof body.threadId === 'number' && typeof heldStop?.threadId === 'number' &&
-        body.threadId !== heldStop.threadId;
-      if (!resumesOtherThread) {
+      const scope = resumeScope(body);
+      if (scope.covers(heldStop?.threadId)) {
         heldStop = undefined;
       }
       this.logger.debug(`[SessionManager] 'continued' event handler called for session ${sessionId}`);
@@ -2661,7 +2661,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const single = body?.allThreadsContinued === false;
       const uncertain = single && !!session.lastStop && (anchor === undefined || body.threadId === undefined);
       if (uncertain && session.state === SessionState.UNKNOWN) return;
-      if (!uncertain && single && anchor !== undefined && anchor !== body.threadId) return;
+      if (!scope.covers(anchor)) return;
       if (!uncertain) stopOrder(proxyManager).coveringContinues++;
       // Guard against stale continued events arriving after a breakpoint stop.
       // If the session is already paused, keep it paused so inspections still work.

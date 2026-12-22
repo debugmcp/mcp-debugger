@@ -1,5 +1,5 @@
 import { bindStop } from './session/inspection/bound-stop-reader.js';
-import { publish, unreadStop } from './session/inspection/arrival.js';
+import { changedMessage, publish, unreadStop } from './session/inspection/arrival.js';
 /**
  * Debug MCP Server - Main Server Implementation
  *
@@ -737,6 +737,8 @@ export class DebugMcpServer implements ToolContext {
     if (session.state !== SessionState.PAUSED) {
       return this.sessionManager.getStackTraceDetailed(sessionId, undefined, includeInternals);
     }
+    const view = session.proxyManager;
+    let attempted = false;
     const ctx = {
       getSession: (id: string) => this.sessionManager.getSession(id)!,
       descendantsOf: () => []
@@ -744,8 +746,9 @@ export class DebugMcpServer implements ToolContext {
     for (let attempt = 0; attempt < 2; attempt++) {
       const reader = bindStop(ctx, sessionId, session);
       if (!reader) break;
+      attempted = true;
       try {
-        let current = session.proxyManager.getCurrentThreadId();
+        let current = view.getCurrentThreadId();
         if (typeof current !== 'number') {
           try {
             const response = await reader.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
@@ -766,8 +769,8 @@ export class DebugMcpServer implements ToolContext {
     return {
       frames: [], totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false, stopAtRead: null,
       changedState: session.state,
-      note: session.state === SessionState.PAUSED && !bindStop(ctx, sessionId, session)
-        ? unreadStop : 'The program moved while the stack was being read. Call wait_for_stop or pause_execution.'
+      note: view.loss?.note ?? (session.state === SessionState.PAUSED && !attempted
+        ? unreadStop : changedMessage(session.state, 'inspection'))
     };
   }
 
