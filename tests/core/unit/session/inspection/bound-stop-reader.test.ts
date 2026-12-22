@@ -28,20 +28,81 @@ function setup(child = false) {
   event(7);
   const order = stopOrder(view);
   order.numbers.set(session.lastStop!, 7);
-  const root = child ? { id: 'root', state: SessionState.RUNNING } as ManagedSession : session;
+  const root = child ? {
+    id: 'root', state: SessionState.RUNNING,
+    proxyManager: new ProxyManager(null, {} as IProxyProcessLauncher, {} as IFileSystem, logger)
+  } as unknown as ManagedSession : session;
   const descendants = child ? [session] : [];
-  const ctx = { getSession: (id: string) => id === root.id ? root : session, descendantsOf: () => descendants };
+  const sessions = new Map([root, session].map(s => [s.id, s]));
+  const ctx = {
+    getSession(id: string) {
+      const found = sessions.get(id);
+      if (!found) throw new Error('Session removed');
+      return found;
+    },
+    descendantsOf: () => descendants
+  };
   const reader = bindStop(ctx, root.id, session)!;
-  const reply = (index = 0, success = true) => {
+  const reply = (index = 0, success = true, body: object = { threads: [{ id: 2 }] }) => {
     const { requestId, dapCommand } = sent[index];
     receive({ type: 'dapResponse', requestId, success, response: {
-      type: 'response', command: dapCommand, success, seq: 12, request_seq: 1, body: { threads: [{ id: 2 }] }
+      type: 'response', command: dapCommand, success, seq: 12, request_seq: 1, body
     } });
   };
-  return { reader, session, root, descendants, view, order, event, reply };
+  return { reader, session, root, descendants, view, order, event, reply, sent, ctx, sessions };
 }
 
 describe('bound stop reads', () => {
+  it('refuses to bind a record already behind the view at bind time', () => {
+    const { event, session, ctx } = setup();
+    // The proxy has seen B, but the session still holds A. A new binding
+    // samples the motion counter after B, so it cannot detect this gap.
+    event(8);
+    expect(bindStop(ctx, session.id, session)).toBeUndefined();
+  });
+
+  it.each(['arrival', 'inspection'] as const)('a record alone cannot certify a zero-read %s', kind => {
+    const { reader, view } = setup();
+    reader.setCurrentThreadId(3);
+    expect(reader.finalize(kind)).toBe(false);
+    expect(view.getCurrentThreadId()).toBeNull();
+  });
+
+  it.each([
+    { command: 'exceptionInfo', args: { threadId: 1 }, body: { exceptionId: 'E', breakMode: 'always' } },
+    { command: 'source', args: { sourceReference: 9 }, body: { content: 'print(42)' } }
+  ] as const)('routes $command with its arguments and certifies the returned body', async ({ command, args, body }) => {
+    const { reader, sent, reply } = setup();
+    const read = reader.sendDapRequest(command, args);
+    expect(sent).toMatchObject([{ dapCommand: command, dapArgs: args }]);
+    reply(0, true, body);
+    await expect(read).resolves.toMatchObject({ command, body });
+    expect(reader.finalize()).toBe(true);
+  });
+
+  it('keeps accepted inspection data but discards effects on same-id session replacement', async () => {
+    const { reader, session, sessions, view, reply } = setup();
+    const read = reader.sendDapRequest('threads');
+    reply();
+    await read;
+    // Preserve both the record and the view. Inspection skips tree selection.
+    sessions.set(session.id, { ...session });
+    expect(reader.finalize('inspection')).toBe(true);
+    expect(view.getCurrentThreadId()).toBeNull();
+  });
+
+  it.each(['target removed', 'root removed', 'root loss'])('rejects a prepared child arrival after %s', async change => {
+    const { reader, session, sessions, root, view, reply } = setup(true);
+    const read = reader.sendDapRequest('threads');
+    reply();
+    await read;
+    if (change === 'target removed') sessions.delete(session.id);
+    if (change === 'root removed') sessions.delete(root.id);
+    if (change === 'root loss') root.proxyManager!.loss = { note: 'connection closed' };
+    expect(reader.finalize()).toBe(false);
+    expect(view.getCurrentThreadId()).toBeNull();
+  });
+
   it('defers discovery, provenance and delivered hints until one successful finalize', async () => {
     const { reader, session, view, reply } = setup(true);
     const read = reader.sendDapRequest('threads');

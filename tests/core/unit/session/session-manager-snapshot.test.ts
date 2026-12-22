@@ -107,6 +107,19 @@ describe('extractLocalsFromResolved (issue #982)', () => {
     expect(result.frame?.name).toBe('fn_0');
   });
 
+  it('omitting the options argument preserves the full probe and returns top-frame locals', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createPausedSession(sessionManager, dependencies);
+    const counters = stubDeepStack(dependencies);
+    const internals = sessionManager as unknown as LocalsInternals;
+    const stack = await internals.getStackTraceDetailed(session.id);
+
+    const result = await internals.extractLocalsFromResolved(session.id, stack);
+    expect(counters.scopes).toBe(10);
+    expect(result.frame?.name).toBe('fn_0');
+    expect(result.variables.map(v => v.name)).toEqual(['x']);
+  });
+
   it('without maxFrames the probe still covers the whole stack (existing behavior)', async () => {
     const { sessionManager, dependencies } = makeManager();
     const session = await createPausedSession(sessionManager, dependencies);
