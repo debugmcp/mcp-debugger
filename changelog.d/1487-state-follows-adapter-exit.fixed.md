@@ -1,0 +1,1 @@
+When a debug adapter exits unexpectedly or its connection closes, pending requests and subsequent tools now report why the session ended. A lost child connection leaves the root session running or paused as before.

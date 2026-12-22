@@ -705,7 +705,7 @@ export class DebugMcpServer implements ToolContext {
     this.validateSession(sessionId);
     const session = this.sessionManager.getSession(sessionId);
     if (!session || !session.proxyManager) {
-        throw new ProxyNotRunningError(sessionId || 'unknown', 'get stack trace');
+        throw new ProxyNotRunningError(sessionId || 'unknown', 'get stack trace', session?.state === SessionState.ERROR ? session.programEndExplanation?.note : undefined);
     }
     // An explicit threadId (issue #465) targets that thread AND adopts it as
     // current when it reports frames, so follow-up scopes/locals/evaluate

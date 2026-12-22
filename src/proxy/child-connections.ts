@@ -809,6 +809,7 @@ export class ChildConnections extends EventEmitter {
             connection.services?.stepper?.withholds({ seq: 0, type: 'event', event, body } as DebugProtocol.Event)) {
           return;
         }
+        if (event === 'exited') connection.terminatedSeen = true;
         inOrder(() => this.sendEvent(sessionId, event, body));
       });
     }
@@ -828,7 +829,11 @@ export class ChildConnections extends EventEmitter {
         .then(() => settled)
         .then(held(() => this.sendEvent(sessionId, 'terminated', body)));
     });
+    client.on('transportLost', () => {
+      if (!connection.closed && !connection.terminatedSeen) this.onConnectionClosed(connection);
+    });
     client.on('error', (error: unknown) => {
+      if (this.clients.get(sessionId) !== connection) return;
       const message: ErrorMessage = {
         type: 'error',
         sessionId,
@@ -842,12 +847,12 @@ export class ChildConnections extends EventEmitter {
   }
 
   private onConnectionClosed(connection: ChildConnection): void {
-    this.closeServices(connection);
     if (this.clients.get(connection.sessionId) !== connection) {
       // Closed by this worker already (close()/closeAll()), reported then.
       return;
     }
     this.clients.delete(connection.sessionId);
+    this.closeServices(connection);
     connection.cancelAdoption?.('child connection closed during adoption');
     const message: StatusMessage = {
       type: 'status',

@@ -1,6 +1,7 @@
 /**
  * ProxyManager - Handles spawning and communication with debug proxy processes
  */
+import { exitDetails, unexpectedExitReason } from './exit-reason.js';
 import { movement, resumesAll, stopOrder } from './stop-order.js';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
@@ -156,6 +157,8 @@ export type PreDetachResume = Omit<
 >;
 
 export interface IProxyManager extends EventEmitter {
+  /** Shared with this run's end record so a late exit can supply detail. */
+  loss?: { note: string };
   start(config: ProxyConfig): Promise<void>;
   stop(): Promise<void>;
   sendDapRequest<T extends DebugProtocol.Response>(
@@ -365,6 +368,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   private activeLaunchBarrierRequestId: string | null = null;
   private proxyMessageCounter = 0;
   private exitEmitted = false;
+  loss?: { note: string };
+  private workerLoss?: { note: string };
+  private connectionLoss?: { sessionId: string; record: { note: string } };
   /** See getAdapterStderrTail (issue #897). Distinct from stderrBuffer, the worker's own stderr. */
   private adapterStderrTail: readonly string[] = [];
   /**
@@ -420,6 +426,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // (issue #729's drain) emit it a second time on a manager the session had
     // already discarded (issue #735).
     this.exitEmitted = false;
+    this.loss = this.workerLoss = undefined;
+    this.connectionLoss = undefined;
 
     this.sessionId = config.sessionId;
     // A js-debug release can need its full attach deadline before the worker
@@ -750,6 +758,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     args?: unknown,
     options?: DapRequestOptions
   ): Promise<T> {
+    const view = sessionId === this.sessionId ? this : this.childViews.get(sessionId ?? '');
+    if (view?.loss) return Promise.reject(new Error(view.loss.note));
     const deadline = options?.deadline;
     if (deadline) {
       return this.sendUnderDeadline<T>(sessionId, command, args, deadline, options?.timeoutMs);
@@ -1308,6 +1318,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         } requestId=${requestId ?? 'n/a'})`,
         error
       );
+      if (connectedAfter === false || this.isIpcLoss(String(error))) {
+        this.workerDisconnected(error instanceof Error ? error.message : 'IPC disconnected');
+      }
       throw error;
     }
   }
@@ -1352,6 +1365,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       this.logger.error(
         `[ProxyManager] IPC send error pid=${data?.pid ?? 'unknown'} error=${data?.error ?? 'unknown'} summary=${data?.summary ?? 'n/a'}`
       );
+      if (data.error && this.isIpcLoss(data.error)) this.workerDisconnected(data.error);
     });
 
     // Handle stderr. Chunks arrive at arbitrary byte boundaries, so they are
@@ -1422,9 +1436,13 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       this.handleProxyExit(code, signal);
     });
 
-    // Handle errors
+    track(proc, 'disconnect', () => this.workerDisconnected('IPC disconnected'));
     track(proc, 'error', (err: Error) => {
       this.logger.error(`[ProxyManager] Proxy error:`, err);
+      if (this.isInitialized && !this.isStopped) {
+        this.workerDisconnected(err.message);
+        return;
+      }
       this.emit('error', err);
       this.cleanup();
     });
@@ -1521,6 +1539,16 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   }
 
   private handleProxyMessage(rawMessage: unknown): void {
+    // stop() drops ordinary traffic. Exit evidence still belongs to the
+    // original connection, even after its session listeners are gone.
+    if (this.connectionLoss && isValidProxyMessage(rawMessage)) {
+      const detail = rawMessage;
+      if (detail.type === 'status' && detail.status === 'adapter_exited' &&
+          detail.sessionId === this.connectionLoss.sessionId && detail.expected === false && (detail.code != null || detail.signal)) {
+        this.connectionLoss.record.note += '. Debug adapter exited ' + exitDetails(detail.code ?? null, detail.signal);
+        this.connectionLoss = undefined;
+      }
+    }
     // Skip all message processing after stop() to prevent emitting events with no listeners
     if (this.isStopped) {
       // One exception: the close/shutdown senders' pre-detach resume outcome
@@ -1569,7 +1597,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       return;
     }
 
-    const message = rawMessage as ProxyMessage;
+    let message = rawMessage as ProxyMessage;
 
     // A response to a request sent under a deadline is accepted only if the
     // deadline still holds the request, asked on the deadline's own clock
@@ -1600,6 +1628,38 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       const tail = (message as { stderrTail?: unknown }).stderrTail;
       if (Array.isArray(tail) && tail.length > 0) {
         this.adapterStderrTail = tail.filter((line): line is string => typeof line === 'string');
+      }
+    }
+
+    // Reject before exit listeners start shutdown and cancel requests. Promise
+    // consumers resume after the synchronous exit handlers publish the state.
+    if (message.type === 'status' &&
+        (message.status === 'adapter_exited' || message.status === 'dap_connection_closed') &&
+        message.expected === false) {
+      const wholeTree = message.status === 'adapter_exited' && message.sessionId === this.sessionId;
+      const view = message.sessionId === this.sessionId ? this : this.childViews.get(message.sessionId);
+      const reason = { note: unexpectedExitReason(message.code ?? null, message.signal) };
+      // A zero exit with an unanswered request is a lost connection. Keep
+      // the code in the note, out of the state machine's clean-exit guard.
+      if (message.code === 0 && (message.status === 'dap_connection_closed' || this.pendingDapRequests.size)) {
+        message = { ...message, code: null };
+      }
+      if (view && message.code !== 0) {
+        view.loss ??= reason;
+        if (view === this && message.status === 'dap_connection_closed') {
+          this.connectionLoss = { sessionId: message.sessionId, record: view.loss };
+        }
+      }
+      if (wholeTree && message.code !== 0) {
+        for (const child of this.childViews.values()) child.loss ??= reason;
+      }
+      for (const [requestId, pending] of this.pendingDapRequests) {
+        if (wholeTree || pending.sessionId === message.sessionId) {
+          this.handleDapResponse({
+            type: 'dapResponse', requestId, sessionId: pending.sessionId ?? message.sessionId,
+            success: false, error: reason.note
+          });
+        }
       }
     }
 
@@ -1941,7 +2001,33 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
   }
 
-  private handleProxyExit(code: number | null, signal: string | null): void {
+  private isIpcLoss(message: string): boolean {
+    return /EPIPE|ECONNRESET|ERR_IPC_CHANNEL_CLOSED|channel closed|already exited/i.test(message);
+  }
+
+  private workerDisconnected(cause: string): void {
+    if (!this.isInitialized || this.isStopped || this.workerLoss) return;
+    this.handleProxyExit(null, null, cause);
+  }
+
+  private handleProxyExit(code: number | null, signal: string | null, ipcCause?: string): void {
+    // The process listener survives cleanup. Once IPC has failed the OS
+    // exit supplies detail only, even if the process exits with code zero.
+    if (this.workerLoss) {
+      if (code !== null || signal) this.workerLoss.note += '. Proxy exited ' + exitDetails(code, signal);
+      this.cleanup();
+      return;
+    }
+    const ipcLoss = ipcCause !== undefined;
+    const interrupted = this.isInitialized && this.pendingDapRequests.size > 0 && code === 0;
+    const loss = ipcLoss
+      ? { note: 'Proxy connection lost: ' + sanitizeStderr([ipcCause])[0] }
+      : code || signal || interrupted ? { note: unexpectedExitReason(code, signal, true) } : undefined;
+    if (loss) {
+      if (ipcLoss) this.workerLoss = loss;
+      this.loss ??= loss;
+      for (const child of this.childViews.values()) child.loss ??= loss;
+    }
     this.activeLaunchBarrier?.onProxyExit(code, signal);
     this.clearActiveLaunchBarrier();
 
@@ -1949,21 +2035,23 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     this.pendingDapRequests.forEach(pending => {
       if (pending.timer) clearTimeout(pending.timer);
       pending.detach?.();
-      pending.reject(new Error('Proxy exited'));
+      pending.reject(new Error(loss?.note ?? 'Proxy exited'));
     });
     this.pendingDapRequests.clear();
 
     // Every child session the worker served ends with it (issue #1081).
-    this.fanWorkerExit(code, signal || undefined);
+    if (ipcLoss || interrupted) this.fanWorkerExit(null, undefined, false);
+    else this.fanWorkerExit(code, signal || undefined);
 
     // Emit exit event
     if (!this.exitEmitted) {
       this.exitEmitted = true;
-      this.emit('exit', code, signal || undefined);
+      if (ipcLoss || interrupted) this.emit('exit', null, undefined, false);
+      else this.emit('exit', code, signal || undefined);
     }
 
-    // Clean up
-    this.cleanup();
+    // An IPC failure can precede OS exit. Leave the handle for stop().
+    if (!ipcLoss) this.cleanup();
   }
 
   private cleanup(): void {

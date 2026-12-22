@@ -154,10 +154,10 @@ export class ProxyNotRunningError extends DebugError {
   public readonly sessionId: string;
   public readonly operation: string;
 
-  constructor(sessionId: string, operation: string) {
+  constructor(sessionId: string, operation: string, reason?: string) {
     super(
       ProtocolErrorCode.InvalidRequest,
-      `Cannot ${operation}: no active proxy for session ${sessionId}`,
+      reason ?? `Cannot ${operation}: no active proxy for session ${sessionId}`,
       { sessionId, operation }
     );
     this.sessionId = sessionId;

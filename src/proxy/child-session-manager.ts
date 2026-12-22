@@ -1000,6 +1000,13 @@ export class ChildSessionManager extends EventEmitter {
    * Wire child events to forward to parent
    */
   private wireChildEvents(child: MinimalDapClient): void {
+    // This is the program target of the same session, unlike a fork with
+    // its own child view. Observe the end before the bridge queues it.
+    let ended = false;
+    const lost = () => {
+      if (!ended && this.activeChild === child) this.emit('targetLost', child);
+    };
+    child.on('transportLost', lost);
     // A fork is reported on the program target's connection, i.e. on this
     // child (issue #1082): relay the held request, with the connection it
     // must be answered on, for the root client to hand to the worker.
@@ -1008,6 +1015,7 @@ export class ChildSessionManager extends EventEmitter {
     });
 
     child.on('event', (evt: DebugProtocol.Event) => {
+      if (evt.event === 'terminated' || evt.event === 'exited') ended = true;
       if (evt.event === 'stopped') {
         this.sawChildStop = true;
       }
@@ -1028,6 +1036,7 @@ export class ChildSessionManager extends EventEmitter {
     });
 
     child.on('close', () => {
+      lost();
       logger.info(`[ChildSessionManager:${this.instanceId}] [child] DAP client connection closed (current count=${this.childSessions.size})`);
       this.services.detach();
       this.emit('childClosed');
