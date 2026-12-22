@@ -1,3 +1,4 @@
+import { bindStop } from '../../../../../src/session/inspection/bound-stop-reader.js';
 import { accepting, numberStop } from '../../../../test-utils/helpers/numbered-stop.js';
 /**
  * The frame-anchor resolver's wait for a ready stack keeps its stated bound
@@ -176,6 +177,24 @@ describe('FrameAnchorResolver waitForReadyStack keeps its window', () => {
     vi.useRealTimers();
     fakeProcess.removeAllListeners();
     root.removeAllListeners();
+  });
+
+  it('keeps the primary and readiness poll required across a refused list probe', async () => {
+    const anchor = resolver();
+    const reader = bindStop({ getSession: () => session, descendantsOf: () => [] }, session.id, session)!;
+    const send = vi.spyOn(reader, 'sendDapRequest');
+    let stacks = 0;
+    answer = command => {
+      if (command.dapCommand === 'threads') return { fail: 'temporary', refusal: true, afterMs: 0 };
+      return ++stacks <= 2 ? { body: { stackFrames: [] } } : { fail: 'required', refusal: true, afterMs: 0 };
+    };
+    const pending = expect(anchor.resolve(session.id, undefined, false, { reader, ensureStackReady: true })).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(WINDOW_MS);
+    await pending;
+    expect(send.mock.calls.map(([command, , options]) => [command, options?.probe])).toEqual([
+      ['stackTrace', undefined], ['stackTrace', undefined], ['threads', true], ['stackTrace', undefined]
+    ]);
+    expect(reader.finalize('inspection')).toBe(false);
   });
 
   let intervalMs = INTERVAL_MS;

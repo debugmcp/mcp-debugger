@@ -2892,3 +2892,132 @@ it.each([true, false])('review5b sibling continue reply all=%s applies Rule B be
   expect(result.frames).toHaveLength(allThreadsContinued ? 0 : 1);
   if (allThreadsContinued) expect(result.lastStop).toBeUndefined();
 });
+
+const noSource = { stackFrames: [{ id: 10, name: 'runtime', line: 0, column: 0 }] };
+const threeThreads = { threads: [...threads.threads, { id: 3, name: 'program' }] };
+
+it.each(['list refusal', 'unwind refusal', 'accepted empty'])('implicit scan cache after %s', async mode => {
+  await s.open();
+  await s.launch();
+  const seen = s.observe(1);
+  s.dap.send(stopped('pause'));
+  await seen;
+  const primary = s.dap.hold('stackTrace');
+  const list = s.dap.hold('threads');
+  const first = s.call('get_stack_trace');
+  s.dap.send(response(await primary, noSource));
+  if (mode === 'list refusal') {
+    s.dap.send(response(await list, {}, 'not ready'));
+  } else {
+    const sibling = s.dap.hold('stackTrace');
+    s.dap.send(response(await list, threads));
+    s.dap.send(response(await sibling, { stackFrames: [] }, mode === 'unwind refusal' ? 'not ready' : undefined));
+  }
+  expect(today(await first)).toMatchObject({ threadId: 1, lastStop: { reason: 'pause' } });
+  const next = s.dap.hold('stackTrace');
+  const second = s.call('get_stack_trace');
+  s.dap.send(response(await next, noSource));
+  expect(today(await second)).toMatchObject({ threadId: mode === 'accepted empty' ? 1 : 2 });
+});
+
+it.each(['root', 'child', 'child loss', 'js-debug', 'replacement'])('implicit sibling probe on %s', async mode => {
+  await s.open();
+  const adopted = mode.startsWith('child');
+  if (adopted) policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  if (mode === 'js-debug') policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: JsDebugAdapterPolicy.getDapClientBehavior().childRoutedCommands
+  }) });
+  await s.launch();
+  let id = s.id;
+  let dap = s.dap;
+  if (adopted) {
+    const ready = once(s.manager, 'child-session-adopted');
+    dap = s.dap.reportChild();
+    [id] = await ready;
+    await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('paused'));
+  }
+  if (mode === 'js-debug') dap = (await s.target()).child;
+  const view = s.manager.getSession(id)!.proxyManager!;
+  const paused = once(view, 'stopped');
+  dap.send(stopped('pause'));
+  await paused;
+  const before = s.dap.requests.length;
+  const rootWrite = vi.spyOn(s.proxy, 'setCurrentThreadId');
+  const write = adopted ? vi.spyOn(view, 'setCurrentThreadId') : rootWrite;
+  const primary = dap.hold('stackTrace');
+  const pending = s.call('get_stack_trace', { sessionId: id });
+  let read = await primary;
+  if (mode === 'replacement') {
+    const retry = dap.hold('stackTrace');
+    dap.send(stopped('pause'), response(read, stack('obsolete', 1, 3)));
+    read = await retry;
+  }
+  const list = dap.hold('threads');
+  dap.send(response(read, noSource));
+  const sibling = dap.hold('stackTrace');
+  dap.send(response(await list, threeThreads));
+  const refused = await sibling;
+  expect(refused.arguments.threadId).toBe(2);
+  if (mode === 'child loss') {
+    await dap.close();
+    expect(await pending).toMatch(/adapter connection closed unexpectedly/i);
+    expect(write).not.toHaveBeenCalledWith(3);
+  } else {
+    const winner = dap.hold('stackTrace');
+    dap.send(response(refused, {}, 'unavailable'));
+    const candidate = await winner;
+    expect(candidate.arguments.threadId).toBe(3);
+    expect(write).not.toHaveBeenCalledWith(3);
+    dap.send(response(candidate, stack('program', 2, 3)));
+    expect(today(await pending)).toMatchObject({ threadId: 3, frames: [{ line: 23 }] });
+    expect(write.mock.calls.filter(([thread]) => thread === 3)).toHaveLength(1);
+  }
+  if (adopted) expect(rootWrite).not.toHaveBeenCalled();
+  if (dap !== s.dap) expect(s.dap.requests.slice(before)).toEqual([]);
+});
+
+it.each(['mock', 'Python', 'netcoredbg'])('plain scripted attach counts for %s', async shape => {
+  await s.open();
+  const pauses = shape !== 'mock';
+  s.dap.initial = pauses ? '' : 'pause';
+  policy({
+    getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
+    ...(pauses && { getAttachBehavior: shape === 'Python' ? PythonAdapterPolicy.getAttachBehavior : () => ({ pauseAfterAttach: true }) })
+  });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  const pause = pauses && s.dap.hold('pause');
+  const answer = s.call('attach_to_process', { processId: 4242 });
+  if (pause) s.dap.send(response(await pause), stopped('pause'));
+  expect(today(await answer)).toMatchObject({ state: 'paused' });
+  expect(s.dap.requests.map(r => r.command)).toEqual([
+    'initialize', 'attach', 'configurationDone', 'threads', pauses ? 'pause' : 'stackTrace', 'stackTrace', 'scopes', 'variables'
+  ]);
+});
+
+it.each(['server', 'user'])('empty %s pause with two loaded modules stays paused', async owner => {
+  await s.open();
+  s.dap.initial = '';
+  policy({
+    getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
+    getAttachBehavior: () => ({ pauseAfterAttach: owner === 'server' })
+  });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  Object.assign(s.manager, { pausedStackReadyTimeoutMs: 250, pausedStackReadyIntervalMs: 25 });
+  vi.spyOn(s.dap, 'frame').mockReturnValue({ stackFrames: [] });
+  const configured = s.dap.hold('configurationDone');
+  const pause = s.dap.hold('pause');
+  const attach = s.call('attach_to_process', { processId: 4242 });
+  s.dap.send(
+    ...[1, 2].flatMap(id => [
+      event('thread', { reason: 'started', threadId: id }),
+      event('module', { reason: 'new', module: { id, name: 'module' + id } })
+    ]),
+    response(await configured)
+  );
+  if (owner === 'user') await attach;
+  const answer = owner === 'user' ? s.call('pause_execution') : attach;
+  s.dap.send(response(await pause), stopped('pause'));
+  expect(await answer).toContain('no stack frames within 250ms');
+  expect(s.dap.requests.filter(r => r.command === 'continue')).toHaveLength(0);
+  expect(s.dap.requests.filter(r => r.command === 'pause')).toHaveLength(1);
+});

@@ -209,7 +209,7 @@ function threadLabel(id: number, threads: DebugProtocol.Thread[] | undefined): s
 
 export class FrameAnchorResolver {
   /**
-   * The verdict on an internal-only stop, once per stop: a stop that no
+   * Cache conclusive verdicts on internal-only stops: a stop that no
    * sibling can improve on (an idle js-debug pause) is scanned when first
    * resolved, not again by every locals or evaluate read that follows. Keyed
    * by the stop record itself, which the core replaces on every stop.
@@ -654,7 +654,7 @@ export class FrameAnchorResolver {
     policy: AdapterPolicy
   ): Promise<{ frames: DebugProtocol.StackFrame[]; threadId: number; note: string } | undefined> {
     const remembered = stopAtGate ? this.verdicts.get(stopAtGate) : undefined;
-    const { verdict, threads } = remembered ?? await this.verdictFor(
+    const { verdict, threads, refused } = remembered ? { ...remembered, refused: false } : await this.verdictFor(
       sessionId,
       proxyManager,
       stoppedThreadId,
@@ -662,10 +662,9 @@ export class FrameAnchorResolver {
       policy,
       this.ctx.tunables.pausedStackReadyTimeoutMs
     );
-    if (!remembered && stopAtGate) {
-      // Kept whatever the outcome: a scan cut short by its budget or by
-      // rejecting siblings is not retried by the locals and evaluate reads
-      // that follow — one bounded scan per stop, by design.
+    // A refused list or unwind leaves a negative answer provisional. Keep
+    // successful adoptions even if an earlier candidate refused.
+    if (!remembered && stopAtGate && (verdict.programThreadId !== undefined || !refused)) {
       proxyManager.defer(() => this.verdicts.set(stopAtGate, { verdict, threads }));
     }
     const programThreadId = verdict.programThreadId;
@@ -715,8 +714,10 @@ export class FrameAnchorResolver {
     threads?: DebugProtocol.Thread[],
     unwindTimeoutMs: number = SIBLING_UNWIND_TIMEOUT_MS,
     within?: Deadline
-  ): Promise<{ verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[] }> {
-    const listed = threads ?? await this.listThreadsForScan(sessionId, proxyManager, within) ?? [];
+  ): Promise<{ verdict: StopAnchorVerdict; threads: DebugProtocol.Thread[]; refused: boolean }> {
+    const result = threads ?? await this.listThreadsForScan(sessionId, proxyManager, within);
+    let refused = result === null;
+    const listed = result ?? [];
     const verdict = await selectStopAnchor({
       stoppedThreadId,
       stoppedFrames,
@@ -728,11 +729,17 @@ export class FrameAnchorResolver {
       bounds: { maxThreads: Number.POSITIVE_INFINITY, unwindTimeoutMs, budgetMs: Math.max(budgetMs, 0) },
       // A sibling the adapter refuses to unwind is skipped (selectStopAnchor),
       // so its refusal is a probe's answer, not a reason to drop the stack read.
-      unwind: (threadId, { timeoutMs }) =>
-        this.requestRawStackFrames(sessionId, proxyManager, threadId, { timeoutMs, within, probe: true }),
+      unwind: async (threadId, { timeoutMs }) => {
+        try {
+          return await this.requestRawStackFrames(sessionId, proxyManager, threadId, { timeoutMs, within, probe: true });
+        } catch (error) {
+          refused = true;
+          throw error;
+        }
+      },
       log: (message) => this.ctx.logger.debug(`[FrameAnchor ${sessionId}] ${message}`)
     });
-    return { verdict, threads: listed };
+    return { verdict, threads: listed, refused };
   }
 
   /**
