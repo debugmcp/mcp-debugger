@@ -136,6 +136,8 @@ export const CODELLDB_LOGPOINT_CORPUS: readonly CorpusEntry[] = [
   { label: '/py with unknown comma format', logMessage: 'pybad={/py $result,z}', expectedGuard: 'refuses' },
   { label: 'u32 overflow in format array [4294967296]', logMessage: 'ovfarr={&result,[4294967296]}', expectedGuard: 'refuses' },
   { label: 'u32 overflow in postfix tuple .4294967296', logMessage: 'ovftup={result.4294967296}', expectedGuard: 'refuses' },
+  { label: 'u32 overflow in an unterminated format array {&x,[4294967296}', logMessage: 'ovfopen={&result,[4294967296}', expectedGuard: 'refuses' },
+  { label: 'u32 overflow in a format array with a tail {&x,[4294967296 + 1]}', logMessage: 'ovftail={&result,[4294967296 + 1]}', expectedGuard: 'refuses' },
   { label: 'function call in Simple {foo(result)}', logMessage: 'call={foo(result)}', expectedGuard: 'refuses' },
   { label: 'C ternary in Simple {result ? 1 : 0}', logMessage: 'tern={result ? 1 : 0}', expectedGuard: 'refuses' },
   { label: 'incomplete binary op {result +}', logMessage: 'inc={result +}', expectedGuard: 'refuses' },
@@ -298,6 +300,8 @@ export const CODELLDB_CONDITION_CORPUS: readonly ConditionCorpusEntry[] = [
   { label: 'plain line bp float literal 1.4294967296 == 1', kind: 'line', condition: '1.4294967296 == 1', expectedGuard: 'accepts' },
   { label: 'plain line bp syntax error before .N (foo() + result.4294967296)', kind: 'line', condition: 'foo() + result.4294967296', expectedGuard: 'accepts' },
   { label: 'plain line bp comma array [4294967296] (prepare has no format parser)', kind: 'line', condition: 'result,[4294967296]', expectedGuard: 'accepts' },
+  { label: 'plain line bp unterminated comma array result,[4294967296', kind: 'line', condition: 'result,[4294967296', expectedGuard: 'accepts' },
+  { label: 'plain line bp comma array with a tail result,[4294967296 + 1]', kind: 'line', condition: 'result,[4294967296 + 1]', expectedGuard: 'accepts' },
   { label: 'plain line bp trimmed /nat condition', kind: 'line', condition: '  /nat result.4294967296 == 1  ', expectedGuard: 'accepts' },
   { label: 'plain line bp .4294967296 u32 overflow', kind: 'line', condition: 'result.4294967296 == 1', expectedGuard: 'refuses' },
   { label: 'plain line bp .4294967296 before trailing error', kind: 'line', condition: 'result.4294967296 + ???', expectedGuard: 'refuses' },
@@ -469,6 +473,20 @@ export const CODELLDB_EVALUATE_CORPUS: readonly EvaluateCorpusEntry[] = [
   { label: 'format array length > u32::MAX', expression: '&{v},[4294967296]', context: 'variables', expectedGuard: 'refuses' },
   { label: 'explicit /se tuple index', expression: '/se {v}.4294967296', context: 'variables', expectedGuard: 'refuses' },
   { label: 'dataBreakpointInfo name with tuple index > u32::MAX', command: 'dataBreakpointInfo', expression: '{v}.4294967296', expectedGuard: 'refuses' },
+  // Every position the format spec is read from (the text after the LAST comma, `rfind(',')`), and
+  // the digits are unwrapped before any closing `]` is looked for (issue #1487 follow-up).
+  { label: 'position: format spec inside a call argument', expression: 'f({v},[4294967296])', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: format spec after an index', expression: '{v}[0],[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: format spec inside a string literal', expression: '"s,[4294967296]"', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: space before the comma', expression: '{v} ,[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: unterminated bracket', expression: '{v},[4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: unterminated bracket after a format letter', expression: '{v},x[4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: a + 1 tail inside the bracket', expression: '{v},[4294967296 + 1]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: leading zero, value past u32::MAX', expression: '{v},[04294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: tuple index with a + 1 tail', expression: '{v}.4294967296 + 1', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: tuple index with spaces around the dot', expression: '{v} . 4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: tuple index after an index', expression: '{v}[0].4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: 200-digit tuple index', expression: `{v}.${'9'.repeat(200)}`, context: 'variables', expectedGuard: 'refuses' },
   // --- Sent: answered, and the session stays usable ---
   { label: 'control: the variable itself', expression: '{v}', context: 'variables', expectedGuard: 'accepts' },
   { label: 'control: tuple index u32::MAX itself', expression: '{v}.4294967295', context: 'variables', expectedGuard: 'accepts' },
@@ -485,11 +503,21 @@ export const CODELLDB_EVALUATE_CORPUS: readonly EvaluateCorpusEntry[] = [
   { label: 'control: repl in evaluate mode, /cmd command', expression: '/cmd p {v}.4294967296', context: 'repl', consoleMode: 'evaluate', expectedGuard: 'accepts' },
   { label: 'control: _command context', expression: '{v}.4294967296', context: '_command', expectedGuard: 'accepts' },
   { label: 'control: hover with evaluateForHovers false is answered before the preparer', expression: '{v}.4294967296', context: 'hover', adapterSettings: { evaluateForHovers: false }, expectedGuard: 'accepts' },
-  { label: 'control: dataBreakpointInfo on the variable', command: 'dataBreakpointInfo', expression: '{v}', expectedGuard: 'accepts' }
+  { label: 'control: dataBreakpointInfo on the variable', command: 'dataBreakpointInfo', expression: '{v}', expectedGuard: 'accepts' },
+  { label: 'control position: space after the comma inside a call', expression: 'g({v}, [4294967296])', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: space after the comma', expression: '{v}, [4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: space inside the bracket', expression: '{v},[ 4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: leading zeros, value in range', expression: '&{v},[0001]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: unterminated bracket within range', expression: '{v},[4294967295', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: tuple index inside a string literal', expression: '"s.4294967296"', context: 'variables', expectedGuard: 'accepts' }
 ];
 
 /** C++ rows for the `expressions` launch setting and the `/nat` prefix (the Rust adapter forwards neither). */
 export const CPP_EVALUATE_EXTRA_CORPUS: readonly EvaluateCorpusEntry[] = [
+  // u32::MAX itself parses, so no unwrap: C++ answers with a 4294967295-element view. (On Rust the
+  // engine's summary of that array did not answer within 10 s: a different behaviour, not this abort,
+  // so the guard sends it and this row is C++ only.)
+  { label: 'C++ control position: leading zeros, value u32::MAX', expression: '{v},[00004294967295]', context: 'variables', expectedGuard: 'accepts' },
   { label: 'C++ /nat skips the Simple parser', expression: '/nat {v}.4294967296', context: 'variables', expectedGuard: 'accepts' },
   { label: 'C++ /nat still parses a format array length', expression: '/nat {v},[4294967296]', context: 'variables', expectedGuard: 'refuses' },
   { label: 'C++ expressions=native: tuple index is native', expression: '{v}.4294967296', context: 'variables', expressions: 'native', expectedGuard: 'accepts' },

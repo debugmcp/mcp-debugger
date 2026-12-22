@@ -45,7 +45,7 @@ import {
   type IProxyProcess,
   type IProxyProcessLauncher
 } from '@debugmcp/shared';
-import { EngineWireFunnel } from '../../src/proxy/engine-wire-funnel.js';
+import { EngineWireFunnel, attachEngineWireFunnel } from '../../src/proxy/engine-wire-funnel.js';
 import { DapResponseError } from '../../src/proxy/dap-response-error.js';
 import { parseCobolExpression } from '../../packages/adapter-cobol/src/shim/cobol-expression.js';
 import { ChildConnections, type ChildAdoptionDeps } from '../../src/proxy/child-connections.js';
@@ -1000,6 +1000,97 @@ describe('EngineWireFunnel — 5-route DAP-write boundary spy (launch, attach, l
     ]);
     const funnelEvaluates = funnelSpy.mock.calls.filter(([cmd]) => cmd === 'evaluate' || cmd === 'dataBreakpointInfo');
     expect(funnelEvaluates).toHaveLength(6);
+  });
+
+  it('a guard that throws on the worker route sends the evaluate and the worker keeps answering (issue #1487 follow-up)', async () => {
+    vi.spyOn(CppAdapterPolicy.logpoints, 'withholdExpressionFromWire').mockImplementation(() => {
+      throw new RangeError('expression guard bug');
+    });
+    const rawCalls: RawTransportRecord[] = [];
+    const run = await driveWorkerHandshake('evaluate-throws', rawCalls, {
+      launchConfig: { type: 'lldb', request: 'launch', program: '/app/hello_world' },
+      initialBreakpoints: [{ id: 'bp-ok', file: '/app/hello_world.cpp', line: 18 }],
+      initialFunctionBreakpoints: []
+    });
+    for (const requestId of ['req-throws-1', 'req-throws-2']) {
+      await run.worker.handleCommand({
+        cmd: 'dap',
+        sessionId: 'sess-evaluate-throws',
+        requestId,
+        dapCommand: 'evaluate',
+        dapArgs: { expression: 'result.4294967296', frameId: 1000, context: 'variables' }
+      });
+      const answer = run.messages.find((m) => m.type === 'dapResponse' && m.requestId === requestId) as { success?: boolean } | undefined;
+      expect(answer?.success, requestId).toBe(true);
+    }
+    expect(rawCalls.filter((c) => c.command === 'evaluate')).toHaveLength(2);
+  });
+});
+
+describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follow-up)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const throwingPolicy: AdapterPolicy = {
+    ...CppAdapterPolicy,
+    logpoints: {
+      ...CppAdapterPolicy.logpoints,
+      withholdFromWire: () => {
+        throw new RangeError('breakpoint guard bug');
+      },
+      withholdExpressionFromWire: () => {
+        throw new RangeError('expression guard bug');
+      }
+    }
+  };
+
+  it('sends the request unchanged, logs once, and never fails the caller', async () => {
+    const logged: string[] = [];
+    const funnel = new EngineWireFunnel(throwingPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }), {
+      logGuardFailure: (message) => logged.push(message)
+    });
+    const written: Array<{ command: string; args: unknown }> = [];
+    const rawSend = async (command: string, args: unknown) => {
+      written.push({ command, args });
+      return { type: 'response', seq: 1, request_seq: 1, success: true, command, body: {} } as DebugProtocol.Response;
+    };
+    const evaluateArgs = { expression: 'result.4294967296', frameId: 1000, context: 'variables' };
+    await expect(funnel.send('evaluate', evaluateArgs, rawSend)).resolves.toMatchObject({ success: true });
+    await expect(funnel.send('dataBreakpointInfo', { name: 'x' }, rawSend)).resolves.toMatchObject({ success: true });
+    const bpArgs = { source: { path: '/app/a.cpp' }, breakpoints: [{ line: 3, logMessage: 'r={result:?}' }, { line: 4 }] };
+    await expect(funnel.send('setBreakpoints', bpArgs, rawSend)).resolves.toMatchObject({ success: true });
+    const fnArgs = { breakpoints: [{ name: 'f', condition: 'x.4294967296 == 1' }] };
+    await expect(funnel.send('setFunctionBreakpoints', fnArgs, rawSend)).resolves.toMatchObject({ success: true });
+    expect(written).toEqual([
+      { command: 'evaluate', args: evaluateArgs },
+      { command: 'dataBreakpointInfo', args: { name: 'x' } },
+      { command: 'setBreakpoints', args: bpArgs },
+      { command: 'setFunctionBreakpoints', args: fnArgs }
+    ]);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatch(/^\[EngineWireFunnel\] the evaluate guard threw \(RangeError: expression guard bug\); sent as written$/);
+  });
+
+  it('keeps the worker answering: the evaluate is written and answered, and the next request works', async () => {
+    vi.spyOn(CppAdapterPolicy.logpoints, 'withholdExpressionFromWire').mockImplementation(() => {
+      throw new RangeError('expression guard bug');
+    });
+    const client = createMockDapClient();
+    const calls: string[] = [];
+    client.sendRequest.mockImplementation(async (command: string) => {
+      calls.push(command);
+      if (command === 'initialize') {
+        return { seq: 1, type: 'response', request_seq: 1, success: true, command, body: { supportsConfigurationDoneRequest: true } };
+      }
+      return { seq: 2, type: 'response', request_seq: 2, success: true, command, body: command === 'evaluate' ? { result: '1' } : {} };
+    });
+    const wrapped = attachEngineWireFunnel(client as unknown as IDapClient, CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
+    await expect(wrapped.sendRequest('evaluate', { expression: 'result.4294967296', context: 'variables' })).resolves.toMatchObject({
+      success: true
+    });
+    await expect(wrapped.sendRequest('threads', {})).resolves.toMatchObject({ success: true });
+    expect(calls).toEqual(['evaluate', 'threads']);
   });
 });
 

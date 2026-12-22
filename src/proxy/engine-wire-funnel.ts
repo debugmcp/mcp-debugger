@@ -29,6 +29,14 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { AdapterPolicy, EngineExpressionRequest, LogpointGateContext } from '@debugmcp/shared';
 import type { IDapClient } from './dap-proxy-interfaces.js';
 import { DapResponseError } from './dap-response-error.js';
+import { createLogger } from '../utils/logger.js';
+
+const defaultLogger = createLogger('engine-wire-funnel', { redirectable: true });
+
+export interface EngineWireFunnelOptions {
+  /** Where the funnel reports a guard that threw (once per funnel); the module logger by default. */
+  readonly logGuardFailure?: (message: string) => void;
+}
 
 /** The policy members the funnel enforces. */
 export type EngineWirePolicy = Pick<AdapterPolicy, 'logpoints'>;
@@ -46,13 +54,37 @@ export class EngineWireFunnel {
   private readonly armedFiles = new Set<string>();
   private armedFunctions = false;
   private syntheticSeq = -1;
+  private guardFailureLogged = false;
+  private readonly logGuardFailure: (message: string) => void;
 
   constructor(
     policy?: EngineWirePolicy,
-    getGate: () => LogpointGateContext = () => ({})
+    getGate: () => LogpointGateContext = () => ({}),
+    options: EngineWireFunnelOptions = {}
   ) {
     this.policy = policy;
     this.getGate = getGate;
+    this.logGuardFailure = options.logGuardFailure ?? ((message) => defaultLogger.error(message));
+  }
+
+  /**
+   * Run a policy's decision. A guard that throws decides nothing: the entry or
+   * request is sent as written (fail open), the failure is logged once per
+   * funnel, and the caller's request neither fails nor takes the worker down
+   * (issue #1487 follow-up). The guard exists to keep the engine up; an error
+   * of its own must not do what the engine's abort would.
+   */
+  private decide(what: string, decision: () => string | undefined): string | undefined {
+    try {
+      return decision();
+    } catch (error) {
+      if (!this.guardFailureLogged) {
+        this.guardFailureLogged = true;
+        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+        this.logGuardFailure(`[EngineWireFunnel] the ${what} guard threw (${detail.slice(0, 200)}); sent as written`);
+      }
+      return undefined;
+    }
   }
 
   setPolicy(policy: EngineWirePolicy | undefined): void {
@@ -107,7 +139,7 @@ export class EngineWireFunnel {
     if (command === 'evaluate' || command === 'dataBreakpointInfo') {
       const refuse = this.policy?.logpoints?.withholdExpressionFromWire;
       if (refuse && args !== null && typeof args === 'object') {
-        const reason = refuse({ command, args } as EngineExpressionRequest, this.currentGate());
+        const reason = this.decide(command, () => refuse({ command, args } as EngineExpressionRequest, this.currentGate()));
         if (reason !== undefined) {
           throw new DapResponseError({
             type: 'response',
@@ -171,7 +203,7 @@ export class EngineWireFunnel {
     let withheldCount = 0;
 
     for (const bp of requested) {
-      const reason = withhold(bp, gate);
+      const reason = this.decide('setBreakpoints', () => withhold(bp, gate));
       reasons.push(reason);
       if (reason !== undefined) {
         withheldCount++;
@@ -253,7 +285,7 @@ export class EngineWireFunnel {
     let withheldCount = 0;
 
     for (const bp of requested) {
-      const reason = withhold({ condition: bp.condition }, gate);
+      const reason = this.decide('setFunctionBreakpoints', () => withhold({ condition: bp.condition }, gate));
       reasons.push(reason);
       if (reason !== undefined) {
         withheldCount++;
