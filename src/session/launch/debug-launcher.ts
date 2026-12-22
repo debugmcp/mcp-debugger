@@ -943,6 +943,9 @@ export class DebugLauncher {
           sessionLifecycle: SessionLifecycleState.CREATED,
         });
         this.ctx.stateShadow.lifecycle(session, SessionLifecycleState.CREATED, 'launch.refused');
+      } else if (session.state === SessionState.STOPPED && session.ending?.first) {
+        session.ending.observe({ kind: 'start-failed', message: errorMessage });
+        this.ctx.stateShadow.note(session, { site: 'launch.failed', event: 'start-failed' });
       } else {
         this.ctx.updateState(session, SessionState.ERROR, { site: 'launch.failed', event: 'start-failed' });
       }

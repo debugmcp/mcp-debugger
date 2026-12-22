@@ -119,6 +119,7 @@ export function childReportedOf(message: Extract<ProxyStatusMessage, { status: '
 }
 
 export class ChildProxyView extends EventEmitter implements IChildProxyView {
+  rawExit?: IProxyManager['rawExit'];
   private connectionOpen = false;
   private adoptionStarted = false;
   private pendingAdoption: Promise<DebugProtocol.Response> | undefined;

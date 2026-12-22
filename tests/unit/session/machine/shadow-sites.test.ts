@@ -70,27 +70,29 @@ const EXPECTED: Array<{ file: string; site: string; kind: Kind; events: string[]
   { file: 'launch/debug-launcher.ts', site: 'launch.replace', kind: 'replacement', events: ['replace'] }, // a live run or child, after the teardown
   { file: 'launch/debug-launcher.ts', site: 'launch', kind: 'gate', events: ['start'] }, // -> INITIALIZING, the launch starts
   { file: 'launch/debug-launcher.ts', site: 'launch.refused', kind: 'gate', events: ['start-refused'] }, // -> CREATED, an incompatible toolchain
+  { file: 'launch/debug-launcher.ts', site: 'launch.failed', kind: 'note', events: ['start-failed'] },
   { file: 'launch/debug-launcher.ts', site: 'launch.failed', kind: 'gate', events: ['start-failed'] }, // -> ERROR, the launch failed
   { file: 'launch/debug-launcher.ts', site: 'hotRestart.sent', kind: 'gate', events: ['hot-restart'] }, // PAUSED -> RUNNING, DAP restart goes out
   { file: 'launch/debug-launcher.ts', site: 'hotRestart.sent', kind: 'note', events: ['hot-restart'] }, // from RUNNING: no state written
   { file: 'launch/debug-launcher.ts', site: 'hotRestart.rejected', kind: 'gate', events: ['resume-refused', 'resume-unanswered'] }, // -> PAUSED, restart refused or unanswered
   // session-manager-core.ts
   { file: 'session-manager-core.ts', site: 'releaseDescendants', kind: 'gate', events: ['release'] }, // -> STOPPED, the detach cascade released a child
-  { file: 'session-manager-core.ts', site: 'closeSingleSession', kind: 'gate', events: ['close'] }, // any -> STOPPED, then removed
+  { file: 'session-manager-core.ts', site: 'closeSingleSession', kind: 'note', events: ['close'] },
+  { file: 'session-manager-core.ts', site: 'closeSingleSession', kind: 'gate', events: ['close'] }, // non-failed -> STOPPED, then removed
   { file: 'session-manager-core.ts', site: 'adoptReportedChild', kind: 'gate', events: ['adopt'] }, // CREATED -> RUNNING, a child adopted
   { file: 'session-manager-core.ts', site: 'settleStop.hidden', kind: 'gate', events: ['stop-hidden'] }, // -> PAUSED transiently, an unseen entry stop
   { file: 'session-manager-core.ts', site: 'settleStop.shown', kind: 'gate', events: ['stop-shown'] }, // -> PAUSED, a shown stop
   { file: 'session-manager-core.ts', site: 'handleContinued', kind: 'note', events: ['continued'] }, // while PAUSED: stale, no state written
   { file: 'session-manager-core.ts', site: 'handleContinued', kind: 'gate', events: ['continued', 'continued-uncertain'] }, // -> RUNNING unless PAUSED
+  { file: 'session-manager-core.ts', site: 'handleTerminated', kind: 'note', events: ['terminated'] },
   { file: 'session-manager-core.ts', site: 'handleTerminated', kind: 'gate', events: ['terminated'] }, // -> STOPPED, DAP terminated
+  { file: 'session-manager-core.ts', site: 'handleExited', kind: 'note', events: ['exited'] },
   { file: 'session-manager-core.ts', site: 'handleExited', kind: 'gate', events: ['exited'] }, // -> STOPPED, DAP exited
   { file: 'session-manager-core.ts', site: 'handleAdapterConfigured', kind: 'gate', events: ['adapter-configured'] }, // -> RUNNING unless PAUSED or stopOnEntry
+  { file: 'session-manager-core.ts', site: 'handleError', kind: 'note', events: ['error'] },
   { file: 'session-manager-core.ts', site: 'handleError', kind: 'gate', events: ['error'] }, // -> ERROR, the proxy's error
-  { file: 'session-manager-core.ts', site: 'handleExit.expected', kind: 'gate', events: ['worker-exit'] }, // -> STOPPED, exit reported expected
-  { file: 'session-manager-core.ts', site: 'handleExit.unexpected', kind: 'gate', events: ['worker-exit'] }, // -> STOPPED on code 0, else ERROR
-  { file: 'session-manager-core.ts', site: 'handleExit.clean', kind: 'gate', events: ['worker-exit'] }, // -> STOPPED, real exit code 0 or null
-  { file: 'session-manager-core.ts', site: 'handleExit.crashed', kind: 'gate', events: ['worker-exit'] }, // -> ERROR, real exit otherwise
-  { file: 'session-manager-core.ts', site: 'handleExit.ended', kind: 'note', events: ['worker-exit'] } // already terminal: evidence
+  { file: 'session-manager-core.ts', site: 'handleExit', kind: 'gate', events: ['adapter-exit', 'connection-closed', 'worker-exit'] },
+  { file: 'session-manager-core.ts', site: 'handleExit.ended', kind: 'note', events: ['adapter-exit', 'connection-closed', 'worker-exit'] }
 ];
 
 /** The test files allowed to pass the test mark to the gate themselves. */
@@ -262,8 +264,8 @@ describe('the state-writing sites', () => {
     expect(Object.keys(EVENT_OF_SITE).filter((site) => !used.has(site))).toEqual([]);
   });
 
-  it('29 gate calls and one rollback call write the state, with no direct assignment or state patch: the count of writers does not rise', () => {
-    expect(found.filter((f) => f.kind === 'gate')).toHaveLength(29);
+  it('26 gate calls and one rollback call write the state, with no direct assignment or state patch: the count of writers does not rise', () => {
+    expect(found.filter((f) => f.kind === 'gate')).toHaveLength(26);
     expect(rollbacks).toHaveLength(1);
     expect(rollbacks[0]).toMatch(/^execution\/execution-controller\.ts:\d+$/);
     expect(assignments).toEqual([]);

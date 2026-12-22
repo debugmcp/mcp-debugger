@@ -128,7 +128,7 @@ const FLOWS: Flow[] = [
   },
   {
     name: 'a launch fails, and its session is closed',
-    rows: ['start-failed', 'close-failed'],
+    rows: ['start-failed', 'close-failed-kept'],
     async run(h) {
       const session = await h.manager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
       h.deps.mockProxyManager.shouldFailStart = true;
@@ -155,7 +155,7 @@ const FLOWS: Flow[] = [
   },
   {
     name: 'a launch whose program ends during the start, then fails',
-    rows: ['terminated', 'start-failed-ended'],
+    rows: ['terminated', 'start-failed-evidence'],
     async run(h) {
       const session = await h.manager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
       const proxy = h.deps.mockProxyManager;
@@ -165,7 +165,7 @@ const FLOWS: Flow[] = [
       });
       const result = await h.manager.startDebugging(session.id, 'test.py');
       expect(result.success).toBe(false);
-      expect(h.session(session.id).state).toBe(SessionState.ERROR);
+      expect(h.session(session.id).state).toBe(SessionState.STOPPED);
     }
   },
   {
@@ -295,6 +295,40 @@ const FLOWS: Flow[] = [
       });
       expect((await h.manager.stepOver(id)).success).toBe(false);
       expect(h.session(id).state).toBe(SessionState.ERROR);
+    }
+  },
+  {
+    name: 'late observations and release keep the failed phase',
+    rows: ['terminated-evidence', 'exited-evidence', 'worker-exit-evidence', 'adapter-exit-evidence',
+      'connection-closed-evidence', 'error-evidence', 'release-failed'],
+    async run(h) {
+      const id = await h.paused();
+      h.deps.mockProxyManager.setDapRequestHandler(async () => { throw new Error('step failed'); });
+      await h.manager.stepOver(id);
+      const session = h.session(id);
+      expect(session.state).toBe(SessionState.ERROR);
+      h.shadow.note(session, { site: 'handleTerminated', event: 'terminated' });
+      h.shadow.note(session, { site: 'handleExited', event: 'exited' });
+      h.shadow.note(session, { site: 'handleError', event: 'error' });
+      for (const event of ['worker-exit', 'adapter-exit', 'connection-closed'] as const) {
+        h.shadow.note(session, { site: 'handleExit.ended', event });
+      }
+      h.shadow.note(session, { site: 'detach', event: 'release' });
+    }
+  },
+  {
+    name: 'adapter status and socket close have distinct sources',
+    rows: ['adapter-exit', 'connection-closed'],
+    async run(h) {
+      const proxy = h.deps.mockProxyManager;
+      for (const kind of ['adapter-exit', 'connection-closed']) {
+        const id = await h.running();
+        Object.assign(proxy, { rawExit: { kind, expected: false, code: null, interrupted: false } });
+        proxy.emit('exit', null, undefined, false);
+        await h.settle();
+        expect(h.session(id).state).toBe(SessionState.ERROR);
+        proxy.reset();
+      }
     }
   },
   {

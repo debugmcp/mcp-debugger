@@ -59,15 +59,15 @@ describe('SessionManager - proxy exit mapping (issue #258)', () => {
     expect(sessionManager.getSession(sessionId)?.state).toBe(SessionState.STOPPED);
   });
 
-  it('maps an expected non-zero exit to STOPPED and records the debuggee exit code', async () => {
+  it('maps an expected non-zero exit to STOPPED without a debuggee exit code', async () => {
     const sessionId = await startRunningSession();
 
-    // rdbg -c propagates the debuggee's exit status: an unhandled raise is 1
+    // rdbg status is authoritative only through the worker's synthesized exited.
     dependencies.mockProxyManager.simulateEvent('exit', 1, undefined, true);
 
     const session = sessionManager.getSession(sessionId);
     expect(session?.state).toBe(SessionState.STOPPED);
-    expect(session?.exitCode).toBe(1);
+    expect(session?.exitCode).toBeUndefined();
   });
 
   it('maps an unexpected clean exit (code 0) to STOPPED', async () => {

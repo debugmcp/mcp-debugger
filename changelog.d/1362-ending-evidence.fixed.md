@@ -1,0 +1,1 @@
+Debug sessions and their children no longer report a debug adapter's exit status as the program's exit code. A launch failure reported after the program exits preserves the stopped state and exit code. Closing a failed session keeps its error state until removal.

@@ -324,7 +324,7 @@ describe('the transition table shadow, through the session manager', () => {
       ['worker-exit', 'exited', 'terminated'],
       ['worker-exit', 'terminated', 'exited']
     ];
-    const SITE = { terminated: 'handleTerminated', exited: 'handleExited', 'worker-exit': 'handleExit.expected' } as const;
+    const SITE = { terminated: 'handleTerminated', exited: 'handleExited', 'worker-exit': 'handleExit' } as const;
 
     for (const order of ORDERS) {
       it(`${order.join(', ')}: one ending; the core receives no evidence after it`, async () => {
@@ -347,28 +347,16 @@ describe('the transition table shadow, through the session manager', () => {
       });
     }
 
-    it('a worker exit that reaches a session a step failure left failed, handlers attached, has no row today', async () => {
-      const id = await failedByAStep();
-      // The evidence row it would be is the endings stage's (future); today the
-      // exit reaches the session only because the failure left its handlers on.
-      expect(() => dependencies.mockProxyManager.emit('exit', 1, undefined, false)).toThrow(StateShadowError);
-      expect(managed(sessionManager, id).state).toBe(SessionState.ERROR);
-      expect(takeStrictFailures()).toEqual([
-        expect.objectContaining<Partial<ShadowRecord>>({ outcome: 'no-row', site: 'handleExit.ended', from: 'failed', note: true })
-      ]);
-    });
-
-    it('a terminated after a failure that left the handlers attached rewrites failed as ended: no row, recorded', async () => {
-      vi.stubEnv('MCP_STATE_SHADOW', 'record');
+    it.each(['exit', 'terminated'])('%s after a step failure records evidence and preserves failed', async event => {
       const id = await failedByAStep();
       const added = await delta(shadowOf(sessionManager), async () => {
-        dependencies.mockProxyManager.emit('terminated');
+        if (event === 'exit') dependencies.mockProxyManager.emit('exit', 1, undefined, false);
+        else dependencies.mockProxyManager.emit('terminated');
         await vi.runAllTimersAsync();
       });
-      // Today's behaviour, unchanged; the table says failed is absorbing.
-      expect(managed(sessionManager, id).state).toBe(SessionState.STOPPED);
-      expect(added['no-row|handleTerminated|terminated|failed|ended']).toBe(1);
-      expect(shadowOf(sessionManager).mismatches().at(-1)?.why).toBe('no row for terminated from failed');
+      expect(managed(sessionManager, id).state).toBe(SessionState.ERROR);
+      const key = event === 'exit' ? 'handleExit.ended|worker-exit' : 'handleTerminated|terminated';
+      expect(added[`legal|${key}|failed|failed(note)`]).toBe(1);
     });
   });
 
