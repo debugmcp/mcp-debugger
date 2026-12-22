@@ -25,6 +25,8 @@ import {
   withTimeoutHint
 } from '../dap-request-helpers.js';
 import type { EvaluateContext } from '../operations-context.js';
+import { bindInspection } from './bound-stop-reader.js';
+import { changedMessage, publish, unreadStop } from './arrival.js';
 import { frameSummary, type FrameAnchorResolver, type FrameSummary } from './frame-anchor-resolver.js';
 
 /**
@@ -150,18 +152,28 @@ export class ExpressionEvaluator {
 
     // Resolve the same default anchor stack and locals use. An explicit
     // frameId is authoritative and deliberately bypasses the resolver.
+    let reader = bindInspection(this.ctx, session);
+    if (!reader) return { success: false, error: unreadStop };
     let anchorFields: AnchorFields = {};
     if (frameId === undefined) {
       try {
         this.ctx.logger.info(
           `[SM evaluateExpression ${sessionId}] No frameId provided; resolving the shared inspection anchor`
         );
-        const anchor = await this.frameAnchorResolver.resolve(
-          sessionId,
-          undefined,
-          false,
-          { ensureStackReady: true }
-        );
+        let anchor;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt) reader = bindInspection(this.ctx, session);
+          if (!reader) break;
+          try {
+            anchor = await this.frameAnchorResolver.resolve(sessionId, undefined, false, { ensureStackReady: true, reader });
+            if (reader.current()) break;
+          } catch (error) {
+            if (reader.current()) throw error;
+          }
+        }
+        if (!anchor || !reader?.current()) {
+          return { success: false, error: session.proxyManager.loss?.note ?? changedMessage(session.state, 'inspection') };
+        }
         // The thread-adoption note and the paused-frame fact, with the advice
         // that fits this tool: it has a frameId parameter and nothing else.
         const pausedAdvice =
@@ -223,14 +235,10 @@ export class ExpressionEvaluator {
         )}", frameId: ${frameId}, context: ${context}`
       );
 
-      // Conditional 3-arg call: only pass options when an override is present,
-      // so the default path keeps its exact 2-arg contract.
-      const evaluateArgs = { expression, frameId, context };
-      const response = timeoutOverride.timeoutMs !== undefined
-        ? await session.proxyManager.sendDapRequest<DebugProtocol.EvaluateResponse>(
-            'evaluate', evaluateArgs, { timeoutMs: timeoutOverride.timeoutMs })
-        : await session.proxyManager.sendDapRequest<DebugProtocol.EvaluateResponse>(
-            'evaluate', evaluateArgs);
+      const { response, certified } = await reader.evaluateOnce({ expression, frameId, context }, timeoutOverride.timeoutMs);
+      if (!certified || !publish(reader, session, 'inspection')) {
+        anchorFields = { anchorNote: 'The expression was evaluated once. The stop changed during evaluation, so the frame cannot be verified.' };
+      }
 
       // Log raw response in debug mode — scrubbed, the raw body carries
       // unredacted values (issue #237)
@@ -333,7 +341,7 @@ export class ExpressionEvaluator {
       // Name the frame the failed evaluation ran in: "Unable to evaluate on
       // async stack frame" is only actionable when the caller can see which
       // frame that was (issue #672).
-      return { success: false, error: withTimeoutHint(userError, error), ...anchorFields };
+      return { success: false, error: withTimeoutHint(userError, error), ...(reader.current() ? anchorFields : {}) };
     }
   }
 }

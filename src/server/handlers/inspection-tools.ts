@@ -4,12 +4,12 @@
  */
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { SessionState } from '@debugmcp/shared';
+import { InspectionChanged } from '../../session/session-manager-data.js';
 import { hasPausingBreakpoint } from '../../session/launch/launch-arming.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { enforceExplicitNames, requireSessionId } from '../tool-validation.js';
 import {
-  carriesLastStop,
   debuggerOffWhyFor,
   describeStaleBuild,
   emittableStopInfo,
@@ -79,6 +79,9 @@ export const getVariablesTool: ToolHandler = async (ctx, args) => {
 
     return jsonResult({ success: true, variables, count: variables.length, variablesReference: scope, ...variablePayloadExtras(variables, args.names, truncation) });
   } catch (error) {
+    if (error instanceof InspectionChanged) {
+      return jsonResult({ success: true, variables: [], count: 0, variablesReference: scope, state: error.state, note: error.message });
+    }
     // Typed session errors report as {success: false}; anything else escapes.
     // An ended session says what that means and what to do next (issue #1141).
     return sessionErrorResultOrThrow(error, endedSessionExtras(ctx, error));
@@ -96,21 +99,8 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
   try {
     // Default to false for cleaner output
     const includeInternals = args.includeInternals ?? false;
-    // Snapshot the stop BEFORE the fetch: continue_execution sets RUNNING
-    // ahead of its own DAP send, so a continue landing mid-fetch would flip
-    // the state under us and strip the stop from a payload whose frames were
-    // read while the session really was paused (issue #720). The diagnostics
-    // read below stays post-await on purpose — it describes the failure the
-    // fetch itself may have recorded.
-    const sessionBefore = ctx.sessionManager.getSession(args.sessionId);
-    // Capture the record's REFERENCE before the fetch (issue #720: the stop
-    // the stack was read under), but serialize it after — the fire-and-forget
-    // exceptionInfo enrichment merges in place and an answer built during the
-    // fetch should include it. The emitted copy is redacted (issue #982); the
-    // stored record is never mutated.
-    const storedStop = carriesLastStop(sessionBefore?.state) ? sessionBefore?.lastStop : undefined;
     const stackTrace = await ctx.getStackTrace(args.sessionId, includeInternals, args.threadId);
-    const record = stackTrace.stopAtRead === undefined ? storedStop : stackTrace.stopAtRead;
+    const record = stackTrace.stopAtRead;
     const lastStop = record ? emittableStopInfo(ctx, record) : undefined;
     const payload: Record<string, unknown> = {
       success: true,
@@ -246,6 +236,9 @@ export const getScopesTool: ToolHandler = async (ctx, args) => {
     const scopes = await ctx.getScopes(sessionId, frameId);
     return jsonResult({ success: true, scopes });
   } catch (error) {
+    if (error instanceof InspectionChanged) {
+      return jsonResult({ success: true, scopes: [], state: error.state, note: error.message });
+    }
     // Typed session errors report as {success: false}; anything else escapes.
     return sessionErrorResultOrThrow(error, endedSessionExtras(ctx, error));
   }
@@ -496,6 +489,9 @@ export async function handleGetLocalVariables(ctx: ToolContext, args: { sessionI
 
     return jsonResult(response);
   } catch (error) {
+    if (error instanceof InspectionChanged) {
+      return jsonResult({ success: true, variables: [], count: 0, state: error.state, note: error.message });
+    }
     const errorMessage = error instanceof Error ? error.message : String(error);
 
     // Log the error

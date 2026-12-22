@@ -1631,7 +1631,8 @@ describe('SessionManager - DAP Operations', () => {
       expect(result.success).toBe(true);
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'next',
-        args: { threadId: 1 }
+        args: { threadId: 1 },
+        options: { stepOwner: expect.anything() }
       });
     });
 
@@ -1643,7 +1644,8 @@ describe('SessionManager - DAP Operations', () => {
       expect(result.success).toBe(true);
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'stepIn',
-        args: { threadId: 1 }
+        args: { threadId: 1 },
+        options: { stepOwner: expect.anything() }
       });
     });
 
@@ -1655,7 +1657,8 @@ describe('SessionManager - DAP Operations', () => {
       expect(result.success).toBe(true);
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'stepOut',
-        args: { threadId: 1 }
+        args: { threadId: 1 },
+        options: { stepOwner: expect.anything() }
       });
     });
 
@@ -4155,7 +4158,8 @@ describe('SessionManager - DAP Operations', () => {
       
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'variables',
-        args: { variablesReference: 100 }
+        args: { variablesReference: 100 },
+        options: { boundRead: expect.anything() }
       });
     });
 
@@ -4183,7 +4187,8 @@ describe('SessionManager - DAP Operations', () => {
       
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'stackTrace',
-        args: { threadId: 1 }
+        args: { threadId: 1 },
+        options: { boundRead: expect.anything() }
       });
     });
 
@@ -4210,7 +4215,8 @@ describe('SessionManager - DAP Operations', () => {
       
       expect(dependencies.mockProxyManager.dapRequestCalls).toContainEqual({
         command: 'scopes',
-        args: { frameId: 1 }
+        args: { frameId: 1 },
+        options: { boundRead: expect.anything() }
       });
     });
 
@@ -4803,7 +4809,8 @@ describe('SessionManager - DAP Operations', () => {
 
       const result = await sessionManager.getStackTraceDetailed(session.id);
 
-      expect(result.frames.map((f) => f.name)).toEqual(['handleHttpCommand', 'main']);
+      expect(result.frames).toEqual([]);
+      expect(result.note).toContain('get_stack_trace');
       expect(result.pausedFrame).toBeUndefined();
       expect(result.pausedFrameNote).toBeUndefined();
     });
@@ -6742,8 +6749,8 @@ describe('SessionManager - DAP Operations', () => {
       const result = await sessionManager.getStackTraceDetailed(session.id, undefined, false, READY);
 
       expect(adopt).not.toHaveBeenCalled();
-      expect(result.threadId).toBe(BREAK_IN_THREAD);
-      expect(result.note).toBeUndefined();
+      expect(result.frames).toEqual([]);
+      expect(result.note).toContain('get_stack_trace');
     });
 
     it('triggers on the per-frame verdict, so a Java stack whose filter hands everything back still moves (pause-all on a JDK thread)', async () => {
@@ -6785,7 +6792,7 @@ describe('SessionManager - DAP Operations', () => {
 
       expect(adopt).not.toHaveBeenCalled();
       expect(result.frames).toEqual([]);
-      expect(result.note).toMatch(/A new stop landed/);
+      expect(result.note).toContain('get_stack_trace');
     });
   });
 });

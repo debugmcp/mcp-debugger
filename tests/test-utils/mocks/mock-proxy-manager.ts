@@ -105,8 +105,9 @@ export class MockProxyManager extends EventEmitter implements IProxyManager {
   async sendDapRequest<T extends DebugProtocol.Response>(
     command: string, args?: any, options?: DapRequestOptions
   ): Promise<T> {
+    if (['next', 'stepIn', 'stepOut'].includes(command)) stopOrder(this).dispatch(command, args?.threadId, false, options?.stepOwner);
     const result = await this.respond<T>(command, args, options);
-    if (result.success) options?.boundRead?.onAccepted(this, stopOrder(this).latestStopSeq);
+    if (result.success !== false) options?.boundRead?.onAccepted(this, stopOrder(this).latestStopSeq);
     return result;
   }
 

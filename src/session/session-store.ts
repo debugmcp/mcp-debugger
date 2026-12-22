@@ -130,6 +130,7 @@ export interface InFlightStep {
   threadId: number;
   sentAt: number;
   unbound?: boolean;
+  owner?: import('../proxy/stop-order.js').StepOwner;
   origin?: StepOrigin;
 }
 

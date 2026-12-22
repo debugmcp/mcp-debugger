@@ -41,7 +41,7 @@ const senders: [file: string, lines: number[], command: string][] = [
   ['session/attach/attach-controller', [428], 'requestPause'],
   ['session/execution/pause-coordinator', [164], 'pause'],
   ['session/execution/pause-coordinator', [249], 'evaluate'], // wake before pause
-  ['session/inspection/expression-evaluator', [230, 232], 'evaluate'],
+  ['session/inspection/bound-stop-reader', [142], 'evaluate'],
   ['session/launch/debug-launcher', [1161], 'restart'],
   // hotReload is named by packages/shared/src/interfaces/adapter-policy-dart.ts:200,223.
   ['session/live-update/live-update-controller', [84, 85], 'plan.command'],

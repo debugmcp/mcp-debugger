@@ -24,6 +24,7 @@ import type { ManagedSession } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
 import { waitForSessionState } from '../execution/session-state-wait.js';
 import { landingFields } from '../inspection/stop-location.js';
+import { bindStop } from '../inspection/bound-stop-reader.js';
 import { arrival } from '../inspection/arrival.js';
 
 /** What a live update touches: the adapter's answer, the anchors, the session's stop. */
@@ -201,10 +202,10 @@ export class LiveUpdateController {
     const state = session.state;
     if (state === SessionState.PAUSED) {
       const { landing, snapshot, reader } = await arrival(this.ctx, session.id, session, 'launch');
-      if (!reader) return { state: session.state, note: landing.note, reason: session.state === SessionState.PAUSED ? session.lastStop?.reason : undefined };
+      if (!reader) return { state: session.state, note: landing.note, reason: bindStop(this.ctx, session.id, session)?.stop.reason };
       return {
         state,
-        reason: session.lastStop?.reason ?? 'unknown',
+        reason: reader.stop.reason,
         ...landingFields(landing),
         ...(snapshot ? { snapshot } : {}),
       };

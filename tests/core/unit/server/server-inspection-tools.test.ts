@@ -278,14 +278,19 @@ describe('Server Inspection Tools Tests', () => {
           setCurrentThreadId: vi.fn()
         }
       };
+      Object.assign(mockSession.proxyManager, { sendDapRequest: vi.fn().mockResolvedValue({ success: true }) });
+      scriptedStops(mockSession);
       mockSessionManager.getSession.mockReturnValue(mockSession);
-      mockSessionManager.getStackTraceDetailed.mockResolvedValue({
-        frames: [],
-        totalFrameCount: 0,
-        hiddenFrameCount: 0,
-        allFramesInternal: false,
-        threadId: 4,
-        note: 'Thread 4 (Signal Dispatcher) reported no stack frames; thread 2 (Finalizer) has frames.'
+      mockSessionManager.getStackTraceDetailed.mockImplementation(async (_id, _thread, _internal, { reader }) => {
+        await reader.sendDapRequest('stackTrace', { threadId: 4 });
+        return {
+          frames: [],
+          totalFrameCount: 0,
+          hiddenFrameCount: 0,
+          allFramesInternal: false,
+          threadId: 4,
+          note: 'Thread 4 (Signal Dispatcher) reported no stack frames; thread 2 (Finalizer) has frames.'
+        };
       });
 
       const result = await callToolHandler({
@@ -303,7 +308,7 @@ describe('Server Inspection Tools Tests', () => {
       expect(content.note).toMatch(/Signal Dispatcher/);
       expect(content.diagnostics).toEqual({ proxyLogPath: '/logs/proxy-test-session.log' });
       expect(mockSessionManager.getStackTraceDetailed).toHaveBeenCalledWith(
-        'test-session', 4, false
+        'test-session', 4, false, { ensureStackReady: false, reader: expect.anything() }
       );
       expect(mockSession.proxyManager.setCurrentThreadId).not.toHaveBeenCalled();
     });

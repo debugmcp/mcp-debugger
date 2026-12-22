@@ -1,3 +1,4 @@
+import { numberStop } from '../../../test-utils/helpers/numbered-stop.js';
 /**
  * The callers of the timeout classification pass the failure itself, so a
  * Deadline's end is classified by its class wherever the failure surfaces:
@@ -49,8 +50,10 @@ describe.each(['evaluate', 'hot reload', 'hot reload racing a stop', 'expose', '
       id: 's1',
       language: 'mock',
       state: site === 'hot reload racing a stop' ? SessionState.RUNNING : SessionState.PAUSED,
+      lastStop: { reason: 'breakpoint' },
       proxyManager: proxy
     };
+    numberStop(proxy, session.lastStop);
     const ctx = {
       logger: logger(),
       getSession: () => session,

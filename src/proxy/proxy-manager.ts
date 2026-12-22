@@ -2,7 +2,7 @@
  * ProxyManager - Handles spawning and communication with debug proxy processes
  */
 import { exitDetails, unexpectedExitReason } from './exit-reason.js';
-import { movement, resumesAll, stopOrder } from './stop-order.js';
+import { movement, resumesAll, stopOrder, type StepOwner } from './stop-order.js';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { v4 as uuidv4 } from 'uuid';
@@ -62,6 +62,8 @@ import type { Deadline, HandshakeProxy } from '@debugmcp/shared';
  * deadline before the request is sent.
  */
 export interface DapRequestOptions {
+  /** Parent only. Never forwarded to the worker or adapter. */
+  stepOwner?: StepOwner;
   /** Parent only. A bound read owns discovery and records acceptance before promise delivery. */
   boundRead?: {
     defer(effect: () => void): void;
@@ -771,9 +773,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (view?.loss) return Promise.reject(new Error(view.loss.note));
     const deadline = options?.deadline;
     if (deadline) {
-      return this.sendUnderDeadline<T>(sessionId, command, args, deadline, options?.timeoutMs, options?.boundRead);
+      return this.sendUnderDeadline<T>(sessionId, command, args, deadline, options?.timeoutMs, options);
     }
-    return this.dispatchDapRequest<T>(sessionId, command, args, options?.timeoutMs, options?.boundRead);
+    return this.dispatchDapRequest<T>(sessionId, command, args, options?.timeoutMs, options);
   }
 
   /**
@@ -789,7 +791,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     args: unknown,
     deadline: Deadline,
     requestedTimeoutMs: number | undefined,
-    read?: DapRequestOptions['boundRead']
+    request?: DapRequestOptions
   ): Promise<T> {
     if (!this.proxyProcess || !this.isInitialized) {
       throw new Error('Proxy not initialized');
@@ -801,7 +803,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           command,
           args,
           requestedTimeoutMs !== undefined ? Math.min(requestedTimeoutMs, remainingMs) : remainingMs,
-          read,
+          request,
           { abandoned, held }
         )
       );
@@ -827,7 +829,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     command: string,
     args: unknown,
     timeoutMs: number | undefined,
-    read?: DapRequestOptions['boundRead'],
+    request?: DapRequestOptions,
     within?: { abandoned: AbortSignal; held: () => boolean }
   ): Promise<T> {
     if (!this.proxyProcess || !this.isInitialized) {
@@ -855,7 +857,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     const send = () => {
       if (view && (movement(command) || ['restart', 'goto', 'disconnect', 'terminate'].includes(command) ||
           this.resumeCommands.includes(command))) {
-        stopOrder(view).dispatch(command, threadId, originAllStopped);
+        stopOrder(view).dispatch(command, threadId, originAllStopped, request?.stepOwner);
+      } else if (view && command === 'pause') {
+        stopOrder(view).interruptStep();
       }
       this.sendCommand(commandToSend);
     };
@@ -953,7 +957,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         reject,
         command,
         originAllStopped,
-        read,
+        read: request?.boundRead,
         threadId,
         sessionId,
         timer,
