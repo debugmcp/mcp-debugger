@@ -200,6 +200,8 @@ export class DapProxyWorker {
   // Exit-code synthesis bookkeeping (issue #247): a real DAP exited event
   // wins over synthesis, and parent+child terminated events synthesize once
   private exitedEventSeen: boolean = false;
+  private nativeForwarded = false;
+
   private exitSynthesisAttempted: boolean = false;
   /**
    * The detaching disconnect in flight (issue #1148): who sent it, and
@@ -262,7 +264,7 @@ export class DapProxyWorker {
   // debuggeeExitCodeFromOutput. Delve prints the status as a console line —
   // before terminated under noDebug, but in debug mode only in reply to
   // disconnect, which shutdown() sends AFTER terminated is forwarded, i.e.
-  // after the parent has stripped its exited listener. For a policy that
+  // after the parent may have answered a wait. For a policy that
   // declares exitStatusReportedOnDisconnect the terminated slot therefore
   // sends the disconnect itself when nothing has been observed; every sender
   // (that slot, the attach auto-detach, performShutdown) marks
@@ -1407,8 +1409,7 @@ export class DapProxyWorker {
         return this.enqueueTerminalSignal('exited', async () => {
           await this.waitForAdapterStdioDrain();
           await this.waitForChildEventFlush();
-          this.terminalDapEventForwarded = true;
-          this.sendDapEvent('exited', body);
+          this.forwardNativeExit();
         });
       },
       onTerminated: (body) => {
@@ -1424,12 +1425,12 @@ export class DapProxyWorker {
         return this.enqueueTerminalSignal('terminated', async () => {
           await this.waitForAdapterStdioDrain();
           await this.waitForChildEventFlush();
-          // Must complete before terminated is forwarded: whichever of
-          // exited/terminated reaches the SessionManager first strips the
-          // other's handler, and shutdown() below tears down the client
+          // An X decoded during any drain or fallback wait belongs ahead
+          // of T. Its own later queue slot will find it already forwarded.
           await this.maybeSynthesizeExitedEvent();
           await this.maybeSynthesizeExitedFromAdapterExit();
           await this.maybeSynthesizeExitedFromOutput();
+          this.forwardNativeExit();
           this.terminalDapEventForwarded = true;
           this.sendDapEvent('terminated', body);
           this.shutdownUnlessChildrenLive();
@@ -3294,7 +3295,7 @@ export class DapProxyWorker {
    * missing file (signal kill, user stop) is the normal no-exitCode path.
    */
   private async maybeSynthesizeExitedEvent(): Promise<void> {
-    if (this.exitedEventSeen || this.exitSynthesisAttempted) {
+    if (this.ending.nativeExit || this.exitedEventSeen || this.exitSynthesisAttempted) {
       return;
     }
     this.exitSynthesisAttempted = true;
@@ -3341,7 +3342,7 @@ export class DapProxyWorker {
    */
   private async maybeSynthesizeExitedFromAdapterExit(): Promise<void> {
     if (
-      this.exitedEventSeen ||
+      this.ending.nativeExit || this.exitedEventSeen ||
       this.adapterExitSynthesisAttempted ||
       !this.adapterExitCodeIsDebuggeeExitCode ||
       !this.adapterProcess
@@ -3381,12 +3382,21 @@ export class DapProxyWorker {
     }
   }
 
+  private forwardNativeExit(): void {
+    const native = this.ending.nativeExit;
+    if (!native || this.nativeForwarded) return;
+    this.nativeForwarded = true;
+    this.terminalDapEventForwarded = true;
+    this.sendDapEvent('exited', native.body);
+  }
+
   /**
    * The one place a synthesized 'exited' leaves the worker: latch
    * exitedEventSeen so no later synthesis path (js shim #247, adapter process
    * status #258, console line #753) emits a second one, then forward.
    */
   private emitSynthesizedExited(exitCode: number, source: ExitSource, why: string): void {
+    if (this.ending.nativeExit) return;
     this.exitedEventSeen = true;
     this.logger?.info?.(why);
     this.sendDapEvent('exited', { exitCode }, this.currentSessionId, undefined, source);
@@ -3419,8 +3429,7 @@ export class DapProxyWorker {
    * status S" and never sends exited. Under noDebug the line precedes
    * terminated and is already recorded. In debug mode Delve prints it only in
    * reply to disconnect, which shutdown() would send AFTER terminated is
-   * forwarded — too late, the parent strips its exited listener on
-   * terminated. So for a policy that also declares
+   * forwarded, too late for the first wait. So for a policy that also declares
    * exitStatusReportedOnDisconnect, when nothing has been observed, send the
    * disconnect from here first — closing the DAP mirror ahead of it exactly
    * as performShutdown does (#217), since client.disconnect() strips the
@@ -3434,7 +3443,7 @@ export class DapProxyWorker {
    */
   private async maybeSynthesizeExitedFromOutput(): Promise<void> {
     if (
-      this.exitedEventSeen ||
+      this.ending.nativeExit || this.exitedEventSeen ||
       this.outputExitSynthesisAttempted ||
       !this.adapterPolicy.debuggeeExitCodeFromOutput
     ) {

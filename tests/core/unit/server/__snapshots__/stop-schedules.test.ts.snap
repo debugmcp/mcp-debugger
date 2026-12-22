@@ -922,6 +922,7 @@ exports[`B6 M4 TODAY: stack overtakes terminal drain and synthetic exit 3`] = `
     "entry/1",
     "output",
     "exited",
+    "terminated",
   ],
   "sent": [
     "exited",

@@ -393,7 +393,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   startStatus?: import('./ending-latch.js').StartStatus;
   loss?: { note: string };
   private workerLoss?: { note: string };
-  private connectionLoss?: { sessionId: string; record: { note: string } };
+  private stopPromise?: Promise<void>;
+  private stopSettled = false;
   /** See getAdapterStderrTail (issue #897). Distinct from stderrBuffer, the worker's own stderr. */
   private adapterStderrTail: readonly string[] = [];
   /**
@@ -454,7 +455,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     this.handshakeRequests.length = 0;
     this.startStatus = 'not-sent';
     this.loss = this.workerLoss = undefined;
-    this.connectionLoss = undefined;
+    this.stopPromise = undefined;
+    this.stopSettled = false;
 
     this.sessionId = config.sessionId;
     // A js-debug release can need its full attach deadline before the worker
@@ -655,11 +657,22 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     });
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    // Publish before fanWorkerExit can synchronously re-enter stop().
+    let resolve!: (stop: Promise<void>) => void;
+    this.stopPromise = new Promise<void>(done => { resolve = done; });
+    resolve(this.stopWorker().finally(() => {
+      this.stopSettled = true;
+      this.childViews.clear();
+    }));
+    return this.stopPromise;
+  }
+
+  private async stopWorker(): Promise<void> {
     // The session tree (issue #1081): a child view still attached when the
     // worker goes down deliberately learns of it as an expected exit.
     this.fanWorkerExit(null, undefined, true);
-    this.childViews.clear();
     if (!this.proxyProcess) {
       // No proxy process, but still dispose adapter to release instance slot
       this.cleanup();
@@ -676,9 +689,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // (issue #122 follow-up; observed with js-debug in container e2e).
     await this.drainPendingDapRequests(this.stopDrainTimeoutMs);
 
-    // The proxy may have exited — or a concurrent stop() may have completed —
-    // while we drained; cleanup() nulls proxyProcess, so re-check before
-    // touching the process handle.
+    // Cleanup may have cleared the process handle during the drain.
     const process = this.proxyProcess;
     if (!process) {
       this.isStopped = true;
@@ -686,7 +697,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       return;
     }
 
-    // Mark as shutting down to stop processing new messages
+    // From here until settlement, accept only evidence and output.
     this.isStopped = true;
     const sessionIdSnapshot = this.sessionId;
 
@@ -1587,41 +1598,16 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   }
 
   private handleProxyMessage(rawMessage: unknown, rootId = this.sessionId): void {
-    // stop() drops ordinary traffic. Exit evidence still belongs to the
-    // original connection, even after its session listeners are gone.
-    if (this.connectionLoss && isValidProxyMessage(rawMessage)) {
-      const detail = rawMessage;
-      if (detail.type === 'status' && detail.status === 'adapter_exited' &&
-          detail.sessionId === this.connectionLoss.sessionId && detail.expected === false && (detail.code != null || detail.signal)) {
-        this.connectionLoss.record.note += '. Debug adapter exited ' + exitDetails(detail.code ?? null, detail.signal);
-        this.connectionLoss = undefined;
-      }
-    }
-    // Skip all message processing after stop() to prevent emitting events with no listeners
+    // Cleanup clears sessionId before the shutdown disconnect. Keep the
+    // original address and the normal dispatch path for evidence and output.
+    if (this.stopSettled) return;
     if (this.isStopped) {
-      // cleanup clears sessionId before the terminating disconnect. Match
-      // against this generation's original address, without emitting events.
-      if (isValidProxyMessage(rawMessage) && rawMessage.sessionId === rootId &&
-          rawMessage.ending?.exit?.afterWrite) {
-        this.receiveEnding?.(rawMessage.ending, false);
-      }
-      // One exception: the close/shutdown senders' pre-detach resume outcome
-      // (issue #763) arrives after stop() set the flag — it changes no state
-      // and emits nothing, so record it rather than lose the only trace of a
-      // refused resume on close_debug_session.
-      const late = rawMessage as { type?: string; status?: string } | undefined;
-      if (late?.type === 'status' && late.status === 'pre_detach_resume') {
-        this.recordPreDetachResume(rawMessage as Extract<ProxyStatusMessage, { status: 'pre_detach_resume' }>);
-        return;
-      }
-      // And the outcome of the close path's own detaching disconnect (issue
-      // #1148): it is what the close answer's `released` is read from.
-      if (late?.type === 'status' && late.status === 'detach_result') {
-        this.recordDetachResult(rawMessage as Extract<ProxyStatusMessage, { status: 'detach_result' }>);
-        return;
-      }
-      this.logger.debug(`[ProxyManager] Ignoring late message after stop (session ${this.sessionId})`);
-      return;
+      if (!isValidProxyMessage(rawMessage)) return;
+      const m = rawMessage;
+      if (!(m.type === 'dapEvent' && ['output', 'terminated', 'exited'].includes(m.event)) &&
+          !(m.type === 'status' && ['terminated', 'adapter_exited', 'dap_connection_closed',
+            'pre_detach_resume', 'detach_result'].includes(m.status)) &&
+          m.type !== 'error') return;
     }
     if ((rawMessage as { type?: string })?.type === IPC_HEARTBEAT) {
       const heartbeat = rawMessage as { counter?: number; timestamp?: number };
@@ -1684,7 +1670,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // The adapter's stderr tail travels with the worker's terminal status or
     // error report (issue #897). Recorded before anything is emitted: the
     // session layer stops this manager from inside the exit/error handlers,
-    // and no later message is processed.
+    // even when the worker is still draining output.
     if (message.type === 'status' || message.type === 'error') {
       const tail = (message as { stderrTail?: unknown }).stderrTail;
       if (Array.isArray(tail) && tail.length > 0) {
@@ -1696,12 +1682,16 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // normalized and before rejecting requests clears the pending bit.
     if (message.type === 'status' &&
         (message.status === 'adapter_exited' || message.status === 'dap_connection_closed')) {
-      const view = message.sessionId === this.sessionId ? this : this.childViews.get(message.sessionId);
+      const view = message.sessionId === rootId ? this : this.childViews.get(message.sessionId);
       const raw: RawExit = {
         kind: message.status === 'adapter_exited' ? 'adapter-exit' : 'connection-closed',
         code: message.code ?? null, signal: message.signal || undefined, expected: message.expected,
         interrupted: this.pendingDapRequests.size > 0
       };
+      if (view?.rawExit?.kind === 'connection-closed' && view.loss && raw.kind === 'adapter-exit' &&
+          raw.expected === false && (raw.code != null || raw.signal)) {
+        view.loss.note += '. Debug adapter exited ' + exitDetails(raw.code ?? null, raw.signal);
+      }
       if (view) view.rawExit = raw;
       if (view === this && raw.kind === 'adapter-exit') {
         for (const child of this.childViews.values()) child.rawExit = raw;
@@ -1713,8 +1703,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (message.type === 'status' &&
         (message.status === 'adapter_exited' || message.status === 'dap_connection_closed') &&
         message.expected === false) {
-      const wholeTree = message.status === 'adapter_exited' && message.sessionId === this.sessionId;
-      const view = message.sessionId === this.sessionId ? this : this.childViews.get(message.sessionId);
+      const wholeTree = message.status === 'adapter_exited' && message.sessionId === rootId;
+      const view = message.sessionId === rootId ? this : this.childViews.get(message.sessionId);
       const reason = { note: unexpectedExitReason(message.code ?? null, message.signal) };
       // A zero exit with an unanswered request is a lost connection. Keep
       // the code in the note, out of the state machine's clean-exit guard.
@@ -1723,12 +1713,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       }
       if (view && message.code !== 0) {
         view.loss ??= reason;
-        if (view === this && message.status === 'dap_connection_closed') {
-          this.connectionLoss = { sessionId: message.sessionId, record: view.loss };
-        }
       }
       if (wholeTree && message.code !== 0) {
-        for (const child of this.childViews.values()) child.loss ??= reason;
+        for (const child of this.childViews.values()) child.loss ??= { ...reason };
       }
       for (const [requestId, pending] of this.pendingDapRequests) {
         if (wholeTree || pending.sessionId === message.sessionId) {
@@ -1741,7 +1728,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
 
     if (message.type === 'dapEvent') {
-      const view = message.sessionId === this.sessionId ? this : this.childViews.get(message.sessionId);
+      const view = message.sessionId === rootId ? this : this.childViews.get(message.sessionId);
       if (view && message.event === 'stopped') {
         const order = stopOrder(view);
         if (!message.body || typeof message.body !== 'object') message.body = { reason: 'unknown' };
@@ -1756,7 +1743,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // id goes to its view, except responses handled by the shared request
     // map after the tag check above. An unknown event tag is rejected before the root's
     // event handlers; one whose view was detached is dropped quietly.
-    if (this.sessionId !== null && message.sessionId !== this.sessionId) {
+    if (rootId !== null && message.sessionId !== rootId) {
       if (message.type === 'dapResponse') {
         this.handleDapResponse(message as ProxyDapResponseMessage);
         return;
@@ -1782,6 +1769,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // Handle status messages
     if (message.type === 'status') {
       this.handleStatusMessage(message as ProxyStatusMessage);
+    }
+
+    if (this.isStopped) {
+      if (message.type === 'error' && this.listenerCount('error')) this.emit('error', new Error(message.message));
+      return;
     }
 
     // Use functional core if state is initialized
@@ -2136,7 +2128,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (loss) {
       if (ipcLoss) this.workerLoss = loss;
       this.loss ??= loss;
-      for (const child of this.childViews.values()) child.loss ??= loss;
+      for (const child of this.childViews.values()) child.loss ??= { ...loss };
     }
     this.activeLaunchBarrier?.onProxyExit(code, signal);
     this.clearActiveLaunchBarrier();
@@ -2203,12 +2195,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     this.currentThreadId = null;
     this.stderrBuffer = [];
     this.sessionId = null;
-    // exitEmitted is deliberately NOT reset here: see start(). The invariant
-    // the session side keeps: every stop() caller detaches its session
-    // handlers first (src/session, documented at operations-context.ts), and
-    // the process listeners setupEventHandlers tracked stay attached, so a
-    // worker exit delivered after stop() still runs handleProxyExit — which
-    // the latch makes a no-op for the `exit` it would otherwise re-emit.
+    // Keep exitEmitted through settlement. The process listeners can still
+    // receive the OS exit after a status already reported it.
   }
 
   private setActiveLaunchBarrier(barrier: AdapterLaunchBarrier, requestId: string): void {

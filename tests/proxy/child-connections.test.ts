@@ -1555,7 +1555,7 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
       expect(sent.filter((m) => m.type === 'dapEvent' && m.event === 'output' && m.sessionId !== 'child-1')).toEqual([]);
     });
 
-    it("holds the child's end behind its last lines: they leave first, then terminated, then the closed status", async () => {
+    it("holds the child's end behind its last lines: they leave first, then exited, terminated and the closed status", async () => {
       build({ rootSteps: () => true });
       await adoptChild();
       const cdp = await stepperOnItsSocket();
@@ -1579,7 +1579,7 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
       answerBarrier();
       await vi.waitFor(() => expect(connections.has('child-1')).toBe(false));
 
-      expect(childTraffic()).toEqual(['output', 'terminated', 'exited', 'dap_connection_closed']);
+      expect(childTraffic()).toEqual(['output', 'exited', 'terminated', 'dap_connection_closed']);
       expect(outputs()).toEqual(['last line\n']);
       expect(sent.find((m) => m.status === 'dap_connection_closed')).toMatchObject({ sessionId: 'child-1', expected: true });
       expect(cdp.disposed).toBe(true);

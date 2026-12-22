@@ -1,0 +1,1 @@
+Debugger sessions now retain exit codes and output received during shutdown. A native exit code takes precedence over a fallback still being collected. JavaScript child sessions flush pending logpoint lines before reporting their end.
