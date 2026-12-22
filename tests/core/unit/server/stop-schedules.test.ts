@@ -2254,7 +2254,7 @@ it.each(['clean', 'expected', 'ended'])('loss guard preserves %s ending', async 
   const row = await lossRow();
   if (mode === 'expected') {
     // E4a with status 17. Adapter detail is not a loss or a program code.
-    expect(row.endNote).toBe("The adapter exited with 17. The process's fate was not observed.");
+    expect(row.endNote).toBe("The debug adapter exited with 17. The program's own exit was not observed.");
     expect(row.exitCode).toBeUndefined();
   } else {
     expect(row.endNote).toBe(mode === 'ended' ? 'Already ended' : undefined);

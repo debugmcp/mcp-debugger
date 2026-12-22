@@ -14,6 +14,8 @@ export type Disappearance = {
   interrupted?: boolean;
 };
 
+// Decisive observations are exited, terminated, disappearance, a refused
+// start, or error (including a parent-side step, launch or attach failure).
 type Decisive = ExitReport | Disappearance
   | { kind: 'terminated'; detachMatched?: boolean }
   | { kind: 'error' | 'start-refused'; message: string };
@@ -49,8 +51,17 @@ export class EndingEvidence {
   first?: Decisive;
   context: Context = {};
   firstExit?: ExitReport;
+  startFailure?: string;
   readonly details: Observation[] = [];
   readonly acts: Act[] = [];
+
+  adapterExitNote(): string | undefined {
+    const first = this.first;
+    if (first?.kind !== 'adapter-exit' || !first.expected || this.firstExit || typeof first.code !== 'number') {
+      return undefined;
+    }
+    return `The debug adapter exited with ${first.code}. The program's own exit was not observed.`;
+  }
 
   recordAct(act: Act): void {
     this.acts.push(Object.freeze(bounded(act)));
@@ -58,6 +69,7 @@ export class EndingEvidence {
 
   observe(observation: Observation, context: Context = {}): void {
     const fact = Object.freeze(bounded(observation));
+    if (fact.kind === 'start-refused' || fact.kind === 'start-failed') this.startFailure ??= fact.message;
     if (fact.kind === 'exited') this.firstExit ??= fact;
     if (!this.first && fact.kind !== 'start-failed' && fact.kind !== 'motion-refused') {
       this.first = fact;
@@ -69,12 +81,13 @@ export class EndingEvidence {
   }
 }
 
-type Evidence = Omit<EndingEvidence, 'observe' | 'recordAct'>;
+type Evidence = Omit<EndingEvidence, 'observe' | 'recordAct' | 'adapterExitNote'>;
 
 // R2 rows 1–14. Only the decisive observation and its receipt context
 // participate. In particular a later exit cannot repair a loss.
 function phaseOf({ first, context }: Evidence) {
   if (!first) {
+    if (context.teardown === 'failed') return 'failed';
     if (context.teardown === 'complete') return 'ended';
     return context.moving ? 'unknown' : undefined;
   }
@@ -111,7 +124,6 @@ export function classifyEnding(evidence: Evidence) {
     : channel && !firstExit ? 'released'
     : phase === 'ended' && first?.kind === 'terminated' && !context.borrowed ? 'program-ended'
     : 'unknown';
-  const startFailure = details.find(d => d.kind === 'start-failed' || d.kind === 'start-refused');
   const diagnosticExit = phase === 'failed' ? firstExit?.code : undefined;
   const late = diagnosticExit === undefined ? undefined
     : first?.kind === 'ipc-loss' || first?.kind === 'worker-exit' ? 'received-after-loss'
@@ -122,8 +134,7 @@ export function classifyEnding(evidence: Evidence) {
     exitCode: exit?.code, source: firstExit?.source, afterWrite: firstExit?.afterWrite,
     processEnded: exit ? true : undefined,
     success: context.teardown === undefined ? undefined : context.teardown === 'complete',
-    startFailure: first?.kind === 'start-refused' ? first.message
-      : startFailure && 'message' in startFailure ? startFailure.message : undefined,
+    startFailure: evidence.startFailure,
     diagnosticExit, late,
     laterCodes: details.flatMap(d => d.kind === 'exited' && d.code !== firstExit?.code ? [d.code] : [])
   };

@@ -2182,7 +2182,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     const ending = new EndingEvidence();
     session.ending = ending;
     const context = { borrowed: borrowsProgram(session) };
-    const endingState = (result = classifyEnding(ending)) => result.phase === 'failed' ? SessionState.ERROR : SessionState.STOPPED;
+    const endingState = (result = classifyEnding(ending)) =>
+      result.phase === 'failed' ? SessionState.ERROR : result.phase === 'ended' ? SessionState.STOPPED : undefined;
     const handlers = new Map<string, (...args: any[]) => void>(); // eslint-disable-line @typescript-eslint/no-explicit-any -- Event handlers require flexible argument signatures to support various event types
 
     // Reset first-stop tracking for this launch — a session may be re-launched.
@@ -2871,6 +2872,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Named function for terminated event
     const handleTerminated = () => {
       ending.observe({ kind: 'terminated' }, context);
+      const state = endingState();
+      if (state === undefined) return;
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleTerminated: session=${sessionId} currentState=${session.state}`);
@@ -2889,7 +2892,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       if (isTerminalSessionState(session.state)) {
         this.stateShadow.note(session, { site: 'handleTerminated', event: 'terminated' });
       } else {
-        this._updateSessionState(session, endingState(), { site: 'handleTerminated', event: 'terminated' });
+        this._updateSessionState(session, state, { site: 'handleTerminated', event: 'terminated' });
       }
 
       // Clean up listeners since proxy is gone
@@ -2911,20 +2914,27 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Named function for exited event
     const handleExited = (exitCode?: number) => {
       ending.observe({ kind: 'exited', code: exitCode }, context);
+      const result = classifyEnding(ending);
+      const state = endingState(result);
+      if (state === undefined) return;
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleExited: session=${sessionId} currentState=${session.state} exitCode=${exitCode}`);
       this.logger.info(`[ProxyManager ${sessionId}] Exited event (exitCode=${exitCode})`);
-      const result = classifyEnding(ending);
-      if (result.exitCode !== undefined && session.state !== SessionState.ERROR) {
+      if (result.exitCode !== undefined) {
         session.exitCode = result.exitCode;
       }
       this.noteUnboundFunctionBreakpoints(session, outputBuffer);
       this.recordProgramEndExplanation(session, outputBuffer);
+      if (result.diagnosticExit !== undefined) {
+        const previous = session.programEndExplanation;
+        const diagnostic = `Exit code ${result.diagnosticExit} was reported after the failure.`;
+        session.programEndExplanation = { ...previous, note: [previous?.note, diagnostic].filter(Boolean).join(' ') };
+      }
       if (isTerminalSessionState(session.state)) {
         this.stateShadow.note(session, { site: 'handleExited', event: 'exited' });
       } else {
-        this._updateSessionState(session, endingState(result), { site: 'handleExited', event: 'exited' });
+        this._updateSessionState(session, state, { site: 'handleExited', event: 'exited' });
       }
 
       // Clean up listeners since proxy is gone
@@ -3179,6 +3189,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Named function for error event
     const handleError = (error: Error) => {
       ending.observe({ kind: 'error', message: error.message }, context);
+      const state = endingState();
+      if (state === undefined) return;
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] 'error' event handler called for session ${sessionId}`);
@@ -3194,7 +3206,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       if (isTerminalSessionState(session.state)) {
         this.stateShadow.note(session, { site: 'handleError', event: 'error' });
       } else {
-        this._updateSessionState(session, endingState(), { site: 'handleError', event: 'error' });
+        this._updateSessionState(session, state, { site: 'handleError', event: 'error' });
       }
       this.recordProxyFailure(session, error);
 
@@ -3224,6 +3236,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const stateBeforeExit = session.state;
       // Publish the cause before state listeners (including wait_for_stop) wake.
       const state = endingState();
+      if (state === undefined) return;
       const exitFacts = { exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
       if (isTerminalSessionState(stateBeforeExit)) {
         this.stateShadow.note(session, {
@@ -3234,8 +3247,9 @@ export abstract class SessionManagerCore extends EventEmitter {
       } else {
         if (state === SessionState.ERROR) {
           session.programEndExplanation = proxyManager.loss ?? { note: unexpectedExitReason(code, signal, expected === undefined) };
-        } else if (raw.kind === 'adapter-exit' && raw.expected && typeof raw.code === 'number') {
-          session.programEndExplanation = { note: `The adapter exited with ${raw.code}. The process's fate was not observed.` };
+        } else {
+          const note = ending.adapterExitNote();
+          if (note) session.programEndExplanation = { note };
         }
         this._updateSessionState(session, state, {
           site: 'handleExit',

@@ -523,9 +523,11 @@ export function describeProgramEnd(exitCode: number | undefined): string {
  * did pause, so it counts.
  */
 export function buildRunToCompletionSummary(
-  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation'> &
+  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation' | 'ending'> &
     Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
 ): RunToCompletionSummary {
+  const adapterNote = session.ending?.adapterExitNote();
+  if (adapterNote) return { summary: adapterNote, data: {} };
   const base = summarizeProgramEnd(session);
   // What the adapter read into the end (issue #877: the devices a Flutter launch found when
   // its deviceId matched none) joins the sentence and the data — under the policy's own

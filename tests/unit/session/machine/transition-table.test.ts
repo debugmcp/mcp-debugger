@@ -107,6 +107,7 @@ const FUTURE: Record<string, string> = {
 
 /** The rows kept for today's behaviour, and the stage that removes each. */
 const LEGACY: Record<string, string> = {
+  'start-failed-ended': 'endings',
   'stop-hidden': 'hidden-stop',
   'resume-unseen': 'hidden-stop',
 };
@@ -351,7 +352,9 @@ describe('the transition table', () => {
         'error', 'start-failed', 'release', 'close'] as const) {
         for (const phase of ['ended', 'failed'] as const) {
           expect(evaluateTransition(phase, event, phase).verdict).toBe('legal');
-          expect(evaluateTransition(phase, event, phase === 'ended' ? 'failed' : 'ended').verdict).toBe('no-row');
+          const legacy = phase === 'ended' && event === 'start-failed';
+          expect(evaluateTransition(phase, event, phase === 'ended' ? 'failed' : 'ended').verdict)
+            .toBe(legacy ? 'legacy' : 'no-row');
         }
       }
     });

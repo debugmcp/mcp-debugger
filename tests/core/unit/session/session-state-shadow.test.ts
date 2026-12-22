@@ -347,6 +347,24 @@ describe('the transition table shadow, through the session manager', () => {
       });
     }
 
+    it.each(['X', 'X T', 'T'])('step failure before %s keeps failed evidence', async sequence => {
+      const id = await failedByAStep();
+      const session = managed(sessionManager, id);
+      if (sequence.includes('X')) dependencies.mockProxyManager.emit('exited', 3);
+      if (sequence.includes('T')) dependencies.mockProxyManager.emit('terminated');
+      expect(session.state).toBe(SessionState.ERROR);
+      expect.soft(session.exitCode).toBeUndefined();
+      expect.soft(session.ending?.first?.kind).toBe('error');
+      if (sequence.includes('X')) {
+        expect(session.ending?.firstExit?.code).toBe(3);
+        const listed = sessionManager.getAllSessions().find(row => row.id === id);
+        expect(listed?.exitCode).toBeUndefined();
+        expect(listed?.programEnd?.note).toMatch(/exit code 3 was reported after the failure/i);
+        expect(session.programEndExplanation?.note).toMatch(/exit code 3 was reported after the failure/i);
+        expect((await sessionManager.waitForStop(id, 100)).data?.message).toMatch(/exit code 3 was reported after the failure/i);
+      }
+    });
+
     it.each(['exit', 'terminated'])('%s after a step failure records evidence and preserves failed', async event => {
       const id = await failedByAStep();
       const added = await delta(shadowOf(sessionManager), async () => {

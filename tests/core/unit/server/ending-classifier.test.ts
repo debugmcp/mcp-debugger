@@ -108,3 +108,7 @@ it('pins X even beyond 16 distinct details, bounds strings and retains conflicti
   expect(e.details[0]).toMatchObject({ message: expect.stringMatching(/^.{200}$/) });
   expect(classifyEnding(e)).toMatchObject({ ...exited, acts: e.acts });
 });
+
+fixture('failed teardown alone', undefined, { ...failed, success: false }, { teardown: 'failed' });
+fixture('first start failure by arrival', x, { ...exited, startFailure: 'z' }, pending,
+  [{ kind: 'start-failed', message: 'z' }, { kind: 'start-failed', message: 'a' }]);

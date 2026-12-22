@@ -6,6 +6,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { buildRunToCompletionSummary } from '../../../../../src/session/breakpoints/launch-warnings.js';
+import { EndingEvidence } from '../../../../../src/session/endings/evidence.js';
 import { OutputRingBuffer } from '../../../../../src/session/output-buffer.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
 
@@ -303,4 +304,12 @@ describe('buildRunToCompletionSummary', () => {
 it('avoids repeating without when an attach reports no exit code (#1288)', () => {
   const result = build({ breakpoints: new Map([['bp', { file: '/parent.js', line: 21, verified: true }]]), run: { attachMode: true } });
   expect(result.summary).toBe('The program ended without reporting an exit code; no breakpoint was hit. Verified but never hit: parent.js:21.');
+});
+
+it('adapter status alone never describes a program ending in the launch summary', () => {
+  const note = "The debug adapter exited with 0. The program's own exit was not observed.";
+  const ending = new EndingEvidence();
+  ending.observe({ kind: 'adapter-exit', expected: true, code: 0 });
+  const session = { breakpoints: new Map(), programEndExplanation: { note }, ending };
+  expect(build(session).summary).toBe(note);
 });

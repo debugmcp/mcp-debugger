@@ -13,6 +13,7 @@
  * is reported. A failure after the proxy exists tears it down
  * session-preservingly and reports the proxy-log pointers alongside the error.
  */
+import { EndingEvidence } from '../endings/evidence.js';
 import type { ManagedSession } from '../session-store.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { bindStop, type BoundStopReader } from '../inspection/bound-stop-reader.js';
@@ -200,6 +201,7 @@ export class AttachController {
     this.ctx.stateShadow.noteReplacement(session, 'attach.replace', replacing);
 
     // Update to INITIALIZING state and set lifecycle to ACTIVE
+    const previousEnding = session.ending;
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'attach', event: 'start' });
     session.run.attachMode = true;
     session.run.attachLocality = attachLocality;
@@ -579,6 +581,9 @@ export class AttachController {
         ? SessionState.STOPPED
         : isTerminalSessionState(session.state) ? session.state : SessionState.ERROR;
       if (state === SessionState.ERROR) {
+        // Preparation can fail before this run installs its proxy handlers.
+        if (!session.ending || session.ending === previousEnding) session.ending = new EndingEvidence();
+        session.ending.observe({ kind: 'error', message });
         this.ctx.updateState(session, SessionState.ERROR, { site: 'attach.failed', event: 'start-failed' });
       }
       // What the attach left in the target before it failed (issue #1261).
@@ -836,6 +841,9 @@ export class AttachController {
           const unconfirmed = ErrorMessages.detachUnconfirmed(release.reason);
           fate = { message: unconfirmed, warning: unconfirmed };
         }
+
+        const adapterNote = session.ending?.adapterExitNote();
+        if (adapterNote) fate.message += ` ${adapterNote}`;
 
         const resume = proxyManager.getPreDetachResume();
         if (resume) {

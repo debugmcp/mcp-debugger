@@ -1,3 +1,4 @@
+import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
 import { event, response } from '../../../test-utils/helpers/scripted-dap-adapter.js';
 import { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
@@ -141,7 +142,7 @@ it.each(['E4a root', 'E4b adopted child'])('%s never lists adapter status as pro
   }
 });
 
-it('E10 launch failure after readiness preserves exit', async () => {
+it.each([true, false])('E10 failure after readiness, observed exit=%s', async observed => {
   await s.open();
   const { logger } = s.manager as unknown as { logger: { info(message: string): void } };
   vi.spyOn(logger, 'info').mockImplementation(message => {
@@ -149,10 +150,11 @@ it('E10 launch failure after readiness preserves exit', async () => {
   });
   const held = s.dap.hold('configurationDone');
   const answer = s.call('start_debugging', { scriptPath: program, dapLaunchArgs: { stopOnEntry: false } });
-  s.dap.send(response(await held), event('exited', { exitCode: 0 }), event('terminated'));
+  s.dap.send(response(await held), ...(observed ? [event('exited', { exitCode: 0 })] : []), event('terminated'));
   const result = JSON.parse(await answer);
   expect(result.success).toBe(false);
   expect(JSON.stringify(result)).toContain('failure after readiness');
+  if (!observed) return expectFailedLaunch(result);
   expect.soft(result.state).toBe('stopped');
   expect(s.manager.getSession(s.id)?.ending?.details).toContainEqual({ kind: 'start-failed', message: 'failure after readiness' });
   expect(await rootRow()).toMatchObject({ state: 'stopped', exitCode: 0 });
@@ -186,4 +188,94 @@ it.each(['adapter', 'worker'])('retains raw %s zero and interrupted bit before n
   expect(s.manager.getSession(s.id)?.ending).toMatchObject({
     first: { kind: source + '-exit', code: 0 }, context: { interrupted: true }
   });
+});
+
+async function expectFailedLaunch(result: { success: boolean; state: string }) {
+  expect(result).toMatchObject({ success: false, state: 'error' });
+  expect(await s.call('wait_for_stop')).toMatch(/ended in an error state/i);
+  expect(await rootRow()).toMatchObject({ state: 'error', diagnostics: expect.any(Object) });
+}
+
+function adapterStatus(code: number) {
+  s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: true, code });
+}
+
+it.each(['refused', 'answered', 'unanswered', 'T then X refused', 'X then T refused'])(
+  'held launch: %s', async mode => {
+    await s.open();
+    const held = s.dap.hold('launch');
+    const answer = s.call('start_debugging', { scriptPath: program });
+    const request = await held;
+    const t = event('terminated'), x = event('exited', { exitCode: 3 });
+    const frames = mode.startsWith('X') ? [x, t] : mode.startsWith('T') ? [t, x] : [t];
+    const terminal = once(s.proxy, mode.startsWith('X') ? 'exited' : 'terminated');
+    s.dap.send(...frames);
+    await terminal;
+    if (mode !== 'unanswered') s.dap.send(response(request, {}, mode === 'answered' ? undefined : 'refused'));
+    const result = JSON.parse(await answer);
+    if (!mode.startsWith('X')) return expectFailedLaunch(result);
+    expect(result).toMatchObject({ success: false, state: 'stopped' });
+    expect(await rootRow()).toMatchObject({ state: 'stopped', exitCode: 3 });
+  });
+
+it('adapter status during configurationDone fails launch', async () => {
+  await s.open();
+  const held = s.dap.hold('configurationDone');
+  const answer = s.call('start_debugging', { scriptPath: program });
+  await held;
+  adapterStatus(7);
+  await expectFailedLaunch(JSON.parse(await answer));
+});
+
+it.each(['root', 'attach', 'detach 0', 'detach 1', 'step'])('adapter status during %s', async mode => {
+  await s.open();
+  const code = mode === 'step' ? 7 : mode === 'attach' ? 5 : mode === 'detach 1' ? 1 : 0;
+  if (mode === 'root' || mode === 'step') await s.launch();
+  else {
+    if (mode.startsWith('detach')) s.adapterProcess = new ChildProcess();
+    policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
+    vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+    expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
+  }
+  const note = `The debug adapter exited with ${code}. The program's own exit was not observed.`;
+  if (mode.startsWith('detach')) {
+    const held = s.dap.hold('disconnect');
+    const answer = s.call('detach_from_process');
+    await held;
+    s.adapterProcess!.emit('exit', code, null);
+    expect(JSON.parse(await answer).message).toContain(note);
+  } else if (mode === 'step') {
+    const held = s.dap.hold('next');
+    const answer = s.call('step_over');
+    await held;
+    adapterStatus(code);
+    expect(JSON.parse(await answer).message).toContain(note);
+  } else adapterStatus(code);
+  const wait = JSON.parse(await s.call('wait_for_stop'));
+  expect(wait.message).toBe(note);
+  expect((await rootRow()).endNote).toBe(note);
+  expect(wait.exitCode).toBeUndefined();
+});
+
+it('M7 restart pins the new generation exit', async () => {
+  await s.open();
+  await s.launch();
+  for (const code of [3, 5]) {
+    if (code === 5) expect(JSON.parse(await s.call('restart_debugging')).success).toBe(true);
+    const done = once(s.proxy, 'exited');
+    s.dap.send(event('exited', { exitCode: code }), event('terminated'));
+    await done;
+    expect((await rootRow()).exitCode).toBe(code);
+  }
+});
+
+it.each([false, true])('nonterminal evidence never publishes stopped, moving=%s', async moving => {
+  await s.open();
+  await s.launch();
+  const session = s.manager.getSession(s.id)!;
+  const record = session.ending!;
+  record.context = { moving };
+  vi.spyOn(record, 'observe').mockImplementationOnce(() => {});
+  s.proxy.emit('terminated');
+  expect(session.state).toBe('paused');
 });

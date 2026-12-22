@@ -146,6 +146,9 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { id: 'start-refused', event: 'start-refused', kind: 'request', from: ['starting'], to: 'created', note: 'an incompatible toolchain: back to created, also on a replacement attempt' },
   { id: 'start-failed', event: 'start-failed', kind: 'observation', from: LIVE, to: 'failed', note: 'a launch or attach failing, also after it projected running' },
   { id: 'start-failed-again', event: 'start-failed', kind: 'observation', from: ['failed'], to: 'same', note: 'a launch or attach fails after the session already failed: its catch writes ERROR over ERROR' },
+  // Until PR 2 latches start status at decode, only an observed program
+  // exit protects an ended launch against the handshake failure rewrite.
+  { id: 'start-failed-ended', event: 'start-failed', kind: 'observation', from: ['ended'], to: 'failed', legacy: 'endings' },
   { id: 'start-failed-evidence', event: 'start-failed', kind: 'observation', from: ['ended'], to: 'same' },
   { id: 'adapter-configured', event: 'adapter-configured', kind: 'observation', from: ['starting'], to: 'running', guard: 'entry-stop-off', note: 'the site writes nothing when stopOnEntry is set or the session is paused' },
   { id: 'adapter-configured-running', event: 'adapter-configured', kind: 'observation', from: ['running'], to: 'same' },
