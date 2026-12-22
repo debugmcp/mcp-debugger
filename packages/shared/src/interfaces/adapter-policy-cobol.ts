@@ -235,7 +235,9 @@ export const CobolAdapterPolicy = {
     validateCondition: (condition, checker, gate) =>
       validateLldbCondition(condition, checker, gate, {
         supportsNativeExpressions: true,
-        allowsExpressionsOverride: true
+        allowsExpressionsOverride: true,
+        // The shim trims a condition (ECMAScript) before CodeLLDB does (Rust).
+        shimTrimsCondition: true
       }),
     withholdFromWire: (bp, gate) => withholdCobolBreakpointFromWire(bp, gate),
     // The shim forwards every `evaluate` that is not COBOL data to CodeLLDB

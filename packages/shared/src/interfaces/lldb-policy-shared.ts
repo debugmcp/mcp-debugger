@@ -820,6 +820,8 @@ export function formatCppPrelaunchDeferredNote(
 export interface LldbPolicyGuardOptions {
   supportsNativeExpressions: boolean;
   allowsExpressionsOverride: boolean;
+  /** COBOL: the shim trims a condition with ECMAScript's `trim` before CodeLLDB trims it with Rust's (issue #1487). */
+  shimTrimsCondition?: boolean;
 }
 
 /**
@@ -852,7 +854,8 @@ export function validateLldbLogpoint(
   const defaultType = resolveCodeLldbExpressionMode(runConfig, options.allowsExpressionsOverride);
   const logDecision = evaluateCodeLldbLogpoint(logMessage, {
     defaultType,
-    supportsNativeExpressions: options.supportsNativeExpressions
+    supportsNativeExpressions: options.supportsNativeExpressions,
+    shimTrimsCondition: options.shimTrimsCondition
   });
   if (logDecision.status === 'refused') {
     return { status: 'refused', reason: logDecision.failure.reason };
@@ -861,7 +864,8 @@ export function validateLldbLogpoint(
     condition !== undefined
       ? evaluateCodeLldbCondition(condition, {
           defaultType,
-          supportsNativeExpressions: options.supportsNativeExpressions
+          supportsNativeExpressions: options.supportsNativeExpressions,
+          shimTrimsCondition: options.shimTrimsCondition
         })
       : ({ status: 'runs' } as const);
   if (condDecision.status === 'refused') {
@@ -903,7 +907,8 @@ export function validateLldbCondition(
   const defaultType = resolveCodeLldbExpressionMode(runConfig, options.allowsExpressionsOverride);
   const condDecision = evaluateCodeLldbCondition(condition, {
     defaultType,
-    supportsNativeExpressions: options.supportsNativeExpressions
+    supportsNativeExpressions: options.supportsNativeExpressions,
+    shimTrimsCondition: options.shimTrimsCondition
   });
   if (condDecision.status === 'refused') {
     return { status: 'refused', reason: condDecision.failure.reason };
@@ -940,7 +945,8 @@ export function withholdLldbBreakpointFromWire(
   if (bp.logMessage !== undefined) {
     const logDecision = evaluateCodeLldbLogpoint(bp.logMessage, {
       defaultType,
-      supportsNativeExpressions: options.supportsNativeExpressions
+      supportsNativeExpressions: options.supportsNativeExpressions,
+      shimTrimsCondition: options.shimTrimsCondition
     });
     if (logDecision.status === 'refused') {
       return formatLldbWithheldReason(logDecision.failure.reason);
@@ -949,7 +955,8 @@ export function withholdLldbBreakpointFromWire(
   if (bp.condition !== undefined) {
     const condDecision = evaluateCodeLldbCondition(bp.condition, {
       defaultType,
-      supportsNativeExpressions: options.supportsNativeExpressions
+      supportsNativeExpressions: options.supportsNativeExpressions,
+      shimTrimsCondition: options.shimTrimsCondition
     });
     if (condDecision.status === 'refused') {
       return formatLldbWithheldReason(condDecision.failure.reason);
@@ -1063,7 +1070,8 @@ export function withholdCobolBreakpointFromWire(
 ): string | undefined {
   const condition = withholdLldbBreakpointFromWire({ condition: bp.condition }, gate, {
     supportsNativeExpressions: true,
-    allowsExpressionsOverride: true
+    allowsExpressionsOverride: true,
+    shimTrimsCondition: true
   });
   if (condition !== undefined || bp.logMessage === undefined || gate.backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
     return condition;
@@ -1086,7 +1094,7 @@ export function validateCobolBreakpoint(
   checker: LogMessageChecker | undefined,
   gate: LogpointGateContext | undefined
 ): LogMessageVerdict | undefined {
-  const options = { supportsNativeExpressions: true, allowsExpressionsOverride: true };
+  const options = { supportsNativeExpressions: true, allowsExpressionsOverride: true, shimTrimsCondition: true };
   const conditionVerdict = condition !== undefined ? validateLldbCondition(condition, checker, gate, options) : undefined;
   if (conditionVerdict?.status === 'refused' || logMessage === undefined) {
     return conditionVerdict;

@@ -522,4 +522,29 @@ describe('set_breakpoint logMessage and condition gating', () => {
     expect(unknownBody.warning).toBe(codelldbVersionUncheckedNote(null));
     expect(validateTrapSpy).not.toHaveBeenCalled();
   });
+
+  it('a check that throws sends the breakpoint unchecked and says so, never fails set_breakpoint (issue #1487 follow-up)', async () => {
+    stubCodeLldbFactoryVersion('1.12.3');
+    mockSessionManager.getSessionPolicy.mockReturnValue({
+      name: 'cpp',
+      logpoints: {
+        supported: true,
+        validate: () => {
+          throw new RangeError('logpoint guard bug');
+        },
+        validateCondition: () => {
+          throw new RangeError('condition guard bug');
+        }
+      }
+    });
+    const logpoint = JSON.parse((await callSetBreakpoint({ logMessage: 'r={result.4294967296}' })).content[0].text);
+    expect(logpoint.success).toBe(true);
+    expect(logpoint.warning).toContain('Not checked (the check failed: logpoint guard bug); sent as written.');
+    const conditioned = JSON.parse(
+      (await callSetBreakpoint({ logMessage: undefined, condition: 'result.4294967296 == 1' })).content[0].text
+    );
+    expect(conditioned.success).toBe(true);
+    expect(JSON.stringify(conditioned)).toContain('Not checked (the check failed: condition guard bug); sent as written.');
+    expect(mockSessionManager.setBreakpoint).toHaveBeenCalledTimes(2);
+  });
 });

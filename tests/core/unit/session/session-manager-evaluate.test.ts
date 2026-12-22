@@ -445,4 +445,20 @@ describe('SessionManager.evaluateExpression default-frame resolution', () => {
     expect(next).toMatchObject({ success: true, result: '7' });
     expect(sessionManager.getSession(session.id)!.state).toBe(SessionState.PAUSED);
   });
+
+  it('says when the funnel sent the expression unchecked because its guard failed (issue #1487 follow-up)', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createRunningSession(sessionManager, dependencies);
+    dependencies.mockProxyManager.setDapRequestHandler(async (command: string) => {
+      if (command === 'stackTrace') {
+        return { body: { stackFrames: [{ id: 99, name: 'top', line: 1, column: 1 }] } };
+      }
+      if (command === 'evaluate') {
+        return { body: { result: '7', variablesReference: 0, __mcpDebuggerUnchecked: 'Not checked (the check failed: boom); sent as written.' } };
+      }
+      return { success: true };
+    });
+    const result = await sessionManager.evaluateExpression(session.id, 'x');
+    expect(result).toMatchObject({ success: true, result: '7', unchecked: 'Not checked (the check failed: boom); sent as written.' });
+  });
 });

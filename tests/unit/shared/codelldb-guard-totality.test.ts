@@ -98,6 +98,13 @@ function hasOverflowingDigitRun(text: string): boolean {
   return false;
 }
 
+/**
+ * Every reason quotes at most 120 units of user text per quotation (JSON
+ * escaping can grow them to 6x), whatever the input's size: on main a 1 MB
+ * field gave a 2-3 MB reason.
+ */
+const REASON_BOUND = 6000;
+
 /** Per call. Linear work on the longest input (≈260 KB) takes well under 100 ms on the host; the bound leaves CI room. */
 const CALL_BOUND_MS = 1500;
 
@@ -162,6 +169,7 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
             expect(['runs', 'deferred', 'refused']).toContain(decision.status);
             if (decision.status !== 'runs') {
               expect(decision.failure.reason).toMatch(/CodeLLDB 1\.12\.3/);
+              expect(decision.failure.reason.length, label(message)).toBeLessThan(REASON_BOUND);
             }
           }
         }
@@ -171,6 +179,7 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
         expect(['runs', 'deferred', 'refused']).toContain(decision.status);
         if (decision.status !== 'runs') {
           expect(hasOverflowingDigitRun(text), label(text)).toBe(true);
+          expect(decision.failure.reason.length, label(text)).toBeLessThan(REASON_BOUND);
         }
       }
     }
@@ -196,6 +205,7 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
         );
         if (withheld !== undefined) {
           expect(withheld).toMatch(/^Withheld \(not sent to CodeLLDB 1\.12\.3\): /);
+          expect(withheld.length, label(text)).toBeLessThan(REASON_BOUND);
         }
       }
     }

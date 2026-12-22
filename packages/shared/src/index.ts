@@ -402,6 +402,20 @@ export {
   type CodeLldbLogpointFailure
 } from './utils/codelldb-logpoint.js';
 export {
+  isRustAlphabetic,
+  isRustWhitespace,
+  isEcmaScriptTrimmed,
+  trimRust,
+  trimEcmaScript
+} from './utils/engine-text.js';
+export { CODELLDB_UNICODE_VERSION } from './utils/codelldb-unicode-16.js';
+export {
+  ENGINE_GUARD_UNCHECKED_FIELD,
+  guardFailureNote,
+  runGuard,
+  type GuardOutcome
+} from './utils/guard-failure.js';
+export {
   splitCobolLogMessage,
   cobolLogMessageFields,
   type CobolLogMessagePart

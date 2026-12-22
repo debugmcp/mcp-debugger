@@ -32,6 +32,7 @@ import {
   PythonAdapterPolicy,
   RustAdapterPolicy,
   encodeDapMessage,
+  ENGINE_GUARD_UNCHECKED_FIELD,
   formatLldbWithheldReason,
   isRefusedExpressionMessage,
   isWithheldBreakpointMessage,
@@ -423,7 +424,7 @@ describe('EngineWireFunnel — real TCP wire proof on MinimalDapClient', () => {
 
     await client.connect();
 
-    // 1. `launch` observation sets the funnel's observedRunConfig (`{}` -> default `simple`).
+    // 1. `launch` goes out as is; with no run config from the gate the mode is the default `simple`.
     await client.sendRequest('launch', { program: '/bin/hello_world', stopOnEntry: false });
     expect(wireRequests.map((r) => r.command)).toEqual(['launch']);
 
@@ -1020,8 +1021,11 @@ describe('EngineWireFunnel — 5-route DAP-write boundary spy (launch, attach, l
         dapCommand: 'evaluate',
         dapArgs: { expression: 'result.4294967296', frameId: 1000, context: 'variables' }
       });
-      const answer = run.messages.find((m) => m.type === 'dapResponse' && m.requestId === requestId) as { success?: boolean } | undefined;
+      const answer = run.messages.find((m) => m.type === 'dapResponse' && m.requestId === requestId) as
+        | { success?: boolean; body?: Record<string, unknown> }
+        | undefined;
       expect(answer?.success, requestId).toBe(true);
+      expect(answer?.body?.[ENGINE_GUARD_UNCHECKED_FIELD], requestId).toMatch(/^Not checked \(the check failed: expression guard bug\)/);
     }
     expect(rawCalls.filter((c) => c.command === 'evaluate')).toHaveLength(2);
   });
@@ -1053,15 +1057,27 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
     const written: Array<{ command: string; args: unknown }> = [];
     const rawSend = async (command: string, args: unknown) => {
       written.push({ command, args });
-      return { type: 'response', seq: 1, request_seq: 1, success: true, command, body: {} } as DebugProtocol.Response;
+      const entries = (args as { breakpoints?: unknown[] } | undefined)?.breakpoints;
+      const body = Array.isArray(entries)
+        ? { breakpoints: entries.map((_, i) => ({ id: 100 + i, verified: true, ...(i === 1 ? { message: 'engine note' } : {}) })) }
+        : { result: '1' };
+      return { type: 'response', seq: 1, request_seq: 1, success: true, command, body } as DebugProtocol.Response;
     };
+    const notChecked = /^Not checked \(the check failed: (?:expression|breakpoint) guard bug\); sent as written\.$/;
     const evaluateArgs = { expression: 'result.4294967296', frameId: 1000, context: 'variables' };
-    await expect(funnel.send('evaluate', evaluateArgs, rawSend)).resolves.toMatchObject({ success: true });
+    const evaluated = await funnel.send('evaluate', evaluateArgs, rawSend);
+    expect(evaluated).toMatchObject({ success: true, body: { result: '1' } });
+    expect((evaluated.body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toMatch(notChecked);
     await expect(funnel.send('dataBreakpointInfo', { name: 'x' }, rawSend)).resolves.toMatchObject({ success: true });
     const bpArgs = { source: { path: '/app/a.cpp' }, breakpoints: [{ line: 3, logMessage: 'r={result:?}' }, { line: 4 }] };
-    await expect(funnel.send('setBreakpoints', bpArgs, rawSend)).resolves.toMatchObject({ success: true });
+    const set = (await funnel.send('setBreakpoints', bpArgs, rawSend)) as DebugProtocol.SetBreakpointsResponse;
+    expect(set.success).toBe(true);
+    // Each entry sent unchecked says so, after any message of the engine's own.
+    expect(set.body.breakpoints[0]?.message).toMatch(notChecked);
+    expect(set.body.breakpoints[1]?.message).toMatch(/^engine note Not checked \(the check failed/);
     const fnArgs = { breakpoints: [{ name: 'f', condition: 'x.4294967296 == 1' }] };
-    await expect(funnel.send('setFunctionBreakpoints', fnArgs, rawSend)).resolves.toMatchObject({ success: true });
+    const fnSet = (await funnel.send('setFunctionBreakpoints', fnArgs, rawSend)) as DebugProtocol.SetFunctionBreakpointsResponse;
+    expect(fnSet.body.breakpoints[0]?.message).toMatch(notChecked);
     expect(written).toEqual([
       { command: 'evaluate', args: evaluateArgs },
       { command: 'dataBreakpointInfo', args: { name: 'x' } },
@@ -1070,6 +1086,22 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
     ]);
     expect(logged).toHaveLength(1);
     expect(logged[0]).toMatch(/^\[EngineWireFunnel\] the evaluate guard threw \(RangeError: expression guard bug\); sent as written$/);
+  });
+
+  it('a gate that throws is read inside the guard and fails open the same way', async () => {
+    const funnel = new EngineWireFunnel(CppAdapterPolicy, () => {
+      throw new TypeError('gate bug');
+    }, { logGuardFailure: () => undefined });
+    const written: string[] = [];
+    const rawSend = async (command: string, args: unknown) => {
+      written.push(command);
+      const entries = (args as { breakpoints?: unknown[] } | undefined)?.breakpoints ?? [];
+      return { type: 'response', seq: 1, request_seq: 1, success: true, command, body: { breakpoints: entries.map(() => ({ verified: true })) } } as DebugProtocol.Response;
+    };
+    const set = (await funnel.send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1, condition: 'x.4294967296 == 1' }] }, rawSend)) as DebugProtocol.SetBreakpointsResponse;
+    expect(set.body.breakpoints[0]?.message).toMatch(/^Not checked \(the check failed: gate bug\)/);
+    await expect(funnel.send('evaluate', { expression: 'x.4294967296' }, rawSend)).resolves.toMatchObject({ success: true });
+    expect(written).toEqual(['setBreakpoints', 'evaluate']);
   });
 
   it('keeps the worker answering: the evaluate is written and answered, and the next request works', async () => {
@@ -1175,8 +1207,8 @@ describe('EngineWireFunnel — evaluate on the real TCP wire (issue #1487)', () 
       'result.4294967296'
     ]);
 
-    // An `_adapterSettings` request on the wire switches the console mode the funnel reads.
-    await client.sendRequest('_adapterSettings', { consoleMode: 'evaluate' });
+    // The run's `_adapterSettings.consoleMode` decides how a repl line is dispatched.
+    runConfig = { _adapterSettings: { consoleMode: 'evaluate' } };
     await expect(client.sendRequest('evaluate', { expression: 'result.4294967296', context: 'repl' })).rejects.toThrow(
       /^Refused \(not sent to CodeLLDB 1\.12\.3\)/
     );

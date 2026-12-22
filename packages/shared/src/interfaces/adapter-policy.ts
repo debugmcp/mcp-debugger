@@ -664,7 +664,10 @@ export interface AdapterPolicy {
    * support (issue #235). `logpoints.supported` gates set_breakpoint synchronously
    * before live capabilities exist; `undefined` means unknown — the request
    * is accepted with a warning and re-checked against the adapter's real
-   * capabilities at launch.
+   * capabilities at launch. It also carries the pinned engine's expression
+   * guard for `evaluate`/`dataBreakpointInfo` (`withholdExpressionFromWire`,
+   * issue #1487), and the gate it reads (`LogpointGateContext`, set through
+   * `setBreakpointGate`) serves that guard too.
    */
   logpoints?: LogpointPolicy;
 

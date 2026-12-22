@@ -25,6 +25,8 @@
  */
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
+// The shim's trim of a condition, spelled out once and shared with the COBOL policy's model of it (issue #1487).
+import { trimEcmaScript } from '@debugmcp/shared';
 import { normalisePath } from './manifest-registry.js';
 
 export const FUNCTION_BP_ID_BASE = 1_000_000;
@@ -133,7 +135,7 @@ export class BreakpointTable {
     const wanted = new Map<number, string[]>();
     const want = (line: number, condition: string | undefined): void => {
       const list = wanted.get(line) ?? [];
-      list.push((condition ?? '').trim());
+      list.push(trimEcmaScript(condition ?? ''));
       wanted.set(line, list);
     };
     file.user.forEach((bp, i) => {
@@ -215,7 +217,7 @@ export class BreakpointTable {
       for (const index of entry.userIndices) {
         clientView[index] = { ...answer };
         const notes: string[] = [];
-        if (entry.conditionDropped && (file.user[index].condition ?? '').trim().length > 0) {
+        if (entry.conditionDropped && trimEcmaScript(file.user[index].condition ?? '').length > 0) {
           notes.push(`condition not applied: line ${entry.line} is shared by breakpoints with different conditions`);
         }
         if (entry.hitConditionDropped && file.user[index].hitCondition) {
@@ -266,8 +268,8 @@ export class BreakpointTable {
 
   addFunctionBreakpoint(name: string, sourcePath: string, line: number, description: string, condition?: string): FunctionBreakpointRecord {
     const record: FunctionBreakpointRecord = { id: this.nextFunctionId++, name, path: canonicalPath(sourcePath), line, description };
-    if (condition !== undefined && condition.trim().length > 0) {
-      record.condition = condition.trim();
+    if (condition !== undefined && trimEcmaScript(condition).length > 0) {
+      record.condition = trimEcmaScript(condition);
     }
     this.functions.set(record.id, record);
     this.fileFor(sourcePath);

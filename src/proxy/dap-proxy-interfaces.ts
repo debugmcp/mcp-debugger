@@ -298,7 +298,7 @@ export interface IDapClient {
    * it answers undefined for an adapter with no proxy stepper.
    */
   stepsThroughSkippedCode?(): boolean | undefined;
-  /** Supply the run's engine version and configuration gate to the breakpoint wire funnel (issue #1358). */
+  /** Supply the run's engine version and configuration gate to the engine-wire funnel (breakpoints #1358, expressions #1487). */
   setBreakpointGate?(getGate: () => LogpointGateContext): void;
 }
 

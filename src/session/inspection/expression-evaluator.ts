@@ -12,6 +12,7 @@ import { debuggerOffWhy } from '../debugger-off.js';
 import { hasPausingBreakpoint } from '../launch/launch-arming.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import {
+  ENGINE_GUARD_UNCHECKED_FIELD,
   buildRedactionNotice,
   isRefusedExpressionMessage,
   isSensitiveName,
@@ -61,6 +62,11 @@ export interface EvaluateResult {
    * frameId: the caller chose the frame.
    */
   noProgramFrame?: true;
+  /**
+   * Set when the engine-wire funnel's guard failed instead of deciding: the
+   * expression was sent unchecked (issue #1487 follow-up), and this says so.
+   */
+  unchecked?: string;
 }
 
 /** The disclosure fields every return of a default-anchored evaluation carries. */
@@ -255,6 +261,10 @@ export class ExpressionEvaluator {
           presentationHint: body.presentationHint,
           ...anchorFields
         };
+        const unchecked = (body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD];
+        if (typeof unchecked === 'string') {
+          result.unchecked = unchecked;
+        }
 
         // Redaction hook (issue #237), placed above the logs below so they
         // only ever see masked values. The expression's final dot-segment

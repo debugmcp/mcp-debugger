@@ -211,7 +211,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
   /**
    * Supply the run's engine-version and configuration gate to the wire funnel
-   * (`EngineWireFunnel`, issue #1358).
+   * (`EngineWireFunnel`; breakpoints #1358, expressions #1487).
    */
   setBreakpointGate(getGate: () => LogpointGateContext): void {
     this.wireFunnel.setGate(getGate);

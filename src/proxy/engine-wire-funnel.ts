@@ -24,9 +24,20 @@
  * proves the engine's expression preparer aborts on the request, nothing is
  * written and the request fails with a `DapResponseError` carrying the reason:
  * the caller sees a failed response, and the session is left as it was.
+ *
+ * A guard that throws decides nothing (`runGuard`, the one fail-open rule it
+ * shares with `set_breakpoint`'s early check): the entry or request is sent as
+ * written, its answer carries the "Not checked" note, and the failure is logged
+ * once per funnel (issue #1487 follow-up).
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import type { AdapterPolicy, EngineExpressionRequest, LogpointGateContext } from '@debugmcp/shared';
+import {
+  ENGINE_GUARD_UNCHECKED_FIELD,
+  runGuard,
+  type AdapterPolicy,
+  type EngineExpressionRequest,
+  type LogpointGateContext
+} from '@debugmcp/shared';
 import type { IDapClient } from './dap-proxy-interfaces.js';
 import { DapResponseError } from './dap-response-error.js';
 import { createLogger } from '../utils/logger.js';
@@ -48,9 +59,6 @@ export interface WireFunnelAwareClient {
 export class EngineWireFunnel {
   private policy: EngineWirePolicy | undefined;
   private getGate: () => LogpointGateContext;
-  private observedRunConfig: Readonly<Record<string, unknown>> | undefined;
-  /** `_adapterSettings` requests answered on this connection, on top of the start request's (issue #1487). */
-  private observedAdapterSettings: Readonly<Record<string, unknown>> | undefined;
   private readonly armedFiles = new Set<string>();
   private armedFunctions = false;
   private syntheticSeq = -1;
@@ -68,23 +76,24 @@ export class EngineWireFunnel {
   }
 
   /**
-   * Run a policy's decision. A guard that throws decides nothing: the entry or
-   * request is sent as written (fail open), the failure is logged once per
-   * funnel, and the caller's request neither fails nor takes the worker down
-   * (issue #1487 follow-up). The guard exists to keep the engine up; an error
-   * of its own must not do what the engine's abort would.
+   * Run a policy's decision, the gate's read included. A guard that throws
+   * decides nothing: `{ unchecked }` carries the note for the answer, and the
+   * failure is logged once per funnel (issue #1487 follow-up). The guard exists
+   * to keep the engine up; an error of its own must not do what the engine's
+   * abort would.
    */
-  private decide(what: string, decision: () => string | undefined): string | undefined {
-    try {
-      return decision();
-    } catch (error) {
-      if (!this.guardFailureLogged) {
-        this.guardFailureLogged = true;
-        const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-        this.logGuardFailure(`[EngineWireFunnel] the ${what} guard threw (${detail.slice(0, 200)}); sent as written`);
-      }
-      return undefined;
+  private decide(what: string, decision: () => string | undefined): { reason?: string; unchecked?: string } {
+    const outcome = runGuard(decision);
+    if (outcome.ok) {
+      return outcome.value === undefined ? {} : { reason: outcome.value };
     }
+    if (!this.guardFailureLogged) {
+      this.guardFailureLogged = true;
+      const error = outcome.error;
+      const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      this.logGuardFailure(`[EngineWireFunnel] the ${what} guard threw (${detail.slice(0, 200)}); sent as written`);
+    }
+    return { unchecked: outcome.note };
   }
 
   setPolicy(policy: EngineWirePolicy | undefined): void {
@@ -95,35 +104,19 @@ export class EngineWireFunnel {
     this.getGate = getGate;
   }
 
-  observeStartConfig(args: unknown, command?: 'launch' | 'attach'): void {
-    if (args !== null && typeof args === 'object') {
-      // The wire command says launch or attach whatever the arguments carry
-      // (CodeLLDB reads `noDebug` only on a launch, issue #1487).
-      this.observedRunConfig = { ...(args as Record<string, unknown>), ...(command ? { request: command } : {}) };
-    }
-  }
-
   currentGateSnapshot(): LogpointGateContext {
     return this.currentGate();
   }
 
   private currentGate(): LogpointGateContext {
     const gate = this.getGate();
-    const runConfig = gate.runConfig ?? this.observedRunConfig;
-    if (this.observedAdapterSettings === undefined) {
-      return { backendVersion: gate.backendVersion, runConfig };
-    }
-    const started = runConfig?._adapterSettings;
-    return {
-      backendVersion: gate.backendVersion,
-      runConfig: {
-        ...(runConfig ?? {}),
-        _adapterSettings: {
-          ...(started !== null && typeof started === 'object' ? (started as Record<string, unknown>) : {}),
-          ...this.observedAdapterSettings
-        }
-      }
-    };
+    return { backendVersion: gate.backendVersion, runConfig: gate.runConfig };
+  }
+
+  /** The gate read once per request, on first use, inside the guard's `decide` (so a gate that throws fails open too). */
+  private lazyGate(): () => LogpointGateContext {
+    let gate: LogpointGateContext | undefined;
+    return () => (gate ??= this.currentGate());
   }
 
   async send<T extends DebugProtocol.Response = DebugProtocol.Response>(
@@ -131,15 +124,19 @@ export class EngineWireFunnel {
     args: unknown,
     rawSend: (filteredCommand: string, filteredArgs: unknown) => Promise<T>
   ): Promise<T> {
-    if (command === 'launch' || command === 'attach') {
-      this.observeStartConfig(args, command);
-      return rawSend(command, args);
-    }
-
     if (command === 'evaluate' || command === 'dataBreakpointInfo') {
       const refuse = this.policy?.logpoints?.withholdExpressionFromWire;
       if (refuse && args !== null && typeof args === 'object') {
-        const reason = this.decide(command, () => refuse({ command, args } as EngineExpressionRequest, this.currentGate()));
+        const { reason, unchecked } = this.decide(command, () =>
+          refuse({ command, args } as EngineExpressionRequest, this.currentGate())
+        );
+        if (unchecked !== undefined) {
+          const response = await rawSend(command, args);
+          return {
+            ...response,
+            body: { ...((response.body as Record<string, unknown> | undefined) ?? {}), [ENGINE_GUARD_UNCHECKED_FIELD]: unchecked }
+          } as T;
+        }
         if (reason !== undefined) {
           throw new DapResponseError({
             type: 'response',
@@ -152,14 +149,6 @@ export class EngineWireFunnel {
         }
       }
       return rawSend(command, args);
-    }
-
-    if (command === '_adapterSettings') {
-      const response = await rawSend(command, args);
-      if (args !== null && typeof args === 'object') {
-        this.observedAdapterSettings = { ...(this.observedAdapterSettings ?? {}), ...(args as Record<string, unknown>) };
-      }
-      return response;
     }
 
     if (command !== 'setBreakpoints' && command !== 'setFunctionBreakpoints') {
@@ -197,14 +186,16 @@ export class EngineWireFunnel {
     }
 
     const fileKey = String(bpArgs.source?.path ?? bpArgs.source?.sourceReference ?? '');
-    const gate = this.currentGate();
+    const gate = this.lazyGate();
     const reasons: Array<string | undefined> = [];
+    const unchecked: Array<string | undefined> = [];
     const allowed: DebugProtocol.SourceBreakpoint[] = [];
     let withheldCount = 0;
 
     for (const bp of requested) {
-      const reason = this.decide('setBreakpoints', () => withhold(bp, gate));
+      const { reason, unchecked: note } = this.decide('setBreakpoints', () => withhold(bp, gate()));
       reasons.push(reason);
+      unchecked.push(note);
       if (reason !== undefined) {
         withheldCount++;
       } else {
@@ -218,7 +209,7 @@ export class EngineWireFunnel {
       } else {
         this.armedFiles.delete(fileKey);
       }
-      return rawSend('setBreakpoints', bpArgs);
+      return stampUnchecked(await rawSend('setBreakpoints', bpArgs), unchecked);
     }
 
     let baseResp: DebugProtocol.Response | undefined;
@@ -250,13 +241,13 @@ export class EngineWireFunnel {
     }
 
     if (baseResp) {
-      return {
+      return stampUnchecked({
         ...baseResp,
         body: {
           ...((baseResp.body as Record<string, unknown> | undefined) ?? {}),
           breakpoints: merged
         }
-      } as T;
+      } as T, unchecked);
     }
 
     return {
@@ -279,14 +270,18 @@ export class EngineWireFunnel {
       return rawSend('setFunctionBreakpoints', fnArgs);
     }
 
-    const gate = this.currentGate();
+    const gate = this.lazyGate();
     const reasons: Array<string | undefined> = [];
+    const unchecked: Array<string | undefined> = [];
     const allowed: DebugProtocol.FunctionBreakpoint[] = [];
     let withheldCount = 0;
 
     for (const bp of requested) {
-      const reason = this.decide('setFunctionBreakpoints', () => withhold({ condition: bp.condition }, gate));
+      const { reason, unchecked: note } = this.decide('setFunctionBreakpoints', () =>
+        withhold({ condition: bp.condition }, gate())
+      );
       reasons.push(reason);
+      unchecked.push(note);
       if (reason !== undefined) {
         withheldCount++;
       } else {
@@ -296,7 +291,7 @@ export class EngineWireFunnel {
 
     if (withheldCount === 0) {
       this.armedFunctions = requested.length > 0;
-      return rawSend('setFunctionBreakpoints', fnArgs);
+      return stampUnchecked(await rawSend('setFunctionBreakpoints', fnArgs), unchecked);
     }
 
     let baseResp: DebugProtocol.Response | undefined;
@@ -324,13 +319,13 @@ export class EngineWireFunnel {
     }
 
     if (baseResp) {
-      return {
+      return stampUnchecked({
         ...baseResp,
         body: {
           ...((baseResp.body as Record<string, unknown> | undefined) ?? {}),
           breakpoints: merged
         }
-      } as T;
+      } as T, unchecked);
     }
 
     return {
@@ -342,6 +337,23 @@ export class EngineWireFunnel {
       body: { breakpoints: merged }
     } as unknown as T;
   }
+}
+
+/**
+ * Put each "Not checked" note on the breakpoint answered at its index, after
+ * any message of the engine's own, so `set_breakpoint` and `list_breakpoints`
+ * say the entry was sent unchecked (issue #1487 follow-up).
+ */
+function stampUnchecked<T extends DebugProtocol.Response>(response: T, notes: ReadonlyArray<string | undefined>): T {
+  if (!notes.some((note) => note !== undefined)) {
+    return response;
+  }
+  const body = (response.body ?? {}) as { breakpoints?: DebugProtocol.Breakpoint[] };
+  const breakpoints = (body.breakpoints ?? []).map((bp, index) => {
+    const note = notes[index];
+    return note === undefined ? bp : { ...bp, message: bp.message ? `${bp.message} ${note}` : note };
+  });
+  return { ...response, body: { ...body, breakpoints } } as T;
 }
 
 const WRAPPED_CLIENTS = new WeakMap<IDapClient, EngineWireFunnel>();

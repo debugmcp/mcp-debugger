@@ -67,6 +67,8 @@
  *   SOFTWARE.
  */
 
+import { firstCodePoint, isRustAlphabetic, trimEcmaScript, trimRust } from './engine-text.js';
+
 /** Pinned CodeLLDB release this port models; drift-tested against vendor-manifest.json. */
 export const CODELLDB_LOGPOINT_PORT_VERSION = '1.12.3';
 
@@ -127,6 +129,11 @@ export interface CodeLldbCheckOptions {
    * `"Expression evaluation in Rust not supported"`). Defaults to `true`.
    */
   supportsNativeExpressions?: boolean;
+  /**
+   * The COBOL shim trims a breakpoint `condition` with ECMAScript's `trim`
+   * before CodeLLDB trims it with Rust's (issue #1487 follow-up).
+   */
+  shimTrimsCondition?: boolean;
 }
 
 export type CodeLldbLogpointFailure =
@@ -231,7 +238,8 @@ function normalizeCheckOptions(
  * never invoke the evaluation closure and therefore never abort CodeLLDB.
  */
 export function extractCodeLldbLogpointFields(logMessage: string): string[] {
-  const trimmed = logMessage.trim();
+  // `empty2none` (`breakpoints.rs:473`): Rust `str::trim`.
+  const trimmed = trimRust(logMessage);
   if (trimmed.length === 0) {
     return [];
   }
@@ -431,7 +439,12 @@ function unsigned(input: string): ParseResult<number> {
     // `rest` locates the digits for a caller's suggestion without searching for them.
     return { status: 'panic', digits, rest: input.slice(i) };
   }
-  return ok(input.slice(i), Number(digits));
+  // At most 10 significant ASCII digits here: an exact value without a host number parser.
+  let value = 0;
+  for (let k = 0; k < digits.length; k += 1) {
+    value = value * 10 + (digits.charCodeAt(k) - 48);
+  }
+  return ok(input.slice(i), value);
 }
 
 /** `expressions/mod.rs:97-107`: `get_expression_type`. */
@@ -452,20 +465,17 @@ function getExpressionType(
 }
 
 /**
- * `verify(anychar, |c| c.is_alphabetic())` in `expression_format.rs:46`.
- * Note: uses Node's ICU `\p{Alphabetic}`; characters added in a newer Unicode
- * standard than the Rust `std` CodeLLDB 1.12.3 was compiled with (Unicode 16)
- * can differ between Node's ICU and `char::is_alphabetic()`.
+ * `verify(anychar, |c| c.is_alphabetic())` in `expression_format.rs:46`:
+ * Rust 1.91's `char::is_alphabetic`, from the Unicode 16 table the engine was
+ * built with (`engine-text.ts`), never Node's own Unicode tables (issue #1487
+ * follow-up: `\p{Alphabetic}` is Unicode 17 on Node 24 and 15.1 on Node 22.0).
  */
-const UNICODE_ALPHABETIC = /^\p{Alphabetic}$/u;
-
 function alphabeticChar(input: string): ParseResult<string> {
-  if (input.length === 0) {
+  const first = firstCodePoint(input);
+  if (first === undefined || !isRustAlphabetic(first.cp)) {
     return errError(input);
   }
-  const cp = input.codePointAt(0)!;
-  const ch = String.fromCodePoint(cp);
-  return UNICODE_ALPHABETIC.test(ch) ? ok(input.slice(ch.length), ch) : errError(input);
+  return ok(input.slice(first.units), input.slice(0, first.units));
 }
 
 const formatSpecParser = pair(
@@ -1062,12 +1072,12 @@ function isAcceptedSimpleExpr(expr: string): boolean {
  * maps cleanly onto one.
  */
 function nearestCommaFormatForColonSpec(colonSpec: string): 'x' | 'b' | 'o' | 'p' | 'f' | undefined {
-  const spec = colonSpec.trim();
-  if (/^#?(?:0?\d+)?[xX]$/.test(spec)) return 'x';
-  if (/^#?(?:0?\d+)?b$/.test(spec)) return 'b';
-  if (/^#?(?:0?\d+)?o$/.test(spec)) return 'o';
+  const spec = trimRust(colonSpec);
+  if (/^#?(?:0?[0-9]+)?[xX]$/.test(spec)) return 'x';
+  if (/^#?(?:0?[0-9]+)?b$/.test(spec)) return 'b';
+  if (/^#?(?:0?[0-9]+)?o$/.test(spec)) return 'o';
   if (/^p$/.test(spec)) return 'p';
-  if (/^(?:\d+)?(?:\.\d+)?[fFeEgG]$/.test(spec)) return 'f';
+  if (/^(?:[0-9]+)?(?:\.[0-9]+)?[fFeEgG]$/.test(spec)) return 'f';
   return undefined;
 }
 
@@ -1099,23 +1109,23 @@ function formatSyntaxRefusalReason(
   tail: string,
   supportsNativeExpressions: boolean
 ): string {
-  const trimmedField = field.trim();
+  const trimmedField = trimRust(field);
 
   // 1. Empty or whitespace-only `{}` / `{   }`
   if (trimmedField.length === 0) {
     return (
-      `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects empty '{}' fields ` +
+      `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects empty '{}' fields ` +
       'and aborts the debug session when hit; put an expression inside (for example {x}) or remove the braces.'
     );
   }
 
   // 2. Escaped/doubled braces `{{expr}}` -> outer braces stripped leaving `{expr}`
   if (field.startsWith('{') && field.endsWith('}')) {
-    const inner = field.slice(1, -1).trim();
-    const innerCandidate = inner.length > 0 && canAcceptSingleSimpleField(inner) ? `{${inner}}` : '{x}';
+    const inner = trimRust(field.slice(1, -1));
+    const innerCandidate = inner.length > 0 && canAcceptSingleSimpleField(inner) ? `{${clipText(inner)}}` : '{x}';
     return (
-      `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} has no '{{...}}' brace escape ` +
-      `(it parses '${field}' as an expression and aborts when hit); use ${innerCandidate} to log the value, ` +
+      `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} has no '{{...}}' brace escape ` +
+      `(it parses '${clipText(field)}' as an expression and aborts when hit); use ${clipText(innerCandidate)} to log the value, ` +
       'or omit the braces.'
     );
   }
@@ -1125,19 +1135,19 @@ function formatSyntaxRefusalReason(
     for (const prefix of ['/nat ', '/py ', '/se '] as const) {
       if (trimmedField.startsWith(prefix)) {
         if (prefix === '/nat ' && !supportsNativeExpressions) {
-          const rest = trimmedField.slice(prefix.length).trim();
-          const simpleFallback = rest.length > 0 && canAcceptSingleSimpleField(rest) ? `{${rest}}` : '{x}';
+          const rest = trimRust(trimmedField.slice(prefix.length));
+          const simpleFallback = rest.length > 0 && canAcceptSingleSimpleField(rest) ? `{${clipText(rest)}}` : '{x}';
           return (
-            `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} requires prefixes ` +
+            `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} requires prefixes ` +
             `immediately after '{' (no leading space) and its native LLDB evaluator does not support this target's ` +
-            `expressions; use ${simpleFallback} instead.`
+            `expressions; use ${clipText(simpleFallback)} instead.`
           );
         }
         if (canAcceptSingleSimpleField(trimmedField)) {
           return (
-            `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} requires '${prefix}' ` +
+            `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} requires '${prefix}' ` +
             `immediately after '{' with no leading space (otherwise it parses as Simple and aborts when hit); ` +
-            `use {${trimmedField}}.`
+            `use {${clipText(trimmedField)}}.`
           );
         }
       }
@@ -1146,42 +1156,42 @@ function formatSyntaxRefusalReason(
 
   // 4. Rust / printf / Python colon format specifier (`{result:?}`, `{x:#x}`, `{total:.2f}`)
   if (tail.startsWith(':') && !tail.startsWith('::')) {
-    const lhs = expr.slice(0, expr.length - tail.length).trim();
+    const lhs = trimRust(expr.slice(0, expr.length - tail.length));
     if (lhs.length > 0 && isAcceptedSimpleExpr(lhs)) {
       const mappedFmt = nearestCommaFormatForColonSpec(tail.slice(1));
-      const commaCandidate = mappedFmt ? `${lhs},${mappedFmt}` : undefined;
+      const commaCandidate = mappedFmt ? `${clipText(lhs)},${mappedFmt}` : undefined;
       if (commaCandidate && canAcceptSingleSimpleField(commaCandidate)) {
         const floatNote =
           mappedFmt === 'f'
-            ? ` (on floating-point values; ',f' reinterprets integer bits as float, so use {${lhs}} on integers)`
-            : ` (or {${lhs}})`;
+            ? ` (on floating-point values; ',f' reinterprets integer bits as float, so use {${clipText(lhs)}} on integers)`
+            : ` (or {${clipText(lhs)}})`;
         return (
-          `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects '${tail}' format ` +
-          `specifiers and aborts the debug session when hit; use {${commaCandidate}}${floatNote}.`
+          `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects '${clipText(tail)}' format ` +
+          `specifiers and aborts the debug session when hit; use {${clipText(commaCandidate)}}${floatNote}.`
         );
       }
       if (canAcceptSingleSimpleField(lhs)) {
         return (
-          `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects '${tail}' format ` +
-          `specifiers and aborts the debug session when hit; use {${lhs}} ` +
-          `(or CodeLLDB's '{expr,fmt}' comma syntax, for example {${lhs},x}).`
+          `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects '${clipText(tail)}' format ` +
+          `specifiers and aborts the debug session when hit; use {${clipText(lhs)}} ` +
+          `(or CodeLLDB's '{expr,fmt}' comma syntax, for example {${clipText(lhs)},x}).`
         );
       }
     }
   }
 
   // 5. Bare parenthesized single identifier `{(x)}` (CodeLLDB's greedy C-cast quirk)
-  const trimmedExpr = expr.trim();
+  const trimmedExpr = trimRust(expr);
   if (trimmedExpr.startsWith('(') && trimmedExpr.endsWith(')')) {
-    const inner = trimmedExpr.slice(1, -1).trim();
+    const inner = trimRust(trimmedExpr.slice(1, -1));
     if (inner.length > 0 && isAcceptedSimpleExpr(inner) && canAcceptSingleSimpleField(inner)) {
       const natSuffix =
-        supportsNativeExpressions && canAcceptSingleSimpleField(`/nat ${trimmedField}`)
-          ? ` or {/nat ${trimmedField}}.`
+        supportsNativeExpressions && canAcceptSingleSimpleField(`/nat ${clipText(trimmedField)}`)
+          ? ` or {/nat ${clipText(trimmedField)}}.`
           : '.';
       return (
-        `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default expression parser ` +
-        `misreads '(${inner})' as an incomplete C cast and aborts when hit; use {${inner}}${natSuffix}`
+        `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default expression parser ` +
+        `misreads '(${clipText(inner)})' as an incomplete C cast and aborts when hit; use {${clipText(inner)}}${natSuffix}`
       );
     }
   }
@@ -1190,34 +1200,34 @@ function formatSyntaxRefusalReason(
   if (trimmedField.startsWith('/cmd ')) {
     const fallback = supportsNativeExpressions ? '{x} or {/nat expr}' : '{x}';
     return (
-      `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} logpoints do not accept ` +
+      `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} logpoints do not accept ` +
       `'/cmd ' LLDB console commands and abort when hit; log a value expression such as ${fallback}.`
     );
   }
 
   // 7. General `Simple` expression rejection (function/method calls `{v.len()}`, ternary, etc.)
-  const rawBody = field.startsWith('/se ') ? field.slice(4).trim() : trimmedField;
-  const where = tail.length > 0 && tail !== expr ? ` (at ${JSON.stringify(tail)})` : '';
+  const rawBody = field.startsWith('/se ') ? trimRust(field.slice(4)) : trimmedField;
+  const where = tail.length > 0 && tail !== expr ? ` (at ${JSON.stringify(clipText(tail))})` : '';
 
   if (!supportsNativeExpressions) {
-    const receiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*[A-Za-z_][A-Za-z0-9_]*\s*\(/.exec(rawBody);
+    const receiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\.[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*\(/.exec(rawBody);
     const receiver = receiverMatch?.[1];
     const targetExample = receiver && canAcceptSingleSimpleField(receiver) ? `{${receiver}}` : '{x}';
     return (
-      `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s logpoint parser ` +
+      `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s logpoint parser ` +
       `rejects this expression${where} and aborts the debug session when hit; use a variable, field, or index ` +
-      `expression such as ${targetExample} (with optional ',fmt', for example '{expr,x}' on integers).`
+      `expression such as ${clipText(targetExample)} (with optional ',fmt', for example '{expr,x}' on integers).`
     );
   }
 
   const natCandidate = `/nat ${rawBody}`;
   const canSuggestNat = rawBody.length > 0 && canAcceptSingleSimpleField(natCandidate);
   const remedy = canSuggestNat
-    ? `prefix a native C/C++ LLDB expression with '/nat ' (for example {${natCandidate}}), or use a simple variable/field expression such as {x}`
+    ? `prefix a native C/C++ LLDB expression with '/nat ' (for example {${clipText(natCandidate)}}), or use a simple variable/field expression such as {x}`
     : "use a simple variable/field expression such as {x} (with optional ',fmt') or {/nat expr}";
 
   return (
-    `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default logpoint parser ` +
+    `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}'s default logpoint parser ` +
     `rejects this expression${where} and aborts the debug session when hit; ${remedy}.`
   );
 }
@@ -1231,7 +1241,7 @@ function checkSingleField(
   const { prefix, body, type } = getExpressionType(field, effectiveDefault);
   const formatted = getExpressionFormat(body);
   if (!formatted.ok) {
-    const cleanBase = `${prefix}${formatted.baseExpr}`.trim();
+    const cleanBase = trimRust(`${prefix}${formatted.baseExpr}`);
     const fallbackExpr =
       cleanBase.length > 0 &&
       extractCodeLldbLogpointFields(`{${cleanBase}}`)[0] === cleanBase &&
@@ -1249,9 +1259,9 @@ function checkSingleField(
           specifier: formatted.specifier,
           baseExpr: `${prefix}${formatted.baseExpr}`,
           reason:
-            `logMessage expression {${field}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects unknown format ` +
-            `specifier ',${formatted.specifier}' and aborts the debug session when hit; use {${fallbackExpr}} ` +
-            `or one of CodeLLDB's format specifiers: ${validList} (for example {${fallbackExpr},x}).`
+            `logMessage expression {${clipText(field)}}: CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} rejects unknown format ` +
+            `specifier ',${formatted.specifier}' and aborts the debug session when hit; use {${clipText(fallbackExpr)}} ` +
+            `or one of CodeLLDB's format specifiers: ${validList} (for example {${clipText(fallbackExpr)},x}).`
         }
       };
     }
@@ -1265,9 +1275,9 @@ function checkSingleField(
         digits: formatted.digits,
         baseExpr: `${prefix}${formatted.baseExpr}`,
         reason:
-          `logMessage expression {${field}}: array length '${formatted.digits}' exceeds u32::MAX (4294967295) ` +
+          `logMessage expression {${clipText(field)}}: array length '${shortDigits(formatted.digits)}' exceeds u32::MAX (4294967295) ` +
           `and aborts CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when hit; use a length <= 4294967295 ` +
-          `(for example {${fallbackExpr},[1]}).`
+          `(for example {${clipText(fallbackExpr)},[1]}).`
       }
     };
   }
@@ -1285,7 +1295,7 @@ function checkSingleField(
   let failure: CodeLldbLogpointFailure | undefined;
 
   if (parsed.status === 'panic') {
-    const tupleReceiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\d+/.exec(expr.trim());
+    const tupleReceiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\.[ \t]*[0-9]+/.exec(trimRust(expr));
     const tupleZeroField =
       tupleReceiverMatch && canAcceptSingleSimpleField(`${tupleReceiverMatch[1]}.0`)
         ? `{${tupleReceiverMatch[1]}.0}`
@@ -1297,9 +1307,9 @@ function checkSingleField(
       digits: parsed.digits,
       baseExpr: expr,
       reason:
-        `logMessage expression {${field}}: tuple index '${parsed.digits}' exceeds u32::MAX (4294967295) ` +
+        `logMessage expression {${clipText(field)}}: tuple index '${shortDigits(parsed.digits)}' exceeds u32::MAX (4294967295) ` +
         `and aborts CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when hit; use a tuple field index <= 4294967295 ` +
-        `(for example ${tupleZeroField}).`
+        `(for example ${clipText(tupleZeroField)}).`
     };
   } else if (!(parsed.status === 'ok' && parsed.rest === '')) {
     const tail = parsed.rest;
@@ -1397,7 +1407,11 @@ export function evaluateCodeLldbCondition(
   options?: CodeLldbExpressionMode | CodeLldbCheckOptions
 ): CodeLldbConditionDecision {
   const { defaultType } = normalizeCheckOptions(options);
-  const trimmed = condition.trim();
+  // `empty2none` (`breakpoints.rs:473`) trims with Rust's `str::trim`; on COBOL
+  // the shim has already trimmed with ECMAScript's (`breakpoint-table.ts`).
+  const shimTrimmed =
+    typeof options === 'object' && options.shimTrimsCondition === true ? trimEcmaScript(condition) : condition;
+  const trimmed = trimRust(shimTrimmed);
   if (trimmed.length === 0) {
     return { status: 'runs' };
   }
@@ -1410,16 +1424,16 @@ export function evaluateCodeLldbCondition(
   if (parsed.status !== 'panic') {
     return { status: 'runs' };
   }
-  const condReceiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\d+/.exec(body.trim());
+  const condReceiverMatch = /^([A-Za-z_][A-Za-z0-9_]*)[ \t]*\.[ \t]*[0-9]+/.exec(trimRust(body));
   const condExample = condReceiverMatch ? `${condReceiverMatch[1]}.0 == 1` : 'x.0 == 1';
   const failure: CodeLldbConditionFailure = {
     kind: 'condition_u32_overflow',
     condition,
     digits: parsed.digits,
     reason:
-      `condition ${JSON.stringify(condition)}: tuple index '${parsed.digits}' exceeds u32::MAX (4294967295) ` +
+      `condition ${JSON.stringify(clipText(condition))}: tuple index '${shortDigits(parsed.digits)}' exceeds u32::MAX (4294967295) ` +
       `and panics CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} when setting the breakpoint; ` +
-      `use a tuple field index <= 4294967295 (for example ${condExample}).`
+      `use a tuple field index <= 4294967295 (for example ${clipText(condExample)}).`
   };
   if (defaultType === 'unknown' && prefix === '') {
     return { status: 'deferred', failure };
@@ -1529,10 +1543,18 @@ export interface CodeLldbEvaluateFailure {
   reason: string;
 }
 
-const TUPLE_RECEIVER = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*\d+/;
+const TUPLE_RECEIVER = /^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\.[ \t]*[0-9]+/;
 
 /** Longest text quoted back in a refusal or offered as a suggestion. */
 const REASON_TEXT_LIMIT = 120;
+
+/**
+ * User text quoted in a refusal: at most `REASON_TEXT_LIMIT` UTF-16 units, so
+ * a 1 MB field cannot make a megabyte reason (issue #1487 follow-up).
+ */
+function clipText(text: string): string {
+  return text.length > REASON_TEXT_LIMIT ? `${text.slice(0, REASON_TEXT_LIMIT)}…` : text;
+}
 
 function shortDigits(digits: string): string {
   return digits.length > 20 ? `${digits.slice(0, 20)}…` : digits;
@@ -1635,7 +1657,7 @@ export function checkCodeLldbPreparedExpression(
     // The canonical spec: the format letter if it is one CodeLLDB knows, then `[1]`.
     const letter = verdict.spec.slice(0, Math.max(0, verdict.spec.indexOf('[')));
     const candidate = `${verdict.prefix}${verdict.baseExpr},${VALID_FORMAT_SET.has(letter) ? letter : ''}[1]`;
-    const example = verdict.baseExpr.trim().length > 0 && goodSuggestion(candidate, defaultType) ? candidate : 'x,[1]';
+    const example = trimRust(verdict.baseExpr).length > 0 && goodSuggestion(candidate, defaultType) ? candidate : 'x,[1]';
     return {
       kind: 'u32_overflow',
       where: 'array_length',
@@ -1649,7 +1671,7 @@ export function checkCodeLldbPreparedExpression(
   }
   // The digits end where the parser's rest begins: replace them by `0`, no search.
   const digitsEnd = verdict.expr.length - verdict.rest.length;
-  const replaced = `${verdict.expr.slice(0, digitsEnd - verdict.digits.length)}0${verdict.rest}`.trim();
+  const replaced = trimRust(`${verdict.expr.slice(0, digitsEnd - verdict.digits.length)}0${verdict.rest}`);
   const receiver = TUPLE_RECEIVER.exec(verdict.expr)?.[1];
   const candidates = [...(receiver !== undefined ? [`${verdict.prefix}${receiver}.0`] : []), `${verdict.prefix}${replaced}`];
   const example = candidates.find((c) => goodSuggestion(c, defaultType)) ?? 'x.0';

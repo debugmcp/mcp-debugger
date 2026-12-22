@@ -249,6 +249,17 @@ export const CPP_EXTRA_CORPUS: readonly CorpusEntry[] = [
     expectOutputContains: 'natparen=40'
   },
   {
+    label: 'C++ unicode: {/nat result,U+10940[4294967296]} (Unicode 17 letter, no format spec) runs',
+    logMessage: 'v={/nat result,\u{10940}[4294967296]}',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'v={Error'
+  },
+  {
+    label: 'C++ unicode: {/nat result,U+10D50[4294967296]} (Unicode 16 letter) aborts at the hit',
+    logMessage: 'v={/nat result,\u{10D50}[4294967296]}',
+    expectedGuard: 'refuses'
+  },
+  {
     label: 'C++ float comma format suggestion {/nat 1.75,f}',
     logMessage: 'floatf={/nat 1.75,f}',
     expectedGuard: 'accepts',
@@ -263,6 +274,11 @@ export const CPP_EXTRA_CORPUS: readonly CorpusEntry[] = [
  * `numbers = vec![1..=6]` are all in scope), pause at line 35.
  */
 export const RUST_EXTRA_CORPUS: readonly CorpusEntry[] = [
+  {
+    label: 'Rust unicode control: {result,U+10940[4294967296]} still aborts (Simple fails, which a logpoint unwraps)',
+    logMessage: 'v={result,\u{10940}[4294967296]}',
+    expectedGuard: 'refuses'
+  },
   {
     label: 'Rust docs example result={result} hex={result,x}',
     logMessage: 'result={result} hex={result,x}',
@@ -304,6 +320,9 @@ export const CODELLDB_CONDITION_CORPUS: readonly ConditionCorpusEntry[] = [
   { label: 'plain line bp comma array with a tail result,[4294967296 + 1]', kind: 'line', condition: 'result,[4294967296 + 1]', expectedGuard: 'accepts' },
   { label: 'plain line bp trimmed /nat condition', kind: 'line', condition: '  /nat result.4294967296 == 1  ', expectedGuard: 'accepts' },
   { label: 'plain line bp .4294967296 u32 overflow', kind: 'line', condition: 'result.4294967296 == 1', expectedGuard: 'refuses' },
+  // The engine trims with Rust's str::trim (review of #1496, Major 2): U+0085 is whitespace, U+FEFF is not.
+  { label: 'plain line bp led by U+0085 (Rust trims it, then panics)', kind: 'line', condition: '\u0085result.4294967296 == 1', expectedGuard: 'refuses' },
+  { label: 'plain line bp led by U+FEFF (Rust keeps it, Simple fails, the breakpoint is set)', kind: 'line', condition: '\uFEFFresult.4294967296 == 1', expectedGuard: 'accepts' },
   { label: 'plain line bp .4294967296 before trailing error', kind: 'line', condition: 'result.4294967296 + ???', expectedGuard: 'refuses' },
   { label: 'function bp valid condition', kind: 'function', condition: '1 == 0', expectedGuard: 'accepts' },
   { label: 'function bp .4294967296 u32 overflow', kind: 'function', condition: 'result.4294967296 == 1', expectedGuard: 'refuses' }
@@ -409,6 +428,41 @@ export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
     pauseLine: 48,
     expectedPolicy: 'withholds'
   },
+  // The shim trims a condition (ECMAScript), then the engine trims it (Rust).
+  {
+    label: 'COBOL condition led by U+0085: the shim keeps it, the engine strips it and panics',
+    mode: 'line-condition',
+    condition: '\u0085x.4294967296 == 1',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL condition led by U+FEFF: the shim strips it, the engine panics',
+    mode: 'line-condition',
+    condition: '\uFEFFx.4294967296 == 1',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL logpoint field with a Unicode 17 format letter is forwarded and answered',
+    mode: 'logpoint',
+    logMessage: 'LP-U17 v={x,\u{10940}[4294967296]}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'accepts',
+    expectOutputContains: 'LP-U17 v=<'
+  },
+  {
+    label: 'COBOL logpoint field with a Unicode 16 format letter aborts the engine at the hit',
+    mode: 'logpoint',
+    logMessage: 'LP-U16 v={x,\u{10D50}[4294967296]}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'withholds',
+    panicStage: 'hit'
+  },
   // A logpoint field that is not COBOL data is sent by the shim to CodeLLDB as an
   // `evaluate` at the hit (`router.ts` `evaluateForLog`, issue #1487).
   {
@@ -509,7 +563,16 @@ export const CODELLDB_EVALUATE_CORPUS: readonly EvaluateCorpusEntry[] = [
   { label: 'control position: space inside the bracket', expression: '{v},[ 4294967296]', context: 'variables', expectedGuard: 'accepts' },
   { label: 'control position: leading zeros, value in range', expression: '&{v},[0001]', context: 'variables', expectedGuard: 'accepts' },
   { label: 'control position: unterminated bracket within range', expression: '{v},[4294967295', context: 'variables', expectedGuard: 'accepts' },
-  { label: 'control position: tuple index inside a string literal', expression: '"s.4294967296"', context: 'variables', expectedGuard: 'accepts' }
+  { label: 'control position: tuple index inside a string literal', expression: '"s.4294967296"', context: 'variables', expectedGuard: 'accepts' },
+  // The engine's Unicode is rustc 1.91's (16.0), never the host Node's (review of #1496, Major 1).
+  { label: 'unicode: a format letter new in Unicode 17 (U+10940) is no letter to the engine', expression: '{v},\u{10940}[4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'unicode: a format letter new in Unicode 17 (U+11DB0) is no letter to the engine', expression: '{v},\u{11DB0}[4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'unicode: a format letter new in Unicode 16 (U+10D50) is one', expression: '{v},\u{10D50}[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'unicode: a format letter new in Unicode 16 (U+16D43) is one', expression: '{v},\u{16D43}[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  // Mutation survivors of the review: M3 (the LAST comma) and M21 (a valid spec, then the tuple index).
+  { label: 'M3: the format spec after the last of two commas', expression: '{v},{v},[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'M3 control: a valid format after the last comma, the overflow before it', expression: '{v},[4294967296],x', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'M21: a valid format spec, then Simple reaches the tuple index', expression: '{v}.4294967296,x', context: 'variables', expectedGuard: 'refuses' }
 ];
 
 /** C++ rows for the `expressions` launch setting and the `/nat` prefix (the Rust adapter forwards neither). */
@@ -533,6 +596,8 @@ export const COBOL_EVALUATE_CORPUS: readonly EvaluateCorpusEntry[] = [
   { label: 'COBOL shim forwards a COBOL-looking name with a tuple index', expression: 'WS-TOTAL.4294967296', context: 'variables', expectedGuard: 'refuses' },
   { label: 'COBOL shim forwards /nat with a format array length', expression: '/nat x,[4294967296]', context: 'variables', expectedGuard: 'refuses' },
   { label: 'COBOL control: the shim serves WS-TOTAL itself', expression: 'WS-TOTAL', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'COBOL unicode: a Unicode 17 format letter (U+10940) is forwarded and answered', expression: 'x,\u{10940}[4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'COBOL unicode: a Unicode 16 format letter (U+10D50) is forwarded and aborts', expression: 'x,\u{10D50}[4294967296]', context: 'variables', expectedGuard: 'refuses' },
   { label: 'COBOL control: forwarded Simple syntax error', expression: 'x:?', context: 'variables', expectedGuard: 'accepts' },
   { label: 'COBOL control: expressions=native forwards the tuple index natively', expression: 'x.4294967296', context: 'variables', expressions: 'native', expectedGuard: 'accepts' }
 ];
