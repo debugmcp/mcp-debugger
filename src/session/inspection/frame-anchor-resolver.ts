@@ -448,10 +448,11 @@ export class FrameAnchorResolver {
     sessionId: string,
     proxyManager: StopReadPort,
     threadId: number,
-    opts?: { timeoutMs?: number; within?: Deadline }
+    opts?: { timeoutMs?: number; within?: Deadline; probe?: true }
   ): Promise<DebugProtocol.StackFrame[]> {
     this.ctx.logger.info(`[FrameAnchor ${sessionId}] Sending DAP stackTrace for thread ${threadId}.`);
     const within = opts?.within;
+    const probe = opts?.probe ? { probe: true as const } : {};
     // Two arguments when no timeout is asked for: the plain read is what
     // every consumer and test of the resolver has always seen.
     const response = within
@@ -461,13 +462,13 @@ export class FrameAnchorResolver {
       ? await within.request((remainingMs) => proxyManager.sendDapRequest<DebugProtocol.StackTraceResponse>(
         'stackTrace',
         { threadId },
-        { timeoutMs: Math.min(opts?.timeoutMs ?? remainingMs, remainingMs), deadline: within }
+        { timeoutMs: Math.min(opts?.timeoutMs ?? remainingMs, remainingMs), deadline: within, ...probe }
       ))
-      : typeof opts?.timeoutMs === 'number'
+      : typeof opts?.timeoutMs === 'number' || opts?.probe
         ? await proxyManager.sendDapRequest<DebugProtocol.StackTraceResponse>(
           'stackTrace',
           { threadId },
-          { timeoutMs: opts.timeoutMs }
+          { ...(typeof opts?.timeoutMs === 'number' && { timeoutMs: opts.timeoutMs }), ...probe }
         )
         : await proxyManager.sendDapRequest<DebugProtocol.StackTraceResponse>('stackTrace', { threadId });
     if (response?.success === false) {
@@ -725,7 +726,10 @@ export class FrameAnchorResolver {
       // may list its one user thread twentieth); each unwind under its own
       // short timeout, all within the window the caller has left.
       bounds: { maxThreads: Number.POSITIVE_INFINITY, unwindTimeoutMs, budgetMs: Math.max(budgetMs, 0) },
-      unwind: (threadId, { timeoutMs }) => this.requestRawStackFrames(sessionId, proxyManager, threadId, { timeoutMs, within }),
+      // A sibling the adapter refuses to unwind is skipped (selectStopAnchor),
+      // so its refusal is a probe's answer, not a reason to drop the stack read.
+      unwind: (threadId, { timeoutMs }) =>
+        this.requestRawStackFrames(sessionId, proxyManager, threadId, { timeoutMs, within, probe: true }),
       log: (message) => this.ctx.logger.debug(`[FrameAnchor ${sessionId}] ${message}`)
     });
     return { verdict, threads: listed };
@@ -810,13 +814,14 @@ export class FrameAnchorResolver {
     within?: Deadline
   ): Promise<DebugProtocol.Thread[] | null> {
     try {
+      // A probe: a scan without a thread list has nothing to adopt, and says so.
       const response = within
         ? await within.request((remainingMs) => proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>(
           'threads',
           {},
-          { timeoutMs: remainingMs, deadline: within }
+          { timeoutMs: remainingMs, deadline: within, probe: true }
         ))
-        : await proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
+        : await proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {}, { probe: true });
       const threads = response?.body?.threads;
       return Array.isArray(threads) ? threads : null;
     } catch (error) {
