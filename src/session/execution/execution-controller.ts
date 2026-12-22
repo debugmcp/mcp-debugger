@@ -81,6 +81,8 @@ import { debuggerOffWhy, isDebuggerOff, type DebuggerOffView } from '../debugger
 import { samePath } from '../breakpoints/hit-verification.js';
 import type { ExecutionContext } from '../operations-context.js';
 import { runFactsOf, type RunFacts } from '../run-facts.js';
+import { arrival, prepareArrival, publish, publishRecord, snapshotFor, changedMessage, unreadStop } from '../inspection/arrival.js';
+import { bindStop, type BoundStopReader, stepAt, recordDeliveredStepFilterHint, recordStepProvenance } from '../inspection/bound-stop-reader.js';
 import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
 import type { PauseCoordinator } from './pause-coordinator.js';
@@ -182,7 +184,7 @@ export interface StepOperationOptions {
    * must be composed ONCE, from the final one — so `step()` sinks them here
    * and composes after the repeat loop, never inside it.
    */
-  onLanding?: (landing: StopLanding) => void;
+  onLanding?: (landing: StopLanding, reader: BoundStopReader | undefined, rebound: boolean) => void;
 }
 
 /** One record of the proxy's JavaScript stepper (issue #1130): the event's name and body. */
@@ -338,6 +340,8 @@ export class ExecutionController {
       // The last landing read, whatever attempt made it (issue #983): the
       // snapshot is composed once per ANSWER, after any same-line repeats.
       let finalLanding: StopLanding | undefined;
+      let rebound = false;
+      let finalReader: BoundStopReader | undefined;
       const stepOptions: StepOperationOptions = {
         command,
         flavor: kind,
@@ -349,7 +353,11 @@ export class ExecutionController {
         ...(origin ? { stepOrigin: origin } : {}),
         ...(stepFilterHint ? { stepFilterHint } : {}),
         ...(fromFrame ? { origin: { file: fromFrame.file, line: fromFrame.line, column: fromFrame.column } } : {}),
-        onLanding: (landing) => { finalLanding = landing; },
+        onLanding: (landing, reader, retried) => {
+          finalLanding = landing;
+          finalReader = reader;
+          rebound = retried;
+        },
       };
       const first = await this.executeStep(session, sessionId, stepOptions);
       const result = repeatsOnSameLine && origin?.rawTop
@@ -359,18 +367,24 @@ export class ExecutionController {
       if (discover && result.success && result.data) {
         result.data.note = [result.data.note, this.discoveryNote(threadId)].filter(Boolean).join(' ');
       }
-      if (
-        result.success &&
-        result.data !== undefined &&
-        !result.data.pending &&
-        session.state === SessionState.PAUSED
-      ) {
-        const snapshot = await composeStopSnapshot(
-          this.ctx, sessionId, finalLanding?.stackResult, logTag
-        );
-        if (snapshot) {
-          return { ...result, data: { ...result.data, snapshot } };
+      if (result.success && result.data && !result.data.pending && finalLanding && !isTerminalSessionState(result.state)) {
+        if (finalReader) {
+          const snapshot = await snapshotFor(this.ctx, session, finalReader, finalLanding.stackResult, logTag);
+          if (publish(finalReader, session)) {
+            return snapshot ? { ...result, data: { ...result.data, snapshot } } : result;
+          }
+          if (!rebound && !finalReader.current()) {
+            const retry = await prepareArrival(this.ctx, sessionId, session, logTag, undefined, undefined, false);
+            if (retry && publish(retry.reader, session)) {
+              const reason = retry.reader.stop.reason;
+              return { success: true, state: session.state, data: {
+                message: `Paused (${reason})`, stopReason: reason, ...landingFields(retry.landing),
+                ...(retry.snapshot && { snapshot: retry.snapshot })
+              } };
+            }
+          }
         }
+        return { success: true, state: session.state, data: { message: finalReader && !finalReader.current() ? changedMessage(session.state) : unreadStop } };
       }
       return result;
     } catch (error) {
@@ -470,12 +484,16 @@ export class ExecutionController {
         resolve(result);
       };
 
+      let directReader: BoundStopReader | undefined;
       const success = (
         message: string,
         landing?: StopLanding,
         extra?: Pick<StepResultData, 'stopReason' | 'rawStopReason' | 'exitCode' | 'outputTail'>
       ) => {
         this.ctx.logger.info(`[SM ${options.logTag} ${sessionId}] ${message} Current state: ${session.state}`);
+        if (!options.onLanding && landing && directReader && !publish(directReader, session)) {
+          return settle({ success: true, state: session.state, data: { message: changedMessage(session.state) } });
+        }
         const data: StepResultData = { message, ...extra, ...(landing ? landingFields(landing) : {}) };
         settle({
           success: true,
@@ -527,13 +545,20 @@ export class ExecutionController {
         candidate = undefined;
         if (!order.resumed(seq, threadId)) void land();
       };
+      let landings = 0;
       const land = async () => {
+        if (settled || landings >= 2) return;
+        const attempt = ++landings;
         stopSeen = true;
         clearTimeout(timeout);
         // Where the step landed, through the resolver (issue #904): a failed
         // read answers no location and never fails the step.
-        const landing = await describeStopLocation(this.ctx, sessionId, options.logTag);
-        options.onLanding?.(landing);
+        const reader = bindStop(this.ctx, sessionId, session);
+        const landing = reader ? await describeStopLocation(this.ctx, sessionId, options.logTag, reader, undefined, attempt === 1) : {};
+        if (settled || attempt !== landings) return;
+        directReader = reader;
+        options.onLanding?.(landing, reader, attempt > 1);
+
         const location = landing.location;
         // Rule 2. An ended event that reached the listeners below has already
         // settled with its own wording; this covers the endings that did not
@@ -543,6 +568,7 @@ export class ExecutionController {
           success(withOutputTailClause(endedDuringReadMessage, extra.outputTail), undefined, extra);
           return;
         }
+        if (!reader?.ready()) return success(reader && !reader.current() ? changedMessage(session.state) : unreadStop);
         // A stop recorded for THIS step whose reason is not the step: name it,
         // and for a breakpoint or exception say so in the wording too — with
         // the lost-step signature when it is on the line the step left from.
@@ -551,11 +577,11 @@ export class ExecutionController {
         const landedOnRequestedThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === options.threadId;
         if (!inFlightRecord.unbound && ownStop && stoppedOnRequestedThread && session.lastStepProvenance?.stopRef !== ownStop) {
-          session.lastStepProvenance = {
+          recordStepProvenance(session, {
             stopRef: ownStop,
             flavor,
             origin: options.stepOrigin
-          };
+          }, reader);
         }
         if (ownStop && ownStop.reason !== 'step') {
           const stop = {
@@ -594,7 +620,7 @@ export class ExecutionController {
             }
           );
           if (!settled) {
-            this.recordDeliveredStepFilterHint(session, candidateHint, provenanceNote);
+            recordDeliveredStepFilterHint(session, candidateHint, provenanceNote, reader);
           }
           const mergedNotes = [adapterDescription, landing.note, provenanceNote].filter(
             (part): part is string => typeof part === 'string' && part.length > 0
@@ -1014,18 +1040,7 @@ export class ExecutionController {
       // reported on a thread with no program frame shows the sibling in the
       // program's code (issue #898), or says that no program frame is
       // active (issue #900), in note.
-      const landing = await describeStopLocation(this.ctx, sessionId, 'pause');
-
-      if (sessionEnded()) {
-        return {
-          success: true,
-          state: session.state,
-          data: { message: PAUSED_THEN_ENDED_MESSAGE, ...ownStopReason() }
-        };
-      }
-      // The snapshot behind the landing (issue #982): same resolver result,
-      // bounded locals; a session that moved on under the read answers none.
-      const snapshot = await composeStopSnapshot(this.ctx, sessionId, landing.stackResult, 'pause');
+      const { landing, snapshot, reader } = await arrival(this.ctx, sessionId, session, 'pause');
       // The compose is a real wait (locals read, bounded by its tunable): a
       // debuggee that ended under it must get the ended wording, exactly as
       // one that ended under the landing read does (#574's rule 2).
@@ -1036,6 +1051,7 @@ export class ExecutionController {
           data: { message: PAUSED_THEN_ENDED_MESSAGE, ...ownStopReason() }
         };
       }
+      if (!reader) return { success: true, state: session.state, data: { message: landing.note, ...ownStopReason() } };
       this.ctx.logger.info(
         `[SessionManager pause] Paused session ${sessionId}. Current state: ${session.state}`
       );
@@ -1198,6 +1214,9 @@ export class ExecutionController {
     let landing: StopLanding;
     let stopAtLanding: SessionStopInfo | undefined;
     let snapshot: Awaited<ReturnType<typeof composeStopSnapshot>>;
+    let attempts = 0;
+    let answerReader: BoundStopReader | undefined;
+    const allowed = () => !signal?.aborted && Date.now() < deadline;
     for (;;) {
       if (settled.outcome === 'gone') {
         return {
@@ -1210,19 +1229,13 @@ export class ExecutionController {
       // the one asked for.
       target = settled.outcome === 'matched' ? settled.value : session;
 
-      // Where it stopped, best effort: the same short settle and stack read
-      // a step or a pause does. Re-read state after the DAP round trip.
-      landing = target.state === SessionState.PAUSED
-        ? await describeStopLocation(this.ctx, target.id, 'waitForStop')
-        : {};
-      // Pin this answer's stop before the snapshot's locals read: a new stop
-      // under that read belongs to the next answer, never a mixed snapshot.
-      stopAtLanding = target.lastStop;
-      // lastStop already carries the exception, so do not repeat it in the
-      // snapshot. Its own identity gate rejects a changed stop's locals.
-      snapshot = await composeStopSnapshot(
-        this.ctx, target.id, landing.stackResult, 'waitForStop', { omitException: true }
-      );
+      const paused = target.state === SessionState.PAUSED;
+      const prepared = paused ? await prepareArrival(this.ctx, sessionId, target, 'waitForStop', undefined, undefined, !attempts) : undefined;
+      if (paused) attempts++;
+      landing = prepared?.landing ?? {};
+      snapshot = prepared?.snapshot;
+      answerReader = prepared?.reader;
+      stopAtLanding = answerReader?.stop;
 
       // Settle any in-flight child releases (bounded to min(1.5 s, remaining
       // deadline) and cancelled on abort) BEFORE the loop's final re-check so
@@ -1239,22 +1252,31 @@ export class ExecutionController {
         settled = { outcome: 'gone' };
         continue;
       }
-      if (target !== session && (
-        !this.ctx.descendantsOf(sessionId).includes(target) ||
-        (target.state !== SessionState.PAUSED && !isTerminalSessionState(target.state))
-      )) {
-        // A selected child may be closed or resumed by another caller while
-        // the answer is assembled. Re-select the tree under the ORIGINAL
-        // deadline: never return a removed id, or a pending root answer with
-        // the child's state. A still-present child that naturally ended keeps
-        // the ordinary ended-at-settle contract, including its recorded stop.
-        // waitForSubtreeSettle intentionally checks current state even with
-        // a zero timeout. That is useful for an initial read, but retries
-        // must not keep selecting alternating children past this deadline.
-        settled = Date.now() >= deadline
-          ? { outcome: signal?.aborted ? 'aborted' : 'timeout' }
-          : await wait();
-        continue;
+      const removed = target !== session && !this.ctx.descendantsOf(sessionId).includes(target);
+      if (paused && (removed || !isTerminalSessionState(target.state)) && (!allowed() || !answerReader?.ready())) {
+        if (answerReader && publishRecord(answerReader, target, allowed)) {
+          // A refused stack leaves the observed event intact. Discard all
+          // attempted reads and report only the current record.
+          const stop = answerReader.stop;
+          return { success: true, state: target.state, data: {
+            sessionId: target.id, message: `Paused (${stop.reason})`,
+            lastStop: this.ctx.redactionEnabled() ? redactStopInfo(stop) : stop,
+            ...describeTreeAnswer(session, this.ctx.descendantsOf(sessionId))
+          } };
+        }
+        if (attempts < 2 && allowed() && answerReader && (target !== session || target.state === SessionState.PAUSED)) {
+          settled = await wait();
+          continue;
+        }
+        if (target !== session && (removed || !answerReader?.selected())) target = session;
+        if (!isTerminalSessionState(target.state)) {
+          return { success: true, state: target.state, data: {
+            sessionId: target.id, message: answerReader ? changedMessage(target.state) : unreadStop,
+            ...(target.state !== SessionState.PAUSED && { pending: true }),
+            ...describeTreeAnswer(session, this.ctx.descendantsOf(sessionId))
+          } };
+        }
+        stopAtLanding = undefined;
       }
       break;
     }
@@ -1277,11 +1299,12 @@ export class ExecutionController {
     // resumed past it.
     const stopDuringWait =
       target.lastStop && target.lastStop !== lastStopBefore.get(target.id) ? { lastStop: emitStop(target.lastStop) } : {};
-    if (state === SessionState.PAUSED && stopAtLanding) {
+    if (state === SessionState.PAUSED && stopAtLanding && answerReader) {
       const where = location ? ` at ${location.file}:${location.line}` : '';
       let waitLanding = landing;
-      if (stopAtLanding.reason === 'step' && target.lastStepProvenance?.stopRef === stopAtLanding) {
-        const prov = target.lastStepProvenance;
+      const prov = stepAt(target, stopAtLanding);
+      if (prov) recordStepProvenance(target, prov, answerReader);
+      if (stopAtLanding.reason === 'step' && prov) {
         const landedOnOriginThread =
           landing.stackResult?.threadId === undefined || landing.stackResult.threadId === prov.origin?.threadId;
         const candidateHint =
@@ -1299,12 +1322,15 @@ export class ExecutionController {
           }
         );
         if (provenanceNote) {
-          this.recordDeliveredStepFilterHint(target, candidateHint, provenanceNote);
+          recordDeliveredStepFilterHint(target, candidateHint, provenanceNote, answerReader);
           waitLanding = {
             ...landing,
             note: landing.note ? `${landing.note} ${provenanceNote}` : provenanceNote
           };
         }
+      }
+      if (!publish(answerReader, target, 'arrival', allowed)) {
+        return { success: true, state: target.state, data: { sessionId: target.id, message: changedMessage(target.state) } };
       }
       return {
         success: true,
@@ -1590,20 +1616,6 @@ export class ExecutionController {
     hint: string | undefined
   ): string | undefined {
     return hint && !session.run.deliveredStepFilterHints?.has(hint) ? hint : undefined;
-  }
-
-  /**
-   * Mark `hint` delivered on the tree's shared `Run` record only when the
-   * computed `provenanceNote` for the returned stop answer actually includes it.
-   */
-  private recordDeliveredStepFilterHint(
-    session: Pick<ManagedSession, 'run'>,
-    hint: string | undefined,
-    provenanceNote: string | undefined
-  ): void {
-    if (hint && provenanceNote?.endsWith(hint)) {
-      (session.run.deliveredStepFilterHints ??= new Set()).add(hint);
-    }
   }
 
   /**

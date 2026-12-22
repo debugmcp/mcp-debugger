@@ -1,3 +1,5 @@
+import { bindStop } from './session/inspection/bound-stop-reader.js';
+import { changedMessage, publish, unreadStop } from './session/inspection/arrival.js';
 /**
  * Debug MCP Server - Main Server Implementation
  *
@@ -29,6 +31,7 @@ import {
     Breakpoint,
     FunctionBreakpoint,
     isSessionTerminated,
+    isTerminalSessionState,
     SessionState,
     IEnvironment,
     IFileSystem,
@@ -742,31 +745,41 @@ export class DebugMcpServer implements ToolContext {
     if (session.state !== SessionState.PAUSED) {
       return this.sessionManager.getStackTraceDetailed(sessionId, undefined, includeInternals);
     }
-    let currentThreadId = session.proxyManager.getCurrentThreadId();
-    // If no thread ID is known (e.g. adapter omitted threadId from stopped event),
-    // try to discover one via a 'threads' DAP request.
-    if (typeof currentThreadId !== 'number') {
+    const view = session.proxyManager;
+    let attempted = false;
+    const ctx = {
+      getSession: (id: string) => this.sessionManager.getSession(id)!,
+      descendantsOf: () => []
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const reader = bindStop(ctx, sessionId, session);
+      if (!reader) break;
+      attempted = true;
       try {
-        const threadsResp = await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
-        const threads = threadsResp?.body?.threads;
-        if (Array.isArray(threads) && threads.length > 0 && typeof threads[0]?.id === 'number') {
-          currentThreadId = threads[0].id;
+        let current = view.getCurrentThreadId();
+        if (typeof current !== 'number') {
+          try {
+            const response = await reader.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
+            current = response.body?.threads?.[0]?.id ?? null;
+          } catch (error) {
+            if (!reader.current()) throw error;
+          }
         }
-      } catch {
-        // threads request failed — fall through
+        const result = await this.sessionManager.getStackTraceDetailed(sessionId, current ?? undefined,
+          includeInternals, { ensureStackReady: true, reader });
+        if (publish(reader, session, 'inspection')) return { ...result, stopAtRead: { ...reader.stop } };
+        if (reader.current() && !result.frames.length) return { ...result, stopAtRead: null };
+        if (reader.current()) break;
+      } catch (error) {
+        if (reader.current() || session.proxyManager?.loss || isTerminalSessionState(session.state)) throw error;
       }
     }
-    if (typeof currentThreadId !== 'number') {
-      // Paused, no thread known, and the adapter named none: the proxy is
-      // alive, so "no active proxy" would be false. The session layer says
-      // what is true — no stopped thread is known for this session.
-      return this.sessionManager.getStackTraceDetailed(sessionId, undefined, includeInternals);
-    }
-    // ensureStackReady: the thread above was resolved implicitly (the MCP tool
-    // has no threadId argument), so a paused session answering with zero
-    // frames gets the bounded readiness retry + thread scan instead of a
-    // confusing empty success.
-    return this.sessionManager.getStackTraceDetailed(sessionId, currentThreadId, includeInternals, { ensureStackReady: true });
+    return {
+      frames: [], totalFrameCount: 0, hiddenFrameCount: 0, allFramesInternal: false, stopAtRead: null,
+      changedState: session.state,
+      note: view.loss?.note ?? (session.state === SessionState.PAUSED && !attempted
+        ? unreadStop : changedMessage(session.state, 'inspection'))
+    };
   }
 
   public async getScopes(sessionId: string, frameId: number): Promise<DebugProtocol.Scope[]> {

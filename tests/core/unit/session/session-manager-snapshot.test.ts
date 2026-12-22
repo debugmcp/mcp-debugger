@@ -107,6 +107,19 @@ describe('extractLocalsFromResolved (issue #982)', () => {
     expect(result.frame?.name).toBe('fn_0');
   });
 
+  it('omitting the options argument preserves the full probe and returns top-frame locals', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createPausedSession(sessionManager, dependencies);
+    const counters = stubDeepStack(dependencies);
+    const internals = sessionManager as unknown as LocalsInternals;
+    const stack = await internals.getStackTraceDetailed(session.id);
+
+    const result = await internals.extractLocalsFromResolved(session.id, stack);
+    expect(counters.scopes).toBe(10);
+    expect(result.frame?.name).toBe('fn_0');
+    expect(result.variables.map(v => v.name)).toEqual(['x']);
+  });
+
   it('without maxFrames the probe still covers the whole stack (existing behavior)', async () => {
     const { sessionManager, dependencies } = makeManager();
     const session = await createPausedSession(sessionManager, dependencies);
@@ -396,8 +409,7 @@ describe('step answers join the snapshot with changedVariables (issue #983)', ()
       () => ({ ...basePolicy, stepsByTokenPosition: true });
 
     const step = sessionManager.stepOver(session.id);
-    await vi.advanceTimersByTimeAsync(20);
-    dependencies.mockProxyManager.simulateStopped(1, 'step'); // first stop; repeats auto-drive
+    // Every next, including the first, schedules its own stop.
     await vi.advanceTimersByTimeAsync(500);
     const result = await step;
 
@@ -510,11 +522,9 @@ describe('review fixes: answers stay coherent across the locals read (issue #982
     const result = await wait;
 
     expect(result.success).toBe(true);
-    // The wait settled on stop A: the whole answer speaks about A.
-    expect(result.data?.lastStop?.reason).toBe('breakpoint');
-    expect(result.data?.message).toContain('(breakpoint)');
-    // The snapshot never mixes stops: A's frames may ship (they are this
-    // answer's stop), but locals read under B's world may not.
+    // The wait rebinds to the new stop after A's locals time out.
+    expect(result.data?.lastStop?.reason).toBe('exception');
+    expect(result.data?.message).toContain('(exception)');
     expect(result.data?.snapshot?.locals).toBeUndefined();
     expect(result.data?.snapshot?.changedVariables).toBeUndefined();
   });

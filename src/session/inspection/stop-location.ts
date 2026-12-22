@@ -7,6 +7,7 @@
  * that explains a switch — instead of the top frame alone, which used to be
  * copied three times and knew nothing (issues #898/#900).
  */
+import type { BoundStopReader } from './bound-stop-reader.js';
 import { SessionState } from '@debugmcp/shared';
 import type { OperationsContext } from '../operations-context.js';
 import type { StopLandingFields } from '../session-manager-core.js';
@@ -44,15 +45,18 @@ export type StopLandingContext = Pick<OperationsContext, 'getStackTraceDetailed'
 export async function describeStopLocation(
   ctx: StopLandingContext,
   sessionId: string,
-  logTag: string
+  logTag: string,
+  reader: BoundStopReader,
+  threadId?: number,
+  settle = true
 ): Promise<StopLanding> {
   try {
     // A brief settle after the stopped event, as every reader here always had.
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const stop = ctx.getSession(sessionId).lastStop;
-    const result = isProgramNeutralStopReason(stop?.reason)
-      ? await ctx.getStackTraceDetailed(sessionId, undefined, false, { ensureStackReady: true })
-      : await ctx.getStackTraceDetailed(sessionId);
+    if (settle) await new Promise((resolve) => setTimeout(resolve, 10));
+    const stop = reader.stop;
+    const result = await ctx.getStackTraceDetailed(sessionId, threadId, false, {
+      ...(isProgramNeutralStopReason(stop.reason) && { ensureStackReady: true }), reader
+    });
     const top = result.frames[0];
     const landing: StopLanding = { stackResult: result };
     // The frames read are the landing even if the session left PAUSED under
@@ -105,6 +109,7 @@ export async function describeStopLocation(
     }
     return landing;
   } catch (error) {
+    reader.skip();
     ctx.logger.debug(`[SessionManager ${logTag} ${sessionId}] Could not capture location:`, error);
     return {};
   }

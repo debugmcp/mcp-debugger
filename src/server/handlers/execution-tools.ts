@@ -4,6 +4,8 @@
  * list_threads.
  */
 import { isTerminalSessionState, SessionState } from '@debugmcp/shared';
+import { bindStop } from '../../session/inspection/bound-stop-reader.js';
+import { publishRecord, stopPublication, unreadStop } from '../../session/inspection/arrival.js';
 import { SessionNotFoundError } from '../../errors/debug-errors.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import type { DebugResult, StepResultData } from '../../session/session-manager-core.js';
@@ -133,6 +135,10 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
     try {
       const landing = await ctx.waitForStop(args.sessionId);
       const data = landing.data;
+      if (landing.success && !data?.lastStop && data?.message) {
+        return jsonResult({ success: true, state: landing.state, message: data.message, sessionId: data.sessionId,
+          ...(data.pending && { pending: true }) });
+      }
       if (landing.success && landing.state === SessionState.PAUSED && data?.lastStop) {
         const sessionId = data.sessionId ?? args.sessionId;
         const message = data.message?.match(/^Paused\b/)
@@ -151,16 +157,20 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
       return acknowledged(current.state);
     }
     const replaced = current !== session || current.lastStop !== stop;
-    if (!replaced && response) return jsonResult(response);
+    if (response && (!replaced || stopPublication.getStore()?.stop === current.lastStop)) return jsonResult(response);
 
-    // The resume succeeded even if inspection failed. Never attach the old
-    // stack or locals to a stop that arrived during that inspection.
+    // The resume succeeded even if inspection failed. Bind the current
+    // event afresh, without any of the attempted landing's reads.
+    const record = bindStop({ getSession: readSession, descendantsOf: () => [] }, current.id, current);
+    if (!record || !publishRecord(record, current)) {
+      return jsonResult({ success: true, state: current.state, message: unreadStop });
+    }
     return jsonResult({
       success: true, state: current.state,
       ...(note && { note }),
       message: replaced ? `${resumed}. A newer stop arrived and wait_for_stop describes it.` : resumed,
       sessionId: current.id,
-      lastStop: current.lastStop && emittableStopInfo(ctx, current.lastStop)
+      lastStop: emittableStopInfo(ctx, record.stop)
     });
   } catch (error) {
     // Same contract as the step tools: typed session errors and other

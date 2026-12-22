@@ -15,7 +15,7 @@
  */
 import type { ManagedSession } from '../session-store.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import type { IProxyManager } from '../../proxy/proxy-manager.js';
+import { bindStop, type BoundStopReader } from '../inspection/bound-stop-reader.js';
 import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
 import {
   SessionState,
@@ -43,8 +43,8 @@ import type { ProxyLauncher } from '../launch/proxy-launcher.js';
 import { recordExceptionArming } from '../launch/launch-arming.js';
 import { verifyAttachThreads } from './attach-verification.js';
 import { ATTACH_ANCHOR_BOUNDS, selectStopAnchor } from '../inspection/stop-anchor.js';
-import { describeStopLocation, landingFields } from '../inspection/stop-location.js';
-import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
+import { landingFields } from '../inspection/stop-location.js';
+import { arrival } from '../inspection/arrival.js';
 import type { PauseCoordinator } from '../execution/pause-coordinator.js';
 import { refuseChildSession, type EndingRecord, type InFlightGuard, type SessionEnding } from '../in-flight-guard.js';
 import { releaseAttachedTarget, type TargetRelease } from './target-release.js';
@@ -354,8 +354,9 @@ export class AttachController {
       // the reported one first — the verdict the frame-anchor resolver shares
       // (issue #904). A target with no observed stop is running and is never
       // unwound: each rejected unwind would cost up to its own timeout.
-      const programThread = stoppedThread
-        ? await this.threadReachingProgram(session, proxyManager, threads, stoppedThread.id, verifyTimeoutMs)
+      const observed = bindStop(this.ctx, sessionId, session);
+      const programThread = stoppedThread && observed
+        ? await this.threadReachingProgram(session, observed, threads, stoppedThread.id, verifyTimeoutMs)
         : undefined;
       assertTargetPresent();
       const mainThread = threads.find(t => t.name === 'main');
@@ -372,7 +373,8 @@ export class AttachController {
       this.ctx.logger.info(
         `[SessionManager] Discovered ${threads.length} threads. Using threadId=${discoveredThreadId} (name=${chosen.name}, ${rule})`
       );
-      proxyManager.setCurrentThreadId(discoveredThreadId);
+      if (observed) observed.setCurrentThreadId(discoveredThreadId);
+      else if (session.state !== SessionState.PAUSED) proxyManager.setCurrentThreadId(discoveredThreadId);
       this.ctx.logger.info(`[SessionManager] Set threadId=${discoveredThreadId} for attach mode`);
 
       assertTargetPresent();
@@ -465,14 +467,9 @@ export class AttachController {
       // resolver's verdict on the reported thread. An idle js-debug target
       // pauses on a sourceless frame (issue #900), and only a note can say
       // that the frame is not the program's.
-      const landing = session.state === SessionState.PAUSED
-        ? await describeStopLocation(this.ctx, sessionId, 'attach')
-        : undefined;
-      // The snapshot behind the landing (issue #982): attach parity with the
-      // other stop answers — same resolver result, bounded locals.
-      const snapshot = landing
-        ? await composeStopSnapshot(this.ctx, sessionId, landing.stackResult, 'attach')
-        : undefined;
+      const { landing, snapshot } = session.state === SessionState.PAUSED
+        ? await arrival(this.ctx, sessionId, session, 'attach', observed, observed ? discoveredThreadId : undefined)
+        : { landing: undefined, snapshot: undefined };
       assertTargetPresent();
 
       // Named the way the request addressed it: a PID, a host:port, or a
@@ -607,7 +604,7 @@ export class AttachController {
    */
   private async threadReachingProgram(
     session: ManagedSession,
-    proxyManager: IProxyManager,
+    proxyManager: BoundStopReader,
     threads: DebugProtocol.Thread[],
     stoppedThreadId: number,
     timeoutMs: number

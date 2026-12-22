@@ -1,6 +1,9 @@
 /**
  * Mock implementation of ProxyManager for testing
  */
+import { accepting, numberStop } from '../helpers/numbered-stop.js';
+import { stopOrder } from '../../../src/proxy/stop-order.js';
+import type { DapRequestOptions } from '../../../src/proxy/proxy-manager.js';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { IProxyManager, ProxyManagerEvents, type DetachResult, type PreDetachResume } from '../../../src/proxy/proxy-manager.js';
@@ -43,6 +46,10 @@ export class MockProxyManager extends EventEmitter implements IProxyManager {
 
   constructor() {
     super();
+    let send = this.sendDapRequest;
+    Object.defineProperty(this, 'sendDapRequest', {
+      configurable: true, get: () => send, set: replacement => { send = accepting(this, replacement); }
+    });
   }
 
   async start(config: ProxyConfig): Promise<void> {
@@ -88,7 +95,22 @@ export class MockProxyManager extends EventEmitter implements IProxyManager {
     });
   }
 
+  override emit(event: string | symbol, ...args: any[]) {
+    if (event === 'stopped') {
+      numberStop(this, args[2] ??= { reason: args[1], threadId: args[0] });
+    }
+    return super.emit(event, ...args);
+  }
+
   async sendDapRequest<T extends DebugProtocol.Response>(
+    command: string, args?: any, options?: DapRequestOptions
+  ): Promise<T> {
+    const result = await this.respond<T>(command, args, options);
+    if (result.success) options?.boundRead?.onAccepted(this, stopOrder(this).latestStopSeq);
+    return result;
+  }
+
+  private async respond<T extends DebugProtocol.Response>(
     command: string,
     args?: any,
     options?: { timeoutMs?: number }

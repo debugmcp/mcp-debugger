@@ -2359,7 +2359,7 @@ describe('session-tree truthfulness, turn reduction & release confirmation (issu
     expect(started.data?.message).not.toContain('pausedChild carries its stop snapshot');
   });
 
-  it("uses 'unknown' rather than fabricating 'breakpoint' when a paused child has no lastStop record (m2)", async () => {
+  it("omits the uncertifiable summary when a paused child has no lastStop record (m2)", async () => {
     const root = await sessionManager.createSession({ language: DebugLanguage.MOCK });
     await sessionManager.setBreakpoint(root.id, { file: '/w/child.py', line: 12 });
 
@@ -2376,8 +2376,8 @@ describe('session-tree truthfulness, turn reduction & release confirmation (issu
     await vi.runAllTimersAsync();
 
     const started = await starting;
-    expect(started.data?.pausedChild?.reason).toBe('unknown');
-    expect(started.data?.message).toContain('(unknown)');
+    expect(started.data?.pausedChild).toBeUndefined();
+    expect(started.data?.message).toContain('could not be verified');
     expect(started.data?.message).not.toContain('(breakpoint)');
   });
 

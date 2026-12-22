@@ -23,8 +23,8 @@ import type { BreakpointController } from '../breakpoints/breakpoint-controller.
 import type { ManagedSession } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
 import { waitForSessionState } from '../execution/session-state-wait.js';
-import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
-import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
+import { landingFields } from '../inspection/stop-location.js';
+import { arrival } from '../inspection/arrival.js';
 
 /** What a live update touches: the adapter's answer, the anchors, the session's stop. */
 export type LiveUpdateContext = LaunchContext;
@@ -200,8 +200,8 @@ export class LiveUpdateController {
   private async describeState(session: ManagedSession, raced: boolean): Promise<Partial<HotReloadResult>> {
     const state = session.state;
     if (state === SessionState.PAUSED) {
-      const landing: StopLanding = await describeStopLocation(this.ctx, session.id, 'launch');
-      const snapshot = await composeStopSnapshot(this.ctx, session.id, landing.stackResult, 'launch');
+      const { landing, snapshot, reader } = await arrival(this.ctx, session.id, session, 'launch');
+      if (!reader) return { state: session.state, note: landing.note, reason: session.state === SessionState.PAUSED ? session.lastStop?.reason : undefined };
       return {
         state,
         reason: session.lastStop?.reason ?? 'unknown',

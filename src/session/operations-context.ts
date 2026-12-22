@@ -14,6 +14,7 @@
  * types: a collaborator declares the narrowest slice it uses, so what each one
  * touches is readable from its signature and widening it is a visible edit.
  */
+import type { BoundStopReader } from './inspection/bound-stop-reader.js';
 import type {
   AdapterPolicy,
   DapClientBehavior,
@@ -175,7 +176,7 @@ export interface OperationsContext {
     sessionId: string,
     threadId?: number,
     includeInternals?: boolean,
-    opts?: { ensureStackReady?: boolean }
+    opts?: { ensureStackReady?: boolean; reader?: BoundStopReader }
   ): Promise<StackTraceResult>;
   /**
    * The locals pipeline behind an already-resolved stack (issue #982): the
@@ -184,7 +185,7 @@ export interface OperationsContext {
   extractLocalsFromResolved(
     sessionId: string,
     stackResult: StackTraceResult,
-    opts?: { includeSpecial?: boolean; names?: string[]; maxFrames?: number }
+    opts?: { includeSpecial?: boolean; names?: string[]; maxFrames?: number; reader?: BoundStopReader }
   ): Promise<LocalVariablesResult>;
   redactionEnabled(): boolean;
   /** Stop-snapshot switch (issue #982): DEBUG_MCP_NO_SNAPSHOT opts out. */
@@ -277,6 +278,7 @@ export type AttachContext = Pick<
   | 'cleanupProxyEventHandlers'
   | 'closeSession'
   | 'closeSessionReporting'
+  | 'descendantsOf'
   | 'releaseDescendants'
   | 'beginSubtreeClose'
   | 'tunables'
