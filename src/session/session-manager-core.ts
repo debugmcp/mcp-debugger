@@ -2,6 +2,7 @@
  * Core session management functionality including lifecycle, state management,
  * and event handling.
  */
+import { recordStepProvenance } from './inspection/bound-stop-reader.js';
 import { stopOrder } from '../proxy/stop-order.js';
 import { EventEmitter } from 'events';
 import { visibleTo } from '../server/owner-key.js';
@@ -2512,16 +2513,16 @@ export abstract class SessionManagerCore extends EventEmitter {
         const order = stopOrder(proxyManager);
         const seq = body && order.numbers.get(body);
         if (seq !== undefined) order.numbers.set(session.lastStop, seq);
-        if (order.resumed(seq, threadId) || (seq !== undefined && seq <= order.unansweredThrough)) return;
+        if (order.resumed(seq, threadId) || order.unanswered(seq)) return;
         if (session.inFlightStep) {
           // Another thread may interrupt the step. Its stack cannot prove
           // anything about motion on the thread that received the command.
           if (!session.inFlightStep.unbound && (threadId === undefined || threadId === session.inFlightStep.threadId)) {
-            session.lastStepProvenance = {
+            recordStepProvenance(session, {
               stopRef: session.lastStop,
               flavor: session.inFlightStep.flavor,
               origin: session.inFlightStep.origin
-            };
+            });
           }
           session.inFlightStep = undefined;
         }

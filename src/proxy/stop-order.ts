@@ -23,6 +23,21 @@ export function resumesAll(command: string, reported?: boolean, originAllStopped
 // A later single-thread acknowledgement must not erase an earlier all-thread
 // boundary while a lookup is still holding stops back.
 export class StopOrder {
+  // stopSeq is assigned by the worker. Motion also includes dispatches
+  // (even a refused one) and events that carry no new stop number.
+  motionSeq = 0;
+  latestStopSeq?: number;
+
+  observe(event: string, seq?: number): void {
+    if (event === 'stopped') this.latestStopSeq = seq;
+    else if (!['continued', 'exited', 'terminated'].includes(event)) return;
+    this.motionSeq++;
+  }
+
+  unanswered(seq?: number): boolean {
+    return seq !== undefined && seq <= this.unansweredThrough;
+  }
+
   private all = 0;
   private any = 0;
   private readonly threads = new Map<number, number>();

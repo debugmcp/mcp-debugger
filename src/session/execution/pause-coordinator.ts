@@ -89,7 +89,7 @@ export class PauseCoordinator {
     const onStopped = (_thread?: number, _reason?: string, body?: object) => {
       const order = stopOrder(proxyManager);
       const seq = body && order.numbers.get(body);
-      if (seq !== undefined && seq <= order.unansweredThrough) return;
+      if (order.unanswered(seq)) return;
       stoppedSeen = true;
       resolveEvent?.('stopped');
     };
