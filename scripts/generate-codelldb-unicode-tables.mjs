@@ -102,6 +102,16 @@ function hex(cp) {
   return `0x${cp.toString(16).toUpperCase().padStart(4, '0')}`;
 }
 
+/**
+ * The canonical serialisation a table's digest is taken over: its flat
+ * `[start, end, …]` numbers in decimal, joined by commas. The unit test
+ * recomputes it from the module's exports, so a table edited without the
+ * generator no longer matches the digest the generator wrote beside it.
+ */
+export function tableDigest(ranges) {
+  return createHash('sha256').update(ranges.flat().join(',')).digest('hex');
+}
+
 function emitRanges(name, doc, ranges) {
   const rows = [];
   for (let i = 0; i < ranges.length; i += 6) {
@@ -164,6 +174,13 @@ ${digests}
  */
 
 export const CODELLDB_UNICODE_VERSION = '16.0.0';
+
+/** SHA-256 of each table's canonical serialisation (\`ranges.join(',')\`, decimal), written by the generator. */
+export const CODELLDB_UNICODE_TABLE_SHA256 = {
+  RUST_ALPHABETIC_RANGES: '${tableDigest(alphabetic)}',
+  RUST_WHITE_SPACE_RANGES: '${tableDigest(whiteSpace)}',
+  ECMASCRIPT_TRIM_RANGES: '${tableDigest(ecmaScriptTrim)}'
+} as const;
 
 ${emitRanges('RUST_ALPHABETIC_RANGES', 'Rust `char::is_alphabetic`: the `Alphabetic` derived property (DerivedCoreProperties.txt).', alphabetic)}
 ${emitRanges('RUST_WHITE_SPACE_RANGES', 'Rust `char::is_whitespace`, hence `str::trim`: the `White_Space` property (PropList.txt).', whiteSpace)}

@@ -87,6 +87,7 @@ export function resetBinding(record: Breakpoint | FunctionBreakpoint): void {
   record.verifiedBy = undefined;
   record.message = undefined;
   record.messageOrigin = undefined;
+  record.uncheckedNote = undefined;
   record.adapterId = undefined;
   record.boundFile = undefined;
   record.boundLine = undefined;
@@ -153,6 +154,31 @@ export function keepPendingAnswer(
   return true;
 }
 
+/** How every "Not checked" note of the fail-open rule begins (`guardFailureNote`). */
+const UNCHECKED_NOTE_START = 'Not checked (the check failed: ';
+
+/** Split the engine-wire funnel's "Not checked" note off the adapter's own words (issue #1487). */
+function splitUncheckedNote(message: string | undefined): { words?: string; note?: string } {
+  if (message === undefined) {
+    return {};
+  }
+  const at = message.indexOf(UNCHECKED_NOTE_START);
+  if (at < 0) {
+    return { words: message };
+  }
+  const words = message.slice(0, at).trim();
+  return { ...(words.length > 0 ? { words } : {}), note: message.slice(at) };
+}
+
+/** The server's "Not checked" note stays in `message`, after whatever else is there. */
+function keepUncheckedNote(record: Breakpoint | FunctionBreakpoint): void {
+  const note = record.uncheckedNote;
+  if (note === undefined || record.message?.includes(note)) {
+    return;
+  }
+  record.message = record.message !== undefined ? `${record.message} ${note}` : note;
+}
+
 /**
  * Store the adapter's answer about the record, normalized for its current
  * `verified` state (issue #471). Words displace whatever note was there — a
@@ -162,26 +188,36 @@ export function keepPendingAnswer(
  * provisional "unbound" note, a stamped refusal, the adapter's own earlier
  * verdict — is stale and dropped; on an unverified record the existing
  * explanation stays.
+ *
+ * The engine-wire funnel's "Not checked" note (issue #1487) is the server's
+ * fact about the last write, not the adapter's words: an `answer` to a write
+ * sets or clears it, and it survives every later event.
  */
 export function setAdapterMessage(
   record: Breakpoint | FunctionBreakpoint,
   message: string | undefined,
-  verified: boolean
+  verified: boolean,
+  from: 'answer' | 'event' = 'event'
 ): void {
-  if (message !== undefined) {
-    record.message = normalizeBreakpointMessage(message, verified);
+  const { words, note } = splitUncheckedNote(message);
+  if (from === 'answer') {
+    record.uncheckedNote = note;
+  } else if (note !== undefined) {
+    record.uncheckedNote = note;
+  }
+  const own = splitUncheckedNote(record.message).words;
+  if (words !== undefined) {
+    record.message = normalizeBreakpointMessage(words, verified);
     record.messageOrigin = undefined;
-    return;
-  }
-  if (record.messageOrigin === 'curated') {
-    return;
-  }
-  if (verified) {
+  } else if (record.messageOrigin === 'curated') {
+    record.message = own;
+  } else if (verified) {
     record.message = undefined;
     record.messageOrigin = undefined;
-    return;
+  } else {
+    record.message = normalizeBreakpointMessage(own, verified);
   }
-  record.message = normalizeBreakpointMessage(record.message, verified);
+  keepUncheckedNote(record);
 }
 
 /**
@@ -233,8 +269,11 @@ export function stampRefusalMessage(record: Breakpoint | FunctionBreakpoint, ref
   if (record.messageOrigin === 'curated') {
     return;
   }
-  record.message = normalizeBreakpointMessage(refusal, false);
+  const { words, note } = splitUncheckedNote(refusal);
+  record.uncheckedNote = note;
+  record.message = normalizeBreakpointMessage(words ?? refusal, false);
   record.messageOrigin = 'refusal';
+  keepUncheckedNote(record);
 }
 
 /**
@@ -245,6 +284,7 @@ export function stampRefusalMessage(record: Breakpoint | FunctionBreakpoint, ref
 export function setCuratedMessage(record: Breakpoint | FunctionBreakpoint, message: string): void {
   record.message = message;
   record.messageOrigin = 'curated';
+  keepUncheckedNote(record);
 }
 
 export interface HitUpgrade {

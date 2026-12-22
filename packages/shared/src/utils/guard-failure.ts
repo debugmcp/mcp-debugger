@@ -5,11 +5,12 @@
  * Used by the engine-wire funnel, by `set_breakpoint`'s early logpoint and
  * condition checks, and by the launch-time logpoint check.
  */
+import { clipUtf16 } from './engine-text.js';
 
 /** The note a caller sees when a check failed instead of deciding. */
 export function guardFailureNote(error: unknown): string {
   const reason = error instanceof Error ? error.message : String(error);
-  return `Not checked (the check failed: ${reason.length > 200 ? `${reason.slice(0, 200)}…` : reason}); sent as written.`;
+  return `Not checked (the check failed: ${reason.length > 200 ? `${clipUtf16(reason, 200)}…` : reason}); sent as written.`;
 }
 
 export type GuardOutcome<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly note: string; readonly error: unknown };

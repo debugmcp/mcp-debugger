@@ -42,6 +42,13 @@
 
 export const CODELLDB_UNICODE_VERSION = '16.0.0';
 
+/** SHA-256 of each table's canonical serialisation (`ranges.join(',')`, decimal), written by the generator. */
+export const CODELLDB_UNICODE_TABLE_SHA256 = {
+  RUST_ALPHABETIC_RANGES: 'b94595d75feaabd0a00fcc3e226a7456b3a42f5460e6a9bfbc3c3b32ee7f96d9',
+  RUST_WHITE_SPACE_RANGES: '5b3b7f44492395f8bc5a19bf1d1878dc3f1e015b016640725a1874a2c49cfd3b',
+  ECMASCRIPT_TRIM_RANGES: '6f710835789efb079d89c113075f3d7292c40cc5fce28fecacbdb4cf334bbeef'
+} as const;
+
 /** Rust `char::is_alphabetic`: the `Alphabetic` derived property (DerivedCoreProperties.txt). Flat `[start, end, start, end, …]`, inclusive, sorted. */
 export const RUST_ALPHABETIC_RANGES: readonly number[] = [
   0x0041, 0x005A, 0x0061, 0x007A, 0x00AA, 0x00AA, 0x00B5, 0x00B5, 0x00BA, 0x00BA, 0x00C0, 0x00D6,

@@ -3069,7 +3069,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           // refusal (#750): a note about the request, marked as such (#754).
           stampRefusalMessage(target, result.message);
         } else {
-          setAdapterMessage(target, result.message, target.verified);
+          setAdapterMessage(target, result.message, target.verified, 'answer');
         }
       }
     };
@@ -3128,7 +3128,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           // refusal (#750): a note about the request, marked as such (#754).
           stampRefusalMessage(target, result.message);
         } else {
-          setAdapterMessage(target, result.message, target.verified);
+          setAdapterMessage(target, result.message, target.verified, 'answer');
         }
         this.logger.info('debug:breakpoint', {
           event: 'verified',

@@ -87,6 +87,18 @@ export function trimEcmaScript(text: string): string {
   return text.slice(start, end);
 }
 
+/**
+ * The first `limit` UTF-16 units of `text`, one fewer when the cut would split
+ * a surrogate pair: a clipped quotation is always well-formed UTF-16.
+ */
+export function clipUtf16(text: string, limit: number): string {
+  if (text.length <= limit) {
+    return text;
+  }
+  const last = text.charCodeAt(limit - 1);
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit);
+}
+
 /** The code point at the start of `text` (`nom`'s `anychar`), or undefined for an empty text. */
 export function firstCodePoint(text: string): { cp: number; units: number } | undefined {
   return text.length === 0 ? undefined : codePointAt(text, 0);

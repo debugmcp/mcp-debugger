@@ -461,4 +461,23 @@ describe('SessionManager.evaluateExpression default-frame resolution', () => {
     const result = await sessionManager.evaluateExpression(session.id, 'x');
     expect(result).toMatchObject({ success: true, result: '7', unchecked: 'Not checked (the check failed: boom); sent as written.' });
   });
+
+  it('says the expression was sent unchecked on an error answer too (issue #1487 follow-up)', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createRunningSession(sessionManager, dependencies);
+    dependencies.mockProxyManager.setDapRequestHandler(async (command: string) => {
+      if (command === 'stackTrace') {
+        return { body: { stackFrames: [{ id: 99, name: 'top', line: 1, column: 1 }] } };
+      }
+      if (command === 'evaluate') {
+        throw new DapResponseError({
+          type: 'response', seq: 1, request_seq: 1, success: false, command, message: 'Syntax error: x',
+          body: { __mcpDebuggerUnchecked: 'Not checked (the check failed: boom); sent as written.' }
+        });
+      }
+      return { success: true };
+    });
+    const result = await sessionManager.evaluateExpression(session.id, 'x');
+    expect(result).toMatchObject({ success: false, error: 'Syntax error: x', unchecked: 'Not checked (the check failed: boom); sent as written.' });
+  });
 });

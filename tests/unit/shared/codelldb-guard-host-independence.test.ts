@@ -12,6 +12,7 @@
  * This file pins the fixed decisions on whatever Node runs it, and fails when a
  * host-dependent construct comes back into the guard's sources.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,7 @@ import {
   trimRust,
   validateCodeLldbLogpoint
 } from '@debugmcp/shared';
+import * as unicodeTables from '../../../packages/shared/src/utils/codelldb-unicode-16.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const PINNED = { backendVersion: '1.12.3', runConfig: {} };
@@ -47,14 +49,21 @@ describe('the guard\'s sources use no host-runtime definition (structural)', () 
    * `engine-text.ts` (and the generated `codelldb-unicode-16.ts`) is where the
    * guard spells these out instead, so it is not scanned.
    */
-  const HOST_DEPENDENT: Array<[string, RegExp]> = [
-    ['a Unicode property escape', /\\[pP]\{/],
-    ['a Unicode-aware class escape (\\s \\S \\w \\W \\d \\D \\b \\B)', /\\[sSwWdDbB]/],
-    ['String.prototype.trim / trimStart / trimEnd', /\.trim(?:Start|End|Left|Right)?\(/],
-    ['case mapping or locale comparison', /\.(?:toLowerCase|toUpperCase|toLocaleLowerCase|toLocaleUpperCase|localeCompare)\(/],
-    ['Unicode normalization', /\.normalize\(/],
-    ['a host number parser', /\b(?:parseInt|parseFloat|isNaN|Number)\(/],
-    ['Intl', /\bIntl\./]
+  const HOST_DEPENDENT: Array<{ what: string; pattern: RegExp; sample: string }> = [
+    { what: 'a Unicode property escape', pattern: /\\[pP]\{/, sample: '/^\\p{Alphabetic}$/u' },
+    { what: 'a Unicode-aware class escape (\\s \\S \\w \\W \\d \\D \\b \\B)', pattern: /\\[sSwWdDbB]/, sample: '/\\s+/' },
+    { what: 'String.prototype.trim / trimStart / trimEnd', pattern: /\.trim(?:Start|End|Left|Right)?\(/, sample: 'x.trimStart()' },
+    {
+      what: 'case mapping or locale comparison',
+      pattern: /\.(?:toLowerCase|toUpperCase|toLocaleLowerCase|toLocaleUpperCase|toLocaleString|localeCompare)\(/,
+      sample: 's.toUpperCase()'
+    },
+    { what: 'Unicode normalization', pattern: /\.normalize\(/, sample: 's.normalize()' },
+    { what: 'a host number parser', pattern: /\b(?:parseInt|parseFloat|isNaN|isFinite|Number|BigInt)\(|\bNumber\.\w+\(/, sample: 'Number.parseFloat(s)' },
+    { what: 'an implicit numeric conversion (~~x, x | 0, x >>> 0, x >> 0)', pattern: /~~|\|\s*0\b|>>>?\s*0\b/, sample: 'const n = s | 0;' },
+    { what: 'a unary plus on a value', pattern: /(?:^|[=(,:?]|\breturn)\s*\+(?![+=])\s*[\w$(]/, sample: 'const n = +text;' },
+    { what: 'Intl, the locale and Unicode service', pattern: /\bIntl\b/, sample: 'new Intl.Segmenter()' },
+    { what: 'a regular expression built at run time (from user text)', pattern: /\bnew\s+RegExp\(|\bRegExp\(/, sample: 'new RegExp(digits)' }
   ];
   /** A regular-expression literal's flags. */
   const REGEX_LITERAL = /(?<![\w)\]'"`])\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\/([a-z]*)/g;
@@ -73,7 +82,7 @@ describe('the guard\'s sources use no host-runtime definition (structural)', () 
   for (const { file, from } of GUARD_SOURCES) {
     it(`${file}${from ? ' (guard section)' : ''}`, () => {
       const text = code(file, from);
-      for (const [what, pattern] of HOST_DEPENDENT) {
+      for (const { what, pattern } of HOST_DEPENDENT) {
         const line = text.split('\n').find((l) => pattern.test(l));
         expect(line, `${file} uses ${what}; use packages/shared/src/utils/engine-text.ts`).toBeUndefined();
       }
@@ -83,14 +92,42 @@ describe('the guard\'s sources use no host-runtime definition (structural)', () 
     });
   }
 
-  it('the scan is looking at something: it flags each construct in a sample', () => {
-    const sample = ["/^\\p{Alphabetic}$/u", "/\\s+/", "x.trim()", "s.toUpperCase()", "parseInt(s)", "/abc/i"];
-    expect(HOST_DEPENDENT.filter(([, p]) => sample.some((l) => p.test(l))).length).toBeGreaterThanOrEqual(5);
+  it('the scan is looking at something: each pattern flags its own sample, and plain code passes', () => {
+    for (const { what, pattern, sample } of HOST_DEPENDENT) {
+      expect(pattern.test(sample), `${what} must flag ${sample}`).toBe(true);
+    }
+    const plain = ['const end = text.length;', 'if (a + b > c) {', "return input.startsWith('/nat ');", 'x = y + 1;', 'const mid = (low + high) >> 1;'];
+    for (const line of plain) {
+      expect(HOST_DEPENDENT.filter(({ pattern }) => pattern.test(line)).map(({ what }) => what), line).toEqual([]);
+    }
     expect([...'/abc/i'.matchAll(REGEX_LITERAL)][0]?.[1]).toBe('i');
+    expect([...'/abc/u'.matchAll(REGEX_LITERAL)][0]?.[1]).toBe('u');
   });
 });
 
 describe('the engine\'s own tables (engine-text.ts, generated from UCD 16.0.0)', () => {
+  it('each table is exactly what the generator emitted: its digest matches the one written beside it (review pass 2, Minor 1)', () => {
+    const tables = {
+      RUST_ALPHABETIC_RANGES: unicodeTables.RUST_ALPHABETIC_RANGES,
+      RUST_WHITE_SPACE_RANGES: unicodeTables.RUST_WHITE_SPACE_RANGES,
+      ECMASCRIPT_TRIM_RANGES: unicodeTables.ECMASCRIPT_TRIM_RANGES
+    };
+    expect(Object.keys(unicodeTables.CODELLDB_UNICODE_TABLE_SHA256).sort()).toEqual(Object.keys(tables).sort());
+    for (const [name, ranges] of Object.entries(tables)) {
+      // The generator's canonical serialisation (`tableDigest`): decimal numbers joined by commas.
+      const digest = createHash('sha256').update(ranges.join(',')).digest('hex');
+      expect(digest, `${name} was edited without scripts/generate-codelldb-unicode-tables.mjs`).toBe(
+        unicodeTables.CODELLDB_UNICODE_TABLE_SHA256[name as keyof typeof tables]
+      );
+      // Well-formed: sorted, inclusive, disjoint, non-adjacent ranges of code points.
+      expect(ranges.length % 2, name).toBe(0);
+      for (let i = 0; i < ranges.length; i += 2) {
+        expect(ranges[i] <= ranges[i + 1] && ranges[i + 1] <= 0x10ffff, `${name}[${i}]`).toBe(true);
+        if (i > 0) expect(ranges[i] > ranges[i - 1] + 1, `${name}[${i}] merges with the previous range`).toBe(true);
+      }
+    }
+  });
+
   it('is Unicode 16, the version of rustc 1.91.0 that CodeLLDB 1.12.3 is built with', () => {
     expect(CODELLDB_UNICODE_VERSION).toBe('16.0.0');
   });
@@ -184,5 +221,46 @@ describe('mutation survivors of the review (M3, M20, M21)', () => {
   it('M21: a valid format spec does not stop the Simple parser from reaching the tuple index', () => {
     expect(checkCodeLldbPreparedExpression('count.4294967296,x', 'simple')?.where).toBe('tuple_index');
     expect(checkCodeLldbPreparedExpression('count.4294967296,x', 'native')).toBeUndefined();
+  });
+});
+
+describe('clipped reasons cut on a code-point boundary (review pass 2, Minor 3)', () => {
+  /** A lone surrogate anywhere makes the text ill-formed UTF-16. */
+  const wellFormed = (text: string): boolean => {
+    for (let i = 0; i < text.length; i++) {
+      const unit = text.charCodeAt(i);
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        const next = text.charCodeAt(i + 1);
+        if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+        i++;
+      } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const emoji = '\u{1F600}'.repeat(100);
+
+  it('the review\'s input, and every alignment of an astral run against the cut', () => {
+    const reasons: Array<[string, string | undefined]> = [];
+    reasons.push(['logpoint (review input)', validateCodeLldbLogpoint(`{${emoji}.4294967296}`, 'simple')]);
+    for (let pad = 0; pad < 4; pad++) {
+      const lead = 'x'.repeat(pad);
+      reasons.push([`evaluate tuple pad ${pad}`, checkCodeLldbPreparedExpression(`${lead}x.4294967296 + "${emoji}"`, 'simple')?.reason]);
+      reasons.push([`evaluate array pad ${pad}`, checkCodeLldbPreparedExpression(`${lead}"${emoji}",[4294967296]`, 'native')?.reason]);
+      reasons.push([`logpoint tuple pad ${pad}`, validateCodeLldbLogpoint(`{${lead}x.4294967296 + "${emoji}"}`, 'simple')]);
+      reasons.push([`logpoint syntax pad ${pad}`, validateCodeLldbLogpoint(`{${lead}${emoji}:?}`, 'simple')]);
+      reasons.push([`condition pad ${pad}`, evaluateCodeLldbCondition(`${lead}x.4294967296 == "${emoji}"`, 'simple').status === 'refused'
+        ? (evaluateCodeLldbCondition(`${lead}x.4294967296 == "${emoji}"`, 'simple') as { failure: { reason: string } }).failure.reason
+        : undefined]);
+      reasons.push([`wire evaluate pad ${pad}`, CppAdapterPolicy.logpoints.withholdExpressionFromWire!(
+        { command: 'evaluate', args: { expression: `${lead}x.4294967296 + "${emoji}"`, context: 'variables' } }, PINNED)]);
+      reasons.push([`wire breakpoint pad ${pad}`, CppAdapterPolicy.logpoints.withholdFromWire!({ condition: `${lead}x.4294967296 == "${emoji}"` }, PINNED)]);
+      reasons.push([`cobol logpoint pad ${pad}`, CobolAdapterPolicy.logpoints.withholdFromWire!({ logMessage: `v={${lead}x.4294967296 + "${emoji}"}` }, PINNED)]);
+    }
+    for (const [label, reason] of reasons) {
+      expect(reason, label).toBeDefined();
+      expect(wellFormed(reason!), `${label}: ${JSON.stringify(reason!.slice(0, 80))}`).toBe(true);
+    }
   });
 });

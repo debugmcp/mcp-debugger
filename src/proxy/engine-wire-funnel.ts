@@ -33,6 +33,7 @@
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import {
   ENGINE_GUARD_UNCHECKED_FIELD,
+  clipUtf16,
   runGuard,
   type AdapterPolicy,
   type EngineExpressionRequest,
@@ -91,7 +92,7 @@ export class EngineWireFunnel {
       this.guardFailureLogged = true;
       const error = outcome.error;
       const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-      this.logGuardFailure(`[EngineWireFunnel] the ${what} guard threw (${detail.slice(0, 200)}); sent as written`);
+      this.logGuardFailure(`[EngineWireFunnel] the ${what} guard threw (${clipUtf16(detail, 200)}); sent as written`);
     }
     return { unchecked: outcome.note };
   }
@@ -131,7 +132,19 @@ export class EngineWireFunnel {
           refuse({ command, args } as EngineExpressionRequest, this.currentGate())
         );
         if (unchecked !== undefined) {
-          const response = await rawSend(command, args);
+          let response: T;
+          try {
+            response = await rawSend(command, args);
+          } catch (error) {
+            // The engine's error answer stays its own; the note rides in its body.
+            if (error instanceof DapResponseError) {
+              throw new DapResponseError({
+                ...error.response,
+                body: { ...((error.response.body as Record<string, unknown> | undefined) ?? {}), [ENGINE_GUARD_UNCHECKED_FIELD]: unchecked }
+              });
+            }
+            throw error;
+          }
           return {
             ...response,
             body: { ...((response.body as Record<string, unknown> | undefined) ?? {}), [ENGINE_GUARD_UNCHECKED_FIELD]: unchecked }

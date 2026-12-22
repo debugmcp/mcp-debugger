@@ -387,7 +387,7 @@ export class BreakpointController {
             // keys like js-debug's "breakpoint.provisionalBreakpoint" must
             // never sit in the store, a provisional note must not survive
             // verification, and it displaces a stamped refusal (#754).
-            setAdapterMessage(allBpsForFile[i], bpInfo.message, allBpsForFile[i].verified);
+            setAdapterMessage(allBpsForFile[i], bpInfo.message, allBpsForFile[i].verified, 'answer');
           }
           // Enhance "no symbols" message for .NET with PDB format guidance
           // eslint-disable-next-line structure/language-branch -- netcoredbg's "no symbols" gets the Portable PDB hint; dotnet's describeUnboundBreakpoint could carry it
@@ -951,7 +951,7 @@ export class BreakpointController {
           record.verifiedBy = record.verified ? 'adapter' : undefined;
           record.adapterId =
             typeof bpInfo.id === 'number' ? bpInfo.id : record.verified ? record.adapterId : undefined;
-          setAdapterMessage(record, bpInfo.message, record.verified);
+          setAdapterMessage(record, bpInfo.message, record.verified, 'answer');
           if (record.verified) {
             if (typeof bpInfo.line === 'number') {
               record.boundLine = bpInfo.line;

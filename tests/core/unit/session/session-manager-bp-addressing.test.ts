@@ -331,6 +331,51 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
     expect(stored.requestedLine).toBe(5);
   });
 
+  it('keeps the engine-wire funnel\'s "Not checked" note when a later breakpoint event verifies the breakpoint (issue #1487 follow-up)', async () => {
+    const session = await createLaunchedSession();
+    const note = 'Not checked (the check failed: guard bug); sent as written.';
+    dependencies.mockProxyManager.setDapRequestHandler(async (command, args) => {
+      if (command === 'setBreakpoints') {
+        // What the funnel answers for an entry its guard could not decide: the engine's answer, stamped.
+        return {
+          success: true,
+          body: { breakpoints: (args?.breakpoints ?? []).map((bp: { line: number }) => ({ id: 88, verified: false, line: bp.line, message: note })) }
+        };
+      }
+      return { success: true, body: {} };
+    });
+    await sessionManager.setBreakpoint(session.id, { file: 'test.py', line: 5, condition: 'x.4294967296 == 1' });
+    expect(sessionManager.listBreakpoints(session.id)[0].message).toBe(note);
+
+    // The engine verifies it later, in an event that carries no message.
+    dependencies.mockProxyManager.simulateEvent('breakpoint', {
+      reason: 'changed',
+      breakpoint: { id: 88, verified: true, line: 5, source: { path: 'test.py' } }
+    });
+    await vi.runAllTimersAsync();
+    const [verified] = sessionManager.listBreakpoints(session.id);
+    expect(verified.verified).toBe(true);
+    expect(verified.message).toBe(note);
+
+    // An event with words of the engine's own keeps the note beside them.
+    dependencies.mockProxyManager.simulateEvent('breakpoint', {
+      reason: 'changed',
+      breakpoint: { id: 88, verified: true, line: 5, message: 'Resolved locations: 1', source: { path: 'test.py' } }
+    });
+    await vi.runAllTimersAsync();
+    expect(sessionManager.listBreakpoints(session.id)[0].message).toBe(`Resolved locations: 1 ${note}`);
+
+    // A later answer from a write the guard did decide clears it.
+    dependencies.mockProxyManager.setDapRequestHandler(async (command, args) => {
+      if (command === 'setBreakpoints') {
+        return { success: true, body: { breakpoints: (args?.breakpoints ?? []).map((bp: { line: number }) => ({ id: 88, verified: true, line: bp.line })) } };
+      }
+      return { success: true, body: {} };
+    });
+    await sessionManager.setBreakpoint(session.id, { file: 'test.py', line: 7 });
+    expect(sessionManager.listBreakpoints(session.id).find((bp) => bp.line === 5)?.message).toBeUndefined();
+  });
+
   describe('function breakpoints (#271 phase 3)', () => {
     function captureFunctionBreakpointRequests() {
       const payloads: Array<{ breakpoints: Array<Record<string, unknown>> }> = [];

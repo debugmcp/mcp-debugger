@@ -402,6 +402,7 @@ export {
   type CodeLldbLogpointFailure
 } from './utils/codelldb-logpoint.js';
 export {
+  clipUtf16,
   isRustAlphabetic,
   isRustWhitespace,
   isEcmaScriptTrimmed,

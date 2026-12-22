@@ -1088,6 +1088,24 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
     expect(logged[0]).toMatch(/^\[EngineWireFunnel\] the evaluate guard threw \(RangeError: expression guard bug\); sent as written$/);
   });
 
+  it('an unchecked evaluate the engine answers with an error carries the note in that error too', async () => {
+    const funnel = new EngineWireFunnel(throwingPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }), {
+      logGuardFailure: () => undefined
+    });
+    const rawSend = async (command: string): Promise<DebugProtocol.Response> => {
+      throw new DapResponseError({ type: 'response', seq: 1, request_seq: 1, success: false, command, message: 'Syntax error: x' });
+    };
+    const failure = await funnel.send('evaluate', { expression: 'x.4294967296', context: 'variables' }, rawSend).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(DapResponseError);
+    expect((failure as DapResponseError).message).toBe('Syntax error: x');
+    expect(((failure as DapResponseError).response.body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toMatch(
+      /^Not checked \(the check failed: expression guard bug\); sent as written\.$/
+    );
+  });
+
   it('a gate that throws is read inside the guard and fails open the same way', async () => {
     const funnel = new EngineWireFunnel(CppAdapterPolicy, () => {
       throw new TypeError('gate bug');

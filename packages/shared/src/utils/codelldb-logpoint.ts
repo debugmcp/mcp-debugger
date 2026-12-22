@@ -67,7 +67,7 @@
  *   SOFTWARE.
  */
 
-import { firstCodePoint, isRustAlphabetic, trimEcmaScript, trimRust } from './engine-text.js';
+import { clipUtf16, firstCodePoint, isRustAlphabetic, trimEcmaScript, trimRust } from './engine-text.js';
 
 /** Pinned CodeLLDB release this port models; drift-tested against vendor-manifest.json. */
 export const CODELLDB_LOGPOINT_PORT_VERSION = '1.12.3';
@@ -1553,7 +1553,7 @@ const REASON_TEXT_LIMIT = 120;
  * a 1 MB field cannot make a megabyte reason (issue #1487 follow-up).
  */
 function clipText(text: string): string {
-  return text.length > REASON_TEXT_LIMIT ? `${text.slice(0, REASON_TEXT_LIMIT)}…` : text;
+  return text.length > REASON_TEXT_LIMIT ? `${clipUtf16(text, REASON_TEXT_LIMIT)}…` : text;
 }
 
 function shortDigits(digits: string): string {
@@ -1561,7 +1561,7 @@ function shortDigits(digits: string): string {
 }
 
 function quoteForReason(text: string): string {
-  return JSON.stringify(text.length > REASON_TEXT_LIMIT ? `${text.slice(0, REASON_TEXT_LIMIT)}…` : text);
+  return JSON.stringify(clipText(text));
 }
 
 /** What `prepare_with_format(text, defaultType)` does, without any reason text. */

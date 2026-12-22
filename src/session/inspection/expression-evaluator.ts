@@ -345,10 +345,19 @@ export class ExpressionEvaluator {
         userError = `Invalid frame context: ${errorMessage}`;
       }
 
+      // A request the funnel sent unchecked says so on an error answer too (issue #1487).
+      const responseBody = (error as { response?: { body?: Record<string, unknown> } } | undefined)?.response?.body;
+      const unchecked = responseBody?.[ENGINE_GUARD_UNCHECKED_FIELD];
+
       // Name the frame the failed evaluation ran in: "Unable to evaluate on
       // async stack frame" is only actionable when the caller can see which
       // frame that was (issue #672).
-      return { success: false, error: withTimeoutHint(userError, error), ...anchorFields };
+      return {
+        success: false,
+        error: withTimeoutHint(userError, error),
+        ...anchorFields,
+        ...(typeof unchecked === 'string' ? { unchecked } : {})
+      };
     }
   }
 }
