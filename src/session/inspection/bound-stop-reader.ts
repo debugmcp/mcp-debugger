@@ -11,9 +11,17 @@ type ReadContext = Pick<OperationsContext, 'getSession' | 'descendantsOf'>;
 type StopRead = 'stackTrace' | 'threads' | 'scopes' | 'variables' | 'exceptionInfo' | 'source';
 
 const binding: unique symbol = Symbol('bound stop');
+/**
+ * `probe`: the caller tolerates this read failing and uses nothing from a
+ * failed one (a sibling unwind in an anchor scan, a thread list it can do
+ * without). An adapter's refusal of a probe is an answer about that thread,
+ * not about the stop, so it fails the attempt only when the stop has moved.
+ * Never forwarded to the proxy.
+ */
+export type StopReadOptions = DapRequestOptions & { probe?: true };
 export type StopReadPort = Pick<IProxyManager, 'setCurrentThreadId'> & {
   readonly [binding]: true;
-  sendDapRequest<T extends DebugProtocol.Response>(command: StopRead, args?: unknown, options?: DapRequestOptions): Promise<T>;
+  sendDapRequest<T extends DebugProtocol.Response>(command: StopRead, args?: unknown, options?: StopReadOptions): Promise<T>;
   defer: (effect: () => void) => void;
 };
 
@@ -92,19 +100,20 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
   const setCurrentThreadId = (id: number) => defer(() => view.setCurrentThreadId(id));
 
   const sendDapRequest = async <T extends DebugProtocol.Response>(
-    command: StopRead, args?: unknown, options?: DapRequestOptions
+    command: StopRead, args?: unknown, options?: StopReadOptions
   ): Promise<T> => {
     if (finished || !current()) {
       skip();
       throw new Error('Stop changed before read');
     }
+    const { probe, ...forwarded } = options ?? {};
     pending++;
     try {
       // Per request, even for overlapping reads. A response can precede a
       // resume in the same turn while its promise continuation follows it.
       let accepted = false;
       const request: DapRequestOptions = {
-        ...options,
+        ...forwarded,
         boundRead: {
           defer,
           onAccepted(target, at) {
@@ -127,9 +136,12 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
       if (!accepted || response.success === false) throw new Error(response.message || 'Stop read was not accepted');
       return response;
     } catch (error) {
-      // An optional scope that returned no data can be omitted. Any
-      // movement still invalidates the entire arrival, including its base.
-      if (purpose !== 'optionalLocals' || (command !== 'scopes' && command !== 'variables') || !current()) skip();
+      // An optional scope that returned no data can be omitted, and so can a
+      // probe the caller does without. Any movement still invalidates the
+      // entire arrival, including its base.
+      const tolerated = probe === true ||
+        (purpose === 'optionalLocals' && (command === 'scopes' || command === 'variables'));
+      if (!tolerated || !current()) skip();
       throw error;
     } finally {
       pending--;

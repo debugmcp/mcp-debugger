@@ -251,4 +251,39 @@ describe('bound stop reads', () => {
     await expect(scopes).rejects.toThrow();
     expect(reader.finalize()).toBe(false);
   });
+
+  // An anchor scan's sibling unwind (#1351 investigation): the adapter's
+  // refusal answers for that thread, not for the stop.
+  it('a refused probe keeps the attempt and its effects while the stop is current', async () => {
+    const { reader, reply, view } = setup();
+    const stack = reader.sendDapRequest('stackTrace');
+    reply();
+    await stack;
+    const probe = reader.sendDapRequest('stackTrace', { threadId: 2 }, { probe: true });
+    reply(1, false);
+    await expect(probe).rejects.toThrow();
+    reader.setCurrentThreadId(3);
+    expect(reader.finalize()).toBe(true);
+    expect(view.getCurrentThreadId()).toBe(3);
+  });
+
+  it('a probe refused after the stop moved still fails the attempt', async () => {
+    const { reader, reply, order } = setup();
+    const stack = reader.sendDapRequest('stackTrace');
+    reply();
+    await stack;
+    const probe = reader.sendDapRequest('stackTrace', { threadId: 2 }, { probe: true });
+    order.observe('continued', { threadId: 1, allThreadsContinued: true });
+    reply(1, false);
+    await expect(probe).rejects.toThrow();
+    expect(reader.finalize('inspection')).toBe(false);
+  });
+
+  it('never forwards the probe flag to the proxy', async () => {
+    const { reader, reply, sent } = setup();
+    const probe = reader.sendDapRequest('threads', {}, { probe: true });
+    reply();
+    await probe;
+    expect(JSON.stringify(sent[0])).not.toContain('probe');
+  });
 });

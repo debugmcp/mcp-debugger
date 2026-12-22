@@ -2480,6 +2480,76 @@ it('post-attach pause is certified by its stopped event', async () => {
   expectNumbered();
 });
 
+// netcoredbg's shape (#353, #1351): the post-attach pause lands on the first
+// listed thread, which has no frames; thread 2 is a runtime thread; thread 3 is
+// the program's. Names are netcoredbg's "<No name>", so the "main" rule never
+// applies. An adapter that refuses to unwind thread 2 has answered about
+// thread 2, not about the stop: the scan skips it, and the anchor on thread 3
+// must survive into the attach answer and the first get_stack_trace. Before
+// the fix the refusal failed the bound read, the attach answered "could not
+// be verified" without a location, the anchor stayed on thread 1, and every
+// get_stack_trace answered "could not be read consistently" with no frames.
+// The same with an adapter that stops the target on attach (CodeLLDB): the
+// attach controller's own scan (threadReachingProgram) picks thread 3.
+it.each([
+  ['post-attach pause', 'answers empty'], ['post-attach pause', 'refuses'],
+  ['stop on attach', 'answers empty'], ['stop on attach', 'refuses']
+] as const)(
+  'a %s on a frameless thread anchors on the program thread (sibling %s)',
+  async (shape, sibling) => {
+    await s.open();
+    const pauses = shape === 'post-attach pause';
+    s.dap.initial = pauses ? '' : 'pause';
+    policy({
+      getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
+      ...(pauses && { getAttachBehavior: () => ({ pauseAfterAttach: true }) })
+    });
+    vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+    Object.assign(s.manager, { pausedStackReadyTimeoutMs: 1000, pausedStackReadyIntervalMs: 100 });
+    const adapter = s.dap as unknown as { receive(r: { seq: number; command: string; arguments?: { threadId?: number } }): void };
+    const receive = adapter.receive.bind(s.dap);
+    adapter.receive = r => {
+      const thread = r.arguments?.threadId;
+      if (r.command === 'threads') {
+        s.dap.requests.push(r as never);
+        return s.dap.send(response(r as never, { threads: [1, 2, 3].map(id => ({ id, name: '<No name>' })) }));
+      }
+      if (r.command === 'stackTrace' && (thread === 1 || thread === 2)) {
+        s.dap.requests.push(r as never);
+        return thread === 2 && sibling === 'refuses'
+          ? s.dap.send(response(r as never, {}, "Failed command 'stackTrace' : 0x80131c49"))
+          : s.dap.send(response(r as never, { stackFrames: [], totalFrames: 0 }));
+      }
+      return receive(r);
+    };
+    const stackReads = () => s.dap.requests.filter(r => r.command === 'stackTrace').map(r => r.arguments.threadId);
+
+    let answer: Promise<string>;
+    if (pauses) {
+      const pause = s.dap.hold('pause');
+      answer = s.call('attach_to_process', { processId: 4242, stopOnEntry: true });
+      s.dap.send(response(await pause), stopped('pause', 1));
+    } else {
+      answer = s.call('attach_to_process', { processId: 4242 });
+    }
+    expect(today(await answer)).toMatchObject({
+      state: 'paused', threadId: 3, location: { file: 'app.mock', line: 13 },
+      note: pauses
+        ? 'The stopped thread 1 reported no stack frames; switched to thread 3, which has one.'
+        : 'The stop was reported on thread 1; inspection is anchored on thread 3.'
+    });
+    expect(s.proxy.getCurrentThreadId()).toBe(3);
+
+    const before = stackReads().length;
+    expect(today(await s.call('get_stack_trace'))).toMatchObject({
+      threadId: 3, lastStop: { reason: 'pause', threadId: 1 }, frames: [{ file: 'app.mock', line: 13 }],
+      note: 'The stop was reported on thread 1; inspection is anchored on thread 3.'
+    });
+    // The first stack read after the attach goes straight to the anchor.
+    expect(stackReads().slice(before)).toEqual([3]);
+  }
+);
+
 it('fails closed on a damaged record without adapter reads', async () => {
   await s.open();
   await s.launch();
