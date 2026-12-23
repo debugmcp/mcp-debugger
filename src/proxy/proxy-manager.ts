@@ -244,6 +244,7 @@ interface RawExit {
 
 export interface IProxyManager extends EventEmitter {
   rawExit?: RawExit;
+  endingRecord?: import('../session/endings/evidence.js').EndingEvidence;
   receiveEnding?: (evidence: import('./ending-latch.js').DecodeEvidence, interrupted: boolean) => void;
   startStatus?: import('./ending-latch.js').StartStatus;
   /** Shared with this run's end record so a late exit can supply detail. */
@@ -460,6 +461,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   private proxyMessageCounter = 0;
   private exitEmitted = false;
   rawExit?: RawExit;
+  endingRecord?: import('../session/endings/evidence.js').EndingEvidence;
   receiveEnding?: (evidence: import('./ending-latch.js').DecodeEvidence, interrupted: boolean) => void;
   startStatus?: import('./ending-latch.js').StartStatus;
   loss?: { note: string };
@@ -675,6 +677,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   }
 
   stop(): Promise<void> {
+    if (this.endingRecord) this.endingRecord.stopRequested ??= true;
     if (this.stopPromise) return this.stopPromise;
     // Publish before fanWorkerExit can synchronously re-enter stop().
     let resolve!: (stop: Promise<void>) => void;
@@ -797,7 +800,16 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     args?: unknown,
     options?: DapRequestOptions
   ): Promise<T> {
-    return this.sendDapRequestAs<T>(this.sessionId, command, args, options);
+    const record = command === 'disconnect' ? this.endingRecord : undefined;
+    const kind = (args as { terminateDebuggee?: boolean })?.terminateDebuggee === false ? 'detach' : 'terminate-disconnect';
+    record?.recordAct({ kind, outcome: 'sent' });
+    const refusedLocally = record && (this.loss || !this.proxyProcess || !this.isInitialized || this.proxyProcess.killed);
+    const pending = this.sendDapRequestAs<T>(this.sessionId, command, args, options);
+    if (!refusedLocally) return pending;
+    return pending.catch(error => {
+      record.recordAct({ kind, outcome: 'not-sent', written: false, message: String(error) });
+      throw error;
+    });
   }
 
   /**
@@ -1691,6 +1703,14 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       }
     }
 
+    if (message.type === 'status' && message.sessionId === rootId) {
+      if ('disconnect' in message && message.disconnect) this.endingRecord?.recordAct(message.disconnect);
+      if (message.status === 'pre_detach_resume' && message.outcome) {
+        this.endingRecord?.recordAct({ kind: 'resume', outcome: message.outcome, motion: message.motion, motionAnswered: message.motionAnswered,
+          threadId: message.threadId, message: message.error });
+      }
+    }
+
     // Preserve decode order before emitting anything, after checking the
     // response address and deadline. A child never inherits the root latch.
     if (message.ending) {
@@ -2156,6 +2176,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       kind: ipcLoss ? 'ipc-loss' : 'worker-exit', code, signal: signal || undefined,
       interrupted: pending
     };
+    if (this.endingRecord?.stopRequested && !this.stopSettled) this.endingRecord.observe(this.rawExit);
     for (const child of this.childViews.values()) child.rawExit = this.rawExit;
     const loss = ipcLoss
       ? { note: 'Proxy connection lost: ' + sanitizeStderr([ipcCause])[0] }

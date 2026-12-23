@@ -1,3 +1,5 @@
+import type { DisconnectAct } from '../../dap-core/types.js';
+
 type ExitReport = {
   kind: 'exited';
   code?: number;
@@ -30,7 +32,9 @@ export interface Context {
 }
 
 export type Act = (
-  | { kind: 'detach' | 'terminate-disconnect' | 'terminate';
+  | DisconnectAct
+  | { kind: 'resume'; threadId?: number; motion?: string; motionAnswered?: boolean; outcome: 'answered' | 'refused' | 'expired' | 'no-answer' }
+  | { kind: 'terminate';
       outcome: 'answered' | 'refused' | 'not-sent' | 'synthetic' | 'socket' | 'tracker' | 'unknown' }
   | { kind: 'kill'; outcome: 'accepted' | 'rejected' | 'threw' }
 ) & { message?: string };
@@ -47,6 +51,7 @@ function key(fact: Observation): string {
 }
 
 export class EndingEvidence {
+  stopRequested?: boolean;
   first?: Decisive;
   context: Context = {};
   firstExit?: ExitReport;
@@ -70,7 +75,10 @@ export class EndingEvidence {
     const fact = Object.freeze(bounded(observation));
     if (fact.kind === 'start-refused' || fact.kind === 'start-failed') this.startFailure ??= fact.message;
     if (fact.kind === 'exited') this.firstExit ??= fact;
-    if (!this.first && fact.kind !== 'start-failed' && fact.kind !== 'motion-refused') {
+    const teardown = this.stopRequested && (fact.kind === 'worker-exit' || fact.kind === 'connection-closed' ||
+      (fact.kind === 'adapter-exit' && fact.expected) ||
+      (fact.kind === 'error' && fact.message.includes('DAP client disconnected')));
+    if (!teardown && !this.first && fact.kind !== 'start-failed' && fact.kind !== 'motion-refused') {
       this.first = fact;
       this.context = Object.freeze({ ...context });
     } else if (fact !== this.firstExit && this.details.length < 16 &&
