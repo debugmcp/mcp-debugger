@@ -1381,7 +1381,9 @@ export class ExecutionController {
       };
     }
     if (state === SessionState.ERROR) {
-      const reason = handshakeNote(target.ending) ?? target.lastProxyError ?? target.programEndExplanation?.note;
+      const note = handshakeNote(target.ending);
+      const diagnosis = target.lastProxyError ?? target.programEndExplanation?.note;
+      const reason = joinHandshakeDetail(note, diagnosis);
       const detail = reason ? `: ${reason}` : '';
       const which = target === session ? 'The debug session' : `Child session ${target.id}`;
       return {
@@ -1707,6 +1709,22 @@ export class ExecutionController {
     }
   }
 
+}
+
+function joinHandshakeDetail(note?: string, diagnosis?: string): string | undefined {
+  if (!note) return diagnosis;
+  if (!diagnosis || note.includes(diagnosis)) return note;
+  // A refused request is already quoted in the initialization error. Keep
+  // its command or endpoint and stderr without repeating the refusal.
+  const detail = diagnosis.replace(/^Critical initialization error: /, '');
+  if (detail.startsWith(note)) {
+    // The error carrier has the full refusal. Append only the diagnostic
+    // suffix so the wait respects the same 200-character limit as the latch.
+    const suffix = detail.slice(note.length);
+    const index = suffix.search(/ \[(?:Adapter command:|Executable:|direct connect to )|; adapter stderr:/);
+    return index < 0 ? note : note + suffix.slice(index);
+  }
+  return note + ' ' + diagnosis.replace(note, '').trim();
 }
 
 function handshakeNote(ending?: import('../endings/evidence.js').EndingEvidence): string | undefined {

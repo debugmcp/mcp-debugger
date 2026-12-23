@@ -34,6 +34,7 @@
  * cannot is noise. Every `from` list names only the phases a site can be in
  * when it writes.
  */
+import { phaseOf as endingPhase, type EndingEvidence } from '../endings/evidence.js';
 import { SessionState } from '@debugmcp/shared';
 
 export type Phase = 'created' | 'starting' | 'running' | 'unknown' | 'paused' | 'ended' | 'failed';
@@ -211,8 +212,9 @@ export interface GuardFacts {
   readonly stopOnEntry?: boolean;
   /** The resume request's token, for a refusal or a request with no answer. */
   readonly since?: ResumeToken | undefined;
-  readonly first?: import('../endings/evidence.js').Observation['kind'];
-  readonly start?: import('../../proxy/ending-latch.js').StartStatus;
+  readonly first?: EndingEvidence['first'];
+  readonly interrupted?: boolean;
+  readonly start?: EndingEvidence['context']['start'];
   /** The worker's exit, for the four-way rule. */
   readonly exit?: { readonly code: number | null; readonly signal?: string; readonly expected?: boolean };
 }
@@ -266,18 +268,10 @@ export const GUARDS: Readonly<Record<GuardName, (context: GuardContext) => boole
   'shown-stop-kept': (c) => (c.lastShownStop === undefined ? undefined : c.stop === c.lastShownStop),
   // The carrier may differ from the observation, e.g. a synthesized exit
   // forwarded from the terminated slot, or a failure after a fast exit.
-  'program-end': (c) => c.first === undefined ? undefined :
-    c.first === 'exited' || (c.first === 'terminated' && (!c.start || c.start === 'succeeded')),
-  // The four-way rule of the worker's exit: an expected exit ends the
-  // session; an unexpected one ends it only with code 0; a real process exit
-  // ends it with code 0, or null and no signal; anything else is a failure.
+  'program-end': (c) => c.first && endingPhase({ first: c.first, context: c }) === 'ended',
   'clean-exit': (c) => {
-    if (c.start && c.start !== 'succeeded') return false;
-    if (!c.exit) return undefined;
-    const { code, signal, expected } = c.exit;
-    if (expected === true) return true;
-    if (expected === false) return code === 0;
-    return code === 0 || (code === null && !signal);
+    const first = c.first ?? (c.exit && { kind: 'worker-exit' as const, ...c.exit });
+    return first && endingPhase({ first, context: c }) === 'ended';
   }
 };
 

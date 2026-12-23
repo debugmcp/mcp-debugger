@@ -84,7 +84,7 @@ type Evidence = Omit<EndingEvidence, 'observe' | 'recordAct' | 'adapterExitNote'
 
 // R2 rows 1–14. Only the decisive observation and its receipt context
 // participate. In particular a later exit cannot repair a loss.
-function phaseOf({ first, context }: Evidence) {
+export function phaseOf({ first, context }: Pick<Evidence, 'first' | 'context'>) {
   if (!first) {
     if (context.teardown === 'failed') return 'failed';
     if (context.teardown === 'complete') return 'ended';

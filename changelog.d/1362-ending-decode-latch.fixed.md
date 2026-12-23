@@ -1,1 +1,1 @@
-A failed attach now explains when the adapter ended the session, closed the connection, or refused the request during the handshake. A launch failure after the adapter accepted the launch and ended the session now preserves the stopped state and any reported program exit code.
+An attach or launch that the debug adapter ends, disconnects from or refuses during the handshake is now reported as an error that says so, instead of "the program ended". A launch that the adapter accepted and then ended now stays stopped when the launch itself fails afterwards.

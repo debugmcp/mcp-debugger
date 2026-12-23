@@ -402,6 +402,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
    * deadline fires, to say what actually stalled instead of blaming adapter
    * installation (issue #493).
    */
+  private readonly handshakeRequests: string[] = [];
   private initProgress: ProxyInitProgress = { transportConnected: false };
   /**
    * Listeners installed on the proxy process (and its stderr stream) by
@@ -450,6 +451,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // already discarded (issue #735).
     this.exitEmitted = false;
     this.rawExit = undefined;
+    this.handshakeRequests.length = 0;
     this.startStatus = 'not-sent';
     this.loss = this.workerLoss = undefined;
     this.connectionLoss = undefined;
@@ -2030,12 +2032,20 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         // Progress facts for the init-timeout diagnosis (issue #493).
         if (message.stage === 'transport_connected') {
           this.initProgress.transportConnected = true;
-        } else if (message.stage === 'request_pending') {
-          this.startStatus = 'pending';
-          this.initProgress.pendingCommand = message.command;
-        } else if (message.stage === 'response_received' && this.initProgress.pendingCommand === message.command) {
-          this.startStatus = 'succeeded';
-          this.initProgress.pendingCommand = undefined;
+        } else if (message.command) {
+          const { command } = message;
+          const start = command === 'launch' || command === 'attach';
+          if (message.stage === 'request_pending') {
+            this.handshakeRequests.push(command);
+            if (start) this.startStatus = 'pending';
+          } else if (message.stage === 'response_received') {
+            const index = this.handshakeRequests.indexOf(command);
+            if (index !== -1) {
+              this.handshakeRequests.splice(index, 1);
+              if (start) this.startStatus = 'succeeded';
+            }
+          }
+          this.initProgress.pendingCommand = this.handshakeRequests.at(-1);
         }
         this.logger.info(
           `[ProxyManager] DAP handshake stage: ${message.stage}${message.command ? ` (${message.command})` : ''}`
@@ -2105,10 +2115,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       return;
     }
     const ipcLoss = ipcCause !== undefined;
-    const interrupted = this.isInitialized && this.pendingDapRequests.size > 0 && code === 0;
+    const pending = this.handshakeRequests.length > 0 || (this.isInitialized && this.pendingDapRequests.size > 0);
+    const interrupted = pending && code === 0;
     this.rawExit = {
       kind: ipcLoss ? 'ipc-loss' : 'worker-exit', code, signal: signal || undefined,
-      interrupted: this.isInitialized && this.pendingDapRequests.size > 0
+      interrupted: pending
     };
     for (const child of this.childViews.values()) child.rawExit = this.rawExit;
     const loss = ipcLoss

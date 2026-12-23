@@ -2186,7 +2186,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       if (!ending.first) ending.observe(first, { ...context, start, interrupted });
       if (exit && !ending.firstExit) ending.observe(exit);
     };
-    const endingFacts = () => ({ first: ending.first?.kind, start: ending.context.start });
+    const endingFacts = () => ({ first: ending.first, start: ending.context.start, interrupted: ending.context.interrupted });
     const endingState = (result = classifyEnding(ending)) => {
       if (result.phase === 'ended') {
         if (result.exitCode !== undefined) session.exitCode = result.exitCode;
@@ -3244,7 +3244,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const stateBeforeExit = session.state;
       // Publish the cause before state listeners (including wait_for_stop) wake.
       const state = endingState();
-      const exitFacts = { start: ending.context.start, exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
+      const exitFacts = { ...endingFacts(), exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
       if (isTerminalSessionState(stateBeforeExit)) {
         this.stateShadow.note(session, {
           site: 'handleExit.ended',

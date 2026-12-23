@@ -21,6 +21,11 @@ const marks = new WeakMap<object, boolean>();
 export class EndingLatch {
   private start: StartStatus = 'not-sent';
   private request?: number;
+  // Only the root reports progress. Configuration can overlap the start
+  // request (debugpy) or precede it (js-debug).
+  onHandshake?: (stage: 'request_pending' | 'response_received', command: string) => void;
+  private readonly handshake = new Map<number, string>();
+  private configured = false;
   private decision?: DecodeEvidence;
   private diagnostic?: Exit;
   private submittedTermination = false;
@@ -28,15 +33,30 @@ export class EndingLatch {
   get afterWrite(): boolean { return this.submittedTermination; }
 
   submitted(request: DebugProtocol.Request): void {
-    if (request.command === 'launch' || request.command === 'attach') {
+    const { command } = request;
+    const startRequest = command === 'launch' || command === 'attach';
+    if (startRequest) {
       this.request = request.seq;
       this.start = 'pending';
+    }
+    if (this.onHandshake && (startRequest || command === 'initialize' ||
+        command === 'configurationDone' || (!this.configured && /^set.*Breakpoints$/.test(command)))) {
+      this.handshake.set(request.seq, command);
+      this.onHandshake('request_pending', command);
     }
     if (request.command === 'terminate' ||
         (request.command === 'disconnect' && request.arguments?.terminateDebuggee === true)) this.submittedTermination = true;
   }
 
   response(response: DebugProtocol.Response, message?: string): void {
+    const command = this.handshake.get(response.request_seq);
+    if (command) {
+      this.handshake.delete(response.request_seq);
+      if (command === 'configurationDone') this.configured = true;
+      if (response.success || (command !== 'launch' && command !== 'attach')) {
+        this.onHandshake?.('response_received', command);
+      }
+    }
     if (this.request === undefined || response.request_seq !== this.request) return;
     this.request = undefined;
     this.start = response.success ? 'succeeded' : 'refused';
@@ -64,7 +84,8 @@ export class EndingLatch {
   }
 
   private report(body: unknown, source: ExitSource): Exit {
-    const code = (body as { exitCode?: number } | undefined)?.exitCode;
+    const value = (body as { exitCode?: unknown } | undefined)?.exitCode;
+    const code = typeof value === 'number' && Number.isFinite(value) ? value : undefined;
     return { kind: 'exited', code, source, afterWrite: marks.get(body as object) ?? this.afterWrite };
   }
 

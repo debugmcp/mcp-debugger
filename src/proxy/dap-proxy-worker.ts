@@ -825,6 +825,14 @@ export class DapProxyWorker {
       // the SessionManager rather than this worker.
       const isAttachMode = launchConfigIsAttach(payload.launchConfig);
       this.isAttachMode = isAttachMode;
+      if (this.dapClient.ending) {
+        this.dapClient.ending.onHandshake = (stage, verb) => {
+          // The timeout diagnosis names the requested operation even when
+          // a launch uses attach on the socket (rdbg).
+          const command = verb === 'attach' && !isAttachMode ? 'launch' : verb;
+          this.sendStatusSafely('dap_handshake_stage', { stage, command });
+        };
+      }
       // The launcher's decision, stamped on the payload: an attach never
       // carries it, and a launch config reshaped by an adapter transform
       // cannot desync it (issue #746).
@@ -886,14 +894,8 @@ export class DapProxyWorker {
           // so the attach response must not be awaited before handleInitializedEvent.
           const attachPayload = payload.launchConfig || {};
           this.logger!.info(`[Worker] Attach-first mode — sending attach. Keys: ${Object.keys(attachPayload).join(', ')}`);
-          this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'attach' });
-          const attachRequest = this.connectionManager!.sendAttachRequest(
-            this.dapClient,
-            attachPayload
-          ).then((attachResult) => {
-            this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'attach' });
-            return attachResult;
-          });
+          const attachRequest = this.trackedHandshakeRequest('attach', () =>
+            this.connectionManager!.sendAttachRequest(this.dapClient!, attachPayload));
           // Surface early attach failures (connection refused, bad args) instead
           // of waiting out the initialized timeout. Promise.race subscribes to
           // every arm, so this rejection is consumed even when another arm wins.
@@ -1161,6 +1163,9 @@ export class DapProxyWorker {
   }
 
   private async trackedHandshakeRequest<T>(command: string, run: () => Promise<T>): Promise<T> {
+    // Clients without socket instrumentation retain the manager-level
+    // progress reports. Instrumented clients report once at the socket.
+    if (this.dapClient?.ending) return run();
     this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command });
     const result = await run();
     this.sendStatus('dap_handshake_stage', { stage: 'response_received', command });
@@ -1172,7 +1177,8 @@ export class DapProxyWorker {
     initBehavior: ReturnType<AdapterPolicy['getInitializationBehavior']>,
     isAttachMode: boolean
   ): Promise<DebugProtocol.Capabilities | undefined> {
-    this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'initialize' });
+    const instrumented = !!this.dapClient?.ending;
+    if (!instrumented) this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'initialize' });
     // Promise.resolve: initializeSession stubs may return bare undefined
     // (documented-legal for degenerate adapters).
     const initPromise = Promise.resolve(this.connectionManager!.initializeSession(
@@ -1181,7 +1187,7 @@ export class DapProxyWorker {
       this.adapterPolicy.getDapAdapterConfiguration().type
     )).then((caps) => {
       this.initializeAnswered = true;
-      this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'initialize' });
+      if (!instrumented) this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'initialize' });
       return caps;
     });
 

@@ -51,7 +51,7 @@ const GUARD_CONTEXTS: Record<GuardName, { holds: GuardContext; fails: GuardConte
     fails: { stop: STOP_A, lastShownStop: STOP_A, runNow: 1, since: TOKEN_A }
   },
   'shown-stop-kept': { holds: { stop: STOP_A, lastShownStop: STOP_A }, fails: { stop: STOP_B, lastShownStop: STOP_A } },
-  'program-end': { holds: { first: 'terminated', start: 'succeeded' }, fails: { first: 'terminated', start: 'pending' } },
+  'program-end': { holds: { first: { kind: 'terminated' }, start: 'succeeded' }, fails: { first: { kind: 'terminated' }, start: 'pending' } },
   'clean-exit': { holds: { exit: { code: 0, expected: false } }, fails: { exit: { code: 1, expected: false } } }
 };
 
@@ -232,7 +232,7 @@ describe('the transition table', () => {
                 { since: { runId: boundary.runId, continued: boundary.continued, fromStop: lastStop } },
                 { since: { runId: boundary.runId, continued: boundary.continued + 1, fromStop: lastStop } },
                 { since: { runId: boundary.runId, continued: boundary.continued, fromStop: STOP_B } },
-                { first: 'terminated', start: 'pending' },
+                { first: { kind: 'terminated' }, start: 'pending' },
                 { exit: { code: 0, expected: true } },
                 { exit: { code: 1, expected: false } }
               ];
@@ -434,4 +434,8 @@ describe('the transition table', () => {
       expect(siteNames('no-such-site', 'resume')).toBe(false);
     });
   });
+});
+
+it('clean worker exit before start success is a handshake failure', () => {
+  expect(GUARDS['clean-exit']({ start: 'pending', exit: { code: 0 } })).toBe(false);
 });
