@@ -805,9 +805,22 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     record?.recordAct({ kind, outcome: 'sent' });
     const refusedLocally = record && (this.loss || !this.proxyProcess || !this.isInitialized || this.proxyProcess.killed);
     const pending = this.sendDapRequestAs<T>(this.sessionId, command, args, options);
-    if (!refusedLocally) return pending;
-    return pending.catch(error => {
-      record.recordAct({ kind, outcome: 'not-sent', written: false, message: String(error) });
+    if (!refusedLocally && (command !== 'disconnect' || kind !== 'detach')) return pending;
+    return pending.catch(async error => {
+      if (refusedLocally) {
+        record.recordAct({ kind, outcome: 'not-sent', written: false, message: String(error) });
+      } else if (error instanceof DapRequestFailure && error.kind === 'shutdown' && this.stopPromise) {
+        // Cleanup cancelled the session request, but the worker may still
+        // receive a response (including a refusal) before its socket closes.
+        // Keep the cancellation and let releaseAttachedTarget read the final
+        // detach_result after the already-running stop drains worker IPC.
+        if (record) record.disconnectCancellation = error.message;
+        // T only calls for waiting. The worker checks the physical match.
+        // Other teardown paths retain the original cancellation reason.
+        if (record?.first?.kind === 'terminated' || record?.details.some(fact => fact.kind === 'terminated')) {
+          await this.stopPromise.catch(() => {});
+        }
+      }
       throw error;
     });
   }

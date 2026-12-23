@@ -52,6 +52,7 @@ function key(fact: Observation): string {
 
 export class EndingEvidence {
   stopRequested?: boolean;
+  disconnectCancellation?: string;
   first?: Decisive;
   context: Context = {};
   firstExit?: ExitReport;
@@ -125,7 +126,9 @@ export function classifyEnding(evidence: Evidence) {
   const acts = evidence.acts;
   const exit = phase === 'ended' ? firstExit : undefined;
   const matched = first?.kind === 'terminated' && first.detachMatched && phase === 'ended';
-  const channel = matched ? 'terminated'
+  const acknowledgedByTermination = acts.some(a => a.kind === 'detach' && a.by === 'terminated'
+    && a.outcome === 'no-answer' && a.written && !a.synthetic);
+  const channel = matched || acknowledgedByTermination ? 'terminated'
     : acts.some(a => a.kind === 'detach' && a.outcome === 'answered') ? 'response' : undefined;
   const fate = exit ? 'exited'
     : channel && !firstExit ? 'released'

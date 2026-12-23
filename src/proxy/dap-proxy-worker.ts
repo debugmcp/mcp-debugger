@@ -3046,7 +3046,9 @@ export class DapProxyWorker {
       const refused = failure instanceof DapResponseError;
       const timedOut = !payload && !refused && /timed out/i.test(message ?? '');
       const closedBy = closed || timedOut ? 'worker' : stamp?.closedBy;
-      const by = synthetic || closedBy === 'worker' ? undefined
+      // A matching T acknowledges the physical detach even if shutdown
+      // later ends the response wait. A real reply still decides refusal.
+      const by = synthetic || (closedBy === 'worker' && (terminate || !stamp?.terminated)) ? undefined
         : response || refused ? 'response' : stamp?.terminated ? 'terminated' : stamp?.exited ? 'exited' : undefined;
       const acknowledged = !refused && (by === 'response' || by === 'terminated');
       const disconnect: import('../dap-core/types.js').DisconnectAct = {

@@ -1,3 +1,4 @@
+import { classifyEnding } from '../../../../src/session/endings/evidence.js';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
 import { event, response } from '../../../test-utils/helpers/scripted-dap-adapter.js';
 import { once } from 'node:events';
@@ -109,12 +110,17 @@ it.each(['close', 'detach', 'race', 'expire', 'peer'])('#1376 attach %s', async 
     await Promise.race([s.dap.eof, probe]);
     if (s.dap.order.length === 2) s.dap.send(response(request));
   }
-  await Promise.all([answer, close]);
+  const [reply] = await Promise.all([answer, close]);
   await proxy.stop();
   expect(frames()).toHaveLength(1);
   if (action === 'expire') {
-    expect(ending.acts.at(-1)).not.toHaveProperty('by');
-    expect(proxy.getDetachResult()?.acknowledged).toBe(false);
+    expect(JSON.parse(reply).released).toBe(true);
+    expect(ending.acts.at(-1)).toMatchObject({
+      by: 'terminated', terminated: true, outcome: 'no-answer', closedBy: 'worker',
+      message: 'we closed after waiting for the disconnect response'
+    });
+    expect(proxy.getDetachResult()).toMatchObject({ acknowledged: true, by: 'terminated' });
+    expect(classifyEnding(ending)).toMatchObject({ fate: 'released', channel: 'terminated' });
   }
   if (!['peer', 'expire'].includes(action)) {
     expect(s.dap.order.slice(1, 3)).toEqual(['event', 'response']);
@@ -323,24 +329,34 @@ it('E18c synthetic terminating detach', async () => {
   });
 });
 
-it('the drain cancels the request before a response at 1.5 s, but the worker retains it', async () => {
+it.each(['detach', 'close', 'refusal'])('row 7 after drain cancellation at 1.5 s: %s', async mode => {
   await borrowed();
   const proxy = s.proxy;
   const ending = record();
   const held = s.dap.hold('disconnect');
-  const answer = s.call('detach_from_process');
+  const answer = s.call(mode === 'close' ? 'close_debug_session' : 'detach_from_process');
   const request = await held;
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   const seen = once(proxy, 'terminated');
   s.dap.send(event('terminated'));
   await seen;
   await vi.advanceTimersByTimeAsync(1500);
-  s.dap.send(response(request));
+  s.dap.send(response(request, {}, mode === 'refusal' ? 'adapter refused' : undefined));
   vi.useRealTimers();
   const reply = JSON.parse(await answer);
   await proxy.stop();
-  expect(reply.message).toContain('did not confirm the release');
-  expect(ending.acts.at(-1)).toMatchObject({ outcome: 'answered', by: 'response' });
+  expect(ending.disconnectCancellation).toBe('Request cancelled during proxy shutdown: disconnect');
+  expect(ending.acts.at(-1)).toMatchObject({
+    outcome: mode === 'refusal' ? 'refused' : 'answered', by: 'response', terminated: true
+  });
+  if (mode === 'refusal') {
+    expect(reply.released).toBeUndefined();
+    expect(reply.warning).toContain('adapter refused');
+    expect(proxy.getDetachResult()?.acknowledged).toBe(false);
+  } else {
+    expect(reply.released).toBe(true);
+    expect(reply.warning).toBeUndefined();
+  }
 });
 
 it('a natural termination remains first without requested stop', async () => {
@@ -389,6 +405,10 @@ it('J5 shutdown joining during resume starts the bound at disconnect', async () 
   if (!atBound) s.dap.send(response(request));
   await Promise.all([shutdown, answer]);
   expect(atBound).toBe(1);
+  expect(s.proxy.getDetachResult()?.acknowledged).toBe(false);
+  const act = record().acts.at(-1);
+  expect(act).toMatchObject({ outcome: 'no-answer', closedBy: 'worker' });
+  expect(act).not.toHaveProperty('by');
 });
 
 it('J7 D2 target termination while routing prevents the physical write', async () => {
