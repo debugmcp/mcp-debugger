@@ -4,7 +4,7 @@ import { event, response } from '../../../test-utils/helpers/scripted-dap-adapte
 import { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { JsDebugAdapterPolicy, MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
+import { RubyAdapterPolicy, JsDebugAdapterPolicy, MockAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { program, requireScheduleBuild, StopSchedule } from '../../../test-utils/helpers/stop-schedule.js';
 import { overridePolicy } from '../session/session-manager-test-utils.js';
 
@@ -483,6 +483,7 @@ it.each([['js', 0], ['js', 1], ['standard', 0], ['standard', 1]] as const)(
       await launching;
     } else await s.launch();
     expect(s.manager.getSession(s.id)?.state).toBe('paused');
+    expect(s.proxy).toHaveProperty('handshakeRequests', []);
     expect.soft(s.proxy.startStatus).toBe('succeeded');
     s.ipc.emit('exit', code, null);
     const wait = JSON.parse(await s.call('wait_for_stop'));
@@ -602,4 +603,69 @@ it('program target decides T before its forwarding chain runs', async () => {
   await decoded;
   hold.release();
   expect(s.client.ending.wire().ending?.first.kind).toBe('terminated');
+});
+
+it('rdbg missing initialize reply does not interrupt a later worker exit', async () => {
+  await s.open();
+  policy({ getInitializationBehavior: RubyAdapterPolicy.getInitializationBehavior });
+  const init = s.dap.hold('initialize');
+  const launch = s.launch();
+  await init;
+  const stages: string[] = [];
+  s.ipc.on('message', m => {
+    if (m.command === 'launch' || m.command === 'attach') stages.push(m.stage + ':' + m.command);
+  });
+  s.dap.send(event('initialized'));
+  await launch;
+  expect(s.dap.requests.some(r => r.command === 'attach')).toBe(true);
+  expect.soft(stages).toEqual(['request_pending:launch', 'response_received:launch']);
+  expect(s.manager.getSession(s.id)?.state).toBe('paused');
+  expect.soft(s.proxy).toHaveProperty('handshakeRequests', []);
+  s.ipc.emit('exit', 0, null);
+  expect.soft(s.manager.getSession(s.id)?.ending?.context.interrupted).toBe(false);
+  expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject({
+    state: 'stopped', message: 'The program ended without reporting an exit code.'
+  });
+});
+
+it.each(['launch', 'attach'])('fast program exit during held %s reports the actual worker code', async command => {
+  await s.open();
+  policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  const held = s.dap.hold(command);
+  const answer = command === 'launch' ? s.call('start_debugging', { scriptPath: program })
+    : s.call('attach_to_process', { processId: 4242 });
+  await held;
+  s.dap.send(event('exited', { exitCode: 3 }), event('terminated'));
+  expect(await answer).toContain('Proxy exited during initialization. Code: 0');
+  expect(await rootRow()).toMatchObject({ state: 'stopped', exitCode: 3 });
+});
+
+it.each(['', ' [Adapter command:', '; adapter stderr:'])('direct refusal caps the text before endpoint detail (%s)', async marker => {
+  await s.open();
+  const held = s.dap.hold('launch');
+  const answer = s.call('start_debugging', { scriptPath: program });
+  const req = await held;
+  const stages: string[] = [];
+  s.ipc.on('message', m => { if (m.command === 'launch') stages.push(m.stage); });
+  const capped = 'Z'.repeat(200);
+  s.dap.send(response(req, {}, (capped + marker).padEnd(300, 'x')));
+  await answer;
+  expect(stages).not.toContain('response_received');
+  expect(JSON.parse(await s.call('wait_for_stop')).message).toMatch(
+    /^The debug session ended in an error state: Z{200} \[direct connect to 127\.0\.0\.1:\d+; no adapter process was started\]$/);
+});
+
+it('guard receives the interruption bit beside a latched adapter exit', async () => {
+  await s.open();
+  await s.launch();
+  const held = s.dap.hold('stackTrace');
+  const answer = s.call('get_stack_trace');
+  await held;
+  s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id, expected: false, code: 0,
+    ending: { first: { kind: 'adapter-exit', code: 0, expected: false }, start: 'succeeded' } });
+  await answer;
+  expect(s.manager.getSession(s.id)?.state).toBe('error');
+  const { stateShadow } = s.manager as unknown as { stateShadow: { mismatches(): { site: string }[] } };
+  expect(stateShadow.mismatches().filter(m => m.site === 'handleExit')).toEqual([]);
 });

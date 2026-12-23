@@ -626,7 +626,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           reject(new Error(ErrorMessages.directConnectEndedDuringHandshake(direct, endedByDebugServer)));
           return;
         }
-        let errorMessage = `Proxy exited during initialization. Code: ${code}, Signal: ${signal}`;
+        // Interrupted exits are emitted as null for loss classification.
+        const workerCode = this.rawExit?.kind === 'worker-exit' ? this.rawExit.code : code;
+        let errorMessage = `Proxy exited during initialization. Code: ${workerCode}, Signal: ${signal}`;
         if (direct) {
           errorMessage += ` [direct connect to ${direct.host}:${direct.port}; no adapter process was started]`;
         }
@@ -2036,8 +2038,14 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           const { command } = message;
           const start = command === 'launch' || command === 'attach';
           if (message.stage === 'request_pending') {
+            if (start) {
+              // Submitting the start settles initialize even when rdbg
+              // acted on it without sending a response (#492).
+              const init = this.handshakeRequests.indexOf('initialize');
+              if (init !== -1) this.handshakeRequests.splice(init, 1);
+              this.startStatus = 'pending';
+            }
             this.handshakeRequests.push(command);
-            if (start) this.startStatus = 'pending';
           } else if (message.stage === 'response_received') {
             const index = this.handshakeRequests.indexOf(command);
             if (index !== -1) {

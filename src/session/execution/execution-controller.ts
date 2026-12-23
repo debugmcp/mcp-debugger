@@ -1721,7 +1721,10 @@ function joinHandshakeDetail(note?: string, diagnosis?: string): string | undefi
     // The error carrier has the full refusal. Append only the diagnostic
     // suffix so the wait respects the same 200-character limit as the latch.
     const suffix = detail.slice(note.length);
-    const index = suffix.search(/ \[(?:Adapter command:|Executable:|direct connect to )|; adapter stderr:/);
+    // The worker appends its bracketed diagnosis after the entire refusal.
+    // Earlier markers (including a quoted stderr label) can be peer text.
+    const index = Math.max(suffix.lastIndexOf(' [Adapter command:'), suffix.lastIndexOf(' [Executable:'),
+      suffix.lastIndexOf(' [direct connect to '));
     return index < 0 ? note : note + suffix.slice(index);
   }
   return note + ' ' + diagnosis.replace(note, '').trim();

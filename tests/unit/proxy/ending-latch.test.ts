@@ -17,3 +17,13 @@ it.each([NaN, Infinity, -Infinity])('drops nonfinite code %s', exitCode => {
   latch.event('exited', { exitCode });
   expect(latch.wire('exited', { exitCode }).ending?.exit?.code).toBeUndefined();
 });
+
+it('breakpoint writes after configuration are not handshake requests', () => {
+  const latch = new EndingLatch();
+  const commands: string[] = [];
+  latch.onHandshake = (_, command) => commands.push(command);
+  latch.submitted({ type: 'request', command: 'configurationDone', seq: 1 });
+  latch.response({ type: 'response', command: 'configurationDone', request_seq: 1, success: true, seq: 2 });
+  latch.submitted({ type: 'request', command: 'setBreakpoints', seq: 3 });
+  expect(commands).toEqual(['configurationDone', 'configurationDone']);
+});
