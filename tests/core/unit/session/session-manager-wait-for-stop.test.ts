@@ -490,7 +490,7 @@ describe('SessionManager - waitForStop (issue #849)', () => {
     expect(wait.result()).toMatchObject({ success: true, state: SessionState.STOPPED });
     expect(wait.result()?.data?.exitCode).toBe(0);
     expect(wait.result()?.data?.message).toBe(
-      'The program ran to completion (exit code 0) without hitting any breakpoint. Verified but never hit: app.py:3.'
+      'The program exited with code 0 without hitting any breakpoint. Verified but never hit: app.py:3.'
     );
     expect(wait.result()?.data?.unhitBreakpoints).toEqual([{ file: '/work/src/app.py', line: 3, verified: true }]);
   });
@@ -503,7 +503,7 @@ describe('SessionManager - waitForStop (issue #849)', () => {
 
     expect(result).toMatchObject({ success: true, state: SessionState.STOPPED });
     expect(result.data?.exitCode).toBe(0);
-    expect(result.data?.message).toMatch(/ran to completion/);
+    expect(result.data?.message).toMatch(/exited with code 0/);
     expect(result.data?.lastStop).toBeUndefined();
   });
 

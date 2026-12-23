@@ -91,7 +91,7 @@ describe('SessionManager.startDebugging - run to completion (issue #701)', () =>
     expect(result.data?.exitCode).toBe(0);
     expect(result.data?.unhitBreakpoints).toEqual([{ file: '/work/src/app.ts', line: 91, verified: false }]);
     expect(result.data?.message).toBe(
-      'Debugging started for /work/dist/app.js. Current state: stopped. The program ran to completion (exit code 0) without hitting any breakpoint.'
+      'Debugging started for /work/dist/app.js. Current state: stopped. The program exited with code 0 without hitting any breakpoint.'
     );
     expect(result.data?.warning).toMatch(/1 breakpoint\(s\) never bound/);
   });
@@ -123,7 +123,7 @@ describe('SessionManager.startDebugging - run to completion (issue #701)', () =>
     expect(result.state).toBe(SessionState.STOPPED);
     expect(result.data).not.toHaveProperty('unhitBreakpoints');
     expect(result.data?.message).toBe(
-      'Debugging started for /work/dist/app.js. Current state: stopped. The program ran to completion (exit code 0) after a stop the launch could not report (last stop: breakpoint).'
+      'Debugging started for /work/dist/app.js. Current state: stopped. The program exited with code 0 after a stop the launch could not report (last stop: breakpoint).'
     );
   });
 

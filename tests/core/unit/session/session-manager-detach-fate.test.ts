@@ -96,7 +96,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
       const ended = await sessionManager.detachFromProcess(session.id, true);
 
-      expect(ended).toMatchObject({ success: true, data: { message: 'Detached and terminated process' } });
+      expect(ended).toMatchObject({ success: true, data: { message: 'The termination request outcome is unknown.' } });
     });
   });
 
@@ -682,7 +682,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
         data: { message: ErrorMessages.detachJoinedClose(ErrorMessages.detachReleased()), released: true }
       });
       expect(detached.data?.message).toBe(
-        'Detached from process: the debug adapter confirmed the detach, and the process was left running. ' +
+        'The debug adapter confirmed the detach; the server did not ask it to end the process. ' +
         'The release was the one the close_debug_session already in progress sent; that close also removed the session'
       );
       expect(disconnects()).toHaveLength(1);
@@ -728,7 +728,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       expect(await closing).toMatchObject({ releaseUnconfirmed: 'no answer within 10000 ms', stopFailed: 'kill EPERM' });
       const detached = await detaching;
       const unconfirmed = ErrorMessages.detachJoinedClose(ErrorMessages.closeReleaseUnconfirmed('no answer within 10000 ms', 'kill EPERM'));
-      expect(detached).toEqual({ success: true, state: SessionState.STOPPED, data: { message: unconfirmed, warning: unconfirmed } });
+      expect(detached).toEqual({ success: false, state: SessionState.STOPPED, data: { message: unconfirmed, warning: unconfirmed } });
       expect(detached.data?.message).not.toContain('The connection to the adapter was closed');
     });
 
@@ -796,7 +796,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       letGo();
       const [ended, closed] = await Promise.all([terminating, close]);
 
-      expect(ended).toMatchObject({ success: true, data: { message: 'Detached and terminated process' } });
+      expect(ended).toMatchObject({ success: true, data: { message: 'The termination request outcome is unknown.' } });
       expect(closed).toEqual({ closed: true, closedSessionIds: [sessionId] });
       expect(disconnects()).toEqual([
         expect.objectContaining({ command: 'disconnect', args: { terminateDebuggee: true } })

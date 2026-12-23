@@ -3010,6 +3010,7 @@ export class DapProxyWorker {
     const kind = terminate ? 'terminate-disconnect' : 'detach';
     let response: (DebugProtocol.Response & { synthetic?: boolean }) | undefined;
     let failure: unknown;
+    let missingResponse = false;
     try {
       if (trigger === 'shutdown' || trigger === 'early') {
         if (trigger === 'shutdown') await this.childConnections?.releaseAllHeld('worker shutdown');
@@ -3030,6 +3031,7 @@ export class DapProxyWorker {
       } else {
         const result = await this.connectionManager!.disconnect(client, terminate);
         if (!result?.answered) throw result?.failure ?? Error(result?.error ?? 'no disconnect response');
+        missingResponse = !result.response;
         response = result.response ?? {
           type: 'response', command: 'disconnect', success: true, request_seq: -1, seq: 0, synthetic: true
         };
@@ -3048,7 +3050,7 @@ export class DapProxyWorker {
       const closedBy = closed || timedOut ? 'worker' : stamp?.closedBy;
       // A matching T acknowledges the physical detach even if shutdown
       // later ends the response wait. A real reply still decides refusal.
-      const by = synthetic || (closedBy === 'worker' && (terminate || !stamp?.terminated)) ? undefined
+      const by = synthetic || (terminate && !response && !refused) || (closedBy === 'worker' && !stamp?.terminated) ? undefined
         : response || refused ? 'response' : stamp?.terminated ? 'terminated' : stamp?.exited ? 'exited' : undefined;
       const acknowledged = !refused && (by === 'response' || by === 'terminated');
       const disconnect: import('../dap-core/types.js').DisconnectAct = {
@@ -3063,7 +3065,7 @@ export class DapProxyWorker {
       else this.sendStatusSafely('detach_result', {
         trigger: trigger === 'early' ? 'shutdown' : trigger, disconnect,
         acknowledged, ...(acknowledged && { by }), ...(this.exitedEventSeen && { debuggeeExited: true }),
-        ...(!acknowledged && { error: synthetic ? 'the debug target was lost' : message })
+        ...(!acknowledged && { error: missingResponse ? 'no disconnect response' : synthetic ? 'the debug target was lost' : message })
       });
     }
   }

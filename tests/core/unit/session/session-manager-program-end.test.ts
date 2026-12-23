@@ -88,6 +88,8 @@ describe('SessionManager - program-end explanation (issue #877)', () => {
     await vi.runAllTimersAsync();
     const waited = await sessionManager.waitForStop(session.id, 1000);
     expect(waited.data?.message).not.toMatch(/matched no device/);
-    expect(sessionManager.getAllSessions().find((s) => s.id === session.id)?.programEnd).toBeUndefined();
+    expect(sessionManager.getAllSessions().find((s) => s.id === session.id)?.programEnd).toEqual({
+      note: '', data: { exitCode: 0, processEnded: true, message: 'The program exited with code 0.' }
+    });
   });
 });

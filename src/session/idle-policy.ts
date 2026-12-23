@@ -91,8 +91,8 @@ const UNCONFIRMED_RELEASE =
   'The debug adapter did not confirm that it released the process it was attached to, so whether that process is still running is not known';
 
 const OUTCOME_SENTENCE: Record<IdleExpiryRecord['outcome'], string> = {
-  ended: 'Its program was ended.',
-  released: 'The process it was attached to was released and keeps running.',
+  ended: 'Debugging ended.',
+  released: 'The adapter acknowledged the detach.',
   closed: 'It had no running program by then.',
   unconfirmed: `${UNCONFIRMED_RELEASE}; the connection to the adapter was closed, and if the adapter belonged to the target (it was listening before the session attached), the target's debug port may have closed with it.`
 };

@@ -2,6 +2,7 @@
  * Session lifecycle tools: create_debug_session, list_debug_sessions,
  * close_debug_session.
  */
+import { closeAnswer } from '../../session/endings/composer.js';
 import { DebugLanguage } from '@debugmcp/shared';
 import { UnsupportedLanguageError } from '../../errors/debug-errors.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
@@ -256,26 +257,9 @@ export const closeDebugSessionTool: ToolHandler = async (ctx, args) => {
     });
   }
 
-  // The session tree (issue #1081): what the close took with it, and what
-  // it did to the processes — a child's ended (debugpy) or released; an
-  // attach root's descendants released with their targets, like its own.
   const payload: Record<string, unknown> = {
-    success: outcome.closed,
-    message: outcome.closed ? `Closed debug session: ${args.sessionId}` : `Failed to close debug session: ${args.sessionId}`,
-    ...(outcome.childrenClosed ? { childrenClosed: outcome.childrenClosed } : {}),
-    ...(outcome.processEnded ? { processEnded: true } : {}),
-    ...(outcome.released ? { released: true } : {}),
-    // A borrowed program whose detach nothing acknowledged (issue #1148):
-    // neither field above, and the answer says why, and whether the
-    // connection to the adapter was seen to close (issue #1325). Otherwise a
-    // failed stop of the worker is said on its own (issue #1325): beside a
-    // confirmed release or a reported exit, because the release is not the
-    // cleanup, and alone for a child whose stop failed, which claims neither.
-    ...(outcome.releaseUnconfirmed !== undefined
-      ? { warning: ErrorMessages.closeReleaseUnconfirmed(outcome.releaseUnconfirmed, outcome.stopFailed) }
-      : outcome.stopFailed !== undefined
-        ? { warning: ErrorMessages.closeStopFailed(outcome.stopFailed) }
-        : {})
+    ...closeAnswer(args.sessionId, outcome),
+    ...(outcome.childrenClosed ? { childrenClosed: outcome.childrenClosed } : {})
   };
   // What the closed root's attach left in its target, as seen now (issue #1261).
   await hoistAttachFootprint(payload, outcome.attachFootprint, 'end');

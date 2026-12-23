@@ -887,7 +887,7 @@ describe('SessionManager child sessions (issue #1081)', () => {
         expect(row.state).toBe(SessionState.STOPPED);
         expect(row.proxyManager).toBeUndefined();
         expect(row.programEndExplanation).toEqual({
-          note: 'Released: detached with its parent; the process runs on undebugged.',
+          note: 'The server requested release with the parent session.',
           data: { released: true }
         });
       }

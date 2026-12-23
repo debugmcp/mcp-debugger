@@ -366,7 +366,7 @@ describe('Server Session Tools Tests', () => {
       });
 
       expect(JSON.parse(result.content[0].text)).toEqual({
-        success: true,
+        success: false,
         message: 'Closed debug session: test-session',
         ...fields,
         warning: 'Stopping the debugger failed (kill EPERM): the session was removed all the same, and whether its ' +
@@ -386,7 +386,7 @@ describe('Server Session Tools Tests', () => {
       });
 
       expect(JSON.parse(result.content[0].text)).toEqual({
-        success: true,
+        success: false,
         message: 'Closed debug session: test-session',
         warning: 'Stopping the debugger failed (child close failed before forwarding): the session was removed all the ' +
           'same, and whether its connection to the adapter was closed is not known'

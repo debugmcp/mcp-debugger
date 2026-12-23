@@ -13,6 +13,7 @@
  * is reported. A failure after the proxy exists tears it down
  * session-preservingly and reports the proxy-log pointers alongside the error.
  */
+import { endingFor, joinedDetach } from '../endings/composer.js';
 import { EndingEvidence } from '../endings/evidence.js';
 import type { ManagedSession } from '../session-store.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
@@ -786,14 +787,19 @@ export class AttachController {
       record: { operation: 'detach', detached: answer, ...observed }
     });
 
-    // A proxy that has stopped is a program this session let go of already
-    // (issue #1148): a second detach has nothing to detach from, and must not
-    // answer from what the first one saw.
+    const record = session.ending;
+    // A late detach has nothing to send. A retained natural ending
+    // can still explain why the session is no longer active.
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
+      if (record?.first) {
+        const data = endingFor(record, { tool: 'detach', inactive: true, terminate: terminateProcess,
+          borrowed: session.run.attachMode, diagnosis: session.lastProxyError ?? session.programEndExplanation?.note });
+        return answered({ success: false, state: session.state, error: data.message, data });
+      }
       return answered({
         success: false,
         state: session.state,
-        error: 'No active debug session to detach from'
+        error: ErrorMessages.inactive
       });
     }
 
@@ -802,11 +808,7 @@ export class AttachController {
       ? this.ctx.selectPolicy(session.language).childAdoption?.attachLeavesTargetChanged
       : undefined;
     let resumedBeforeDetach: boolean | undefined;
-    let warning: string | undefined;
-    // What became of the process, as observed (issue #1148).
-    let fate: { message: string; released?: true; processEnded?: true; warning?: string } = {
-      message: ErrorMessages.detachReleased()
-    };
+    let resumeFailure: { error?: string; reason?: string } | undefined;
     // The session tree (issue #1081): a terminating detach closes the
     // subtree; a plain one releases the children first, deepest first, so
     // each runs on undebugged, then detaches the parent.
@@ -836,25 +838,14 @@ export class AttachController {
         // The same release close_debug_session sends (issue #1325).
         const release = await releaseAttachedTarget(proxyManager, this.ctx.logger);
         observed = { release };
-        if (release.fate === 'program-ended') {
-          fate = { message: ErrorMessages.detachProgramEnded(), processEnded: true };
-        } else if (release.fate === 'released') {
-          fate = { message: ErrorMessages.detachReleased(), released: true };
-        } else {
-          const unconfirmed = ErrorMessages.detachUnconfirmed(release.reason);
-          fate = { message: unconfirmed, warning: unconfirmed };
-        }
-
-        const adapterNote = session.ending?.adapterExitNote();
-        if (adapterNote) fate.message += `. ${adapterNote}`;
-
         const resume = proxyManager.getPreDetachResume();
         if (resume) {
           resumedBeforeDetach = resume.resumed;
           if (!resume.resumed) {
-            const reason = this.ctx.selectPolicy(session.language).getAttachBehavior?.()?.resumeBeforeDetachReason
-              ?? 'the adapter asked for that resume before detaching';
-            warning = `Could not resume the stopped target before detaching (${resume.error ?? 'no answer'}); ${reason}`;
+            resumeFailure = {
+              error: resume.error,
+              reason: this.ctx.selectPolicy(session.language).getAttachBehavior?.()?.resumeBeforeDetachReason
+            };
           }
         }
 
@@ -871,19 +862,21 @@ export class AttachController {
         this.ctx.stateShadow.lifecycle(session, SessionLifecycleState.TERMINATED, 'detach');
       }
 
+      const release = observed.release;
+      const fate = observed.closed?.endingAnswer ?? endingFor(record, {
+        tool: 'detach', terminate: terminateProcess, borrowed: session.run.attachMode,
+        resumeFailure,
+        fallback: { released: release?.fate === 'released', processEnded: release?.fate === 'program-ended',
+          unconfirmed: release?.fate === 'unconfirmed' ? release.reason : undefined }
+      });
+      const success = !terminateProcess || !!observed.closed?.closed && observed.closed.stopFailed === undefined;
       return answered({
-        success: true,
-        state: SessionState.STOPPED,
+        success,
+        state: success ? SessionState.STOPPED : session.state,
         data: {
-          message: terminateProcess ? 'Detached and terminated process' : fate.message,
-          ...(!terminateProcess && !fate.processEnded && detachNote
-            ? { note: detachNote } : {}),
-          ...(!terminateProcess && fate.released ? { released: true as const } : {}),
-          ...(!terminateProcess && fate.processEnded ? { processEnded: true as const } : {}),
+          ...fate,
+          ...(!terminateProcess && !fate.processEnded && detachNote ? { note: detachNote } : {}),
           ...(resumedBeforeDetach !== undefined ? { resumedBeforeDetach } : {}),
-          ...(!terminateProcess && (fate.warning !== undefined || warning !== undefined)
-            ? { warning: [fate.warning, warning].filter((part) => part !== undefined).join('; ') }
-            : terminateProcess && warning !== undefined ? { warning } : {}),
           ...(childrenClosed > 0 ? { childrenClosed } : {}),
           ...(childrenReleased > 0 ? { childrenReleased } : {}),
           ...(session.run.attachFootprint ? { attachFootprint: session.run.attachFootprint } : {})
@@ -893,10 +886,14 @@ export class AttachController {
       this.ctx.logger.error(`[SessionManager] Failed to detach from process for session ${sessionId}:`, error);
 
       const message = error instanceof Error ? error.message : String(error);
+      const data = record?.acts.length ? endingFor(record, {
+        tool: 'detach', terminate: terminateProcess, borrowed: session.run.attachMode, detachFailure: message
+      }) : undefined;
       return answered({
         success: false,
         state: session.state,
-        error: `Failed to detach: ${message}`
+        ...(data ? { data } : {}),
+        error: data?.message ?? ErrorMessages.detachFailed(message)
       }, observed);
     } finally {
       finishClose();
@@ -914,25 +911,7 @@ export class AttachController {
 function detachAnswerFromClose(closed: CloseSessionOutcome): DebugResult<DetachResultData> {
   const stopped = SessionState.STOPPED;
   const footprint = closed.attachFootprint ? { attachFootprint: closed.attachFootprint } : {};
-  if (closed.closed && closed.released) {
-    return {
-      success: true,
-      state: stopped,
-      data: { message: ErrorMessages.detachJoinedClose(ErrorMessages.detachReleased()), released: true, ...footprint }
-    };
-  }
-  if (closed.closed && closed.processEnded) {
-    return {
-      success: true,
-      state: stopped,
-      data: { message: ErrorMessages.detachJoinedClose(ErrorMessages.detachProgramEnded()), processEnded: true, ...footprint }
-    };
-  }
-  if (closed.closed && closed.releaseUnconfirmed !== undefined) {
-    const unconfirmed = ErrorMessages.detachJoinedClose(
-      ErrorMessages.closeReleaseUnconfirmed(closed.releaseUnconfirmed, closed.stopFailed)
-    );
-    return { success: true, state: stopped, data: { message: unconfirmed, warning: unconfirmed, ...footprint } };
-  }
-  return { success: false, state: stopped, error: 'No active debug session to detach from' };
+  const data = joinedDetach(closed);
+  if (data) return { success: closed.stopFailed === undefined, state: stopped, data: { ...data, ...footprint } };
+  return { success: false, state: stopped, error: ErrorMessages.inactive };
 }

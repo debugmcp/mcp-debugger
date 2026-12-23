@@ -130,6 +130,8 @@ Lists all active debugging sessions — the whole process's list, whichever MCP 
 
 Call `pause_execution` or `wait_for_stop`. Without a stop or an end they can return `pending: true` with state `unknown`. Continue and step requests still go to the adapter. A refusal leaves the state unknown. A confirmed resume covering the stopped thread establishes `running`, a fresh stop establishes `paused`, and an end closes the wait. A step from unknown has no starting stack for comparison.
 
+An ended session's `message` describes the ending observed so far. `endNote` carries an adapter explanation or a diagnostic. For example, after an attach, `The debug adapter ended the session; whether the process still runs was not observed.` describes a session end without an exit report. A later program exit can supply `exitCode`. Adapter and worker status codes never supply it. After a connection loss, a later exit report remains diagnostic.
+
 **`lastStop`:** present while the session is `paused` (the stop it is at: `reason`, `threadId`, `timestamp`, the adapter's `description`/`text`, and `exceptionInfo` for exception stops) and after it reaches `stopped`/`error` (the last stop before it ended). A `running` session never carries one, so a poller that calls this after `continue_execution` or a step sees `state: "running"` with no stop record until the next stop lands — the record of the stop it just left is not repeated as if the program were still paused.
 
 **`debuggerDisabled`:** present (`true`) while the current launch runs with the debugger off — `dapLaunchArgs.noDebug: true` on an adapter that honours it (see `start_debugging`) — and the launch is live (`initializing`, `running`, `unknown` or `paused`). Cleared by the next launch or attach, and by a `stopped` event only a live debugger produces: a breakpoint the adapter itself reports (or names in `hitBreakpointIds`), an exception stop, or an entry stop — not a pause, a step, or a `debugger;` statement js-debug relabels as a breakpoint. Omitted otherwise (issue #749).
@@ -153,27 +155,26 @@ Closes an active debugging session.
 ```json
 {
   "success": true,
-  "message": "Closed debug session: a4d1acc8-84a8-44fe-a13e-28628c5b33c7"
+  "message": "Closed debug session: a4d1acc8-84a8-44fe-a13e-28628c5b33c7. Termination requested; the debug adapter answered; the process's exit was not observed."
 }
 ```
 
 A session with child sessions, a child session or an attach root says what the close took with it
 (the session tree, issue #1081):
 ```json
-{ "success": true, "message": "Closed debug session: c7e2a9b4-5d1f-4e8a-9b3c-2f6d8a1e0b47", "processEnded": true }
+{ "success": true, "message": "Closed debug session: c7e2a9b4-5d1f-4e8a-9b3c-2f6d8a1e0b47. The program exited with code 9.", "processEnded": true, "exitCode": 9 }
 ```
 
 - `childrenClosed: n` when the close took descendants with it: descendants are closed first,
   deepest first, then the named session. Closing a child leaves its ancestors, its siblings and the
   debug adapter they share alone.
-- `processEnded: true` when the named session is a child of a launched tree whose process the
-  close ended (debugpy: a child's close terminates it, exit 0 reported to its parent).
+- For the root, `processEnded: true` means a program exit was reported. A child close still reports `processEnded` or `released` from its adapter policy (issue #1350). When available, `exitCode` carries the first reported code. An exit reported after a termination request is described in that order, without attributing a cause. If teardown failed, `success` is false even when the row was removed.
 - `released: true` when the named session is a child of an attached tree, in every language
   (issue #1343), whose connection was still live and whose stop succeeded (a child that had
   already ended carries neither field, and one whose stop failed only the `warning` below): the
   server did not start it, so the close disconnects it and its descendants with
-  `terminateDebuggee: false`, deepest first, and each process runs on undebugged, as when the root
-  is closed. Ending the processes of an attached tree takes `detach_from_process` with
+  `terminateDebuggee: false`, deepest first, and the server requests release as when the root
+  is closed. To request termination use `detach_from_process` with
   `terminateProcess: true` on its root. For a child, `released` says what the close asked for:
   what the debug adapter answered is not read back for a child yet (issue #1350). It used to be
   `processEnded: true` for a Python child: the close ended a process this server did not start.
@@ -199,8 +200,7 @@ A session with child sessions, a child session or an attach root says what the c
   (<why>): the session was removed all the same, and whether its connection to the adapter was
   closed is not known` (issue #1325). A child session whose stop failed carries neither
   `processEnded` nor `released`, only that `warning`: the stop may have sent the child's
-  connection nothing. A session whose program was already gone, or one that launched its program,
-  carries none of the three, and that `warning` alone when stopping its worker failed. It used to
+  connection nothing. A close can also report an exit observed before the close began. It used to
   be `released: true` for every attach root, whatever the adapter did. Also when the named session is a JavaScript child:
   js-debug cannot end a target it adopted, so the close disconnects with the process kept running
   and it finishes undebugged (a root's close releases its JavaScript children the same way, counted
@@ -704,11 +704,11 @@ See the [JavaScript configuration guide](javascript/README.md#custom-configurati
 {
   "success": true,
   "state": "stopped",
-  "message": "Debugging started for /abs/path/app.js. Current state: stopped. The program ran to completion (exit code 0) without hitting any breakpoint. Verified but never hit: app.ts:91.",
+  "message": "Debugging started for /abs/path/app.js. Current state: stopped. The program exited with code 0 without hitting any breakpoint. Verified but never hit: app.ts:91.",
   "exitCode": 0,
   "unhitBreakpoints": [{ "file": "/abs/path/src/app.ts", "line": 91, "verified": true }],
   "data": {
-    "message": "Debugging started for /abs/path/app.js. Current state: stopped. The program ran to completion (exit code 0) without hitting any breakpoint. Verified but never hit: app.ts:91.",
+    "message": "Debugging started for /abs/path/app.js. Current state: stopped. The program exited with code 0 without hitting any breakpoint. Verified but never hit: app.ts:91.",
     "exitCode": 0,
     "unhitBreakpoints": [{ "file": "/abs/path/src/app.ts", "line": 91, "verified": true }],
     "stopOnEntrySuccessful": false
@@ -716,11 +716,11 @@ See the [JavaScript configuration guide](javascript/README.md#custom-configurati
 }
 ```
 
-- The sentence distinguishes a clean run (`ran to completion (exit code 0)`), a non-zero exit (`exited with code N`) and a debuggee that reported no code at all (`ended without reporting an exit code` — attach targets, signal-killed debuggees, adapters that send no `exited` event and state the code nowhere else).
+- The sentence distinguishes a clean exit (`exited with code 0`), a non-zero exit (`exited with code N`) and a debuggee that reported no code at all (`ended without reporting an exit code` — attach targets, signal-killed debuggees, adapters that send no `exited` event and state the code nowhere else).
 - `exitCode` (top level and in `data`) is present only when the debuggee reported one. When neither this session nor an adopted child session stopped during the run, `unhitBreakpoints` lists every line breakpoint the program ran past (`file`, `line` as bound, `requestedLine` when the adapter moved it, `verified`; in `data`, and hoisted to the top level when non-empty — withheld altogether after a stop on the session or a child, below); logpoints the adapter supports are left out, since they log and run on. Verified line and function breakpoints that were never hit are named in the sentence; breakpoints that never bound keep their #467 `warning`.
 - On a **non-zero exit** when program output was captured on that session's buffer, `outputTail` (at the top level, omitted from `data` like `snapshot`; issues #1254, #1136 and #1277) is the last 8 non-empty lines of the program's own output (a line longer than 300 characters is cut to 300 characters plus `"…"`), in the order their output arrived, whatever the stream (which for lines from different streams can differ from the order the program wrote them) — leaving out adapter `console` lines and known adapter banners (Node's inspector banners and js-debug's breakpoint syntax-error line on `stderr`, a launched JVM's `Listening for transport dt_socket at address: …` banner on `stdout`, and CodeLLDB's `Stop reason: …` line on `stderr`; an exact match on a fixed banner, or a program `stderr` line starting with `Stop reason: ` or js-debug's `Syntax error setting breakpoint with condition … on line N: …` prefix, cannot be told apart and is left out), while keeping `console` events that carried an explicit `"category": "console"` under Dart/Flutter (`dart:developer` `log()` records including indented continuation lines, `dart test` / `flutter test` `✓` / `✖` / `!` result lines, and — read in `flutter_adapter.dart`, not measured — Flutter's own launch and build lines before the app has started plus `Failed to Hot Reload/Restart: …`; category-less `console` events such as lifecycle lines and logpoints, plus server notices, stay out). Consecutive chunks of the same category are joined before splitting on newlines (ending the line after an 8,192-character `truncated` chunk, so a line arriving in consecutive pieces takes the place of its last piece, while one line whose two chunks are separated by an entry of another category — such as a `console` logpoint — stays two lines). When the runtime does not put its cause last, `outputTail` replaces the plain last 8 in two cases: first, when the adapter recognises a runtime fatal-error line and the **last** such line is not among the last 8; otherwise, when no fatal-error line was recognised and all 8 fall inside one `stderr` block longer than 8 lines (`stderr` lines not interrupted by a line of the program's `stdout` or reclaimed `console` output; adapter `console` lines, blank lines and banners do not interrupt it). In either case `outputTail` is that head line and the 3 after it, one marker line `"... (N lines omitted)"` (the one line the server writes itself), and the last 3 lines; a runtime that prints the cause at the end of a trace (Python) declares so, and then the plain last 8 lines are quoted. Known limits: when `stdout` or reclaimed `console` arrives after a long `stderr` trace without a recognised fatal-error line, the trace's head is not kept; and if an earlier child process sharing the buffer printed a recognised fatal-error line and the parent later printed more than 8 lines and exited non-zero without one, that earlier line is taken as the head. On Linux (measured; expected on macOS, not measured), CodeLLDB launches the debuggee on a pseudo-terminal and delivers both streams as `stdout`, so the `stderr`-block rule does not apply there; the recognised fatal-error line keeps the cause for the three runtimes that declare one — GnuCOBOL's `libcob` (`libcob: … error: …`), `libstdc++`'s `terminate called …`, and in Rust the main thread's panic line (`thread 'main' … panicked at …` / `has overflowed its stack`, limited to `'main'` because a panic in a spawned or test-harness thread does not end the process) — while a C program that ends by `assert` or `abort` has none. When `outputTail` is present, `message` adds a short clause pointing at `get_output` for the full output without repeating the lines (`See outputTail (get_output has the full output).`). `outputTail` is absent when `exitCode` is `0`, when no exit code was reported, and when no program output was captured; it reads only that session's own buffer and never walks the session tree.
 - When a stop and the exit arrived in the same tick (a breakpoint hit as the program ended), the breakpoints were not all missed: the list is withheld and the sentence names the stop (`after a stop the launch could not report (last stop: breakpoint)`), which `list_debug_sessions` also shows as `lastStop`.
-- The same holds for the session's tree (issues #1128, #1150): when a child session stopped during the run, the parent can no longer say which breakpoints were missed — each child has its own copy of the breakpoints and its own stops. The list is withheld and the sentence counts the tree's stops instead, every stop the agent could see on a child, whatever its reason (`The program ran to completion (exit code 0). Its child sessions stopped 2 times during this run.`), whether or not the child is still listed. When children were adopted and none stopped, `unhitBreakpoints[].verified` (and the unbound-at-exit `warning`) reflects whether the breakpoint bound in **any** session of the tree, so a breakpoint that bound only in an adopted child reads `verified: true` and never triggers a false unbound warning; and when child-process debugging was turned off — either explicitly (`subProcess: false` on a Python launch or `autoAttachChildProcesses: false` on JavaScript) or by the JavaScript adapter's own default on an attach (where the answer names `adapterConfig: { autoAttachChildProcesses: true }` as an option if the breakpoint code runs in a process the target starts, with its `NODE_OPTIONS` and detach costs) — the end summary names `the attached process` on an attach (versus `the launched process` on a launch) and both the summary and any unbound warning explain that a breakpoint in code only a process the target starts afterwards runs is never hit unless debugging those processes is requested; they name the attach option and explain that later children load a server file through `NODE_OPTIONS` and wait at startup for the debugger, so an unavailable preload can prevent startup, fast forks can start late, and a child forked during detach can remain waiting (#1286).
+- The same holds for the session's tree (issues #1128, #1150): when a child session stopped during the run, the parent can no longer say which breakpoints were missed — each child has its own copy of the breakpoints and its own stops. The list is withheld and the sentence counts the tree's stops instead, every stop the agent could see on a child, whatever its reason (`The program exited with code 0. Its child sessions stopped 2 times during this run.`), whether or not the child is still listed. When children were adopted and none stopped, `unhitBreakpoints[].verified` (and the unbound-at-exit `warning`) reflects whether the breakpoint bound in **any** session of the tree, so a breakpoint that bound only in an adopted child reads `verified: true` and never triggers a false unbound warning; and when child-process debugging was turned off — either explicitly (`subProcess: false` on a Python launch or `autoAttachChildProcesses: false` on JavaScript) or by the JavaScript adapter's own default on an attach (where the answer names `adapterConfig: { autoAttachChildProcesses: true }` as an option if the breakpoint code runs in a process the target starts, with its `NODE_OPTIONS` and detach costs) — the end summary names `the attached process` on an attach (versus `the launched process` on a launch) and both the summary and any unbound warning explain that a breakpoint in code only a process the target starts afterwards runs is never hit unless debugging those processes is requested; they name the attach option and explain that later children load a server file through `NODE_OPTIONS` and wait at startup for the debugger, so an unavailable preload can prevent startup, fast forks can start late, and a child forked during detach can remain waiting (#1286).
 - `restart_debugging` returns the same fields for a relaunch that ends the same way (`exitCode` and `unhitBreakpoints` at the top level and in `data`, `outputTail` at the top level only).
 
 **Exit code:** when the debuggee terminates, the exit code reported by the adapter is surfaced as `exitCode` in `list_debug_sessions` (and at the top level and in `data.exitCode` on `start_debugging` / `restart_debugging` when the launch ended inside its hold, plus top-level `outputTail` on a non-zero exit with program output), so a crash or failed test-runner startup (non-zero) is distinguishable from a clean exit without a separate `get_output` call. Adapters that never send `exited` still get one where the debugger states the code some other way: js-debug through the launch shim's recorded code (#247), rdbg through the adapter process's own exit status (#258), Delve before 1.27 through its `Process N has exited with status S` console line (#753 — in debug mode Delve prints it only in reply to `disconnect`, so the proxy sends the disconnect before forwarding `terminated`; Delve 1.27+ sends `exited` itself). No line, no code: nothing is guessed.
@@ -730,6 +730,8 @@ See the [JavaScript configuration guide](javascript/README.md#custom-configurati
 ---
 
 ### restart_debugging
+
+When an exit is observed during a hot restart, the answer reports the program's exit separately from the reply. For example, `The program exited with code 0 during the restart; the restart request got no answer (the connection closed).`
 
 Restarts the debuggee in one call. When the adapter offers a native restart (DAP `supportsRestartRequest` — the Flutter adapter advertises it once the app has started), the DAP `restart` request is sent and the session goes on in place: for Flutter that is a **hot restart**, `main()` re-runs in the same process and the first breakpoint is reached again about half a second later (measured on Windows desktop and Chrome). Otherwise the current program is terminated (if still running) and relaunched with the same configuration as the last `start_debugging`. Either way the current breakpoints stay in force — the core edit-rerun loop (`fix a line → restart → confirm at the same breakpoints`) is a single tool call instead of close/create/re-set/start.
 
@@ -1070,7 +1072,7 @@ message adds "without hitting any breakpoint. Verified but never hit: app.py:3."
 `unhitBreakpoints` lists every line breakpoint it ran past (`{ file, line, verified }`, plus
 `requestedLine` when the adapter moved it). A program resumed past a stop keeps the plain message.
 So does a session whose child sessions stopped during the run (issue #1128): its message counts
-them — "The program ran to completion (exit code 0). Its child sessions stopped 2 times during this
+them — "The program exited with code 0. Its child sessions stopped 2 times during this
 run." — and lists no breakpoint as unhit: which breakpoints a child stopped on is the child's own
 record, so the parent cannot say which were missed. The count is of every stop the agent could
 see on a child (a breakpoint, an exception, a step), not of breakpoint hits alone.
@@ -1908,23 +1910,23 @@ When the requested pause has not landed by the time the tool answers (a Ruby pro
 
 ### detach_from_process
 
-Detaches the debugger from a process the session attached to, leaving the process running.
+Requests release of an attached process. The answer reports how the adapter acknowledged the request or why release was unconfirmed.
 
-**A session owns a program it launched and borrows one it attached to** (issue #1151). Ending a session ends what it owns, in every adapter, so there is no detach that leaves a launched program running: a plain `detach_from_process` on a launched session is refused before anything is touched, with `success: false`, the session's `state` unchanged, and a `message` that says so and names what to do (`close_debug_session`, or `terminateProcess: true`, to end the program; to debug a program that must keep running afterwards, start it outside the debugger and use `attach_to_process`). It used to answer `Detached from process (process still running)` while the program was gone. Owned or borrowed is what the debug adapter was actually started to do, read from the launch config after the adapter's own transform: a `start_debugging` whose arguments are attach-shaped is a launch all the same on an adapter that has no attach (Rust, Go), and is refused like one. A launch option that starts a program so it can outlive its session is tracked in #1156.
+**A session owns a program it launched and borrows one it attached to** (issue #1151). Closing a session requests termination of a program it owns, so there is no detach that leaves a launched program running: a plain `detach_from_process` on a launched session is refused before anything is touched, with `success: false`, the session's `state` unchanged, and a `message` that says so and names what to do (`close_debug_session`, or `terminateProcess: true`, to end the program; to debug a program that must keep running afterwards, start it outside the debugger and use `attach_to_process`). It used to answer `Detached from process (process still running)` while the program was gone. Owned or borrowed is what the debug adapter was actually started to do, read from the launch config after the adapter's own transform: a `start_debugging` whose arguments are attach-shaped is a launch all the same on an adapter that has no attach (Rust, Go), and is refused like one. A launch option that starts a program so it can outlive its session is tracked in #1156.
 
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
-- `terminateProcess` (boolean, optional): Terminate the process on detach (default: `false`).
+- `terminateProcess` (boolean, optional): Request termination on detach (default: `false`).
 
 **Response:**
 ```json
 {
   "success": true,
   "state": "stopped",
-  "message": "Detached from process: the debug adapter confirmed the detach, and the process was left running",
+  "message": "The debug adapter confirmed the detach by response; the server did not ask it to end the process.",
   "released": true,
   "data": {
-    "message": "Detached from process: the debug adapter confirmed the detach, and the process was left running",
+    "message": "The debug adapter confirmed the detach by response; the server did not ask it to end the process.",
     "released": true
   }
 }
@@ -1932,8 +1934,8 @@ Detaches the debugger from a process the session attached to, leaving the proces
 
 **What became of the process is observed, not assumed** (issue #1148). The answer is read from what the debug adapter did with the detaching `disconnect`:
 
-- `released: true`: the adapter acknowledged the detach, by answering the request or by sending `terminated` in reply to it (debugpy does the latter). The process was left running.
-- `processEnded: true`: the adapter reported that the program exited (`message`: `Detached from process: the debug adapter reported that the program had exited, so there is no process left running`).
+- `released: true`: the adapter acknowledged the detach, by answering the request or by sending `terminated` in reply to it (debugpy does the latter). The message names the channel (`by response` or `by terminated`). Whether the process still runs is unknown.
+- `processEnded: true`: the adapter reported that the program exited (`message`: `The program exited with code 9.`).
 - Neither field, and a `warning` that carries the `message` (joined with the pre-detach resume's note when that resume was refused too): `Detached, but the debug adapter did not confirm the release (no answer within 10000 ms). The debugger was stopped anyway, and its connection to the adapter was closed: if the adapter belongs to the target (it was listening before this session attached), the target's debug port may have closed with it. Whether the process is still running is not known` (with another reason in the parentheses when the request failed otherwise). The adapter did not acknowledge the detach within 10 s; the worker is stopped all the same, and what that did to the target is not something the server saw. An adapter that belongs to the target can end itself when its client leaves before it has replied: debugpy's `--listen` adapter does, and the target's debug port closes for good with it (issue #1325; measured with a target that held its interpreter for 13 s). `success` is still `true`: the session is ended either way. This used to answer `Detached from process (process still running)`, after 30 s.
 
 The 10 s is sized by measurement: every attach-capable adapter acknowledges a detach in 0 to 15 ms on an idle target, and the worker may first spend up to 2 s resuming a stopped CodeLLDB target. debugpy acknowledges it only once the target's interpreter is free: a detach during a 3 to 4 s hold answers when the hold ends. [`close_debug_session`](#close_debug_session) sends the same release under the same bound.
@@ -1948,12 +1950,12 @@ was observed (#1288):
 
 > Child debugging changed the target for the rest of its life: processes it starts later still load a file from this server's install through NODE_OPTIONS after detach; see the attach_to_process description.
 
-- With `terminateProcess: true` the whole session is closed and the message reads `Detached and terminated process`.
+- With `terminateProcess: true` the server requests termination and closes the session. A completed close can answer `success: true` with `Termination requested; the debug adapter answered; the process's exit was not observed.` A refusal or missing answer is reported separately. A failed teardown answers `success: false`.
 - After a JavaScript attach by `processId` that signalled, the detach and the close say what one probe of the inspector's address (1 s at most) sees, in `inspector` (issue #1261), each answer its own probe, a detach or close that joined another ending of the session included (issue #1325): `listening: an inspector answers on 127.0.0.1:9229, unauthenticated (one answered there after this attach signalled PID <pid>); this server does not close it`, `not listening: 127.0.0.1:9229 no longer accepts connections (…)`, or `not checked: 127.0.0.1:9229 did not answer as an inspector (<what was seen>); …`. After one that found an inspector open they do not probe: `left as it was: an inspector answered this attach's first probe on 127.0.0.1:9229, so no signal was sent; this server does not close it`. This server closes no inspector.
 - Detaching sends DAP `disconnect` with `terminateDebuggee: false`, then stops the proxy; the session ends in `"stopped"` either way, so a later re-attach needs a new session.
 - CodeLLDB sessions on Windows (C/C++ and COBOL attach sessions): while the target is stopped, a DAP `continue` goes out ahead of the detaching `disconnect` — on this path, on `close_debug_session` and on shutdown alike — and `data.resumedBeforeDetach` is `true`; if the debugger refuses the continue, the detach still proceeds with `resumedBeforeDetach: false` and `data.warning` names the risk. Why: CodeLLDB's Windows detach otherwise kills a target whose last resume was a step (issue #763; the mechanism is in the C/C++ guide's attach section).
-- Detaching a session with no active debug process reports `success: false` with `No active debug session to detach from` in `message`. That includes a session already detached: a second detach after the first has returned does not repeat the first one's answer (one sent while the first is still in flight waits for it and answers the same, issue #1325).
-- **An attach root with child sessions** (the session tree, issues #1081 and #1082; Python and JavaScript): the children are detached first, deepest first, each with `disconnect` and `terminateDebuggee: false` so it runs on undebugged, then the parent. The child rows stay listed as `stopped` with `programEnd: { note: "Released: detached with its parent; the process runs on undebugged.", data: { released: true } }`, and the answer carries `childrenReleased: n` — n children now run undebugged (top level and in `data`). With `terminateProcess: true` the whole subtree is closed and the answer carries `childrenClosed: n` instead.
+- A late detach on an ended session reports the retained ending and `success: false`. Without an ending report, it says `No active debug session to detach from`. A disconnect that was never written, a synthetic reply, a refusal, a timeout and a cancellation by server shutdown are distinct. `closedBy` names the side seen closing the connection (`worker` or `adapter`), when known. A pre-detach resume and a step still in flight are reported separately.
+- **An attach root with child sessions** (the session tree, issues #1081 and #1082; Python and JavaScript): the children are detached first, deepest first, each with `disconnect` and `terminateDebuggee: false` to request release, then the parent. The child rows stay listed as `stopped` with `programEnd: { note: "The server requested release with the parent session.", data: { released: true } }`, and the answer carries `childrenReleased: n` — the number of child sessions released (top level and in `data`). With `terminateProcess: true` the whole subtree is closed and the answer carries `childrenClosed: n` instead.
 
 ---
 
@@ -2177,7 +2179,7 @@ Session-lifecycle failures (unknown/terminated session, proxy not running) are a
 ```
 
 ### Common Error Scenarios
-1. **Session not found**: Occurs when a session terminates unexpectedly or was closed. A session the idle policy closed (`MCP_DEBUG_SESSION_IDLE_MS`, see `create_debug_session`) says so instead: `{ "success": false, "error": "Session … was closed by the idle policy at … Its program was ended. Create a new session to continue.", "closedBy": "idle-policy" }`. The sentence about the program is one of four: "Its program was ended." (a launched program the policy ended), "The process it was attached to was released and keeps running." (the debug adapter acknowledged the detach), "The debug adapter did not confirm that it released the process it was attached to, so whether that process is still running is not known; the connection to the adapter was closed, and if the adapter belonged to the target (it was listening before the session attached), the target's debug port may have closed with it." (it did not; issues #1148, #1325), or "It had no running program by then." (the session never launched, or its program was already over). An id created by another MCP client of the same process is found like any other; one outside the caller's scope (a future authenticated `http` mode; today every caller shares one scope) does not exist for that caller — every tool answers it exactly as it answers an id nobody holds (issue #1025)
+1. **Session not found**: Occurs when a session terminates unexpectedly or was closed. A session the idle policy closed (`MCP_DEBUG_SESSION_IDLE_MS`, see `create_debug_session`) says so instead: `{ "success": false, "error": "Session … was closed by the idle policy at … Debugging ended. Create a new session to continue.", "closedBy": "idle-policy" }`. The sentence about the program is one of four: "Debugging ended." (the policy ended debugging), "The adapter acknowledged the detach." (the debug adapter acknowledged the detach), "The debug adapter did not confirm that it released the process it was attached to, so whether that process is still running is not known; the connection to the adapter was closed, and if the adapter belonged to the target (it was listening before the session attached), the target's debug port may have closed with it." (it did not; issues #1148, #1325), or "It had no running program by then." (the session never launched, or its program was already over). An id created by another MCP client of the same process is found like any other; one outside the caller's scope (a future authenticated `http` mode; today every caller shares one scope) does not exist for that caller — every tool answers it exactly as it answers an id nobody holds (issue #1025)
 2. **Invalid language**: Language must be one of the supported languages (discovered dynamically from installed adapters)
 3. **File not found**: When setting breakpoints in non-existent files
 4. **Invalid scope**: When passing wrong variablesReference to get_variables

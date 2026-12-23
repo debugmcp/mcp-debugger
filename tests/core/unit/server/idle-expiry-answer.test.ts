@@ -103,8 +103,8 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
       });
 
       it('says what the close did to the program, one sentence per outcome', () => {
-        expect(describeIdleExpiry(record({ outcome: 'ended' }))).toContain(' Its program was ended. ');
-        expect(describeIdleExpiry(record({ outcome: 'released' }))).toContain(' The process it was attached to was released and keeps running. ');
+        expect(describeIdleExpiry(record({ outcome: 'ended' }))).toContain(' Debugging ended. ');
+        expect(describeIdleExpiry(record({ outcome: 'released' }))).toContain(' The adapter acknowledged the detach. ');
         expect(describeIdleExpiry(record({ outcome: 'closed' }))).toContain(' It had no running program by then. ');
         // Issue #1148: an attached process whose detach nothing acknowledged is not called released, or ended.
         // Issue #1325: and the connection to the adapter was closed, which can have closed the target's debug port.
@@ -125,7 +125,7 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         expect(sentence).not.toContain('; the connection to the adapter was closed');
         // Another outcome is not reworded by a stop failure.
         expect(describeIdleExpiry(record({ outcome: 'released', stopFailed: 'kill EPERM' }))).toContain(
-          ' The process it was attached to was released and keeps running. '
+          ' The adapter acknowledged the detach. '
         );
       });
 

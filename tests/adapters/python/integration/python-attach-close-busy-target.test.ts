@@ -72,7 +72,7 @@ const STILL_WAITING_MS = 2000;
  * the GIL in the C call: fifteen of its 20 ms ticks.
  */
 const HOLD_SILENCE_MS = 300;
-const DETACH_RELEASED = 'Detached from process: the debug adapter confirmed the detach, and the process was left running';
+const DETACH_RELEASED = expect.stringMatching(/^The debug adapter confirmed the detach by (response|terminated); the server did not ask it to end the process\.$/);
 
 async function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {

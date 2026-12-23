@@ -2,6 +2,7 @@
  * Core session management functionality including lifecycle, state management,
  * and event handling.
  */
+import { adapterExitNote, diagnosticNote, endingFor, type EndingFields } from './endings/composer.js';
 import { bindStop, observeStep } from './inspection/bound-stop-reader.js';
 import { resumeScope, stopOrder } from '../proxy/stop-order.js';
 import { EventEmitter } from 'events';
@@ -130,6 +131,9 @@ export interface DebugResultData extends ProxyFailureDiagnostics {
    * any user-visible stop. `exitCode` only when the debuggee reported one.
    */
   exitCode?: number;
+  processEnded?: true;
+  released?: true;
+  closedBy?: 'worker' | 'adapter';
   unhitBreakpoints?: UnhitBreakpointSummary[];
   /** Last non-empty output lines captured on this session for a non-zero exit (issues #1254, #1136). */
   outputTail?: string[];
@@ -374,10 +378,6 @@ export type DetachResultData = DebugResultData & Pick<TreeAnswerFields, 'childre
   note?: string;
   /** What the run's attach left in its target (issue #1261); the server words it. */
   attachFootprint?: AttachFootprint;
-  /** The adapter acknowledged the detach and reported no exit: the process was left running (issue #1148). */
-  released?: true;
-  /** The adapter reported that the program exited (issue #1148). */
-  processEnded?: true;
 };
 
 /**
@@ -387,6 +387,7 @@ export type DetachResultData = DebugResultData & Pick<TreeAnswerFields, 'childre
  * target and its descendants' were released to run on.
  */
 export interface CloseSessionOutcome {
+  endingAnswer?: EndingFields;
   closed: boolean;
   /** Every id removed, deepest first then the named session. */
   closedSessionIds: string[];
@@ -394,10 +395,10 @@ export interface CloseSessionOutcome {
   releasedSessionIds?: string[];
   /** Descendants closed with the named session, when any. */
   childrenClosed?: number;
-  /** The named session is a launched tree's child whose process this close ended (the policy's `closeChild: 'terminate'`). */
+  /** Reported root exit, or the existing child close policy pending a per-child account. */
   processEnded?: true;
   /**
-   * The named session's target runs on: a borrowed program whose adapter
+   * The named session borrowed a program whose adapter
    * acknowledged the detach (issue #1148), a child of an attached tree
    * (issue #1343), or a child under `closeChild: 'release'`.
    */
@@ -892,7 +893,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     const others = report.closedSessionIds.length - 1;
     const did = {
       ended: 'its program was ended',
-      released: 'its target was released and keeps running',
+      released: 'the adapter acknowledged the detach',
       closed: 'it had no running program',
       unconfirmed: 'the debug adapter did not confirm that it released its target'
     }[outcomeOf(root.id)];
@@ -1291,6 +1292,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     // ending them. How the tree was started is its run record's, which a
     // child shares with its root (issue #1343): a child of an attached tree
     // is a process this server did not start either.
+    const record = session.ending;
     const preserveTargets = !options.terminateDebuggee && borrowsProgram(session);
     const closedSessionIds: string[] = [];
     const releasedSessionIds: string[] = [];
@@ -1358,7 +1360,10 @@ export abstract class SessionManagerCore extends EventEmitter {
         (session.state === SessionState.UNKNOWN || session.state === SessionState.RUNNING || session.state === SessionState.PAUSED)
         ? await releaseAttachedTarget(borrowedRoot, this.logger)
         : undefined);
-      const { closed, stopFailed } = await this.closeSingleSessionReporting(sessionId, { releaseChild: childEnd === 'release' });
+      const result = await this.closeSingleSessionReporting(sessionId, { releaseChild: childEnd === 'release' });
+      const { closed } = result;
+      const failedKill = record?.acts.find(a => a.kind === 'kill' && a.outcome !== 'accepted');
+      const stopFailed = result.stopFailed ?? (failedKill ? `worker kill ${failedKill.outcome}` : undefined);
       // A child's fate is its adapter's close semantics only when its stop
       // succeeded (issue #1325): a stop that failed may have forwarded
       // nothing, and the answer carries that failure alone.
@@ -1367,6 +1372,19 @@ export abstract class SessionManagerCore extends EventEmitter {
           ? { released: released === true, processEnded: childEnd === 'terminate' }
           : { released: false, processEnded: false }
         : this.fateOfClose(release, borrowedRoot);
+      const endingAnswer = !session.parentSessionId && record && (record.first || record.acts.length)
+        ? endingFor(record, {
+            tool: options.terminateDebuggee ? 'detach' : 'close', terminate: options.terminateDebuggee,
+            separateTerminate: !options.terminateDebuggee && !preserveTargets &&
+              session.adapterCapabilities?.supportsTerminateRequest === true &&
+              this.sessionStore.selectPolicy(session.language).terminateBeforeDisconnect === true,
+            borrowed: preserveTargets, fallback: fate, stopFailed, diagnosis: session.lastProxyError ?? session.programEndExplanation?.note
+          }) : undefined;
+      if (endingAnswer) {
+        fate.released = !!endingAnswer.released;
+        fate.processEnded = !!endingAnswer.processEnded;
+        if (fate.released || fate.processEnded) delete fate.unconfirmed;
+      }
       if (closed) {
         closedSessionIds.push(sessionId);
         if (fate.released) {
@@ -1375,6 +1393,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
       return {
         closed,
+        ...(endingAnswer ? { endingAnswer } : {}),
         closedSessionIds,
         ...(releasedSessionIds.length > 0 ? { releasedSessionIds } : {}),
         ...(childrenClosed > 0 ? { childrenClosed } : {}),
@@ -1417,7 +1436,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         }
       }
       descendant.programEndExplanation = {
-        note: 'Released: detached with its parent; the process runs on undebugged.',
+        note: 'The server requested release with the parent session.',
         data: { released: true }
       };
       this._updateSessionState(descendant, SessionState.STOPPED, { site: 'releaseDescendants', event: 'release' });
@@ -1526,6 +1545,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         await this.stopView(session, deferred);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
+        stopFailed ??= message;
         this.logger.error(`[SessionManager] Error stopping the deferred worker of session ${sessionId}:`, message);
       }
     }
@@ -2920,10 +2940,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       // A promoted X during a failed start is a record-only diagnostic.
       const noteDiagnostic = () => {
         if (result.diagnosticExit === undefined || result.first?.kind === 'terminated') return;
-        const order = result.late === 'received-after-loss' ? 'received after the loss'
-          : result.late === 'after-loss' ? 'reported after the loss' : 'reported after the failure';
         const explanation = session.programEndExplanation ??= { note: '' };
-        explanation.note = [explanation.note, `Exit code ${result.diagnosticExit} was ${order}.`].filter(Boolean).join(' ');
+        explanation.note = [explanation.note, diagnosticNote(result)].filter(Boolean).join(' ');
       };
       if (this.endingViews.has(proxyManager)) {
         if (result.exitCode !== undefined) session.exitCode = result.exitCode;
@@ -3258,7 +3276,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         if (state === SessionState.ERROR) {
           session.programEndExplanation = proxyManager.loss ?? { note: unexpectedExitReason(code, signal, expected === undefined) };
         } else {
-          const note = ending.adapterExitNote();
+          const note = adapterExitNote(ending);
           if (note) session.programEndExplanation = { note };
         }
         this._updateSessionState(session, state, {
