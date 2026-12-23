@@ -31,6 +31,7 @@ import type {
 import { DapRequestFailure, DapResponseError } from './dap-response-error.js';
 import { THROWAWAY_RELEASE_TIMEOUT_MS } from './throwaway-release.js';
 import { disposeAdapterQuietly } from '../adapters/adapter-disposal.js';
+import type { DecodeEvidence } from './ending-latch.js';
 import { ErrorMessages, ProxyInitProgress } from '../utils/error-messages.js';
 import { launchConfigIsAttach, type ProxyConfig } from './proxy-config.js';
 import type { BreakpointSyncResult, FunctionBreakpointSyncResult } from './dap-proxy-interfaces.js';
@@ -162,6 +163,69 @@ export type PreDetachResume = Omit<
   Extract<ProxyStatusMessage, { status: 'pre_detach_resume' }>,
   'type' | 'sessionId' | 'status' | 'data'
 >;
+
+type StartFailure =
+  | { kind: 'timeout'; seconds: number }
+  | { kind: 'error'; error: Error }
+  | { kind: 'terminated' }
+  | { kind: 'exit'; code: number | null; signal?: string };
+
+/** The carrier that wins the race to reject startup is not the cause. */
+function startFailure(
+  command: 'launch' | 'attach', ending: DecodeEvidence | undefined, progress: ProxyInitProgress,
+  failure: StartFailure, rawExit: RawExit | undefined, stopped: boolean, stderr: readonly string[]
+): Error {
+  const first = ending?.first;
+  const exit = first?.kind === 'exited' ? first : ending?.exit;
+  const direct = progress.directConnect;
+  const attach = command === 'attach';
+  const timeout = failure.kind === 'timeout';
+  const error = failure.kind === 'error' ? failure.error : new Error();
+  if (timeout) Object.assign(error, { initProgress: { ...progress } });
+
+  if (exit) {
+    const detail = exit.code === undefined ? 'without reporting an exit code' : `with code ${exit.code}`;
+    error.message = `The program exited ${detail} before the ${command} was answered.`;
+  } else if (first?.kind === 'start-refused') {
+    error.message = first.message;
+  } else if (first?.kind === 'terminated' || failure.kind === 'terminated') {
+    error.message = direct && attach ? ErrorMessages.directConnectEndedDuringHandshake(direct, true)
+      : `The debug adapter ended the session during the ${command} handshake.`;
+  } else if (timeout) {
+    error.message = ErrorMessages.proxyInitTimeout(failure.seconds, progress, attach);
+  } else if (failure.kind === 'error') {
+    if (direct && !namesEndpoint(error.message, direct)) {
+      error.message += ` [direct connect to ${direct.host}:${direct.port}; no adapter process was started]`;
+    }
+  } else {
+    const { code, signal } = failure;
+    if (direct && !signal && (code === null || code === 0) && !stopped) {
+      error.message = ErrorMessages.directConnectEndedDuringHandshake(direct, false, attach);
+      return error;
+    }
+    // Interrupted exits are emitted as null for loss classification.
+    const workerCode = rawExit?.kind === 'worker-exit' ? rawExit.code : code;
+    let errorMessage = `Proxy exited during initialization. Code: ${workerCode}, Signal: ${signal}`;
+    if (direct) {
+      errorMessage += ` [direct connect to ${direct.host}:${direct.port}; no adapter process was started]`;
+    }
+    if (stderr.length > 0) {
+      // Cap what gets embedded in the user-facing error — the full
+      // buffer is already in the logs (issue #146).
+      const lines = stderr.slice(-10);
+      let text = lines.join('\n');
+      if (text.length > 2000) {
+        text = '…' + text.slice(-2000);
+      }
+      const label = stderr.length > lines.length
+        ? ` (last ${lines.length} of ${stderr.length} lines)`
+        : '';
+      errorMessage += `\nStderr output${label}:\n${text}`;
+    }
+    error.message = errorMessage;
+  }
+  return error;
+}
 
 interface RawExit {
   kind: 'adapter-exit' | 'connection-closed' | 'worker-exit' | 'ipc-loss';
@@ -404,7 +468,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
    * installation (issue #493).
    */
   private readonly handshakeRequests: string[] = [];
-  private initProgress: ProxyInitProgress & { earlyExitCode?: number } = { transportConnected: false };
+  private startEnding?: DecodeEvidence;
+  private initProgress: ProxyInitProgress = { transportConnected: false };
   /**
    * Listeners installed on the proxy process (and its stderr stream) by
    * setupEventHandlers, tracked so a failed start() can detach them — a stale
@@ -453,6 +518,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     this.exitEmitted = false;
     this.rawExit = undefined;
     this.handshakeRequests.length = 0;
+    this.startEnding = undefined;
     this.startStatus = 'not-sent';
     this.loss = this.workerLoss = undefined;
     this.stopPromise = undefined;
@@ -481,6 +547,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     this.dapState = createInitialState(config.sessionId);
     
     const { executablePath, proxyScriptPath, env } = await this.prepareSpawnContext(config);
+    this.checkStarting();
 
     this.logger.info(`[ProxyManager] Spawning proxy for session ${config.sessionId}. Path: ${proxyScriptPath}`);
     
@@ -567,26 +634,15 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
 
     // Wait for initialization
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
+      const command = launchConfigIsAttach(initCommand.launchConfig) ? 'attach' : 'launch';
+      const fail = (failure: StartFailure) => {
         cleanup();
-        const timeoutSeconds = this.initializationTimeoutMs / 1000;
-        const error = new Error(ErrorMessages.proxyInitTimeout(timeoutSeconds, this.initProgress)) as Error & {
-          initProgress?: ProxyInitProgress;
-        };
-        // Structured copy of the facts behind the message, for the tool
-        // result's error payload (issue #493).
-        error.initProgress = { ...this.initProgress };
-        reject(error);
-      }, this.initializationTimeoutMs);
-
-      // A direct connection (issue #1152): no adapter was spawned, so an
-      // ending here is the endpoint's, and the parent words it by endpoint
-      // whichever of the worker's messages arrives first.
-      let endedByDebugServer = false;
-      const handleTerminated = () => {
-        endedByDebugServer = true;
+        reject(startFailure(command, this.startEnding, this.initProgress, failure,
+          this.rawExit, this.isStopped, this.stderrBuffer));
       };
-
+      const timeout = setTimeout(() => fail({ kind: 'timeout', seconds: this.initializationTimeoutMs / 1000 }),
+        this.initializationTimeoutMs);
+      const handleTerminated = () => fail({ kind: 'terminated' });
       const cleanup = () => {
         clearTimeout(timeout);
         this.removeListener('initialized', handleInitialized);
@@ -602,57 +658,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         resolve();
       };
 
-      const handleError = (error: Error) => {
-        cleanup();
-        const direct = this.initProgress.directConnect;
-        if (direct && !namesEndpoint(error.message, direct)) {
-          // The same error, so whatever it carries beside its message stays.
-          error.message = `${error.message} [direct connect to ${direct.host}:${direct.port}; no adapter process was started]`;
-        }
-        reject(error);
-      };
-
-      const handleExit = (code: number | null, signal?: string) => {
-        cleanup();
-        const direct = this.initProgress.directConnect;
-        // The endpoint's ending, not the worker's own: the worker reported
-        // the connection over (a codeless exit), or left cleanly after the
-        // endpoint's `terminated` (which this process answers by stopping
-        // the worker, so "stopped by us" is expected there). A worker that
-        // crashed or was killed, or that this process stopped with no
-        // `terminated` from the endpoint, is described as before, with the
-        // endpoint added so the answer still says what was dialed.
-        const endpointEnded =
-          direct !== undefined && !signal && (code === null || code === 0) && (endedByDebugServer || !this.isStopped);
-        if (direct && endpointEnded) {
-          const exit = this.initProgress.earlyExitCode;
-          const command = launchConfigIsAttach(initCommand.launchConfig) ? 'attach' : 'launch';
-          reject(new Error(endedByDebugServer && exit !== undefined
-            ? `The program exited with code ${exit} before the ${command} was answered.`
-            : ErrorMessages.directConnectEndedDuringHandshake(direct, endedByDebugServer)));
-          return;
-        }
-        // Interrupted exits are emitted as null for loss classification.
-        const workerCode = this.rawExit?.kind === 'worker-exit' ? this.rawExit.code : code;
-        let errorMessage = `Proxy exited during initialization. Code: ${workerCode}, Signal: ${signal}`;
-        if (direct) {
-          errorMessage += ` [direct connect to ${direct.host}:${direct.port}; no adapter process was started]`;
-        }
-        if (this.stderrBuffer.length > 0) {
-          // Cap what gets embedded in the user-facing error — the full
-          // buffer is already in the logs (issue #146).
-          const lines = this.stderrBuffer.slice(-10);
-          let text = lines.join('\n');
-          if (text.length > 2000) {
-            text = '…' + text.slice(-2000);
-          }
-          const label = this.stderrBuffer.length > lines.length
-            ? ` (last ${lines.length} of ${this.stderrBuffer.length} lines)`
-            : '';
-          errorMessage += `\nStderr output${label}:\n${text}`;
-        }
-        reject(new Error(errorMessage));
-      };
+      const handleError = (error: Error) => fail({ kind: 'error', error });
+      const handleExit = (code: number | null, signal?: string) => fail({ kind: 'exit', code, signal });
 
       this.once('initialized', handleInitialized);
       this.once('error', handleError);
@@ -1117,6 +1124,10 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     this.currentThreadId = threadId;
   }
 
+  private checkStarting(): void {
+    if (this.stopPromise) throw new Error('The session was closed while starting.');
+  }
+
   private async prepareSpawnContext(config: ProxyConfig): Promise<{
     executablePath: string;
     proxyScriptPath: string;
@@ -1133,6 +1144,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       // Validate the interpreter the user configured (if any) rather than an auto-detected one,
       // so a venv that has debugpy is not rejected because the system Python lacks it (issue #106).
       const validation = await this.adapter.validateEnvironment(executablePath);
+      this.checkStarting();
       if (!validation.valid) {
         throw new Error(
           `Invalid environment for ${this.adapter.language}: ${validation.errors[0].message}`
@@ -1141,6 +1153,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
 
       if (!executablePath) {
         executablePath = await this.adapter.resolveExecutablePath();
+        this.checkStarting();
         this.logger.info(`[ProxyManager] Adapter resolved executable path: ${executablePath}`);
       }
     } else if (isDirectConnectAttach && !executablePath) {
@@ -1151,6 +1164,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
 
     const proxyScriptPath = await this.findProxyScript();
+    this.checkStarting();
 
     if (!executablePath) {
       throw new Error('Executable path could not be determined after validation');
@@ -1195,7 +1209,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
 
     this.logger.info(`[ProxyManager] Checking for proxy script at: ${distPath}`);
 
-    if (!(await this.fileSystem.pathExists(distPath))) {
+    const exists = await this.fileSystem.pathExists(distPath);
+    this.checkStarting();
+    if (!exists) {
       throw new Error(
         `Bootstrap worker script not found at: ${distPath}\n` +
         `Module directory: ${moduleDir}\n` +
@@ -1516,18 +1532,23 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
    * Called when start() fails: the manager is about to be discarded, and a
    * stale process handle must not keep driving handleProxyExit/cleanup —
    * those reject pending requests with nobody left to listen (issue #420).
-   * The caller (SessionManager) still runs stop(), which operates on the
-   * process handle directly and needs none of these listeners.
+   * A terminal event can already have started a stop. Its remaining
+   * evidence and output still belong to this generation until settlement.
    */
   private detachProxyEventHandlers(): void {
-    for (const { emitter, event, listener } of this.trackedProxyListeners) {
-      try {
-        emitter.removeListener(event, listener);
-      } catch {
-        // Best-effort: a torn-down stream may throw on removeListener.
+    const generation = this.trackedProxyListeners;
+    const detach = () => {
+      for (const { emitter, event, listener } of generation) {
+        try {
+          emitter.removeListener(event, listener);
+        } catch {
+          // Best-effort: a torn-down stream may throw on removeListener.
+        }
       }
-    }
-    this.trackedProxyListeners = [];
+      if (this.trackedProxyListeners === generation) this.trackedProxyListeners = [];
+    };
+    if (this.stopPromise) void this.stopPromise.then(detach, detach);
+    else detach();
   }
 
   /**
@@ -1668,10 +1689,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // response address and deadline. A child never inherits the root latch.
     if (message.ending) {
       const view = message.sessionId === rootId ? this : this.childViews.get(message.sessionId);
-      // A promoted X can arrive before T even when T was decoded first.
-      const { first, start } = message.ending;
-      if (view === this && start === 'pending' && first.kind === 'exited') {
-        this.initProgress.earlyExitCode = first.code;
+      if (view === this && !this.everInitialized) {
+        this.startEnding ??= { ...message.ending };
+        this.startEnding.exit ??= message.ending.exit;
       }
       view?.receiveEnding?.(message.ending, this.pendingDapRequests.size > 0);
     }

@@ -79,7 +79,7 @@ export class EndingLatch {
       const exit = this.report(body, 'adapter');
       this.decide(exit);
       this.nativeExit ??= { body };
-      if (this.decision?.first.kind === 'terminated' && this.decision.start !== 'succeeded') {
+      if (this.decision?.first.kind === 'terminated') {
         this.diagnostic ??= exit;
       }
     }

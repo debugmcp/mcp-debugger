@@ -1050,7 +1050,7 @@ export class DapProxyWorker {
     // wire. A refusal in DAP (DapResponseError) is an answer: that endpoint
     // is a debug server.
     if (this.dapClient && !this.initializeAnswered && !(error instanceof DapResponseError)) {
-      return `Critical initialization error: ${ErrorMessages.directConnectInitializeUnanswered(endpoint, message)}`;
+      return `Critical initialization error: ${ErrorMessages.directConnectInitializeUnanswered(endpoint, message, this.isAttachMode)}`;
     }
     return `Critical initialization error: ${message} [direct connect to ${endpoint.host}:${endpoint.port}; no adapter process was started]`;
   }

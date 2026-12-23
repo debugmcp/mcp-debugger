@@ -233,11 +233,12 @@ export const ErrorMessages = {
    * @param timeout - The timeout duration in seconds
    * @param progress - How far initialization got (issue #493); omit for the generic message
    */
-  proxyInitTimeout: (timeout: number, progress?: ProxyInitProgress) => {
+  proxyInitTimeout: (timeout: number, progress?: ProxyInitProgress, attach = true) => {
     const base = `Debug proxy initialization did not complete within ${timeout}s.`;
     const direct = progress?.directConnect;
     if (direct) {
       const endpoint = `${direct.host}:${direct.port}`;
+      if (!attach) return `${base} The launch handshake with ${endpoint} did not complete.`;
       if (!progress.transportConnected) {
         return `${base} No connection to ${endpoint} was established. Nothing was started for this attach: ` +
           `check the host and port, and that ${direct.listener ?? 'the debug server'} is listening there and reachable from this machine.`;
@@ -288,8 +289,8 @@ export const ErrorMessages = {
    * @param endpoint - What the worker dialed
    * @param detail - The failure as the DAP client reported it
    */
-  directConnectInitializeUnanswered: (endpoint: DirectConnectEndpoint, detail: string) =>
-    `${endpoint.host}:${endpoint.port} never answered the DAP "initialize" request (${detail}). ${notADebugServer(endpoint)}`,
+  directConnectInitializeUnanswered: (endpoint: DirectConnectEndpoint, detail: string, attach = true) =>
+    `${endpoint.host}:${endpoint.port} never answered the DAP "initialize" request (${detail}). ${attach ? notADebugServer(endpoint) : 'Check that the endpoint speaks DAP.'}`,
 
   /**
    * A direct-connect attach whose connection ended during the handshake,
@@ -302,9 +303,10 @@ export const ErrorMessages = {
    * @param endpoint - What the worker dialed
    * @param endedByDebugServer - The endpoint sent DAP `terminated` before the connection closed
    */
-  directConnectEndedDuringHandshake: (endpoint: DirectConnectEndpoint, endedByDebugServer: boolean) => {
+  directConnectEndedDuringHandshake: (endpoint: DirectConnectEndpoint, endedByDebugServer: boolean, attach = true) => {
     const at = `${endpoint.host}:${endpoint.port}`;
     const listener = endpoint.listener ?? 'the debug server';
+    if (!attach) return `The connection to ${at} ended during the DAP handshake, before initialization completed.`;
     return endedByDebugServer
       ? `${at} ended the debug session during the DAP handshake: it sent "terminated" and the connection closed. ` +
         `Nothing was started for this attach, so there is nothing to retry on this side: check that ${listener} is still running there and accepts a client.`

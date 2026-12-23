@@ -1,3 +1,5 @@
+import { ProxyManager } from '../../../../src/proxy/proxy-manager.js';
+import { ProxyProcessLauncherImpl } from '../../../../src/implementations/process-launcher-impl.js';
 import { classifyEnding } from '../../../../src/session/endings/evidence.js';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
 import { event, response } from '../../../test-utils/helpers/scripted-dap-adapter.js';
@@ -245,7 +247,9 @@ it.each(['refused', 'answered', 'unanswered', 'T then X refused', 'X then T refu
       expect(row.endNote).toBeUndefined();
     }
     if (!mode.startsWith('X')) {
-      expect(result.message).toContain('ended the debug session during the DAP handshake: it sent "terminated"');
+      expect(result.message).toBe(mode.startsWith('T')
+        ? 'The program exited with code 3 before the launch was answered.'
+        : 'The debug adapter ended the session during the launch handshake.');
       return expectFailedLaunch(result);
     }
     expect(result.message).toContain('The program exited with code 3 before the launch was answered.');
@@ -856,6 +860,7 @@ it.each(['E3', 'E5r socket', 'E5r IPC'])('%s queued X during shutdown', async mo
       phase: 'failed', diagnosticExit: 3, late: mode.endsWith('IPC') ? 'received-after-loss' : 'after-loss'
     });
     expect.soft(row.state).toBe('error');
+    expect.soft(row.exitCode).toBeUndefined();
     expect.soft(row.endNote).toMatch(/3.*after.*loss/i);
     expect.soft(later.message).toMatch(/3.*after.*loss/i);
     expect.soft(later.exitCode).toBeUndefined();
@@ -931,4 +936,150 @@ it.each([false, true])('E35 child settle abandoned=%s', async abandon => {
   await done.wait;
   expect(sent[0]).toContain('last-line');
   expect(settle).toHaveBeenCalledTimes(1);
+});
+
+const startOrders = (['direct', 'spawn'] as const).flatMap(connection =>
+  ['pending', 'answered'].flatMap(stage =>
+    ['X3+T', 'X3 then T', 'invalid X', 'T+X3', 'refused'].flatMap(shape =>
+      ['launch', 'attach'].flatMap(command =>
+        ['exit', 'error', 'terminated'].map(carrier => ({ connection, stage, shape, command, carrier }))))));
+
+it.each(startOrders)('early start $connection $stage $shape $command $carrier first', async ({
+  connection, stage, shape, command, carrier
+}) => {
+  await s.open();
+  if (connection === 'spawn') s.adapterProcess = new ChildProcess();
+  policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  const held = s.dap.hold(command);
+  const answer = command === 'launch' ? s.call('start_debugging', { scriptPath: program })
+    : s.call('attach_to_process', { processId: 4242 });
+  const request = await held;
+  // Hold the drain and drive the three existing IPC carriers at the
+  // decoder boundary. No timer decides which start listener wins.
+  const drain = gate();
+  vi.spyOn(s.worker as unknown as { waitForAdapterStdioDrain(): Promise<void> }, 'waitForAdapterStdioDrain')
+    .mockReturnValue(drain.wait);
+  const refused = shape === 'refused';
+  const invalid = shape === 'invalid X';
+  const t = event('terminated');
+  const x = event('exited', { exitCode: invalid ? 'three' : 3 });
+  const prefix = stage === 'answered' && !refused ? [response(request)] : [];
+  const frames = refused
+    // A negative answer replaces the positive reply. Never answer twice.
+    ? [response(request, {}, 'target refused'), ...(stage === 'answered' ? [t] : [])]
+    : shape === 'T+X3' ? [t, x] : [x, t];
+  const decoded = once(s.client, 'thread');
+  if (shape === 'X3 then T') {
+    const seen = once(s.client, 'exited');
+    s.dap.send(...prefix, x);
+    await seen;
+    frames.shift();
+    prefix.length = 0;
+  }
+  s.dap.send(...prefix, ...frames, event('thread', { threadId: 1, reason: 'started' }));
+  await decoded;
+  const carriers = {
+    exit: { type: 'status', status: 'terminated', code: 0, expected: true },
+    error: { type: 'error', message: 'Critical initialization error: DAP client disconnected' },
+    terminated: { type: 'dapEvent', event: 'terminated', body: {} }
+  };
+  const order = Object.keys(carriers) as (keyof typeof carriers)[];
+  const start = order.findIndex(key => key === carrier);
+  for (const key of [...order.slice(start), ...order.slice(0, start)]) {
+    s.ipc.emit('message', { sessionId: s.id, ...carriers[key], ...s.client.ending.wire() });
+  }
+  drain.release();
+  const result = JSON.parse(await answer);
+  const message = refused ? 'target refused'
+    : invalid ? `The program exited without reporting an exit code before the ${command} was answered.`
+    : `The program exited with code 3 before the ${command} was answered.`;
+  expect.soft(result.message).toBe((command === 'attach' ? 'Failed to attach: ' : '') + message);
+  expect(result.success).toBe(false);
+  const failed = refused || (shape === 'T+X3' && stage === 'pending');
+  const row = await rootRow();
+  expect(row.state).toBe(failed ? 'error' : 'stopped');
+  expect(row.exitCode).toBe(failed || invalid ? undefined : 3);
+});
+
+it('close during prepareSpawnContext never launches a worker', async () => {
+  await s.open();
+  const entered = gate(), resume = gate();
+  const proto = ProxyManager.prototype as unknown as { prepareSpawnContext(config: object): Promise<object> };
+  const prepare = proto.prepareSpawnContext;
+  vi.spyOn(proto, 'prepareSpawnContext').mockImplementation(async function (this: typeof proto, config) {
+    const context = await prepare.call(this, config);
+    entered.release();
+    await resume.wait;
+    return context;
+  });
+  const spawn = vi.mocked(ProxyProcessLauncherImpl.prototype.launchProxy);
+  spawn.mockImplementation(() => { throw Error('unexpected post-close spawn'); });
+  const answer = s.call('start_debugging', { scriptPath: program });
+  await entered.wait;
+  expect(JSON.parse(await s.call('close_debug_session')).success).toBe(true);
+  resume.release();
+  expect.soft(JSON.parse(await answer).message).toMatch(/session was closed while starting/i);
+  expect(spawn).not.toHaveBeenCalled();
+});
+
+it('settled stop discards later IPC even for an external listener', async () => {
+  await running();
+  await s.call('close_debug_session');
+  const output = vi.fn();
+  s.proxy.on('output', output);
+  s.ipc.emit('message', { type: 'dapEvent', sessionId: s.id, event: 'output', body: { output: 'too late' } });
+  expect(output).not.toHaveBeenCalled();
+});
+
+it('two native exits pin and forward only the first', async () => {
+  await running();
+  const sent = forwards();
+  const done = once(s.proxy, 'terminated');
+  s.dap.send(x3(), event('exited', { exitCode: 5 }), event('terminated'));
+  await done;
+  expect(sent.filter(([name]) => name === 'exited')).toEqual([['exited', { exitCode: 3 }]]);
+  expect((await rootRow()).exitCode).toBe(3);
+});
+
+it.each(['close', 'detach', 'restart'])('T and X during explicit %s do not publish phase', async action => {
+  if (action === 'detach') {
+    await s.open();
+    policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
+    vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+    expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
+  } else await running();
+  const session = s.manager.getSession(s.id)!;
+  const proxy = s.proxy;
+  const stop = proxy.stop.bind(proxy);
+  const observations: unknown[] = [];
+  vi.spyOn(proxy, 'stop').mockImplementationOnce(() => {
+    const state = session.state;
+    for (const name of ['terminated', 'exited'] as const) {
+      proxy.emit(name, 9);
+      observations.push([state === session.state, session.proxyManager === proxy]);
+    }
+    return stop();
+  });
+  await s.call(action === 'close' ? 'close_debug_session' : action === 'detach' ? 'detach_from_process' : 'restart_debugging');
+  expect(observations).toEqual([[true, true], [true, true]]);
+});
+
+it('a start ended by T keeps forwarding through its held disconnect', async () => {
+  await s.open();
+  const launch = s.dap.hold('launch');
+  const answer = s.call('start_debugging', { scriptPath: program });
+  await launch;
+  const held = s.dap.hold('disconnect');
+  s.dap.send(event('terminated'));
+  const request = await held;
+  const forwarded = gate();
+  s.ipc.on('message', m => { if (m.event === 'exited') forwarded.release(); });
+  s.dap.send(line(), x3());
+  await forwarded.wait;
+  s.dap.send(response(request));
+  expect(JSON.parse(await answer).state).toBe('error');
+  const session = s.manager.getSession(s.id)!;
+  expect.soft(session.outputBuffer?.renderTail(500)).toContain('last-line');
+  expect(classifyEnding(session.ending!).diagnosticExit).toBe(3);
 });
