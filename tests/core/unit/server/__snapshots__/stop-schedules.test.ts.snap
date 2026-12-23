@@ -1,5 +1,23 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`#1348 one landing across replacement: attach_to_process 1`] = `"{"success":true,"state":"paused","message":"Attached to process PID 4242","data":{"message":"Attached to process PID 4242","location":{"file":"app.mock","line":22,"column":1}},"snapshot":{"exception":{"type":"BError","message":"B failure"},"frames":[{"name":"B","file":"app.mock","line":22}],"locals":{"who":"B","origin":"stop 2 ref 221"}},"location":{"file":"app.mock","line":22,"column":1}}"`;
+
+exports[`#1348 one landing across replacement: child 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:21","sessionId":"session-0","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":21}],"locals":{"who":"A","origin":"stop 2 ref 211"}},"location":{"file":"app.mock","line":21,"column":1},"children":[{"sessionId":"session-1","name":"Child","state":"paused","parentSessionId":"session-0"}]}"`;
+
+exports[`#1348 one landing across replacement: continue_execution 1`] = `"{"success":true,"state":"paused","message":"Continued execution and paused again (exception) at app.mock:32","sessionId":"session-0","lastStop":{"reason":"exception","threadId":2,"timestamp":0,"description":"B failure","text":"BError"},"snapshot":{"frames":[{"name":"B","file":"app.mock","line":32}],"locals":{"who":"B","origin":"stop 3 ref 321"}},"location":{"file":"app.mock","line":32,"column":1}}"`;
+
+exports[`#1348 one landing across replacement: continued 1`] = `"{"success":true,"state":"paused","message":"Paused (exception) at app.mock:22","sessionId":"session-0","lastStop":{"reason":"exception","threadId":2,"timestamp":0,"description":"B failure","text":"BError"},"snapshot":{"frames":[{"name":"B","file":"app.mock","line":22}],"locals":{"who":"B","origin":"stop 2 ref 221"}},"location":{"file":"app.mock","line":22,"column":1}}"`;
+
+exports[`#1348 one landing across replacement: locals 1`] = `"{"success":true,"state":"paused","message":"Paused (exception) at app.mock:32","sessionId":"session-0","lastStop":{"reason":"exception","threadId":2,"timestamp":0,"description":"B failure","text":"BError"},"snapshot":{"frames":[{"name":"B","file":"app.mock","line":32}],"locals":{"who":"B","origin":"stop 3 ref 321"}},"location":{"file":"app.mock","line":32,"column":1}}"`;
+
+exports[`#1348 one landing across replacement: pause_execution 1`] = `"{"success":true,"state":"paused","data":{"message":"Paused","stopReason":"exception","location":{"file":"app.mock","line":32,"column":1}},"message":"Paused","stopReason":"exception","snapshot":{"exception":{"type":"BError","message":"B failure"},"frames":[{"name":"B","file":"app.mock","line":32}],"locals":{"who":"B","origin":"stop 3 ref 321"}},"location":{"file":"app.mock","line":32,"column":1}}"`;
+
+exports[`#1348 one landing across replacement: start_debugging 1`] = `"{"success":true,"state":"paused","message":"Debugging started for <program>. Current state: paused","data":{"message":"Debugging started for <program>. Current state: paused","reason":"exception","stopOnEntrySuccessful":true,"location":{"file":"app.mock","line":22,"column":1}},"snapshot":{"exception":{"type":"BError","message":"B failure"},"frames":[{"name":"B","file":"app.mock","line":22}],"locals":{"who":"B","origin":"stop 2 ref 221"}},"location":{"file":"app.mock","line":22,"column":1}}"`;
+
+exports[`#1348 one landing across replacement: step_over 1`] = `"{"success":true,"message":"Stepped over","state":"paused","stopReason":"exception","snapshot":{"exception":{"type":"BError","message":"B failure"},"frames":[{"name":"B","file":"app.mock","line":32}],"locals":{"who":"B","origin":"stop 3 ref 321"}},"location":{"file":"app.mock","line":32,"column":1}}"`;
+
+exports[`#1348 one landing across replacement: wait_for_stop 1`] = `"{"success":true,"state":"paused","message":"Paused (exception) at app.mock:22","sessionId":"session-0","lastStop":{"reason":"exception","threadId":2,"timestamp":0,"description":"B failure","text":"BError"},"snapshot":{"frames":[{"name":"B","file":"app.mock","line":22}],"locals":{"who":"B","origin":"stop 2 ref 221"}},"location":{"file":"app.mock","line":22,"column":1}}"`;
+
 exports[`#1374 unchanged answers and request counts 1`] = `"{"success":true,"variables":[{"name":"who","value":"A","type":"<unknown_type>","variablesReference":0,"expandable":false},{"name":"origin","value":"stop 1 ref 111","type":"<unknown_type>","variablesReference":0,"expandable":false}],"count":2,"frame":{"name":"A","file":"app.mock","line":11},"scopeName":"Locals"}"`;
 
 exports[`#1374 unchanged answers and request counts 2`] = `"{"success":true,"result":"","variablesReference":0,"frame":{"name":"A","file":"app.mock","line":11}}"`;
@@ -465,7 +483,7 @@ exports[`B1 TODAY: no cap at 250ms, response passes backfill 3`] = `
 ]
 `;
 
-exports[`B2 TODAY: bridge holds B and output while B frames answer under A 1`] = `
+exports[`B2 TODAY (#1511): bridge holds B and output while B frames answer under A 1`] = `
 {
   "frames": [
     {
@@ -487,13 +505,13 @@ exports[`B2 TODAY: bridge holds B and output while B frames answer under A 1`] =
 }
 `;
 
-exports[`B2 TODAY: bridge holds B and output while B frames answer under A 2`] = `
+exports[`B2 TODAY (#1511): bridge holds B and output while B frames answer under A 2`] = `
 [
   "entry/1",
 ]
 `;
 
-exports[`B2 TODAY: bridge holds B and output while B frames answer under A 3`] = `
+exports[`B2 TODAY (#1511): bridge holds B and output while B frames answer under A 3`] = `
 {
   "anchor": 2,
   "events": [
@@ -1651,6 +1669,12 @@ exports[`M5 wait rebinds across proxy replacement 1`] = `
 `;
 
 exports[`M5 wait rebinds across proxy replacement 2`] = `false`;
+
+exports[`TODAY: handles issued at stop A go to the adapter unchanged at stop B (this peer accepts them) 1`] = `"{"success":true,"stackFrames":[{"id":220,"name":"B","file":"app.mock","line":22,"column":1}],"count":1,"threadId":2,"includeInternals":false,"stopReason":"breakpoint","lastStop":{"reason":"breakpoint","threadId":2,"timestamp":0}}"`;
+
+exports[`TODAY: handles issued at stop A go to the adapter unchanged at stop B (this peer accepts them) 2`] = `"{"success":true,"variables":[{"name":"who","value":"B","type":"<unknown_type>","variablesReference":0,"expandable":false},{"name":"origin","value":"stop 2 ref 221","type":"<unknown_type>","variablesReference":0,"expandable":false}],"count":2,"frame":{"name":"B","file":"app.mock","line":22},"scopeName":"Locals"}"`;
+
+exports[`TODAY: handles issued at stop A go to the adapter unchanged at stop B (this peer accepts them) 3`] = `"{"success":true,"variables":[{"name":"who","value":"B","type":"<unknown_type>","variablesReference":0,"expandable":false},{"name":"origin","value":"stop 2 ref 111","type":"<unknown_type>","variablesReference":0,"expandable":false}],"count":2,"variablesReference":111}"`;
 
 exports[`attach_to_process rebinds after movement across a stack read 1`] = `
 {
