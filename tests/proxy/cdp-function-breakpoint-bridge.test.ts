@@ -434,6 +434,31 @@ describe('CdpFunctionBreakpointBridge', () => {
       cdp.resume();
     });
 
+    it('#1476 TODAY: A consumes the function hit from B during pending resolution', async () => {
+      const synced = await bridge.sync([fnBp('greet'), fnBp('pending')]);
+      let release!: () => void;
+      let entered!: () => void;
+      const blocked = new Promise<void>(resolve => { entered = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      cdp.handlers.set('Debugger.evaluateOnCallFrame', async () => {
+        entered();
+        await gate;
+        return { result: { type: 'undefined' } };
+      });
+      cdp.pause({ callFrameId: 'A' });
+      const first = bridge.processStoppedEvent(stoppedEvent('pause'));
+      await blocked;
+      cdp.resume();
+      cdp.pause({ callFrameId: 'B', hitBreakpoints: ['cdp-obj-greet'] });
+      release();
+      const a = await first;
+      const b = await bridge.processStoppedEvent(stoppedEvent('breakpoint'));
+      // Required after #1476: A remains a pause and only B may carry the hit.
+      const id = synced.breakpoints[0].id;
+      expect(id).toEqual(expect.any(Number));
+      expect(a.body).toMatchObject({ reason: 'function breakpoint', hitBreakpointIds: [id] });
+      expect(b.body).toMatchObject({ reason: 'breakpoint', hitBreakpointIds: [] });
+    });
     it('rewrites a stopped event when the CDP pause (arrived first) hits our breakpoint', async () => {
       cdp.pause({ hitBreakpoints: ['cdp-obj-greet'] });
       const out = await bridge.processStoppedEvent(stoppedEvent('breakpoint'));

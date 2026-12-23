@@ -678,7 +678,7 @@ function gate() {
 }
 
 // Required: changed or described at B. No response should pass this stop.
-it('B2 TODAY: bridge holds B and output while B frames answer under A', async () => {
+it('B2 TODAY (#1511): bridge holds B and output while B frames answer under A', async () => {
   await s.open();
   const childRoutedCommands = new Set<string>();
   policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
@@ -3066,4 +3066,81 @@ it.each(['server', 'user'])('empty %s pause with two loaded modules stays paused
   expect(await answer).toContain('no stack frames within 250ms');
   expect(s.dap.requests.filter(r => r.command === 'continue')).toHaveLength(0);
   expect(s.dap.requests.filter(r => r.command === 'pause')).toHaveLength(1);
+});
+
+it.each(['wait_for_stop', 'step_over', 'continue_execution', 'pause_execution',
+  'start_debugging', 'attach_to_process', 'locals', 'continued', 'child'])
+('#1348 one landing across replacement: %s', async mode => {
+  await s.open();
+  if (mode === 'child') policy({ childAdoption: PythonAdapterPolicy.childAdoption,
+    getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  const launching = mode === 'start_debugging' || mode === 'attach_to_process';
+  if (launching) s.dap.initial = 'breakpoint';
+  else await s.launch();
+  if (mode === 'pause_execution') await s.call('continue_execution');
+  if (mode === 'locals' || mode === 'child') await s.stop('breakpoint');
+  const commands: Record<string, string> = {
+    step_over: 'next', continue_execution: 'continue', pause_execution: 'pause'
+  };
+  const command = commands[mode];
+  const sent = command && s.dap.hold(command);
+  const read = () => s.dap.hold(mode === 'locals' ? 'variables' : 'stackTrace');
+  let held = !sent && read();
+  const answer = mode === 'start_debugging' ? s.launch() : mode === 'attach_to_process' ? attach() :
+    s.call(command ? mode : 'wait_for_stop');
+  if (sent) {
+    const motion = await sent;
+    held = read();
+    if (mode === 'continue_execution') {
+      await s.stop('breakpoint');
+      s.dap.send(response(motion));
+    } else s.dap.send(response(motion), stopped('step'));
+  }
+  if (mode === 'attach_to_process' && held) {
+    const verifier = await held;
+    held = read();
+    s.dap.send(response(verifier, stack('A', 1)));
+  }
+  if (!held) throw Error('missing landing');
+  const request = await held;
+  const prior = mode === 'locals' ? { variables: [{ name: 'who', value: 'A', variablesReference: 0 }] } :
+    s.dap.frame(request.arguments.threadId);
+  if (mode === 'child') {
+    const adopted = once(s.manager, 'child-session-adopted');
+    const child = s.dap.reportChild();
+    child.name = 'B';
+    const [sessionId] = await adopted;
+    expect(JSON.parse(await s.call('wait_for_stop', { sessionId })).snapshot.frames[0].name).toBe('B');
+  } else {
+    if (mode === 'continued') await continued(1);
+    s.dap.name = 'B';
+    const seen = once(s.proxy, 'stopped');
+    s.dap.send(event('stopped', { reason: 'exception', threadId: 2, text: 'BError',
+      description: 'B failure', hitBreakpointIds: [42] }));
+    await seen;
+  }
+  s.dap.send(response(request, prior));
+  // Keep the complete wire answer, including omitted fields and step wording.
+  expect(await answer).toMatchSnapshot();
+});
+
+it('TODAY: handles issued at stop A go to the adapter unchanged at stop B (this peer accepts them)', async () => {
+  await s.open();
+  await s.launch();
+  const frameId = JSON.parse(await s.call('get_stack_trace')).stackFrames[0].id;
+  const scope = JSON.parse(await s.call('get_scopes', { frameId })).scopes[0].variablesReference;
+  s.dap.name = 'B';
+  await s.stop('breakpoint', 2);
+  expect([frameId, scope]).toEqual([110, 111]);
+  expect(await s.call('get_stack_trace')).toMatchSnapshot();
+  expect(await s.call('get_local_variables')).toMatchSnapshot();
+  // The server does not judge a handle's age: the adapter does. This scripted peer accepts A's numbers at B,
+  // so the reads below describe B. A real adapter drops its handles on resume and refuses them.
+  expect(await s.call('get_variables', { scope })).toMatchSnapshot();
+  const held = s.dap.hold('evaluate');
+  const answer = s.call('evaluate_expression', { expression: 'who', frameId });
+  const request = await held;
+  expect(request.arguments.frameId).toBe(frameId);
+  s.dap.send(response(request, { result: 'B', variablesReference: 0 }));
+  expect(JSON.parse(await answer)).toEqual({ success: true, result: 'B', variablesReference: 0 });
 });
