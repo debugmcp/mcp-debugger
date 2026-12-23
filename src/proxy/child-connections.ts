@@ -125,10 +125,11 @@ interface ChildConnection {
    * on (the `terminated`, the closed status) leaves after them, in order.
    */
   ending?: Promise<void>;
+  settling?: boolean;
 }
 
-/** Forwarded as-is under the child's session id; `terminated` and `close` have their own handling. */
-const FORWARDED_CHILD_EVENTS = ['output', 'stopped', 'continued', 'thread', 'exited', 'breakpoint'] as const;
+/** Forwarded as-is under the child's session id; terminal signals have their own handling. */
+const FORWARDED_CHILD_EVENTS = ['output', 'stopped', 'continued', 'thread', 'breakpoint'] as const;
 
 /** Whether the adapter acknowledged letting a non-adopted child continue running (issue #1221). */
 export type ChildReleaseOutcome = 'confirmed' | 'unconfirmed' | 'closed';
@@ -437,6 +438,9 @@ export class ChildConnections extends EventEmitter {
       if (held.connectionSessionId === sessionId) {
         this.release(reportId, 'reporting child session closed');
       }
+    }
+    if (connection.settling) {
+      this.options.logger.warn(`[ChildConnections] Child session ${sessionId}: abandoning outstanding CDP settle on explicit close`);
     }
     connection.closed = true;
     this.clients.delete(sessionId);
@@ -815,26 +819,35 @@ export class ChildConnections extends EventEmitter {
             connection.services?.stepper?.withholds({ seq: 0, type: 'event', event, body } as DebugProtocol.Event)) {
           return;
         }
-        if (event === 'exited') connection.terminatedSeen = true;
         inOrder(() => this.sendEvent(sessionId, event, body, connection));
       });
     }
-    client.on('terminated', (body: unknown) => {
-      connection.terminatedSeen = true;
-      const services = connection.services;
-      if (!services?.bridge || connection.closed) {
-        inOrder(() => this.sendEvent(sessionId, 'terminated', body, connection));
-        return;
-      }
-      // The child's last logpoint lines come on its CDP socket, and were
-      // measured to arrive about 1 ms after this event (issue #1212). The
-      // parent takes a child's output until its end: hold the end behind
-      // one bounded round trip on that socket.
-      const settled = services.settle().catch(() => undefined);
-      connection.ending = (connection.ending ?? Promise.resolve())
-        .then(() => settled)
-        .then(held(() => this.sendEvent(sessionId, 'terminated', body, connection)));
-    });
+    // Both terminal events share the first bounded CDP round trip. The
+    // bridge's output bypasses this chain, so it reaches the parent first.
+    let pendingExit: { body: unknown } | undefined;
+    const flushExit = () => {
+      if (!pendingExit) return;
+      const { body } = pendingExit;
+      pendingExit = undefined;
+      this.sendEvent(sessionId, 'exited', body, connection);
+    };
+    for (const event of ['terminated', 'exited'] as const) {
+      client.on(event, (body: unknown) => {
+        connection.terminatedSeen = true;
+        if (event === 'exited') pendingExit ??= { body };
+        const services = connection.services;
+        if (!connection.ending && services?.bridge && !connection.closed) {
+          connection.settling = true;
+          connection.ending = services.settle().catch(() => undefined).then(() => {
+            connection.settling = false;
+          });
+        }
+        inOrder(() => {
+          flushExit();
+          if (event === 'terminated') this.sendEvent(sessionId, event, body, connection);
+        });
+      });
+    }
     client.on('transportLost', () => {
       if (!connection.closed && !connection.terminatedSeen) this.onConnectionClosed(connection);
     });

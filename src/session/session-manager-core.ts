@@ -514,8 +514,9 @@ export abstract class SessionManagerCore extends EventEmitter {
 
   protected defaultDapLaunchArgs: Partial<CustomLaunchRequestArguments>;
 
-  // WeakMap to store event handlers for cleanup
-  protected sessionEventHandlers = new WeakMap<ManagedSession, Map<string, (...args: unknown[]) => void>>();
+  // A relaunched session may outlive several independently settling views.
+  private readonly endingViews = new WeakSet<IProxyManager>();
+  protected sessionEventHandlers = new WeakMap<IProxyManager, Map<string, (...args: unknown[]) => void>>();
 
   /**
    * Who wants to know when a session's state changes (issue #849): told after
@@ -1403,12 +1404,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const proxy = descendant.proxyManager;
       if (proxy) {
         try {
-          this.cleanupProxyEventHandlers(descendant, proxy);
-        } catch (cleanupError) {
-          this.logger.error(`[SessionManager] Error during listener cleanup for session ${descendant.id}:`, cleanupError);
-        }
-        try {
-          await (isChildProxyView(proxy) ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
+          await this.stopView(descendant, proxy, true);
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : String(error);
           this.logger.warn(`[SessionManager] Releasing child session ${descendant.id} failed (best effort): ${message}`);
@@ -1505,18 +1501,9 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     if (session.proxyManager) {
       session.lastProxyPid = session.proxyManager.getProxyPid?.() ?? session.lastProxyPid;
-      // Always cleanup listeners first
+      const proxy = session.proxyManager;
       try {
-        this.cleanupProxyEventHandlers(session, session.proxyManager);
-      } catch (cleanupError) {
-        this.logger.error(`[SessionManager] Critical error during listener cleanup for session ${sessionId}:`, cleanupError);
-        // Continue with session closure despite cleanup errors
-      }
-
-      // Then stop the proxy
-      try {
-        const proxy = session.proxyManager;
-        await (options.releaseChild && isChildProxyView(proxy) ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
+        await this.stopView(session, proxy, options.releaseChild);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         stopFailed = message;
@@ -1532,7 +1519,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const deferred = session.deferredWorkerStop;
       session.deferredWorkerStop = undefined;
       try {
-        await deferred.stop();
+        await this.stopView(session, deferred);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.error(`[SessionManager] Error stopping the deferred worker of session ${sessionId}:`, message);
@@ -1646,15 +1633,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     if (proxyManager) {
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       try {
-        this.cleanupProxyEventHandlers(session, proxyManager);
-      } catch (cleanupError) {
-        this.logger.error(
-          `[SessionManager] Error during listener cleanup for session ${session.id}:`,
-          cleanupError
-        );
-      }
-      try {
-        await proxyManager.stop();
+        await this.stopView(session, proxyManager);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.error(`[SessionManager] Error stopping proxy for session ${session.id}:`, message);
@@ -1783,7 +1762,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         return;
       }
     }
-    session.pendingProxyStop = proxyManager.stop().catch((err) => {
+    session.pendingProxyStop = this.stopView(session, proxyManager).catch((err) => {
       this.logger.warn(
         `[SessionManager] Error stopping proxy after '${after}' for session ${session.id}: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -1805,7 +1784,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
     root.deferredWorkerStop = undefined;
     this.logger.info(`[SessionManager] Last child session of ${root.id} ended; reaping its worker`);
-    root.pendingProxyStop = deferred.stop().catch((err) => {
+    root.pendingProxyStop = this.stopView(root, deferred).catch((err) => {
       this.logger.warn(
         `[SessionManager] Error stopping the deferred worker of session ${root.id}: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -2883,9 +2862,12 @@ export abstract class SessionManagerCore extends EventEmitter {
     proxyManager.on('breakpoint', handleBreakpoint);
     handlers.set('breakpoint', handleBreakpoint);
 
-    // Named function for terminated event
+    // Once teardown starts these listeners may enrich only their own run.
+    const current = () => session.proxyGeneration === generation;
     const handleTerminated = () => {
+      if (!current()) return;
       if (ending.first?.kind !== 'terminated') ending.observe({ kind: 'terminated' }, context);
+      if (this.endingViews.has(proxyManager)) return;
       const state = endingState();
       clearPauseIntent(session);
       session.inFlightStep = undefined;
@@ -2908,8 +2890,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         this._updateSessionState(session, state, { site: 'handleTerminated', event: 'terminated', facts: endingFacts() });
       }
 
-      // Clean up listeners since proxy is gone
-      this.cleanupProxyEventHandlers(session, proxyManager);
+      this.cleanupProxyEventHandlers(session, proxyManager, true);
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       session.proxyManager = undefined;
 
@@ -2925,9 +2906,25 @@ export abstract class SessionManagerCore extends EventEmitter {
     handlers.set('terminated', handleTerminated);
 
     // Named function for exited event
+    let exitHandled = false;
     const handleExited = (exitCode?: number) => {
+      if (!current() || exitHandled) return;
+      exitHandled = true;
       if (!ending.firstExit) ending.observe({ kind: 'exited', code: exitCode }, context);
       const result = classifyEnding(ending);
+      // A promoted X during a failed start is a record-only diagnostic.
+      const noteDiagnostic = () => {
+        if (result.diagnosticExit === undefined || result.first?.kind === 'terminated') return;
+        const order = result.late === 'received-after-loss' ? 'received after the loss'
+          : result.late === 'after-loss' ? 'reported after the loss' : 'reported after the failure';
+        const explanation = session.programEndExplanation ??= { note: '' };
+        explanation.note = [explanation.note, `Exit code ${result.diagnosticExit} was ${order}.`].filter(Boolean).join(' ');
+      };
+      if (this.endingViews.has(proxyManager)) {
+        if (result.exitCode !== undefined) session.exitCode = result.exitCode;
+        noteDiagnostic();
+        return;
+      }
       const state = endingState(result);
       clearPauseIntent(session);
       session.inFlightStep = undefined;
@@ -2935,19 +2932,14 @@ export abstract class SessionManagerCore extends EventEmitter {
       this.logger.info(`[ProxyManager ${sessionId}] Exited event (exitCode=${exitCode})`);
       this.noteUnboundFunctionBreakpoints(session, outputBuffer);
       this.recordProgramEndExplanation(session, outputBuffer);
-      if (result.diagnosticExit !== undefined) {
-        const previous = session.programEndExplanation;
-        const diagnostic = `Exit code ${result.diagnosticExit} was reported after the failure.`;
-        session.programEndExplanation = { ...previous, note: [previous?.note, diagnostic].filter(Boolean).join(' ') };
-      }
+      noteDiagnostic();
       if (isTerminalSessionState(session.state)) {
         this.stateShadow.note(session, { site: 'handleExited', event: 'exited' });
       } else {
         this._updateSessionState(session, state, { site: 'handleExited', event: 'exited', facts: endingFacts() });
       }
 
-      // Clean up listeners since proxy is gone
-      this.cleanupProxyEventHandlers(session, proxyManager);
+      this.cleanupProxyEventHandlers(session, proxyManager, true);
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       session.proxyManager = undefined;
 
@@ -3197,7 +3189,9 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Named function for error event
     const handleError = (error: Error) => {
+      if (!current()) return;
       ending.observe({ kind: 'error', message: error.message }, context);
+      if (this.endingViews.has(proxyManager)) return;
       const state = endingState();
       clearPauseIntent(session);
       session.inFlightStep = undefined;
@@ -3218,8 +3212,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
       this.recordProxyFailure(session, error);
 
-      // Clean up listeners since proxy is in error state
-      this.cleanupProxyEventHandlers(session, proxyManager);
+      this.cleanupProxyEventHandlers(session, proxyManager, true);
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       session.proxyManager = undefined;
 
@@ -3232,6 +3225,11 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Named function for exit event
     const handleExit = (code: number | null, signal?: string, expected?: boolean) => {
+      if (!current()) return;
+      if (this.endingViews.has(proxyManager)) {
+        if (proxyManager.rawExit) ending.observe(proxyManager.rawExit, context);
+        return;
+      }
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleExit: session=${sessionId} currentState=${session.state} code=${code} signal=${signal} expected=${expected}`);
@@ -3276,8 +3274,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         this.recordProxyFailure(session, exitError);
       }
 
-      // Clean up listeners since proxy is gone
-      this.cleanupProxyEventHandlers(session, proxyManager);
+      this.cleanupProxyEventHandlers(session, proxyManager, true);
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       session.proxyManager = undefined;
 
@@ -3289,6 +3286,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       // process is already dead and handleProxyExit cleaned up (issue #502).
       if (expected !== undefined) {
         this.stopOrDeferWorker(session, proxyManager, 'exit');
+      } else {
+        this.cleanupProxyEventHandlers(session, proxyManager);
       }
     };
     proxyManager.on('exit', handleExit);
@@ -3344,6 +3343,8 @@ export abstract class SessionManagerCore extends EventEmitter {
           ...(body.category === undefined ? { categoryOmitted: true } : {})
         }
       );
+      // A stale callback can finish writing its captured buffer only.
+      if (!current()) return;
       if (entry) {
         this.emit('output-captured', sessionId, entry);
       }
@@ -3397,7 +3398,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
 
     // Store handlers in WeakMap
-    this.sessionEventHandlers.set(session, handlers);
+    this.sessionEventHandlers.set(proxyManager, handlers);
     this.logger.debug(`[SessionManager] Attached ${handlers.size} event handlers for session ${sessionId}`);
   }
 
@@ -3462,15 +3463,31 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
   }
 
-  protected cleanupProxyEventHandlers(session: ManagedSession, proxyManager: IProxyManager): void {
-    clearPauseIntent(session);
-    // Safety check to prevent double cleanup
-    if (!this.sessionEventHandlers.has(session)) {
-      this.logger.debug(`[SessionManager] Cleanup already performed for session ${session.id}`);
-      return;
+  /** Freeze phase and motion before a requested stop. Natural endings
+   * already did so, possibly much earlier for a root with live children. */
+  protected async stopView(session: ManagedSession, proxy: IProxyManager, releaseChild = false): Promise<void> {
+    const cleanup = (retain: boolean) => {
+      try {
+        this.cleanupProxyEventHandlers(session, proxy, retain);
+      } catch (error) {
+        this.logger.error(`[SessionManager] Error during listener cleanup for session ${session.id}:`, error);
+      }
+    };
+    if (!this.endingViews.has(proxy)) {
+      clearPauseIntent(session);
+      cleanup(true);
     }
+    try {
+      await (releaseChild && isChildProxyView(proxy) ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
+    } finally {
+      cleanup(false);
+    }
+  }
 
-    const handlers = this.sessionEventHandlers.get(session);
+  protected cleanupProxyEventHandlers(session: ManagedSession, proxyManager: IProxyManager, retain = false): void {
+    if (retain) this.endingViews.add(proxyManager);
+    else this.endingViews.delete(proxyManager);
+    const handlers = this.sessionEventHandlers.get(proxyManager);
     if (!handlers) {
       this.logger.debug(`[SessionManager] No handlers found for session ${session.id}`);
       return;
@@ -3480,6 +3497,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     let failedCount = 0;
     
     handlers.forEach((handler, eventName) => {
+      if (retain && ['exited', 'terminated', 'error', 'exit', 'output'].includes(eventName)) return;
+      handlers.delete(eventName);
       try {
         this.logger.debug(`[SessionManager] Removing ${eventName} listener for session ${session.id}`);
         proxyManager.removeListener(eventName, handler);
@@ -3492,7 +3511,10 @@ export abstract class SessionManagerCore extends EventEmitter {
     });
     
     this.logger.info(`[SessionManager] Cleanup complete for session ${session.id}: ${removedCount} removed, ${failedCount} failed`);
-    this.sessionEventHandlers.delete(session);
+    if (!retain) {
+      this.sessionEventHandlers.delete(proxyManager);
+      proxyManager.receiveEnding = undefined;
+    }
   }
 
   /**

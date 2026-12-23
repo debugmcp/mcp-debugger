@@ -28,6 +28,9 @@ export class EndingLatch {
   private configured = false;
   private decision?: DecodeEvidence;
   private diagnostic?: Exit;
+  // Keep the original body (including its physical write mark) even when
+  // dispatch is still behind the program target's child event chain.
+  nativeExit?: { body: unknown };
   private submittedTermination = false;
 
   get afterWrite(): boolean { return this.submittedTermination; }
@@ -75,9 +78,8 @@ export class EndingLatch {
       if (body && typeof body === 'object' && !marks.has(body)) marks.set(body, this.afterWrite);
       const exit = this.report(body, 'adapter');
       this.decide(exit);
-      // T still goes first in the FIFO. Preserve a same-write diagnostic
-      // during start without publishing a late running exit ahead of T.
-      if (this.decision?.first.kind === 'terminated' && this.decision.start !== 'succeeded') {
+      this.nativeExit ??= { body };
+      if (this.decision?.first.kind === 'terminated' || this.decision?.first.kind === 'start-refused') {
         this.diagnostic ??= exit;
       }
     }

@@ -135,9 +135,10 @@ describe('ProxyManager.start', () => {
   };
 
   it('start clears outstanding handshake requests from the previous run', async () => {
-    Object.assign(proxyManager, { handshakeRequests: ['configurationDone'] });
+    Object.assign(proxyManager, { handshakeRequests: ['configurationDone'], startStatus: 'pending' });
     await proxyManager.start(baseConfig);
     expect(proxyManager).toHaveProperty('handshakeRequests', []);
+    expect(proxyManager.startStatus).toBe('not-sent');
   });
 
   const completeStart = async (config: ProxyConfig = baseConfig): Promise<void> => {
@@ -623,7 +624,7 @@ describe('ProxyManager.start', () => {
       }
     });
 
-    const startPromise = proxyManager.start(baseConfig);
+    const startPromise = proxyManager.start({ ...baseConfig, launchConfig: { request: 'attach' } });
 
     try {
       const rejection = expect(startPromise).rejects.toThrow(
@@ -741,10 +742,27 @@ describe('ProxyManager.start', () => {
       });
     };
     const failure = async (): Promise<string> => {
-      const error = await proxyManager.start(baseConfig).catch((e: unknown) => e);
+      const error = await proxyManager.start({ ...baseConfig, launchConfig: { request: 'attach' } }).catch((e: unknown) => e);
       expect(error).toBeInstanceOf(Error);
       return (error as Error).message;
     };
+
+    it('timeout after X reports the program code without extending initProgress', async () => {
+      vi.useFakeTimers();
+      try {
+        duringDirectHandshake(emit => {
+          const exit = { kind: 'exited', code: 3, source: 'adapter', afterWrite: false };
+          emit({ type: 'dapEvent', event: 'exited', body: { exitCode: 3 }, ending: { first: exit, start: 'pending', exit } });
+        });
+        const result = proxyManager.start(baseConfig).catch(error => error);
+        await vi.advanceTimersByTimeAsync(31000);
+        const error = await result;
+        expect.soft(error.initProgress).not.toHaveProperty('earlyExitCode');
+        expect(error.message).toBe('The program exited with code 3 before the launch was answered. [direct connect to 127.0.0.1:5000; no adapter process was started]');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it('says the debug server ended the session when it sent terminated and the worker then exited', async () => {
       duringDirectHandshake((emit) => {
@@ -2078,34 +2096,12 @@ describe('ProxyManager.start', () => {
     await expect(proxyManager.sendDapRequest('threads')).rejects.toThrow('Proxy not initialized');
   });
 
-  it('handles stop invoked while start is still pending', async () => {
-    vi.useFakeTimers();
-    try {
-      const config: ProxyConfig = {
-        ...baseConfig,
-      };
-
-      const startPromise = proxyManager.start(config);
-      const stopPromise = proxyManager.stop();
-
-      // Attach the rejection expectation BEFORE the timer advance: this was
-      // the worst offender of the seed-1038859894 flake — startPromise sat
-      // handler-less across the whole 35s advance (issue #420).
-      const startRejection = expect(startPromise).rejects.toThrow(/Proxy/);
-
-      setImmediate(() => {
-        fakeProcess.emit('exit', 0, null);
-      });
-
-      // Drive the init-retry backoff via fake timers: 35s covers the ~15.5s
-      // backoff schedule plus timeout margins.
-      await vi.advanceTimersByTimeAsync(35000);
-
-      await expect(stopPromise).resolves.toBeUndefined();
-      await startRejection;
-    } finally {
-      vi.useRealTimers();
-    }
+  it('rejects an interrupted start before spawning or waiting for init', async () => {
+    const start = proxyManager.start(baseConfig);
+    const stop = proxyManager.stop();
+    await expect(start).rejects.toThrow('The session was closed while starting.');
+    await expect(stop).resolves.toBeUndefined();
+    expect(fakeProcess.sendCommand).not.toHaveBeenCalled();
   });
 
   it('resolves stop immediately if proxy already exited', async () => {

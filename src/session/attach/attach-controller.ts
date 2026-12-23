@@ -860,21 +860,8 @@ export class AttachController {
 
         // Stop the proxy manager — it may already be gone if the disconnect
         // request triggered a 'terminated' event that cleared proxyManager.
-        // Listeners come off BEFORE the worker is stopped, the ordering
-        // closeSession uses: otherwise the worker's own exit(0) reaches the
-        // session's handlers, which read it as the debuggee finishing and
-        // report a run to completion for the process just detached from.
         if (session.proxyManager) {
-          const proxyManager = session.proxyManager;
-          try {
-            this.ctx.cleanupProxyEventHandlers(session, proxyManager);
-          } catch (cleanupError) {
-            this.ctx.logger.error(
-              `[SessionManager] Error during listener cleanup for session ${sessionId}:`,
-              cleanupError
-            );
-          }
-          await proxyManager.stop();
+          await this.ctx.stopView(session, session.proxyManager);
         }
 
         this.ctx.updateState(session, SessionState.STOPPED, { site: 'detach', event: 'release' });
