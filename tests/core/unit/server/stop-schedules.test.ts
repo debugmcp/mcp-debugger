@@ -3093,6 +3093,21 @@ it('implicit get_stack_trace retains the pause when the poll timeout arrives ear
   });
 });
 
+it('wait_for_stop includes the empty-stack note when a pause readiness poll times out', async () => {
+  await s.open();
+  s.dap.initial = '';
+  await s.launch(false);
+  Object.assign(s.manager, { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs });
+  const first = s.dap.hold('stackTrace');
+  const answer = s.call('wait_for_stop');
+  await s.stop('pause');
+  await emptyStackPoll(await first, 'timeout first');
+  expect(JSON.parse(await answer)).toMatchObject({
+    state: 'paused', message: 'Paused (pause)',
+    note: expect.stringContaining('no stack frames within 250ms')
+  });
+});
+
 async function emptyStackPoll(initial: typeof s.dap.requests[number], order: string) {
   // Every order starts with an accepted empty stack before the first poll.
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
