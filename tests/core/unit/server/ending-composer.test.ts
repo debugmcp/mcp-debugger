@@ -12,7 +12,7 @@ it('keeps the ending vocabulary in the composer', () => {
     /Detached and terminated process|The debug adapter confirmed the detach|No detach was sent/,
     /The program ended without reporting|The program exited with code|The program ran to completion \(exit code/,
     /refused the restart request|whether the process still runs was not observed|Closed debug session:/,
-    /No termination request was sent|Termination requested;|The server requested termination/
+    /No termination request was sent|The server requested termination/
   ];
   const sites = readdirSync('src', { recursive: true, encoding: 'utf8' })
     .filter(path => path.endsWith('.ts') && path.replaceAll('\\', '/') !== 'session/endings/composer.ts')
@@ -52,7 +52,7 @@ it('permutes details for each tool without promoting debugger status', () => {
 const advice = " If the adapter belongs to the target (it was listening before this session attached), the target's debug port may have closed with it. Whether the process is still running is not known.";
 
 it.each([
-  [{ kind: 'terminate', outcome: 'refused', message: 'busy' }, 'The debug adapter refused the termination request.'],
+  [{ kind: 'terminate', outcome: 'refused', message: 'busy' }, "The server requested termination. The debug adapter refused the request. The program's exit was not observed."],
   [{ kind: 'kill', outcome: 'accepted' }, "Debugging ended; the process's fate was not observed. The server requested a forced stop of the server helper process; its exit was not observed."],
   [{ kind: 'detach', written: true, synthetic: true, outcome: 'no-answer' }, 'Release not confirmed: no adapter answered (the debug target was lost).' + advice]
 ] as [Act, string][])('states %j', (act, message) => {
@@ -69,7 +69,7 @@ const term = { kind: 'terminate-disconnect', written: true, outcome: 'answered' 
 const cases: [number, Observation[], Context, Act[], string, Record<string, unknown>][] = [
   [2, [x], {}, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
   [3, [{ ...x, source: 'console-line' }], {}, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
-  [4, [{ ...x, afterWrite: true }], {}, [], 'The server requested termination. The program exited with code 9.', { processEnded: true, exitCode: 9 }],
+  [4, [{ ...x, afterWrite: true }], {}, [], 'The server requested termination. The program exited with code 9. Whether the program exited because of this request or on its own was not observed.', { processEnded: true, exitCode: 9 }],
   [5, [t], {}, [], 'The program ended without reporting an exit code.', {}],
   [6, [t], { borrowed: true }, [], 'The debug adapter ended the session; whether the process still runs was not observed.', {}],
   [7, [t], { borrowed: true }, [{ ...ack, outcome: 'no-answer', by: 'terminated', closedBy: 'worker' }],
@@ -88,8 +88,8 @@ const cases: [number, Observation[], Context, Act[], string, Record<string, unkn
   [19, [], {}, [{ kind: 'detach', written: false, outcome: 'not-sent', message: 'the debug adapter had ended the session' }],
     'No detach was sent: the debug adapter had ended the session.' + advice, { warning: 'No detach was sent: the debug adapter had ended the session.' + advice }],
   [20, [t, x], { borrowed: true }, [ack], 'The program exited with code 9. ' + release, { processEnded: true, exitCode: 9 }],
-  [21, [], {}, [term], "Termination requested; the debug adapter answered; the process's exit was not observed.", {}],
-  [22, [], {}, [{ ...term, outcome: 'refused', message: 'busy' }], 'The debug adapter refused the termination request.', { detail: 'busy' }],
+  [21, [], {}, [term], "The server requested termination. The debug adapter answered the request. The program's exit was not observed.", {}],
+  [22, [], {}, [{ ...term, outcome: 'refused', message: 'busy' }], "The server requested termination. The debug adapter refused the request. The program's exit was not observed.", { detail: 'busy' }],
   [23, [], {}, [{ ...term, written: false, outcome: 'not-sent', message: 'no proxy' }], 'No termination request was sent: no proxy.', {}],
   [24, [], {}, [{ kind: 'kill', outcome: 'accepted' }], "Debugging ended; the process's fate was not observed. The server requested a forced stop of the server helper process; its exit was not observed.", {}]
 ];
@@ -149,7 +149,7 @@ it('Delve closes instead of answering a terminating disconnect', () => {
   record.observe({ kind: 'connection-closed' });
   record.recordAct({ ...term, outcome: 'no-answer', closedBy: 'adapter', motion: 'continue' });
   expect(composeEnding(classifyEnding(record), { tool: 'detach', terminate: true, diagnosis: 'Debug adapter connection closed unexpectedly' })).toEqual({
-    message: "Termination requested; no answer (the adapter closed the connection); the process's exit was not observed.",
+    message: "The server requested termination. No answer (the adapter closed the connection). The program's exit was not observed.",
     connectionClosedBy: 'adapter'
   });
 });
@@ -165,7 +165,7 @@ it('a requested stop can precede the disconnect account', () => {
   record.requestStop('terminate');
   record.observe(t);
   record.observe({ ...x, afterWrite: true });
-  expect(composeEnding(classifyEnding(record), { tool: 'wait' }).message).toBe('The server requested termination. The program exited with code 9.');
+  expect(composeEnding(classifyEnding(record), { tool: 'wait' }).message).toBe('The server requested termination. The program exited with code 9. Whether the program exited because of this request or on its own was not observed.');
 });
 
 function mark(record: EndingEvidence, kind: 'terminate' | 'release') {
@@ -184,7 +184,7 @@ const rows = [
   ['terminate', false, 0, true, 'The server requested termination. The program exited with code 0.', ['request write X reply']],
   // M4's held and same-tick exits look identical here. Exercise both drains in ending-schedules.
   ['terminate', false, 3, false, 'The server requested termination. The program exited with code 3.', ['request X T cleanup', 'request write X reply']],
-  ['terminate', false, undefined, false, "Termination requested; the debug adapter answered; the process's exit was not observed.", ['request write reply']]
+  ['terminate', false, undefined, false, "The server requested termination. The debug adapter answered the request. The program's exit was not observed.", ['request write reply']]
 ] as const;
 
 for (const tool of ['close', 'detach', 'restart'] as const) {
@@ -204,7 +204,8 @@ for (const tool of ['close', 'detach', 'restart'] as const) {
       }
       const reply = code !== undefined && /reply|terminate/.test(order) ? ' The debug adapter answered the request.' : '';
       expect(composeEnding(classifyEnding(record), { tool })).toEqual({
-        message: expected + reply, ...(code === undefined ? {} : { processEnded: true, exitCode: code })
+        message: expected + reply + (kind === 'terminate' && !exitAlreadyObserved && code !== undefined
+          ? ' Whether the program exited because of this request or on its own was not observed.' : ''), ...(code === undefined ? {} : { processEnded: true, exitCode: code })
       });
       if (kind !== 'none') expect(record.stopRequest).toEqual({ kind, exitAlreadyObserved });
     });
@@ -246,8 +247,8 @@ it('N12 separate terminate policy adds nothing after an existing exit', () => {
 
 it.each([
   [{ ...term, written: false, outcome: 'not-sent', writeError: 'Socket not connected or destroyed' }, 'No termination request was sent: the connection was unavailable.'],
-  [{ ...term, closedBy: 'worker', outcome: 'no-answer', message: 'we closed after waiting for the disconnect response' }, 'no answer within 2 s'],
-  [{ ...term, outcome: 'unknown' }, 'the server did not record a reply to the termination request'],
+  [{ ...term, closedBy: 'worker', outcome: 'no-answer', message: 'we closed after waiting for the disconnect response' }, 'No answer within 2 s'],
+  [{ ...term, outcome: 'unknown' }, 'The server did not record a reply to the termination request'],
   [{ kind: 'resume', outcome: 'answered' }, 'The server resumed the paused program before detaching.'],
   [{ kind: 'terminate', outcome: 'unknown' }, "The server did not record the adapter's reply."],
   [{ kind: 'terminate', outcome: 'tracker' }, 'The debug adapter did not answer the termination request in time.'],
@@ -306,7 +307,7 @@ it.each([
   record.observe({ ...x, code: 0 });
   record.recordAct(act);
   expect(composeEnding(classifyEnding(record), { tool: 'close' }).message)
-    .toBe('The server requested termination. The program exited with code 0. ' + reply);
+    .toBe('The server requested termination. The program exited with code 0. ' + reply + ' Whether the program exited because of this request or on its own was not observed.');
 });
 
 it('keeps a runtime exception out of the close sentence', () => {
@@ -314,4 +315,50 @@ it('keeps a runtime exception out of the close sentence', () => {
   record.observe({ kind: 'error', message: 'ENOENT /app' }, { start: 'succeeded' });
   expect(composeEnding(classifyEnding(record), { tool: 'close', diagnosis: 'ENOENT /app' }))
     .toEqual({ message: "Debugging ended; the process's fate was not observed.", detail: 'ENOENT /app' });
+});
+
+it('R7 suppresses a terminating reply when the attached exit was already known', () => {
+  const record = new EndingEvidence();
+  record.observe(x, { borrowed: true });
+  record.requestStop('terminate');
+  record.recordAct(term);
+  expect(composeEnding(classifyEnding(record), { tool: 'detach', terminate: true }))
+    .toEqual({ message: 'The program exited with code 9.', exitCode: 9, processEnded: true });
+});
+
+it('R9 caps a local stop failure at 200 characters', () => {
+  const result = composeEnding(classifyEnding(new EndingEvidence()), { tool: 'close', stopFailed: 'x'.repeat(201) });
+  expect(result.detail).toBe('x'.repeat(200));
+});
+
+it('states the missing program exit once when Delve resets the connection', () => {
+  const record = new EndingEvidence();
+  record.requestStop('terminate');
+  record.observe({ kind: 'error', message: 'DAP client error: read ECONNRESET' });
+  record.recordAct({ ...term, outcome: 'no-answer', closedBy: 'adapter' });
+  record.observe({ kind: 'worker-exit', code: 0 });
+  expect(composeEnding(classifyEnding(record), { tool: 'close' })).toEqual({
+    message: "The server requested termination. No answer (the adapter closed the connection). The program's exit was not observed. The server helper process exited with 0.",
+    detail: 'DAP client error: read ECONNRESET', connectionClosedBy: 'adapter'
+  });
+});
+
+it('joins release and resume warnings as sentences', () => {
+  const record = new EndingEvidence();
+  record.recordAct({ ...ack, outcome: 'refused' });
+  record.recordAct({ kind: 'resume', outcome: 'refused' });
+  expect(composeEnding(classifyEnding(record), { tool: 'detach' }).warning)
+    .toContain('not known. The adapter refused to resume');
+});
+
+it('distinguishes an exit without a code from no observed exit', () => {
+  const record = new EndingEvidence();
+  record.requestStop('terminate');
+  record.observe({ kind: 'exited' });
+  record.recordAct(term);
+  expect(composeEnding(classifyEnding(record), { tool: 'close' })).toEqual({
+    processEnded: true,
+    message: 'The server requested termination. The program ended without reporting an exit code. ' +
+      'The debug adapter answered the request. Whether the program exited because of this request or on its own was not observed.'
+  });
 });

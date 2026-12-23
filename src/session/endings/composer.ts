@@ -173,6 +173,9 @@ function sentence(s: string) {
   return /[.!?]$/.test(s) ? s : s + '.';
 }
 
+const terminationRequest = 'The server requested termination';
+const unknownCause = 'Whether the program exited because of this request or on its own was not observed.';
+
 export function composeEnding(v: Verdict, request: Request): EndingFields {
   const { first, acts, exitCode } = v;
   const { tool, fallback } = request;
@@ -190,13 +193,18 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
     acts.some(act => act.kind === 'terminate' && act.outcome !== 'not-sent');
   const ended = v.processEnded || (!v.firstExit && fallback?.processEnded);
   const bothFacts = v.reportTermination;
+  function terminationReply(reply: string) {
+    if (!bothFacts) parts.push(terminationRequest);
+    parts.push(reply);
+    if (!ended) parts.push("The program's exit was not observed");
+  }
   const alreadyExited = v.processEnded && !bothFacts && (!borrowed || v.terminating);
   const adapterClosed = attempts.some(a => a.kind === 'terminate-disconnect' && a.written && a.closedBy === 'adapter');
   if (ended) fields.processEnded = true;
+  if (bothFacts) parts.push(terminationRequest);
   if (exitCode !== undefined) {
     fields.exitCode = exitCode;
-    const exit = bothFacts ? `The server requested termination. The program exited with code ${exitCode}`
-      : borrowed ? `The program exited with code ${exitCode}` : programExit(exitCode);
+    const exit = bothFacts || borrowed ? `The program exited with code ${exitCode}` : programExit(exitCode);
     parts.push(exit + (!bothFacts && request.restartFailure ? ' during the restart' : ''));
   } else if (ended) {
     parts.push(borrowed || fallback?.processEnded ? endingMessages.detachProgramEnded() : 'The program ended without reporting an exit code');
@@ -209,7 +217,7 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
       request.diagnosis ?? (first?.kind === 'error' ? first.message : undefined));
     if (note && handshakeNote(v) && tool === 'wait') return { message: note };
     if (note) parts.push(note);
-    else parts.push("Debugging ended; the process's fate was not observed");
+    else if (!(runtimeError && adapterClosed && closing)) parts.push("Debugging ended; the process's fate was not observed");
     const diagnostic = diagnosticNote(v);
     if (diagnostic && !note?.includes(diagnostic)) parts.push(diagnostic);
   }
@@ -221,7 +229,7 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
     const reply = refused ? 'The adapter refused the restart request.'
       : /DAP client disconnected|connection closed/i.test(message) ? 'The restart request got no answer (the connection closed)'
       : missing ? 'The adapter did not answer the restart request' : 'The restart request failed';
-    fields.message = bothFacts ? sentence(parts.join('. ')) + ' ' + sentence(reply)
+    fields.message = bothFacts ? sentence(parts.join('. ')) + ' ' + sentence(reply) + ' ' + unknownCause
       : parts.length ? sentence(parts.join('. ') + '; ' + reply[0].toLowerCase() + reply.slice(1)) : reply;
     return fields;
   }
@@ -247,17 +255,10 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
         parts.push(detail);
         warnings.push(detail);
       }
-    } else if (bothFacts) {
-      if (act.written === false) parts.push(`The server could not send the request: ${why}`);
-      else if (!why) parts.push('The debug adapter answered the request');
-      else if (act.outcome === 'refused') parts.push('The debug adapter refused the request');
-      else parts.push(why.replace(/^./, initial => initial.toUpperCase()));
-    } else if (closing) {
-      if (act.written === false) parts.push(`No termination request was sent: ${why}`);
-      else if (act.outcome === 'refused') parts.push('The debug adapter refused the termination request');
-      else if (!act.written) parts.push(`Termination request: ${why}`);
-      else parts.push(`Termination requested; ${act.outcome === 'answered' && !act.synthetic ? 'the debug adapter answered' : why}` +
-        (ended ? '' : "; the process's exit was not observed"));
+    } else if (bothFacts || closing) {
+      if (act.written === false) parts.push(bothFacts ? `The server could not send the request: ${why}` : `No termination request was sent: ${why}`);
+      else if (!act.written && !bothFacts && act.outcome !== 'refused') parts.push(`Termination request: ${why}`);
+      else terminationReply(why ? why.replace(/^./, initial => initial.toUpperCase()) : 'The debug adapter answered the request');
     }
     if (act.motion && Object.hasOwn(steps, act.motion)) {
       parts.push(`A ${steps[act.motion]} was still pending. ` + (act.motionAnswered
@@ -277,18 +278,19 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
       if (act.outcome !== 'answered') addDetail(fields, act.message);
       switch (act.outcome) {
         case 'answered':
-          parts.push(bothFacts ? 'The debug adapter answered the request' : 'Termination requested; the debug adapter answered' + (ended ? '' : "; the process's exit was not observed"));
+          terminationReply('The debug adapter answered the request');
           break;
-        case 'refused': parts.push('The debug adapter refused the termination request'); break;
+        case 'refused': terminationReply('The debug adapter refused the request'); break;
         case 'not-sent':
           parts.push('The server could not send the termination request');
           break;
         case 'unknown': break;
-        case 'synthetic': parts.push('Termination requested; no adapter answered (the debug target was lost)'); break;
-        default: parts.push('The debug adapter did not answer the termination request in time');
+        case 'synthetic': terminationReply('No adapter answered (the debug target was lost)'); break;
+        default: terminationReply('The debug adapter did not answer the termination request in time');
       }
     }
   }
+  if (bothFacts) parts.push(unknownCause);
   if (!parts.length && !first && !acts.some(a => a.kind === 'kill') && (request.separateTerminate || acts.some(a => a.kind === 'terminate' && a.outcome === 'unknown'))) {
     parts.push("The server did not record the adapter's reply");
   }
@@ -344,7 +346,7 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
     addDetail(fields, failure.detail);
     parts.push(failure.message);
   }
-  if (warnings.length) fields.warning = warnings.join('; ');
+  if (warnings.length) fields.warning = warnings.map((warning, i) => i < warnings.length - 1 ? sentence(warning) : warning).join(' ');
   fields.message = parts.map(p => warnings.includes(p) ? p : sentence(p)).join(' ');
   return fields;
 }

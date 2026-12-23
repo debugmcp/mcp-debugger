@@ -269,7 +269,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
       const detached = await sessionManager.detachFromProcess(sessionId);
 
-      const [fate, resume, ...rest] = String(detached.data?.warning).split('; Could not resume');
+      const [fate, resume, ...rest] = String(detached.data?.warning).split('. Could not resume');
       expect(fate).toBe(endingMessages.detachUnconfirmed('no answer'));
       expect(resume).toMatch(/^ the stopped target before detaching \(resume failed\)/);
       expect(detached.data?.detail).toBe('process is running');

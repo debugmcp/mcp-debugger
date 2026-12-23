@@ -83,8 +83,8 @@ it.each(['answered', 'refused'])('A1 E16 launch terminating detach %s', async ou
   expect.soft(ending.stopRequest?.kind).toBe('terminate');
   s.dap.send(response(request, {}, outcome === 'refused' ? 'no' : undefined));
   expect(JSON.parse(await answer)).toMatchObject({ success: true, message: outcome === 'answered'
-    ? "Termination requested; the debug adapter answered; the process's exit was not observed."
-    : 'The debug adapter refused the termination request.' });
+    ? "The server requested termination. The debug adapter answered the request. The program's exit was not observed."
+    : "The server requested termination. The debug adapter refused the request. The program's exit was not observed." });
   expect(frames()).toHaveLength(1);
   expect(request.arguments.terminateDebuggee).toBe(true);
   expect(pending).toContainEqual(expect.objectContaining({ outcome: 'sent' }));
@@ -310,7 +310,7 @@ it.each([true, false])('E17 exited(5) after terminating submission=%s', async af
   await exited;
   s.dap.send(response(request));
   if (answer) expect(JSON.parse(await answer)).toMatchObject({
-    success: true, exitCode: 5, processEnded: true, message: 'The server requested termination. The program exited with code 5. The debug adapter answered the request.'
+    success: true, exitCode: 5, processEnded: true, message: 'The server requested termination. The program exited with code 5. The debug adapter answered the request. Whether the program exited because of this request or on its own was not observed.'
   });
   await proxy.stop();
   expect(ending.firstExit).toMatchObject({ code: 5, afterWrite });
@@ -610,7 +610,7 @@ it('E16d removal failure keeps the row and the reply to the terminating request'
   const reply = JSON.parse(await s.call('detach_from_process', { terminateProcess: true }));
   expect(s.manager.getSession(s.id)).toBeDefined();
   expect(reply).toMatchObject({ success: false,
-    message: "Termination requested; the debug adapter answered; the process's exit was not observed. Failed to detach.", detail: 'removal failed' });
+    message: "The server requested termination. The debug adapter answered the request. The program's exit was not observed. Failed to detach.", detail: 'removal failed' });
   expect(reply.processEnded).toBeUndefined();
 });
 
@@ -655,7 +655,7 @@ it('Delve drops the terminating disconnect without a reply', async () => {
   await s.dap.close();
   expect(JSON.parse(await answer)).toMatchObject({
     success: true, connectionClosedBy: 'adapter',
-    message: "Termination requested; no answer (the adapter closed the connection); the process's exit was not observed."
+    message: "The server requested termination. No answer (the adapter closed the connection). The program's exit was not observed."
   });
 });
 
@@ -673,5 +673,5 @@ it('Dart close observes the exit between terminate and cleanup disconnect', asyn
   const closed = JSON.parse(await answer);
   expect(ending.acts).toContainEqual(expect.objectContaining({ beforeWrite: 'exited' }));
   expect(closed).toMatchObject({ processEnded: true, exitCode: -1,
-    message: 'Closed debug session: session-0. The server requested termination. The program exited with code -1.' });
+    message: 'Closed debug session: session-0. The server requested termination. The program exited with code -1. Whether the program exited because of this request or on its own was not observed.' });
 });

@@ -419,7 +419,7 @@ it.each([true, false])('E7b/E7c X after terminating disconnect=%s', async afterW
   }
   s.dap.send(response(req));
   if (answer) expect(JSON.parse(await answer)).toMatchObject({
-    exitCode: 0, processEnded: true, message: 'Closed debug session: session-0. The server requested termination. The program exited with code 0. The debug adapter answered the request.'
+    exitCode: 0, processEnded: true, message: 'Closed debug session: session-0. The server requested termination. The program exited with code 0. The debug adapter answered the request. Whether the program exited because of this request or on its own was not observed.'
   });
   expect(record.firstExit).toMatchObject({ code: 0, source: 'adapter', afterWrite });
   expect(classifyEnding(record)).toMatchObject({ phase: 'ended', source: 'adapter', afterWrite, exitCode: 0 });
@@ -1152,6 +1152,6 @@ it.each(['held drain', 'same tick'])('M4 close during exit delivery: %s', async 
   drain.release();
   const result = JSON.parse(await close);
   expect(result).toMatchObject({ success: true, processEnded: true, exitCode: 3,
-    message: expect.stringContaining('The server requested termination. The program exited with code 3.') });
-  expect(result.message).not.toMatch(/after|following|then|because|as a result/i);
+    message: 'Closed debug session: session-0. The server requested termination. The program exited with code 3. Whether the program exited because of this request or on its own was not observed.' });
+  expect(result.message).not.toMatch(/after|following|then|as a result/i);
 });

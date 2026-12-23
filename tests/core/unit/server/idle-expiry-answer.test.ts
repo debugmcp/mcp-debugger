@@ -102,6 +102,14 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         ...patch
       });
 
+      it('R14 returns idle teardown errors in detail', async () => {
+        build();
+        vi.spyOn(core.sessionManager, 'idleExpiryOf').mockReturnValue(record({ stopFailed: 'kill EPERM' }));
+        expect(await answer('get_output', { sessionId: 's1' })).toMatchObject({
+          success: false, closedBy: 'idle-policy', detail: 'kill EPERM'
+        });
+      });
+
       it('says what the close did to the program, one sentence per outcome', () => {
         expect(describeIdleExpiry(record({ outcome: 'ended' }))).toContain(' The server ended debugging for this session. ');
         expect(describeIdleExpiry(record({ outcome: 'released' }))).toContain(' The adapter confirmed the detach for this session. ');
