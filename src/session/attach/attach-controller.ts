@@ -826,6 +826,7 @@ export class AttachController {
         observed = { closed };
       } else {
         const proxyManager = session.proxyManager;
+        record?.requestStop('release');
         childrenReleased = await this.ctx.releaseDescendants(session);
 
         // Disconnect without terminating - send DAP disconnect request. In
@@ -888,12 +889,12 @@ export class AttachController {
       const message = error instanceof Error ? error.message : String(error);
       const data = record?.acts.length ? endingFor(record, {
         tool: 'detach', terminate: terminateProcess, borrowed: session.run.attachMode, detachFailure: message
-      }) : undefined;
+      }) : failedDetach(message);
       return answered({
         success: false,
         state: session.state,
-        ...(data ? { data } : {}),
-        error: data?.message ?? failedDetach(message)
+        ...(record?.acts.length || data.detail ? { data } : {}),
+        error: data.message
       }, observed);
     } finally {
       finishClose();

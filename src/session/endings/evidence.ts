@@ -51,7 +51,17 @@ function key(fact: Observation): string {
 }
 
 export class EndingEvidence {
+  // Teardown gates event delivery later than the caller's intent. Keep that
+  // boundary independent so a pending disconnect still receives its events.
   stopRequested?: boolean;
+  private observationOrder = 0;
+  stopRequest?: Readonly<{ kind: 'terminate' | 'release'; order: number }>;
+  firstExitOrder?: number;
+
+  requestStop(kind: 'terminate' | 'release'): void {
+    this.stopRequest ??= Object.freeze({ kind, order: ++this.observationOrder });
+  }
+
   disconnectCancellation?: string;
   first?: Decisive;
   context: Context = {};
@@ -67,7 +77,11 @@ export class EndingEvidence {
   observe(observation: Observation, context: Context = {}): void {
     const fact = Object.freeze(bounded(observation));
     if (fact.kind === 'start-refused' || fact.kind === 'start-failed') this.startFailure ??= fact.message;
-    if (fact.kind === 'exited') this.firstExit ??= fact;
+    const order = ++this.observationOrder;
+    if (fact.kind === 'exited' && !this.firstExit) {
+      this.firstExit = fact;
+      this.firstExitOrder = order;
+    }
     const teardown = this.stopRequested && (fact.kind === 'worker-exit' || fact.kind === 'connection-closed' ||
       (fact.kind === 'adapter-exit' && fact.expected) ||
       (fact.kind === 'error' && fact.message.includes('DAP client disconnected')));
@@ -81,7 +95,7 @@ export class EndingEvidence {
   }
 }
 
-type Evidence = Omit<EndingEvidence, 'observe' | 'recordAct'>;
+type Evidence = Omit<EndingEvidence, 'observe' | 'recordAct' | 'requestStop'>;
 
 // R2 rows 1–14. Only the decisive observation and its receipt context
 // participate. In particular a later exit cannot repair a loss.
@@ -142,7 +156,10 @@ export function classifyEnding(evidence: Evidence) {
     : first?.kind === 'adapter-exit' || first?.kind === 'connection-closed' ? 'after-loss'
     : 'after-failure';
   return {
-    phase, fate, channel, first, firstExit, stopRequested: evidence.stopRequested, disconnectCancellation: evidence.disconnectCancellation, context, cause: first?.kind, details, acts,
+    phase, fate, channel, first, firstExit, context, cause: first?.kind, details, acts,
+    stopRequested: evidence.stopRequested, disconnectCancellation: evidence.disconnectCancellation,
+    terminationBeforeExit: evidence.stopRequest?.kind === 'terminate' && evidence.firstExitOrder !== undefined &&
+      evidence.stopRequest.order < evidence.firstExitOrder,
     exitCode: exit?.code, source: firstExit?.source, afterWrite: firstExit?.afterWrite,
     processEnded: exit ? true : undefined,
     success: context.teardown === undefined ? undefined : context.teardown === 'complete',

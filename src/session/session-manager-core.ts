@@ -134,6 +134,7 @@ export interface DebugResultData extends ProxyFailureDiagnostics {
   processEnded?: true;
   released?: true;
   connectionClosedBy?: 'server' | 'adapter';
+  detail?: string;
   unhitBreakpoints?: UnhitBreakpointSummary[];
   /** Last non-empty output lines captured on this session for a non-zero exit (issues #1254, #1136). */
   outputTail?: string[];
@@ -1289,6 +1290,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     // is a process this server did not start either.
     const record = session.ending;
     const preserveTargets = !options.terminateDebuggee && borrowsProgram(session);
+    record?.requestStop(preserveTargets ? 'release' : 'terminate');
     const closedSessionIds: string[] = [];
     const releasedSessionIds: string[] = [];
     const finishClose = this.beginSubtreeClose(sessionId);
@@ -1358,7 +1360,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const result = await this.closeSingleSessionReporting(sessionId, { releaseChild: childEnd === 'release' });
       const { closed } = result;
       const failedKill = record?.acts.find(a => a.kind === 'kill' && a.outcome !== 'accepted');
-      const stopFailed = result.stopFailed ?? (failedKill ? 'the server could not stop the debugger helper process' : undefined);
+      const stopFailed = result.stopFailed ?? (failedKill ? 'the server could not stop the server helper process' : undefined);
       // A child's fate is its adapter's close semantics only when its stop
       // succeeded (issue #1325): a stop that failed may have forwarded
       // nothing, and the answer carries that failure alone.
@@ -1638,6 +1640,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Children belong to a run (issue #1081): a relaunch, or the teardown of
     // a launch that failed, closes the previous run's children first.
     const preserveTargets = !session.parentSessionId && borrowsProgram(session);
+    session.ending?.requestStop(preserveTargets ? 'release' : 'terminate');
     let childrenClosed = 0;
     for (const descendant of this.descendantsDeepestFirst(session.id)) {
       const releaseChild = this.shouldReleaseDescendant(descendant, preserveTargets);
@@ -3482,7 +3485,10 @@ export abstract class SessionManagerCore extends EventEmitter {
    * already did so, possibly much earlier for a root with live children. */
   protected async stopView(session: ManagedSession, proxy: IProxyManager, releaseChild = false, natural = false): Promise<void> {
     // Explicit false keeps a natural reap distinct from a direct stop().
-    if (proxy.endingRecord) proxy.endingRecord.stopRequested ||= !natural;
+    if (proxy.endingRecord) {
+      if (!natural) proxy.endingRecord.requestStop(releaseChild || borrowsProgram(session) ? 'release' : 'terminate');
+      proxy.endingRecord.stopRequested ||= !natural;
+    }
     const cleanup = (retain: boolean) => {
       try {
         this.cleanupProxyEventHandlers(session, proxy, retain);

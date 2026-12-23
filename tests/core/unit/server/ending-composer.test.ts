@@ -53,7 +53,7 @@ const advice = " If the adapter belongs to the target (it was listening before t
 
 it.each([
   [{ kind: 'terminate', outcome: 'refused', message: 'busy' }, 'The debug adapter refused the termination request: busy.'],
-  [{ kind: 'kill', outcome: 'accepted' }, "Debugging ended; the process's fate was not observed. The server requested a forced stop of the debugger helper process; its exit was not observed."],
+  [{ kind: 'kill', outcome: 'accepted' }, "Debugging ended; the process's fate was not observed. The server requested a forced stop of the server helper process; its exit was not observed."],
   [{ kind: 'detach', written: true, synthetic: true, outcome: 'no-answer' }, 'Release not confirmed: no adapter answered (the debug target was lost).' + advice]
 ] as [Act, string][])('states %j', (act, message) => {
   const record = new EndingEvidence();
@@ -64,7 +64,7 @@ it.each([
 const x = { kind: 'exited', code: 9 } as const;
 const t = { kind: 'terminated' } as const;
 const ack = { kind: 'detach', written: true, outcome: 'answered', by: 'response' } as const;
-const release = 'The debug adapter confirmed the detach by response; the server did not ask it to end the process.';
+const release = 'The debug adapter confirmed the detach in its response; the server did not ask it to end the process.';
 const term = { kind: 'terminate-disconnect', written: true, outcome: 'answered' } as const;
 const cases: [number, Observation[], Context, Act[], string, Record<string, unknown>][] = [
   [2, [x], {}, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
@@ -73,7 +73,7 @@ const cases: [number, Observation[], Context, Act[], string, Record<string, unkn
   [5, [t], {}, [], 'The program ended without reporting an exit code.', {}],
   [6, [t], { borrowed: true }, [], 'The debug adapter ended the session; whether the process still runs was not observed.', {}],
   [7, [t], { borrowed: true }, [{ ...ack, outcome: 'no-answer', by: 'terminated', closedBy: 'worker' }],
-    release.replace('response', 'terminated'), { released: true, connectionClosedBy: 'server' }],
+    release.replace('in its response', 'by ending the session (terminated)'), { released: true, connectionClosedBy: 'server' }],
   [8, [{ kind: 'connection-closed', expected: true }], {}, [], "Debugging ended; the process's fate was not observed.", {}],
   [9, [{ kind: 'ipc-loss' }, x], {}, [], "Debugging ended; the process's fate was not observed. The server received the exit report after detecting the loss (code 9).", {}],
   [10, [{ kind: 'worker-exit', code: 0 }], {}, [], "Debugging ended; the process's fate was not observed. The server helper process exited with 0.", {}],
@@ -91,12 +91,12 @@ const cases: [number, Observation[], Context, Act[], string, Record<string, unkn
   [21, [], {}, [term], "Termination requested; the debug adapter answered; the process's exit was not observed.", {}],
   [22, [], {}, [{ ...term, outcome: 'refused', message: 'busy' }], 'The debug adapter refused the termination request: busy.', {}],
   [23, [], {}, [{ ...term, written: false, outcome: 'not-sent', message: 'no proxy' }], 'No termination request was sent: no proxy.', {}],
-  [24, [], {}, [{ kind: 'kill', outcome: 'accepted' }], "Debugging ended; the process's fate was not observed. The server requested a forced stop of the debugger helper process; its exit was not observed.", {}]
+  [24, [], {}, [{ kind: 'kill', outcome: 'accepted' }], "Debugging ended; the process's fate was not observed. The server requested a forced stop of the server helper process; its exit was not observed.", {}]
 ];
 
 it.each(cases)('R2 row %i projects only observed fields', (row, observations, context, acts, message, fields) => {
   const record = new EndingEvidence();
-  if (row === 4) record.stopRequested = true;
+  if (row === 4) record.requestStop('terminate');
   for (const fact of observations) record.observe(fact, context);
   for (const act of acts) record.recordAct(act);
   for (const tool of ['detach', 'close', 'list', 'wait'] as const) {
@@ -162,8 +162,121 @@ it('a write stamp without a caller does not imply a requested termination', () =
 
 it('a requested stop can precede the disconnect account', () => {
   const record = new EndingEvidence();
-  record.stopRequested = true;
+  record.requestStop('terminate');
   record.observe(t);
   record.observe({ ...x, afterWrite: true });
   expect(composeEnding(classifyEnding(record), { tool: 'wait' }).message).toBe('Exit code 9 reported after the termination request.');
+});
+
+function mark(record: EndingEvidence, kind: 'terminate' | 'release') {
+  record.requestStop(kind);
+}
+
+const orders = [
+  ['Dart', 'request terminate X cleanup'],
+  ['Python .NET C++', 'request write X reply'],
+  ['JS Go Java Ruby', 'request write reply'],
+  ['Go natural', 'T cleanup X'],
+  ['Python natural', 'X T'],
+  ['late cleanup', 'T X cleanup'],
+  ['already exited', 'X request cleanup']
+];
+
+for (const tool of ['close', 'detach', 'restart'] as const) {
+  it.each(orders)('stop order ' + tool + ' %s', (_, order) => {
+    const record = new EndingEvidence();
+    for (const event of order.split(' ')) {
+      switch (event) {
+        case 'request': mark(record, 'terminate'); break;
+        case 'terminate': record.recordAct({ kind: 'terminate', outcome: 'answered' }); break;
+        case 'T': record.observe(t); break;
+        case 'X': record.observe({ ...x, code: -1, afterWrite: record.acts.length > 0 }); break;
+        case 'write': record.recordAct({ kind: 'terminate-disconnect', outcome: 'sent' }); break;
+        case 'reply': record.recordAct(term); break;
+        case 'cleanup': record.recordAct({ ...term, beforeWrite: record.first?.kind }); break;
+      }
+    }
+    const answer = composeEnding(classifyEnding(record), { tool });
+    if (!order.includes('X')) {
+      expect(answer).toEqual({ message: "Termination requested; the debug adapter answered; the process's exit was not observed." });
+    } else {
+      const message = order.startsWith('request') ? 'Exit code -1 reported after the termination request.'
+        : 'The program exited with code -1.';
+      expect(answer.message.split('. ')[0].replace(/\.$/, '')).toBe(message.slice(0, -1));
+      expect(answer).toMatchObject({ exitCode: -1, processEnded: true });
+      if (!order.startsWith('request')) expect(answer.message).toBe(message);
+    }
+  });
+}
+
+it('exit sentence is invariant under permutations of the act stamps', () => {
+  for (const kind of ['release', 'terminate'] as const) for (const early of [true, false]) {
+    for (const code of [0, -1]) for (const afterWrite of [true, false]) {
+      for (const beforeWrite of [undefined, 'terminated', 'exited']) for (const reverse of [true, false]) {
+        const record = new EndingEvidence();
+        if (early) mark(record, kind);
+        record.observe({ ...x, code, afterWrite });
+        if (!early) mark(record, kind);
+        const acts: Act[] = [{ ...term, beforeWrite }, { kind: 'terminate', outcome: 'answered' }];
+        for (const act of reverse ? acts.reverse() : acts) record.recordAct(act);
+        const expected = early && kind === 'terminate' ? `Exit code ${code} reported after the termination request.`
+          : code ? 'The program exited with code -1.' : 'The program ran to completion (exit code 0).';
+        expect(composeEnding(classifyEnding(record), { tool: 'close' }).message.startsWith(expected)).toBe(true);
+      }
+    }
+  }
+});
+
+it('N8 attached zero stays a reported exit', () => {
+  const record = new EndingEvidence();
+  record.observe({ ...x, code: 0 }, { borrowed: true });
+  expect(composeEnding(classifyEnding(record), { tool: 'wait' })).toEqual({
+    message: 'The program exited with code 0.', exitCode: 0, processEnded: true
+  });
+});
+
+it('N12 separate terminate policy adds nothing after an existing exit', () => {
+  const record = new EndingEvidence();
+  record.observe(x);
+  expect(composeEnding(classifyEnding(record), { tool: 'close', separateTerminate: true }).message)
+    .toBe('The program exited with code 9.');
+});
+
+it.each([
+  [{ ...term, written: false, outcome: 'not-sent', writeError: 'Socket not connected or destroyed' }, 'No termination request was sent: the connection was unavailable.'],
+  [{ ...term, closedBy: 'worker', outcome: 'no-answer', message: 'we closed after waiting for the disconnect response' }, 'no answer within 2 s'],
+  [{ ...term, outcome: 'unknown' }, 'the server did not record a reply to the termination request'],
+  [{ kind: 'resume', outcome: 'answered' }, 'The server resumed the paused program before detaching.'],
+  [{ kind: 'terminate', outcome: 'unknown' }, 'The server did not record a reply to the separate termination request.'],
+  [{ kind: 'terminate', outcome: 'tracker' }, 'The debug adapter did not answer the termination request in time.'],
+  [{ kind: 'kill', outcome: 'rejected' }, 'The server could not force the server helper process to stop.']
+] as [Act, string][])('readable ending %j', (act, phrase) => {
+  const record = new EndingEvidence();
+  record.recordAct(act);
+  const result = composeEnding(classifyEnding(record), { tool: 'close' });
+  expect(result.message).toContain(phrase);
+  if ('writeError' in act) expect(result.detail).toBe(act.writeError);
+});
+
+it.each(['detach', 'close'] as const)('keeps a raw %s fallback in detail alone', tool => {
+  const raw = 'Socket not connected or destroyed';
+  const result = composeEnding(classifyEnding(new EndingEvidence()), { tool, fallback: { unconfirmed: raw } });
+  expect(result.message).not.toContain(raw);
+  expect(result.warning).not.toContain(raw);
+  expect(result.detail).toBe(raw);
+});
+
+it.each(['stop', 'resume', 'detach', 'restart', 'terminate'] as const)('transport failure during %s stays in detail', failure => {
+  const record = new EndingEvidence();
+  const raw = 'Socket not connected or destroyed';
+  if (failure === 'terminate') record.recordAct({ kind: 'terminate', outcome: 'not-sent', message: raw });
+  const result = composeEnding(classifyEnding(record), {
+    tool: failure === 'restart' ? 'restart' : 'detach',
+    stopFailed: failure === 'stop' ? raw : undefined,
+    resumeFailure: failure === 'resume' ? { error: raw } : undefined,
+    detachFailure: failure === 'detach' ? raw : undefined,
+    restartFailure: failure === 'restart' ? { message: raw, missing: true, refused: false } : undefined
+  });
+  expect([result.message, result.warning].join(' ')).not.toContain(raw);
+  expect(result.detail).toBe(raw);
 });

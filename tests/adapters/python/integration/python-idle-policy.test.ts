@@ -100,7 +100,7 @@ describe('The idle policy against a real launch (issue #1127) @requires-python',
     server.sessionId = undefined;
 
     expect(afterwards, JSON.stringify(afterwards)).toMatchObject({ success: false, closedBy: 'idle-policy' });
-    expect(afterwards.error).toContain('Debugging ended.');
+    expect(afterwards.error).toContain('The server ended debugging for this session.');
   }, 60_000);
 
   /**

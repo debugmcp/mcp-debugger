@@ -100,7 +100,7 @@ describe('the fate of an attached process, as the debug server answered for it (
     expect(detached.success, JSON.stringify(detached)).toBe(true);
     expect(detached.released, JSON.stringify(detached)).toBe(true);
     expect(detached.warning).toBeUndefined();
-    expect(detached.message).toBe(`The debug adapter confirmed the detach by ${reply}; the server did not ask it to end the process.`);
+    expect(detached.message).toBe(`The debug adapter confirmed the detach ${reply === 'response' ? 'in its response' : 'by ending the session (terminated)'}; the server did not ask it to end the process.`);
     expect(target!.seen()).toContain('disconnect');
   }, 60_000);
 

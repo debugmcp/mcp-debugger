@@ -3,6 +3,7 @@
  * Uses the Adapter Policy pattern to eliminate language-specific hardcoding
  */
 
+import { TERMINAL_SIGNAL_BACKSTOP_MS } from '../dap-core/terminal-timeout.js';
 import { movement, resumesAll, resumeScope, StopOrder } from './stop-order.js';
 import { ChildProcess } from 'child_process';
 import { adapterContext, launchConfigIsAttach } from './proxy-config.js';
@@ -101,8 +102,6 @@ export const MAX_QUEUED_COMMANDS = 256;
  * Phase-1 initialized wait used by the launch-before-config flow.
  */
 export const INITIALIZE_RESPONSE_GRACE_MS = 2000;
-/** Bound on each terminal-signal wait (stdio drain, child flush, the debugger-off launch outcome). */
-const TERMINAL_SIGNAL_BACKSTOP_MS = 2000;
 /**
  * How long the stdio pipes of an adapter that outlives its debuggee must stay
  * silent, after the debuggee's end was reported, to count as drained (issue

@@ -97,7 +97,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
       const ended = await sessionManager.detachFromProcess(session.id, true);
 
-      expect(ended).toMatchObject({ success: true, data: { message: 'The termination request outcome is unknown.' } });
+      expect(ended).toMatchObject({ success: true, data: { message: 'The server did not record whether the adapter answered the termination request.' } });
     });
   });
 
@@ -232,7 +232,8 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       vi.spyOn(dependencies.mockProxyManager, 'sendDapRequest').mockRejectedValueOnce(new Error('Proxy exited'));
       const first = await sessionManager.detachFromProcess(unanswered);
       expect(first.data?.released).toBeUndefined();
-      expect(first.data?.message).toBe(endingMessages.detachUnconfirmed('Proxy exited'));
+      expect(first.data?.message).toBe(endingMessages.detachUnconfirmed('the server did not receive a detach confirmation'));
+      expect(first.data?.detail).toBe('Proxy exited');
     });
 
     it('answers a second detach as a session with nothing to detach from, not from the report of the first', async () => {
@@ -256,7 +257,8 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       const detached = await sessionManager.detachFromProcess(sessionId);
 
       expect(detached.data?.released).toBeUndefined();
-      expect(detached.data?.message).toBe(endingMessages.detachUnconfirmed('DAP client disconnected'));
+      expect(detached.data?.message).toBe(endingMessages.detachUnconfirmed('the server did not receive a detach confirmation'));
+      expect(detached.data?.detail).toBe('DAP client disconnected');
     });
 
     it('carries the unconfirmed detach and a refused pre-detach resume in one warning', async () => {
@@ -413,7 +415,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       expect(outcome).toEqual({ closed: true, closedSessionIds: [sessionId], releasedSessionIds: [sessionId], released: true });
     });
 
-    it('says released when the adapter acknowledged it by terminated in reply', async () => {
+    it('says released when the adapter acknowledged it by ending the session (terminated) in reply', async () => {
       const sessionId = await borrowedSession();
       dependencies.mockProxyManager.detachResult = { trigger: 'detach', acknowledged: true, by: 'terminated' };
       failRelease('DAP client disconnected');
@@ -797,7 +799,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       letGo();
       const [ended, closed] = await Promise.all([terminating, close]);
 
-      expect(ended).toMatchObject({ success: true, data: { message: 'The termination request outcome is unknown.' } });
+      expect(ended).toMatchObject({ success: true, data: { message: 'The server did not record whether the adapter answered the termination request.' } });
       expect(closed).toEqual({ closed: true, closedSessionIds: [sessionId] });
       expect(disconnects()).toEqual([
         expect.objectContaining({ command: 'disconnect', args: { terminateDebuggee: true } })

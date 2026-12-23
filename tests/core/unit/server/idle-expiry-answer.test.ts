@@ -86,7 +86,7 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
           `Session ${id} was closed by the idle policy at 2026-11-10T12:06:00.000Z: ` +
           'no tool call named it or its tree for 6 min (the window is 5 min, MCP_DEBUG_SESSION_IDLE_MS=300000). ' +
           // The session was never launched: the answer does not claim a program was ended.
-          'It had no running program by then. Create a new session to continue.',
+          'This session had no running program by then. Create a new session to continue.',
         closedBy: 'idle-policy'
       });
     });
@@ -103,9 +103,9 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
       });
 
       it('says what the close did to the program, one sentence per outcome', () => {
-        expect(describeIdleExpiry(record({ outcome: 'ended' }))).toContain(' Debugging ended. ');
-        expect(describeIdleExpiry(record({ outcome: 'released' }))).toContain(' The adapter acknowledged the detach. ');
-        expect(describeIdleExpiry(record({ outcome: 'closed' }))).toContain(' It had no running program by then. ');
+        expect(describeIdleExpiry(record({ outcome: 'ended' }))).toContain(' The server ended debugging for this session. ');
+        expect(describeIdleExpiry(record({ outcome: 'released' }))).toContain(' The adapter confirmed the detach for this session. ');
+        expect(describeIdleExpiry(record({ outcome: 'closed' }))).toContain(' This session had no running program by then. ');
         // Issue #1148: an attached process whose detach nothing acknowledged is not called released, or ended.
         // Issue #1325: and the connection to the adapter was closed, which can have closed the target's debug port.
         expect(describeIdleExpiry(record({ outcome: 'unconfirmed' }))).toContain(
@@ -125,7 +125,7 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         expect(sentence).not.toContain('; the connection to the adapter was closed');
         // Another outcome is not reworded by a stop failure.
         expect(describeIdleExpiry(record({ outcome: 'released', stopFailed: 'kill EPERM' }))).toContain(
-          ' The adapter acknowledged the detach. '
+          ' The adapter confirmed the detach for this session. '
         );
       });
 

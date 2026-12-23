@@ -1195,7 +1195,7 @@ export class DebugLauncher {
       const data = endingFor(record, { tool: 'restart',
         restartFailure: { message, missing, refused: error instanceof DapResponseError }
       });
-      return { success: false, state: session.state, error: data.message, ...(record?.first ? { data } : {}) };
+      return { success: false, state: session.state, error: data.message, ...(record?.first || data.detail ? { data } : {}) };
     }
 
     const readiness = await waitForLaunchReadiness(this.ctx, {

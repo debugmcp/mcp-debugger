@@ -63,6 +63,8 @@ export interface IProxyProcessLauncher {
  * exit — which is what ProxyManager.isRunning() and stop() rely on.
  */
 export interface IProxyProcess extends IProcess {
+  /** Raw exit observed, even while IPC drain holds the exit event. */
+  readonly hasExited?: boolean;
   sessionId: string;
   sendCommand(command: object): void;
   waitForInitialization(timeout?: number): Promise<void>;

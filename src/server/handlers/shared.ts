@@ -290,7 +290,7 @@ export function hoistProgramEnd(
   if (!data) {
     return;
   }
-  for (const key of ['processEnded', 'released', 'connectionClosedBy'] as const) {
+  for (const key of ['processEnded', 'released', 'connectionClosedBy', 'detail'] as const) {
     if (key in data && !(key in response)) response[key] = Reflect.get(data, key);
   }
   if (typeof data.exitCode === 'number') {

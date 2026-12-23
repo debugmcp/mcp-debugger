@@ -54,7 +54,7 @@ it.each(['response', 'terminated'])('E13 current detach and wait via %s', async 
     await seen;
     await s.dap.close();
   } else s.dap.send(response(request));
-  const message = `The debug adapter confirmed the detach by ${via}; the server did not ask it to end the process.`;
+  const message = `The debug adapter confirmed the detach ${via === 'response' ? 'in its response' : 'by ending the session (terminated)'}; the server did not ask it to end the process.`;
   expect(JSON.parse(await answer)).toMatchObject({ success: true, released: true, message });
   expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject({ success: true, released: true, message });
   expect(JSON.parse(await s.call('list_debug_sessions')).sessions[0]).toMatchObject({ released: true, message });
@@ -80,6 +80,7 @@ it.each(['answered', 'refused'])('A1 E16 launch terminating detach %s', async ou
   const answer = s.call('detach_from_process', { terminateProcess: true });
   const request = await held;
   const pending = ending.acts.slice();
+  expect.soft(ending.stopRequest?.kind).toBe('terminate');
   s.dap.send(response(request, {}, outcome === 'refused' ? 'no' : undefined));
   expect(JSON.parse(await answer)).toMatchObject({ success: true, message: outcome === 'answered'
     ? "Termination requested; the debug adapter answered; the process's exit was not observed."
@@ -123,7 +124,7 @@ it.each(['close', 'detach', 'race', 'expire', 'peer'])('#1376 attach %s', async 
   expect(frames()).toHaveLength(1);
   if (action === 'expire') {
     expect(JSON.parse(reply)).toMatchObject({ success: true, connectionClosedBy: 'server',
-      message: 'The debug adapter confirmed the detach by terminated; the server did not ask it to end the process.' });
+      message: 'The debug adapter confirmed the detach by ending the session (terminated); the server did not ask it to end the process.' });
     expect(JSON.parse(reply).released).toBe(true);
     expect(ending.acts.at(-1)).toMatchObject({
       by: 'terminated', terminated: true, outcome: 'no-answer', closedBy: 'worker',
@@ -155,6 +156,7 @@ it.each(['detach', 'close', 'restart'])('requested stop during %s', async action
   });
   await s.call(action === 'close' ? 'close_debug_session' : action === 'detach' ? 'detach_from_process' : 'restart_debugging');
   expect(ending.stopRequested).toBe(true);
+  expect(ending.stopRequest?.kind).toBe(action === 'detach' ? 'release' : 'terminate');
   expect(ending.first).toBeUndefined();
   if (action === 'restart') {
     expect(record()).not.toBe(ending);
@@ -162,7 +164,7 @@ it.each(['detach', 'close', 'restart'])('requested stop during %s', async action
   }
   expect(ending.details.map(f => f.kind)).toEqual(expect.arrayContaining(['adapter-exit', 'error', 'worker-exit']));
   if (action === 'detach') expect(JSON.parse(await s.call('wait_for_stop')).message)
-    .toBe('The debug adapter confirmed the detach by response; the server did not ask it to end the process.');
+    .toBe('The debug adapter confirmed the detach in its response; the server did not ask it to end the process.');
 });
 
 async function routedConnection() {
@@ -224,7 +226,7 @@ it.each(['close', 'detach'])('E34 refused resume during %s', async action => {
   const held = s.dap.hold('continue');
   const answer = s.call(action === 'close' ? 'close_debug_session' : 'detach_from_process');
   s.dap.send(response(await held, {}, 'no'));
-  expect(JSON.parse(await answer).warning).toContain('resume refused');
+  expect(JSON.parse(await answer).warning).toContain('refused to resume');
   expect(ending.acts).toContainEqual(expect.objectContaining({ kind: 'resume', outcome: 'refused' }));
 });
 
@@ -336,7 +338,7 @@ for (const mode of ['answered', 'pending', 'expired']) {
       await resume;
       s.expire!();
     }
-    expect(JSON.parse(await answer).message).toContain('next step in flight');
+    expect(JSON.parse(await answer).message).toContain('step over was still pending');
     await step;
     expect(ending.acts).toContainEqual(expect.objectContaining({ kind: 'detach', motion: 'next', motionAnswered: mode === 'answered' }));
     if (mode !== 'answered') expect(ending.acts).toContainEqual(expect.objectContaining({
@@ -386,7 +388,7 @@ it.each(['detach', 'close', 'refusal'])('row 7 after drain cancellation at 1.5 s
   } else {
     expect(reply.released).toBe(true);
     expect(reply.warning).toBeUndefined();
-    expect(reply.message).toContain('confirmed the detach by response');
+    expect(reply.message).toContain('confirmed the detach in its response');
   }
 });
 
@@ -654,4 +656,21 @@ it('Delve drops the terminating disconnect without a reply', async () => {
     success: true, connectionClosedBy: 'adapter',
     message: "Termination requested; no answer (the adapter closed the connection); the process's exit was not observed."
   });
+});
+
+it('Dart close observes the exit between terminate and cleanup disconnect', async () => {
+  await s.open();
+  policy({ terminateBeforeDisconnect: true });
+  await s.launch();
+  Object.assign(s.worker, { adapterCapabilities: { supportsTerminateRequest: true } });
+  const ending = record();
+  const terminate = s.dap.hold('terminate');
+  const disconnect = s.dap.hold('disconnect');
+  const answer = s.call('close_debug_session');
+  s.dap.send(response(await terminate), event('exited', { exitCode: -1 }));
+  s.dap.send(response(await disconnect));
+  const closed = JSON.parse(await answer);
+  expect(ending.acts).toContainEqual(expect.objectContaining({ beforeWrite: 'exited' }));
+  expect(closed).toMatchObject({ processEnded: true, exitCode: -1,
+    message: expect.stringContaining('Exit code -1 reported after the termination request.') });
 });

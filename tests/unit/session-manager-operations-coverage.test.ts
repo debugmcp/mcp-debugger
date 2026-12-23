@@ -4030,7 +4030,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       const result = await operations.detachFromProcess('test-session', true);
 
       expect(result.success).toBe(true);
-      expect(result.data?.message).toBe('The termination request outcome is unknown.');
+      expect(result.data?.message).toBe('The server did not record whether the adapter answered the termination request.');
       // The result says terminated, so the adapter is told to terminate (issue
       // #763 review): the close's own teardown would only detach — and resume.
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('disconnect', { terminateDebuggee: true });

@@ -20,6 +20,7 @@ describe('DebugResultData type contract (issue #590)', () => {
       | 'processEnded'
       | 'released'
       | 'connectionClosedBy'
+      | 'detail'
       | 'unhitBreakpoints'
       | 'outputTail'
       | 'breakpointsReapplied'

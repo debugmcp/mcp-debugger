@@ -268,7 +268,7 @@ describe('debuggee lifecycle tool handlers', () => {
       expect(payload).not.toHaveProperty('childrenClosed');
 
       ctx.sessionManager.detachFromProcess.mockResolvedValueOnce({
-        success: true, state: 'stopped', data: { message: 'The termination request outcome is unknown.', childrenClosed: 1 }
+        success: true, state: 'stopped', data: { message: 'The server did not record whether the adapter answered the termination request.', childrenClosed: 1 }
       });
       payload = JSON.parse((await detachFromProcessTool(ctx, { sessionId: 'test-session', terminateProcess: true }, 'detach_from_process')).content[0].text);
       expect(payload).toMatchObject({ success: true, state: 'stopped', childrenClosed: 1 });
