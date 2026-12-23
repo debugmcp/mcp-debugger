@@ -81,6 +81,7 @@ export type ParentCommand = ProxyInitPayload | DapCommandPayload | TerminatePayl
 // ===== Response Types =====
 
 export interface ProxyMessage {
+  ending?: import('./ending-latch.js').DecodeEvidence;
   type: 'status' | 'dapResponse' | 'dapEvent' | 'error';
   sessionId: string;
   [key: string]: unknown;
@@ -253,6 +254,7 @@ export interface IProcessSpawner {
  * DAP client abstraction matching MinimalDapClient interface
  */
 export interface IDapClient {
+  readonly ending?: import('./ending-latch.js').EndingLatch;
   connect(): Promise<void>;
   sendRequest<T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,

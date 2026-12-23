@@ -1381,7 +1381,9 @@ export class ExecutionController {
       };
     }
     if (state === SessionState.ERROR) {
-      const reason = target.lastProxyError ?? target.programEndExplanation?.note;
+      const note = handshakeNote(target.ending);
+      const diagnosis = target.lastProxyError ?? target.programEndExplanation?.note;
+      const reason = joinHandshakeDetail(note, diagnosis);
       const detail = reason ? `: ${reason}` : '';
       const which = target === session ? 'The debug session' : `Child session ${target.id}`;
       return {
@@ -1399,7 +1401,9 @@ export class ExecutionController {
       // ends inside its hold (issues #701, #1033); it already joins the
       // adapter's reading of the end (issue #877). A program resumed past a
       // stop keeps the plain message: its breakpoints were not all missed.
-      const adapterNote = target.ending?.adapterExitNote();
+      const adapterNote = target.ending?.adapterExitNote() ?? (target.ending?.context.borrowed &&
+        target.ending.first?.kind === 'terminated' && target.ending.startFailure && !target.ending.firstExit
+        ? 'The debug adapter ended the session; whether the process still runs was not observed.' : undefined);
       const ranPast = target.lastStop || adapterNote ? undefined : buildRunToCompletionSummary(target);
       const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
       return {
@@ -1705,4 +1709,37 @@ export class ExecutionController {
     }
   }
 
+}
+
+function joinHandshakeDetail(note?: string, diagnosis?: string): string | undefined {
+  if (!note) return diagnosis;
+  if (!diagnosis || note.includes(diagnosis)) return note;
+  // A refused request is already quoted in the initialization error. Keep
+  // its command or endpoint and stderr without repeating the refusal.
+  const detail = diagnosis.replace(/^Critical initialization error: /, '');
+  if (detail.startsWith(note)) {
+    // The error carrier has the full refusal. Append only the diagnostic
+    // suffix so the wait respects the same 200-character limit as the latch.
+    const suffix = detail.slice(note.length);
+    // The worker appends its bracketed diagnosis after the entire refusal.
+    // Earlier markers (including a quoted stderr label) can be peer text.
+    const index = Math.max(suffix.lastIndexOf(' [Adapter command:'), suffix.lastIndexOf(' [Executable:'),
+      suffix.lastIndexOf(' [direct connect to '));
+    return index < 0 ? note : note + suffix.slice(index);
+  }
+  return note + ' ' + diagnosis.replace(note, '').trim();
+}
+
+function handshakeNote(ending?: import('../endings/evidence.js').EndingEvidence): string | undefined {
+  if (!ending) return;
+  const { first, context } = ending;
+  if (first?.kind === 'start-refused') return first.message;
+  if (context.start !== 'pending' && context.start !== 'not-sent') return;
+  const action = context.borrowed ? 'attach' : 'launch';
+  switch (first?.kind) {
+    case 'terminated': return `The ${action} did not complete: the debug adapter ended the session during the handshake.`;
+    case 'connection-closed': return 'The connection closed during the handshake.';
+    case 'adapter-exit': return 'The debug adapter exited during the handshake.';
+    case 'worker-exit': return 'The worker exited during the handshake.';
+  }
 }

@@ -1,0 +1,1 @@
+An attach or launch that the debug adapter ends, disconnects from or refuses during the handshake is now reported as an error that says so, instead of "the program ended". A launch that the adapter accepted and then ended now stays stopped when the launch itself fails afterwards.

@@ -34,6 +34,7 @@
  * cannot is noise. Every `from` list names only the phases a site can be in
  * when it writes.
  */
+import { phaseOf as endingPhase, type EndingEvidence } from '../endings/evidence.js';
 import { SessionState } from '@debugmcp/shared';
 
 export type Phase = 'created' | 'starting' | 'running' | 'unknown' | 'paused' | 'ended' | 'failed';
@@ -114,6 +115,7 @@ export type GuardName =
   | 'no-continued-since'
   | 'newer-stop-shown'
   | 'shown-stop-kept'
+  | 'program-end'
   | 'clean-exit';
 
 export interface TransitionRow {
@@ -146,9 +148,6 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { id: 'start-refused', event: 'start-refused', kind: 'request', from: ['starting'], to: 'created', note: 'an incompatible toolchain: back to created, also on a replacement attempt' },
   { id: 'start-failed', event: 'start-failed', kind: 'observation', from: LIVE, to: 'failed', note: 'a launch or attach failing, also after it projected running' },
   { id: 'start-failed-again', event: 'start-failed', kind: 'observation', from: ['failed'], to: 'same', note: 'a launch or attach fails after the session already failed: its catch writes ERROR over ERROR' },
-  // Until PR 2 latches start status at decode, only an observed program
-  // exit protects an ended launch against the handshake failure rewrite.
-  { id: 'start-failed-ended', event: 'start-failed', kind: 'observation', from: ['ended'], to: 'failed', legacy: 'endings' },
   { id: 'start-failed-evidence', event: 'start-failed', kind: 'observation', from: ['ended'], to: 'same' },
   { id: 'adapter-configured', event: 'adapter-configured', kind: 'observation', from: ['starting'], to: 'running', guard: 'entry-stop-off', note: 'the site writes nothing when stopOnEntry is set or the session is paused' },
   { id: 'adapter-configured-running', event: 'adapter-configured', kind: 'observation', from: ['running'], to: 'same' },
@@ -171,12 +170,12 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { id: 'continued-uncertain', event: 'continued-uncertain', kind: 'observation', from: ['paused', 'running'], to: 'unknown' },
   { id: 'continued', event: 'continued', kind: 'observation', from: ['starting', 'running', 'unknown'], to: 'running' },
   { id: 'continued-stale', event: 'continued', kind: 'observation', from: ['paused'], to: 'same', note: 'stale: recorded, no change' },
-  { id: 'terminated', event: 'terminated', kind: 'observation', from: LIVE, to: 'ended' },
-  { id: 'exited', event: 'exited', kind: 'observation', from: LIVE, to: 'ended' },
+  { id: 'terminated', event: 'terminated', kind: 'observation', from: LIVE, to: 'ended', guard: 'program-end', otherwise: 'failed' },
+  { id: 'exited', event: 'exited', kind: 'observation', from: LIVE, to: 'ended', guard: 'program-end', otherwise: 'failed' },
   { id: 'connection-closed', event: 'connection-closed', kind: 'observation', from: LIVE, to: 'ended', guard: 'clean-exit', otherwise: 'failed' },
   { id: 'adapter-exit', event: 'adapter-exit', kind: 'observation', from: LIVE, to: 'ended', guard: 'clean-exit', otherwise: 'failed' },
   { id: 'worker-exit', event: 'worker-exit', kind: 'observation', from: LIVE, to: 'ended', guard: 'clean-exit', otherwise: 'failed' },
-  { id: 'error', event: 'error', kind: 'observation', from: LIVE, to: 'failed' },
+  { id: 'error', event: 'error', kind: 'observation', from: LIVE, to: 'ended', guard: 'program-end', otherwise: 'failed' },
   { id: 'terminated-evidence', event: 'terminated', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
   { id: 'exited-evidence', event: 'exited', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
   { id: 'connection-closed-evidence', event: 'connection-closed', kind: 'observation', from: ['ended', 'failed'], to: 'same', note: 'evidence for the one ending' },
@@ -213,6 +212,9 @@ export interface GuardFacts {
   readonly stopOnEntry?: boolean;
   /** The resume request's token, for a refusal or a request with no answer. */
   readonly since?: ResumeToken | undefined;
+  readonly first?: EndingEvidence['first'];
+  readonly interrupted?: boolean;
+  readonly start?: EndingEvidence['context']['start'];
   /** The worker's exit, for the four-way rule. */
   readonly exit?: { readonly code: number | null; readonly signal?: string; readonly expected?: boolean };
 }
@@ -264,15 +266,12 @@ export const GUARDS: Readonly<Record<GuardName, (context: GuardContext) => boole
       c.lastShownStop !== c.since.fromStop;
   },
   'shown-stop-kept': (c) => (c.lastShownStop === undefined ? undefined : c.stop === c.lastShownStop),
-  // The four-way rule of the worker's exit: an expected exit ends the
-  // session; an unexpected one ends it only with code 0; a real process exit
-  // ends it with code 0, or null and no signal; anything else is a failure.
+  // The carrier may differ from the observation, e.g. a synthesized exit
+  // forwarded from the terminated slot, or a failure after a fast exit.
+  'program-end': (c) => c.first && endingPhase({ first: c.first, context: c }) === 'ended',
   'clean-exit': (c) => {
-    if (!c.exit) return undefined;
-    const { code, signal, expected } = c.exit;
-    if (expected === true) return true;
-    if (expected === false) return code === 0;
-    return code === 0 || (code === null && !signal);
+    const first = c.first ?? (c.exit && { kind: 'worker-exit' as const, ...c.exit });
+    return first && endingPhase({ first, context: c }) === 'ended';
   }
 };
 

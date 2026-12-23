@@ -42,6 +42,8 @@ function createInstanceId(): string {
 }
 
 export interface ChildSessionOptions {
+  /** Program target and launcher present a single view to the worker. */
+  onTerminalDecode?: (event: DebugProtocol.Event) => void;
   policy: AdapterPolicy;
   host: string;
   port: number;
@@ -200,8 +202,11 @@ export class ChildSessionManager extends EventEmitter {
     return this.childEventChain;
   }
 
+  private readonly onTerminalDecode?: ChildSessionOptions['onTerminalDecode'];
+
   constructor(options: ChildSessionOptions) {
     super();
+    this.onTerminalDecode = options.onTerminalDecode;
     this.policy = options.policy;
     this.dapBehavior = options.policy.getDapClientBehavior();
     this.host = options.host;
@@ -1015,7 +1020,10 @@ export class ChildSessionManager extends EventEmitter {
     });
 
     child.on('event', (evt: DebugProtocol.Event) => {
-      if (evt.event === 'terminated' || evt.event === 'exited') ended = true;
+      if (evt.event === 'terminated' || evt.event === 'exited') {
+        ended = true;
+        this.onTerminalDecode?.(evt);
+      }
       if (evt.event === 'stopped') {
         this.sawChildStop = true;
       }

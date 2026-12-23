@@ -245,7 +245,11 @@ export class ChildConnections extends EventEmitter {
    * request. On any failure the request is released instead and the
    * connection torn down.
    */
-  async adopt(childSessionId: string, args: ChildAdoptArgs): Promise<ChildAdoptResult> {
+  async adopt(
+    childSessionId: string,
+    args: ChildAdoptArgs,
+    onFailure?: (ending: import('./ending-latch.js').DecodeEvidence) => void
+  ): Promise<ChildAdoptResult> {
     const deps = this.options.adoption;
     const contract = deps?.policy.childAdoption;
     if (!deps || !contract) {
@@ -363,6 +367,8 @@ export class ChildConnections extends EventEmitter {
       logger.warn(`[ChildConnections] Adoption of child ${held.report.targetId} as session ${childSessionId} failed: ${message}`);
       // close() marks the connection before it cancels the handshake and
       // sends its own disconnect; that path is left as it was.
+      const ending = client?.ending?.wire().ending;
+      if (ending) onFailure?.(ending);
       const cancelledByClose = connection?.closed === true;
       if (connection) {
         connection.closed = true;
@@ -810,14 +816,14 @@ export class ChildConnections extends EventEmitter {
           return;
         }
         if (event === 'exited') connection.terminatedSeen = true;
-        inOrder(() => this.sendEvent(sessionId, event, body));
+        inOrder(() => this.sendEvent(sessionId, event, body, connection));
       });
     }
     client.on('terminated', (body: unknown) => {
       connection.terminatedSeen = true;
       const services = connection.services;
       if (!services?.bridge || connection.closed) {
-        inOrder(() => this.sendEvent(sessionId, 'terminated', body));
+        inOrder(() => this.sendEvent(sessionId, 'terminated', body, connection));
         return;
       }
       // The child's last logpoint lines come on its CDP socket, and were
@@ -827,7 +833,7 @@ export class ChildConnections extends EventEmitter {
       const settled = services.settle().catch(() => undefined);
       connection.ending = (connection.ending ?? Promise.resolve())
         .then(() => settled)
-        .then(held(() => this.sendEvent(sessionId, 'terminated', body)));
+        .then(held(() => this.sendEvent(sessionId, 'terminated', body, connection)));
     });
     client.on('transportLost', () => {
       if (!connection.closed && !connection.terminatedSeen) this.onConnectionClosed(connection);
@@ -836,6 +842,7 @@ export class ChildConnections extends EventEmitter {
       if (this.clients.get(sessionId) !== connection) return;
       const message: ErrorMessage = {
         type: 'error',
+        ...client.ending?.wire(),
         sessionId,
         message: error instanceof Error ? error.message : String(error)
       };
@@ -858,6 +865,7 @@ export class ChildConnections extends EventEmitter {
       type: 'status',
       status: 'dap_connection_closed',
       sessionId: connection.sessionId,
+      ...connection.client.ending?.wire(),
       expected: connection.terminatedSeen || connection.closed
     };
     this.options.messageSender.send(message);
@@ -878,9 +886,9 @@ export class ChildConnections extends EventEmitter {
     return this.clients.get(sessionId)?.stopSeq ?? 0;
   }
 
-  private sendEvent(sessionId: string, event: string, body: unknown): void {
+  private sendEvent(sessionId: string, event: string, body: unknown, connection = this.clients.get(sessionId)): void {
     const message: DapEventMessage = { type: 'dapEvent', sessionId, event, body };
-    const connection = this.clients.get(sessionId);
+    if (event === 'terminated' || event === 'exited') Object.assign(message, connection?.client.ending?.wire(event, body));
     if (event === 'stopped' && connection) message.stopSeq = ++connection.stopSeq;
     this.options.messageSender.send(message);
   }

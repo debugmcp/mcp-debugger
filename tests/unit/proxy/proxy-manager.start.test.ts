@@ -134,6 +134,12 @@ describe('ProxyManager.start', () => {
   scriptPath: './tests/fixtures/app.js',
   };
 
+  it('start clears outstanding handshake requests from the previous run', async () => {
+    Object.assign(proxyManager, { handshakeRequests: ['configurationDone'] });
+    await proxyManager.start(baseConfig);
+    expect(proxyManager).toHaveProperty('handshakeRequests', []);
+  });
+
   const completeStart = async (config: ProxyConfig = baseConfig): Promise<void> => {
     // Default mock in beforeEach handles init-received
     await proxyManager.start(config);

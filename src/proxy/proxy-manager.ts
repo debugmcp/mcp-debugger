@@ -173,6 +173,8 @@ interface RawExit {
 
 export interface IProxyManager extends EventEmitter {
   rawExit?: RawExit;
+  receiveEnding?: (evidence: import('./ending-latch.js').DecodeEvidence, interrupted: boolean) => void;
+  startStatus?: import('./ending-latch.js').StartStatus;
   /** Shared with this run's end record so a late exit can supply detail. */
   loss?: { note: string };
   start(config: ProxyConfig): Promise<void>;
@@ -387,6 +389,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   private proxyMessageCounter = 0;
   private exitEmitted = false;
   rawExit?: RawExit;
+  receiveEnding?: (evidence: import('./ending-latch.js').DecodeEvidence, interrupted: boolean) => void;
+  startStatus?: import('./ending-latch.js').StartStatus;
   loss?: { note: string };
   private workerLoss?: { note: string };
   private connectionLoss?: { sessionId: string; record: { note: string } };
@@ -398,6 +402,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
    * deadline fires, to say what actually stalled instead of blaming adapter
    * installation (issue #493).
    */
+  private readonly handshakeRequests: string[] = [];
   private initProgress: ProxyInitProgress = { transportConnected: false };
   /**
    * Listeners installed on the proxy process (and its stderr stream) by
@@ -446,6 +451,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // already discarded (issue #735).
     this.exitEmitted = false;
     this.rawExit = undefined;
+    this.handshakeRequests.length = 0;
+    this.startStatus = 'not-sent';
     this.loss = this.workerLoss = undefined;
     this.connectionLoss = undefined;
 
@@ -619,7 +626,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           reject(new Error(ErrorMessages.directConnectEndedDuringHandshake(direct, endedByDebugServer)));
           return;
         }
-        let errorMessage = `Proxy exited during initialization. Code: ${code}, Signal: ${signal}`;
+        // Interrupted exits are emitted as null for loss classification.
+        const workerCode = this.rawExit?.kind === 'worker-exit' ? this.rawExit.code : code;
+        let errorMessage = `Proxy exited during initialization. Code: ${workerCode}, Signal: ${signal}`;
         if (direct) {
           errorMessage += ` [direct connect to ${direct.host}:${direct.port}; no adapter process was started]`;
         }
@@ -1376,8 +1385,10 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     const proc = this.proxyProcess as unknown as RemovableEmitter;
 
     // Handle IPC messages
+    const generation = this.trackedProxyListeners;
+    const rootId = this.sessionId;
     track(proc, 'message', (rawMessage: unknown) => {
-      this.handleProxyMessage(rawMessage);
+      if (generation === this.trackedProxyListeners) this.handleProxyMessage(rawMessage, rootId);
     });
 
     track(proc, 'ipc-send-start', (data: { pid?: number; connectedBefore?: boolean; summary?: string; timestamp?: number }) => {
@@ -1575,7 +1586,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     );
   }
 
-  private handleProxyMessage(rawMessage: unknown): void {
+  private handleProxyMessage(rawMessage: unknown, rootId = this.sessionId): void {
     // stop() drops ordinary traffic. Exit evidence still belongs to the
     // original connection, even after its session listeners are gone.
     if (this.connectionLoss && isValidProxyMessage(rawMessage)) {
@@ -1588,6 +1599,12 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
     // Skip all message processing after stop() to prevent emitting events with no listeners
     if (this.isStopped) {
+      // cleanup clears sessionId before the terminating disconnect. Match
+      // against this generation's original address, without emitting events.
+      if (isValidProxyMessage(rawMessage) && rawMessage.sessionId === rootId &&
+          rawMessage.ending?.exit?.afterWrite) {
+        this.receiveEnding?.(rawMessage.ending, false);
+      }
       // One exception: the close/shutdown senders' pre-detach resume outcome
       // (issue #763) arrives after stop() set the flag — it changes no state
       // and emits nothing, so record it rather than lose the only trace of a
@@ -1655,6 +1672,13 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         this.logger.debug(`[ProxyManager] Dropping response for request ${requestId}: its deadline abandoned it`);
         return;
       }
+    }
+
+    // Preserve decode order before emitting anything, after checking the
+    // response address and deadline. A child never inherits the root latch.
+    if (message.ending) {
+      const view = message.sessionId === rootId ? this : this.childViews.get(message.sessionId);
+      view?.receiveEnding?.(message.ending, this.pendingDapRequests.size > 0);
     }
 
     // The adapter's stderr tail travels with the worker's terminal status or
@@ -2010,10 +2034,26 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         // Progress facts for the init-timeout diagnosis (issue #493).
         if (message.stage === 'transport_connected') {
           this.initProgress.transportConnected = true;
-        } else if (message.stage === 'request_pending') {
-          this.initProgress.pendingCommand = message.command;
-        } else if (message.stage === 'response_received' && this.initProgress.pendingCommand === message.command) {
-          this.initProgress.pendingCommand = undefined;
+        } else if (message.command) {
+          const { command } = message;
+          const start = command === 'launch' || command === 'attach';
+          if (message.stage === 'request_pending') {
+            if (start) {
+              // Submitting the start settles initialize even when rdbg
+              // acted on it without sending a response (#492).
+              const init = this.handshakeRequests.indexOf('initialize');
+              if (init !== -1) this.handshakeRequests.splice(init, 1);
+              this.startStatus = 'pending';
+            }
+            this.handshakeRequests.push(command);
+          } else if (message.stage === 'response_received') {
+            const index = this.handshakeRequests.indexOf(command);
+            if (index !== -1) {
+              this.handshakeRequests.splice(index, 1);
+              if (start) this.startStatus = 'succeeded';
+            }
+          }
+          this.initProgress.pendingCommand = this.handshakeRequests.at(-1);
         }
         this.logger.info(
           `[ProxyManager] DAP handshake stage: ${message.stage}${message.command ? ` (${message.command})` : ''}`
@@ -2083,10 +2123,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       return;
     }
     const ipcLoss = ipcCause !== undefined;
-    const interrupted = this.isInitialized && this.pendingDapRequests.size > 0 && code === 0;
+    const pending = this.handshakeRequests.length > 0 || (this.isInitialized && this.pendingDapRequests.size > 0);
+    const interrupted = pending && code === 0;
     this.rawExit = {
       kind: ipcLoss ? 'ipc-loss' : 'worker-exit', code, signal: signal || undefined,
-      interrupted: this.isInitialized && this.pendingDapRequests.size > 0
+      interrupted: pending
     };
     for (const child of this.childViews.values()) child.rawExit = this.rawExit;
     const loss = ipcLoss

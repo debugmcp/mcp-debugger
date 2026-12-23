@@ -36,6 +36,7 @@ import {
 } from './dap-proxy-interfaces.js';
 import type { IDapMirrorServer, MirrorEndpoint } from './dap-mirror-server.js';
 import { CallbackRequestTracker } from './dap-proxy-request-tracker.js';
+import { EndingLatch, type DecodeEvidence, type ExitSource } from './ending-latch.js';
 import { ChildConnections } from './child-connections.js';
 import { GenericAdapterManager, AdapterStdioSource, AdapterStdioLineInfo } from './dap-proxy-adapter-manager.js';
 import { dapTracePathFor, proxyLogPathFor } from './session-log-layout.js';
@@ -154,6 +155,7 @@ const TERMINATE_BEFORE_DISCONNECT_TIMEOUT_MS = 2000;
 const ADAPTER_STDERR_SETTLE_MS = 200;
 
 export class DapProxyWorker {
+  private ending = new EndingLatch();
   private logger: ILogger | null = null;
   private dapClient: IDapClient | null = null;
   private adapterProcess: ChildProcess | null = null;
@@ -728,6 +730,7 @@ export class DapProxyWorker {
         // Recorded synchronously: the terminated slot's synthesis wait may
         // resolve on this very event (issue #258)
         this.adapterExitCode = code;
+        this.ending.decide({ kind: 'adapter-exit', expected: this.isTerminationExpected(), code, signal: signal ?? undefined });
         // A connect loop still waiting for this process to listen ends now,
         // quoting the exit (issue #963).
         adapterExit.abort({
@@ -774,6 +777,8 @@ export class DapProxyWorker {
         ? await this.connectionManager!.connectWithRetry(spawnConfig.host, spawnConfig.port, connectOptions)
         : await this.connectionManager!.connectWithRetry(spawnConfig.host, spawnConfig.port);
 
+      // An adapter can die while connectWithRetry is resolving.
+      if (!this.ending.decided && this.dapClient.ending) this.ending = this.dapClient.ending;
       // Record the break-on-exception mode on the client so DAP child
       // sessions (js-debug) can apply the same filters (issue #220).
       this.dapClient.setExceptionBreakMode?.(payload.breakOnExceptions ?? 'none');
@@ -820,6 +825,14 @@ export class DapProxyWorker {
       // the SessionManager rather than this worker.
       const isAttachMode = launchConfigIsAttach(payload.launchConfig);
       this.isAttachMode = isAttachMode;
+      if (this.dapClient.ending) {
+        this.dapClient.ending.onHandshake = (stage, verb) => {
+          // The timeout diagnosis names the requested operation even when
+          // a launch uses attach on the socket (rdbg).
+          const command = verb === 'attach' && !isAttachMode ? 'launch' : verb;
+          this.sendStatusSafely('dap_handshake_stage', { stage, command });
+        };
+      }
       // The launcher's decision, stamped on the payload: an attach never
       // carries it, and a launch config reshaped by an adapter transform
       // cannot desync it (issue #746).
@@ -881,14 +894,8 @@ export class DapProxyWorker {
           // so the attach response must not be awaited before handleInitializedEvent.
           const attachPayload = payload.launchConfig || {};
           this.logger!.info(`[Worker] Attach-first mode — sending attach. Keys: ${Object.keys(attachPayload).join(', ')}`);
-          this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'attach' });
-          const attachRequest = this.connectionManager!.sendAttachRequest(
-            this.dapClient,
-            attachPayload
-          ).then((attachResult) => {
-            this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'attach' });
-            return attachResult;
-          });
+          const attachRequest = this.trackedHandshakeRequest('attach', () =>
+            this.connectionManager!.sendAttachRequest(this.dapClient!, attachPayload));
           // Surface early attach failures (connection refused, bad args) instead
           // of waiting out the initialized timeout. Promise.race subscribes to
           // every arm, so this rejection is consumed even when another arm wins.
@@ -1156,6 +1163,9 @@ export class DapProxyWorker {
   }
 
   private async trackedHandshakeRequest<T>(command: string, run: () => Promise<T>): Promise<T> {
+    // Clients without socket instrumentation retain the manager-level
+    // progress reports. Instrumented clients report once at the socket.
+    if (this.dapClient?.ending) return run();
     this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command });
     const result = await run();
     this.sendStatus('dap_handshake_stage', { stage: 'response_received', command });
@@ -1167,7 +1177,8 @@ export class DapProxyWorker {
     initBehavior: ReturnType<AdapterPolicy['getInitializationBehavior']>,
     isAttachMode: boolean
   ): Promise<DebugProtocol.Capabilities | undefined> {
-    this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'initialize' });
+    const instrumented = !!this.dapClient?.ending;
+    if (!instrumented) this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'initialize' });
     // Promise.resolve: initializeSession stubs may return bare undefined
     // (documented-legal for degenerate adapters).
     const initPromise = Promise.resolve(this.connectionManager!.initializeSession(
@@ -1176,7 +1187,7 @@ export class DapProxyWorker {
       this.adapterPolicy.getDapAdapterConfiguration().type
     )).then((caps) => {
       this.initializeAnswered = true;
-      this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'initialize' });
+      if (!instrumented) this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'initialize' });
       return caps;
     });
 
@@ -1387,6 +1398,7 @@ export class DapProxyWorker {
         this.afterPendingStops(() => this.sendDapEvent('breakpoint', enriched));
       },
       onExited: (body) => {
+        this.ending.event('exited', body);
         this.dropHeldEntryStop('the program exited');
         this.logger!.info(`[Worker] DAP event: exited exitCode=${body.exitCode}`);
         // A real exited event stays authoritative - suppress synthesis (issue #247).
@@ -1400,6 +1412,7 @@ export class DapProxyWorker {
         });
       },
       onTerminated: (body) => {
+        this.ending.decide({ kind: 'terminated' });
         this.noteTerminatedDuringDetach();
         this.dropHeldEntryStop('the session terminated');
         this.logger!.info(`[Worker] DAP event: terminated body=${JSON.stringify(body)}`);
@@ -2128,12 +2141,13 @@ export class DapProxyWorker {
       }
       case CHILD_ADOPT_COMMAND: {
         const args = (payload.dapArgs ?? {}) as ChildAdoptArgs;
+        let ending: DecodeEvidence | undefined;
         try {
-          const result = await this.childConnections.adopt(payload.sessionId, args);
+          const result = await this.childConnections.adopt(payload.sessionId, args, evidence => { ending = evidence; });
           this.sendDapResponse(payload.requestId, true, { body: result }, undefined, payload.sessionId);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          this.sendDapResponse(payload.requestId, false, undefined, message, payload.sessionId);
+          this.sendDapResponse(payload.requestId, false, undefined, message, payload.sessionId, undefined, ending);
         }
         return;
       }
@@ -3224,6 +3238,7 @@ export class DapProxyWorker {
       type: 'status',
       status,
       sessionId: sessionId || 'unknown',
+      ...(['adapter_exited', 'dap_connection_closed', 'terminated'].includes(status) && this.ending.wire()),
       ...extra
     };
     this.dependencies.messageSender.send(message);
@@ -3241,7 +3256,8 @@ export class DapProxyWorker {
     response?: unknown,
     error?: string,
     sessionId: string | null = this.currentSessionId,
-    failureKind?: WorkerFailureKind
+    failureKind?: WorkerFailureKind,
+    ending?: DecodeEvidence
   ): void {
     const write = this.writes.get(requestId);
     const writtenAfter = write?.seq;
@@ -3253,6 +3269,7 @@ export class DapProxyWorker {
     }
     this.writes.delete(requestId);
     const message: DapResponseMessage = {
+      ...(ending && { ending }),
       ...(writtenAfter !== undefined && { writtenAfter }),
       ...(failureKind && { failureKind }),
       type: 'dapResponse',
@@ -3296,7 +3313,7 @@ export class DapProxyWorker {
       const raw = (await this.dependencies.fileSystem.readFile(exitFile, 'utf8')).trim();
       const exitCode = Number.parseInt(raw, 10);
       if (Number.isFinite(exitCode)) {
-        this.emitSynthesizedExited(exitCode, `[Worker] Synthesizing 'exited' from recorded debuggee exit code ${exitCode}`);
+        this.emitSynthesizedExited(exitCode, 'exit-file', `[Worker] Synthesizing 'exited' from recorded debuggee exit code ${exitCode}`);
       } else {
         this.logger?.warn?.(`[Worker] Unparseable exit code file content: '${raw}'`);
       }
@@ -3358,7 +3375,7 @@ export class DapProxyWorker {
 
     const exitCode = this.adapterExitCode;
     if (typeof exitCode === 'number') {
-      this.emitSynthesizedExited(exitCode, `[Worker] Synthesizing 'exited' from adapter process exit code ${exitCode} (issue #258)`);
+      this.emitSynthesizedExited(exitCode, 'adapter-process-status', `[Worker] Synthesizing 'exited' from adapter process exit code ${exitCode} (issue #258)`);
     } else {
       this.logger?.info?.('[Worker] Adapter exit code unavailable (signal kill or still running); exitCode stays unknown');
     }
@@ -3369,10 +3386,10 @@ export class DapProxyWorker {
    * exitedEventSeen so no later synthesis path (js shim #247, adapter process
    * status #258, console line #753) emits a second one, then forward.
    */
-  private emitSynthesizedExited(exitCode: number, why: string): void {
+  private emitSynthesizedExited(exitCode: number, source: ExitSource, why: string): void {
     this.exitedEventSeen = true;
     this.logger?.info?.(why);
-    this.sendDapEvent('exited', { exitCode });
+    this.sendDapEvent('exited', { exitCode }, this.currentSessionId, undefined, source);
   }
 
   /**
@@ -3447,7 +3464,7 @@ export class DapProxyWorker {
 
     const exitCode = this.observedDebuggeeExitCode;
     if (typeof exitCode === 'number') {
-      this.emitSynthesizedExited(exitCode, `[Worker] Synthesizing 'exited' from adapter-reported exit status ${exitCode} (issue #753)`);
+      this.emitSynthesizedExited(exitCode, 'console-line', `[Worker] Synthesizing 'exited' from adapter-reported exit status ${exitCode} (issue #753)`);
     } else {
       this.logger?.info?.('[Worker] Adapter reported no exit status; exitCode stays unknown');
     }
@@ -3705,9 +3722,10 @@ export class DapProxyWorker {
     };
   }
 
-  private sendDapEvent(event: string, body: unknown, sessionId: string | null = this.currentSessionId, stopSeq?: number): void {
+  private sendDapEvent(event: string, body: unknown, sessionId: string | null = this.currentSessionId, stopSeq?: number, source?: ExitSource): void {
     const message: DapEventMessage = {
       type: 'dapEvent',
+      ...((event === 'terminated' || event === 'exited') && this.ending.wire(event, body, source)),
       ...(stopSeq !== undefined && { stopSeq }),
       event,
       body,
@@ -3719,6 +3737,7 @@ export class DapProxyWorker {
   private sendError(message: string, sessionId: string | null = this.currentSessionId): void {
     const errorMessage: ErrorMessage = {
       type: 'error',
+      ...this.ending.wire(),
       message,
       sessionId: sessionId || 'unknown',
       ...this.adapterStderrTailExtra()
