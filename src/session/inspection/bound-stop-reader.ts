@@ -2,6 +2,7 @@ import { SessionState } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { DapRequestOptions, IProxyManager } from '../../proxy/proxy-manager.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
+import { isDapRequestTimeout } from '../dap-request-helpers.js';
 import { stopOrder } from '../../proxy/stop-order.js';
 import { selectSettledInTree } from '../execution/tree-settle.js';
 import type { OperationsContext } from '../operations-context.js';
@@ -22,8 +23,17 @@ const binding: unique symbol = Symbol('bound stop');
 export type StopReadOptions = DapRequestOptions & {
   probe?: true;
   /** A required poll may end with its window after an accepted empty stack. */
-  endedByWindow?: (error: unknown) => boolean;
+  windowPoll?: true;
 };
+
+// The readiness poll gets the window's remaining budget. Its worker timer
+// can fire before the parent's monotonic clock reads expired. Either timeout
+// ends the window. An adapter refusal is still a failure, even if its text
+// says "timed out".
+export function endedByTheWindow(error: unknown): boolean {
+  return !(error instanceof DapResponseError) && isDapRequestTimeout(error);
+}
+
 export type StopReadPort = Pick<IProxyManager, 'setCurrentThreadId'> & {
   readonly [binding]: true;
   sendDapRequest<T extends DebugProtocol.Response>(command: StopRead, args?: unknown, options?: StopReadOptions): Promise<T>;
@@ -111,7 +121,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
       skip();
       throw new Error('Stop changed before read');
     }
-    const { probe, endedByWindow, ...forwarded } = options ?? {};
+    const { probe, windowPoll, ...forwarded } = options ?? {};
     pending++;
     try {
       // Per request, even for overlapping reads. A response can precede a
@@ -145,7 +155,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
       // An optional scope that returned no data can be omitted, and so can a
       // probe the caller does without. Any movement still invalidates the
       // entire arrival, including its base.
-      const tolerated = probe === true || endedByWindow?.(error) ||
+      const tolerated = probe === true || (windowPoll && command === 'stackTrace' && endedByTheWindow(error)) ||
         (purpose === 'optionalLocals' && (command === 'scopes' || command === 'variables'));
       if (!tolerated || !current()) skip();
       throw error;

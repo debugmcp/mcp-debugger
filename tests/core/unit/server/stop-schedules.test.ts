@@ -3040,9 +3040,11 @@ it.each(['mock', 'Python', 'netcoredbg'])('plain scripted attach counts for %s',
   ]);
 });
 
+const pausedStackReadyTimeoutMs = 250, pausedStackReadyIntervalMs = 25;
+
 it.each([
-  ['server', 'reply first'], ['server', 'timeout first'],
-  ['user', 'reply first'], ['user', 'timeout first']
+  ['server', 'reply first'], ['server', 'timeout first'], ['server', 'early timeout'],
+  ['user', 'reply first'], ['user', 'timeout first'], ['user', 'early timeout']
 ])('empty %s pause with two loaded modules stays paused (%s)', async (owner, order) => {
   await s.open();
   s.dap.initial = '';
@@ -3051,7 +3053,6 @@ it.each([
     getAttachBehavior: () => ({ pauseAfterAttach: owner === 'server' })
   });
   vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
-  const pausedStackReadyTimeoutMs = 250, pausedStackReadyIntervalMs = 25;
   Object.assign(s.manager, { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs });
   const configured = s.dap.hold('configurationDone');
   const pause = s.dap.hold('pause');
@@ -3070,9 +3071,30 @@ it.each([
   const initial = await first;
   expect(s.events).toEqual(['pause/1']);
   expect(s.manager.getSession(s.id)?.state).toBe('paused');
+  await emptyStackPoll(initial, order);
+  const result = await answer;
+  expect(JSON.parse(result).state).toBe('paused');
+  expect(result).toContain('no stack frames within 250ms');
+  expect(s.dap.requests.filter(r => r.command === 'continue')).toHaveLength(0);
+  expect(s.dap.requests.filter(r => r.command === 'pause')).toHaveLength(1);
+});
 
-  // Start the readiness clock only after the stop. Both orders have the
-  // same accepted empty stack before the first poll goes on the wire.
+it('implicit get_stack_trace retains the pause when the poll timeout arrives early', async () => {
+  await s.open();
+  await s.launch();
+  await s.stop('pause');
+  Object.assign(s.manager, { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs });
+  const first = s.dap.hold('stackTrace');
+  const answer = s.call('get_stack_trace');
+  await emptyStackPoll(await first, 'early timeout');
+  expect(JSON.parse(await answer)).toMatchObject({
+    stackFrames: [], note: expect.stringContaining('no stack frames within 250ms'),
+    stopReason: 'pause', lastStop: { reason: 'pause', threadId: 1 }
+  });
+});
+
+async function emptyStackPoll(initial: typeof s.dap.requests[number], order: string) {
+  // Every order starts with an accepted empty stack before the first poll.
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
   const replyEmpty = async (request: typeof initial) => {
     const decoded = s.decoded('stackTrace');
@@ -3091,15 +3113,14 @@ it.each([
     await replyEmpty(request);
     await replyEmpty(await sibling);
     await vi.advanceTimersByTimeAsync(pausedStackReadyIntervalMs);
+  } else if (order === 'early timeout') {
+    // Let the socket timeout reach the parent with its clock still at 249 ms.
+    await vi.advanceTimersByTimeAsync(pausedStackReadyTimeoutMs - pausedStackReadyIntervalMs - 1);
+    s.expire!();
   } else {
     await vi.advanceTimersByTimeAsync(pausedStackReadyTimeoutMs - pausedStackReadyIntervalMs);
   }
-  const result = await answer;
-  expect(JSON.parse(result).state).toBe('paused');
-  expect(result).toContain('no stack frames within 250ms');
-  expect(s.dap.requests.filter(r => r.command === 'continue')).toHaveLength(0);
-  expect(s.dap.requests.filter(r => r.command === 'pause')).toHaveLength(1);
-});
+}
 
 it.each(['wait_for_stop', 'step_over', 'continue_execution', 'pause_execution',
   'start_debugging', 'attach_to_process', 'locals', 'continued', 'child'])

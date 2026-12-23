@@ -279,6 +279,19 @@ describe('bound stop reads', () => {
     expect(reader.finalize('inspection')).toBe(false);
   });
 
+  it.each([false, true])('keeps a window poll timeout local and tolerates it only while current (moved=%s)', async moved => {
+    const { reader, reply, view, order } = setup();
+    const stack = reader.sendDapRequest('stackTrace');
+    reply(0, true, { stackFrames: [] });
+    await stack;
+    const send = vi.spyOn(view, 'sendDapRequest').mockRejectedValueOnce(new Error('stackTrace timed out'));
+    const poll = reader.sendDapRequest('stackTrace', {}, { windowPoll: true });
+    if (moved) order.observe('continued', { threadId: 1, allThreadsContinued: true });
+    await expect(poll).rejects.toThrow('timed out');
+    expect.soft(send.mock.calls[0][2]).not.toHaveProperty('windowPoll');
+    expect(reader.finalize('inspection')).toBe(!moved);
+  });
+
   it('never forwards the probe flag to the proxy', async () => {
     const { reader, reply, view } = setup();
     const send = vi.spyOn(view, 'sendDapRequest');

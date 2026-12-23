@@ -19,10 +19,9 @@ import {
 } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import path from 'path';
-import { bindInspection, type BoundStopReader, type StopReadPort } from './bound-stop-reader.js';
+import { bindInspection, endedByTheWindow, type BoundStopReader, type StopReadPort } from './bound-stop-reader.js';
 import type { ManagedSession } from '../session-store.js';
 import { debuggerOffWhy } from '../debugger-off.js';
-import { isDapRequestTimeout } from '../dap-request-helpers.js';
 import { DapRequestFailure, DapResponseError } from '../../proxy/dap-response-error.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import {
@@ -56,21 +55,6 @@ export function frameSummary(frame: StackFrame): FrameSummary {
 function framesOf(rawFrames: DebugProtocol.StackFrame[], policy: Pick<AdapterPolicy, 'normalizeStackFrames'>): StackFrame[] {
   const frames = rawFrames.map(toStackFrame);
   return policy.normalizeStackFrames ? policy.normalizeStackFrames(frames) : frames;
-}
-
-/**
- * Whether a read in the readiness window failed because the window ended:
- * the window's Deadline refused or abandoned it (by class), or the worker's
- * own timeout fired, which it was given the window's remaining time for and
- * which arrives once the window has passed. That timeout crosses the IPC
- * boundary with no DAP response, so its wording is all that names it; an
- * adapter's refusal comes as a DapResponseError and is never the window's.
- */
-function endedByTheWindow(error: unknown, readiness: Deadline): boolean {
-  if (error instanceof DapResponseError) {
-    return false;
-  }
-  return readiness.expired && isDapRequestTimeout(error);
 }
 
 /**
@@ -454,7 +438,7 @@ export class FrameAnchorResolver {
     sessionId: string,
     proxyManager: StopReadPort,
     threadId: number,
-    opts?: { timeoutMs?: number; within?: Deadline; probe?: true }
+    opts?: { timeoutMs?: number; within?: Deadline; probe?: true; windowPoll?: true }
   ): Promise<DebugProtocol.StackFrame[]> {
     this.ctx.logger.info(`[FrameAnchor ${sessionId}] Sending DAP stackTrace for thread ${threadId}.`);
     const within = opts?.within;
@@ -470,7 +454,7 @@ export class FrameAnchorResolver {
         { threadId },
         {
           timeoutMs: Math.min(opts?.timeoutMs ?? remainingMs, remainingMs), deadline: within, ...probe,
-          endedByWindow: error => endedByTheWindow(error, within)
+          ...(opts?.windowPoll && { windowPoll: true })
         }
       ))
       : typeof opts?.timeoutMs === 'number' || opts?.probe
@@ -556,12 +540,11 @@ export class FrameAnchorResolver {
         }
         let frames: DebugProtocol.StackFrame[];
         try {
-          frames = await this.requestRawStackFrames(sessionId, proxyManager, threadId, { within: readiness });
+          frames = await this.requestRawStackFrames(sessionId, proxyManager, threadId, { within: readiness, windowPoll: true });
         } catch (error) {
-          // A read the window cut off is the window's answer, not a failure;
-          // any other failure (the adapter's refusal, the proxy exiting, a
-          // shutdown) is the answer, as it always was.
-          if (endedByTheWindow(error, readiness)) {
+          // The poll's own timeout ends the window even if the parent's
+          // clock still shows time left. Other failures propagate.
+          if (endedByTheWindow(error)) {
             break;
           }
           throw error;
