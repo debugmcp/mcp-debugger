@@ -221,10 +221,15 @@ describe('ProxyManager while the worker exit is held for the IPC drain (issue #7
     expect(proxyManager.loss?.note).toMatch(/IPC disconnected.*SIGKILL/);
   });
 
-  it.each(['accepted', 'rejected', 'threw'])('records worker kill %s after IPC disconnect', async outcome => {
+  it.each(['accepted', 'rejected', 'threw', 'already exited'])('records worker kill %s after IPC disconnect', async outcome => {
     const record = new EndingEvidence();
     proxyManager.endingRecord = record;
     child.kill.mockImplementation(() => {
+      if (outcome === 'already exited') {
+        Object.assign(child, { exitCode: 0 });
+        child.emit('exit', 0, null);
+        return false;
+      }
       if (outcome === 'threw') throw Error('kill failed');
       return outcome === 'accepted';
     });
@@ -238,7 +243,8 @@ describe('ProxyManager while the worker exit is held for the IPC drain (issue #7
       await vi.advanceTimersByTimeAsync(25_000);
       await stopping;
       expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-      expect(record.acts.at(-1)).toMatchObject({ kind: 'kill', outcome: outcome === 'threw' ? 'rejected' : outcome });
+      if (outcome === 'already exited') expect(record.acts.some(a => a.kind === 'kill')).toBe(false);
+      else expect(record.acts.at(-1)).toMatchObject({ kind: 'kill', outcome: outcome === 'threw' ? 'rejected' : outcome });
     } finally {
       vi.useRealTimers();
     }

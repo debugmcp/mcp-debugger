@@ -2,7 +2,7 @@
  * Core session management functionality including lifecycle, state management,
  * and event handling.
  */
-import { adapterExitNote, diagnosticNote, endingFor, type EndingFields } from './endings/composer.js';
+import { idleLogOutcome, childReleaseNote, adapterExitNote, diagnosticNote, endingFor, type EndingFields } from './endings/composer.js';
 import { bindStop, observeStep } from './inspection/bound-stop-reader.js';
 import { resumeScope, stopOrder } from '../proxy/stop-order.js';
 import { EventEmitter } from 'events';
@@ -133,7 +133,7 @@ export interface DebugResultData extends ProxyFailureDiagnostics {
   exitCode?: number;
   processEnded?: true;
   released?: true;
-  closedBy?: 'worker' | 'adapter';
+  connectionClosedBy?: 'server' | 'adapter';
   unhitBreakpoints?: UnhitBreakpointSummary[];
   /** Last non-empty output lines captured on this session for a non-zero exit (issues #1254, #1136). */
   outputTail?: string[];
@@ -891,12 +891,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       });
     }
     const others = report.closedSessionIds.length - 1;
-    const did = {
-      ended: 'its program was ended',
-      released: 'the adapter acknowledged the detach',
-      closed: 'it had no running program',
-      unconfirmed: 'the debug adapter did not confirm that it released its target'
-    }[outcomeOf(root.id)];
+    const did = idleLogOutcome(outcomeOf(root.id));
     this.logger.info(
       `Idle debug session ${root.id} closed: ${did}` +
       (others > 0 ? ` (with ${others} child session${others === 1 ? '' : 's'})` : '')
@@ -1363,7 +1358,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const result = await this.closeSingleSessionReporting(sessionId, { releaseChild: childEnd === 'release' });
       const { closed } = result;
       const failedKill = record?.acts.find(a => a.kind === 'kill' && a.outcome !== 'accepted');
-      const stopFailed = result.stopFailed ?? (failedKill ? `worker kill ${failedKill.outcome}` : undefined);
+      const stopFailed = result.stopFailed ?? (failedKill ? 'the server could not stop the debugger helper process' : undefined);
       // A child's fate is its adapter's close semantics only when its stop
       // succeeded (issue #1325): a stop that failed may have forwarded
       // nothing, and the answer carries that failure alone.
@@ -1435,10 +1430,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           descendant.proxyManager = undefined;
         }
       }
-      descendant.programEndExplanation = {
-        note: 'The server requested release with the parent session.',
-        data: { released: true }
-      };
+      descendant.programEndExplanation = childReleaseNote();
       this._updateSessionState(descendant, SessionState.STOPPED, { site: 'releaseDescendants', event: 'release' });
       this.sessionStore.update(descendant.id, { sessionLifecycle: SessionLifecycleState.TERMINATED });
       this.stateShadow.lifecycle(descendant, SessionLifecycleState.TERMINATED, 'releaseDescendants');

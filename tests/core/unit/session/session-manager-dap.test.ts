@@ -2255,7 +2255,7 @@ describe('SessionManager - DAP Operations', () => {
           expect(result.state).toBe(SessionState.STOPPED);
           expect(result.data?.message).toBe('Stepped over; the session ended before the stack could be read');
           expect(result.data?.location).toBeUndefined();
-          if (event === 'exited') expect(result.data?.exitCode).toBe(7);
+          if (event === 'exited') expect(result.data).toMatchObject({ processEnded: true, exitCode: 7 });
           else expect(result.data?.exitCode).toBeUndefined();
           release!({ success: true, body: { stackFrames: [] } });
           await vi.runAllTimersAsync();
@@ -3022,7 +3022,7 @@ describe('SessionManager - DAP Operations', () => {
         const result = await pending;
         expect(result.success).toBe(true);
         expect(result.state).toBe(SessionState.STOPPED);
-        expect(result.data?.exitCode).toBe(7);
+        expect(result.data).toMatchObject({ processEnded: true, exitCode: 7 });
         expect(result.data?.outputTail).toEqual(['died during stack read']);
         expect(result.data?.message).toBe(
           'Stepped over; the session ended before the stack could be read. See outputTail (get_output has the full output).'

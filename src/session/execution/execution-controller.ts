@@ -28,7 +28,7 @@
  *    One deliberate asymmetry, and the reason rule 2 exists: pause's ended
  *    handler stands down for the stop path, because its wording ('Session
  *    ended before pause took effect') contradicts a stop that was observed.
- *    executeStep's do not — when no stop was seen, `stepSessionEnded` says the
+ *    executeStep's do not — when no stop was seen, `stepEnding` says the
  *    step did not pause and reports how the program ended (`exitCode` included,
  *    issue #1177); when a stop was seen and the session ended during the stack
  *    read, `endedDuringReadMessage` says so. Both ends obey rule 2; they
@@ -40,7 +40,7 @@
  *    because there is no longer a stack to have read. Rule 1 without rule 2 is
  *    how "Paused" came to be returned alongside `state: 'stopped'`.
  */
-import { adapterExitNote, endingFor } from '../endings/composer.js';
+import { stepEnding, stepReadEnded, endingFor } from '../endings/composer.js';
 import { stopOrder } from '../../proxy/stop-order.js';
 import { getErrorMessage } from '../../errors/debug-errors.js';
 import {
@@ -453,8 +453,7 @@ export class ExecutionController {
 
     // Rule 2's wording for this step flavour: the step landed, but the stack
     // read that would say where outlived the session.
-    const endedDuringReadMessage =
-      `${options.successMessage.replace(/\.$/, '')}; the session ended before the stack could be read`;
+    const endedDuringReadMessage = stepReadEnded(options.successMessage);
 
     // The stop recorded before this step was sent; a different object in
     // onStopped is THIS step's stop, whose reason says whether the step ended
@@ -534,21 +533,11 @@ export class ExecutionController {
         });
       };
 
-      const endedFields = (): Pick<StepResultData, 'exitCode' | 'outputTail'> => {
-        const outputTail = exitOutputTail(session);
-        return {
-          ...(typeof session.exitCode === 'number' ? { exitCode: session.exitCode } : {}),
-          ...(outputTail ? { outputTail } : {})
-        };
-      };
-
       const settleEnded = (overrideMessage?: string) => {
-        const extra = endedFields();
-        const message = stopSeen
-          ? endedDuringReadMessage
-          : overrideMessage ?? ErrorMessages.stepSessionEnded(session.exitCode);
-        const note = adapterExitNote(session.ending);
-        success(withOutputTailClause(note ? `${message} ${note}` : message, extra.outputTail), undefined, extra);
+        const { message, ...fields } = stepEnding(session.ending, session.exitCode, session.run?.attachMode,
+          stopSeen ? endedDuringReadMessage : overrideMessage);
+        const outputTail = exitOutputTail(session);
+        success(withOutputTailClause(message, outputTail), undefined, { ...fields, ...(outputTail ? { outputTail } : {}) });
       };
 
       /** Rule 2: has the session reached a terminal state by settle time? */
@@ -597,8 +586,7 @@ export class ExecutionController {
         // settled with its own wording; this covers the endings that did not
         // (handlers torn down by the core, an exit mapped straight to ERROR).
         if (sessionEnded()) {
-          const extra = endedFields();
-          success(withOutputTailClause(endedDuringReadMessage, extra.outputTail), undefined, extra);
+          settleEnded(endedDuringReadMessage);
           return;
         }
         if (!reader?.ready()) return success(reader && !reader.current() ? changedMessage(session.state) : unreadStop);

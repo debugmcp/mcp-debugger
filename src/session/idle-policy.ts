@@ -1,3 +1,4 @@
+import { outcomeSentence } from './endings/composer.js';
 /**
  * The per-debug-session idle policy's knobs (issue #1025, step 2).
  *
@@ -85,25 +86,6 @@ export interface IdleExpiryRecord {
    * closed.
    */
   readonly stopFailed?: string;
-}
-
-const UNCONFIRMED_RELEASE =
-  'The debug adapter did not confirm that it released the process it was attached to, so whether that process is still running is not known';
-
-const OUTCOME_SENTENCE: Record<IdleExpiryRecord['outcome'], string> = {
-  ended: 'Debugging ended.',
-  released: 'The adapter acknowledged the detach.',
-  closed: 'It had no running program by then.',
-  unconfirmed: `${UNCONFIRMED_RELEASE}; the connection to the adapter was closed, and if the adapter belonged to the target (it was listening before the session attached), the target's debug port may have closed with it.`
-};
-
-/** The outcome sentence, said of what the close observed (issue #1325). */
-function outcomeSentence(record: IdleExpiryRecord): string {
-  if (record.outcome === 'unconfirmed' && record.stopFailed !== undefined) {
-    return `${UNCONFIRMED_RELEASE}; stopping the debugger then failed (${record.stopFailed}), so whether the connection ` +
-      'to the adapter was closed, and with it a debug port that belonged to the target, is not known either.';
-  }
-  return OUTCOME_SENTENCE[record.outcome];
 }
 
 /** How many expiry records the core keeps; the oldest go first. */

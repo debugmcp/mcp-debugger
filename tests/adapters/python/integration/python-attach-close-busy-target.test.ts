@@ -421,7 +421,7 @@ describe('ending a session on a busy attached Python target (issue #1325) @requi
     // The detach sent the one release; the close joined it and sent nothing.
     expect(detached, JSON.stringify(detached)).toMatchObject({ success: true, state: 'stopped', released: true, message: DETACH_RELEASED });
     expect(detached.warning).toBeUndefined();
-    expect(closed, JSON.stringify(closed)).toMatchObject({ success: true, message: `Closed debug session: ${sessionId}`, released: true });
+    expect(closed, JSON.stringify(closed)).toMatchObject({ success: true, message: `Closed debug session: ${sessionId}. ${detached.message}`, released: true });
     expect(closed.warning).toBeUndefined();
     expect((await held.ended()).why, busy.output()).toBe('byte');
 

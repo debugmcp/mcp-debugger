@@ -1,3 +1,4 @@
+import { endingMessages } from '../../../../src/session/endings/composer.js';
 /**
  * SessionManager and the session tree (issue #1081): a child the worker
  * reports becomes a session of its own, linked by parentSessionId, adopted
@@ -964,7 +965,7 @@ describe('SessionManager child sessions (issue #1081)', () => {
       const detached = await sessionManager.detachFromProcess(rootId);
 
       expect(detached.success).toBe(true);
-      expect(detached.data).toEqual({ message: ErrorMessages.detachReleased(), released: true });
+      expect(detached.data).toEqual({ message: endingMessages.detachReleased(), released: true });
     });
 
     it('closing a released child preserves the release outcome and does not claim process termination', async () => {

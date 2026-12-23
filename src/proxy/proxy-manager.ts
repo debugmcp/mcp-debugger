@@ -754,7 +754,10 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         if (!hasExited()) {
           try {
             const accepted = process.kill('SIGKILL');
-            ending?.recordAct({ kind: 'kill', outcome: accepted ? 'accepted' : 'rejected' });
+            // A false return can race a normal exit between the check and the signal.
+            if (accepted || !hasExited()) {
+              ending?.recordAct({ kind: 'kill', outcome: accepted ? 'accepted' : 'rejected' });
+            }
           } catch (error) {
             ending?.recordAct({ kind: 'kill', outcome: 'threw', message: String(error) });
           }

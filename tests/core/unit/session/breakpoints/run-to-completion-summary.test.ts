@@ -18,6 +18,7 @@ type BuilderSession = {
   exitCode?: number;
   lastStop?: { reason: string };
   descendantStops?: number;
+  ending?: EndingEvidence;
   adapterCapabilities?: { supportsLogPoints?: boolean };
   programEndExplanation?: { note?: string; data?: Record<string, unknown> };
   outputBuffer?: OutputRingBuffer;
@@ -48,13 +49,24 @@ describe('buildRunToCompletionSummary for a session whose child sessions stopped
   it('does not say the program hit nothing, and lists no breakpoint as unhit', () => {
     const result = build({ exitCode: 0, breakpoints: childBreakpoint(), descendantStops: 2 });
 
-    expect(result.summary).toBe('The program exited with code 0. Its child sessions stopped 2 times during this run.');
+    expect(result.summary).toBe('The program ran to completion (exit code 0). Its child sessions stopped 2 times during this run.');
+    expect(result.data).toEqual({ processEnded: true, exitCode: 0 });
+  });
+
+  it('keeps the JavaScript tree summary when the exit file reports zero during cleanup', () => {
+    const ending = new EndingEvidence();
+    ending.observe({ kind: 'terminated' });
+    ending.recordAct({ kind: 'terminate-disconnect', written: true, beforeWrite: 'terminated', outcome: 'answered' });
+    ending.observe({ kind: 'exited', code: 0, source: 'exit-file', afterWrite: true });
+    const result = build({ ending, exitCode: 0, breakpoints: childBreakpoint(), descendantStops: 3 });
+
+    expect(result.summary).toBe('The program ran to completion (exit code 0). Its child sessions stopped 3 times during this run.');
     expect(result.data).toEqual({ processEnded: true, exitCode: 0 });
   });
 
   it('counts one stop as one', () => {
     expect(build({ exitCode: 0, breakpoints: childBreakpoint(), descendantStops: 1 }).summary)
-      .toBe('The program exited with code 0. Its child sessions stopped 1 time during this run.');
+      .toBe('The program ran to completion (exit code 0). Its child sessions stopped 1 time during this run.');
   });
 
   it('covers a breakpoint the root never bound as well: it is not reported as never bound and never hit', () => {
@@ -71,12 +83,12 @@ describe('buildRunToCompletionSummary for a session whose child sessions stopped
   it("keeps the session's own unreported stop first: that is the more specific fact", () => {
     const result = build({ exitCode: 0, breakpoints: childBreakpoint(), lastStop: { reason: 'breakpoint' }, descendantStops: 2 });
 
-    expect(result.summary).toBe('The program exited with code 0 after a stop the launch could not report (last stop: breakpoint).');
+    expect(result.summary).toBe('The program ran to completion (exit code 0) after a stop the launch could not report (last stop: breakpoint).');
   });
 
   it('a tree that never stopped is summarized as before', () => {
     expect(build({ exitCode: 0, breakpoints: childBreakpoint() }).summary)
-      .toBe('The program exited with code 0 without hitting any breakpoint. Verified but never hit: child.py:12.');
+      .toBe('The program ran to completion (exit code 0) without hitting any breakpoint. Verified but never hit: child.py:12.');
   });
 
   it("still joins the adapter's reading of the end", () => {
@@ -88,7 +100,7 @@ describe('buildRunToCompletionSummary for a session whose child sessions stopped
     });
 
     expect(result.summary).toBe(
-      'The program exited with code 0. Its child sessions stopped 1 time during this run. The device went away.'
+      'The program ran to completion (exit code 0). Its child sessions stopped 1 time during this run. The device went away.'
     );
   });
 });
@@ -97,7 +109,7 @@ describe('buildRunToCompletionSummary', () => {
   it('names a non-zero exit as an exit, a zero as a completed run, and a missing code as unreported', () => {
     const none = new Map<string, LineBp>();
     expect(build({ exitCode: 3, breakpoints: none }).summary).toBe('The program exited with code 3.');
-    expect(build({ exitCode: 0, breakpoints: none }).summary).toBe('The program exited with code 0.');
+    expect(build({ exitCode: 0, breakpoints: none }).summary).toBe('The program ran to completion (exit code 0).');
     expect(build({ breakpoints: none }).summary).toBe('The program ended without reporting an exit code.');
     expect(build({ exitCode: 0, breakpoints: none }).data).toEqual({ processEnded: true, exitCode: 0, unhitBreakpoints: [] });
     expect('exitCode' in build({ breakpoints: none }).data).toBe(false);
@@ -120,7 +132,7 @@ describe('buildRunToCompletionSummary', () => {
       { file: '/work/src/other.ts', line: 12, verified: false }
     ]);
     expect(result.summary).toBe(
-      "The program exited with code 0 without hitting any breakpoint. Verified but never hit: app.ts:93, function 'helper'."
+      "The program ran to completion (exit code 0) without hitting any breakpoint. Verified but never hit: app.ts:93, function 'helper'."
     );
   });
 
@@ -129,7 +141,7 @@ describe('buildRunToCompletionSummary', () => {
       exitCode: 0,
       breakpoints: new Map([['b', { file: '/work/src/other.ts', line: 12, verified: false }]])
     });
-    expect(result.summary).toBe('The program exited with code 0 without hitting any breakpoint.');
+    expect(result.summary).toBe('The program ran to completion (exit code 0) without hitting any breakpoint.');
   });
 
   it('leaves out logpoints the adapter supports, and keeps a downgraded one', () => {
@@ -140,7 +152,7 @@ describe('buildRunToCompletionSummary', () => {
       adapterCapabilities: { supportsLogPoints: true }
     });
     expect(supported.data.unhitBreakpoints).toEqual([]);
-    expect(supported.summary).toBe('The program exited with code 0.');
+    expect(supported.summary).toBe('The program ran to completion (exit code 0).');
 
     const downgraded = build({
       exitCode: 0,
@@ -158,7 +170,7 @@ describe('buildRunToCompletionSummary', () => {
       breakpoints: new Map([['a', { file: '/work/src/app.ts', line: 91, verified: true }]])
     });
     expect(result.summary).toBe(
-      'The program exited with code 0 after a stop the launch could not report (last stop: breakpoint).'
+      'The program ran to completion (exit code 0) after a stop the launch could not report (last stop: breakpoint).'
     );
     expect(result.data).toEqual({ processEnded: true, exitCode: 0 });
   });
@@ -246,7 +258,7 @@ describe('buildRunToCompletionSummary', () => {
       const populated = bufferOf({ output: 'all good\n' });
       const zero = build({ exitCode: 0, breakpoints: new Map(), outputBuffer: populated });
       expect(zero.data).not.toHaveProperty('outputTail');
-      expect(zero.summary).toBe('The program exited with code 0.');
+      expect(zero.summary).toBe('The program ran to completion (exit code 0).');
 
       const unreported = build({ breakpoints: new Map(), outputBuffer: populated });
       expect(unreported.data).not.toHaveProperty('outputTail');

@@ -1,3 +1,4 @@
+import { endingMessages } from '../../../../src/session/endings/composer.js';
 /**
  * Issue #1148: what became of a borrowed program is observed, not assumed.
  *
@@ -173,7 +174,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       const detached = await sessionManager.detachFromProcess(sessionId);
 
       expect(detached).toMatchObject({ success: true, state: SessionState.STOPPED });
-      expect(detached.data).toEqual({ message: ErrorMessages.detachReleased(), released: true });
+      expect(detached.data).toEqual({ message: endingMessages.detachReleased(), released: true });
     });
 
     it('takes terminated sent in reply as the acknowledgement, though the request itself failed (debugpy)', async () => {
@@ -183,7 +184,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
       const detached = await sessionManager.detachFromProcess(sessionId);
 
-      expect(detached.data).toEqual({ message: ErrorMessages.detachReleased(), released: true });
+      expect(detached.data).toEqual({ message: endingMessages.detachReleased(), released: true });
     });
 
     it('says the program ended when the adapter reported its exit', async () => {
@@ -192,7 +193,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
       const detached = await sessionManager.detachFromProcess(sessionId);
 
-      expect(detached.data).toEqual({ message: ErrorMessages.detachProgramEnded(), processEnded: true });
+      expect(detached.data).toEqual({ message: endingMessages.detachProgramEnded(), processEnded: true });
     });
 
     it('does not say released when nothing acknowledged the detach, and says why', async () => {
@@ -207,8 +208,8 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       expect(detached.data?.released).toBeUndefined();
       expect(detached.data?.processEnded).toBeUndefined();
       // A timeout is stated as the bound that expired (issue #1325).
-      expect(detached.data?.message).toBe(ErrorMessages.detachUnconfirmed(noAnswerWithin(10_000)));
-      expect(detached.data?.warning).toBe(ErrorMessages.detachUnconfirmed(noAnswerWithin(10_000)));
+      expect(detached.data?.message).toBe(endingMessages.detachUnconfirmed(noAnswerWithin(10_000)));
+      expect(detached.data?.warning).toBe(endingMessages.detachUnconfirmed(noAnswerWithin(10_000)));
       expect(detached.data?.message).toMatch(/not known/);
       expect(detached.data?.message).not.toContain('(process still running)');
     });
@@ -231,7 +232,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       vi.spyOn(dependencies.mockProxyManager, 'sendDapRequest').mockRejectedValueOnce(new Error('Proxy exited'));
       const first = await sessionManager.detachFromProcess(unanswered);
       expect(first.data?.released).toBeUndefined();
-      expect(first.data?.message).toBe(ErrorMessages.detachUnconfirmed('Proxy exited'));
+      expect(first.data?.message).toBe(endingMessages.detachUnconfirmed('Proxy exited'));
     });
 
     it('answers a second detach as a session with nothing to detach from, not from the report of the first', async () => {
@@ -255,7 +256,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       const detached = await sessionManager.detachFromProcess(sessionId);
 
       expect(detached.data?.released).toBeUndefined();
-      expect(detached.data?.message).toBe(ErrorMessages.detachUnconfirmed('DAP client disconnected'));
+      expect(detached.data?.message).toBe(endingMessages.detachUnconfirmed('DAP client disconnected'));
     });
 
     it('carries the unconfirmed detach and a refused pre-detach resume in one warning', async () => {
@@ -267,10 +268,10 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       const detached = await sessionManager.detachFromProcess(sessionId);
 
       const [fate, resume, ...rest] = String(detached.data?.warning).split('; Could not resume');
-      expect(fate).toBe(ErrorMessages.detachUnconfirmed('no answer'));
+      expect(fate).toBe(endingMessages.detachUnconfirmed('no answer'));
       expect(resume).toMatch(/^ the stopped target before detaching \(process is running\)/);
       expect(rest).toEqual([]);
-      expect(detached.data?.message).toBe(ErrorMessages.detachUnconfirmed('no answer'));
+      expect(detached.data?.message).toBe(endingMessages.detachUnconfirmed('no answer'));
     });
 
     it('bounds the wait for the acknowledgement', async () => {
@@ -608,7 +609,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       expect(detached).toEqual({
         success: true,
         state: SessionState.STOPPED,
-        data: { message: ErrorMessages.detachReleased(), released: true }
+        data: { message: endingMessages.detachReleased(), released: true }
       });
       expect(closed).toEqual({ closed: true, closedSessionIds: [sessionId], releasedSessionIds: [sessionId], released: true });
       expect(disconnects()).toHaveLength(1);
@@ -639,7 +640,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       letGo();
       const [detached, closed] = await Promise.all([detach, close]);
 
-      expect(detached.data?.warning).toBe(ErrorMessages.detachUnconfirmed(noAnswerWithin(10_000)));
+      expect(detached.data?.warning).toBe(endingMessages.detachUnconfirmed(noAnswerWithin(10_000)));
       expect(closed).toEqual({ closed: true, closedSessionIds: [sessionId] });
       expect(disconnects()).toHaveLength(1);
     });
@@ -655,7 +656,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       letGo();
       const [detached, closed] = await Promise.all([detach, close]);
 
-      expect(detached.data).toEqual({ message: ErrorMessages.detachProgramEnded(), processEnded: true });
+      expect(detached.data).toEqual({ message: endingMessages.detachProgramEnded(), processEnded: true });
       expect(closed).toEqual({ closed: true, closedSessionIds: [sessionId], processEnded: true });
       expect(disconnects()).toHaveLength(1);
     });
@@ -679,7 +680,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       expect(detached).toEqual({
         success: true,
         state: SessionState.STOPPED,
-        data: { message: ErrorMessages.detachJoinedClose(ErrorMessages.detachReleased()), released: true }
+        data: { message: endingMessages.detachJoinedClose(endingMessages.detachReleased()), released: true }
       });
       expect(detached.data?.message).toBe(
         'The debug adapter confirmed the detach; the server did not ask it to end the process. ' +
@@ -702,7 +703,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       expect(await detaching).toEqual({
         success: true,
         state: SessionState.STOPPED,
-        data: { message: ErrorMessages.detachJoinedClose(ErrorMessages.detachProgramEnded()), processEnded: true }
+        data: { message: endingMessages.detachJoinedClose(endingMessages.detachProgramEnded()), processEnded: true }
       });
     });
 
@@ -727,7 +728,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
       expect(await closing).toMatchObject({ releaseUnconfirmed: 'no answer within 10000 ms', stopFailed: 'kill EPERM' });
       const detached = await detaching;
-      const unconfirmed = ErrorMessages.detachJoinedClose(ErrorMessages.closeReleaseUnconfirmed('no answer within 10000 ms', 'kill EPERM'));
+      const unconfirmed = endingMessages.detachJoinedClose(endingMessages.closeReleaseUnconfirmed('no answer within 10000 ms', 'kill EPERM'));
       expect(detached).toEqual({ success: false, state: SessionState.STOPPED, data: { message: unconfirmed, warning: unconfirmed } });
       expect(detached.data?.message).not.toContain('The connection to the adapter was closed');
     });
@@ -764,7 +765,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       letGo();
       const [a, b] = await Promise.all([first, second]);
 
-      expect(a).toEqual({ success: true, state: SessionState.STOPPED, data: { message: ErrorMessages.detachReleased(), released: true } });
+      expect(a).toEqual({ success: true, state: SessionState.STOPPED, data: { message: endingMessages.detachReleased(), released: true } });
       expect(b).toEqual(a);
       expect(disconnects()).toHaveLength(1);
     });

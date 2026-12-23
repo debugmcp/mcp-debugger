@@ -1,3 +1,4 @@
+import { endingMessages } from '../../src/session/endings/composer.js';
 import { scriptedStops } from '../test-utils/helpers/numbered-stop.js';
 import type { ResolveFrameAnchorOptions } from '../../src/session/inspection/frame-anchor-resolver.js';
 /**
@@ -3974,7 +3975,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('disconnect', {
         terminateDebuggee: false
       }, { timeoutMs: 10_000 });
-      expect(result.data?.message).toBe(ErrorMessages.detachReleased());
+      expect(result.data?.message).toBe(endingMessages.detachReleased());
 
     });
 
@@ -4154,7 +4155,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('disconnect', { terminateDebuggee: false }, { timeoutMs: 10_000 });
         expect(result.data?.resumedBeforeDetach).toBe(true);
         expect(result.data?.warning).toBeUndefined();
-        expect(result.data?.message).toBe(ErrorMessages.detachReleased());
+        expect(result.data?.message).toBe(endingMessages.detachReleased());
 
       });
 

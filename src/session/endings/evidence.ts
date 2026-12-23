@@ -142,7 +142,7 @@ export function classifyEnding(evidence: Evidence) {
     : first?.kind === 'adapter-exit' || first?.kind === 'connection-closed' ? 'after-loss'
     : 'after-failure';
   return {
-    phase, fate, channel, first, firstExit, disconnectCancellation: evidence.disconnectCancellation, context, cause: first?.kind, details, acts,
+    phase, fate, channel, first, firstExit, stopRequested: evidence.stopRequested, disconnectCancellation: evidence.disconnectCancellation, context, cause: first?.kind, details, acts,
     exitCode: exit?.code, source: firstExit?.source, afterWrite: firstExit?.afterWrite,
     processEnded: exit ? true : undefined,
     success: context.teardown === undefined ? undefined : context.teardown === 'complete',

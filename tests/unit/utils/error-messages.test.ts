@@ -1,3 +1,4 @@
+import { stepEnding } from '../../../src/session/endings/composer.js';
 import { describe, it, expect } from 'vitest';
 import { ErrorMessages } from '../../../src/utils/error-messages.js';
 import { getErrorMessage } from '../../../src/errors/debug-errors.js';
@@ -178,13 +179,13 @@ describe('ErrorMessages', () => {
     });
 
     it('stepSessionEnded reports how the program ended without claiming the step completed (issue #1177)', () => {
-      expect(ErrorMessages.stepSessionEnded(0)).toBe(
+      expect(stepEnding(undefined, 0).message).toBe(
         'The step did not pause. The program ran to completion (exit code 0).'
       );
-      expect(ErrorMessages.stepSessionEnded(2)).toBe(
+      expect(stepEnding(undefined, 2).message).toBe(
         'The step did not pause. The program exited with code 2.'
       );
-      expect(ErrorMessages.stepSessionEnded(undefined)).toBe(
+      expect(stepEnding(undefined, undefined).message).toBe(
         'The step did not pause: the session ended.'
       );
     });

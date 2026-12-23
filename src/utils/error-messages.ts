@@ -1,4 +1,3 @@
-import { endingMessages, programExit } from '../session/endings/composer.js';
 /**
  * Centralized error messages for timeout-related errors in the debug server.
  * This ensures consistency between implementation and tests.
@@ -333,17 +332,6 @@ export const ErrorMessages = {
     `(e.g. stepping over a long-running call). The session remains 'running' and becomes 'paused' ` +
     `if the step completes; some debug engines can drop a step (see docs/KNOWN_ISSUES.md). ` +
     `Call wait_for_stop to wait, or pause_execution to interrupt.`,
-
-  /**
-   * Terminal message when the debuggee or session ends before a step pauses (issue #1177).
-   * True both when the step legitimately ran the program to its end and when the engine dropped
-   * the step; never claims the step landed or "completed".
-   * Used in: src/session/execution/execution-controller.ts
-   */
-  stepSessionEnded: (exitCode?: number) =>
-    typeof exitCode === 'number'
-      ? `The step did not pause. ${programExit(exitCode)}.`
-      : 'The step did not pause: the session ended.',
 
   /**
    * Error message when the debug adapter declines a step request without resuming execution (issue #1179).
@@ -1095,9 +1083,6 @@ export const ErrorMessages = {
   functionBreakpointsNotArmedInChildSession: () =>
     `Function breakpoints are not armed in a child session: this adapter arms them only in the process the ` +
     `session launched or attached to. Set a line breakpoint in the child's code instead.`,
-
-  ...endingMessages,
-
 
   /**
    * Refusal of a plain detach on a session that launched its program (issue #1151)

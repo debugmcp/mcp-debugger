@@ -4,9 +4,22 @@ import { EndingEvidence, classifyEnding, type Act, type Observation, type Contex
 import { composeEnding } from '../../../../src/session/endings/composer.js';
 
 it('keeps the ending vocabulary in the composer', () => {
+  const forbidden = [
+    /\bendingMessages\b/,
+    /ErrorMessages\.(?:stepSessionEnded|detachFailed|inactive|detachReleased|detachProgramEnded|detachJoinedClose|closeStopFailed|detachUnconfirmed|closeReleaseUnconfirmed)/,
+    /The server requested release with the parent|'The adapter acknowledged the detach|debugging ended'/,
+    /The step did not pause|Detach operation completed|No active debug session to detach|Failed to detach:/,
+    /Detached and terminated process|The debug adapter confirmed the detach|No detach was sent/,
+    /The program ended without reporting|The program exited with code|The program ran to completion \(exit code/,
+    /refused the restart request|whether the process still runs was not observed|Closed debug session:/,
+    /No termination request was sent|Termination requested;|reported after the termination request/
+  ];
   const sites = readdirSync('src', { recursive: true, encoding: 'utf8' })
-    .filter(path => path.endsWith('.ts') && !path.endsWith('composer.ts'))
-    .filter(path => /No active debug session to detach|Failed to detach:|Detached and terminated process|The debug adapter confirmed the detach|The program ended without reporting|refused the restart request|The program exited with code|whether the process still runs was not observed|Closed debug session:|No termination request was sent/.test(readFileSync('src/' + path, 'utf8')));
+    .filter(path => path.endsWith('.ts') && path.replaceAll('\\', '/') !== 'session/endings/composer.ts')
+    .filter(path => {
+      const source = readFileSync('src/' + path, 'utf8');
+      return forbidden.some(pattern => pattern.test(source));
+    });
   expect(sites).toEqual([]);
 });
 
@@ -36,10 +49,12 @@ it('permutes details for each tool without promoting debugger status', () => {
   }
 });
 
+const advice = " If the adapter belongs to the target (it was listening before this session attached), the target's debug port may have closed with it. Whether the process is still running is not known.";
+
 it.each([
   [{ kind: 'terminate', outcome: 'refused', message: 'busy' }, 'The debug adapter refused the termination request: busy.'],
-  [{ kind: 'kill', outcome: 'accepted' }, "Debugging ended; the process's fate was not observed. The server requested a worker kill; worker exit was not observed."],
-  [{ kind: 'detach', written: true, synthetic: true, outcome: 'no-answer' }, 'Release not confirmed: synthetic response.']
+  [{ kind: 'kill', outcome: 'accepted' }, "Debugging ended; the process's fate was not observed. The server requested a forced stop of the debugger helper process; its exit was not observed."],
+  [{ kind: 'detach', written: true, synthetic: true, outcome: 'no-answer' }, 'Release not confirmed: no adapter answered (the debug target was lost).' + advice]
 ] as [Act, string][])('states %j', (act, message) => {
   const record = new EndingEvidence();
   record.recordAct(act);
@@ -53,39 +68,102 @@ const release = 'The debug adapter confirmed the detach by response; the server 
 const term = { kind: 'terminate-disconnect', written: true, outcome: 'answered' } as const;
 const cases: [number, Observation[], Context, Act[], string, Record<string, unknown>][] = [
   [2, [x], {}, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
-  [3, [{ ...x, source: 'console-line' }], {}, [], 'The program exited with code 9 (console-line).', { processEnded: true, exitCode: 9 }],
+  [3, [{ ...x, source: 'console-line' }], {}, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
   [4, [{ ...x, afterWrite: true }], {}, [], 'Exit code 9 reported after the termination request.', { processEnded: true, exitCode: 9 }],
   [5, [t], {}, [], 'The program ended without reporting an exit code.', {}],
   [6, [t], { borrowed: true }, [], 'The debug adapter ended the session; whether the process still runs was not observed.', {}],
   [7, [t], { borrowed: true }, [{ ...ack, outcome: 'no-answer', by: 'terminated', closedBy: 'worker' }],
-    release.replace('response', 'terminated'), { released: true, closedBy: 'worker' }],
+    release.replace('response', 'terminated'), { released: true, connectionClosedBy: 'server' }],
   [8, [{ kind: 'connection-closed', expected: true }], {}, [], "Debugging ended; the process's fate was not observed.", {}],
   [9, [{ kind: 'ipc-loss' }, x], {}, [], "Debugging ended; the process's fate was not observed. The server received the exit report after detecting the loss (code 9).", {}],
-  [10, [{ kind: 'worker-exit', code: 0 }], {}, [], "Debugging ended; the process's fate was not observed. The worker exited with 0.", {}],
+  [10, [{ kind: 'worker-exit', code: 0 }], {}, [], "Debugging ended; the process's fate was not observed. The server helper process exited with 0.", {}],
   [11, [t], { start: 'pending', borrowed: true }, [], 'The attach did not complete: the debug adapter ended the session during the handshake.', {}],
   [12, [{ kind: 'connection-closed' }], { start: 'pending' }, [], 'The connection closed during the handshake.', {}],
   [13, [{ kind: 'start-refused', message: 'busy.' }], {}, [], 'busy.', {}],
   [14, [x], { start: 'pending' }, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
   [15, [t, x], { borrowed: true }, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
-  [16, [x, { ...x, code: 8 }], {}, [], 'The program exited with code 9. A second exited reported code 8.', { processEnded: true, exitCode: 9 }],
+  [16, [x, { ...x, code: 8 }], {}, [], 'The program exited with code 9. A second exit event reported code 8.', { processEnded: true, exitCode: 9 }],
   [17, [], {}, [ack], release, { released: true }],
-  [18, [], {}, [{ ...ack, outcome: 'no-answer', synthetic: true }], 'Release not confirmed: synthetic response.', { warning: 'Release not confirmed: synthetic response.' }],
+  [18, [], {}, [{ ...ack, outcome: 'no-answer', synthetic: true }], 'Release not confirmed: no adapter answered (the debug target was lost).' + advice, { warning: 'Release not confirmed: no adapter answered (the debug target was lost).' + advice }],
   [19, [], {}, [{ kind: 'detach', written: false, outcome: 'not-sent', message: 'the debug adapter had ended the session' }],
-    'No detach was sent: the debug adapter had ended the session.', { warning: 'No detach was sent: the debug adapter had ended the session.' }],
+    'No detach was sent: the debug adapter had ended the session.' + advice, { warning: 'No detach was sent: the debug adapter had ended the session.' + advice }],
   [20, [t, x], { borrowed: true }, [ack], 'The program exited with code 9. ' + release, { processEnded: true, exitCode: 9 }],
   [21, [], {}, [term], "Termination requested; the debug adapter answered; the process's exit was not observed.", {}],
   [22, [], {}, [{ ...term, outcome: 'refused', message: 'busy' }], 'The debug adapter refused the termination request: busy.', {}],
   [23, [], {}, [{ ...term, written: false, outcome: 'not-sent', message: 'no proxy' }], 'No termination request was sent: no proxy.', {}],
-  [24, [], {}, [{ kind: 'kill', outcome: 'accepted' }], "Debugging ended; the process's fate was not observed. The server requested a worker kill; worker exit was not observed.", {}]
+  [24, [], {}, [{ kind: 'kill', outcome: 'accepted' }], "Debugging ended; the process's fate was not observed. The server requested a forced stop of the debugger helper process; its exit was not observed.", {}]
 ];
 
 it.each(cases)('R2 row %i projects only observed fields', (row, observations, context, acts, message, fields) => {
   const record = new EndingEvidence();
+  if (row === 4) record.stopRequested = true;
   for (const fact of observations) record.observe(fact, context);
   for (const act of acts) record.recordAct(act);
   for (const tool of ['detach', 'close', 'list', 'wait'] as const) {
-    if (tool === 'wait' && [2, 3, 14, 16].includes(row)) continue;
     if (['wait', 'list'].includes(tool) && [21, 22, 23].includes(row)) continue;
     expect(composeEnding(classifyEnding(record), { tool })).toEqual({ message, ...fields });
   }
+});
+
+it('C5 joining cleanup cannot claim a release', () => {
+  const record = new EndingEvidence();
+  record.observe(t, { borrowed: true });
+  record.recordAct({ kind: 'detach', outcome: 'sent' });
+  record.recordAct({ ...ack, beforeWrite: 'terminated' });
+  expect(composeEnding(classifyEnding(record), { tool: 'detach' }).released).toBeUndefined();
+});
+
+it('C11 ignores a stale ended flag after loss', () => {
+  const record = new EndingEvidence();
+  record.observe({ kind: 'ipc-loss' });
+  record.observe(x);
+  expect(composeEnding(classifyEnding(record), { tool: 'close', fallback: { processEnded: true } }).processEnded).toBeUndefined();
+});
+
+it('C21 a reported exit precludes fallback release', () => {
+  const record = new EndingEvidence();
+  record.observe(x);
+  expect(composeEnding(classifyEnding(record), { tool: 'detach', fallback: { released: true } }).released).toBeUndefined();
+});
+
+it.each(['wait', 'list', 'summary', 'restart', 'close'] as const)('clean owned exit on %s', tool => {
+  const record = new EndingEvidence();
+  record.observe({ ...x, code: 0 });
+  record.recordAct({ ...term, written: false, outcome: 'not-sent', message: 'Socket not connected or destroyed' });
+  expect(composeEnding(classifyEnding(record), { tool })).toEqual({
+    message: 'The program ran to completion (exit code 0).', processEnded: true, exitCode: 0
+  });
+});
+
+it.each(['no-answer', 'synthetic', 'not-sent', 'refused', 'unknown'] as const)('unconfirmed attach %s', outcome => {
+  const record = new EndingEvidence();
+  record.recordAct({ kind: 'detach', outcome, written: outcome !== 'not-sent', motion: 'continue' });
+  const result = composeEnding(classifyEnding(record), { tool: 'detach', borrowed: true });
+  expect(result.message).toMatch(/debug port.*Whether the process is still running is not known/);
+  expect(result.message).not.toMatch(/continue|step|synthetic|worker/);
+  expect(result.warning).toBe(result.message);
+});
+
+it('Delve closes instead of answering a terminating disconnect', () => {
+  const record = new EndingEvidence();
+  record.observe({ kind: 'connection-closed' });
+  record.recordAct({ ...term, outcome: 'no-answer', closedBy: 'adapter', motion: 'continue' });
+  expect(composeEnding(classifyEnding(record), { tool: 'detach', terminate: true, diagnosis: 'Debug adapter connection closed unexpectedly' })).toEqual({
+    message: "Termination requested; no answer (the adapter closed the connection); the process's exit was not observed.",
+    connectionClosedBy: 'adapter'
+  });
+});
+
+it('a write stamp without a caller does not imply a requested termination', () => {
+  const record = new EndingEvidence();
+  record.observe({ ...x, afterWrite: true });
+  expect(composeEnding(classifyEnding(record), { tool: 'list' }).message).toBe('The program exited with code 9.');
+});
+
+it('a requested stop can precede the disconnect account', () => {
+  const record = new EndingEvidence();
+  record.stopRequested = true;
+  record.observe(t);
+  record.observe({ ...x, afterWrite: true });
+  expect(composeEnding(classifyEnding(record), { tool: 'wait' }).message).toBe('Exit code 9 reported after the termination request.');
 });

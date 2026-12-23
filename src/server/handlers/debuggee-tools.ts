@@ -1,3 +1,4 @@
+import { detachCompleted } from '../../session/endings/composer.js';
 /**
  * Debuggee lifecycle tools: start_debugging, restart_debugging,
  * attach_to_process, detach_from_process, hot_reload.
@@ -207,7 +208,7 @@ export const detachFromProcessTool: ToolHandler = async (ctx, args) => {
       state: detachResult.state,
       message: detachResult.error ||
         detachResult.data?.message ||
-        'Detach operation completed'
+        detachCompleted
     };
 
     if (detachResult.data) {

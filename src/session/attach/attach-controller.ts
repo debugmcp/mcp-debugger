@@ -13,7 +13,7 @@
  * is reported. A failure after the proxy exists tears it down
  * session-preservingly and reports the proxy-log pointers alongside the error.
  */
-import { endingFor, joinedDetach } from '../endings/composer.js';
+import { inactiveDetach, failedDetach, endingFor, joinedDetach } from '../endings/composer.js';
 import { EndingEvidence } from '../endings/evidence.js';
 import type { ManagedSession } from '../session-store.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
@@ -799,7 +799,7 @@ export class AttachController {
       return answered({
         success: false,
         state: session.state,
-        error: ErrorMessages.inactive
+        error: inactiveDetach
       });
     }
 
@@ -893,7 +893,7 @@ export class AttachController {
         success: false,
         state: session.state,
         ...(data ? { data } : {}),
-        error: data?.message ?? ErrorMessages.detachFailed(message)
+        error: data?.message ?? failedDetach(message)
       }, observed);
     } finally {
       finishClose();
@@ -913,5 +913,5 @@ function detachAnswerFromClose(closed: CloseSessionOutcome): DebugResult<DetachR
   const footprint = closed.attachFootprint ? { attachFootprint: closed.attachFootprint } : {};
   const data = joinedDetach(closed);
   if (data) return { success: closed.stopFailed === undefined, state: stopped, data: { ...data, ...footprint } };
-  return { success: false, state: stopped, error: ErrorMessages.inactive };
+  return { success: false, state: stopped, error: inactiveDetach };
 }

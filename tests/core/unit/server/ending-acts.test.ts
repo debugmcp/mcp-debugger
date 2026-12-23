@@ -41,6 +41,8 @@ async function borrowed(resumeBeforeDetach = false) {
   expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
 }
 
+const advice = " If the adapter belongs to the target (it was listening before this session attached), the target's debug port may have closed with it. Whether the process is still running is not known.";
+
 it.each(['response', 'terminated'])('E13 current detach and wait via %s', async via => {
   await borrowed();
   const held = s.dap.hold('disconnect');
@@ -120,7 +122,7 @@ it.each(['close', 'detach', 'race', 'expire', 'peer'])('#1376 attach %s', async 
   await proxy.stop();
   expect(frames()).toHaveLength(1);
   if (action === 'expire') {
-    expect(JSON.parse(reply)).toMatchObject({ success: true, closedBy: 'worker',
+    expect(JSON.parse(reply)).toMatchObject({ success: true, connectionClosedBy: 'server',
       message: 'The debug adapter confirmed the detach by terminated; the server did not ask it to end the process.' });
     expect(JSON.parse(reply).released).toBe(true);
     expect(ending.acts.at(-1)).toMatchObject({
@@ -213,7 +215,7 @@ it.each(['before', 'pending', 'parent T'])('E18 synthetic %s', async phase => {
   expect(s.proxy.getDetachResult()?.acknowledged).toBe(false);
   const projected = composeEnding(classifyEnding(ending), { tool: 'detach' });
   expect(projected.released).toBeUndefined();
-  expect(projected.warning).toBe(written ? 'Release not confirmed: synthetic response.' : 'No detach was sent: synthetic response.');
+  expect(projected.warning).toBe(written ? 'Release not confirmed: no adapter answered (the debug target was lost).' + advice : 'No detach was sent: no adapter answered (the debug target was lost).' + advice);
 });
 
 it.each(['close', 'detach'])('E34 refused resume during %s', async action => {
@@ -243,7 +245,7 @@ it('E15a natural T inside the worker drain precludes a forwarded detach', async 
   await status;
   release();
   const reply = JSON.parse(await answer);
-  expect(reply).toMatchObject({ success: true, message: 'No detach was sent: the debug adapter had ended the session.' });
+  expect(reply).toMatchObject({ success: true, message: 'No detach was sent: the debug adapter had ended the session.' + advice });
   expect(reply.warning).toBe(reply.message);
   expect(reply.released).toBeUndefined();
   expect(frames()).toHaveLength(0);
@@ -350,7 +352,7 @@ it('E18c synthetic terminating detach', async () => {
   const ending = record();
   vi.spyOn(target, 'sendRequest').mockRejectedValueOnce(Error('DAP client disconnected'));
   expect(JSON.parse(await s.call('detach_from_process', { terminateProcess: true }))).toMatchObject({
-    success: true, message: 'No termination request was sent: synthetic response.'
+    success: true, message: 'No termination request was sent: no adapter answered (the debug target was lost).'
   });
   expect(ending.acts.at(-1)).toMatchObject({
     kind: 'terminate-disconnect', written: false, synthetic: true, outcome: 'not-sent'
@@ -534,7 +536,9 @@ it.each([9, undefined])('E14 E15b E40 natural attach end %s', async code => {
   const message = code ? 'The program exited with code 9.'
     : 'The debug adapter ended the session; whether the process still runs was not observed.';
   expect(JSON.parse(await s.call('wait_for_stop')).message).toBe(message);
-  expect(JSON.parse(await s.call('detach_from_process')).message).toContain(message);
+  // C24 the caller did not send a detach after the natural end.
+  expect(JSON.parse(await s.call('detach_from_process')).message).toBe(code ? message
+    : message + ' No detach was sent: the adapter had already ended the session.');
   expect(JSON.parse(await s.call('close_debug_session')).message).toContain(message);
 });
 
@@ -606,4 +610,48 @@ it('E16d removal failure keeps the row and the reply to the terminating request'
   expect(reply).toMatchObject({ success: false,
     message: "Termination requested; the debug adapter answered; the process's exit was not observed. Failed to detach: removal failed." });
   expect(reply.processEnded).toBeUndefined();
+});
+
+it('C31 root close prefers the record over a conflicting policy fate', async () => {
+  await borrowed();
+  vi.spyOn(s.manager as unknown as { fateOfClose(): object }, 'fateOfClose').mockReturnValue({ released: true, processEnded: false });
+  const seen = once(s.proxy, 'exited');
+  s.dap.send(event('exited', { exitCode: 0 }));
+  await seen;
+  const closed = JSON.parse(await s.call('close_debug_session'));
+  expect(closed.released).toBeUndefined();
+  expect(closed.processEnded).toBe(true);
+});
+
+it('C32 a rejected force kill fails close', async () => {
+  await s.open();
+  await s.launch();
+  record().recordAct({ kind: 'kill', outcome: 'rejected' });
+  const closed = JSON.parse(await s.call('close_debug_session'));
+  expect(closed.success).toBe(false);
+  expect(closed.warning).toContain('Stopping the debugger failed');
+  expect(JSON.stringify(closed)).not.toMatch(/worker/i);
+});
+
+it('C42 wait hoists an unconfirmed release warning', async () => {
+  await borrowed();
+  const held = s.dap.hold('disconnect');
+  const answer = s.call('detach_from_process');
+  s.dap.send(response(await held, {}, 'busy'));
+  await answer;
+  const wait = JSON.parse(await s.call('wait_for_stop'));
+  expect(wait.warning).toContain('busy');
+  expect(wait.warning).toContain('debug port');
+});
+
+it('Delve drops the terminating disconnect without a reply', async () => {
+  await borrowed();
+  const held = s.dap.hold('disconnect');
+  const answer = s.call('detach_from_process', { terminateProcess: true });
+  await held;
+  await s.dap.close();
+  expect(JSON.parse(await answer)).toMatchObject({
+    success: true, connectionClosedBy: 'adapter',
+    message: "Termination requested; no answer (the adapter closed the connection); the process's exit was not observed."
+  });
 });

@@ -80,8 +80,8 @@ it.each([undefined, 'refused', 'closed'])('E42 hot restart reply %s after exit',
   } else expect(reply).toMatchObject({
     success: !message, exitCode: 0, processEnded: true,
     message: message === 'closed'
-      ? 'The program exited with code 0 during the restart; the restart request got no answer (the connection closed).'
-      : expect.stringContaining('The program exited with code 0')
+      ? 'The program ran to completion (exit code 0) during the restart; the restart request got no answer (the connection closed).'
+      : expect.stringContaining('The program ran to completion (exit code 0)')
   });
   await vi.waitFor(async () => expect(await rootRow()).toMatchObject({ state: 'stopped', exitCode: 0 }));
 });
@@ -293,7 +293,7 @@ it.each(['root', 'attach', 'detach 0', 'detach 1', 'step'])('adapter status duri
     expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
   }
   const note = mode.startsWith('detach')
-    ? `Release not confirmed: the server cancelled the wait during shutdown. The debug adapter exited with ${code}.`
+    ? `Release not confirmed: the server cancelled the wait during shutdown. If the adapter belongs to the target (it was listening before this session attached), the target's debug port may have closed with it. Whether the process is still running is not known. The debug adapter exited with ${code}.`
     : `Debugging ended; the process's fate was not observed. The debug adapter exited with ${code}.`;
   if (mode.startsWith('detach')) {
     const held = s.dap.hold('disconnect');
@@ -388,7 +388,7 @@ it.each(['T first', 'reply first', 'socket', 'refusal', 'adapter', 'worker'])('E
   const succeeded = mode === 'reply first';
   expect.soft(wait.message).toMatch(succeeded ? /whether the process still runs was not observed/i
     : mode === 'refusal' ? /target refused/ : mode === 'socket' ? /connection closed during the handshake/i
-    : mode === 'adapter' || mode === 'worker' ? new RegExp(mode, 'i') : /attach did not complete/i);
+    : mode === 'adapter' ? /adapter/i : mode === 'worker' ? /server helper process/i : /attach did not complete/i);
   expect.soft(wait.state).toBe(succeeded ? 'stopped' : 'error');
   if (mode === 'refusal') {
     expect(wire[0]).toEqual({ kind: 'start-refused', message: 'target refused' + 'x'.repeat(186) });
@@ -491,7 +491,7 @@ it.each(['js', 'standard'])('%s worker loss during launch', async mode => {
   s.ipc.emit('exit', 0, null);
   await answer;
   expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject({
-    state: 'error', message: expect.stringMatching(/worker exited during the handshake/i)
+    state: 'error', message: expect.stringMatching(/server helper process exited during the handshake/i)
   });
 });
 
@@ -517,7 +517,7 @@ it.each([['js', 0], ['js', 1], ['standard', 0], ['standard', 1]] as const)(
     s.ipc.emit('exit', code, null);
     const wait = JSON.parse(await s.call('wait_for_stop'));
     expect(wait.state).toBe(code ? 'error' : 'stopped');
-    expect(wait.message).toContain(code ? 'Proxy exited unexpectedly (code=1)' : "Debugging ended; the process's fate was not observed. The worker exited with 0.");
+    expect(wait.message).toContain(code ? 'Proxy exited unexpectedly (code=1)' : "Debugging ended; the process's fate was not observed. The server helper process exited with 0.");
     expect(wait.message).not.toMatch(/during the handshake/i);
   });
 
@@ -536,7 +536,7 @@ it('worker exit between initialize and attach', async () => {
   s.ipc.emit('exit', 0, null);
   await answer;
   expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject({
-    state: 'error', message: expect.stringMatching(/worker exited during the handshake/i)
+    state: 'error', message: expect.stringMatching(/server helper process exited during the handshake/i)
   });
 });
 
@@ -653,7 +653,7 @@ it('rdbg missing initialize reply does not interrupt a later worker exit', async
   s.ipc.emit('exit', 0, null);
   expect.soft(s.manager.getSession(s.id)?.ending?.context.interrupted).toBe(false);
   expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject({
-    state: 'stopped', message: "Debugging ended; the process's fate was not observed. The worker exited with 0."
+    state: 'stopped', message: "Debugging ended; the process's fate was not observed. The server helper process exited with 0."
   });
 });
 
@@ -1109,4 +1109,29 @@ it('a start ended by T keeps forwarding through its held disconnect', async () =
   const session = s.manager.getSession(s.id)!;
   expect.soft(session.outputBuffer?.renderTail(500)).toContain('last-line');
   expect(classifyEnding(session.ending!).diagnosticExit).toBe(3);
+});
+
+it.each(['Go', 'mock'])('%s natural T, cleanup write, then zero exit', async adapter => {
+  await s.open();
+  if (adapter === 'Go') policy({ exitStatusReportedOnDisconnect: true, debuggeeExitCodeFromOutput: () => 0 });
+  await s.launch();
+  const proxy = s.proxy;
+  const held = s.dap.hold('disconnect');
+  const done = once(proxy, 'exited');
+  s.dap.send(event('terminated'));
+  const req = await held;
+  if (adapter === 'Go') s.dap.send(event('output', { category: 'console', output: 'exit 0' }));
+  if (adapter === 'mock') s.dap.send(event('exited', { exitCode: 0 }));
+  s.dap.send(response(req));
+  await done;
+  await proxy.stop();
+  const ending = s.manager.getSession(s.id)!.ending!;
+  expect(ending.firstExit).toMatchObject({ afterWrite: true, source: adapter === 'Go' ? 'console-line' : 'adapter' });
+  expect(ending.acts).toContainEqual(expect.objectContaining({ beforeWrite: 'terminated' }));
+  const answer = { message: 'The program ran to completion (exit code 0).', exitCode: 0, processEnded: true };
+  expect(await rootRow()).toMatchObject(answer);
+  expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject(answer);
+  expect(JSON.parse(await s.call('close_debug_session'))).toMatchObject({
+    ...answer, message: 'Closed debug session: session-0. ' + answer.message
+  });
 });
