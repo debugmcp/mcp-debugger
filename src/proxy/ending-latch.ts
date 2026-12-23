@@ -31,12 +31,31 @@ export class EndingLatch {
   // Keep the original body (including its physical write mark) even when
   // dispatch is still behind the program target's child event chain.
   nativeExit?: { body: unknown };
+  disconnect?: { seq: number; beforeWrite?: string; terminated?: boolean; exited?: boolean; writeError?: string; closedBy?: 'adapter' | 'worker' };
+  terminated = false;
+  guardDetach = false;
+  motion?: string;
+  private motionSeq?: number;
+  motionAnswered?: boolean;
+  private disconnectAnswered = false;
   private submittedTermination = false;
 
   get afterWrite(): boolean { return this.submittedTermination; }
 
+  // A local shutdown also produces a socket close. Keep the first origin
+  // while the physical disconnect is still awaiting its response.
+  closing(origin: 'worker' | 'adapter'): void {
+    if (this.disconnect && !this.disconnectAnswered) this.disconnect.closedBy ??= origin;
+  }
+
   submitted(request: DebugProtocol.Request): void {
     const { command } = request;
+    if (command === 'disconnect') this.disconnect = { seq: request.seq, beforeWrite: this.decision?.first.kind };
+    if (['next', 'stepIn', 'stepOut', 'continue', 'stepBack', 'reverseContinue'].includes(command)) {
+      this.motion = command;
+      this.motionSeq = request.seq;
+      this.motionAnswered = false;
+    }
     const startRequest = command === 'launch' || command === 'attach';
     if (startRequest) {
       this.request = request.seq;
@@ -52,6 +71,11 @@ export class EndingLatch {
   }
 
   response(response: DebugProtocol.Response, message?: string): void {
+    if (this.disconnect?.seq === response.request_seq) this.disconnectAnswered = true;
+    if (this.motionSeq === response.request_seq) {
+      if (response.success) this.motionAnswered = true;
+      else this.motion = undefined;
+    }
     const command = this.handshake.get(response.request_seq);
     if (command) {
       this.handshake.delete(response.request_seq);
@@ -72,8 +96,15 @@ export class EndingLatch {
     this.decision ??= { first, start: this.start };
   }
 
-  event(name: string, body: unknown): void {
-    if (name === 'terminated') this.decide({ kind: 'terminated' });
+  markExit(body: object): void { marks.set(body, this.afterWrite); }
+
+  event(name: string, body: unknown, physical = true): void {
+    if (name === 'stopped') this.motion = undefined;
+    if (physical && this.disconnect && !this.disconnectAnswered && (name === 'terminated' || name === 'exited')) this.disconnect[name] = true;
+    if (name === 'terminated') {
+      this.terminated = true;
+      this.decide({ kind: 'terminated' });
+    }
     if (name === 'exited') {
       if (body && typeof body === 'object' && !marks.has(body)) marks.set(body, this.afterWrite);
       const exit = this.report(body, 'adapter');

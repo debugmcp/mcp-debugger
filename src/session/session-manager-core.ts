@@ -1323,6 +1323,10 @@ export abstract class SessionManagerCore extends EventEmitter {
       const released = childEnd === 'release' || alreadyReleased;
       // An explicit terminating detach ends every child before the root's
       // disconnect can tear down their shared adapter/worker connection.
+      if (options.terminateDebuggee && !session.proxyManager && !session.parentSessionId) {
+        session.ending?.recordAct({ kind: 'terminate-disconnect', outcome: 'not-sent', written: false,
+          message: 'no proxy for this run' });
+      }
       if (options.terminateDebuggee && session.proxyManager) {
         try {
           await session.proxyManager.sendDapRequest('disconnect', { terminateDebuggee: true });
@@ -1762,7 +1766,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         return;
       }
     }
-    session.pendingProxyStop = this.stopView(session, proxyManager).catch((err) => {
+    session.pendingProxyStop = this.stopView(session, proxyManager, false, true).catch((err) => {
       this.logger.warn(
         `[SessionManager] Error stopping proxy after '${after}' for session ${session.id}: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -1784,7 +1788,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
     root.deferredWorkerStop = undefined;
     this.logger.info(`[SessionManager] Last child session of ${root.id} ended; reaping its worker`);
-    root.pendingProxyStop = this.stopView(root, deferred).catch((err) => {
+    root.pendingProxyStop = this.stopView(root, deferred, false, true).catch((err) => {
       this.logger.warn(
         `[SessionManager] Error stopping the deferred worker of session ${root.id}: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -2160,6 +2164,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Children share the run object, but each connection has its own ending.
     const ending = new EndingEvidence();
     session.ending = ending;
+    proxyManager.endingRecord = ending;
     const context = { borrowed: borrowsProgram(session) };
     proxyManager.receiveEnding = ({ first, start, exit }, interrupted) => {
       if (!ending.first) ending.observe(first, { ...context, start, interrupted });
@@ -2867,7 +2872,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     const handleTerminated = () => {
       if (!current()) return;
       if (ending.first?.kind !== 'terminated') ending.observe({ kind: 'terminated' }, context);
-      if (this.endingViews.has(proxyManager)) return;
+      if (this.endingViews.has(proxyManager) || ending.stopRequested) return;
       const state = endingState();
       clearPauseIntent(session);
       session.inFlightStep = undefined;
@@ -3191,7 +3196,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     const handleError = (error: Error) => {
       if (!current()) return;
       ending.observe({ kind: 'error', message: error.message }, context);
-      if (this.endingViews.has(proxyManager)) return;
+      if (this.endingViews.has(proxyManager) || ending.stopRequested) return;
       const state = endingState();
       clearPauseIntent(session);
       session.inFlightStep = undefined;
@@ -3226,7 +3231,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Named function for exit event
     const handleExit = (code: number | null, signal?: string, expected?: boolean) => {
       if (!current()) return;
-      if (this.endingViews.has(proxyManager)) {
+      if (this.endingViews.has(proxyManager) || ending.stopRequested) {
         if (proxyManager.rawExit) ending.observe(proxyManager.rawExit, context);
         return;
       }
@@ -3465,7 +3470,9 @@ export abstract class SessionManagerCore extends EventEmitter {
 
   /** Freeze phase and motion before a requested stop. Natural endings
    * already did so, possibly much earlier for a root with live children. */
-  protected async stopView(session: ManagedSession, proxy: IProxyManager, releaseChild = false): Promise<void> {
+  protected async stopView(session: ManagedSession, proxy: IProxyManager, releaseChild = false, natural = false): Promise<void> {
+    // Explicit false keeps a natural reap distinct from a direct stop().
+    if (proxy.endingRecord) proxy.endingRecord.stopRequested ||= !natural;
     const cleanup = (retain: boolean) => {
       try {
         this.cleanupProxyEventHandlers(session, proxy, retain);
