@@ -19,7 +19,11 @@ const binding: unique symbol = Symbol('bound stop');
  * not about the stop, so it fails the attempt only when the stop has moved.
  * Never forwarded to the proxy.
  */
-export type StopReadOptions = DapRequestOptions & { probe?: true };
+export type StopReadOptions = DapRequestOptions & {
+  probe?: true;
+  /** A required poll may end with its window after an accepted empty stack. */
+  endedByWindow?: (error: unknown) => boolean;
+};
 export type StopReadPort = Pick<IProxyManager, 'setCurrentThreadId'> & {
   readonly [binding]: true;
   sendDapRequest<T extends DebugProtocol.Response>(command: StopRead, args?: unknown, options?: StopReadOptions): Promise<T>;
@@ -107,7 +111,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
       skip();
       throw new Error('Stop changed before read');
     }
-    const { probe, ...forwarded } = options ?? {};
+    const { probe, endedByWindow, ...forwarded } = options ?? {};
     pending++;
     try {
       // Per request, even for overlapping reads. A response can precede a
@@ -141,7 +145,7 @@ export function bindStop(ctx: ReadContext, rootId: string, session: ManagedSessi
       // An optional scope that returned no data can be omitted, and so can a
       // probe the caller does without. Any movement still invalidates the
       // entire arrival, including its base.
-      const tolerated = probe === true ||
+      const tolerated = probe === true || endedByWindow?.(error) ||
         (purpose === 'optionalLocals' && (command === 'scopes' || command === 'variables'));
       if (!tolerated || !current()) skip();
       throw error;

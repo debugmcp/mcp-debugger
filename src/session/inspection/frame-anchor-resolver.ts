@@ -468,7 +468,10 @@ export class FrameAnchorResolver {
       ? await within.request((remainingMs) => proxyManager.sendDapRequest<DebugProtocol.StackTraceResponse>(
         'stackTrace',
         { threadId },
-        { timeoutMs: Math.min(opts?.timeoutMs ?? remainingMs, remainingMs), deadline: within, ...probe }
+        {
+          timeoutMs: Math.min(opts?.timeoutMs ?? remainingMs, remainingMs), deadline: within, ...probe,
+          endedByWindow: error => endedByTheWindow(error, within)
+        }
       ))
       : typeof opts?.timeoutMs === 'number' || opts?.probe
         ? await proxyManager.sendDapRequest<DebugProtocol.StackTraceResponse>(

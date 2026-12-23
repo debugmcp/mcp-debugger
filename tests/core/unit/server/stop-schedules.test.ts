@@ -3040,7 +3040,10 @@ it.each(['mock', 'Python', 'netcoredbg'])('plain scripted attach counts for %s',
   ]);
 });
 
-it.each(['server', 'user'])('empty %s pause with two loaded modules stays paused', async owner => {
+it.each([
+  ['server', 'reply first'], ['server', 'timeout first'],
+  ['user', 'reply first'], ['user', 'timeout first']
+])('empty %s pause with two loaded modules stays paused (%s)', async (owner, order) => {
   await s.open();
   s.dap.initial = '';
   policy({
@@ -3048,8 +3051,8 @@ it.each(['server', 'user'])('empty %s pause with two loaded modules stays paused
     getAttachBehavior: () => ({ pauseAfterAttach: owner === 'server' })
   });
   vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
-  Object.assign(s.manager, { pausedStackReadyTimeoutMs: 250, pausedStackReadyIntervalMs: 25 });
-  vi.spyOn(s.dap, 'frame').mockReturnValue({ stackFrames: [] });
+  const pausedStackReadyTimeoutMs = 250, pausedStackReadyIntervalMs = 25;
+  Object.assign(s.manager, { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs });
   const configured = s.dap.hold('configurationDone');
   const pause = s.dap.hold('pause');
   const attach = s.call('attach_to_process', { processId: 4242 });
@@ -3062,8 +3065,38 @@ it.each(['server', 'user'])('empty %s pause with two loaded modules stays paused
   );
   if (owner === 'user') await attach;
   const answer = owner === 'user' ? s.call('pause_execution') : attach;
+  const first = s.dap.hold('stackTrace');
   s.dap.send(response(await pause), stopped('pause'));
-  expect(await answer).toContain('no stack frames within 250ms');
+  const initial = await first;
+  expect(s.events).toEqual(['pause/1']);
+  expect(s.manager.getSession(s.id)?.state).toBe('paused');
+
+  // Start the readiness clock only after the stop. Both orders have the
+  // same accepted empty stack before the first poll goes on the wire.
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  const replyEmpty = async (request: typeof initial) => {
+    const decoded = s.decoded('stackTrace');
+    s.dap.send(response(request, { stackFrames: [] }));
+    await decoded;
+  };
+  const poll = s.dap.hold('stackTrace');
+  await replyEmpty(initial);
+  await vi.advanceTimersByTimeAsync(pausedStackReadyIntervalMs);
+  const request = await poll;
+  expect(request.arguments.threadId).toBe(1);
+  if (order === 'reply first') {
+    // Leave exactly one interval for the final sleep after the sibling scan.
+    await vi.advanceTimersByTimeAsync(pausedStackReadyTimeoutMs - 2 * pausedStackReadyIntervalMs);
+    const sibling = s.dap.hold('stackTrace');
+    await replyEmpty(request);
+    await replyEmpty(await sibling);
+    await vi.advanceTimersByTimeAsync(pausedStackReadyIntervalMs);
+  } else {
+    await vi.advanceTimersByTimeAsync(pausedStackReadyTimeoutMs - pausedStackReadyIntervalMs);
+  }
+  const result = await answer;
+  expect(JSON.parse(result).state).toBe('paused');
+  expect(result).toContain('no stack frames within 250ms');
   expect(s.dap.requests.filter(r => r.command === 'continue')).toHaveLength(0);
   expect(s.dap.requests.filter(r => r.command === 'pause')).toHaveLength(1);
 });
