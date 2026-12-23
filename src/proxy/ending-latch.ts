@@ -31,7 +31,7 @@ export class EndingLatch {
   // Keep the original body (including its physical write mark) even when
   // dispatch is still behind the program target's child event chain.
   nativeExit?: { body: unknown };
-  disconnect?: { seq: number; beforeWrite?: string; terminated?: boolean; exited?: boolean; writeError?: string };
+  disconnect?: { seq: number; beforeWrite?: string; terminated?: boolean; exited?: boolean; writeError?: string; closedBy?: 'adapter' | 'worker' };
   terminated = false;
   guardDetach = false;
   motion?: string;
@@ -41,6 +41,12 @@ export class EndingLatch {
   private submittedTermination = false;
 
   get afterWrite(): boolean { return this.submittedTermination; }
+
+  // A local shutdown also produces a socket close. Keep the first origin
+  // while the physical disconnect is still awaiting its response.
+  closing(origin: 'worker' | 'adapter'): void {
+    if (this.disconnect && !this.disconnectAnswered) this.disconnect.closedBy ??= origin;
+  }
 
   submitted(request: DebugProtocol.Request): void {
     const { command } = request;

@@ -3890,7 +3890,8 @@ describe('DapProxyWorker', () => {
         requestId, cmd: 'dap', sessionId: 's', dapCommand: 'disconnect', dapArgs: { terminateDebuggee }
       });
 
-      function wire(sendRequest = vi.fn().mockResolvedValue({}), disconnect = vi.fn().mockResolvedValue({ answered: true })) {
+      const answered = { answered: true, response: { type: 'response', command: 'disconnect', success: true, request_seq: 1, seq: 2 } };
+      function wire(sendRequest = vi.fn().mockResolvedValue({}), disconnect = vi.fn().mockResolvedValue(answered)) {
         (worker as any).logger = mockLogger;
         (worker as any).dapClient = { ...mockDapClient, sendRequest, ending: (worker as any).ending };
         (worker as any).adapterPolicy = plainPolicy;
@@ -3968,7 +3969,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports the auto-detach close_debug_session triggers, answered or not', async () => {
-        wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        wire();
         await worker.handleTerminate();
         expect(results()).toEqual([{ trigger: 'close', acknowledged: true, by: 'response', debuggeeExited: undefined, error: undefined }]);
       });
@@ -3984,7 +3985,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports the detaching disconnect of the shutdown path in attach mode', async () => {
-        const { disconnect } = wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        const { disconnect } = wire();
         (worker as any).adapterProcess = { pid: 4242 };
 
         await worker.shutdown();
@@ -3994,7 +3995,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports nothing for a launch-mode shutdown, whose disconnect ends the program', async () => {
-        const { disconnect } = wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        const { disconnect } = wire();
         (worker as any).isAttachMode = false;
         (worker as any).adapterProcess = { pid: 4242 };
 
@@ -4023,7 +4024,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports once per worker: a detach that arrives after a shutdown report adds nothing', async () => {
-        wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        wire();
         const first = (worker as any).endRoot('shutdown', false);
         expect((worker as any).endRoot('detach', true)).toBe(first);
         await first;

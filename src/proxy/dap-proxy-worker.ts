@@ -3008,7 +3008,7 @@ export class DapProxyWorker {
     const program = client.programEnding ?? this.ending;
     if (program.motion) this.endMotion = { motion: program.motion, motionAnswered: program.motionAnswered };
     const kind = terminate ? 'terminate-disconnect' : 'detach';
-    let response: DebugProtocol.Response | undefined;
+    let response: (DebugProtocol.Response & { synthetic?: boolean }) | undefined;
     let failure: unknown;
     try {
       if (trigger === 'shutdown' || trigger === 'early') {
@@ -3030,7 +3030,9 @@ export class DapProxyWorker {
       } else {
         const result = await this.connectionManager!.disconnect(client, terminate);
         if (!result?.answered) throw result?.failure ?? Error(result?.error ?? 'no disconnect response');
-        response = result.response ?? { type: 'response', command: 'disconnect', success: true, request_seq: -1, seq: 0 };
+        response = result.response ?? {
+          type: 'response', command: 'disconnect', success: true, request_seq: -1, seq: 0, synthetic: true
+        };
       }
       return response;
     } catch (error) {
@@ -3039,11 +3041,12 @@ export class DapProxyWorker {
     } finally {
       const closed = failure instanceof DapRequestFailure && failure.kind === 'shutdown';
       const stamp = (client.disconnectEnding ?? client.ending)?.disconnect;
-      const synthetic = (response as { synthetic?: boolean })?.synthetic;
+      const synthetic = response?.synthetic;
       const message = failure instanceof Error ? failure.message : failure ? String(failure) : undefined;
       const refused = failure instanceof DapResponseError;
       const timedOut = !payload && !refused && /timed out/i.test(message ?? '');
-      const by = synthetic || closed || timedOut ? undefined
+      const closedBy = closed || timedOut ? 'worker' : stamp?.closedBy;
+      const by = synthetic || closedBy === 'worker' ? undefined
         : response || refused ? 'response' : stamp?.terminated ? 'terminated' : stamp?.exited ? 'exited' : undefined;
       const acknowledged = !refused && (by === 'response' || by === 'terminated');
       const disconnect: import('../dap-core/types.js').DisconnectAct = {
@@ -3051,8 +3054,7 @@ export class DapProxyWorker {
         ...this.endMotion, synthetic, by,
         outcome: synthetic ? (stamp ? 'no-answer' : 'not-sent') : response ? 'answered'
           : failure instanceof DapResponseError ? 'refused' : stamp ? 'no-answer' : 'not-sent',
-        closedBy: closed || timedOut ? 'worker'
-          : /disconnected|socket closed/i.test(message ?? '') ? 'adapter' : undefined,
+        closedBy,
         message: message?.slice(0, 200)
       };
       if (terminate) this.terminatingAct = disconnect;

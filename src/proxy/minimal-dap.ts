@@ -587,6 +587,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         // Closing a discarded socket must not clean up a subsequent retry.
         if (connectionRejected && this.socket !== socket) return;
         logger.info('[MinimalDapClient] Socket closed');
+        if (connected) this.ending.closing('adapter');
         if (connected) this.ending.decide({ kind: 'connection-closed', expected: this.isDisconnectingOrDisconnected || !!this.ending.disconnect });
         this.emit('close');
         this.cleanup();
@@ -1121,6 +1122,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     }
     
     this.isDisconnectingOrDisconnected = true;
+    this.ending.closing('worker');
     logger.info(`[MinimalDapClient] Shutting down: ${reason}`);
     
     // Shutdown any child sessions

@@ -112,6 +112,10 @@ it.each(['close', 'detach', 'race', 'expire', 'peer'])('#1376 attach %s', async 
   await Promise.all([answer, close]);
   await proxy.stop();
   expect(frames()).toHaveLength(1);
+  if (action === 'expire') {
+    expect(ending.acts.at(-1)).not.toHaveProperty('by');
+    expect(proxy.getDetachResult()?.acknowledged).toBe(false);
+  }
   if (!['peer', 'expire'].includes(action)) {
     expect(s.dap.order.slice(1, 3)).toEqual(['event', 'response']);
     expect(ending.acts).toContainEqual(expect.objectContaining({ outcome: 'answered', by: 'response' }));
@@ -145,13 +149,17 @@ it.each(['detach', 'close', 'restart'])('requested stop during %s', async action
     .toBe('The program ended without reporting an exit code.');
 });
 
-async function routed() {
+async function routedConnection() {
   await s.open();
   policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
     ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: new Set(['disconnect'])
   }) });
   await s.launch();
-  return (await s.target()).target;
+  return s.target();
+}
+
+async function routed() {
+  return (await routedConnection()).target;
 }
 
 it('exit-file uses target submission', async () => {
@@ -345,4 +353,93 @@ it('a natural termination remains first without requested stop', async () => {
   await proxy.stop();
   expect(ending.stopRequested).toBe(false);
   expect(ending.first?.kind).toBe('terminated');
+});
+
+it('L2 terminated after the disconnect response is outside the attempt', async () => {
+  await borrowed();
+  const ending = record();
+  const held = s.dap.hold('disconnect');
+  const answer = s.call('detach_from_process');
+  const request = await held;
+  const decoded = once(s.client, 'terminated');
+  s.dap.send(response(request), event('terminated'));
+  await decoded;
+  await answer;
+  const act = ending.acts.at(-1);
+  expect(act).toMatchObject({ outcome: 'answered', by: 'response' });
+  expect(act).not.toHaveProperty('terminated');
+});
+
+it('J5 shutdown joining during resume starts the bound at disconnect', async () => {
+  await borrowed(true);
+  const held = s.dap.hold('continue');
+  const pending = s.dap.hold('disconnect');
+  const answer = s.proxy.sendDapRequest('disconnect', { terminateDebuggee: false }).catch(() => undefined);
+  const resume = await held;
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const shutdown = s.worker.shutdown();
+  const close = vi.spyOn(s.client, 'shutdown');
+  s.dap.send(response(resume));
+  const request = await pending;
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  const atBound = close.mock.calls.length;
+  vi.useRealTimers();
+  if (!atBound) s.dap.send(response(request));
+  await Promise.all([shutdown, answer]);
+  expect(atBound).toBe(1);
+});
+
+it('J7 D2 target termination while routing prevents the physical write', async () => {
+  const { manager, child, target } = await routedConnection();
+  const ending = record();
+  vi.spyOn(manager as unknown as { beforeChildRequest(command: string): Promise<void> }, 'beforeChildRequest')
+    .mockImplementationOnce(async () => {
+      const decoded = once(target, 'terminated');
+      child.send(event('terminated'));
+      await decoded;
+    });
+  await s.proxy.sendDapRequest('disconnect', { terminateDebuggee: false }).catch(() => undefined);
+  expect(child.requests.filter(r => r.command === 'disconnect')).toHaveLength(0);
+  expect(ending.acts.at(-1)).toMatchObject({ outcome: 'not-sent', connection: 'target', written: false });
+});
+
+it('L4 a routed stop clears target motion before detach', async () => {
+  const { target, child } = await routedConnection();
+  await target.sendRequest('next', { threadId: 1 });
+  expect(target.ending.motion).toBe('next');
+  const landed = once(target, 'stopped');
+  child.send(event('stopped', { reason: 'step', threadId: 1 }));
+  await landed;
+  await s.proxy.sendDapRequest('disconnect', { terminateDebuggee: false });
+  expect(record().acts.at(-1)).toMatchObject({ connection: 'target', outcome: 'answered' });
+  expect(record().acts.at(-1)).not.toHaveProperty('motion');
+});
+
+it('n1 a local disconnect resolving without a response is synthetic', async () => {
+  await borrowed();
+  const ending = record();
+  vi.spyOn(s.client, 'sendRequest').mockResolvedValueOnce(undefined as never);
+  const status = new Promise<void>(resolve => s.ipc.on('message', message => {
+    if (message.status === 'detach_result') resolve();
+  }));
+  await s.worker.handleTerminate();
+  await status;
+  expect(ending.acts.at(-1)).toMatchObject({ synthetic: true, outcome: 'not-sent' });
+  expect(s.proxy.getDetachResult()?.acknowledged).toBe(false);
+});
+
+it.each(['worker', 'adapter'])('n3 identical disconnect error from %s close', async origin => {
+  await borrowed();
+  const ending = record();
+  const held = s.dap.hold('disconnect');
+  const answer = s.proxy.sendDapRequest('disconnect', { terminateDebuggee: false }).catch(() => undefined);
+  await held;
+  if (origin === 'worker') s.client.shutdown();
+  else await s.dap.close();
+  await answer;
+  expect(ending.acts.at(-1)).toMatchObject({
+    message: 'DAP client disconnected', outcome: 'no-answer', closedBy: origin
+  });
 });
