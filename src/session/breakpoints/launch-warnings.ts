@@ -7,6 +7,7 @@
  * (their tests called them off the prototype with a bare receiver to prove
  * it); as free functions the purity is the signature rather than a convention.
  */
+import { endingFor } from '../endings/composer.js';
 import {
   getPolicyForLanguage,
   isWithheldBreakpointMessage,
@@ -496,19 +497,6 @@ export interface RunToCompletionSummary {
 }
 
 /**
- * How the program ended, by the exit code the debuggee reported — or did not
- * (attach targets, signal-killed debuggees and adapters that send no `exited`
- * leave it undefined). No trailing period: callers continue the sentence.
- */
-export function describeProgramEnd(exitCode: number | undefined): string {
-  return typeof exitCode !== 'number'
-    ? 'The program ended without reporting an exit code'
-    : exitCode === 0
-      ? 'The program ran to completion (exit code 0)'
-      : `The program exited with code ${exitCode}`;
-}
-
-/**
  * Run-to-completion summary (issue #701). Built when the launch ends in
  * STOPPED. Says how the program ended — with its exit code when the debuggee
  * reported one (attach targets, signal-killed debuggees and adapters that
@@ -530,9 +518,13 @@ export function buildRunToCompletionSummary(
   session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation' | 'ending'> &
     Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
 ): RunToCompletionSummary {
-  const adapterNote = session.ending?.adapterExitNote();
-  const base = summarizeProgramEnd(session, adapterNote ? programOutputTail(session) : exitOutputTail(session));
-  if (adapterNote) return { summary: adapterNote, data: base.data };
+  const { message, ...fields } = endingFor(session.ending, { tool: 'summary', borrowed: session.run?.attachMode }, session.exitCode);
+  const tail = session.ending?.first?.kind === 'adapter-exit' ? programOutputTail(session) : exitOutputTail(session);
+  const base = summarizeProgramEnd(session, tail, message.replace(/\.$/, ''));
+  Object.assign(base.data, fields);
+  if (session.ending?.first && !fields.processEnded && session.ending.first.kind !== 'terminated') {
+    return { summary: message, data: base.data };
+  }
   // What the adapter read into the end (issue #877: the devices a Flutter launch found when
   // its deviceId matched none) joins the sentence and the data — under the policy's own
   // keys, the summary's own fields winning, as in wait_for_stop and the session listing.
@@ -549,10 +541,10 @@ export function buildRunToCompletionSummary(
 function summarizeProgramEnd(
   session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities'> &
     Partial<Pick<ManagedSession, 'run'>>,
-  outputTail: string[] | undefined
+  outputTail: string[] | undefined,
+  ended: string
 ): RunToCompletionSummary {
   const exitCode = session.exitCode;
-  const ended = describeProgramEnd(exitCode);
   const data: RunToCompletionSummary['data'] = {
     ...(typeof exitCode === 'number' ? { exitCode } : {}),
     ...(outputTail ? { outputTail } : {})

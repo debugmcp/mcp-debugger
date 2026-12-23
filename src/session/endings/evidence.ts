@@ -51,7 +51,17 @@ function key(fact: Observation): string {
 }
 
 export class EndingEvidence {
+  // Teardown gates event delivery later than the caller's intent. Keep that
+  // boundary independent so a pending disconnect still receives its events.
   stopRequested?: boolean;
+  stopRequest?: Readonly<{ kind: 'terminate' | 'release'; exitAlreadyObserved: boolean }>;
+
+  requestStop(kind: 'terminate' | 'release'): void {
+    // A worker can still be draining output for an exit it has decoded.
+    // Only an exit already delivered here can be placed before this mark.
+    this.stopRequest ??= Object.freeze({ kind, exitAlreadyObserved: !!this.firstExit });
+  }
+
   disconnectCancellation?: string;
   first?: Decisive;
   context: Context = {};
@@ -59,14 +69,6 @@ export class EndingEvidence {
   startFailure?: string;
   readonly details: Observation[] = [];
   readonly acts: Act[] = [];
-
-  adapterExitNote(): string | undefined {
-    const first = this.first;
-    if (first?.kind !== 'adapter-exit' || !first.expected || this.firstExit || typeof first.code !== 'number') {
-      return undefined;
-    }
-    return `The debug adapter exited with ${first.code}. The program's own exit was not observed.`;
-  }
 
   recordAct(act: Act): void {
     this.acts.push(Object.freeze(bounded(act)));
@@ -89,7 +91,7 @@ export class EndingEvidence {
   }
 }
 
-type Evidence = Omit<EndingEvidence, 'observe' | 'recordAct' | 'adapterExitNote'>;
+type Evidence = Omit<EndingEvidence, 'observe' | 'recordAct' | 'requestStop'>;
 
 // R2 rows 1–14. Only the decisive observation and its receipt context
 // participate. In particular a later exit cannot repair a loss.
@@ -114,6 +116,14 @@ export function phaseOf({ first, context }: Pick<Evidence, 'first' | 'context'>)
   }
 }
 
+// Only a physical detach can be acknowledged by terminated. A real
+// response takes precedence, including one that refused the request.
+export function detachChannel(act: DisconnectAct) {
+  if (act.kind !== 'detach' || act.synthetic || act.written === false || act.beforeWrite) return;
+  if (act.outcome === 'answered') return 'response';
+  if (act.written && act.outcome === 'no-answer' && act.by === 'terminated') return 'terminated';
+}
+
 // Rows 15–24 preserve the attempt and its actual outcome, including
 // contradictory replies. Wording belongs to the answer projection.
 export function classifyEnding(evidence: Evidence) {
@@ -126,10 +136,12 @@ export function classifyEnding(evidence: Evidence) {
   const acts = evidence.acts;
   const exit = phase === 'ended' ? firstExit : undefined;
   const matched = first?.kind === 'terminated' && first.detachMatched && phase === 'ended';
-  const acknowledgedByTermination = acts.some(a => a.kind === 'detach' && a.by === 'terminated'
-    && a.outcome === 'no-answer' && a.written && !a.synthetic);
-  const channel = matched || acknowledgedByTermination ? 'terminated'
-    : acts.some(a => a.kind === 'detach' && a.outcome === 'answered') ? 'response' : undefined;
+  const detach = acts.filter((a): a is DisconnectAct => a.kind === 'detach' && a.outcome !== 'sent');
+  const channels = detach.map(detachChannel);
+  const reported = detach.some(a => a.by === 'response');
+  const rejected = detach.some(a => a.synthetic || a.outcome === 'synthetic' || a.outcome === 'refused');
+  const channel = (matched && !reported && !rejected) || channels.includes('terminated') ? 'terminated'
+    : channels.includes('response') ? 'response' : undefined;
   const fate = exit ? 'exited'
     : channel && !firstExit ? 'released'
     : phase === 'ended' && first?.kind === 'terminated' && !context.borrowed ? 'program-ended'
@@ -140,7 +152,10 @@ export function classifyEnding(evidence: Evidence) {
     : first?.kind === 'adapter-exit' || first?.kind === 'connection-closed' ? 'after-loss'
     : 'after-failure';
   return {
-    phase, fate, channel, first, context, cause: first?.kind, details, acts,
+    phase, fate, channel, first, firstExit, context, cause: first?.kind, details, acts,
+    stopRequested: evidence.stopRequested, disconnectCancellation: evidence.disconnectCancellation,
+    terminating: evidence.stopRequest?.kind === 'terminate',
+    reportTermination: !!exit && evidence.stopRequest?.kind === 'terminate' && !evidence.stopRequest.exitAlreadyObserved,
     exitCode: exit?.code, source: firstExit?.source, afterWrite: firstExit?.afterWrite,
     processEnded: exit ? true : undefined,
     success: context.teardown === undefined ? undefined : context.teardown === 'complete',

@@ -86,7 +86,7 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
           `Session ${id} was closed by the idle policy at 2026-11-10T12:06:00.000Z: ` +
           'no tool call named it or its tree for 6 min (the window is 5 min, MCP_DEBUG_SESSION_IDLE_MS=300000). ' +
           // The session was never launched: the answer does not claim a program was ended.
-          'It had no running program by then. Create a new session to continue.',
+          'This session had no running program by then. Create a new session to continue.',
         closedBy: 'idle-policy'
       });
     });
@@ -102,10 +102,18 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         ...patch
       });
 
+      it('R14 returns idle teardown errors in detail', async () => {
+        build();
+        vi.spyOn(core.sessionManager, 'idleExpiryOf').mockReturnValue(record({ stopFailed: 'kill EPERM' }));
+        expect(await answer('get_output', { sessionId: 's1' })).toMatchObject({
+          success: false, closedBy: 'idle-policy', detail: 'kill EPERM'
+        });
+      });
+
       it('says what the close did to the program, one sentence per outcome', () => {
-        expect(describeIdleExpiry(record({ outcome: 'ended' }))).toContain(' Its program was ended. ');
-        expect(describeIdleExpiry(record({ outcome: 'released' }))).toContain(' The process it was attached to was released and keeps running. ');
-        expect(describeIdleExpiry(record({ outcome: 'closed' }))).toContain(' It had no running program by then. ');
+        expect(describeIdleExpiry(record({ outcome: 'ended' }))).toContain(' The server ended debugging for this session. ');
+        expect(describeIdleExpiry(record({ outcome: 'released' }))).toContain(' The adapter confirmed the detach for this session. ');
+        expect(describeIdleExpiry(record({ outcome: 'closed' }))).toContain(' This session had no running program by then. ');
         // Issue #1148: an attached process whose detach nothing acknowledged is not called released, or ended.
         // Issue #1325: and the connection to the adapter was closed, which can have closed the target's debug port.
         expect(describeIdleExpiry(record({ outcome: 'unconfirmed' }))).toContain(
@@ -119,13 +127,13 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         const sentence = describeIdleExpiry(record({ outcome: 'unconfirmed', stopFailed: 'kill EPERM' }));
         expect(sentence).toContain(
           ' The debug adapter did not confirm that it released the process it was attached to, so whether that process is still running is not known;' +
-          ' stopping the debugger then failed (kill EPERM), so whether the connection to the adapter was closed, and with it a debug port' +
+          ' stopping the debugger failed, so whether the connection to the adapter was closed, and with it a debug port' +
           ' that belonged to the target, is not known either. '
         );
         expect(sentence).not.toContain('; the connection to the adapter was closed');
         // Another outcome is not reworded by a stop failure.
         expect(describeIdleExpiry(record({ outcome: 'released', stopFailed: 'kill EPERM' }))).toContain(
-          ' The process it was attached to was released and keeps running. '
+          ' The adapter confirmed the detach for this session. '
         );
       });
 

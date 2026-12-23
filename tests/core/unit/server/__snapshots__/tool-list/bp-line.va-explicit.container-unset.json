@@ -363,7 +363,7 @@
       },
       {
         "name": "detach_from_process",
-        "description": "Detach from a process the session attached to, asking the debugger to leave it running; the answer's released, processEnded or warning says what became of it. A program the session launched ends with its session: a plain detach there is refused (use close_debug_session, or terminateProcess: true)",
+        "description": "Detach from a process the session attached to, asking the debugger to release it; the answer's released means the adapter confirmed the detach, processEnded means an exit was observed. A plain detach from a launched program is refused (use close_debug_session, or terminateProcess: true)",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -373,7 +373,7 @@
             },
             "terminateProcess": {
               "type": "boolean",
-              "description": "Whether to terminate the process on detach (default: false)"
+              "description": "Whether to request termination on detach (default: false)"
             }
           },
           "required": [
@@ -413,7 +413,7 @@
       },
       {
         "name": "close_debug_session",
-        "description": "Close a debugging session, with its child sessions. The debugger is asked to end a program the session launched, and to detach from a process it attached to and leave it running. While the session is still attached, the answer says what became of the process: released (detached; it keeps running), processEnded (it ended), or a warning that the debugger did not confirm the detach. Close every session when done, even after a failure",
+        "description": "Close a debugging session, with its child sessions. The debugger is asked to end a program the session launched, and to detach from a process it attached to and leave it running. The answer reports the request and what the adapter confirmed. released confirms a detach, processEnded an observed program exit. A detach does not establish whether the process still runs. Close every session when done, even after a failure",
         "inputSchema": {
           "type": "object",
           "properties": {

@@ -1,3 +1,6 @@
+import { ChildProcess } from 'node:child_process';
+import { DapRequestFailure } from '../../../../src/proxy/dap-response-error.js';
+import { composeEnding } from '../../../../src/session/endings/composer.js';
 import { classifyEnding } from '../../../../src/session/endings/evidence.js';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
 import { event, response } from '../../../test-utils/helpers/scripted-dap-adapter.js';
@@ -38,6 +41,8 @@ async function borrowed(resumeBeforeDetach = false) {
   expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
 }
 
+const advice = " If the adapter belongs to the target (it was listening before this session attached), the target's debug port may have closed with it. Whether the process is still running is not known.";
+
 it.each(['response', 'terminated'])('E13 current detach and wait via %s', async via => {
   await borrowed();
   const held = s.dap.hold('disconnect');
@@ -49,9 +54,10 @@ it.each(['response', 'terminated'])('E13 current detach and wait via %s', async 
     await seen;
     await s.dap.close();
   } else s.dap.send(response(request));
-  expect(JSON.parse(await answer).message).toBe(
-    'Detached from process: the debug adapter confirmed the detach, and the process was left running');
-  expect(JSON.parse(await s.call('wait_for_stop')).message).toBe('The program ended without reporting an exit code.');
+  const message = `The debug adapter confirmed the detach ${via === 'response' ? 'in its response' : 'by ending the session (terminated)'}; the server did not ask it to end the process.`;
+  expect(JSON.parse(await answer)).toMatchObject({ success: true, released: true, message });
+  expect(JSON.parse(await s.call('wait_for_stop'))).toMatchObject({ success: true, released: true, message });
+  expect(JSON.parse(await s.call('list_debug_sessions')).sessions[0]).toMatchObject({ released: true, message });
 });
 
 it('E33 continues again at a breakpoint before close', async () => {
@@ -74,8 +80,11 @@ it.each(['answered', 'refused'])('A1 E16 launch terminating detach %s', async ou
   const answer = s.call('detach_from_process', { terminateProcess: true });
   const request = await held;
   const pending = ending.acts.slice();
+  expect.soft(ending.stopRequest?.kind).toBe('terminate');
   s.dap.send(response(request, {}, outcome === 'refused' ? 'no' : undefined));
-  await answer;
+  expect(JSON.parse(await answer)).toMatchObject({ success: true, message: outcome === 'answered'
+    ? "The server requested termination. The debug adapter answered the request. The program's exit was not observed."
+    : "The server requested termination. The debug adapter refused the request. The program's exit was not observed." });
   expect(frames()).toHaveLength(1);
   expect(request.arguments.terminateDebuggee).toBe(true);
   expect(pending).toContainEqual(expect.objectContaining({ outcome: 'sent' }));
@@ -114,6 +123,8 @@ it.each(['close', 'detach', 'race', 'expire', 'peer'])('#1376 attach %s', async 
   await proxy.stop();
   expect(frames()).toHaveLength(1);
   if (action === 'expire') {
+    expect(JSON.parse(reply)).toMatchObject({ success: true, connectionClosedBy: 'server',
+      message: 'The debug adapter confirmed the detach by ending the session (terminated); the server did not ask it to end the process.' });
     expect(JSON.parse(reply).released).toBe(true);
     expect(ending.acts.at(-1)).toMatchObject({
       by: 'terminated', terminated: true, outcome: 'no-answer', closedBy: 'worker',
@@ -145,6 +156,7 @@ it.each(['detach', 'close', 'restart'])('requested stop during %s', async action
   });
   await s.call(action === 'close' ? 'close_debug_session' : action === 'detach' ? 'detach_from_process' : 'restart_debugging');
   expect(ending.stopRequested).toBe(true);
+  expect(ending.stopRequest?.kind).toBe(action === 'detach' ? 'release' : 'terminate');
   expect(ending.first).toBeUndefined();
   if (action === 'restart') {
     expect(record()).not.toBe(ending);
@@ -152,7 +164,7 @@ it.each(['detach', 'close', 'restart'])('requested stop during %s', async action
   }
   expect(ending.details.map(f => f.kind)).toEqual(expect.arrayContaining(['adapter-exit', 'error', 'worker-exit']));
   if (action === 'detach') expect(JSON.parse(await s.call('wait_for_stop')).message)
-    .toBe('The program ended without reporting an exit code.');
+    .toBe('The debug adapter confirmed the detach in its response; the server did not ask it to end the process.');
 });
 
 async function routedConnection() {
@@ -203,6 +215,9 @@ it.each(['before', 'pending', 'parent T'])('E18 synthetic %s', async phase => {
   expect(ending.acts.at(-1)).toMatchObject({ synthetic: true, written, connection: 'target' });
   expect(ending.acts.at(-1)).not.toHaveProperty('by');
   expect(s.proxy.getDetachResult()?.acknowledged).toBe(false);
+  const projected = composeEnding(classifyEnding(ending), { tool: 'detach' });
+  expect(projected.released).toBeUndefined();
+  expect(projected.warning).toBe(written ? 'Release not confirmed: no adapter answered (the debug target was lost).' + advice : 'No detach was sent: no adapter answered (the debug target was lost).' + advice);
 });
 
 it.each(['close', 'detach'])('E34 refused resume during %s', async action => {
@@ -211,7 +226,7 @@ it.each(['close', 'detach'])('E34 refused resume during %s', async action => {
   const held = s.dap.hold('continue');
   const answer = s.call(action === 'close' ? 'close_debug_session' : 'detach_from_process');
   s.dap.send(response(await held, {}, 'no'));
-  await answer;
+  expect(JSON.parse(await answer).warning).toContain('refused to resume');
   expect(ending.acts).toContainEqual(expect.objectContaining({ kind: 'resume', outcome: 'refused' }));
 });
 
@@ -225,8 +240,16 @@ it('E15a natural T inside the worker drain precludes a forwarded detach', async 
   const decoded = once(s.client, 'terminated');
   s.dap.send(event('terminated'));
   await decoded;
-  await s.proxy.sendDapRequest('disconnect', { terminateDebuggee: false }).catch(() => {});
+  const status = new Promise<void>(resolve => s.ipc.on('message', message => {
+    if (message.status === 'detach_result') resolve();
+  }));
+  const answer = s.call('detach_from_process');
+  await status;
   release();
+  const reply = JSON.parse(await answer);
+  expect(reply).toMatchObject({ success: true, message: 'No detach was sent: the debug adapter had ended the session.' + advice });
+  expect(reply.warning).toBe(reply.message);
+  expect(reply.released).toBeUndefined();
   expect(frames()).toHaveLength(0);
   expect(ending.acts.at(-1)).toMatchObject({ outcome: 'not-sent', written: false });
 });
@@ -238,6 +261,8 @@ it('E16c proxy refusal before IPC', async () => {
   await proxy.stop();
   await expect(proxy.sendDapRequest('disconnect', { terminateDebuggee: true })).rejects.toThrow();
   expect(ending.acts.at(-1)).toMatchObject({ outcome: 'not-sent', written: false });
+  expect(composeEnding(classifyEnding(ending), { tool: 'detach', terminate: true }).message)
+    .toContain('No termination request was sent');
 });
 
 it.each(['shutdown', 'auto', 'early'])('A1b competing sender %s', async sender => {
@@ -284,9 +309,14 @@ it.each([true, false])('E17 exited(5) after terminating submission=%s', async af
   if (afterWrite) s.dap.send(event('exited', { exitCode: 5 }));
   await exited;
   s.dap.send(response(request));
-  await answer;
+  if (answer) expect(JSON.parse(await answer)).toMatchObject({
+    success: true, exitCode: 5, processEnded: true, message: 'The server requested termination. The program exited with code 5. The debug adapter answered the request. Whether the program exited because of this request or on its own was not observed.'
+  });
   await proxy.stop();
   expect(ending.firstExit).toMatchObject({ code: 5, afterWrite });
+  if (!afterWrite) expect(composeEnding(classifyEnding(ending), { tool: 'detach' })).toMatchObject({
+    processEnded: true, exitCode: 5, message: expect.stringContaining('The program exited with code 5.')
+  });
   expect(ending.acts.at(-1)).toMatchObject({ kind: 'terminate-disconnect', written: true,
     ...(afterWrite ? { exited: true } : { beforeWrite: 'exited' }) });
 });
@@ -308,7 +338,7 @@ for (const mode of ['answered', 'pending', 'expired']) {
       await resume;
       s.expire!();
     }
-    await answer;
+    expect(JSON.parse(await answer).message).toContain('step over was still pending');
     await step;
     expect(ending.acts).toContainEqual(expect.objectContaining({ kind: 'detach', motion: 'next', motionAnswered: mode === 'answered' }));
     if (mode !== 'answered') expect(ending.acts).toContainEqual(expect.objectContaining({
@@ -323,7 +353,9 @@ it('E18c synthetic terminating detach', async () => {
   const target = await routed();
   const ending = record();
   vi.spyOn(target, 'sendRequest').mockRejectedValueOnce(Error('DAP client disconnected'));
-  await s.call('detach_from_process', { terminateProcess: true });
+  expect(JSON.parse(await s.call('detach_from_process', { terminateProcess: true }))).toMatchObject({
+    success: true, message: 'No termination request was sent: no adapter answered (the debug target was lost).'
+  });
   expect(ending.acts.at(-1)).toMatchObject({
     kind: 'terminate-disconnect', written: false, synthetic: true, outcome: 'not-sent'
   });
@@ -356,6 +388,7 @@ it.each(['detach', 'close', 'refusal'])('row 7 after drain cancellation at 1.5 s
   } else {
     expect(reply.released).toBe(true);
     expect(reply.warning).toBeUndefined();
+    expect(reply.message).toContain('confirmed the detach in its response');
   }
 });
 
@@ -446,6 +479,7 @@ it('n1 a local disconnect resolving without a response is synthetic', async () =
   }));
   await s.worker.handleTerminate();
   await status;
+  expect(s.proxy.getDetachResult()?.error).toBe('no disconnect response');
   expect(ending.acts.at(-1)).toMatchObject({ synthetic: true, outcome: 'not-sent' });
   expect(s.proxy.getDetachResult()?.acknowledged).toBe(false);
 });
@@ -462,4 +496,182 @@ it.each(['worker', 'adapter'])('n3 identical disconnect error from %s close', as
   expect(ending.acts.at(-1)).toMatchObject({
     message: 'DAP client disconnected', outcome: 'no-answer', closedBy: origin
   });
+});
+
+it.each([true, false])('P2 p2 worker cutoff after T terminating=%s', async terminateDebuggee => {
+  await s.open();
+  await s.launch();
+  const ending = record();
+  const held = s.dap.hold('disconnect');
+  const answer = s.proxy.sendDapRequest('disconnect', { terminateDebuggee }).catch(() => undefined);
+  await held;
+  const seen = once(s.client, 'terminated');
+  s.dap.send(event('terminated'));
+  await seen;
+  s.client.shutdown();
+  await answer;
+  await s.proxy.stop();
+  expect(ending.acts.at(-1)).toMatchObject({ closedBy: 'worker', terminated: true, outcome: 'no-answer' });
+  expect((ending.acts.at(-1) as { by?: string }).by).toBe(terminateDebuggee ? undefined : 'terminated');
+});
+
+it.each(['P6', 'P7', 'P9'])('%s waits only on detach shutdown with T in details', async mode => {
+  await borrowed();
+  record().observe({ kind: 'exited', code: 1 });
+  record().observe({ kind: 'terminated' });
+  const error = new DapRequestFailure(mode === 'P6' ? 'socket' : 'shutdown', 'cancelled');
+  vi.spyOn(s.proxy, 'sendDapRequestAs').mockRejectedValueOnce(error);
+  const stop = Promise.resolve();
+  const joined = vi.spyOn(stop, 'catch');
+  Object.assign(s.proxy, { stopPromise: stop });
+  await expect(s.proxy.sendDapRequest('disconnect', { terminateDebuggee: mode === 'P9' })).rejects.toBe(error);
+  Object.assign(s.proxy, { stopPromise: undefined });
+  expect(joined).toHaveBeenCalledTimes(mode === 'P7' ? 1 : 0);
+});
+
+it.each([9, undefined])('E14 E15b E40 natural attach end %s', async code => {
+  await borrowed();
+  const seen = once(s.proxy, 'terminated');
+  s.dap.send(...(code ? [event('exited', { exitCode: code })] : []), event('terminated'));
+  await seen;
+  await s.proxy.stop();
+  const message = code ? 'The program exited with code 9.'
+    : 'The debug adapter ended the session; whether the process still runs was not observed.';
+  expect(JSON.parse(await s.call('wait_for_stop')).message).toBe(message);
+  // C24 the caller did not send a detach after the natural end.
+  expect(JSON.parse(await s.call('detach_from_process')).message).toBe(code ? message
+    : message + ' No detach was sent: the adapter had already ended the session.');
+  expect(JSON.parse(await s.call('close_debug_session')).message).toContain(message);
+});
+
+it('E7 close after a single write with X and T keeps the exit', async () => {
+  await s.open();
+  await s.launch();
+  const seen = once(s.proxy, 'exited');
+  s.dap.send(event('exited', { exitCode: 3 }), event('terminated'));
+  await seen;
+  const reply = JSON.parse(await s.call('close_debug_session'));
+  expect(reply).toMatchObject({ success: true, processEnded: true, exitCode: 3,
+    message: expect.stringContaining('The program exited with code 3.') });
+  expect(frames().length).toBeLessThanOrEqual(1);
+});
+
+it('E16d terminating detach with a failed stop reports failure', async () => {
+  await borrowed();
+  const proxy = s.proxy;
+  vi.spyOn(proxy, 'stop').mockRejectedValueOnce(Error('stop failed'));
+  const reply = JSON.parse(await s.call('detach_from_process', { terminateProcess: true }));
+  expect(reply).toMatchObject({ success: false, warning: expect.stringContaining('Stopping the debugger failed'), detail: 'stop failed' });
+  expect(reply.processEnded).toBeUndefined();
+  await proxy.stop();
+});
+
+it('E41 remote socket loss followed by adapter status zero', async () => {
+  await s.open();
+  s.adapterProcess = new ChildProcess();
+  policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  expect(JSON.parse(await s.call('attach_to_process', { host: '127.0.0.1', port: 4242 })).success).toBe(true);
+  const proxy = s.proxy;
+  s.client.once('close', () => s.adapterProcess!.emit('exit', 0, null));
+  void s.dap.close();
+  await vi.waitFor(() => expect(s.manager.getSession(s.id)?.state).toBe('error'));
+  await proxy.stop();
+  const reply = JSON.parse(await s.call('detach_from_process'));
+  expect(frames()).toHaveLength(0);
+  expect(reply.message).toMatch(/connection.*closed.*code=0.*no detach was sent/i);
+  expect(reply.exitCode).toBeUndefined();
+  expect(reply.released).toBeUndefined();
+});
+
+it('E40 a late program exit during shutdown supersedes the borrowed T sentence', async () => {
+  await borrowed();
+  const held = s.dap.hold('disconnect');
+  const reported = once(s.proxy, 'exited');
+  const wait = s.call('wait_for_stop');
+  s.dap.send(event('terminated'));
+  const request = await held;
+  expect(JSON.parse(await wait).message).toBe('The debug adapter ended the session; whether the process still runs was not observed.');
+  s.dap.send(event('exited', { exitCode: 9 }), response(request));
+  await reported;
+  await s.proxy.stop();
+  for (const tool of ['wait_for_stop', 'close_debug_session']) {
+    const reply = JSON.parse(await s.call(tool));
+    expect(reply).toMatchObject({ success: true, exitCode: 9, processEnded: true,
+      message: expect.stringContaining('The program exited with code 9.') });
+    expect(reply.released).toBeUndefined();
+  }
+});
+
+it('E16d removal failure keeps the row and the reply to the terminating request', async () => {
+  await borrowed();
+  const store = (s.manager as unknown as { sessionStore: { remove(id: string): void } }).sessionStore;
+  vi.spyOn(store, 'remove').mockImplementationOnce(() => { throw Error('removal failed'); });
+  const reply = JSON.parse(await s.call('detach_from_process', { terminateProcess: true }));
+  expect(s.manager.getSession(s.id)).toBeDefined();
+  expect(reply).toMatchObject({ success: false,
+    message: "The server requested termination. The debug adapter answered the request. The program's exit was not observed. Failed to detach.", detail: 'removal failed' });
+  expect(reply.processEnded).toBeUndefined();
+});
+
+it('C31 root close prefers the record over a conflicting policy fate', async () => {
+  await borrowed();
+  vi.spyOn(s.manager as unknown as { fateOfClose(): object }, 'fateOfClose').mockReturnValue({ released: true, processEnded: false });
+  const seen = once(s.proxy, 'exited');
+  s.dap.send(event('exited', { exitCode: 0 }));
+  await seen;
+  const closed = JSON.parse(await s.call('close_debug_session'));
+  expect(closed.released).toBeUndefined();
+  expect(closed.processEnded).toBe(true);
+});
+
+it('C32 a rejected force kill fails close', async () => {
+  await s.open();
+  await s.launch();
+  record().recordAct({ kind: 'kill', outcome: 'rejected' });
+  const closed = JSON.parse(await s.call('close_debug_session'));
+  expect(closed.success).toBe(false);
+  expect(closed.warning).toContain('Stopping the debugger failed');
+  expect(JSON.stringify(closed)).not.toMatch(/worker/i);
+});
+
+it('C42 wait hoists an unconfirmed release warning', async () => {
+  await borrowed();
+  const held = s.dap.hold('disconnect');
+  const answer = s.call('detach_from_process');
+  s.dap.send(response(await held, {}, 'busy'));
+  await answer;
+  const wait = JSON.parse(await s.call('wait_for_stop'));
+  expect(wait.warning).toContain('refused the request');
+  expect(wait.detail).toBe('busy');
+  expect(wait.warning).toContain('debug port');
+});
+
+it('Delve drops the terminating disconnect without a reply', async () => {
+  await borrowed();
+  const held = s.dap.hold('disconnect');
+  const answer = s.call('detach_from_process', { terminateProcess: true });
+  await held;
+  await s.dap.close();
+  expect(JSON.parse(await answer)).toMatchObject({
+    success: true, connectionClosedBy: 'adapter',
+    message: "The server requested termination. No answer (the adapter closed the connection). The program's exit was not observed."
+  });
+});
+
+it('Dart close observes the exit between terminate and cleanup disconnect', async () => {
+  await s.open();
+  policy({ terminateBeforeDisconnect: true });
+  await s.launch();
+  Object.assign(s.worker, { adapterCapabilities: { supportsTerminateRequest: true } });
+  const ending = record();
+  const terminate = s.dap.hold('terminate');
+  const disconnect = s.dap.hold('disconnect');
+  const answer = s.call('close_debug_session');
+  s.dap.send(response(await terminate), event('exited', { exitCode: -1 }));
+  s.dap.send(response(await disconnect));
+  const closed = JSON.parse(await answer);
+  expect(ending.acts).toContainEqual(expect.objectContaining({ beforeWrite: 'exited' }));
+  expect(closed).toMatchObject({ processEnded: true, exitCode: -1,
+    message: 'Closed debug session: session-0. The server requested termination. The program exited with code -1. Whether the program exited because of this request or on its own was not observed.' });
 });

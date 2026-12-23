@@ -47,7 +47,9 @@ function idleExpiryResult(ctx: ToolContext, definition: ToolDefinition, sessionI
     return undefined;
   }
   const expiry = ctx.sessionManager.idleExpiryOf(sessionId, callerKey);
-  return expiry ? failureResult(describeIdleExpiry(expiry), { closedBy: 'idle-policy' }) : undefined;
+  return expiry ? failureResult(describeIdleExpiry(expiry), {
+    closedBy: 'idle-policy', ...(expiry.stopFailed ? { detail: expiry.stopFailed.slice(0, 200) } : {})
+  }) : undefined;
 }
 
 /**

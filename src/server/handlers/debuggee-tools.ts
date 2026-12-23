@@ -1,3 +1,4 @@
+import { detachCompleted } from '../../session/endings/composer.js';
 /**
  * Debuggee lifecycle tools: start_debugging, restart_debugging,
  * attach_to_process, detach_from_process, hot_reload.
@@ -207,13 +208,14 @@ export const detachFromProcessTool: ToolHandler = async (ctx, args) => {
       state: detachResult.state,
       message: detachResult.error ||
         detachResult.data?.message ||
-        'Detach operation completed'
+        detachCompleted
     };
 
     if (detachResult.data) {
       responsePayload.data = detachResult.data;
       // The children a detach released, or a terminating detach closed (issue #1081).
       hoistTreeFields(responsePayload, detachResult.data);
+      hoistProgramEnd(responsePayload, detachResult.data);
       // Policy explanation of target changes that outlive the detach (#1288).
       if (detachResult.data.note) responsePayload.note = detachResult.data.note;
       // What became of the process, as observed (issue #1148), beside the

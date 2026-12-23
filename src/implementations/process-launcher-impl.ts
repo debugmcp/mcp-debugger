@@ -374,7 +374,7 @@ class ProxyProcessAdapter extends EventEmitter implements IProxyProcess {
    * with the IPC fault as its stated cause instead of the exit that actually
    * happened. Same test `kill()` uses.
    */
-  private get hasExited(): boolean {
+  get hasExited(): boolean {
     return this.rawExit !== undefined;
   }
 

@@ -223,6 +223,7 @@ export const waitForStopTool: ToolHandler = async (ctx, args, _toolName, extra) 
       response.lastStop = data.lastStop;
     }
     hoistProgramEnd(response, data);
+    if (data?.warning) response.warning = data.warning;
     // The landing (issues #904, #938), as for pause_execution and the step
     // tools — read for the selected session, whose stop this is.
     await hoistStopLanding(ctx, response, data, data?.sessionId ?? args.sessionId, 'wait_for_stop result');

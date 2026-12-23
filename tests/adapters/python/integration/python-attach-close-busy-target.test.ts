@@ -72,7 +72,7 @@ const STILL_WAITING_MS = 2000;
  * the GIL in the C call: fifteen of its 20 ms ticks.
  */
 const HOLD_SILENCE_MS = 300;
-const DETACH_RELEASED = 'Detached from process: the debug adapter confirmed the detach, and the process was left running';
+const DETACH_RELEASED = expect.stringMatching(/^The debug adapter confirmed the detach (in its response|by ending the session \(terminated\)); the server did not ask it to end the process\.$/);
 
 async function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -421,7 +421,7 @@ describe('ending a session on a busy attached Python target (issue #1325) @requi
     // The detach sent the one release; the close joined it and sent nothing.
     expect(detached, JSON.stringify(detached)).toMatchObject({ success: true, state: 'stopped', released: true, message: DETACH_RELEASED });
     expect(detached.warning).toBeUndefined();
-    expect(closed, JSON.stringify(closed)).toMatchObject({ success: true, message: `Closed debug session: ${sessionId}`, released: true });
+    expect(closed, JSON.stringify(closed)).toMatchObject({ success: true, message: `Closed debug session: ${sessionId}. ${detached.message}`, released: true });
     expect(closed.warning).toBeUndefined();
     expect((await held.ended()).why, busy.output()).toBe('byte');
 

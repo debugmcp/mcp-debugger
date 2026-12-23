@@ -467,6 +467,7 @@ describe('SessionManager - waitForStop (issue #849)', () => {
     // The breakpoint was left behind by the continue: it is not this wait's stop.
     expect(wait.result()?.data?.lastStop).toBeUndefined();
     // Resumed past a stop: the breakpoints were not all missed, so no list (issue #1033).
+    expect(wait.result()?.data).toMatchObject({ processEnded: true, exitCode: 0 });
     expect(wait.result()?.data?.message).toBe('The program ran to completion (exit code 0).');
     expect(wait.result()?.data?.unhitBreakpoints).toBeUndefined();
   });
@@ -503,7 +504,7 @@ describe('SessionManager - waitForStop (issue #849)', () => {
 
     expect(result).toMatchObject({ success: true, state: SessionState.STOPPED });
     expect(result.data?.exitCode).toBe(0);
-    expect(result.data?.message).toMatch(/ran to completion/);
+    expect(result.data?.message).toMatch(/ran to completion \(exit code 0\)/);
     expect(result.data?.lastStop).toBeUndefined();
   });
 

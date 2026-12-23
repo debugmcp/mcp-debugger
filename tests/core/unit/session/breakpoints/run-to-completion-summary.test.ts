@@ -18,6 +18,7 @@ type BuilderSession = {
   exitCode?: number;
   lastStop?: { reason: string };
   descendantStops?: number;
+  ending?: EndingEvidence;
   adapterCapabilities?: { supportsLogPoints?: boolean };
   programEndExplanation?: { note?: string; data?: Record<string, unknown> };
   outputBuffer?: OutputRingBuffer;
@@ -49,7 +50,18 @@ describe('buildRunToCompletionSummary for a session whose child sessions stopped
     const result = build({ exitCode: 0, breakpoints: childBreakpoint(), descendantStops: 2 });
 
     expect(result.summary).toBe('The program ran to completion (exit code 0). Its child sessions stopped 2 times during this run.');
-    expect(result.data).toEqual({ exitCode: 0 });
+    expect(result.data).toEqual({ processEnded: true, exitCode: 0 });
+  });
+
+  it('keeps the JavaScript tree summary when the exit file reports zero during cleanup', () => {
+    const ending = new EndingEvidence();
+    ending.observe({ kind: 'terminated' });
+    ending.recordAct({ kind: 'terminate-disconnect', written: true, beforeWrite: 'terminated', outcome: 'answered' });
+    ending.observe({ kind: 'exited', code: 0, source: 'exit-file', afterWrite: true });
+    const result = build({ ending, exitCode: 0, breakpoints: childBreakpoint(), descendantStops: 3 });
+
+    expect(result.summary).toBe('The program ran to completion (exit code 0). Its child sessions stopped 3 times during this run.');
+    expect(result.data).toEqual({ processEnded: true, exitCode: 0 });
   });
 
   it('counts one stop as one', () => {
@@ -99,7 +111,7 @@ describe('buildRunToCompletionSummary', () => {
     expect(build({ exitCode: 3, breakpoints: none }).summary).toBe('The program exited with code 3.');
     expect(build({ exitCode: 0, breakpoints: none }).summary).toBe('The program ran to completion (exit code 0).');
     expect(build({ breakpoints: none }).summary).toBe('The program ended without reporting an exit code.');
-    expect(build({ exitCode: 0, breakpoints: none }).data).toEqual({ exitCode: 0, unhitBreakpoints: [] });
+    expect(build({ exitCode: 0, breakpoints: none }).data).toEqual({ processEnded: true, exitCode: 0, unhitBreakpoints: [] });
     expect('exitCode' in build({ breakpoints: none }).data).toBe(false);
   });
 
@@ -160,7 +172,7 @@ describe('buildRunToCompletionSummary', () => {
     expect(result.summary).toBe(
       'The program ran to completion (exit code 0) after a stop the launch could not report (last stop: breakpoint).'
     );
-    expect(result.data).toEqual({ exitCode: 0 });
+    expect(result.data).toEqual({ processEnded: true, exitCode: 0 });
   });
 
   it("joins the adapter's reading of the end to the sentence and the data, its own fields winning (issue #877)", () => {
@@ -291,6 +303,7 @@ describe('buildRunToCompletionSummary', () => {
 
       expect(result.data).toEqual({
         exitCode: 1,
+        processEnded: true,
         outputTail: ['fatal right after breakpoint']
       });
       expect(result.summary).toBe(
@@ -303,7 +316,7 @@ describe('buildRunToCompletionSummary', () => {
 
 it('avoids repeating without when an attach reports no exit code (#1288)', () => {
   const result = build({ breakpoints: new Map([['bp', { file: '/parent.js', line: 21, verified: true }]]), run: { attachMode: true } });
-  expect(result.summary).toBe('The program ended without reporting an exit code; no breakpoint was hit. Verified but never hit: parent.js:21.');
+  expect(result.summary).toBe("Debugging ended; the process's fate was not observed; no breakpoint was hit. Verified but never hit: parent.js:21.");
 });
 
 it('adapter status alone never describes a program ending in the launch summary', () => {
@@ -315,7 +328,7 @@ it('adapter status alone never describes a program ending in the launch summary'
   const bp = { file: '/work/app.py', line: 21, verified: true };
   const session = { breakpoints: new Map([['bp', bp]]), programEndExplanation: { note }, ending, outputBuffer };
   expect(build(session)).toEqual({
-    summary: note,
+    summary: "Debugging ended; the process's fate was not observed. The debug adapter exited with 0.",
     data: { outputTail: ['last line before disconnect'], unhitBreakpoints: [bp] }
   });
 });

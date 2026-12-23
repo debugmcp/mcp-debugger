@@ -710,6 +710,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     await this.drainPendingDapRequests(this.stopDrainTimeoutMs);
 
     // Cleanup may have cleared the process handle during the drain.
+    const ending = this.endingRecord;
     const process = this.proxyProcess;
     if (!process) {
       this.isStopped = true;
@@ -751,7 +752,15 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           `[ProxyManager] Timeout waiting for proxy exit. Force killing pid ${this.lastProxyPid ?? 'unknown'}.`
         );
         if (!hasExited()) {
-          process.kill('SIGKILL');
+          try {
+            const accepted = process.kill('SIGKILL');
+            // A false return can race a normal exit between the check and the signal.
+            if (accepted || (!process.hasExited && !hasExited())) {
+              ending?.recordAct({ kind: 'kill', outcome: accepted ? 'accepted' : 'rejected' });
+            }
+          } catch (error) {
+            ending?.recordAct({ kind: 'kill', outcome: 'threw', message: String(error) });
+          }
         }
         // Detach the once-listener: it never fired, and leaving it would
         // accumulate a dead handler on the process object (issue #420).

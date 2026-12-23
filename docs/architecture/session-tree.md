@@ -253,12 +253,10 @@ Two measured effects the answers name:
   run undebugged (JavaScript spike, row 3). In an **attached** tree the child and its descendants
   are released, deepest first, with `disconnect(terminateDebuggee: false)` on each connection, as
   the root's close releases them: debugpy resumes the child and it runs undebugged (Python spike,
-  row 3). The server did not start those processes, so no close of one of its sessions ends them;
-  `detach_from_process { terminateProcess: true }` on the root does. The named child's answer says
-  which (`processEnded: true` / `released: true`), and neither when stopping the child failed: the
-  answer then carries that failure as its `warning` (issue #1325). A child's `released` and
-  `processEnded` are read from the request the close sent, not yet from the adapter's answer to
-  it (issue #1350). Closing a non-root subtree never shuts down the shared worker or adapter.
+  row 3). A terminating detach on the root requests termination. A child's close
+  still reports `processEnded` or `released` from the adapter's close policy
+  because it has no account of the reply (issue #1350). A failed child stop reports a warning and
+  `success: false` (issue #1325). Closing a non-root subtree never shuts down the shared worker or adapter.
 - Closing or idle-reaping an **attach root** preserves the external targets: every descendant is
   detached deepest-first with `disconnect(terminateDebuggee: false)` and the adapter's existing
   resume-before-detach policy, then the root is detached. All selected rows are removed and the

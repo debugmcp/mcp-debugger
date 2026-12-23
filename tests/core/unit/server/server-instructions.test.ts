@@ -147,7 +147,7 @@ describe('server instructions (issue #1331)', () => {
       expect(text, label).toContain("its answer's sessionId names the session that stopped");
       expect(text, label).toContain('logMessage');
       expect(text, label).toContain('Java, .NET and Ruby refuse logpoints');
-      expect(text, label).toContain('close_debug_session, even after a failure: it requests the end of a launched program, or a detach that leaves an attached one running');
+      expect(text, label).toContain('close_debug_session, even after a failure: it requests the end of a launched program, or the release of an attached process');
     }
   });
 
@@ -217,7 +217,7 @@ describe('server instructions (issue #1331)', () => {
       for (const { mode, opts, label } of ALL) {
         const text = buildServerInstructions(mode, opts);
         expect(text, label).not.toContain('released and left running');
-        expect(text, label).toContain("for a live attach, the answer's released, processEnded or warning says which happened");
+        expect(text, label).toContain("for a live attach, the answer's released, processEnded or warning reports what the adapter confirmed or what remains unknown");
       }
     });
 
@@ -395,10 +395,10 @@ describe('the rules that moved into the tool descriptions (issue #1331)', () => 
     const tools = toolsFor('open');
     const close = descriptionOf(tools, 'close_debug_session');
     expect(close).toContain('The debugger is asked to end a program the session launched, and to detach from a process it attached to and leave it running.');
-    expect(close).toContain('While the session is still attached, the answer says what became of the process');
+    expect(close).toContain('The answer reports the request and what the adapter confirmed');
     expect(close).not.toContain('is released and keeps running');
     const detach = descriptionOf(tools, 'detach_from_process');
-    expect(detach).toContain("asking the debugger to leave it running; the answer's released, processEnded or warning says what became of it");
+    expect(detach).toContain("asking the debugger to release it; the answer's released means the adapter confirmed the detach");
     expect(detach).not.toContain(', leaving it running.');
   });
 

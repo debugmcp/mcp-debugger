@@ -28,7 +28,7 @@
  *    One deliberate asymmetry, and the reason rule 2 exists: pause's ended
  *    handler stands down for the stop path, because its wording ('Session
  *    ended before pause took effect') contradicts a stop that was observed.
- *    executeStep's do not — when no stop was seen, `stepSessionEnded` says the
+ *    executeStep's do not — when no stop was seen, `stepEnding` says the
  *    step did not pause and reports how the program ended (`exitCode` included,
  *    issue #1177); when a stop was seen and the session ended during the stack
  *    read, `endedDuringReadMessage` says so. Both ends obey rule 2; they
@@ -40,6 +40,7 @@
  *    because there is no longer a stack to have read. Rule 1 without rule 2 is
  *    how "Paused" came to be returned alongside `state: 'stopped'`.
  */
+import { stepEnding, stepReadEnded, endingFor } from '../endings/composer.js';
 import { stopOrder } from '../../proxy/stop-order.js';
 import { getErrorMessage } from '../../errors/debug-errors.js';
 import {
@@ -92,7 +93,6 @@ import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
 import {
   buildRunToCompletionSummary,
   buildPendingAttachBreakpointClause,
-  describeProgramEnd,
   exitOutputTail,
   withOutputTailClause
 } from '../breakpoints/launch-warnings.js';
@@ -453,8 +453,7 @@ export class ExecutionController {
 
     // Rule 2's wording for this step flavour: the step landed, but the stack
     // read that would say where outlived the session.
-    const endedDuringReadMessage =
-      `${options.successMessage.replace(/\.$/, '')}; the session ended before the stack could be read`;
+    const endedDuringReadMessage = stepReadEnded(options.successMessage);
 
     // The stop recorded before this step was sent; a different object in
     // onStopped is THIS step's stop, whose reason says whether the step ended
@@ -534,21 +533,11 @@ export class ExecutionController {
         });
       };
 
-      const endedFields = (): Pick<StepResultData, 'exitCode' | 'outputTail'> => {
-        const outputTail = exitOutputTail(session);
-        return {
-          ...(typeof session.exitCode === 'number' ? { exitCode: session.exitCode } : {}),
-          ...(outputTail ? { outputTail } : {})
-        };
-      };
-
       const settleEnded = (overrideMessage?: string) => {
-        const extra = endedFields();
-        const message = stopSeen
-          ? endedDuringReadMessage
-          : overrideMessage ?? ErrorMessages.stepSessionEnded(session.exitCode);
-        const note = session.ending?.adapterExitNote();
-        success(withOutputTailClause(note ? `${message} ${note}` : message, extra.outputTail), undefined, extra);
+        const { message, ...fields } = stepEnding(session.ending, session.exitCode, session.run?.attachMode,
+          stopSeen ? endedDuringReadMessage : overrideMessage);
+        const outputTail = exitOutputTail(session);
+        success(withOutputTailClause(message, outputTail), undefined, { ...fields, ...(outputTail ? { outputTail } : {}) });
       };
 
       /** Rule 2: has the session reached a terminal state by settle time? */
@@ -597,8 +586,7 @@ export class ExecutionController {
         // settled with its own wording; this covers the endings that did not
         // (handlers torn down by the core, an exit mapped straight to ERROR).
         if (sessionEnded()) {
-          const extra = endedFields();
-          success(withOutputTailClause(endedDuringReadMessage, extra.outputTail), undefined, extra);
+          settleEnded(endedDuringReadMessage);
           return;
         }
         if (!reader?.ready()) return success(reader && !reader.current() ? changedMessage(session.state) : unreadStop);
@@ -1381,15 +1369,16 @@ export class ExecutionController {
       };
     }
     if (state === SessionState.ERROR) {
-      const note = handshakeNote(target.ending);
       const diagnosis = target.lastProxyError ?? target.programEndExplanation?.note;
-      const reason = joinHandshakeDetail(note, diagnosis);
+      const ending = target.ending?.first ? endingFor(target.ending, { tool: 'wait', diagnosis }) : undefined;
+      const reason = ending?.message ?? diagnosis;
       const detail = reason ? `: ${reason}` : '';
       const which = target === session ? 'The debug session' : `Child session ${target.id}`;
       return {
         success: true,
         state,
-        data: { sessionId: target.id, message: explained(`${which} ended in an error state${detail}`), ...stopDuringWait, ...tree() }
+        data: { sessionId: target.id, message: explained(`${which} ended in an error state${detail}`),
+          ...(ending?.detail ? { detail: ending.detail } : {}), ...stopDuringWait, ...tree() }
       };
     }
     if (state === SessionState.STOPPED) {
@@ -1401,19 +1390,17 @@ export class ExecutionController {
       // ends inside its hold (issues #701, #1033); it already joins the
       // adapter's reading of the end (issue #877). A program resumed past a
       // stop keeps the plain message: its breakpoints were not all missed.
-      const adapterNote = target.ending?.adapterExitNote() ?? (target.ending?.context.borrowed &&
-        target.ending.first?.kind === 'terminated' && target.ending.startFailure && !target.ending.firstExit
-        ? 'The debug adapter ended the session; whether the process still runs was not observed.' : undefined);
-      const ranPast = target.lastStop || adapterNote ? undefined : buildRunToCompletionSummary(target);
+      const ending = endingFor(target.ending, { tool: 'wait', borrowed: target.run.attachMode }, target.exitCode);
+      const ranPast = target.lastStop || target.run.attachMode || target.ending?.first && target.ending.first.kind !== 'terminated' && !target.ending.firstExit
+        ? undefined : buildRunToCompletionSummary(target);
       const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
       return {
         success: true,
         state,
         data: {
           sessionId: target.id,
-          message: explained(adapterNote ?? ranPast?.summary
-            ?? `${withOutputTailClause(`${describeProgramEnd(target.exitCode)}.`, outputTail)}${target.programEndExplanation?.note ? ` ${target.programEndExplanation.note}` : ''}`),
-          ...(typeof target.exitCode === 'number' ? { exitCode: target.exitCode } : {}),
+          ...ending,
+          message: explained(ranPast?.summary ?? withOutputTailClause(ending.message, outputTail)),
           ...(outputTail ? { outputTail } : {}),
           ...(ranPast?.data ?? {}),
           ...(target.programEndExplanation ? { programEnd: target.programEndExplanation } : {}),
@@ -1709,37 +1696,4 @@ export class ExecutionController {
     }
   }
 
-}
-
-function joinHandshakeDetail(note?: string, diagnosis?: string): string | undefined {
-  if (!note) return diagnosis;
-  if (!diagnosis || note.includes(diagnosis)) return note;
-  // A refused request is already quoted in the initialization error. Keep
-  // its command or endpoint and stderr without repeating the refusal.
-  const detail = diagnosis.replace(/^Critical initialization error: /, '');
-  if (detail.startsWith(note)) {
-    // The error carrier has the full refusal. Append only the diagnostic
-    // suffix so the wait respects the same 200-character limit as the latch.
-    const suffix = detail.slice(note.length);
-    // The worker appends its bracketed diagnosis after the entire refusal.
-    // Earlier markers (including a quoted stderr label) can be peer text.
-    const index = Math.max(suffix.lastIndexOf(' [Adapter command:'), suffix.lastIndexOf(' [Executable:'),
-      suffix.lastIndexOf(' [direct connect to '));
-    return index < 0 ? note : note + suffix.slice(index);
-  }
-  return note + ' ' + diagnosis.replace(note, '').trim();
-}
-
-function handshakeNote(ending?: import('../endings/evidence.js').EndingEvidence): string | undefined {
-  if (!ending) return;
-  const { first, context } = ending;
-  if (first?.kind === 'start-refused') return first.message;
-  if (context.start !== 'pending' && context.start !== 'not-sent') return;
-  const action = context.borrowed ? 'attach' : 'launch';
-  switch (first?.kind) {
-    case 'terminated': return `The ${action} did not complete: the debug adapter ended the session during the handshake.`;
-    case 'connection-closed': return 'The connection closed during the handshake.';
-    case 'adapter-exit': return 'The debug adapter exited during the handshake.';
-    case 'worker-exit': return 'The worker exited during the handshake.';
-  }
 }

@@ -832,8 +832,8 @@ exports[`B4 C2 M1 TODAY: continue write failure 3`] = `
 
 exports[`B4 TODAY: restart_debugging refused after continued 1`] = `
 {
-  "error": "The adapter refused the restart request: refused",
-  "message": "The adapter refused the restart request: refused",
+  "error": "The adapter refused the restart request.",
+  "message": "The adapter refused the restart request.",
   "state": "running",
   "success": false,
 }
@@ -1774,7 +1774,7 @@ exports[`ordinary entry, breakpoint, two threads, step diff and end 6`] = `"{"su
 
 exports[`ordinary entry, breakpoint, two threads, step diff and end 7`] = `"{"success":true,"message":"Continued execution","state":"running"}"`;
 
-exports[`ordinary entry, breakpoint, two threads, step diff and end 8`] = `"{"success":true,"state":"stopped","message":"The program ran to completion (exit code 0).","sessionId":"session-0","exitCode":0}"`;
+exports[`ordinary entry, breakpoint, two threads, step diff and end 8`] = `"{"success":true,"state":"stopped","message":"The program ran to completion (exit code 0).","sessionId":"session-0","processEnded":true,"exitCode":0}"`;
 
 exports[`ordinary restart 1`] = `"{"success":true,"state":"paused","message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","data":{"message":"Restarted <program> in place (the adapter's hot restart). Current state: paused","hotRestart":true,"breakpointsReapplied":0,"reason":"breakpoint","location":{"file":"app.mock","line":21,"column":1}},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":21}],"locals":{"who":"A","origin":"stop 2 ref 211"}},"location":{"file":"app.mock","line":21,"column":1}}"`;
 

@@ -390,7 +390,8 @@ describe('Python child processes as child sessions (the session tree, issue #108
     const closed = await call('close_debug_session', { sessionId: rootId });
     expect(closed.success, JSON.stringify(closed)).toBe(true);
     expect(closed.childrenClosed, JSON.stringify(closed)).toBe(1);
-    expect(closed.processEnded).toBeUndefined();
+    expect(closed.processEnded, JSON.stringify(closed)).toBe(true);
+    expect(closed.message).toContain(`The server requested termination. The program exited with code ${closed.exitCode}`);
 
     const listing = await call('list_debug_sessions', {});
     const ids = (listing.sessions as Array<{ id: string }>).map((s) => s.id);

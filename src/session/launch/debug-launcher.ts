@@ -18,6 +18,7 @@
  * It touches nothing: no teardown of a live proxy, no state change, no
  * per-launch reset, no record on the session.
  */
+import { endingFor } from '../endings/composer.js';
 import {
   SessionState,
   SessionLifecycleState,
@@ -28,7 +29,7 @@ import {
 import { ProtocolError } from '@modelcontextprotocol/server';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { stopOrder } from '../../proxy/stop-order.js';
-import { unanswered } from '../../proxy/dap-response-error.js';
+import { unanswered, DapResponseError } from '../../proxy/dap-response-error.js';
 import { checkLaunchToolchain, resolveBackendVersion } from '../../utils/language-availability.js';
 import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary, StopSnapshot } from '../session-manager-core.js';
@@ -1176,6 +1177,7 @@ export class DebugLauncher {
       // From a running program no state is written; the table's row is recorded.
       this.ctx.stateShadow.note(session, { site: 'hotRestart.sent', event: 'hot-restart' });
     }
+    const record = session.ending;
     try {
       await proxyManager.sendDapRequest('restart', {});
     } catch (error) {
@@ -1190,11 +1192,10 @@ export class DebugLauncher {
         });
       }
       const message = error instanceof Error ? error.message : String(error);
-      return {
-        success: false,
-        state: session.state,
-        error: missing ? message : `The adapter refused the restart request: ${message}`
-      };
+      const data = endingFor(record, { tool: 'restart',
+        restartFailure: { message, missing, refused: error instanceof DapResponseError }
+      });
+      return { success: false, state: session.state, error: data.message, ...(record?.first || data.detail ? { data } : {}) };
     }
 
     const readiness = await waitForLaunchReadiness(this.ctx, {
