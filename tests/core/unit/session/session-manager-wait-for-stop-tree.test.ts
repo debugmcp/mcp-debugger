@@ -442,7 +442,9 @@ describe('SessionManager - the tree-aware waitForStop (issue #1081)', () => {
     const result = wait.result();
     expect(result).toMatchObject({ success: true, state: SessionState.ERROR });
     expect(result?.data?.sessionId).toBe(child.id);
-    expect(result?.data?.message).toMatch(/connection lost/);
+    expect(result?.data?.message).toContain(`Child session ${child.id} ended in an error state`);
+    expect(result?.data?.message).not.toContain('connection lost');
+    expect(result?.data?.detail).toBe('connection lost');
     expect(sessionManager.getSession(rootId)!.state).toBe(SessionState.RUNNING);
   });
 

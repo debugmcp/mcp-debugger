@@ -4060,7 +4060,8 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       const result = await operations.detachFromProcess('test-session', false);
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('Process already gone');
+      expect(result.error).toBe('Failed to detach.');
+      expect(result.data?.detail).toBe('Process already gone');
     });
 
     it('detachFromProcess should throw SessionNotFoundError for unknown session', async () => {
@@ -4184,7 +4185,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           expect(result.success).toBe(true);
           expect(result.data?.resumedBeforeDetach).toBe(false);
           expect(result.data?.warning).toBe(
-            'Could not resume the stopped target before detaching (process is not stopped); ' +
+            'Could not resume the stopped target before detaching (resume failed); ' +
             'CodeLLDB on Windows single-steps a stepped thread on detach (STATUS_SINGLE_STEP)'
           );
           expect(mockProxyManager.stop).toHaveBeenCalled();

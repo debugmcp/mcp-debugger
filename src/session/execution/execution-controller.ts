@@ -1370,13 +1370,15 @@ export class ExecutionController {
     }
     if (state === SessionState.ERROR) {
       const diagnosis = target.lastProxyError ?? target.programEndExplanation?.note;
-      const reason = target.ending?.first ? endingFor(target.ending, { tool: 'wait', diagnosis }).message : diagnosis;
+      const ending = target.ending?.first ? endingFor(target.ending, { tool: 'wait', diagnosis }) : undefined;
+      const reason = ending?.message ?? diagnosis;
       const detail = reason ? `: ${reason}` : '';
       const which = target === session ? 'The debug session' : `Child session ${target.id}`;
       return {
         success: true,
         state,
-        data: { sessionId: target.id, message: explained(`${which} ended in an error state${detail}`), ...stopDuringWait, ...tree() }
+        data: { sessionId: target.id, message: explained(`${which} ended in an error state${detail}`),
+          ...(ending?.detail ? { detail: ending.detail } : {}), ...stopDuringWait, ...tree() }
       };
     }
     if (state === SessionState.STOPPED) {

@@ -84,7 +84,7 @@ it.each(['answered', 'refused'])('A1 E16 launch terminating detach %s', async ou
   s.dap.send(response(request, {}, outcome === 'refused' ? 'no' : undefined));
   expect(JSON.parse(await answer)).toMatchObject({ success: true, message: outcome === 'answered'
     ? "Termination requested; the debug adapter answered; the process's exit was not observed."
-    : 'The debug adapter refused the termination request: no.' });
+    : 'The debug adapter refused the termination request.' });
   expect(frames()).toHaveLength(1);
   expect(request.arguments.terminateDebuggee).toBe(true);
   expect(pending).toContainEqual(expect.objectContaining({ outcome: 'sent' }));
@@ -310,7 +310,7 @@ it.each([true, false])('E17 exited(5) after terminating submission=%s', async af
   await exited;
   s.dap.send(response(request));
   if (answer) expect(JSON.parse(await answer)).toMatchObject({
-    success: true, exitCode: 5, processEnded: true, message: expect.stringContaining('Exit code 5 reported after the termination request')
+    success: true, exitCode: 5, processEnded: true, message: 'The server requested termination. The program exited with code 5. The debug adapter answered the request.'
   });
   await proxy.stop();
   expect(ending.firstExit).toMatchObject({ code: 5, afterWrite });
@@ -561,7 +561,7 @@ it('E16d terminating detach with a failed stop reports failure', async () => {
   const proxy = s.proxy;
   vi.spyOn(proxy, 'stop').mockRejectedValueOnce(Error('stop failed'));
   const reply = JSON.parse(await s.call('detach_from_process', { terminateProcess: true }));
-  expect(reply).toMatchObject({ success: false, warning: expect.stringContaining('stop failed') });
+  expect(reply).toMatchObject({ success: false, warning: expect.stringContaining('Stopping the debugger failed'), detail: 'stop failed' });
   expect(reply.processEnded).toBeUndefined();
   await proxy.stop();
 });
@@ -610,7 +610,7 @@ it('E16d removal failure keeps the row and the reply to the terminating request'
   const reply = JSON.parse(await s.call('detach_from_process', { terminateProcess: true }));
   expect(s.manager.getSession(s.id)).toBeDefined();
   expect(reply).toMatchObject({ success: false,
-    message: "Termination requested; the debug adapter answered; the process's exit was not observed. Failed to detach: removal failed." });
+    message: "Termination requested; the debug adapter answered; the process's exit was not observed. Failed to detach.", detail: 'removal failed' });
   expect(reply.processEnded).toBeUndefined();
 });
 
@@ -642,7 +642,8 @@ it('C42 wait hoists an unconfirmed release warning', async () => {
   s.dap.send(response(await held, {}, 'busy'));
   await answer;
   const wait = JSON.parse(await s.call('wait_for_stop'));
-  expect(wait.warning).toContain('busy');
+  expect(wait.warning).toContain('refused the request');
+  expect(wait.detail).toBe('busy');
   expect(wait.warning).toContain('debug port');
 });
 
@@ -672,5 +673,5 @@ it('Dart close observes the exit between terminate and cleanup disconnect', asyn
   const closed = JSON.parse(await answer);
   expect(ending.acts).toContainEqual(expect.objectContaining({ beforeWrite: 'exited' }));
   expect(closed).toMatchObject({ processEnded: true, exitCode: -1,
-    message: expect.stringContaining('Exit code -1 reported after the termination request.') });
+    message: 'Closed debug session: session-0. The server requested termination. The program exited with code -1.' });
 });

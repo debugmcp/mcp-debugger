@@ -345,7 +345,7 @@ describe('Server Session Tools Tests', () => {
       const warning = JSON.parse(result.content[0].text).warning as string;
       expect(warning).toBe(
         'The debug adapter did not confirm that it released the process (no answer within 10000 ms). Stopping the debugger ' +
-        'then failed (kill EPERM), so whether its connection to the adapter was closed, and with it a debug port that belongs ' +
+        'failed, so whether its connection to the adapter was closed, and with it a debug port that belongs ' +
         'to the target, is not known. Whether the process is still running is not known'
       );
       expect(warning).not.toContain('The connection to the adapter was closed');
@@ -369,7 +369,8 @@ describe('Server Session Tools Tests', () => {
         success: false,
         message: 'Closed debug session: test-session',
         ...fields,
-        warning: 'Stopping the debugger failed (kill EPERM): the session was removed all the same, and whether its ' +
+        detail: 'kill EPERM',
+        warning: 'Stopping the debugger failed: the session was removed all the same, and whether its ' +
           'connection to the adapter was closed is not known'
       });
     });
@@ -388,7 +389,8 @@ describe('Server Session Tools Tests', () => {
       expect(JSON.parse(result.content[0].text)).toEqual({
         success: false,
         message: 'Closed debug session: test-session',
-        warning: 'Stopping the debugger failed (child close failed before forwarding): the session was removed all the ' +
+        detail: 'child close failed before forwarding',
+        warning: 'Stopping the debugger failed: the session was removed all the ' +
           'same, and whether its connection to the adapter was closed is not known'
       });
     });

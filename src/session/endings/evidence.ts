@@ -54,12 +54,12 @@ export class EndingEvidence {
   // Teardown gates event delivery later than the caller's intent. Keep that
   // boundary independent so a pending disconnect still receives its events.
   stopRequested?: boolean;
-  private observationOrder = 0;
-  stopRequest?: Readonly<{ kind: 'terminate' | 'release'; order: number }>;
-  firstExitOrder?: number;
+  stopRequest?: Readonly<{ kind: 'terminate' | 'release'; exitAlreadyObserved: boolean }>;
 
   requestStop(kind: 'terminate' | 'release'): void {
-    this.stopRequest ??= Object.freeze({ kind, order: ++this.observationOrder });
+    // A worker can still be draining output for an exit it has decoded.
+    // Only an exit already delivered here can be placed before this mark.
+    this.stopRequest ??= Object.freeze({ kind, exitAlreadyObserved: !!this.firstExit });
   }
 
   disconnectCancellation?: string;
@@ -77,11 +77,7 @@ export class EndingEvidence {
   observe(observation: Observation, context: Context = {}): void {
     const fact = Object.freeze(bounded(observation));
     if (fact.kind === 'start-refused' || fact.kind === 'start-failed') this.startFailure ??= fact.message;
-    const order = ++this.observationOrder;
-    if (fact.kind === 'exited' && !this.firstExit) {
-      this.firstExit = fact;
-      this.firstExitOrder = order;
-    }
+    if (fact.kind === 'exited') this.firstExit ??= fact;
     const teardown = this.stopRequested && (fact.kind === 'worker-exit' || fact.kind === 'connection-closed' ||
       (fact.kind === 'adapter-exit' && fact.expected) ||
       (fact.kind === 'error' && fact.message.includes('DAP client disconnected')));
@@ -158,8 +154,8 @@ export function classifyEnding(evidence: Evidence) {
   return {
     phase, fate, channel, first, firstExit, context, cause: first?.kind, details, acts,
     stopRequested: evidence.stopRequested, disconnectCancellation: evidence.disconnectCancellation,
-    terminationBeforeExit: evidence.stopRequest?.kind === 'terminate' && evidence.firstExitOrder !== undefined &&
-      evidence.stopRequest.order < evidence.firstExitOrder,
+    terminating: evidence.stopRequest?.kind === 'terminate',
+    reportTermination: !!exit && evidence.stopRequest?.kind === 'terminate' && !evidence.stopRequest.exitAlreadyObserved,
     exitCode: exit?.code, source: firstExit?.source, afterWrite: firstExit?.afterWrite,
     processEnded: exit ? true : undefined,
     success: context.teardown === undefined ? undefined : context.teardown === 'complete',

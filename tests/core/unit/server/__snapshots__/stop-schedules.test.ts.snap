@@ -832,8 +832,8 @@ exports[`B4 C2 M1 TODAY: continue write failure 3`] = `
 
 exports[`B4 TODAY: restart_debugging refused after continued 1`] = `
 {
-  "error": "The adapter refused the restart request: refused",
-  "message": "The adapter refused the restart request: refused",
+  "error": "The adapter refused the restart request.",
+  "message": "The adapter refused the restart request.",
   "state": "running",
   "success": false,
 }

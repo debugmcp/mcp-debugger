@@ -12,7 +12,7 @@ it('keeps the ending vocabulary in the composer', () => {
     /Detached and terminated process|The debug adapter confirmed the detach|No detach was sent/,
     /The program ended without reporting|The program exited with code|The program ran to completion \(exit code/,
     /refused the restart request|whether the process still runs was not observed|Closed debug session:/,
-    /No termination request was sent|Termination requested;|reported after the termination request/
+    /No termination request was sent|Termination requested;|The server requested termination/
   ];
   const sites = readdirSync('src', { recursive: true, encoding: 'utf8' })
     .filter(path => path.endsWith('.ts') && path.replaceAll('\\', '/') !== 'session/endings/composer.ts')
@@ -52,13 +52,13 @@ it('permutes details for each tool without promoting debugger status', () => {
 const advice = " If the adapter belongs to the target (it was listening before this session attached), the target's debug port may have closed with it. Whether the process is still running is not known.";
 
 it.each([
-  [{ kind: 'terminate', outcome: 'refused', message: 'busy' }, 'The debug adapter refused the termination request: busy.'],
+  [{ kind: 'terminate', outcome: 'refused', message: 'busy' }, 'The debug adapter refused the termination request.'],
   [{ kind: 'kill', outcome: 'accepted' }, "Debugging ended; the process's fate was not observed. The server requested a forced stop of the server helper process; its exit was not observed."],
   [{ kind: 'detach', written: true, synthetic: true, outcome: 'no-answer' }, 'Release not confirmed: no adapter answered (the debug target was lost).' + advice]
 ] as [Act, string][])('states %j', (act, message) => {
   const record = new EndingEvidence();
   record.recordAct(act);
-  expect(composeEnding(classifyEnding(record), { tool: 'detach' })).toEqual({ message, ...(act.kind === 'detach' ? { warning: message } : {}) });
+  expect(composeEnding(classifyEnding(record), { tool: 'detach' })).toEqual({ message, ...(act.message ? { detail: act.message } : {}), ...(act.kind === 'detach' ? { warning: message } : {}) });
 });
 
 const x = { kind: 'exited', code: 9 } as const;
@@ -69,7 +69,7 @@ const term = { kind: 'terminate-disconnect', written: true, outcome: 'answered' 
 const cases: [number, Observation[], Context, Act[], string, Record<string, unknown>][] = [
   [2, [x], {}, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
   [3, [{ ...x, source: 'console-line' }], {}, [], 'The program exited with code 9.', { processEnded: true, exitCode: 9 }],
-  [4, [{ ...x, afterWrite: true }], {}, [], 'Exit code 9 reported after the termination request.', { processEnded: true, exitCode: 9 }],
+  [4, [{ ...x, afterWrite: true }], {}, [], 'The server requested termination. The program exited with code 9.', { processEnded: true, exitCode: 9 }],
   [5, [t], {}, [], 'The program ended without reporting an exit code.', {}],
   [6, [t], { borrowed: true }, [], 'The debug adapter ended the session; whether the process still runs was not observed.', {}],
   [7, [t], { borrowed: true }, [{ ...ack, outcome: 'no-answer', by: 'terminated', closedBy: 'worker' }],
@@ -89,7 +89,7 @@ const cases: [number, Observation[], Context, Act[], string, Record<string, unkn
     'No detach was sent: the debug adapter had ended the session.' + advice, { warning: 'No detach was sent: the debug adapter had ended the session.' + advice }],
   [20, [t, x], { borrowed: true }, [ack], 'The program exited with code 9. ' + release, { processEnded: true, exitCode: 9 }],
   [21, [], {}, [term], "Termination requested; the debug adapter answered; the process's exit was not observed.", {}],
-  [22, [], {}, [{ ...term, outcome: 'refused', message: 'busy' }], 'The debug adapter refused the termination request: busy.', {}],
+  [22, [], {}, [{ ...term, outcome: 'refused', message: 'busy' }], 'The debug adapter refused the termination request.', { detail: 'busy' }],
   [23, [], {}, [{ ...term, written: false, outcome: 'not-sent', message: 'no proxy' }], 'No termination request was sent: no proxy.', {}],
   [24, [], {}, [{ kind: 'kill', outcome: 'accepted' }], "Debugging ended; the process's fate was not observed. The server requested a forced stop of the server helper process; its exit was not observed.", {}]
 ];
@@ -165,61 +165,63 @@ it('a requested stop can precede the disconnect account', () => {
   record.requestStop('terminate');
   record.observe(t);
   record.observe({ ...x, afterWrite: true });
-  expect(composeEnding(classifyEnding(record), { tool: 'wait' }).message).toBe('Exit code 9 reported after the termination request.');
+  expect(composeEnding(classifyEnding(record), { tool: 'wait' }).message).toBe('The server requested termination. The program exited with code 9.');
 });
 
 function mark(record: EndingEvidence, kind: 'terminate' | 'release') {
   record.requestStop(kind);
 }
 
-const orders = [
-  ['Dart', 'request terminate X cleanup'],
-  ['Python .NET C++', 'request write X reply'],
-  ['JS Go Java Ruby', 'request write reply'],
-  ['Go natural', 'T cleanup X'],
-  ['Python natural', 'X T'],
-  ['late cleanup', 'T X cleanup'],
-  ['already exited', 'X request cleanup']
-];
+// Each key describes what the server knows. Multiple delivery schedules can share it.
+const rows = [
+  ['none', false, 0, false, 'The program ran to completion (exit code 0).', ['T cleanup X', 'X T', 'T X cleanup']],
+  ['none', false, 0, true, 'The program exited with code 0.', ['X T']],
+  ['release', false, 0, true, 'The program exited with code 0.', ['request X T']],
+  ['terminate', true, 0, false, 'The program ran to completion (exit code 0).', ['X request cleanup', 'X request X cleanup']],
+  ['terminate', true, 0, true, 'The program exited with code 0.', ['X request cleanup']],
+  ['terminate', false, -1, false, 'The server requested termination. The program exited with code -1.', ['request terminate X cleanup']],
+  ['terminate', false, 0, false, 'The server requested termination. The program exited with code 0.', ['request write X reply']],
+  ['terminate', false, 0, true, 'The server requested termination. The program exited with code 0.', ['request write X reply']],
+  // M4's held and same-tick exits look identical here. Exercise both drains in ending-schedules.
+  ['terminate', false, 3, false, 'The server requested termination. The program exited with code 3.', ['request X T cleanup', 'request write X reply']],
+  ['terminate', false, undefined, false, "Termination requested; the debug adapter answered; the process's exit was not observed.", ['request write reply']]
+] as const;
 
 for (const tool of ['close', 'detach', 'restart'] as const) {
-  it.each(orders)('stop order ' + tool + ' %s', (_, order) => {
-    const record = new EndingEvidence();
-    for (const event of order.split(' ')) {
-      switch (event) {
-        case 'request': mark(record, 'terminate'); break;
-        case 'terminate': record.recordAct({ kind: 'terminate', outcome: 'answered' }); break;
-        case 'T': record.observe(t); break;
-        case 'X': record.observe({ ...x, code: -1, afterWrite: record.acts.length > 0 }); break;
-        case 'write': record.recordAct({ kind: 'terminate-disconnect', outcome: 'sent' }); break;
-        case 'reply': record.recordAct(term); break;
-        case 'cleanup': record.recordAct({ ...term, beforeWrite: record.first?.kind }); break;
+  for (const [kind, exitAlreadyObserved, code, borrowed, expected, schedules] of rows) {
+    it.each([...schedules])(`${tool} ${kind} prior=${exitAlreadyObserved} code=${code} borrowed=${borrowed} %s`, order => {
+      const record = new EndingEvidence();
+      for (const event of order.split(' ')) {
+        switch (event) {
+          case 'request': if (kind !== 'none') mark(record, kind); break;
+          case 'terminate': record.recordAct({ kind: 'terminate', outcome: 'answered' }); break;
+          case 'T': record.observe(t, { borrowed }); break;
+          case 'X': record.observe({ ...x, code, afterWrite: record.acts.length > 0 }, { borrowed }); break;
+          case 'write': record.recordAct({ kind: 'terminate-disconnect', outcome: 'sent' }); break;
+          case 'reply': record.recordAct(term); break;
+          case 'cleanup': record.recordAct({ ...term, beforeWrite: record.first?.kind }); break;
+        }
       }
-    }
-    const answer = composeEnding(classifyEnding(record), { tool });
-    if (!order.includes('X')) {
-      expect(answer).toEqual({ message: "Termination requested; the debug adapter answered; the process's exit was not observed." });
-    } else {
-      const message = order.startsWith('request') ? 'Exit code -1 reported after the termination request.'
-        : 'The program exited with code -1.';
-      expect(answer.message.split('. ')[0].replace(/\.$/, '')).toBe(message.slice(0, -1));
-      expect(answer).toMatchObject({ exitCode: -1, processEnded: true });
-      if (!order.startsWith('request')) expect(answer.message).toBe(message);
-    }
-  });
+      const reply = code !== undefined && /reply|terminate/.test(order) ? ' The debug adapter answered the request.' : '';
+      expect(composeEnding(classifyEnding(record), { tool })).toEqual({
+        message: expected + reply, ...(code === undefined ? {} : { processEnded: true, exitCode: code })
+      });
+      if (kind !== 'none') expect(record.stopRequest).toEqual({ kind, exitAlreadyObserved });
+    });
+  }
 }
 
 it('exit sentence is invariant under permutations of the act stamps', () => {
-  for (const kind of ['release', 'terminate'] as const) for (const early of [true, false]) {
+  for (const kind of ['none', 'release', 'terminate'] as const) for (const early of [true, false]) {
     for (const code of [0, -1]) for (const afterWrite of [true, false]) {
       for (const beforeWrite of [undefined, 'terminated', 'exited']) for (const reverse of [true, false]) {
         const record = new EndingEvidence();
-        if (early) mark(record, kind);
+        if (early && kind !== 'none') mark(record, kind);
         record.observe({ ...x, code, afterWrite });
-        if (!early) mark(record, kind);
+        if (!early && kind !== 'none') mark(record, kind);
         const acts: Act[] = [{ ...term, beforeWrite }, { kind: 'terminate', outcome: 'answered' }];
         for (const act of reverse ? acts.reverse() : acts) record.recordAct(act);
-        const expected = early && kind === 'terminate' ? `Exit code ${code} reported after the termination request.`
+        const expected = early && kind === 'terminate' ? `The server requested termination. The program exited with code ${code}.`
           : code ? 'The program exited with code -1.' : 'The program ran to completion (exit code 0).';
         expect(composeEnding(classifyEnding(record), { tool: 'close' }).message.startsWith(expected)).toBe(true);
       }
@@ -247,7 +249,7 @@ it.each([
   [{ ...term, closedBy: 'worker', outcome: 'no-answer', message: 'we closed after waiting for the disconnect response' }, 'no answer within 2 s'],
   [{ ...term, outcome: 'unknown' }, 'the server did not record a reply to the termination request'],
   [{ kind: 'resume', outcome: 'answered' }, 'The server resumed the paused program before detaching.'],
-  [{ kind: 'terminate', outcome: 'unknown' }, 'The server did not record a reply to the separate termination request.'],
+  [{ kind: 'terminate', outcome: 'unknown' }, "The server did not record the adapter's reply."],
   [{ kind: 'terminate', outcome: 'tracker' }, 'The debug adapter did not answer the termination request in time.'],
   [{ kind: 'kill', outcome: 'rejected' }, 'The server could not force the server helper process to stop.']
 ] as [Act, string][])('readable ending %j', (act, phrase) => {
@@ -279,4 +281,37 @@ it.each(['stop', 'resume', 'detach', 'restart', 'terminate'] as const)('transpor
   });
   expect([result.message, result.warning].join(' ')).not.toContain(raw);
   expect(result.detail).toBe(raw);
+});
+
+it('keeps arbitrary failures out of sentences and retains concurrent details', () => {
+  const result = composeEnding(classifyEnding(new EndingEvidence()), {
+    tool: 'detach', stopFailed: 'ENOENT /private/file', detachFailure: 'unexpected exception'
+  });
+  expect([result.message, result.warning].join(' ')).not.toMatch(/ENOENT|unexpected exception/);
+  expect(result.detail).toContain('ENOENT /private/file');
+  expect(result.detail).toContain('unexpected exception');
+});
+
+it('mentions an unrecorded separate reply only when it is the sole fact', () => {
+  expect(composeEnding(classifyEnding(new EndingEvidence()), { tool: 'close', separateTerminate: true }))
+    .toEqual({ message: "The server did not record the adapter's reply." });
+});
+
+it.each([
+  [{ ...term, outcome: 'refused', message: 'ENOENT /app' }, 'The debug adapter refused the request.'],
+  [{ ...term, outcome: 'no-answer', closedBy: 'adapter' }, 'No answer (the adapter closed the connection).']
+] as [Act, string][])('retains the actual termination reply %j alongside an exit', (act, reply) => {
+  const record = new EndingEvidence();
+  record.requestStop('terminate');
+  record.observe({ ...x, code: 0 });
+  record.recordAct(act);
+  expect(composeEnding(classifyEnding(record), { tool: 'close' }).message)
+    .toBe('The server requested termination. The program exited with code 0. ' + reply);
+});
+
+it('keeps a runtime exception out of the close sentence', () => {
+  const record = new EndingEvidence();
+  record.observe({ kind: 'error', message: 'ENOENT /app' }, { start: 'succeeded' });
+  expect(composeEnding(classifyEnding(record), { tool: 'close', diagnosis: 'ENOENT /app' }))
+    .toEqual({ message: "Debugging ended; the process's fate was not observed.", detail: 'ENOENT /app' });
 });

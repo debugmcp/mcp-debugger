@@ -76,7 +76,7 @@ it.each([undefined, 'refused', 'closed'])('E42 hot restart reply %s after exit',
   const reply = JSON.parse(await answer);
   if (message === 'refused') {
     // This refusal reaches the caller before the worker forwards X.
-    expect(reply).toMatchObject({ success: false, message: 'The adapter refused the restart request: refused' });
+    expect(reply).toMatchObject({ success: false, message: 'The adapter refused the restart request.', detail: 'refused' });
   } else expect(reply).toMatchObject({
     success: !message, exitCode: 0, processEnded: true,
     message: message === 'closed'
@@ -401,7 +401,7 @@ it.each(['T first', 'reply first', 'socket', 'refusal', 'adapter', 'worker'])('E
   expect(record.context.start).toBe(succeeded ? 'succeeded' : mode === 'refusal' ? 'refused' : 'pending');
 });
 
-it.each([true, false])('E7b X after terminating disconnect=%s', async afterWrite => {
+it.each([true, false])('E7b/E7c X after terminating disconnect=%s', async afterWrite => {
   await s.open();
   await s.launch();
   const record = s.manager.getSession(s.id)!.ending!;
@@ -419,7 +419,7 @@ it.each([true, false])('E7b X after terminating disconnect=%s', async afterWrite
   }
   s.dap.send(response(req));
   if (answer) expect(JSON.parse(await answer)).toMatchObject({
-    exitCode: 0, processEnded: true, message: expect.stringContaining('Exit code 0 reported after the termination request')
+    exitCode: 0, processEnded: true, message: 'Closed debug session: session-0. The server requested termination. The program exited with code 0. The debug adapter answered the request.'
   });
   expect(record.firstExit).toMatchObject({ code: 0, source: 'adapter', afterWrite });
   expect(classifyEnding(record)).toMatchObject({ phase: 'ended', source: 'adapter', afterWrite, exitCode: 0 });
@@ -1134,4 +1134,24 @@ it.each(['Go', 'mock'])('%s natural T, cleanup write, then zero exit', async ada
   expect(JSON.parse(await s.call('close_debug_session'))).toMatchObject({
     ...answer, message: 'Closed debug session: session-0. ' + answer.message
   });
+});
+
+it.each(['held drain', 'same tick'])('M4 close during exit delivery: %s', async mode => {
+  await running();
+  const record = s.manager.getSession(s.id)!.ending!;
+  const decoded = gate(), drain = gate();
+  if (mode === 'held drain') {
+    vi.spyOn(s.worker as unknown as { waitForAdapterStdioDrain(): Promise<void> }, 'waitForAdapterStdioDrain')
+      .mockImplementationOnce(() => { decoded.release(); return drain.wait; });
+  }
+  s.dap.send(x3(), event('terminated'));
+  if (mode === 'held drain') await decoded.wait;
+  expect(record.firstExit).toBeUndefined();
+  const close = s.call('close_debug_session');
+  await vi.waitFor(() => expect(record.stopRequest?.kind).toBe('terminate'));
+  drain.release();
+  const result = JSON.parse(await close);
+  expect(result).toMatchObject({ success: true, processEnded: true, exitCode: 3,
+    message: expect.stringContaining('The server requested termination. The program exited with code 3.') });
+  expect(result.message).not.toMatch(/after|following|then|because|as a result/i);
 });

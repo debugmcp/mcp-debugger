@@ -119,7 +119,7 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         const sentence = describeIdleExpiry(record({ outcome: 'unconfirmed', stopFailed: 'kill EPERM' }));
         expect(sentence).toContain(
           ' The debug adapter did not confirm that it released the process it was attached to, so whether that process is still running is not known;' +
-          ' stopping the debugger then failed (kill EPERM), so whether the connection to the adapter was closed, and with it a debug port' +
+          ' stopping the debugger failed, so whether the connection to the adapter was closed, and with it a debug port' +
           ' that belonged to the target, is not known either. '
         );
         expect(sentence).not.toContain('; the connection to the adapter was closed');

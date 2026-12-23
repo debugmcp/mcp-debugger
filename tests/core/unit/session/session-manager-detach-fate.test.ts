@@ -271,7 +271,8 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
 
       const [fate, resume, ...rest] = String(detached.data?.warning).split('; Could not resume');
       expect(fate).toBe(endingMessages.detachUnconfirmed('no answer'));
-      expect(resume).toMatch(/^ the stopped target before detaching \(process is running\)/);
+      expect(resume).toMatch(/^ the stopped target before detaching \(resume failed\)/);
+      expect(detached.data?.detail).toBe('process is running');
       expect(rest).toEqual([]);
       expect(detached.data?.message).toBe(endingMessages.detachUnconfirmed('no answer'));
     });
@@ -731,7 +732,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
       expect(await closing).toMatchObject({ releaseUnconfirmed: 'no answer within 10000 ms', stopFailed: 'kill EPERM' });
       const detached = await detaching;
       const unconfirmed = endingMessages.detachJoinedClose(endingMessages.closeReleaseUnconfirmed('no answer within 10000 ms', 'kill EPERM'));
-      expect(detached).toEqual({ success: false, state: SessionState.STOPPED, data: { message: unconfirmed, warning: unconfirmed } });
+      expect(detached).toEqual({ success: false, state: SessionState.STOPPED, data: { message: unconfirmed, warning: unconfirmed, detail: 'kill EPERM' } });
       expect(detached.data?.message).not.toContain('The connection to the adapter was closed');
     });
 
@@ -996,7 +997,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
         letGo();
         const [detached, closed] = await Promise.all([detach, close]);
 
-        expect(detached).toMatchObject({ success: false, error: 'Failed to detach: stop failed before teardown' });
+        expect(detached).toMatchObject({ success: false, error: 'Failed to detach.', data: { detail: 'stop failed before teardown' } });
         expect(closed).toEqual({ closed: true, closedSessionIds: [sessionId], releasedSessionIds: [sessionId], released: true });
         expect(disconnects()).toHaveLength(1);
         // The close stopped the worker the detach failed to stop, and removed the session.
@@ -1036,7 +1037,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
         letGo();
         const [detached, closed] = await Promise.all([detach, close]);
 
-        expect(detached).toMatchObject({ success: false, error: 'Failed to detach: kill EPERM' });
+        expect(detached).toMatchObject({ success: false, error: 'Failed to detach.', data: { detail: 'kill EPERM' } });
         expect(closed).toEqual({
           closed: true,
           closedSessionIds: [sessionId],
@@ -1085,7 +1086,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
         letGo();
         const [detached, closed] = await Promise.all([detach, close]);
 
-        expect(detached).toMatchObject({ success: false, error: 'Failed to detach: stop failed before teardown' });
+        expect(detached).toMatchObject({ success: false, error: 'Failed to detach.', data: { detail: 'stop failed before teardown' } });
         // One disconnect reached the adapter: the close's, with the same request and bound.
         expect(reachedAdapter).toBe(1);
         expect(disconnects()).toEqual([
@@ -1117,7 +1118,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
         fail();
         const [detached, closed] = await Promise.all([detach, close]);
 
-        expect(detached).toMatchObject({ success: false, error: 'Failed to detach: the children could not be released' });
+        expect(detached).toMatchObject({ success: false, error: 'Failed to detach.', data: { detail: 'the children could not be released' } });
         expect(closed).toEqual({ closed: true, closedSessionIds: [sessionId], releasedSessionIds: [sessionId], released: true });
         expect(disconnects()).toEqual([
           { command: 'disconnect', args: { terminateDebuggee: false }, options: { timeoutMs: 10_000 } }

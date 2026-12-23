@@ -2622,7 +2622,8 @@ describe('SessionManager - DAP Operations', () => {
         refuseHotRestart = true;
         const refusedRestart = await sessionManager.restartDebugging(session.id);
         expect(refusedRestart.success).toBe(false);
-        expect(refusedRestart.error).toContain('The restart request failed: hot restart refused');
+        expect(refusedRestart.error).toBe('The restart request failed');
+        expect(refusedRestart.data?.detail).toBe('hot restart refused');
         expect([...(sessionManager.getSession(session.id)?.run.deliveredStepFilterHints ?? [])]).toEqual(['Shared tree hint.']);
 
         const rootAfterRefusedHotRestart = sessionManager.stepInto(session.id);

@@ -27,17 +27,17 @@ const RELEASE_UNCONFIRMED_CONSEQUENCE =
 
 export const detachCompleted = 'Detach operation completed';
 export const inactiveDetach = 'No active debug session to detach from';
-// Legacy error carriers mix local cleanup failures with untyped transport errors.
-function failureText(reason: string, fields: { detail?: string }) {
-  if (!/socket|transport|DAP client|IPC |connection (?:closed|reset|lost)|EPIPE|ECONN|ETIMEDOUT|proxy exited/i.test(reason)) return reason;
-  fields.detail = reason;
-  return 'the debug connection was unavailable';
+// Transport, adapter and cleanup errors are untrusted text. Keep the
+// diagnostic for each failed act separate from the public sentences.
+function addDetail(fields: { detail?: string }, raw?: string) {
+  if (!raw) return;
+  const value = raw.slice(0, 200);
+  if (!fields.detail) fields.detail = value;
+  else if (!fields.detail.split('\n').includes(value)) fields.detail += '\n' + value;
 }
 
 export function failedDetach(reason: string): EndingFields {
-  const fields: EndingFields = { message: '' };
-  fields.message = `Failed to detach: ${failureText(reason, fields)}`;
-  return fields;
+  return { message: 'Failed to detach.', detail: reason.slice(0, 200) };
 }
 
 function confirmation(via?: string) {
@@ -57,11 +57,11 @@ export const endingMessages = {
     `The debug adapter did not confirm that it released the process (${reason}). ` +
     (stopFailed === undefined
       ? `The connection to the adapter was closed: ${RELEASE_UNCONFIRMED_CONSEQUENCE}`
-      : `Stopping the debugger then failed (${stopFailed}), so whether its connection to the adapter was closed, ` +
+      : `Stopping the debugger failed, so whether its connection to the adapter was closed, ` +
         `and with it a debug port that belongs to the target, is not known. Whether the process is still running is not known`),
 
-  closeStopFailed: (stopFailed: string) =>
-    `Stopping the debugger failed (${stopFailed}): the session was removed all the same, and whether its ` +
+  closeStopFailed: () =>
+    `Stopping the debugger failed: the session was removed all the same, and whether its ` +
     `connection to the adapter was closed is not known`,
 
   detachJoinedClose: (fate: string) =>
@@ -128,13 +128,16 @@ interface Request {
 function releaseReason(raw: string, fields: { detail?: string }) {
   if (/^no answer within \d+ ms$/.test(raw) || ['no answer', 'the debug target was lost',
     'the debug adapter did not answer the detach', 'the debug adapter reported nothing about the detach'].includes(raw)) return raw;
-  fields.detail = raw;
+  addDetail(fields, raw);
   return 'the server did not receive a detach confirmation';
 }
 
 function reason(act: DisconnectAct, fields: EndingFields, cancellation?: string) {
   if (act.synthetic || act.outcome === 'synthetic') return 'no adapter answered (the debug target was lost)';
-  if (act.outcome === 'refused') return `the debug adapter refused the request: ${act.message ?? 'no reason given'}`;
+  if (act.outcome === 'refused') {
+    addDetail(fields, act.message);
+    return 'the debug adapter refused the request';
+  }
   if (act.closedBy === 'worker' && act.message === 'we closed during worker shutdown') return 'no answer (the server closed the connection during shutdown)';
   if (act.closedBy === 'worker') return act.message === 'we closed after waiting for the disconnect response'
     ? `no answer within ${TERMINAL_SIGNAL_BACKSTOP_MS / 1000} s (the server closed the connection)` : 'no answer (the server closed the connection)';
@@ -145,13 +148,13 @@ function reason(act: DisconnectAct, fields: EndingFields, cancellation?: string)
       : 'the server did not record a reply to the termination request';
   }
   if (act.outcome === 'tracker' || act.outcome === 'socket' || /timed out/i.test(act.message ?? '')) {
-    if (act.message) fields.detail = act.message;
+    addDetail(fields, act.message);
     return 'the debug adapter did not answer in time';
   }
   const raw = act.writeError ?? act.message;
   if (!raw) return 'no answer';
   if (['the debug adapter had ended the session', 'no proxy for this run', 'no proxy'].includes(raw)) return raw;
-  fields.detail = raw;
+  addDetail(fields, raw);
   return act.written === false ? 'the connection was unavailable' : 'the server did not receive a reply';
 }
 
@@ -178,26 +181,32 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
   const parts: string[] = [];
   const warnings: string[] = [];
   const fields: EndingFields = { message: '' };
-  const stopFailed = request.stopFailed && failureText(request.stopFailed, fields);
+  const { stopFailed } = request;
+  addDetail(fields, stopFailed);
   const disconnects = acts.filter((a): a is DisconnectAct => a.kind === 'detach' || a.kind === 'terminate-disconnect');
   const final = disconnects.filter(a => a.outcome !== 'sent');
   const attempts = final.length ? final : disconnects.slice(-1);
   const hasTermination = attempts.some(act => act.kind === 'terminate-disconnect' && act.written) ||
     acts.some(act => act.kind === 'terminate' && act.outcome !== 'not-sent');
   const ended = v.processEnded || (!v.firstExit && fallback?.processEnded);
-  const afterRequest = v.terminationBeforeExit;
-  const alreadyExited = !borrowed && v.processEnded && !afterRequest;
+  const bothFacts = v.reportTermination;
+  const alreadyExited = v.processEnded && !bothFacts && (!borrowed || v.terminating);
   const adapterClosed = attempts.some(a => a.kind === 'terminate-disconnect' && a.written && a.closedBy === 'adapter');
   if (ended) fields.processEnded = true;
   if (exitCode !== undefined) {
     fields.exitCode = exitCode;
-    const exit = afterRequest ? `Exit code ${exitCode} reported after the termination request`
+    const exit = bothFacts ? `The server requested termination. The program exited with code ${exitCode}`
       : borrowed ? `The program exited with code ${exitCode}` : programExit(exitCode);
-    parts.push(exit + (request.restartFailure ? ' during the restart' : ''));
+    parts.push(exit + (!bothFacts && request.restartFailure ? ' during the restart' : ''));
   } else if (ended) {
     parts.push(borrowed || fallback?.processEnded ? endingMessages.detachProgramEnded() : 'The program ended without reporting an exit code');
   } else if (v.phase === 'failed' && !(adapterClosed && first?.kind === 'connection-closed')) {
-    const note = joinHandshakeDetail(handshakeNote(v), request.diagnosis ?? (first?.kind === 'error' ? first.message : undefined));
+    // Preserve structured launch/attach diagnostics. Runtime exceptions are
+    // arbitrary strings, even when also saved as the session diagnosis.
+    const runtimeError = first?.kind === 'error' && v.context.start !== 'pending' && v.context.start !== 'not-sent';
+    if (runtimeError) addDetail(fields, request.diagnosis ?? first.message);
+    const note = runtimeError ? undefined : joinHandshakeDetail(handshakeNote(v),
+      request.diagnosis ?? (first?.kind === 'error' ? first.message : undefined));
     if (note && handshakeNote(v) && tool === 'wait') return { message: note };
     if (note) parts.push(note);
     else parts.push("Debugging ended; the process's fate was not observed");
@@ -208,15 +217,12 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
 
   if (request.restartFailure) {
     const { message, refused, missing } = request.restartFailure;
-    // Some adapters supply a refusal as a plain error. Keep the explanation
-    // without treating an untyped failure as proof of a negative DAP reply.
-    const explanation = !refused && !missing && /refused/i.test(message) ? failureText(message, fields) : undefined;
-    if (!refused && !explanation) fields.detail = message;
-    const reply = refused ? `The adapter refused the restart request: ${message}`
+    addDetail(fields, message);
+    const reply = refused ? 'The adapter refused the restart request.'
       : /DAP client disconnected|connection closed/i.test(message) ? 'The restart request got no answer (the connection closed)'
-      : missing ? 'The adapter did not answer the restart request'
-      : explanation ? `The restart request failed: ${explanation}` : 'The restart request failed';
-    fields.message = parts.length ? sentence(parts.join('. ') + '; ' + reply[0].toLowerCase() + reply.slice(1)) : reply;
+      : missing ? 'The adapter did not answer the restart request' : 'The restart request failed';
+    fields.message = bothFacts ? sentence(parts.join('. ')) + ' ' + sentence(reply)
+      : parts.length ? sentence(parts.join('. ') + '; ' + reply[0].toLowerCase() + reply.slice(1)) : reply;
     return fields;
   }
 
@@ -241,9 +247,14 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
         parts.push(detail);
         warnings.push(detail);
       }
+    } else if (bothFacts) {
+      if (act.written === false) parts.push(`The server could not send the request: ${why}`);
+      else if (!why) parts.push('The debug adapter answered the request');
+      else if (act.outcome === 'refused') parts.push('The debug adapter refused the request');
+      else parts.push(why.replace(/^./, initial => initial.toUpperCase()));
     } else if (closing) {
       if (act.written === false) parts.push(`No termination request was sent: ${why}`);
-      else if (act.outcome === 'refused') parts.push(`The debug adapter refused the termination request: ${act.message ?? 'no reason given'}`);
+      else if (act.outcome === 'refused') parts.push('The debug adapter refused the termination request');
       else if (!act.written) parts.push(`Termination request: ${why}`);
       else parts.push(`Termination requested; ${act.outcome === 'answered' && !act.synthetic ? 'the debug adapter answered' : why}` +
         (ended ? '' : "; the process's exit was not observed"));
@@ -258,25 +269,28 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
       const detail = act.outcome === 'answered' ? 'The server resumed the paused program before detaching'
         : act.outcome === 'refused' ? 'The adapter refused to resume the paused program before detach'
         : 'The adapter did not answer the request to resume the paused program before detach in time';
-      if (act.message && act.outcome !== 'answered') fields.detail = act.message;
+      if (act.outcome !== 'answered') addDetail(fields, act.message);
       parts.push(detail);
       if (act.outcome !== 'answered') warnings.push(sentence(detail));
     }
     if (act.kind === 'terminate' && !alreadyExited) {
+      if (act.outcome !== 'answered') addDetail(fields, act.message);
       switch (act.outcome) {
         case 'answered':
-          parts.push('Termination requested; the debug adapter answered' + (ended ? '' : "; the process's exit was not observed"));
+          parts.push(bothFacts ? 'The debug adapter answered the request' : 'Termination requested; the debug adapter answered' + (ended ? '' : "; the process's exit was not observed"));
           break;
-        case 'refused': parts.push(`The debug adapter refused the termination request: ${act.message ?? 'no reason given'}`); break;
+        case 'refused': parts.push('The debug adapter refused the termination request'); break;
         case 'not-sent':
-          if (act.message) fields.detail = act.message;
           parts.push('The server could not send the termination request');
           break;
-        case 'unknown': parts.push('The server did not record a reply to the separate termination request'); break;
+        case 'unknown': break;
         case 'synthetic': parts.push('Termination requested; no adapter answered (the debug target was lost)'); break;
         default: parts.push('The debug adapter did not answer the termination request in time');
       }
     }
+  }
+  if (!parts.length && !first && !acts.some(a => a.kind === 'kill') && (request.separateTerminate || acts.some(a => a.kind === 'terminate' && a.outcome === 'unknown'))) {
+    parts.push("The server did not record the adapter's reply");
   }
   if (!attempts.length && !v.firstExit && !ended) {
     if (v.channel) {
@@ -291,7 +305,7 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
         : endingMessages.closeReleaseUnconfirmed(why, stopFailed);
       warnings.push(warning);
       parts.push(warning);
-    } else if (request.terminate && !first) parts.push('The server did not record whether the adapter answered the termination request');
+    } else if (request.terminate && !first && !parts.length) parts.push('The server did not record whether the adapter answered the termination request');
   }
   if (!parts.length) {
     if (first?.kind === 'terminated' && borrowed) parts.push('The debug adapter ended the session; whether the process still runs was not observed');
@@ -304,19 +318,16 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
       parts.push(`The ${fact.kind === 'adapter-exit' ? 'debug adapter' : 'server helper process'} exited with ${fact.code}`);
     }
   }
-  if (!alreadyExited && request.separateTerminate && !acts.some(a => a.kind === 'terminate')) {
-    parts.push('The server did not record whether it sent a separate termination request or received a reply');
-  }
   for (const act of acts) if (act.kind === 'kill') {
     const observed = [first, ...v.details].some(d => d?.kind === 'worker-exit');
     if (act.outcome === 'accepted') {
       parts.push(`The server requested a forced stop of the server helper process; its exit was ${observed ? '' : 'not '}observed`);
     } else {
       parts.push('The server could not force the server helper process to stop');
-      if (act.message) fields.detail = act.message;
+      addDetail(fields, act.message);
     }
   }
-  if (stopFailed && !warnings.some(w => w.includes(stopFailed))) warnings.push(endingMessages.closeStopFailed(stopFailed));
+  if (stopFailed && !warnings.some(w => w.includes('Stopping the debugger failed'))) warnings.push(endingMessages.closeStopFailed());
   if (request.inactive && (v.phase === 'failed' || request.terminate) && !fields.processEnded) {
     parts.push(request.terminate ? 'No termination request was sent: the session had ended' : 'No detach was sent: the session had ended');
   }
@@ -325,11 +336,12 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
   }
   if (request.resumeFailure && !acts.some(a => a.kind === 'resume')) {
     const { error, reason } = request.resumeFailure;
-    warnings.push(`Could not resume the stopped target before detaching (${error ? failureText(error, fields) : 'no answer'}); ${reason ?? 'the adapter asked for that resume before detaching'}`);
+    addDetail(fields, error);
+    warnings.push(`Could not resume the stopped target before detaching (${error ? 'resume failed' : 'no answer'}); ${reason ?? 'the adapter asked for that resume before detaching'}`);
   }
   if (request.detachFailure) {
     const failure = failedDetach(request.detachFailure);
-    if (failure.detail) fields.detail = failure.detail;
+    addDetail(fields, failure.detail);
     parts.push(failure.message);
   }
   if (warnings.length) fields.warning = warnings.join('; ');
@@ -350,10 +362,11 @@ export function closeAnswer(id: string, outcome: Close) {
   const { closed, endingAnswer, releaseUnconfirmed } = outcome;
   const message = closed ? `Closed debug session: ${id}` : `Failed to close debug session: ${id}`;
   const extra: { detail?: string } = {};
-  const stopFailed = outcome.stopFailed && failureText(outcome.stopFailed, extra);
+  const { stopFailed } = outcome;
+  addDetail(extra, stopFailed);
   const warning = endingAnswer?.warning ?? (releaseUnconfirmed !== undefined
     ? endingMessages.closeReleaseUnconfirmed(releaseReason(releaseUnconfirmed, extra), stopFailed)
-    : stopFailed !== undefined ? endingMessages.closeStopFailed(stopFailed) : undefined);
+    : stopFailed !== undefined ? endingMessages.closeStopFailed() : undefined);
   return {
     success: closed && stopFailed === undefined,
     ...extra,
@@ -374,7 +387,8 @@ export function joinedDetach(closed: Close): EndingFields | undefined {
   if (closed.releaseUnconfirmed !== undefined) {
     const extra: { detail?: string } = {};
     const why = releaseReason(closed.releaseUnconfirmed, extra);
-    const warning = endingMessages.detachJoinedClose(endingMessages.closeReleaseUnconfirmed(why, closed.stopFailed && failureText(closed.stopFailed, extra)));
+    addDetail(extra, closed.stopFailed);
+    const warning = endingMessages.detachJoinedClose(endingMessages.closeReleaseUnconfirmed(why, closed.stopFailed));
     return { message: warning, warning, ...extra };
   }
 }
@@ -399,7 +413,7 @@ const OUTCOME_SENTENCE: Record<IdleExpiryRecord['outcome'], string> = {
 /** The outcome sentence, said of what the close observed (issue #1325). */
 export function outcomeSentence(record: IdleExpiryRecord): string {
   if (record.outcome === 'unconfirmed' && record.stopFailed !== undefined) {
-    return `${UNCONFIRMED_RELEASE}; stopping the debugger then failed (${record.stopFailed}), so whether the connection ` +
+    return `${UNCONFIRMED_RELEASE}; stopping the debugger failed, so whether the connection ` +
       'to the adapter was closed, and with it a debug port that belonged to the target, is not known either.';
   }
   return OUTCOME_SENTENCE[record.outcome];
@@ -413,7 +427,7 @@ export function stepEnding(record?: EndingEvidence, code?: number, borrowed?: bo
   const answer = endingFor(record?.first || code === undefined ? record : undefined, { tool: 'step', borrowed }, code);
   if (answer.processEnded) {
     // When a step landed, keep the existing stack-read explanation for a non-zero exit.
-    if (prefix && !borrowed && answer.exitCode && (!record || !classifyEnding(record).terminationBeforeExit)) return { ...answer, message: prefix };
+    if (prefix && !borrowed && answer.exitCode && (!record || !classifyEnding(record).reportTermination)) return { ...answer, message: prefix };
     return { ...answer, message: `${prefix ? sentence(prefix) : 'The step did not pause.'} ${answer.message}` };
   }
   const message = prefix ?? 'The step did not pause: the session ended.';
