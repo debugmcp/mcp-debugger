@@ -76,7 +76,7 @@ const senders: [file: string, lines: number[], command: string][] = [
   // Root, adopted children and program-target routing. Both direct and
   // queued worker paths converge on minimal-dap.ts:907 (socket.write).
   ['proxy/proxy-manager', [662], 'terminate'],
-  ['proxy/proxy-manager', [729], 'command'],
+  ['proxy/proxy-manager', [808], 'command'],
   ['proxy/proxy-manager', [994], 'CHILD_RELEASE_COMMAND'],
   ['proxy/child-proxy-view', [152], 'CHILD_ADOPT_COMMAND'],
   ['proxy/child-proxy-view', [196], 'CHILD_CLOSE_COMMAND'],
@@ -99,10 +99,10 @@ const senders: [file: string, lines: number[], command: string][] = [
   ['proxy/dap-proxy-connection-manager', [541], 'attach'],
   ['proxy/dap-proxy-connection-manager', [594], 'configurationDone'],
   ['proxy/dap-proxy-connection-manager', [441], 'disconnect'],
-  ['proxy/dap-proxy-worker', [2596, 2671, 2947], 'resumeBeforeDetach'],
+  ['proxy/dap-proxy-worker', [2999], 'resumeBeforeDetach'],
   ['proxy/dap-proxy-worker', [2876], 'continue'], // stepped LLDB thread
   ['proxy/dap-proxy-worker', [2917], 'terminate'],
-  ['proxy/dap-proxy-worker', [2604, 2685, 3319], 'disconnect'],
+  ['proxy/dap-proxy-worker', [3013], 'disconnect'],
 
   // CDP goes through cdp-proxy-client.ts:147. Step verbs at js-stepper.ts:146.
   ['proxy/js-target-services', [53], 'command'],

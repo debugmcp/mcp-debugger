@@ -53,7 +53,10 @@ export async function releaseAttachedTarget(
 ): Promise<TargetRelease> {
   let failure: string | undefined;
   try {
-    await proxyManager.sendDapRequest('disconnect', { terminateDebuggee: false }, { timeoutMs });
+    const response = await proxyManager.sendDapRequest('disconnect', { terminateDebuggee: false }, { timeoutMs });
+    if (response && 'synthetic' in response && response.synthetic) {
+      return { fate: 'unconfirmed', reason: 'the debug target was lost' };
+    }
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
     logger.warn('[SessionManager] Disconnect request failed, continuing with cleanup:', error);

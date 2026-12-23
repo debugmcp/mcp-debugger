@@ -2,6 +2,7 @@
  * DAP connection management utilities
  */
 
+import { DapResponseError } from './dap-response-error.js';
 import { toDapSource } from '../utils/dap-source.js';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import {
@@ -160,6 +161,13 @@ function sleep(ms: number, abort?: AbortSignal): Promise<void> {
 /** The stderr embedding caps the parent uses for its own init-exit error. */
 const QUOTED_STDERR_LINES = 10;
 const QUOTED_STDERR_CHARS = 2000;
+
+interface DisconnectResult {
+  answered: boolean;
+  error?: string;
+  failure?: DapResponseError;
+  response?: DebugProtocol.Response;
+}
 
 /**
  * The exit, worded for the error: ` (code N[, signal S])` / ` (signal S)` /
@@ -435,7 +443,7 @@ export class DapConnectionManager {
   async disconnect(
     client: IDapClient | null,
     terminateDebuggee: boolean = true
-  ): Promise<{ answered: boolean; error?: string }> {
+  ): Promise<DisconnectResult> {
     if (!client) {
       this.logger.info('[ConnectionManager] No active DAP client to disconnect.');
       return { answered: false, error: 'no DAP client' };
@@ -445,20 +453,22 @@ export class DapConnectionManager {
 
     // Whether the adapter answered the request (issue #1148): the caller
     // reports it, so a detach nobody acknowledged is not called a release.
-    let outcome: { answered: boolean; error?: string } = { answered: true };
+    let outcome: DisconnectResult = { answered: true };
     try {
       this.logger.info('[ConnectionManager] Sending "disconnect" request to DAP adapter...');
-      await Promise.race([
+      const response = await Promise.race([
         client.sendRequest('disconnect', { terminateDebuggee }),
-        new Promise((_, reject) => 
+        new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error('DAP disconnect request timed out after 1000ms')), 1000)
         )
       ]);
       this.logger.info('[ConnectionManager] DAP "disconnect" request completed.');
+      if (response) outcome.response = response;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       this.logger.warn(`[ConnectionManager] Error or timeout during DAP "disconnect" request: ${message}`);
       outcome = { answered: false, error: message };
+      if (e instanceof DapResponseError) outcome.failure = e;
     }
 
     // Always call the client's disconnect method to clean up

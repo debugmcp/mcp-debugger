@@ -14,12 +14,12 @@ import type { IProxyManager } from '../../../../src/proxy/proxy-manager.js';
 type Report = ReturnType<IProxyManager['getDetachResult']>;
 
 /** A proxy whose disconnect answers or fails as told, and whose worker reports as told. */
-function proxyThat(outcome: { fails?: string; report?: Report }) {
+function proxyThat(outcome: { fails?: string; report?: Report; synthetic?: boolean }) {
   const sendDapRequest = vi.fn(async () => {
     if (outcome.fails !== undefined) {
       throw new Error(outcome.fails);
     }
-    return { success: true };
+    return { success: true, synthetic: outcome.synthetic };
   });
   return {
     proxy: { sendDapRequest, getDetachResult: () => outcome.report } as unknown as IProxyManager,
@@ -37,6 +37,11 @@ describe('releaseAttachedTarget (issue #1325)', () => {
 
     expect(sendDapRequest).toHaveBeenCalledWith('disconnect', { terminateDebuggee: false }, { timeoutMs: DETACH_ACKNOWLEDGEMENT_TIMEOUT_MS });
     expect(DETACH_ACKNOWLEDGEMENT_TIMEOUT_MS).toBe(10_000);
+  });
+
+  it('does not infer release from a lost-target response when the status is missing', async () => {
+    const { proxy } = proxyThat({ synthetic: true });
+    expect(await releaseAttachedTarget(proxy, logger)).toEqual({ fate: 'unconfirmed', reason: 'the debug target was lost' });
   });
 
   it('reads an answered request with no report of it as released', async () => {

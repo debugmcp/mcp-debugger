@@ -3890,9 +3890,10 @@ describe('DapProxyWorker', () => {
         requestId, cmd: 'dap', sessionId: 's', dapCommand: 'disconnect', dapArgs: { terminateDebuggee }
       });
 
-      function wire(sendRequest = vi.fn().mockResolvedValue({}), disconnect = vi.fn().mockResolvedValue({ answered: true })) {
+      const answered = { answered: true, response: { type: 'response', command: 'disconnect', success: true, request_seq: 1, seq: 2 } };
+      function wire(sendRequest = vi.fn().mockResolvedValue({}), disconnect = vi.fn().mockResolvedValue(answered)) {
         (worker as any).logger = mockLogger;
-        (worker as any).dapClient = { ...mockDapClient, sendRequest };
+        (worker as any).dapClient = { ...mockDapClient, sendRequest, ending: (worker as any).ending };
         (worker as any).adapterPolicy = plainPolicy;
         (worker as any).adapterState = {};
         (worker as any).processManager = { shutdown: vi.fn().mockResolvedValue(undefined) };
@@ -3917,8 +3918,9 @@ describe('DapProxyWorker', () => {
       it('takes terminated sent in reply as the acknowledgement when the request then fails (debugpy)', async () => {
         const sendRequest = vi.fn().mockImplementation(async (command: string) => {
           if (command === 'disconnect') {
-            // The adapter's `terminated`, then the worker's own teardown of the client.
-            (worker as any).noteTerminatedDuringDetach();
+            // The adapter closes its end after T on the submitted connection.
+            (worker as any).ending.submitted({ command: 'disconnect', seq: 1 });
+            (worker as any).ending.event('terminated', {});
             throw new Error('DAP client disconnected');
           }
           return {};
@@ -3951,11 +3953,11 @@ describe('DapProxyWorker', () => {
 
       it('does not count a terminated that came before the detach was sent', async () => {
         wire(vi.fn().mockRejectedValue(new Error('DAP client disconnected')));
-        (worker as any).noteTerminatedDuringDetach();
+        (worker as any).ending.event('terminated', {});
 
         await detach('detach-5');
 
-        expect(results()).toEqual([{ trigger: 'detach', acknowledged: false, by: undefined, debuggeeExited: undefined, error: 'DAP client disconnected' }]);
+        expect(results()).toEqual([{ trigger: 'detach', acknowledged: false, by: undefined, debuggeeExited: undefined, error: 'the debug adapter had ended the session' }]);
       });
 
       it('reports nothing for a terminating disconnect', async () => {
@@ -3967,7 +3969,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports the auto-detach close_debug_session triggers, answered or not', async () => {
-        wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        wire();
         await worker.handleTerminate();
         expect(results()).toEqual([{ trigger: 'close', acknowledged: true, by: 'response', debuggeeExited: undefined, error: undefined }]);
       });
@@ -3983,7 +3985,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports the detaching disconnect of the shutdown path in attach mode', async () => {
-        const { disconnect } = wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        const { disconnect } = wire();
         (worker as any).adapterProcess = { pid: 4242 };
 
         await worker.shutdown();
@@ -3993,7 +3995,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports nothing for a launch-mode shutdown, whose disconnect ends the program', async () => {
-        const { disconnect } = wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        const { disconnect } = wire();
         (worker as any).isAttachMode = false;
         (worker as any).adapterProcess = { pid: 4242 };
 
@@ -4007,7 +4009,7 @@ describe('DapProxyWorker', () => {
         // The resume goes first; the detach begins when its disconnect is about to go out.
         const sendRequest = vi.fn().mockImplementation(async (command: string) => {
           if (command === 'continue') {
-            (worker as any).noteTerminatedDuringDetach();
+            (worker as any).ending.event('terminated', {});
             return {};
           }
           throw new Error('DAP client disconnected');
@@ -4018,16 +4020,14 @@ describe('DapProxyWorker', () => {
 
         await detach('detach-8');
 
-        expect(results()).toEqual([{ trigger: 'detach', acknowledged: false, by: undefined, debuggeeExited: undefined, error: 'DAP client disconnected' }]);
+        expect(results()).toEqual([{ trigger: 'detach', acknowledged: false, by: undefined, debuggeeExited: undefined, error: 'the debug adapter had ended the session' }]);
       });
 
       it('reports once per worker: a detach that arrives after a shutdown report adds nothing', async () => {
-        wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
-        (worker as any).beginDetach('shutdown');
-        (worker as any).reportDetach(true);
-
-        (worker as any).beginDetach('detach');
-        (worker as any).reportDetach(true);
+        wire();
+        const first = (worker as any).endRoot('shutdown', false);
+        expect((worker as any).endRoot('detach', true)).toBe(first);
+        await first;
 
         expect(results()).toEqual([{ trigger: 'shutdown', acknowledged: true, by: 'response', debuggeeExited: undefined, error: undefined }]);
       });
@@ -4046,16 +4046,16 @@ describe('DapProxyWorker', () => {
           closeAll: vi.fn().mockResolvedValue(undefined),
           releaseAllHeld: vi.fn().mockImplementation(async () => {
             order.push('release');
-            (worker as any).noteTerminatedDuringDetach();
+            (worker as any).ending.event('terminated', {});
           })
         };
 
         await detach('detach-during-child-release');
 
-        expect(order).toEqual(['release', 'disconnect']);
+        expect(order).toEqual(['release']);
         expect(results()).toEqual([{
           trigger: 'detach', acknowledged: false, by: undefined,
-          debuggeeExited: undefined, error: 'DAP client disconnected'
+          debuggeeExited: undefined, error: 'the debug adapter had ended the session'
         }]);
       });
 
@@ -4183,7 +4183,7 @@ describe('DapProxyWorker', () => {
         expect(statuses()).toEqual([{ trigger: 'shutdown', threadId: 25096, resumed: true, error: undefined }]);
       });
 
-      it('resumes ahead of a launch session\'s detaching disconnect too, and the shutdown\'s terminating disconnect still follows', async () => {
+      it('resumes ahead of a launch session\'s detaching disconnect too, and shutdown joins that disconnect', async () => {
         // detach_from_process on a LAUNCH session detaches as well; the same
         // LLDB resume loop awaits its stepped thread. Only the attach-mode
         // bookkeeping (dapDisconnectSent) is mode-specific.
@@ -4196,7 +4196,7 @@ describe('DapProxyWorker', () => {
         await worker.handleTerminate();
 
         expect(sendRequest.mock.calls.map((call) => call[0])).toEqual(['continue', 'disconnect']);
-        expect(connectionStub.disconnect).toHaveBeenCalledWith(expect.anything(), true);
+        expect(connectionStub.disconnect).not.toHaveBeenCalled();
         expect(statuses()).toEqual([{ trigger: 'detach', threadId: 25096, resumed: true, error: undefined }]);
       });
 

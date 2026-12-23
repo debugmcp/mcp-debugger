@@ -172,7 +172,8 @@ export class StopSchedule {
         const copy = JSON.parse(JSON.stringify(command));
         setImmediate(async () => {
           await worker.handleCommand(copy);
-          if (copy.cmd === 'terminate') exit();
+          // Deliver statuses already posted by handleCommand before simulating process exit.
+          if (copy.cmd === 'terminate') setImmediate(exit);
         });
       };
       return Object.assign(this.ipc, { pid: -1, sendCommand: send, send, kill: exit }) as never;

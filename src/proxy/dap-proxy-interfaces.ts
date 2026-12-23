@@ -254,6 +254,8 @@ export interface IProcessSpawner {
  * DAP client abstraction matching MinimalDapClient interface
  */
 export interface IDapClient {
+  readonly programEnding?: import('./ending-latch.js').EndingLatch;
+  readonly disconnectEnding?: import('./ending-latch.js').EndingLatch;
   readonly ending?: import('./ending-latch.js').EndingLatch;
   connect(): Promise<void>;
   sendRequest<T extends DebugProtocol.Response = DebugProtocol.Response>(

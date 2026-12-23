@@ -48,7 +48,11 @@ export class ScriptedDapAdapter {
 
   private server = createServer(socket => (this.socket && this.child ? this.child : this).accept(socket));
 
+  get eof() { return once(this.socket, 'end').catch(() => this.order.push('reset')); }
+  readonly order: string[] = [];
+
   private accept(socket: Socket) {
+    socket.once('end', () => this.order.push('EOF'));
     this.socket = socket;
     socket.setNoDelay();
     const decoder = new DapFrameDecoder();
@@ -81,6 +85,7 @@ export class ScriptedDapAdapter {
     for (const frame of frames) {
       if ('event' in frame && frame.event === 'stopped') this.stop++;
     }
+    this.order.push(...frames.map(f => f.type));
     this.socket.write(Buffer.concat(frames.map(frame => encodeDapMessage({ ...frame, seq: ++this.seq }))));
   }
 
