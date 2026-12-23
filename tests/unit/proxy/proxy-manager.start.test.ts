@@ -758,7 +758,7 @@ describe('ProxyManager.start', () => {
         await vi.advanceTimersByTimeAsync(31000);
         const error = await result;
         expect.soft(error.initProgress).not.toHaveProperty('earlyExitCode');
-        expect(error.message).toBe('The program exited with code 3 before the launch was answered.');
+        expect(error.message).toBe('The program exited with code 3 before the launch was answered. [direct connect to 127.0.0.1:5000; no adapter process was started]');
       } finally {
         vi.useRealTimers();
       }

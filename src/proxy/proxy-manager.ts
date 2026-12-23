@@ -33,7 +33,8 @@ import { THROWAWAY_RELEASE_TIMEOUT_MS } from './throwaway-release.js';
 import { disposeAdapterQuietly } from '../adapters/adapter-disposal.js';
 import type { DecodeEvidence } from './ending-latch.js';
 import { ErrorMessages, ProxyInitProgress } from '../utils/error-messages.js';
-import { launchConfigIsAttach, type ProxyConfig } from './proxy-config.js';
+import { phaseOf } from '../session/endings/evidence.js';
+import { adapterContext, launchConfigIsAttach, type ProxyConfig } from './proxy-config.js';
 import type { BreakpointSyncResult, FunctionBreakpointSyncResult } from './dap-proxy-interfaces.js';
 import { IPC_HEARTBEAT, IPC_HEARTBEAT_TICK, CHILD_RELEASE_COMMAND } from './dap-proxy-interfaces.js';
 import { ChildProxyView, childReportedOf, forwardDapEvent, type IChildProxyView } from './child-proxy-view.js';
@@ -170,32 +171,38 @@ type StartFailure =
   | { kind: 'terminated' }
   | { kind: 'exit'; code: number | null; signal?: string };
 
+type StartConfig = Pick<ProxyConfig, 'launchConfig' | 'adapterCommand' | 'executablePath'>;
+
 /** The carrier that wins the race to reject startup is not the cause. */
 function startFailure(
-  command: 'launch' | 'attach', ending: DecodeEvidence | undefined, progress: ProxyInitProgress,
+  config: StartConfig, ending: DecodeEvidence | undefined, progress: ProxyInitProgress,
   failure: StartFailure, rawExit: RawExit | undefined, stopped: boolean, stderr: readonly string[]
 ): Error {
   const first = ending?.first;
   const exit = first?.kind === 'exited' ? first : ending?.exit;
   const direct = progress.directConnect;
-  const attach = command === 'attach';
+  const attach = launchConfigIsAttach(config.launchConfig);
+  const command = attach ? 'attach' : 'launch';
   const timeout = failure.kind === 'timeout';
   const error = failure.kind === 'error' ? failure.error : new Error();
   if (timeout) Object.assign(error, { initProgress: { ...progress } });
 
-  if (exit) {
+  const context = direct ? `[direct connect to ${direct.host}:${direct.port}; no adapter process was started]`
+    : adapterContext(config, progress.adapterPid, rawExit?.kind === 'adapter-exit' ? rawExit.code : undefined);
+  const after = exit?.code === undefined ? '' : `; exit code ${exit.code} was reported after.`;
+  if (exit && ending && phaseOf({ first: ending.first, context: { start: ending.start } }) === 'ended') {
     const detail = exit.code === undefined ? 'without reporting an exit code' : `with code ${exit.code}`;
-    error.message = `The program exited ${detail} before the ${command} was answered.`;
+    error.message = `The program exited ${detail} before the ${command} was answered. ${context}`;
   } else if (first?.kind === 'start-refused') {
-    error.message = first.message;
+    error.message = `${first.message}${after} ${context}`;
   } else if (first?.kind === 'terminated' || failure.kind === 'terminated') {
-    error.message = direct && attach ? ErrorMessages.directConnectEndedDuringHandshake(direct, true)
-      : `The debug adapter ended the session during the ${command} handshake.`;
+    error.message = direct && attach && !after ? ErrorMessages.directConnectEndedDuringHandshake(direct, true)
+      : `The debug adapter ended the session during the ${command} handshake${after || '.'} ${context}`;
   } else if (timeout) {
     error.message = ErrorMessages.proxyInitTimeout(failure.seconds, progress, attach);
   } else if (failure.kind === 'error') {
     if (direct && !namesEndpoint(error.message, direct)) {
-      error.message += ` [direct connect to ${direct.host}:${direct.port}; no adapter process was started]`;
+      error.message += ` ${context}`;
     }
   } else {
     const { code, signal } = failure;
@@ -207,7 +214,7 @@ function startFailure(
     const workerCode = rawExit?.kind === 'worker-exit' ? rawExit.code : code;
     let errorMessage = `Proxy exited during initialization. Code: ${workerCode}, Signal: ${signal}`;
     if (direct) {
-      errorMessage += ` [direct connect to ${direct.host}:${direct.port}; no adapter process was started]`;
+      errorMessage += ` ${context}`;
     }
     if (stderr.length > 0) {
       // Cap what gets embedded in the user-facing error — the full
@@ -628,16 +635,15 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   }
 
   /** Send init (with retry) and await readiness; extracted so start() can detach on any failure. */
-  private async startInitializationSequence(initCommand: Pick<ProxyConfig, 'launchConfig'>): Promise<void> {
+  private async startInitializationSequence(initCommand: StartConfig): Promise<void> {
     // Send init command with retry logic
     await this.sendInitWithRetry(initCommand);
 
     // Wait for initialization
     return new Promise((resolve, reject) => {
-      const command = launchConfigIsAttach(initCommand.launchConfig) ? 'attach' : 'launch';
       const fail = (failure: StartFailure) => {
         cleanup();
-        reject(startFailure(command, this.startEnding, this.initProgress, failure,
+        reject(startFailure(initCommand, this.startEnding, this.initProgress, failure,
           this.rawExit, this.isStopped, this.stderrBuffer));
       };
       const timeout = setTimeout(() => fail({ kind: 'timeout', seconds: this.initializationTimeoutMs / 1000 }),

@@ -247,8 +247,8 @@ it.each(['refused', 'answered', 'unanswered', 'T then X refused', 'X then T refu
       expect(row.endNote).toBeUndefined();
     }
     if (!mode.startsWith('X')) {
-      expect(result.message).toBe(mode.startsWith('T')
-        ? 'The program exited with code 3 before the launch was answered.'
+      expect(startText(result.message)).toBe(mode.startsWith('T')
+        ? 'The debug adapter ended the session during the launch handshake; exit code 3 was reported after.'
         : 'The debug adapter ended the session during the launch handshake.');
       return expectFailedLaunch(result);
     }
@@ -655,7 +655,7 @@ it.each(['launch', 'attach'])('fast program exit during held %s reports the prog
   s.dap.send(event('exited', { exitCode: 3 }), event('terminated'));
   const result = JSON.parse(await answer);
   expect(result.success).toBe(false);
-  expect(result.message).toBe((command === 'attach' ? 'Failed to attach: ' : '') +
+  expect(startText(result.message)).toBe((command === 'attach' ? 'Failed to attach: ' : '') +
     `The program exited with code 3 before the ${command} was answered.`);
   expect(await rootRow()).toMatchObject({ state: 'stopped', exitCode: 3 });
 });
@@ -669,7 +669,7 @@ it.each(['', ' [Adapter command:', '; adapter stderr:'])('direct refusal caps th
   s.ipc.on('message', m => { if (m.command === 'launch') stages.push(m.stage); });
   const capped = 'Z'.repeat(200);
   s.dap.send(response(req, {}, (capped + marker).padEnd(300, 'x')));
-  await answer;
+  expect(startText(JSON.parse(await answer).message)).toBe(capped);
   expect(stages).not.toContain('response_received');
   expect(JSON.parse(await s.call('wait_for_stop')).message).toMatch(
     /^The debug session ended in an error state: Z{200} \[direct connect to 127\.0\.0\.1:\d+; no adapter process was started\]$/);
@@ -938,9 +938,17 @@ it.each([false, true])('E35 child settle abandoned=%s', async abandon => {
   expect(settle).toHaveBeenCalledTimes(1);
 });
 
+function startText(message: string, connection = 'direct') {
+  const context = connection === 'direct'
+    ? / \[direct connect to 127\.0\.0\.1:\d+; no adapter process was started\]$/
+    : / \[Adapter command: .+ \| adapter PID=-1 exitCode=n\/a\]$/;
+  expect.soft(message).toMatch(context);
+  return message.replace(context, '');
+}
+
 const startOrders = (['direct', 'spawn'] as const).flatMap(connection =>
   ['pending', 'answered'].flatMap(stage =>
-    ['X3+T', 'X3 then T', 'invalid X', 'T+X3', 'refused'].flatMap(shape =>
+    ['X3+T', 'X3 then T', 'invalid X', 'T+X3', 'refused', 'refused then X3'].flatMap(shape =>
       ['launch', 'attach'].flatMap(command =>
         ['exit', 'error', 'terminated'].map(carrier => ({ connection, stage, shape, command, carrier }))))));
 
@@ -960,14 +968,14 @@ it.each(startOrders)('early start $connection $stage $shape $command $carrier fi
   const drain = gate();
   vi.spyOn(s.worker as unknown as { waitForAdapterStdioDrain(): Promise<void> }, 'waitForAdapterStdioDrain')
     .mockReturnValue(drain.wait);
-  const refused = shape === 'refused';
+  const refused = shape.startsWith('refused');
   const invalid = shape === 'invalid X';
   const t = event('terminated');
   const x = event('exited', { exitCode: invalid ? 'three' : 3 });
   const prefix = stage === 'answered' && !refused ? [response(request)] : [];
   const frames = refused
     // A negative answer replaces the positive reply. Never answer twice.
-    ? [response(request, {}, 'target refused'), ...(stage === 'answered' ? [t] : [])]
+    ? [response(request, {}, 'target refused'), ...(shape === 'refused then X3' ? [x] : []), ...(stage === 'answered' ? [t] : [])]
     : shape === 'T+X3' ? [t, x] : [x, t];
   const decoded = once(s.client, 'thread');
   if (shape === 'X3 then T') {
@@ -991,15 +999,20 @@ it.each(startOrders)('early start $connection $stage $shape $command $carrier fi
   }
   drain.release();
   const result = JSON.parse(await answer);
-  const message = refused ? 'target refused'
+  const message = shape === 'refused then X3' ? 'target refused; exit code 3 was reported after.'
+    : refused ? 'target refused'
+    : shape === 'T+X3' && stage === 'pending'
+      ? `The debug adapter ended the session during the ${command} handshake; exit code 3 was reported after.`
     : invalid ? `The program exited without reporting an exit code before the ${command} was answered.`
     : `The program exited with code 3 before the ${command} was answered.`;
-  expect.soft(result.message).toBe((command === 'attach' ? 'Failed to attach: ' : '') + message);
+  expect.soft(startText(result.message, connection)).toBe((command === 'attach' ? 'Failed to attach: ' : '') + message);
   expect(result.success).toBe(false);
   const failed = refused || (shape === 'T+X3' && stage === 'pending');
   const row = await rootRow();
   expect(row.state).toBe(failed ? 'error' : 'stopped');
   expect(row.exitCode).toBe(failed || invalid ? undefined : 3);
+  const claimed = /The program exited with code (\d+)/.exec(result.message);
+  expect(claimed ? Number(claimed[1]) : undefined).toBe(row.exitCode);
 });
 
 it('close during prepareSpawnContext never launches a worker', async () => {

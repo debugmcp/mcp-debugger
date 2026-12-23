@@ -5,7 +5,7 @@
 
 import { movement, resumesAll, resumeScope, StopOrder } from './stop-order.js';
 import { ChildProcess } from 'child_process';
-import { launchConfigIsAttach } from './proxy-config.js';
+import { adapterContext, launchConfigIsAttach } from './proxy-config.js';
 import { adapterSpawnCwd } from './adapter-cwd.js';
 import { dapSourcePath } from '../utils/dap-source.js';
 import { existsSync } from 'fs';
@@ -1032,14 +1032,8 @@ export class DapProxyWorker {
       return this.describeDirectConnectFailure(this.directConnect, error);
     }
     const message = error instanceof Error ? error.message : String(error);
-    const adapterCmd = payload.adapterCommand;
-    const spawnInfo = adapterCmd
-      ? `Adapter command: ${adapterCmd.command} ${(adapterCmd.args ?? []).join(' ')}`
-      : `Executable: ${payload.executablePath ?? 'unknown'}`;
-    const adapterPid = this.adapterProcess?.pid ?? 'none';
-    const adapterExitCode = this.adapterProcess?.exitCode;
-    const diagnostics = `${spawnInfo} | adapter PID=${adapterPid} exitCode=${adapterExitCode ?? 'n/a'}`;
-    return `Critical initialization error: ${message} [${diagnostics}]`;
+    const context = adapterContext(payload, this.adapterProcess?.pid, this.adapterProcess?.exitCode);
+    return `Critical initialization error: ${message} ${context}`;
   }
 
   /** A failed direct-connect init, worded by endpoint (issue #1139). */

@@ -57,3 +57,13 @@ export function launchConfigIsAttach(launchConfig: object | null | undefined): b
   const config = launchConfig as { request?: unknown; __attachMode?: unknown } | null | undefined;
   return config?.request === 'attach' || config?.__attachMode === true;
 }
+
+/** Use the same command and process facts on either side of IPC. Never include env. */
+export function adapterContext(
+  config: Pick<ProxyConfig, 'adapterCommand' | 'executablePath'>, pid?: number, exitCode?: number | null
+): string {
+  const cmd = config.adapterCommand;
+  const spawn = cmd ? `Adapter command: ${cmd.command} ${(cmd.args ?? []).join(' ')}`
+    : `Executable: ${config.executablePath ?? 'unknown'}`;
+  return `[${spawn} | adapter PID=${pid ?? 'none'} exitCode=${exitCode ?? 'n/a'}]`;
+}
