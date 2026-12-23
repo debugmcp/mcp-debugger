@@ -244,7 +244,11 @@ it.each(['refused', 'answered', 'unanswered', 'T then X refused', 'X then T refu
       expect(row.exitCode).toBeUndefined();
       expect(row.endNote).toBeUndefined();
     }
-    if (!mode.startsWith('X')) return expectFailedLaunch(result);
+    if (!mode.startsWith('X')) {
+      expect(result.message).toContain('ended the debug session during the DAP handshake: it sent "terminated"');
+      return expectFailedLaunch(result);
+    }
+    expect(result.message).toContain('The program exited with code 3 before the launch was answered.');
     expect(result).toMatchObject({ success: false, state: 'stopped' });
     expect(await rootRow()).toMatchObject({ state: 'stopped', exitCode: 3 });
   });
@@ -636,7 +640,7 @@ it('rdbg missing initialize reply does not interrupt a later worker exit', async
   });
 });
 
-it.each(['launch', 'attach'])('fast program exit during held %s reports the actual worker code', async command => {
+it.each(['launch', 'attach'])('fast program exit during held %s reports the program code', async command => {
   await s.open();
   policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
   vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
@@ -645,7 +649,10 @@ it.each(['launch', 'attach'])('fast program exit during held %s reports the actu
     : s.call('attach_to_process', { processId: 4242 });
   await held;
   s.dap.send(event('exited', { exitCode: 3 }), event('terminated'));
-  expect(await answer).toContain('Proxy exited during initialization. Code: 0');
+  const result = JSON.parse(await answer);
+  expect(result.success).toBe(false);
+  expect(result.message).toBe((command === 'attach' ? 'Failed to attach: ' : '') +
+    `The program exited with code 3 before the ${command} was answered.`);
   expect(await rootRow()).toMatchObject({ state: 'stopped', exitCode: 3 });
 });
 
@@ -681,9 +688,7 @@ it('guard receives the interruption bit beside a latched adapter exit', async ()
 async function running() {
   await s.open();
   await s.launch();
-  const continued = once(s.proxy, 'continued');
-  s.dap.send(event('continued', { threadId: 1 }));
-  await continued;
+  expect(JSON.parse(await s.call('continue_execution'))).toMatchObject({ success: true, state: 'running' });
 }
 
 async function adoptedChild(bridge = false) {
@@ -764,6 +769,10 @@ it('M7 old view settles after the new run is published', async () => {
   session.pendingProxyStop = undefined;
   try {
     expect(JSON.parse(await s.call('restart_debugging')).success).toBe(true);
+    ipc.emit('message', { type: 'status', sessionId: s.id, status: 'dap_handshake_stage',
+      stage: 'request_pending', command: 'attach' });
+    expect(s.proxy).toHaveProperty('handshakeRequests', []);
+    expect(s.proxy.startStatus).toBe('succeeded');
     ipc.emit('message', { type: 'dapEvent', sessionId: s.id, event: 'output', body: { output: 'stale-line' } });
     ipc.emit('message', { type: 'dapEvent', sessionId: s.id, event: 'exited', body: { exitCode: 42 },
       ending: { first: { kind: 'terminated' }, start: 'succeeded',
@@ -780,6 +789,17 @@ it('M7 old view settles after the new run is published', async () => {
   s.dap.send(x3());
   await done;
   expect(session.exitCode).toBe(3);
+});
+
+it('close_debug_session of a running program leaves no interrupted request', async () => {
+  await running();
+  const session = s.manager.getSession(s.id)!;
+  expect(session.state).toBe('running');
+  const answer = JSON.parse(await s.call('close_debug_session'));
+  expect(answer.success).toBe(true);
+  expect(session.state).toBe('stopped');
+  expect(s.proxy).toHaveProperty('handshakeRequests', []);
+  expect(s.proxy.rawExit).toMatchObject({ kind: 'worker-exit', code: 0, interrupted: false });
 });
 
 it('E1 T then X in one write', async () => {

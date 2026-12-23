@@ -32,7 +32,7 @@ import { DapRequestFailure, DapResponseError } from './dap-response-error.js';
 import { THROWAWAY_RELEASE_TIMEOUT_MS } from './throwaway-release.js';
 import { disposeAdapterQuietly } from '../adapters/adapter-disposal.js';
 import { ErrorMessages, ProxyInitProgress } from '../utils/error-messages.js';
-import { ProxyConfig } from './proxy-config.js';
+import { launchConfigIsAttach, type ProxyConfig } from './proxy-config.js';
 import type { BreakpointSyncResult, FunctionBreakpointSyncResult } from './dap-proxy-interfaces.js';
 import { IPC_HEARTBEAT, IPC_HEARTBEAT_TICK, CHILD_RELEASE_COMMAND } from './dap-proxy-interfaces.js';
 import { ChildProxyView, childReportedOf, forwardDapEvent, type IChildProxyView } from './child-proxy-view.js';
@@ -404,7 +404,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
    * installation (issue #493).
    */
   private readonly handshakeRequests: string[] = [];
-  private initProgress: ProxyInitProgress = { transportConnected: false };
+  private initProgress: ProxyInitProgress & { earlyExitCode?: number } = { transportConnected: false };
   /**
    * Listeners installed on the proxy process (and its stderr stream) by
    * setupEventHandlers, tracked so a failed start() can detach them — a stale
@@ -561,7 +561,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   }
 
   /** Send init (with retry) and await readiness; extracted so start() can detach on any failure. */
-  private async startInitializationSequence(initCommand: object): Promise<void> {
+  private async startInitializationSequence(initCommand: Pick<ProxyConfig, 'launchConfig'>): Promise<void> {
     // Send init command with retry logic
     await this.sendInitWithRetry(initCommand);
 
@@ -625,7 +625,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         const endpointEnded =
           direct !== undefined && !signal && (code === null || code === 0) && (endedByDebugServer || !this.isStopped);
         if (direct && endpointEnded) {
-          reject(new Error(ErrorMessages.directConnectEndedDuringHandshake(direct, endedByDebugServer)));
+          const exit = this.initProgress.earlyExitCode;
+          const command = launchConfigIsAttach(initCommand.launchConfig) ? 'attach' : 'launch';
+          reject(new Error(endedByDebugServer && exit !== undefined
+            ? `The program exited with code ${exit} before the ${command} was answered.`
+            : ErrorMessages.directConnectEndedDuringHandshake(direct, endedByDebugServer)));
           return;
         }
         // Interrupted exits are emitted as null for loss classification.
@@ -1664,6 +1668,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // response address and deadline. A child never inherits the root latch.
     if (message.ending) {
       const view = message.sessionId === rootId ? this : this.childViews.get(message.sessionId);
+      // A promoted X can arrive before T even when T was decoded first.
+      const { first, start } = message.ending;
+      if (view === this && start === 'pending' && first.kind === 'exited') {
+        this.initProgress.earlyExitCode = first.code;
+      }
       view?.receiveEnding?.(message.ending, this.pendingDapRequests.size > 0);
     }
 

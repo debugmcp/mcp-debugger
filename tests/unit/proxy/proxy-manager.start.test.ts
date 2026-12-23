@@ -135,9 +135,10 @@ describe('ProxyManager.start', () => {
   };
 
   it('start clears outstanding handshake requests from the previous run', async () => {
-    Object.assign(proxyManager, { handshakeRequests: ['configurationDone'] });
+    Object.assign(proxyManager, { handshakeRequests: ['configurationDone'], startStatus: 'pending' });
     await proxyManager.start(baseConfig);
     expect(proxyManager).toHaveProperty('handshakeRequests', []);
+    expect(proxyManager.startStatus).toBe('not-sent');
   });
 
   const completeStart = async (config: ProxyConfig = baseConfig): Promise<void> => {
