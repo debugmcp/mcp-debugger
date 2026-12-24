@@ -174,6 +174,8 @@ export interface BreakpointSyncResult {
    * record accordingly.
    */
   refused?: boolean;
+  /** The engine-wire funnel's "Not checked" note for this entry (issue #1487): a typed field, never in `message`. */
+  uncheckedNote?: string;
 }
 
 /** One entry of StatusMessage.functionBreakpoints (issue #302). */
@@ -187,6 +189,8 @@ export interface FunctionBreakpointSyncResult {
   message?: string;
   /** `message` is the refusal of the whole set, not a verdict on this breakpoint (#754). */
   refused?: boolean;
+  /** The engine-wire funnel's "Not checked" note for this entry (issue #1487): a typed field, never in `message`. */
+  uncheckedNote?: string;
   /**
    * On terminal statuses (issue #258): true when the worker had already seen
    * orderly debuggee termination (a terminated/exited DAP event was forwarded
@@ -205,6 +209,20 @@ export interface DapResponseMessage extends ProxyMessage {
   body?: unknown;
   response?: DebugProtocol.Response;
   error?: string;
+}
+
+/**
+ * The worker tells the parent, before the request's answer, that the
+ * engine-wire funnel sent it unchecked (issue #1487): the parent keeps the
+ * note on the pending request and puts it on whatever settles it, an answer,
+ * an error answer, or the loss of the adapter.
+ */
+export const DAP_REQUEST_NOTE = 'dapRequestNote';
+export interface DapRequestNoteMessage {
+  type: typeof DAP_REQUEST_NOTE;
+  sessionId: string;
+  requestId: string;
+  unchecked: string;
 }
 
 export interface DapEventMessage extends ProxyMessage {
@@ -263,7 +281,12 @@ export interface IDapClient {
     args?: unknown,
     timeoutMs?: number,
     /** Immediately before writing, after any routing or stepper preparation. */
-    onWrite?: () => void
+    onWrite?: () => void,
+    /**
+     * The engine-wire funnel's guard failed and the request goes out unchecked
+     * (issue #1487): called with the "Not checked" note before it is written.
+     */
+    onUnchecked?: (note: string) => void
   ): Promise<T>;
   disconnect(): void;
   /**
@@ -302,7 +325,7 @@ export interface IDapClient {
    * it answers undefined for an adapter with no proxy stepper.
    */
   stepsThroughSkippedCode?(): boolean | undefined;
-  /** Supply the run's engine version and configuration gate to the breakpoint wire funnel (issue #1358). */
+  /** Supply the run's engine version and configuration gate to the engine-wire funnel (breakpoints #1358, expressions #1487). */
   setBreakpointGate?(getGate: () => LogpointGateContext): void;
 }
 

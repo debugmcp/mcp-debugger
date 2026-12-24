@@ -534,6 +534,14 @@ export interface LogpointGateContext {
 }
 
 /**
+ * A request that carries an expression for the engine to prepare, as the
+ * engine-wire funnel (`EngineWireFunnel`, issue #1487) is about to write it.
+ */
+export type EngineExpressionRequest =
+  | { readonly command: 'evaluate'; readonly args: Readonly<DebugProtocol.EvaluateArguments> }
+  | { readonly command: 'dataBreakpointInfo'; readonly args: Readonly<DebugProtocol.DataBreakpointInfoArguments> };
+
+/**
  * What the core hands `logpoints.validate` when it can say where the message
  * will run (issues #1334, #1349). Absent before any run: the policy then
  * decides nothing, and the launch checks the message.
@@ -612,7 +620,7 @@ type LogpointPolicy = ({ supported: false } | {
   ): LogMessageVerdict | undefined;
 
   /**
-   * Enforcement at the single DAP-write funnel (`BreakpointWireFunnel`, issue
+   * Enforcement at the single DAP-write funnel (`EngineWireFunnel`, issue
    * #1358): returns the caller-facing withholding explanation when sending `bp`
    * (`setBreakpoints` or `setFunctionBreakpoints`) to the resolved engine under
    * the run's real configuration (`gate`) is proven to abort or wedge the
@@ -622,6 +630,20 @@ type LogpointPolicy = ({ supported: false } | {
    */
   withholdFromWire?(
     bp: { readonly logMessage?: string; readonly condition?: string },
+    gate: LogpointGateContext
+  ): string | undefined;
+
+  /**
+   * Enforcement at the same funnel for expressions (issue #1487): returns the
+   * caller-facing refusal when writing this `evaluate` or `dataBreakpointInfo`
+   * request to the resolved engine under the run's real configuration (`gate`)
+   * is proven to abort the engine, or `undefined` to send it as written. It sits
+   * here, beside `withholdFromWire`, because both come from the one port of the
+   * pinned engine's expression grammar (`utils/codelldb-logpoint.ts`). A refused
+   * request is never written; the caller gets a failed response with the reason.
+   */
+  withholdExpressionFromWire?(
+    request: EngineExpressionRequest,
     gate: LogpointGateContext
   ): string | undefined;
 };
@@ -642,7 +664,10 @@ export interface AdapterPolicy {
    * support (issue #235). `logpoints.supported` gates set_breakpoint synchronously
    * before live capabilities exist; `undefined` means unknown — the request
    * is accepted with a warning and re-checked against the adapter's real
-   * capabilities at launch.
+   * capabilities at launch. It also carries the pinned engine's expression
+   * guard for `evaluate`/`dataBreakpointInfo` (`withholdExpressionFromWire`,
+   * issue #1487), and the gate it reads (`LogpointGateContext`, set through
+   * `setBreakpointGate`) serves that guard too.
    */
   logpoints?: LogpointPolicy;
 

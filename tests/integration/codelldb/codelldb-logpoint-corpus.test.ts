@@ -19,6 +19,16 @@
  *     `setBreakpoints` / `setFunctionBreakpoints` request after `initialized`
  *     must panic CodeLLDB's main thread at `expressions/mod.rs:30` on stderr
  *     without answering the request.
+ *
+ * And for `evaluate` / `dataBreakpointInfo` on a paused session (issue #1487),
+ * each row sent RAW after the program stops at the pause breakpoint:
+ *   - Policy REFUSES => the request is written, never answered, and the engine
+ *     (or, for COBOL, the shim that exits with the engine's status) aborts on
+ *     its own with the measured platform status and `expressions/mod.rs:30` on
+ *     stderr.
+ *   - Policy SENDS => the request is answered (success or an error response),
+ *     a follow-up `evaluate` succeeds, the session is inspectable, and the
+ *     program runs to exit 0.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -28,7 +38,9 @@ import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import {
   CobolAdapterPolicy,
+  CppAdapterPolicy,
   DapFrameDecoder,
+  RustAdapterPolicy,
   encodeDapMessage,
   privateStatePath,
   resolveCommand,
@@ -124,6 +136,8 @@ export const CODELLDB_LOGPOINT_CORPUS: readonly CorpusEntry[] = [
   { label: '/py with unknown comma format', logMessage: 'pybad={/py $result,z}', expectedGuard: 'refuses' },
   { label: 'u32 overflow in format array [4294967296]', logMessage: 'ovfarr={&result,[4294967296]}', expectedGuard: 'refuses' },
   { label: 'u32 overflow in postfix tuple .4294967296', logMessage: 'ovftup={result.4294967296}', expectedGuard: 'refuses' },
+  { label: 'u32 overflow in an unterminated format array {&x,[4294967296}', logMessage: 'ovfopen={&result,[4294967296}', expectedGuard: 'refuses' },
+  { label: 'u32 overflow in a format array with a tail {&x,[4294967296 + 1]}', logMessage: 'ovftail={&result,[4294967296 + 1]}', expectedGuard: 'refuses' },
   { label: 'function call in Simple {foo(result)}', logMessage: 'call={foo(result)}', expectedGuard: 'refuses' },
   { label: 'C ternary in Simple {result ? 1 : 0}', logMessage: 'tern={result ? 1 : 0}', expectedGuard: 'refuses' },
   { label: 'incomplete binary op {result +}', logMessage: 'inc={result +}', expectedGuard: 'refuses' },
@@ -235,6 +249,17 @@ export const CPP_EXTRA_CORPUS: readonly CorpusEntry[] = [
     expectOutputContains: 'natparen=40'
   },
   {
+    label: 'C++ unicode: {/nat result,U+10940[4294967296]} (Unicode 17 letter, no format spec) runs',
+    logMessage: 'v={/nat result,\u{10940}[4294967296]}',
+    expectedGuard: 'accepts',
+    expectOutputContains: 'v={Error'
+  },
+  {
+    label: 'C++ unicode: {/nat result,U+10D50[4294967296]} (Unicode 16 letter) aborts at the hit',
+    logMessage: 'v={/nat result,\u{10D50}[4294967296]}',
+    expectedGuard: 'refuses'
+  },
+  {
     label: 'C++ float comma format suggestion {/nat 1.75,f}',
     logMessage: 'floatf={/nat 1.75,f}',
     expectedGuard: 'accepts',
@@ -249,6 +274,11 @@ export const CPP_EXTRA_CORPUS: readonly CorpusEntry[] = [
  * `numbers = vec![1..=6]` are all in scope), pause at line 35.
  */
 export const RUST_EXTRA_CORPUS: readonly CorpusEntry[] = [
+  {
+    label: 'Rust unicode control: {result,U+10940[4294967296]} still aborts (Simple fails, which a logpoint unwraps)',
+    logMessage: 'v={result,\u{10940}[4294967296]}',
+    expectedGuard: 'refuses'
+  },
   {
     label: 'Rust docs example result={result} hex={result,x}',
     logMessage: 'result={result} hex={result,x}',
@@ -286,8 +316,13 @@ export const CODELLDB_CONDITION_CORPUS: readonly ConditionCorpusEntry[] = [
   { label: 'plain line bp float literal 1.4294967296 == 1', kind: 'line', condition: '1.4294967296 == 1', expectedGuard: 'accepts' },
   { label: 'plain line bp syntax error before .N (foo() + result.4294967296)', kind: 'line', condition: 'foo() + result.4294967296', expectedGuard: 'accepts' },
   { label: 'plain line bp comma array [4294967296] (prepare has no format parser)', kind: 'line', condition: 'result,[4294967296]', expectedGuard: 'accepts' },
+  { label: 'plain line bp unterminated comma array result,[4294967296', kind: 'line', condition: 'result,[4294967296', expectedGuard: 'accepts' },
+  { label: 'plain line bp comma array with a tail result,[4294967296 + 1]', kind: 'line', condition: 'result,[4294967296 + 1]', expectedGuard: 'accepts' },
   { label: 'plain line bp trimmed /nat condition', kind: 'line', condition: '  /nat result.4294967296 == 1  ', expectedGuard: 'accepts' },
   { label: 'plain line bp .4294967296 u32 overflow', kind: 'line', condition: 'result.4294967296 == 1', expectedGuard: 'refuses' },
+  // The engine trims with Rust's str::trim (review of #1496, Major 2): U+0085 is whitespace, U+FEFF is not.
+  { label: 'plain line bp led by U+0085 (Rust trims it, then panics)', kind: 'line', condition: '\u0085result.4294967296 == 1', expectedGuard: 'refuses' },
+  { label: 'plain line bp led by U+FEFF (Rust keeps it, Simple fails, the breakpoint is set)', kind: 'line', condition: '\uFEFFresult.4294967296 == 1', expectedGuard: 'accepts' },
   { label: 'plain line bp .4294967296 before trailing error', kind: 'line', condition: 'result.4294967296 + ???', expectedGuard: 'refuses' },
   { label: 'function bp valid condition', kind: 'function', condition: '1 == 0', expectedGuard: 'accepts' },
   { label: 'function bp .4294967296 u32 overflow', kind: 'function', condition: 'result.4294967296 == 1', expectedGuard: 'refuses' }
@@ -303,6 +338,8 @@ export interface CobolCorpusEntry {
   logpointLine?: number;
   pauseLine?: number;
   expectedPolicy: 'accepts' | 'withholds';
+  /** Default 'set' (a condition panics when written); 'hit' for a logpoint field the shim evaluates at the hit (issue #1487). */
+  panicStage?: 'set' | 'hit';
   expectOutputContains?: string;
 }
 
@@ -390,8 +427,210 @@ export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
     logpointLine: 37,
     pauseLine: 48,
     expectedPolicy: 'withholds'
+  },
+  // The shim trims a condition (ECMAScript), then the engine trims it (Rust).
+  {
+    label: 'COBOL condition led by U+0085: the shim keeps it, the engine strips it and panics',
+    mode: 'line-condition',
+    condition: '\u0085x.4294967296 == 1',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL condition led by U+FEFF: the shim strips it, the engine panics',
+    mode: 'line-condition',
+    condition: '\uFEFFx.4294967296 == 1',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'withholds'
+  },
+  {
+    label: 'COBOL logpoint field with a Unicode 17 format letter is forwarded and answered',
+    mode: 'logpoint',
+    logMessage: 'LP-U17 v={x,\u{10940}[4294967296]}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'accepts',
+    expectOutputContains: 'LP-U17 v=<'
+  },
+  {
+    label: 'COBOL logpoint field with a Unicode 16 format letter aborts the engine at the hit',
+    mode: 'logpoint',
+    logMessage: 'LP-U16 v={x,\u{10D50}[4294967296]}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'withholds',
+    panicStage: 'hit'
+  },
+  // A logpoint field that is not COBOL data is sent by the shim to CodeLLDB as an
+  // `evaluate` at the hit (`router.ts` `evaluateForLog`, issue #1487).
+  {
+    label: 'COBOL logpoint field {x.4294967296} the shim evaluates on the engine at the hit',
+    mode: 'logpoint',
+    logMessage: 'LP-EVAL total={WS-TOTAL} v={x.4294967296}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'withholds',
+    panicStage: 'hit'
+  },
+  {
+    label: 'COBOL logpoint field {/nat x,[4294967296]} the shim evaluates on the engine at the hit',
+    mode: 'logpoint',
+    logMessage: 'LP-EVAL v={/nat x,[4294967296]}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'withholds',
+    panicStage: 'hit'
+  },
+  {
+    label: 'COBOL control logpoint field {x.0} is forwarded and answered with an error',
+    mode: 'logpoint',
+    logMessage: 'LP-EVAL total={WS-TOTAL} v={x.0}',
+    logpointLine: 46,
+    pauseLine: 48,
+    expectedPolicy: 'accepts',
+    expectOutputContains: 'LP-EVAL total=1500.00 v=<'
   }
 ];
+
+export interface EvaluateCorpusEntry {
+  label: string;
+  command?: 'evaluate' | 'dataBreakpointInfo';
+  /** `{v}` stands for the target's variable in scope at the pause line. */
+  expression: string;
+  /** Omitted: the request carries no `context`. */
+  context?: string;
+  /** Default true: the request names the paused frame. */
+  withFrameId?: boolean;
+  expressions?: CodeLldbExpressionType;
+  consoleMode?: 'commands' | 'evaluate' | 'split';
+  /** Other `_adapterSettings` for the launch (for example `evaluateForHovers`). */
+  adapterSettings?: Record<string, unknown>;
+  expectedGuard: 'accepts' | 'refuses';
+}
+
+/**
+ * `evaluate` rows exercised on C++ (`count` at hello_world.cpp:18) and Rust
+ * (`result` at main.rs:23), each with a fresh engine paused at the pause line.
+ */
+export const CODELLDB_EVALUATE_CORPUS: readonly EvaluateCorpusEntry[] = [
+  // --- Refused: the preparer's unwrap (`expressions/mod.rs:30`) ---
+  { label: '#1487 repro: tuple index > u32::MAX, variables context, frameId', expression: '{v}.4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'tuple index > u32::MAX without frameId', expression: '{v}.4294967296', context: 'variables', withFrameId: false, expectedGuard: 'refuses' },
+  { label: 'tuple index > u32::MAX with no context', expression: '{v}.4294967296', expectedGuard: 'refuses' },
+  { label: 'tuple index > u32::MAX, watch', expression: '{v}.4294967296', context: 'watch', expectedGuard: 'refuses' },
+  { label: 'tuple index > u32::MAX, hover', expression: '{v}.4294967296', context: 'hover', expectedGuard: 'refuses' },
+  { label: 'tuple index > u32::MAX, clipboard', expression: '{v}.4294967296', context: 'clipboard', expectedGuard: 'refuses' },
+  { label: 'repl in commands mode: ?-prefixed expression', expression: '?{v}.4294967296', context: 'repl', expectedGuard: 'refuses' },
+  { label: 'repl in evaluate mode: bare expression', expression: '{v}.4294967296', context: 'repl', consoleMode: 'evaluate', expectedGuard: 'refuses' },
+  { label: 'format array length > u32::MAX', expression: '&{v},[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'explicit /se tuple index', expression: '/se {v}.4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'dataBreakpointInfo name with tuple index > u32::MAX', command: 'dataBreakpointInfo', expression: '{v}.4294967296', expectedGuard: 'refuses' },
+  // Every position the format spec is read from (the text after the LAST comma, `rfind(',')`), and
+  // the digits are unwrapped before any closing `]` is looked for (issue #1487 follow-up).
+  { label: 'position: format spec inside a call argument', expression: 'f({v},[4294967296])', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: format spec after an index', expression: '{v}[0],[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: format spec inside a string literal', expression: '"s,[4294967296]"', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: space before the comma', expression: '{v} ,[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: unterminated bracket', expression: '{v},[4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: unterminated bracket after a format letter', expression: '{v},x[4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: a + 1 tail inside the bracket', expression: '{v},[4294967296 + 1]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: leading zero, value past u32::MAX', expression: '{v},[04294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: tuple index with a + 1 tail', expression: '{v}.4294967296 + 1', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: tuple index with spaces around the dot', expression: '{v} . 4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: tuple index after an index', expression: '{v}[0].4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'position: 200-digit tuple index', expression: `{v}.${'9'.repeat(200)}`, context: 'variables', expectedGuard: 'refuses' },
+  // --- Sent: answered, and the session stays usable ---
+  { label: 'control: the variable itself', expression: '{v}', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: tuple index u32::MAX itself', expression: '{v}.4294967295', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: array format [1]', expression: '&{v},[1]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: Simple syntax error is an error response', expression: '{v}:?', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: unknown format letter is an error response', expression: '{v},z', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: format error comes before the tuple index', expression: '{v}.4294967296,z', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: Simple fails before reaching the digits', expression: 'foo() + {v}.4294967296', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: greedy cast then a float literal', expression: '({v}).4294967296', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: leading space hides /se', expression: ' /se {v}.4294967296', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control: repl in commands mode is an LLDB command', expression: '{v}.4294967296', context: 'repl', expectedGuard: 'accepts' },
+  { label: 'control: repl `p` command', expression: 'p {v}.4294967296', context: 'repl', expectedGuard: 'accepts' },
+  { label: 'control: repl in evaluate mode, backtick command', expression: '`p {v}.4294967296', context: 'repl', consoleMode: 'evaluate', expectedGuard: 'accepts' },
+  { label: 'control: repl in evaluate mode, /cmd command', expression: '/cmd p {v}.4294967296', context: 'repl', consoleMode: 'evaluate', expectedGuard: 'accepts' },
+  { label: 'control: _command context', expression: '{v}.4294967296', context: '_command', expectedGuard: 'accepts' },
+  { label: 'control: hover with evaluateForHovers false is answered before the preparer', expression: '{v}.4294967296', context: 'hover', adapterSettings: { evaluateForHovers: false }, expectedGuard: 'accepts' },
+  { label: 'control: dataBreakpointInfo on the variable', command: 'dataBreakpointInfo', expression: '{v}', expectedGuard: 'accepts' },
+  { label: 'control position: space after the comma inside a call', expression: 'g({v}, [4294967296])', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: space after the comma', expression: '{v}, [4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: space inside the bracket', expression: '{v},[ 4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: leading zeros, value in range', expression: '&{v},[0001]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: unterminated bracket within range', expression: '{v},[4294967295', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'control position: tuple index inside a string literal', expression: '"s.4294967296"', context: 'variables', expectedGuard: 'accepts' },
+  // The engine's Unicode is rustc 1.91's (16.0), never the host Node's (review of #1496, Major 1).
+  { label: 'unicode: a format letter new in Unicode 17 (U+10940) is no letter to the engine', expression: '{v},\u{10940}[4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'unicode: a format letter new in Unicode 17 (U+11DB0) is no letter to the engine', expression: '{v},\u{11DB0}[4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'unicode: a format letter new in Unicode 16 (U+10D50) is one', expression: '{v},\u{10D50}[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'unicode: a format letter new in Unicode 16 (U+16D43) is one', expression: '{v},\u{16D43}[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  // Mutation survivors of the review: M3 (the LAST comma) and M21 (a valid spec, then the tuple index).
+  { label: 'M3: the format spec after the last of two commas', expression: '{v},{v},[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'M3 control: a valid format after the last comma, the overflow before it', expression: '{v},[4294967296],x', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'M21: a valid format spec, then Simple reaches the tuple index', expression: '{v}.4294967296,x', context: 'variables', expectedGuard: 'refuses' }
+];
+
+/** C++ rows for the `expressions` launch setting and the `/nat` prefix (the Rust adapter forwards neither). */
+export const CPP_EVALUATE_EXTRA_CORPUS: readonly EvaluateCorpusEntry[] = [
+  // u32::MAX itself parses, so no unwrap: C++ answers with a 4294967295-element view. (On Rust the
+  // engine's summary of that array did not answer within 10 s: a different behaviour, not this abort,
+  // so the guard sends it and this row is C++ only.)
+  { label: 'C++ control position: leading zeros, value u32::MAX', expression: '{v},[00004294967295]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'C++ /nat skips the Simple parser', expression: '/nat {v}.4294967296', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'C++ /nat still parses a format array length', expression: '/nat {v},[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'C++ expressions=native: tuple index is native', expression: '{v}.4294967296', context: 'variables', expressions: 'native', expectedGuard: 'accepts' },
+  { label: 'C++ expressions=native: /se forces Simple', expression: '/se {v}.4294967296', context: 'variables', expressions: 'native', expectedGuard: 'refuses' },
+  { label: 'C++ expressions=native: format array length', expression: '&{v},[4294967296]', context: 'variables', expressions: 'native', expectedGuard: 'refuses' },
+  { label: 'C++ expressions=python: tuple index is Python', expression: '{v}.4294967296', context: 'variables', expressions: 'python', expectedGuard: 'accepts' },
+  { label: 'C++ expressions=python: format array length', expression: '&{v},[4294967296]', context: 'variables', expressions: 'python', expectedGuard: 'refuses' }
+];
+
+/** COBOL rows through the bundled shim (pause at hello.cob:48): what the shim does not serve itself it forwards. */
+export const COBOL_EVALUATE_CORPUS: readonly EvaluateCorpusEntry[] = [
+  { label: 'COBOL shim forwards a tuple index > u32::MAX', expression: 'x.4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'COBOL shim forwards a COBOL-looking name with a tuple index', expression: 'WS-TOTAL.4294967296', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'COBOL shim forwards /nat with a format array length', expression: '/nat x,[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'COBOL control: the shim serves WS-TOTAL itself', expression: 'WS-TOTAL', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'COBOL unicode: a Unicode 17 format letter (U+10940) is forwarded and answered', expression: 'x,\u{10940}[4294967296]', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'COBOL unicode: a Unicode 16 format letter (U+10D50) is forwarded and aborts', expression: 'x,\u{10D50}[4294967296]', context: 'variables', expectedGuard: 'refuses' },
+  { label: 'COBOL control: forwarded Simple syntax error', expression: 'x:?', context: 'variables', expectedGuard: 'accepts' },
+  { label: 'COBOL control: expressions=native forwards the tuple index natively', expression: 'x.4294967296', context: 'variables', expressions: 'native', expectedGuard: 'accepts' }
+];
+
+function evaluateAdapterSettings(entry: EvaluateCorpusEntry): Record<string, unknown> | undefined {
+  const settings = { ...(entry.consoleMode ? { consoleMode: entry.consoleMode } : {}), ...(entry.adapterSettings ?? {}) };
+  return Object.keys(settings).length > 0 ? settings : undefined;
+}
+
+function evaluateGateConfig(entry: EvaluateCorpusEntry): Record<string, unknown> {
+  const settings = evaluateAdapterSettings(entry);
+  return {
+    ...(entry.expressions ? { expressions: entry.expressions } : {}),
+    ...(settings ? { _adapterSettings: settings } : {})
+  };
+}
+
+function evaluatePolicyVerdict(
+  policy: typeof CppAdapterPolicy | typeof RustAdapterPolicy | typeof CobolAdapterPolicy,
+  entry: EvaluateCorpusEntry,
+  variable: string
+): 'accepts' | 'refuses' {
+  const text = entry.expression.replace(/\{v\}/g, variable);
+  const request =
+    entry.command === 'dataBreakpointInfo'
+      ? ({ command: 'dataBreakpointInfo', args: { name: text, frameId: 1000 } } as const)
+      : ({
+          command: 'evaluate',
+          args: { expression: text, ...(entry.context !== undefined ? { context: entry.context } : {}), frameId: 1000 }
+        } as const);
+  const reason = policy.logpoints.withholdExpressionFromWire!(request, { backendVersion: '1.12.3', runConfig: evaluateGateConfig(entry) });
+  return reason === undefined ? 'accepts' : 'refuses';
+}
 
 interface RawProbeTarget {
   language: 'rust' | 'cpp' | 'cobol';
@@ -400,6 +639,8 @@ interface RawProbeTarget {
   logpointLine: number;
   pauseLine: number;
   functionName: string;
+  /** A variable in scope at `pauseLine`, for the evaluate rows (issue #1487). */
+  evaluateVariable?: string;
   cobolShim?: {
     shimPath: string;
     manifestDir: string;
@@ -422,6 +663,15 @@ export interface RawProbeOutcome {
   logpointOutput: string[];
   stderrText: string;
   stderrSummary: string;
+  /** Evaluate rows (issue #1487): the probe request was written / answered, and how. */
+  evaluateWritten?: boolean;
+  evaluateAnswered?: boolean;
+  evaluateResponse?: { success: boolean; message?: string; result?: string };
+  followUpSucceeded?: boolean;
+  /** The adapter closed the DAP connection before the harness did (issue #1487). */
+  peerClosedBeforeHarness?: boolean;
+  /** ...and the probe `evaluate` was written and still unanswered at that moment. */
+  evaluatePendingAtPeerClose?: boolean;
 }
 
 const WINDOWS_FASTFAIL_UNSIGNED = 0xc0000409;
@@ -583,6 +833,76 @@ export function assertAcceptedProbeSurvived(
   expect(outcome.exitCode, `${label}: debuggee exit code`).toBe(0);
 }
 
+/**
+ * The measured shape of an `evaluate` that CodeLLDB 1.12.3's preparer aborts on
+ * (issue #1487). Unlike a logpoint or condition panic (inside LLDB's
+ * breakpoint callback, which cannot unwind), this panic unwinds on the
+ * session's own task: stderr carries
+ * `thread 'main' panicked at src\codelldb\src\expressions\mod.rs:30:46:` and
+ * `called \`Result::unwrap()\` on an \`Err\` value: ParseIntError { kind: PosOverflow }`,
+ * the request is never answered, the adapter closes the DAP connection while
+ * it is pending (before the harness closes its side), and the process ends on
+ * its own. Its exit status was measured on Windows (`0`); elsewhere it is
+ * unmeasured, so any self-exit status counts, with the panic text required.
+ */
+const EVALUATE_PANIC_STDERR_PATTERN =
+  /panicked at .*expressions[\\/]mod\.rs:30[\s\S]*ParseIntError \{ kind: PosOverflow \}/;
+const WINDOWS_EVALUATE_PANIC_EXIT_CODE = 0;
+
+export function evaluateEvaluateProbeAbort(
+  outcome: Pick<
+    RawProbeOutcome,
+    'evaluateWritten' | 'evaluateAnswered' | 'evaluatePendingAtPeerClose' | 'killedByHarness' | 'adapterExitCode' | 'adapterSignal' | 'stderrText'
+  >,
+  platform: NodeJS.Platform = process.platform
+): { aborted: true } | { aborted: false; reason: string } {
+  if (!outcome.evaluateWritten) {
+    return { aborted: false, reason: 'the request was never written' };
+  }
+  if (outcome.evaluateAnswered) {
+    return { aborted: false, reason: 'the request was answered instead of aborting (guard is too wide!)' };
+  }
+  if (!outcome.evaluatePendingAtPeerClose) {
+    return { aborted: false, reason: 'the adapter did not close the connection while the request was pending (a timeout, not an abort)' };
+  }
+  if (outcome.killedByHarness) {
+    return { aborted: false, reason: 'adapter survived until harness kill instead of aborting' };
+  }
+  if (platform === 'win32' && !(outcome.adapterExitCode === WINDOWS_EVALUATE_PANIC_EXIT_CODE && outcome.adapterSignal === null)) {
+    return {
+      aborted: false,
+      reason: `expected the measured Windows self-exit status 0 after the unwinding panic, got code=${outcome.adapterExitCode} signal=${outcome.adapterSignal}`
+    };
+  }
+  if (!EVALUATE_PANIC_STDERR_PATTERN.test(outcome.stderrText)) {
+    return { aborted: false, reason: `expected the expressions/mod.rs:30 ParseIntError panic on stderr, got ${JSON.stringify(outcome.stderrText)}` };
+  }
+  return { aborted: true };
+}
+
+/**
+ * Strict abort assertion for refused `evaluate` rows (issue #1487): the session
+ * paused, the request was written and never answered, and the process ended on
+ * its own after the `expressions/mod.rs:30` panic.
+ */
+export function assertRefusedEvaluateAborted(outcome: RawProbeOutcome, label: string, platform: NodeJS.Platform = process.platform): void {
+  expect(outcome.reachedPause, `${label}: the session never paused before the evaluate`).toBe(true);
+  const verdict = evaluateEvaluateProbeAbort(outcome, platform);
+  if (!verdict.aborted) {
+    throw new Error(`${label}: ${verdict.reason} (response=${JSON.stringify(outcome.evaluateResponse)})`);
+  }
+}
+
+/** Survival assertion for sent `evaluate` rows (issue #1487). */
+export function assertSentEvaluateSurvived(outcome: RawProbeOutcome, label: string): void {
+  expect(outcome.reachedPause, `${label}: the session never paused (stderr=${outcome.stderrSummary})`).toBe(true);
+  expect(outcome.evaluateAnswered, `${label}: evaluate was not answered`).toBe(true);
+  expect(outcome.followUpSucceeded, `${label}: the follow-up evaluate failed`).toBe(true);
+  expect(outcome.sessionUsable, `${label}: session failed post-evaluate inspection`).toBe(true);
+  expect(outcome.killedByHarness, `${label}: adapter hung and was killed by harness`).toBe(false);
+  expect(outcome.exitCode, `${label}: debuggee exit code`).toBe(0);
+}
+
 function allocatePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -635,7 +955,15 @@ async function connectTcpWithRetry(
 }
 
 interface ProbeSpec {
-  mode: 'logpoint' | 'line-condition' | 'function-condition';
+  mode: 'logpoint' | 'line-condition' | 'function-condition' | 'evaluate';
+  evaluate?: {
+    command: 'evaluate' | 'dataBreakpointInfo';
+    text: string;
+    context?: string;
+    withFrameId: boolean;
+    followUp: string;
+  };
+  adapterSettings?: Record<string, unknown>;
   logMessage?: string;
   condition?: string;
   functionName?: string;
@@ -732,6 +1060,13 @@ async function runRawCodeLldbProbe(
   let reachedPause = false;
   let sessionUsable = false;
   let killedByHarness = false;
+  let evaluateWritten = false;
+  let evaluateAnswered = false;
+  let evaluateResponse: RawProbeOutcome['evaluateResponse'];
+  let followUpSucceeded = false;
+  let harnessClosing = false;
+  let peerClosedBeforeHarness = false;
+  let evaluatePendingAtPeerClose = false;
 
   const effectiveLogpointLine = spec.logpointLine ?? target.logpointLine;
   const effectivePauseLine = spec.pauseLine ?? target.pauseLine;
@@ -812,7 +1147,13 @@ async function runRawCodeLldbProbe(
     });
 
     socket.on('error', (err) => failPending(err instanceof Error ? err : new Error(String(err))));
-    socket.on('close', () => failPending(new Error('DAP socket closed')));
+    socket.on('close', () => {
+      if (!harnessClosing) {
+        peerClosedBeforeHarness = true;
+        evaluatePendingAtPeerClose = evaluateWritten && !evaluateAnswered;
+      }
+      failPending(new Error('DAP socket closed'));
+    });
 
     const sendRequest = (
       command: string,
@@ -908,7 +1249,8 @@ async function runRawCodeLldbProbe(
             }
           }
         : {}),
-      ...(spec.expressions ? { expressions: spec.expressions } : {})
+      ...(spec.expressions ? { expressions: spec.expressions } : {}),
+      ...(spec.adapterSettings ? { _adapterSettings: spec.adapterSettings } : {})
     });
 
     await waitForEvent((e) => e.event === 'initialized');
@@ -918,7 +1260,21 @@ async function runRawCodeLldbProbe(
     let pauseBpId: number | undefined;
     let boundPauseLine = effectivePauseLine;
 
-    if (spec.mode === 'function-condition') {
+    if (spec.mode === 'evaluate') {
+      const pauseSetup = await sendRequest('setBreakpoints', {
+        source: { path: target.sourcePath },
+        breakpoints: [{ line: effectivePauseLine }]
+      });
+      setResponseReceived = pauseSetup.success;
+      setRequestWritten = true;
+      const pauseBps = ((pauseSetup.body ?? {}) as { breakpoints?: Array<{ id?: number; verified?: boolean; line?: number }> }).breakpoints ?? [];
+      breakpointsVerified = pauseBps[0]?.verified === true;
+      if (!pauseSetup.success || !breakpointsVerified) {
+        throw new Error(`Failed setting pause breakpoint: ${JSON.stringify(pauseSetup)}`);
+      }
+      pauseBpId = pauseBps[0]?.id;
+      boundPauseLine = pauseBps[0]?.line ?? effectivePauseLine;
+    } else if (spec.mode === 'function-condition') {
       // Plant pausing line breakpoint first so an accepted false/dropped function condition still pauses at pauseLine.
       const pauseSetup = await sendRequest('setBreakpoints', {
         source: { path: target.sourcePath },
@@ -1138,6 +1494,35 @@ async function runRawCodeLldbProbe(
                 sessionUsable = varsRes.success && vars.length > 0;
               }
             }
+            if (spec.evaluate) {
+              const probe = spec.evaluate;
+              const probeArgs =
+                probe.command === 'dataBreakpointInfo'
+                  ? { name: probe.text, ...(probe.withFrameId && typeof frameId === 'number' ? { frameId } : {}) }
+                  : {
+                      expression: probe.text,
+                      ...(probe.context !== undefined ? { context: probe.context } : {}),
+                      ...(probe.withFrameId && typeof frameId === 'number' ? { frameId } : {})
+                    };
+              const answer = await sendRequest(probe.command, probeArgs, 10_000, () => {
+                evaluateWritten = true;
+              });
+              evaluateAnswered = true;
+              evaluateResponse = {
+                success: answer.success,
+                message: answer.message,
+                result: ((answer.body ?? {}) as { result?: string; description?: string }).result ??
+                  ((answer.body ?? {}) as { description?: string }).description
+              };
+              const followUp = await sendRequest('evaluate', {
+                expression: probe.followUp,
+                context: 'variables',
+                ...(typeof frameId === 'number' ? { frameId } : {})
+              });
+              followUpSucceeded = followUp.success;
+              const threadsAfter = await sendRequest('threads');
+              sessionUsable = sessionUsable && threadsAfter.success;
+            }
             break;
           }
         }
@@ -1165,6 +1550,7 @@ async function runRawCodeLldbProbe(
     // Close the client socket after `disconnect` so CodeLLDB's `--port` session loop
     // sees EOF and exits naturally, or give a crashing CodeLLDB process up to 5 s to
     // report its own OS abort exit status before considering it hung.
+    harnessClosing = true;
     socket?.destroy();
     if (!childExited) {
       await Promise.race([
@@ -1177,6 +1563,7 @@ async function runRawCodeLldbProbe(
     }
     return await buildOutcome();
   } finally {
+    harnessClosing = true;
     socket?.destroy();
     if (!childExited) {
       killedByHarness = true;
@@ -1190,6 +1577,7 @@ async function runRawCodeLldbProbe(
   }
 
   async function buildOutcome(): Promise<RawProbeOutcome> {
+    harnessClosing = true;
     socket?.destroy();
     if (!childExited) {
       killedByHarness = true;
@@ -1234,7 +1622,11 @@ async function runRawCodeLldbProbe(
       adapterSignal: exit.signal,
       logpointOutput: prePauseConsoleLines,
       stderrText,
-      stderrSummary: panicLine
+      stderrSummary: panicLine,
+      peerClosedBeforeHarness,
+      ...(spec.mode === 'evaluate'
+        ? { evaluateWritten, evaluateAnswered, evaluateResponse, followUpSucceeded, evaluatePendingAtPeerClose }
+        : {})
     };
   }
 }
@@ -1302,7 +1694,8 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
           binaryPath,
           logpointLine: 19,
           pauseLine: 23,
-          functionName: 'calculate_sum'
+          functionName: 'calculate_sum',
+          evaluateVariable: 'result'
         };
       } catch (err) {
         rustSkipReason = `Rust fixture build failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -1323,7 +1716,8 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
           binaryPath,
           logpointLine: 10,
           pauseLine: 18,
-          functionName: 'compute_answer'
+          functionName: 'compute_answer',
+          evaluateVariable: 'count'
         };
       } catch (err) {
         cppSkipReason = `C++ fixture build failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -1360,6 +1754,7 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
             logpointLine: 37,
             pauseLine: 48,
             functionName: '2000-COMPUTE',
+            evaluateVariable: 'WS-TOTAL',
             cobolShim: {
               shimPath,
               manifestDir: built.artifactDir,
@@ -1375,6 +1770,32 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       `[codelldb-logpoint-corpus.test.ts] COBOL target: ${cobolTarget ? cobolTarget.binaryPath : cobolSkipReason}`
     );
   }, 120_000);
+
+  it('rejects false-abort outcomes for the evaluate rows (issue #1487 mutation fence)', () => {
+    const measured = {
+      evaluateWritten: true,
+      evaluateAnswered: false,
+      evaluatePendingAtPeerClose: true,
+      killedByHarness: false,
+      adapterExitCode: 0,
+      adapterSignal: null,
+      stderrText:
+        "thread 'main' (47024) panicked at src\\codelldb\\src\\expressions\\mod.rs:30:46:\n" +
+        'called `Result::unwrap()` on an `Err` value: ParseIntError { kind: PosOverflow }\n'
+    };
+    expect(evaluateEvaluateProbeAbort(measured, 'win32')).toEqual({ aborted: true });
+    expect(evaluateEvaluateProbeAbort({ ...measured, adapterExitCode: 255 }, 'linux')).toEqual({ aborted: true });
+    expect(evaluateEvaluateProbeAbort({ ...measured, evaluateWritten: false }, 'win32').aborted).toBe(false);
+    expect(evaluateEvaluateProbeAbort({ ...measured, evaluateAnswered: true }, 'win32').aborted).toBe(false);
+    // A request that timed out while the engine stayed up, then a clean exit once the harness hung up.
+    expect(evaluateEvaluateProbeAbort({ ...measured, evaluatePendingAtPeerClose: false }, 'win32').aborted).toBe(false);
+    expect(evaluateEvaluateProbeAbort({ ...measured, killedByHarness: true }, 'win32').aborted).toBe(false);
+    expect(evaluateEvaluateProbeAbort({ ...measured, adapterExitCode: 1 }, 'win32').aborted).toBe(false);
+    expect(evaluateEvaluateProbeAbort({ ...measured, stderrText: '' }, 'linux').aborted).toBe(false);
+    expect(
+      evaluateEvaluateProbeAbort({ ...measured, stderrText: 'panicked at src/codelldb/src/debug_session/breakpoints.rs:763' }, 'linux').aborted
+    ).toBe(false);
+  });
 
   it('rejects false-abort harness outcomes including skipped sends (H1 mutation fence, M3)', () => {
     const baseOutcome: RawProbeOutcome = {
@@ -1674,6 +2095,15 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       const guardVerdict = validateCodeLldbCondition(entry.condition, mode) === undefined ? 'accepts' : 'refuses';
       expect(guardVerdict, entry.label).toBe(entry.expectedGuard);
     }
+    for (const entry of [...CODELLDB_EVALUATE_CORPUS, ...CPP_EVALUATE_EXTRA_CORPUS]) {
+      expect(evaluatePolicyVerdict(CppAdapterPolicy, entry, 'count'), `cpp evaluate: ${entry.label}`).toBe(entry.expectedGuard);
+    }
+    for (const entry of CODELLDB_EVALUATE_CORPUS) {
+      expect(evaluatePolicyVerdict(RustAdapterPolicy, entry, 'result'), `rust evaluate: ${entry.label}`).toBe(entry.expectedGuard);
+    }
+    for (const entry of COBOL_EVALUATE_CORPUS) {
+      expect(evaluatePolicyVerdict(CobolAdapterPolicy, entry, 'WS-TOTAL'), `cobol evaluate: ${entry.label}`).toBe(entry.expectedGuard);
+    }
     for (const entry of COBOL_SHIM_CORPUS) {
       const reason = CobolAdapterPolicy.logpoints.withholdFromWire!(
         { logMessage: entry.logMessage, condition: entry.condition },
@@ -1812,6 +2242,66 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
     await runConditionCorpusOnTarget(rustTarget, CODELLDB_CONDITION_CORPUS);
   }, 300_000);
 
+  async function runEvaluateCorpusOnTarget(
+    target: RawProbeTarget,
+    policy: typeof CppAdapterPolicy | typeof RustAdapterPolicy | typeof CobolAdapterPolicy,
+    entries: readonly EvaluateCorpusEntry[]
+  ): Promise<void> {
+    const variable = target.evaluateVariable ?? 'x';
+    for (const entry of entries) {
+      const verdict = evaluatePolicyVerdict(policy, entry, variable);
+      expect(verdict, `${target.language} evaluate: ${entry.label}`).toBe(entry.expectedGuard);
+      const text = entry.expression.replace(/\{v\}/g, variable);
+      const outcome = await runRawCodeLldbProbe(codelldbPath!, target, {
+        mode: 'evaluate',
+        expressions: entry.expressions,
+        ...(evaluateAdapterSettings(entry) ? { adapterSettings: evaluateAdapterSettings(entry) } : {}),
+        evaluate: {
+          command: entry.command ?? 'evaluate',
+          text,
+          context: entry.context,
+          withFrameId: entry.withFrameId !== false,
+          // `/se` reads the variable in every expressions mode; the COBOL shim serves its own data names.
+          followUp: target.language === 'cobol' ? variable : `/se ${variable}`
+        }
+      });
+      const summary =
+        verdict === 'accepts'
+          ? `answered (success=${outcome.evaluateResponse?.success}, ${JSON.stringify((outcome.evaluateResponse?.message ?? outcome.evaluateResponse?.result ?? '').slice(0, 80))}), follow-up=${outcome.followUpSucceeded}, exit=${outcome.exitCode}`
+          : `aborted (code=${outcome.adapterExitCode}, sig=${outcome.adapterSignal}, stderr=${JSON.stringify(outcome.stderrSummary)})`;
+      console.log(`[codelldb-logpoint-corpus.test.ts][${target.language}-evaluate] ${entry.label} | ${JSON.stringify(text)} ctx=${entry.context ?? '(none)'} | ${verdict} | ${summary}`);
+      if (verdict === 'accepts') {
+        assertSentEvaluateSurvived(outcome, `${target.language} evaluate: ${entry.label}`);
+      } else {
+        assertRefusedEvaluateAborted(outcome, `${target.language} evaluate: ${entry.label}`);
+      }
+    }
+  }
+
+  it('matches live vendored CodeLLDB 1.12.3 on every evaluate row (C++ fixture, issue #1487)', async (ctx) => {
+    if (!codelldbPath || !cppTarget) {
+      ctx.skip(codelldbSkipReason ?? cppSkipReason ?? 'C++ or CodeLLDB unavailable');
+      return;
+    }
+    await runEvaluateCorpusOnTarget(cppTarget, CppAdapterPolicy, [...CODELLDB_EVALUATE_CORPUS, ...CPP_EVALUATE_EXTRA_CORPUS]);
+  }, 300_000);
+
+  it('matches live vendored CodeLLDB 1.12.3 on every evaluate row (Rust fixture, issue #1487)', async (ctx) => {
+    if (!codelldbPath || !rustTarget) {
+      ctx.skip(codelldbSkipReason ?? rustSkipReason ?? 'Rust or CodeLLDB unavailable');
+      return;
+    }
+    await runEvaluateCorpusOnTarget(rustTarget, RustAdapterPolicy, CODELLDB_EVALUATE_CORPUS);
+  }, 300_000);
+
+  it('matches live COBOL shim + vendored CodeLLDB 1.12.3 on every evaluate row (issue #1487)', async (ctx) => {
+    if (!codelldbPath || !cobolTarget) {
+      ctx.skip(codelldbSkipReason ?? cobolSkipReason ?? 'COBOL or CodeLLDB unavailable');
+      return;
+    }
+    await runEvaluateCorpusOnTarget(cobolTarget, CobolAdapterPolicy, COBOL_EVALUATE_CORPUS);
+  }, 300_000);
+
   it('matches live COBOL shim + vendored CodeLLDB 1.12.3 on every COBOL condition, function-bp, expressions, and logpoint row (P3-1)', async (ctx) => {
     if (!codelldbPath || !cobolTarget) {
       ctx.skip(codelldbSkipReason ?? cobolSkipReason ?? 'COBOL or CodeLLDB unavailable');
@@ -1829,7 +2319,8 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       const policyVerdict = withheldReason === undefined ? 'accepts' : 'withholds';
       expect(policyVerdict, entry.label).toBe(entry.expectedPolicy);
 
-      const expectSetTimePanic = policyVerdict === 'withholds';
+      const hitPanic = policyVerdict === 'withholds' && entry.panicStage === 'hit';
+      const expectSetTimePanic = policyVerdict === 'withholds' && !hitPanic;
       const outcome = await runRawCodeLldbProbe(codelldbPath, cobolTarget, {
         mode: entry.mode,
         logMessage: entry.logMessage,
@@ -1844,7 +2335,9 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       const summary =
         policyVerdict === 'accepts'
           ? `alive (exit=${outcome.exitCode}, usable=${outcome.sessionUsable}, log=${JSON.stringify(outcome.logpointOutput.at(-1) ?? '')})`
-          : `set-panicked (stderr=${JSON.stringify(outcome.stderrSummary)})`;
+          : hitPanic
+            ? `aborted at hit (code=${outcome.adapterExitCode}, sig=${outcome.adapterSignal}, stderr=${JSON.stringify(outcome.stderrSummary)})`
+            : `set-panicked (stderr=${JSON.stringify(outcome.stderrSummary)})`;
       console.log(
         `[codelldb-logpoint-corpus.test.ts][cobol] ${entry.label} | ${policyVerdict} | ${summary}`
       );
@@ -1854,6 +2347,26 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
           isLogpoint: entry.mode === 'logpoint',
           expectOutputContains: entry.expectOutputContains
         });
+      } else if (hitPanic) {
+        // The shim's own `evaluate` at the hit is not visible here: the logpoint bound, the
+        // program launched, never reached the pause, and the shim left with the engine's
+        // evaluate-panic status (issue #1487).
+        const label = `cobol: ${entry.label}`;
+        expect(outcome.breakpointsVerified, `${label}: logpoint and pause breakpoint must both bind`).toBe(true);
+        expect(outcome.debuggeeLaunched, `${label}: launch must succeed before the hit`).toBe(true);
+        expect(outcome.reachedPause, `${label}: survived the hit (guard is too wide!)`).toBe(false);
+        const verdict = evaluateEvaluateProbeAbort({
+          evaluateWritten: outcome.debuggeeLaunched,
+          evaluateAnswered: outcome.reachedPause,
+          evaluatePendingAtPeerClose: outcome.peerClosedBeforeHarness === true && !outcome.reachedPause,
+          killedByHarness: outcome.killedByHarness,
+          adapterExitCode: outcome.adapterExitCode,
+          adapterSignal: outcome.adapterSignal,
+          stderrText: outcome.stderrText
+        });
+        if (!verdict.aborted) {
+          throw new Error(`${label}: ${verdict.reason}`);
+        }
       } else {
         assertRefusedSetTimeConditionPanicked(outcome, `cobol: ${entry.label}`);
       }

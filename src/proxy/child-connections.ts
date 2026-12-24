@@ -30,7 +30,7 @@ import type {
   LanguageSpecificLaunchConfig,
   LogpointGateContext
 } from '@debugmcp/shared';
-import { attachBreakpointWireFunnel } from './breakpoint-wire-funnel.js';
+import { attachEngineWireFunnel } from './engine-wire-funnel.js';
 import type { DapConnectionManager } from './dap-proxy-connection-manager.js';
 import { createChildSafePolicy } from './child-safe-policy.js';
 import type { CdpProxyClient } from './cdp-proxy-client.js';
@@ -280,7 +280,7 @@ export class ChildConnections extends EventEmitter {
     try {
       const childPolicy = this.policyForConnections(deps);
       const rawClient = deps.dapClientFactory.create(deps.host, deps.port, childPolicy, { traceLabel: label });
-      client = attachBreakpointWireFunnel(
+      client = attachEngineWireFunnel(
         rawClient,
         childPolicy,
         () =>

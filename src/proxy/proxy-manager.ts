@@ -9,6 +9,9 @@ import { v4 as uuidv4 } from 'uuid';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { 
+  ENGINE_EXPRESSION_COMMANDS,
+  ENGINE_GUARD_UNCHECKED_FIELD,
+  uncheckedNoteField,
   IFileSystem,
   ILogger
 } from '@debugmcp/shared';
@@ -36,7 +39,7 @@ import { ErrorMessages, ProxyInitProgress } from '../utils/error-messages.js';
 import { phaseOf } from '../session/endings/evidence.js';
 import { adapterContext, launchConfigIsAttach, type ProxyConfig } from './proxy-config.js';
 import type { BreakpointSyncResult, FunctionBreakpointSyncResult } from './dap-proxy-interfaces.js';
-import { IPC_HEARTBEAT, IPC_HEARTBEAT_TICK, CHILD_RELEASE_COMMAND } from './dap-proxy-interfaces.js';
+import { IPC_HEARTBEAT, IPC_HEARTBEAT_TICK, CHILD_RELEASE_COMMAND, DAP_REQUEST_NOTE, type DapRequestNoteMessage } from './dap-proxy-interfaces.js';
 import { ChildProxyView, childReportedOf, forwardDapEvent, type IChildProxyView } from './child-proxy-view.js';
 import {
   IDebugAdapter,
@@ -383,6 +386,22 @@ const DEFAULT_RUNTIME_ENVIRONMENT: ProxyRuntimeEnvironment = {
 export const DEFAULT_PROXY_INITIALIZATION_TIMEOUT_MS = 30000;
 
 /**
+ * The engine-wire funnel's "Not checked" note (issue #1487) on whatever
+ * settles a request it sent unchecked: the answer's body, or the error.
+ */
+function withUncheckedBody(response: DebugProtocol.Response, unchecked: string | undefined): DebugProtocol.Response {
+  if (unchecked === undefined || !response || typeof response !== 'object') return response;
+  const body = (response.body ?? {}) as Record<string, unknown>;
+  if (typeof body[ENGINE_GUARD_UNCHECKED_FIELD] === 'string') return response;
+  return { ...response, body: { ...body, [ENGINE_GUARD_UNCHECKED_FIELD]: unchecked } };
+}
+
+function withUnchecked<E extends Error>(error: E, unchecked: string | undefined): E {
+  if (unchecked !== undefined) Object.assign(error, { unchecked });
+  return error;
+}
+
+/**
  * Concrete implementation of ProxyManager
  */
 export class ProxyManager extends EventEmitter implements IProxyManager {
@@ -403,6 +422,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     threadId?: number;
     originAllStopped: boolean;
     read?: DapRequestOptions['boundRead'];
+    /** The engine-wire funnel sent it unchecked (issue #1487): put on whatever settles it. */
+    unchecked?: string;
     /** The session the request was sent for: the root's, or a child view's (issue #1081). */
     sessionId: string | null;
     /** Parent-side backstop timer; must be cleared wherever the entry settles (issue #420). */
@@ -1026,9 +1047,13 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         const effectiveTimeoutMs =
           (options?.timeoutMs ?? this.defaultDapRequestTimeoutMs) + this.dapParentMarginMs;
         timer = setTimeout(() => {
-          if (this.pendingDapRequests.has(requestId)) {
+          const entry = this.pendingDapRequests.get(requestId);
+          if (entry) {
             removeEntry();
-            reject(new DapRequestFailure('backstop', ErrorMessages.dapRequestTimeout(command, Math.round(effectiveTimeoutMs / 1000))));
+            reject(withUnchecked(
+              new DapRequestFailure('backstop', ErrorMessages.dapRequestTimeout(command, Math.round(effectiveTimeoutMs / 1000))),
+              entry.unchecked
+            ));
           }
         }, effectiveTimeoutMs);
         timer.unref?.();
@@ -1674,6 +1699,19 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
             'pre_detach_resume', 'detach_result'].includes(m.status)) &&
           m.type !== 'error') return;
     }
+    if ((rawMessage as { type?: string })?.type === DAP_REQUEST_NOTE) {
+      // Before the request's answer, and before a loss settles it (issue #1487).
+      // Accepted only for a pending request of that session whose expression
+      // the funnel judges, bounded; anything else is ignored.
+      const note = rawMessage as Partial<DapRequestNoteMessage>;
+      const pending = typeof note.requestId === 'string' ? this.pendingDapRequests.get(note.requestId) : undefined;
+      const unchecked = uncheckedNoteField(note.unchecked);
+      if (pending && unchecked !== undefined && note.sessionId === pending.sessionId &&
+          ENGINE_EXPRESSION_COMMANDS.has(pending.command)) {
+        pending.unchecked = unchecked;
+      }
+      return;
+    }
     if ((rawMessage as { type?: string })?.type === IPC_HEARTBEAT) {
       const heartbeat = rawMessage as { counter?: number; timestamp?: number };
       this.logger.debug(
@@ -1972,18 +2010,19 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       } catch {
         // ignore capture errors
       }
-      pending.resolve((message.response || message.body) as DebugProtocol.Response);
+      pending.resolve(withUncheckedBody((message.response || message.body) as DebugProtocol.Response, pending.unchecked));
     } else {
       // The adapter's own error response travels as `response` (issue #754):
       // reject with DapResponseError so a caller can tell a refusal from a
       // transport failure, a timeout or a shutdown.
-      pending.reject(
+      pending.reject(withUnchecked(
         message.response
           ? new DapResponseError(message.response)
           : message.failureKind
             ? new DapRequestFailure(message.failureKind, message.error ?? 'DAP request failed', message.writtenAfter)
-            : new Error(message.error || `DAP request '${pending.command}' failed`)
-      );
+            : new Error(message.error || `DAP request '${pending.command}' failed`),
+        pending.unchecked
+      ));
     }
   }
 
@@ -2215,7 +2254,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     this.pendingDapRequests.forEach(pending => {
       if (pending.timer) clearTimeout(pending.timer);
       pending.detach?.();
-      pending.reject(new Error(loss?.note ?? 'Proxy exited'));
+      pending.reject(withUnchecked(new Error(loss?.note ?? 'Proxy exited'), pending.unchecked));
     });
     this.pendingDapRequests.clear();
 
@@ -2241,7 +2280,10 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
       for (const pending of this.pendingDapRequests.values()) {
         if (pending.timer) clearTimeout(pending.timer);
         pending.detach?.();
-        pending.reject(new DapRequestFailure('shutdown', `Request cancelled during proxy shutdown: ${pending.command}`));
+        pending.reject(withUnchecked(
+          new DapRequestFailure('shutdown', `Request cancelled during proxy shutdown: ${pending.command}`),
+          pending.unchecked
+        ));
       }
       this.pendingDapRequests.clear();
     }

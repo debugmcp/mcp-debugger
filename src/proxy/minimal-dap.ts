@@ -24,7 +24,7 @@ import {
   sanitizePayloadForLogging,
   describeDapEventBodyForLog
 } from '@debugmcp/shared';
-import { BreakpointWireFunnel } from './breakpoint-wire-funnel.js';
+import { EngineWireFunnel } from './engine-wire-funnel.js';
 import { ChildSessionManager, type ChildSessionOptions } from './child-session-manager.js';
 import { sendSetBreakpointsStamping } from './breakpoint-condition-errors.js';
 import { ERR_DAP_SELF_CONNECT, type IDapClient } from './dap-proxy-interfaces.js';
@@ -121,7 +121,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
   // Adapter policy and DAP behavior configuration
   private policy: AdapterPolicy;
   private dapBehavior: DapClientBehavior;
-  private readonly breakpointFunnel: BreakpointWireFunnel;
+  private readonly wireFunnel: EngineWireFunnel;
   private childSessionManager?: ChildSessionManager;
 
   private readonly timers: {
@@ -135,7 +135,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     this.port = port;
     this.policy = policy || DefaultAdapterPolicy;
     this.dapBehavior = this.policy.getDapClientBehavior();
-    this.breakpointFunnel = new BreakpointWireFunnel(this.policy);
+    this.wireFunnel = new EngineWireFunnel(this.policy);
     this.timers = options?.timers ?? {
       setTimeout,
       clearTimeout
@@ -156,7 +156,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         // Read for every adoption/release, including requests forwarded by
         // child connections (#712), without rewriting js-debug's config.
         getParentStart: () => this.parentStart,
-        getBreakpointGate: () => this.breakpointFunnel.currentGateSnapshot()
+        getBreakpointGate: () => this.wireFunnel.currentGateSnapshot()
       });
       
       // Wire up events from ChildSessionManager
@@ -216,10 +216,10 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
   /**
    * Supply the run's engine-version and configuration gate to the wire funnel
-   * (`BreakpointWireFunnel`, issue #1358).
+   * (`EngineWireFunnel`; breakpoints #1358, expressions #1487).
    */
   setBreakpointGate(getGate: () => LogpointGateContext): void {
-    this.breakpointFunnel.setGate(getGate);
+    this.wireFunnel.setGate(getGate);
   }
 
   /**
@@ -614,7 +614,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     command: string,
     args?: unknown,
     timeoutMs: number = 30000,
-    onWrite?: () => void
+    onWrite?: () => void,
+    onUnchecked?: (note: string) => void
   ): Promise<T> {
     if (!this.socket || this.socket.destroyed) {
       this.reportTransportLoss();
@@ -625,9 +626,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       throw new Error('Client is disconnecting or disconnected');
     }
 
-    return this.breakpointFunnel.send<T>(command, args, (filteredCommand, filteredArgs) =>
+    return this.wireFunnel.send<T>(command, args, (filteredCommand, filteredArgs) =>
       this.sendUnfilteredRequest<T>(filteredCommand, filteredArgs, timeoutMs, onWrite)
-    );
+    , { onUnchecked });
   }
 
   private async sendUnfilteredRequest<T extends DebugProtocol.Response>(

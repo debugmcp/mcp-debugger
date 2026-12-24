@@ -12,7 +12,10 @@ import { debuggerOffWhy } from '../debugger-off.js';
 import { hasPausingBreakpoint } from '../launch/launch-arming.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import {
+  ENGINE_GUARD_UNCHECKED_FIELD,
   buildRedactionNotice,
+  isEngineGuardRefusal,
+  uncheckedNoteField,
   isSensitiveName,
   redactSecretsDeep,
   redactVariableValue,
@@ -62,6 +65,21 @@ export interface EvaluateResult {
    * frameId: the caller chose the frame.
    */
   noProgramFrame?: true;
+  /**
+   * Set when the engine-wire funnel's guard failed instead of deciding: the
+   * expression was sent unchecked (issue #1487 follow-up), and this says so.
+   */
+  unchecked?: string;
+}
+
+/**
+ * The engine-wire funnel's "Not checked" note on a failed evaluate: in the
+ * engine's error answer's body, or on the error the parent settled the request
+ * with when the adapter was lost first (issue #1487).
+ */
+function uncheckedNoteOfError(error: unknown): string | undefined {
+  return uncheckedNoteField((error as { unchecked?: unknown } | undefined)?.unchecked) ??
+    uncheckedNoteField((error as { response?: { body?: Record<string, unknown> } } | undefined)?.response?.body?.[ENGINE_GUARD_UNCHECKED_FIELD]);
 }
 
 /** The disclosure fields every return of a default-anchored evaluation carries. */
@@ -262,6 +280,10 @@ export class ExpressionEvaluator {
           presentationHint: body.presentationHint,
           ...anchorFields
         };
+        const unchecked = uncheckedNoteField((body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]);
+        if (unchecked !== undefined) {
+          result.unchecked = unchecked;
+        }
 
         // Redaction hook (issue #237), placed above the logs below so they
         // only ever see masked values. The expression's final dot-segment
@@ -326,7 +348,8 @@ export class ExpressionEvaluator {
 
       this.ctx.logger.error(`[SM evaluateExpression ${sessionId}] Error evaluating expression:`, error);
 
-      // Determine error type for better user feedback
+      // Determine error type for better user feedback. (A request the
+      // engine-wire funnel refused is answered below, as written.)
       let userError = errorMessage;
       if (errorMessage.includes('SyntaxError')) {
         userError = `Syntax error in expression: ${errorMessage}`;
@@ -338,10 +361,26 @@ export class ExpressionEvaluator {
         userError = `Invalid frame context: ${errorMessage}`;
       }
 
+      // A request the funnel sent unchecked says so on an error answer too,
+      // and on a loss that settled it before any answer (issue #1487).
+      const unchecked = uncheckedNoteOfError(error);
+      // A refused request was never written (issue #1487): it was evaluated in
+      // no frame and the program cannot have moved under it, so the answer is
+      // the refusal alone.
+      // Recognised by the funnel's typed marker, never by the wording (issue #1487).
+      if (isEngineGuardRefusal(error)) {
+        return { success: false, error: errorMessage };
+      }
+
       // Name the frame the failed evaluation ran in: "Unable to evaluate on
       // async stack frame" is only actionable when the caller can see which
       // frame that was (issue #672).
-      return { success: false, error: withTimeoutHint(userError, error), ...(reader.current() ? anchorFields : {}) };
+      return {
+        success: false,
+        error: withTimeoutHint(userError, error),
+        ...(reader.current() ? anchorFields : {}),
+        ...(typeof unchecked === 'string' ? { unchecked } : {})
+      };
     }
   }
 }

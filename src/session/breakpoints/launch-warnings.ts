@@ -266,7 +266,7 @@ function isVerifiedInTree(
 
 /**
  * Whether a stored breakpoint or function breakpoint was withheld by the
- * DAP-write funnel (`BreakpointWireFunnel`, issue #1358) rather than sent to
+ * DAP-write funnel (`EngineWireFunnel`, issue #1358) rather than sent to
  * the adapter.
  */
 export function isWithheldBreakpoint(bp: { verified: boolean; message?: string }): boolean {

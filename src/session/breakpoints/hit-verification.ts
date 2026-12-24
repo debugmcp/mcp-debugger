@@ -87,6 +87,7 @@ export function resetBinding(record: Breakpoint | FunctionBreakpoint): void {
   record.verifiedBy = undefined;
   record.message = undefined;
   record.messageOrigin = undefined;
+  record.uncheckedNote = undefined;
   record.adapterId = undefined;
   record.boundFile = undefined;
   record.boundLine = undefined;
@@ -154,6 +155,31 @@ export function keepPendingAnswer(
 }
 
 /**
+ * The record's own words with the server's "Not checked" note taken off: only
+ * the exact note this server appended (`keepUncheckedNote`), never anything
+ * parsed out of an adapter's text (issue #1487).
+ */
+function ownWords(record: Breakpoint | FunctionBreakpoint): string | undefined {
+  const { message, uncheckedNote: note } = record;
+  if (message === undefined || note === undefined) {
+    return message;
+  }
+  if (message === note) {
+    return undefined;
+  }
+  return message.endsWith(` ${note}`) ? message.slice(0, message.length - note.length - 1) : message;
+}
+
+/** The server's "Not checked" note stays in `message`, after whatever else is there. */
+function keepUncheckedNote(record: Breakpoint | FunctionBreakpoint): void {
+  const note = record.uncheckedNote;
+  if (note === undefined) {
+    return;
+  }
+  record.message = record.message !== undefined ? `${record.message} ${note}` : note;
+}
+
+/**
  * Store the adapter's answer about the record, normalized for its current
  * `verified` state (issue #471). Words displace whatever note was there — a
  * stamped refusal and a curated note included: the adapter's words about the
@@ -162,26 +188,34 @@ export function keepPendingAnswer(
  * provisional "unbound" note, a stamped refusal, the adapter's own earlier
  * verdict — is stale and dropped; on an unverified record the existing
  * explanation stays.
+ *
+ * The engine-wire funnel's "Not checked" note (issue #1487) is the server's
+ * fact about the last write, carried in a typed field of the write's answer,
+ * never in the adapter's text: only `answer` (an answer to a write) sets or
+ * clears it, and it survives every later event, whatever the event says.
  */
 export function setAdapterMessage(
   record: Breakpoint | FunctionBreakpoint,
   message: string | undefined,
-  verified: boolean
+  verified: boolean,
+  answer?: { readonly unchecked: string | undefined }
 ): void {
+  const own = ownWords(record);
+  if (answer !== undefined) {
+    record.uncheckedNote = answer.unchecked;
+  }
   if (message !== undefined) {
     record.message = normalizeBreakpointMessage(message, verified);
     record.messageOrigin = undefined;
-    return;
-  }
-  if (record.messageOrigin === 'curated') {
-    return;
-  }
-  if (verified) {
+  } else if (record.messageOrigin === 'curated') {
+    record.message = own;
+  } else if (verified) {
     record.message = undefined;
     record.messageOrigin = undefined;
-    return;
+  } else {
+    record.message = normalizeBreakpointMessage(own, verified);
   }
-  record.message = normalizeBreakpointMessage(record.message, verified);
+  keepUncheckedNote(record);
 }
 
 /**
@@ -229,12 +263,19 @@ export function soleHolderOf<T extends { adapterId?: number }>(records: readonly
  * the server's own (capability drift, a re-resolved anchor), which stays;
  * the refusal still reaches the caller through the warning.
  */
-export function stampRefusalMessage(record: Breakpoint | FunctionBreakpoint, refusal: string): void {
+export function stampRefusalMessage(
+  record: Breakpoint | FunctionBreakpoint,
+  refusal: string,
+  unchecked?: string
+): void {
   if (record.messageOrigin === 'curated') {
     return;
   }
+  // A refusal answers a write: its note (the guard failed for this entry) or none.
+  record.uncheckedNote = unchecked;
   record.message = normalizeBreakpointMessage(refusal, false);
   record.messageOrigin = 'refusal';
+  keepUncheckedNote(record);
 }
 
 /**
@@ -245,6 +286,7 @@ export function stampRefusalMessage(record: Breakpoint | FunctionBreakpoint, ref
 export function setCuratedMessage(record: Breakpoint | FunctionBreakpoint, message: string): void {
   record.message = message;
   record.messageOrigin = 'curated';
+  keepUncheckedNote(record);
 }
 
 export interface HitUpgrade {

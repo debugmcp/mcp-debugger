@@ -8,7 +8,8 @@
  * language. Four are an engine's own and stay: the JavaScript logpoint
  * compiler (js-debug's message syntax, issue #850), the CodeLLDB 1.12.3
  * refusal guard ported from CodeLLDB's own source (issue #1358), the COBOL
- * shim, which interpolates `{WS-NAME}` itself, and the mock adapter, the test
+ * logpoint grammar the shim interpolates `{WS-NAME}` with and the COBOL policy
+ * reads to guard the engine (one module both import, issue #1487), and the mock adapter, the test
  * engine whose interpolation it is. The Python checker's source is Python, run
  * by the program's interpreter with pydevd's own brace matcher: a raw template
  * literal, not scanned here. This fails when any other module both speaks of
@@ -23,7 +24,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const ALLOWED = new Set([
   'packages/shared/src/utils/js-logpoint.ts',
   'packages/shared/src/utils/codelldb-logpoint.ts',
-  'packages/adapter-cobol/src/shim/router.ts',
+  'packages/shared/src/utils/cobol-logpoint.ts',
   'packages/adapter-mock/src/mock-adapter-process.ts'
 ]);
 

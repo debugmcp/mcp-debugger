@@ -20,7 +20,7 @@ import {
   toWireSourceBreakpoint,
   type BreakpointFields
 } from '@debugmcp/shared';
-import { attachBreakpointWireFunnel } from './breakpoint-wire-funnel.js';
+import { attachEngineWireFunnel } from './engine-wire-funnel.js';
 
 /** Wait before the first connect attempt: most adapters are not listening yet. */
 const INITIAL_CONNECT_DELAY_MS = 500;
@@ -250,11 +250,11 @@ export class DapConnectionManager {
     this.logger.info(`[ConnectionManager] Waiting ${initialDelay}ms before first DAP connect attempt (window ${budgetSeconds}s).`);
     await sleep(initialDelay, abort);
 
-    // Create client with policy if available and attach the single breakpoint wire funnel (issue #1358)
+    // Create client with policy if available and attach the engine-wire funnel (issues #1358, #1487)
     const rawClient = this.policy
       ? this.dapClientFactory.create(host, port, this.policy)
       : this.dapClientFactory.create(host, port);
-    const client = attachBreakpointWireFunnel(rawClient, this.policy, () => this.getBreakpointGate());
+    const client = attachEngineWireFunnel(rawClient, this.policy, () => this.getBreakpointGate());
 
     // Temporary error handler to prevent unhandled 'error' event crashes during connect attempts
     const tempErrorHandler = (err: Error) => {

@@ -428,7 +428,8 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
 
     await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'eval-1', dapCommand: 'evaluate', dapArgs: { expression: 'missing' }, timeoutMs: 1234 });
 
-    expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'missing' }, 1234);
+    // An evaluate carries the engine-wire funnel's unchecked hook after onWrite (issue #1487).
+    expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'missing' }, 1234, undefined, expect.any(Function));
     expect(responseTo('eval-1')).toMatchObject({ success: false, sessionId: 'child-1', error: 'unknown name', body: refusal.body });
   });
 
@@ -624,7 +625,7 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
       await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'eval-3', dapCommand: 'evaluate', dapArgs: { expression: 'x' } });
       childClient.emit('stopped', { reason: 'pause', threadId: 1 });
       // Still the step's own pause: withheld.
-      expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, undefined);
+      expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, undefined, undefined, expect.any(Function));
       expect(childStops()).toEqual([]);
 
       await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'continue-3', dapCommand: 'continue', dapArgs: { threadId: 1 } });

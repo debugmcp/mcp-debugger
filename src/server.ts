@@ -36,7 +36,8 @@ import {
     IEnvironment,
     IFileSystem,
     ILogger,
-    ExceptionBreakMode
+    ExceptionBreakMode,
+    runGuard
 } from '@debugmcp/shared';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import path from 'path';
@@ -224,10 +225,14 @@ export class DebugMcpServer implements ToolContext {
         liveGate?.backendVersion !== undefined
           ? liveGate.backendVersion
           : await resolveBackendVersion(String(language), this.getAdapterRegistry());
-      const verdict = policy.logpoints.validate(logMessage, condition, undefined, {
-        backendVersion,
-        runConfig: liveGate?.runConfig
-      });
+      // The one fail-open rule (`runGuard`), the funnel's: a check that throws sends the message unchecked.
+      const guarded = runGuard(() =>
+        policy.logpoints!.validate!(logMessage, condition, undefined, {
+          backendVersion,
+          runConfig: liveGate?.runConfig
+        })
+      );
+      const verdict = guarded.ok ? guarded.value : ({ status: 'unchecked', note: guarded.note } as const);
       if (verdict instanceof Promise) {
         verdict.catch(() => undefined);
         return;
@@ -295,10 +300,13 @@ export class DebugMcpServer implements ToolContext {
       liveGate?.backendVersion !== undefined
         ? liveGate.backendVersion
         : await resolveBackendVersion(String(language), this.getAdapterRegistry());
-    const verdict = policy.logpoints.validateCondition(condition, undefined, {
-      backendVersion,
-      runConfig: liveGate?.runConfig
-    });
+    const guarded = runGuard(() =>
+      policy.logpoints!.validateCondition!(condition, undefined, {
+        backendVersion,
+        runConfig: liveGate?.runConfig
+      })
+    );
+    const verdict = guarded.ok ? guarded.value : ({ status: 'unchecked', note: guarded.note } as const);
     if (verdict?.status === 'refused') {
       throw new ProtocolError(
         ProtocolErrorCode.InvalidParams,
