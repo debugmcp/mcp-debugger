@@ -86,7 +86,7 @@ export { getPolicyForLanguage } from './interfaces/adapter-policy-map.js';
   'packages/shared/src/interfaces/adapter-policy.ts': `import type { DapClientBehavior } from './dap-client-behavior.js';
 export interface AdapterPolicy {
   name: string;
-  supportsLogPoints?: boolean;
+  supportsFunctionBreakpoints?: boolean;
   quirk?(): string;
   describe(): { type: string; extra?: boolean };
   format(text: string): { short?: string };
@@ -110,7 +110,7 @@ export function sharedClient(): DapClientBehavior {
 import { sharedClient } from './common-policy-shared.js';
 export const PythonAdapterPolicy = {
   name: 'python',
-  supportsLogPoints: true,
+  supportsFunctionBreakpoints: true,
   describe: () => ({ type: 'debugpy' }),
   format: (text: string) => ({ short: text }),
   getInitBehavior: () => ({ deferConfig: false, stopOnEntry: false }),
@@ -121,7 +121,7 @@ export const PythonAdapterPolicy = {
 import { sharedClient } from './common-policy-shared.js';
 export const RubyAdapterPolicy = {
   name: 'ruby',
-  supportsLogPoints: false,
+  supportsFunctionBreakpoints: false,
   describe: () => ({ type: 'rdbg' }),
   format: () => ({}),
   getInitBehavior: () => ({ stopOnEntry: false }),
@@ -131,7 +131,7 @@ export const RubyAdapterPolicy = {
   'packages/shared/src/interfaces/adapter-policy-java.ts': `import type { AdapterPolicy } from './adapter-policy.js';
 export const JavaAdapterPolicy = {
   name: 'java',
-  supportsLogPoints: true,
+  supportsFunctionBreakpoints: true,
   quirk: () => 'jdwp',
   describe: () => ({ type: 'jdi' }),
   format: () => ({}),
@@ -169,7 +169,7 @@ export function getPolicyForLanguage(language: string): AdapterPolicy {
   'src/server/reads.ts': `import type { AdapterPolicy } from '@debugmcp/shared';
 export function gates(policy: AdapterPolicy): string[] {
   const out: string[] = [];
-  if (policy.supportsLogPoints === false) out.push('logpoints refused');
+  if (policy.supportsFunctionBreakpoints === false) out.push('function breakpoints refused');
   const init = policy.getInitBehavior();
   if (init.deferConfig) out.push('defer');
   if (typeof init.stopOnEntry === 'boolean') out.push('entry');
@@ -243,7 +243,7 @@ const mock = 'packages/shared/src/interfaces/adapter-policy-mock.ts';
 const BASE_MEMBERS = [
   'describe', 'describe().extra', 'format', 'getClientBehavior', 'getClientBehavior().childTimeout',
   'getClientBehavior().mirrorBreakpoints', 'getInitBehavior', 'getInitBehavior().deferConfig',
-  'getInitBehavior().filters', 'getInitBehavior().stopOnEntry', 'name', 'quirk', 'supportsLogPoints'
+  'getInitBehavior().filters', 'getInitBehavior().stopOnEntry', 'name', 'quirk', 'supportsFunctionBreakpoints'
 ];
 const BASE_ONE_ADAPTER = [
   'getClientBehavior().mirrorBreakpoints [java]', 'getInitBehavior().deferConfig [java]',
@@ -267,8 +267,8 @@ describe('AdapterPolicy members and their users', () => {
     expect(keys(m, 'policyMembers')).toEqual(BASE_MEMBERS);
     expect(keys(m, 'oneAdapterMembers')).toEqual(BASE_ONE_ADAPTER);
     expect(m.contract.engines).toEqual(['python', 'ruby', 'java']);
-    // ruby's supportsLogPoints: false counts: the core reads it with === false.
-    expect(m.contract.usersOf.get('supportsLogPoints')).toEqual(['python', 'ruby', 'java']);
+    // ruby's supportsFunctionBreakpoints: false counts: the core reads it with === false.
+    expect(m.contract.usersOf.get('supportsFunctionBreakpoints')).toEqual(['python', 'ruby', 'java']);
     // python's deferConfig: false does not: the core only tests its truth.
     expect(m.contract.usersOf.get('getInitBehavior().deferConfig')).toEqual(['java']);
     // stopOnEntry: false counts for both: the core reads it with typeof.
@@ -317,6 +317,20 @@ describe('AdapterPolicy members and their users', () => {
     expect(keys(m, 'oneAdapterMembers')).toContain('describe().newQuirk [java]');
   });
 
+  it('counts the optional fields of an object-valued member, in whichever union variant declares them', async () => {
+    const add = (value: string) => swap('  describe:', `  delivery: ${value},\n  describe:`);
+    const m = await measured({
+      [CONTRACT]: swap('  quirk?(): string;', '  quirk?(): string;\n  delivery?: { supported: false } | { supported: true; hold: string; toWire?(): string };'),
+      [python]: add("{ supported: true, hold: 'none' }"),
+      [ruby]: add('{ supported: false }'),
+      [java]: add("{ supported: true, hold: 'engine', toWire: () => 'jdwp' }")
+    });
+    // hold is required where it is declared: part of the member's value, not a switch of its own.
+    expect(keys(m, 'policyMembers')).toEqual([...BASE_MEMBERS, 'delivery', 'delivery.toWire'].sort());
+    expect(keys(m, 'oneAdapterMembers')).toEqual([...BASE_ONE_ADAPTER, 'delivery.toWire [java]'].sort());
+    expect(m.contract.outside).toEqual([]);
+  });
+
   it('evaluates descriptors on every platform, so the result does not depend on the host', async () => {
     const m = await measured({ [python]: swap('deferConfig: false', "deferConfig: process.platform === 'linux'") });
     expect(m.contract.usersOf.get('getInitBehavior().deferConfig')).toEqual(['python', 'java']);
@@ -334,7 +348,7 @@ describe('AdapterPolicy members and their users', () => {
   });
 
   it('reads a top-level accessor on every platform too', async () => {
-    const m = await measured({ [ruby]: swap('  supportsLogPoints: false,', "  get quirk() { return process.platform === 'darwin' ? () => 'rdbg' : undefined; },\n  supportsLogPoints: false,") });
+    const m = await measured({ [ruby]: swap('  supportsFunctionBreakpoints: false,', "  get quirk() { return process.platform === 'darwin' ? () => 'rdbg' : undefined; },\n  supportsFunctionBreakpoints: false,") });
     expect(m.contract.usersOf.get('quirk')).toEqual(['ruby', 'java']);
   });
 

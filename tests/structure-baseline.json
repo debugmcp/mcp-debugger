@@ -1,10 +1,11 @@
 {
   "policyMembers": {
-    "count": 98,
+    "count": 111,
     "items": [
       "annotateOutputEvent",
       "buildChildStartArgs",
       "childAdoption",
+      "childAdoption.attachLeavesTargetChanged",
       "childSessionStrategy",
       "createInitialState",
       "debuggeeExitCodeFromOutput",
@@ -74,7 +75,15 @@
       "isNonFileSourceIdentifier",
       "launchTargetKeys",
       "liveUpdate",
+      "liveUpdate.events",
+      "liveUpdate.mayStopDuringUpdate",
+      "liveUpdate.onEvent",
+      "liveUpdate.resumeCommands",
       "logpoints",
+      "logpoints.toWire",
+      "logpoints.validate",
+      "logpoints.validateCondition",
+      "logpoints.withholdFromWire",
       "matchesAdapter",
       "name",
       "normalizeExceptionTypeName",
@@ -85,6 +94,10 @@
       "performHandshake",
       "processQueuedCommands",
       "programOutput",
+      "programOutput.causeLast",
+      "programOutput.explicitConsoleIsProgram",
+      "programOutput.isAdapterLine",
+      "programOutput.isFatalErrorLine",
       "requiresCommandQueueing",
       "resolveExecutablePath",
       "restartViaDapRequest",
@@ -101,12 +114,66 @@
       "updateStateOnResponse",
       "validateExecutable"
     ],
-    "accepted": []
+    "accepted": [
+      {
+        "item": "childAdoption.attachLeavesTargetChanged",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "liveUpdate.events",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "liveUpdate.mayStopDuringUpdate",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "liveUpdate.onEvent",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "liveUpdate.resumeCommands",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "logpoints.toWire",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "logpoints.validate",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "logpoints.validateCondition",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "logpoints.withholdFromWire",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "programOutput.causeLast",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "programOutput.explicitConsoleIsProgram",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "programOutput.isAdapterLine",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "programOutput.isFatalErrorLine",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      }
+    ]
   },
   "oneAdapterMembers": {
-    "count": 45,
+    "count": 53,
     "items": [
       "annotateOutputEvent [rust]",
+      "childAdoption.attachLeavesTargetChanged [js-debug]",
       "debuggeeExitCodeFromOutput [go]",
       "describeEmptyPausedStack [dart]",
       "describeEmptyPausedStack().framesWillNotAppear [dart]",
@@ -138,12 +205,19 @@
       "holdsBreakpointsWhilePauseArmed [js-debug]",
       "isNonFileSourceIdentifier [java]",
       "launchTargetKeys [python]",
+      "liveUpdate.events [dart]",
+      "liveUpdate.mayStopDuringUpdate [dart]",
+      "liveUpdate.onEvent [dart]",
+      "liveUpdate.resumeCommands [dart]",
+      "logpoints.toWire [js-debug]",
       "normalizeExceptionTypeName [python]",
       "normalizeFunctionBreakpointName [go]",
       "normalizeStackFrames [python]",
       "pauseWakeExpression [js-debug]",
       "performHandshake [js-debug]",
       "processQueuedCommands [js-debug]",
+      "programOutput.causeLast [python]",
+      "programOutput.explicitConsoleIsProgram [dart]",
       "restartViaDapRequest [dart]",
       "stepsByTokenPosition [dart]",
       "stopNeedsSourceLine [js-debug]",
@@ -152,6 +226,39 @@
       "terminateBeforeDisconnect [dart]",
       "updateStateOnResponse [js-debug]"
     ],
-    "accepted": []
+    "accepted": [
+      {
+        "item": "childAdoption.attachLeavesTargetChanged [js-debug]",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "liveUpdate.events [dart]",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "liveUpdate.mayStopDuringUpdate [dart]",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "liveUpdate.onEvent [dart]",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "liveUpdate.resumeCommands [dart]",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "logpoints.toWire [js-debug]",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "programOutput.causeLast [python]",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "programOutput.explicitConsoleIsProgram [dart]",
+        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      }
+    ]
   }
 }
