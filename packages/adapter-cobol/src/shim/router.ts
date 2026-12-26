@@ -14,6 +14,7 @@
  *     handshake.
  */
 import path from 'node:path';
+import { clipUtf16, normalizeLldbBreakpoint, parseCobolBreakpointCondition, WITHHELD_BREAKPOINT_PREFIX } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { splitCobolLogMessage } from '@debugmcp/shared';
 import type { CobolSection } from '../manifest/schema.js';
@@ -26,7 +27,8 @@ import { entryStopLocation } from './entry-stop.js';
 import { annotateStackFrames, isCobolProgramFrame, isLandedCobolFrame } from './handlers/stack-trace.js';
 import { VariablesHandler } from './handlers/variables.js';
 import type { ShimLogger } from './logger.js';
-import type { FunctionBreakpointRecord } from './breakpoint-table.js';
+import { conditionEvaluator, matchingRoles, validateOperands } from './breakpoint-condition.js';
+import type { FunctionBreakpointRecord, SentEntry } from './breakpoint-table.js';
 import { normalisePath } from './manifest-registry.js';
 import { hexAddress, MemoryReader } from './memory-reader.js';
 import { readPerformDepth, readPerformThrough, readReturnAddress } from './perform-frames.js';
@@ -36,6 +38,11 @@ import { resolveProcedureName } from './procedure-names.js';
 import { readRuntimeMessage } from './runtime-message.js';
 import { errorMessage, errorResponse, okResponse } from './protocol.js';
 import { engineFrameId, type CachedFrame, type SessionState } from './session-state.js';
+
+/** A condition quoted in a refusal, bounded: the refusal becomes a stored breakpoint message (issue #1487). */
+function quotedCondition(condition: string): string {
+  return condition.length > 120 ? clipUtf16(condition, 120) + '…' : condition;
+}
 
 export const COBOL_RUNTIME_ERROR_FILTER = 'cobol_runtime_error';
 export const RUNTIME_ERROR_FUNCTION = 'cob_runtime_error';
@@ -100,12 +107,35 @@ interface PerformPlan {
   performLine?: { path: string; line: number };
 }
 
+/**
+ * An engine command the step loop sent: the function it was sent from (the top frame's name),
+ * the names of the frames below it then (up to three, its identity besides the name), and
+ * whether it was a recovery stepOut (unwinding towards an owed command) rather than the step's own.
+ */
+interface IssuedStep {
+  command: string;
+  frame?: string;
+  below?: string[];
+  recovery?: boolean;
+}
+
+/** What a stop met by a step that a consumed hit cut short asks for. */
+type StepRecovery =
+  | { kind: 'judge' }
+  | { kind: 'send'; command: 'continue' | 'stepOut'; recovery: boolean }
+  | { kind: 'lost'; reason: string };
+
+/** The frame names below index `at`, as `IssuedStep.below` records them. */
+function namesBelow(frames: readonly DebugProtocol.StackFrame[], at = 0): string[] {
+  return frames.slice(at + 1, at + 4).map(frame => frame.name);
+}
+
 interface StepLoop {
   threadId: number;
   /** The client's request: `stepIn` continues with `stepIn` (into a CALLed program), the rest with `next`. */
   command: string;
   /** Where the step started; a landing on the very same statement is not a completed step. */
-  origin?: { path?: string; line: number; name: string };
+  origin?: { path?: string; line: number; name: string; below: string[] };
   queued: StepSignal[];
   waiter?: (signal: StepSignal) => void;
   /** Wakes the loop while it still waits for the initial step's response. */
@@ -401,6 +431,7 @@ export class Router {
     this.state.invalidateProcess(request.command);
     this.state.mode = request.command === 'attach' ? 'attach' : 'launch';
     const args = request.arguments as Record<string, unknown> | undefined;
+    this.state.breakpoints.nativeExpressions = args?.expressions === 'native';
     // CodeLLDB stops the target after an attach only with stopOnEntry (it resumes otherwise),
     // so only then is the session's first stop the handshake's rather than the program's.
     this.state.attachStopExpected = request.command === 'attach' && args?.stopOnEntry !== false;
@@ -511,6 +542,46 @@ export class Router {
     return { entries: answered.slice(0, names.length), hook: { verified: ours?.verified ?? false, message: ours?.message } };
   }
 
+  /** Preserve the withheld marker through the core's launch and attach warnings. */
+  private conditionRefusal(condition: string | undefined, source?: string, line?: number, procedure?: ReturnType<typeof resolveProcedureName>): string | undefined {
+    if (!condition) return undefined;
+    const parsed = parseCobolBreakpointCondition(condition, this.state.breakpoints.nativeExpressions);
+    if (parsed.kind !== 'cobol') return undefined;
+    this.state.ensureManifests();
+    const registry = this.state.registry;
+    const prefix = WITHHELD_BREAKPOINT_PREFIX + 'CodeLLDB): COBOL condition "' + quotedCondition(condition) + '". ';
+    if (!registry.programCount) return prefix + 'missing symbol manifest. Provide sources or manifestDirs, or use /nat.';
+    if (procedure && !procedure.ok) {
+      return prefix + (procedure.reason === 'not-cobol' ? 'C symbols require /nat or /py' : procedure.message);
+    }
+    const candidates = procedure?.ok ? [procedure.entry] : registry.programsBySource(source);
+    if (!candidates.length) return prefix + 'no symbol manifest for ' + source + '. Provide sources or manifestDirs.';
+    const owners = candidates.length === 1 ? candidates : candidates.filter(entry => {
+      const id = registry.sourceIdByPath(entry, source!);
+      return id !== undefined && (entry.program.procedure.statements.some(s => s.sourceFileId === id && s.line === line)
+        || registry.procedureAt(entry, id, line!).paragraph !== undefined);
+    });
+    if (owners.length !== 1) return prefix + 'cannot identify a unique program for this line';
+    try {
+      validateOperands(registry, owners[0], parsed.groups);
+    } catch (error) {
+      return prefix + errorMessage(error);
+    }
+    return undefined;
+  }
+
+  private validConditions(request: DebugProtocol.Request, entries: { condition?: string }[], hasPath = true): boolean {
+    for (const { condition } of entries) {
+      if (condition === undefined) continue;
+      const parsed = parseCobolBreakpointCondition(condition, this.state.breakpoints.nativeExpressions);
+      if (parsed.kind === 'invalid' || (!hasPath && parsed.kind === 'cobol')) {
+        this.client.send(errorResponse(request, parsed.kind === 'invalid' ? parsed.reason : 'COBOL condition requires a source path: ' + quotedCondition(condition)));
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Function breakpoints, COBOL-shaped: a paragraph, section or PROGRAM-ID name becomes a
    * source breakpoint on its first statement, sent in the union with the client's own line
@@ -521,6 +592,7 @@ export class Router {
   private onSetFunctionBreakpoints(request: DebugProtocol.Request): void {
     const args = this.argsOf<DebugProtocol.SetFunctionBreakpointsArguments>(request);
     const user = args.breakpoints ?? [];
+    if (!this.validConditions(request, user)) return;
     this.serve(request, async () => {
       this.state.ensureManifests();
       const table = this.state.breakpoints;
@@ -533,7 +605,10 @@ export class Router {
       const engineNames: DebugProtocol.FunctionBreakpoint[] = [];
       for (const bp of user) {
         const resolved = resolveProcedureName(this.state.registry, bp.name);
-        if (resolved.ok) {
+        const refusal = this.conditionRefusal(bp.condition, undefined, undefined, resolved);
+        if (refusal) {
+          layout.push({ kind: 'failed', message: refusal });
+        } else if (resolved.ok) {
           const record = table.addFunctionBreakpoint(bp.name, resolved.path, resolved.line, resolved.description, bp.condition);
           affected.add(normalisePath(resolved.path));
           layout.push({ kind: 'cobol', record });
@@ -565,10 +640,15 @@ export class Router {
             const { record } = slot;
             const bound = `${path.basename(record.path)}:${record.line}`;
             const note = record.note ? `; ${record.note}` : '';
+            // Preserve the engine's zero count for the policy, including whether
+            // CodeLLDB had located the paragraph before address resolution.
+            const zero = record.locationFound !== undefined;
+            const message = record.verified ? `${record.description} -> ${bound}${note}` : `${record.description} -> ${bound}: ${record.message ?? 'not bound by the engine'}${note}`;
             return {
               id: record.id,
               verified: record.verified ?? false,
-              message: record.verified ? `${record.description} -> ${bound}${note}` : `${record.description} -> ${bound}: ${record.message ?? 'not bound by the engine'}${note}`,
+              ...(zero ? { locationFound: record.locationFound } : {}),
+              message: zero ? record.message + note : message,
               line: record.line,
               source: { name: path.basename(record.path), path: record.path }
             };
@@ -589,11 +669,14 @@ export class Router {
    */
   private onSetBreakpoints(request: DebugProtocol.Request): void {
     const args = this.argsOf<DebugProtocol.SetBreakpointsArguments>(request);
+    if (!this.validConditions(request, args.breakpoints ?? [], !!args.source?.path)) return;
     if (!args.source?.path) {
       this.forward(request);
       return;
     }
-    const send = this.state.breakpoints.setUserBreakpoints(args.source, args.breakpoints ?? []);
+    const requested = args.breakpoints ?? [];
+    const refusals = requested.map(bp => this.conditionRefusal(bp.condition, args.source.path, bp.line));
+    const send = this.state.breakpoints.setUserBreakpoints(args.source, requested.filter((_, i) => !refusals[i]));
     // Under the file's one spelling (the engine keys its table on the raw path string).
     this.forward(
       { ...request, arguments: { ...args, source: send.args.source, breakpoints: send.args.breakpoints } },
@@ -601,7 +684,9 @@ export class Router {
         transform: (response) => {
           const body = response.body as DebugProtocol.SetBreakpointsResponse['body'] | undefined;
           if (response.success && body && Array.isArray(body.breakpoints)) {
-            body.breakpoints = this.state.breakpoints.recordResponse(send.key, body.breakpoints);
+            const accepted = this.recordLineAnswers(send.key, body.breakpoints);
+            let index = 0;
+            body.breakpoints = refusals.map(message => message ? { verified: false, message } : accepted[index++]);
           } else if (!response.success) {
             this.state.breakpoints.recordRefusal(send.key, response.message);
           }
@@ -611,6 +696,12 @@ export class Router {
     );
   }
 
+  // Normalize before the table appends condition notes or replaces the
+  // engine message with a paragraph description (#1514).
+  private recordLineAnswers(key: string, answers: DebugProtocol.Breakpoint[]): DebugProtocol.Breakpoint[] {
+    return this.state.breakpoints.recordResponse(key, answers.map(normalizeLldbBreakpoint));
+  }
+
   /** Re-send one file's union after the shim's own lines there changed. */
   private async resendFile(key: string): Promise<void> {
     const send = this.state.breakpoints.engineSendFor(key);
@@ -618,7 +709,7 @@ export class Router {
       const response = await this.engine.request('setBreakpoints', send.args);
       const body = response.body as DebugProtocol.SetBreakpointsResponse['body'] | undefined;
       if (response.success && body && Array.isArray(body.breakpoints)) {
-        this.state.breakpoints.recordResponse(key, body.breakpoints);
+        this.recordLineAnswers(key, body.breakpoints);
       } else {
         this.state.breakpoints.recordRefusal(key, response.message ?? 'setBreakpoints refused');
         this.logger.warn(`setBreakpoints for ${send.args.source.path ?? key} refused: ${response.message ?? 'no message'}`);
@@ -939,10 +1030,11 @@ export class Router {
   }
 
   private async startStepLoop(loop: StepLoop, request: DebugProtocol.Request): Promise<void> {
-    const origin = (await this.fetchStack(loop.threadId, 1))?.[0];
+    const originStack = await this.fetchStack(loop.threadId, 4);
+    const origin = originStack?.[0];
     if (this.inactive) { this.stepLoop = undefined; return; }
     if (origin) {
-      loop.origin = { path: origin.source?.path, line: origin.line, name: origin.name };
+      loop.origin = { path: origin.source?.path, line: origin.line, name: origin.name, below: namesBelow(originStack!) };
       try {
         loop.plan = await this.planPerformStep(loop, origin.id);
       } catch (error) {
@@ -1135,6 +1227,32 @@ export class Router {
 
   private swallowContinued = 0;
 
+  /** Resolve conditional targets once per stop, before either resume or step handling. */
+  private async filterConditions(body: StoppedBody, active: Map<number, SentEntry>): Promise<boolean> {
+    const hits = body.hitBreakpointIds ?? [];
+    const table = this.state.breakpoints;
+    if (!hits.some(id => table.rolesOf(id)?.targets)) return true;
+    try {
+      const top = body.threadId === undefined ? undefined : (await this.fetchStack(body.threadId, 1))?.[0];
+      const anchor = top && await this.anchorFrame(top.id);
+      if (!anchor) throw new Error('no COBOL frame available');
+      const evaluate = conditionEvaluator(this.evaluator, anchor.frame);
+      for (const id of hits) {
+        const entry = table.rolesOf(id);
+        if (entry?.targets) active.set(id, await matchingRoles(entry, evaluate));
+      }
+      body.hitBreakpointIds = hits.filter(id => {
+        const roles = active.get(id);
+        return !roles || roles.user || roles.fnIds.length > 0;
+      });
+      return true;
+    } catch (error) {
+      active.clear();
+      body.description = 'COBOL breakpoint condition failed: ' + errorMessage(error);
+      return false;
+    }
+  }
+
   /**
    * Logpoints (M3): a stop on lines the client asked only to log at emits the interpolated
    * messages as `output` events and resumes the program; the client never sees the stop.
@@ -1142,52 +1260,56 @@ export class Router {
    * client `pause` is the pause's, not a logpoint's: shown as a pause, never resumed.
    * Returns true when the stop was consumed.
    */
-  private async logAndResume(body: StoppedBody, context: StopContext): Promise<boolean> {
-    const hits = body.hitBreakpointIds ?? [];
-    if (hits.length === 0 || body.threadId === undefined || this.state.breakpoints.logMessagesOf(hits).length === 0) {
-      return false;
-    }
+  private async logAndResume(body: StoppedBody, context: StopContext, active: Map<number, SentEntry>): Promise<boolean> {
+    const table = this.state.breakpoints;
+    const original = body.hitBreakpointIds ?? [];
+    const conditional = original.some(id => table.rolesOf(id)?.targets);
+    if (!conditional && !table.logMessagesOf(original).length) return false;
     if (context.pausePending) {
       // The engine re-reports the current stop for a pause on a stopped process (measured
       // in the review of #764): the line was logged when it was first reached.
       body.reason = 'pause';
       delete body.hitBreakpointIds;
-      body.description = 'Paused (on a logpoint line)';
+      body.description = conditional ? 'Paused' : 'Paused (on a logpoint line)';
       return false;
     }
     const generation = this.state.generation;
-    await this.emitLogpoints(body.threadId, hits);
-    if (!this.state.breakpoints.isLogpointOnlyHit(hits)) {
+    if (conditional && !(await this.filterConditions(body, active))) return false;
+    const hits = body.hitBreakpointIds ?? [];
+    if (body.threadId === undefined) return false;
+    await this.emitLogpoints(body.threadId, hits, active);
+    if (body.reason !== 'breakpoint' || (hits.length && !table.isLogpointOnlyHit(hits, active))) {
       return false;
     }
     if (this.inactive || this.state.generation !== generation || this.state.pausePending) {
       // A newer stop or a pause arrived while the message was evaluated: that one owns the
       // process (the pause is answered by the engine's re-reported stop). This stop is history.
-      this.logger.info('logpoint stop superseded while its message was evaluated; not resumed');
+      this.logger.info('breakpoint stop superseded during evaluation; not resumed');
       return true;
     }
     let response: DebugProtocol.Response;
+    const resumeFailed = (reason: string): false => {
+      // A continued event may have already consumed this credit.
+      this.swallowContinued = Math.max(0, this.swallowContinued - 1);
+      if (conditional) {
+        body.description = 'Could not resume after checking breakpoint conditions: ' + reason;
+        if (!hits.length) delete body.hitBreakpointIds;
+      }
+      this.logger.warn('Automatic resume failed: ' + reason);
+      return false;
+    };
     try {
       this.swallowContinued += 1;
       response = await this.engine.request('continue', { threadId: body.threadId });
     } catch (error) {
-      // The engine may have continued (and emitted `continued`, consuming the credit) before
-      // the answer was lost: never below zero.
-      this.swallowContinued = Math.max(0, this.swallowContinued - 1);
-      this.logger.warn('resume after a logpoint failed; the stop is shown', error);
-      return false;
+      return resumeFailed(errorMessage(error));
     }
-    if (!response.success) {
-      this.swallowContinued = Math.max(0, this.swallowContinued - 1);
-      this.logger.warn(`resume after a logpoint refused (${response.message ?? 'no message'}); the stop is shown`);
-      return false;
-    }
-    return true;
+    return response.success || resumeFailed(response.message ?? 'continue refused');
   }
 
   /** Emit every logpoint message the hit ids carry, `{…}` interpolated in the COBOL frame of the stop. */
-  private async emitLogpoints(threadId: number, hits: readonly number[]): Promise<void> {
-    const messages = this.state.breakpoints.logMessagesOf(hits);
+  private async emitLogpoints(threadId: number, hits: readonly number[], active: Map<number, SentEntry>): Promise<void> {
+    const messages = this.state.breakpoints.logMessagesOf(hits, active);
     if (messages.length === 0) {
       return;
     }
@@ -1244,13 +1366,13 @@ export class Router {
    * A stop as the client sees it: hit ids it knows, plus the function breakpoints on those
    * lines, never the shim's own return stops (a stop that was only one of those is a step's).
    */
-  private presentHits(body: StoppedBody): void {
+  private presentHits(body: StoppedBody, active?: Map<number, SentEntry>): void {
     if (body.hitBreakpointIds && body.hitBreakpointIds.length > 0) {
       const foreign = body.hitBreakpointIds.filter((id) => !this.instructionBreakpointIds.has(id));
       if (foreign.length === 0 && body.reason === 'breakpoint') {
         body.reason = 'step';
       }
-      const translated = this.state.breakpoints.translateHitIds(foreign);
+      const translated = this.state.breakpoints.translateHitIds(foreign, active);
       if (translated.length > 0) {
         body.hitBreakpointIds = translated;
       } else {
@@ -1335,19 +1457,109 @@ export class Router {
   }
 
   /**
+   * A consumed hit (a logpoint, a false condition) is a breakpoint LLDB stopped at, and LLDB
+   * drops the thread plan of the command it interrupted. The step goes on as that command:
+   * - a `continue` (a performed range run to its armed return) is sent again;
+   * - a `next` or `stepOut` the hit cut short is owed: while its frame is below the top (a
+   *   CALLed program, its C entry wrapper), recovery `stepOut`s climb back to it; once it is
+   *   on top again, an owed `stepOut` is sent again and an owed `next` lets the walk judge the
+   *   landing as usual. A consumed hit met by a recovery `stepOut` (one at the return site)
+   *   leaves the owed command owed: it is resolved the same way, never dropped;
+   * - a `stepIn` enters frames by design, and is judged as usual.
+   * The owed command's frame is found by function name and the names of the three frames
+   * below it when it was sent: CodeLLDB reports no `totalFrames`, and a caller suspended in a
+   * CALL shows its generated-C line, not the COBOL statement (measured on 1.12.3), so neither
+   * depth counts nor source positions identify it. When that does not identify one frame (the
+   * name more than once in the stack: a RECURSIVE program, one PROGRAM-ID in two modules, a
+   * repeated runtime symbol; a frame of that name over different callers; no such frame in a
+   * truncated stack, or a possible alias hiding the original below the read limit), the
+   * step is not resumed: `lost`, and the stop is shown.
+   */
+  private recoverStep(consumed: boolean, issued: IssuedStep, owed: IssuedStep[], frames: readonly DebugProtocol.StackFrame[]): StepRecovery {
+    if (consumed) {
+      if (issued.command === 'continue') {
+        return { kind: 'send', command: 'continue', recovery: false };
+      }
+      if (!issued.recovery && (issued.command === 'next' || issued.command === 'stepOut')) {
+        owed.push(issued);
+      }
+    }
+    while (owed.length > 0) {
+      const target = owed[owed.length - 1];
+      const at = this.locateStepFrame(frames, target);
+      if (typeof at === 'string') {
+        if (at === 'gone') {
+          // Returned past its frame: an owed stepOut has left it, an owed next is judged.
+          owed.pop();
+          continue;
+        }
+        owed.length = 0;
+        return { kind: 'lost', reason: at };
+      }
+      if (at > 0) {
+        return { kind: 'send', command: 'stepOut', recovery: true };
+      }
+      owed.pop();
+      if (target.command === 'stepOut') {
+        return { kind: 'send', command: 'stepOut', recovery: false };
+      }
+      return { kind: 'judge' };
+    }
+    return { kind: 'judge' };
+  }
+
+  /** Where the frame an owed command was sent from is now: its index, `gone`, or why it cannot be told. */
+  private locateStepFrame(frames: readonly DebugProtocol.StackFrame[], target: IssuedStep): number | 'gone' | string {
+    const name = target.frame;
+    if (name === undefined || frames.length === 0) {
+      return 'the frame the step was sent from is unknown';
+    }
+    const named = frames.flatMap((frame, i) => (frame.name === name ? [i] : []));
+    const truncated = frames.length >= WALK_UP_STACK_LEVELS;
+    if (named.length > 1) {
+      return `the frame it was sent from (${name}) occurs ${named.length} times in the stack`;
+    }
+    if (named.length === 0) {
+      return truncated ? `the frame it was sent from (${name}) is not within the first ${WALK_UP_STACK_LEVELS} frames` : 'gone';
+    }
+    // Even a unique visible match with all three callers can be an alias:
+    // CodeLLDB gives no totalFrames to rule out another activation below the read.
+    if (truncated) {
+      return `the first ${WALK_UP_STACK_LEVELS} frames cannot establish a unique activation of ${name}`;
+    }
+    const at = named[0];
+    const recorded = target.below ?? [];
+    const now = namesBelow(frames, at);
+    if (now.length !== recorded.length || recorded.some((n, k) => n !== now[k])) {
+      return `the only frame named ${name} has different callers from the one the step was sent from`;
+    }
+    return at;
+  }
+
+  /**
    * The judging loop. Two counters bound it: `walk`, engine stops since the last COBOL
    * landing (a runaway generated-C walk), reset at every landing; and the plan's `cycles`,
    * performed-range returns waited for (one per loop iteration). A logpoint service counts
    * towards neither.
    */
   private async runStepLoop(loop: StepLoop, responded: Promise<DebugProtocol.Response>): Promise<void> {
+    // The engine command in flight and the frame it was issued from: first the client's own
+    // (or the stepOut plan's), then each one the loop sends.
+    let issued: IssuedStep = {
+      command: loop.plan?.kind === 'out' ? (loop.plan.escapeWatch ? 'next' : 'continue') : loop.command,
+      frame: loop.origin?.name,
+      below: loop.origin?.below
+    };
+    const owed: IssuedStep[] = [];
+    let recoverySend = false;
+    const active = new Map<number, SentEntry>();
     const surface = async (event: DebugProtocol.Event, slot: OutputSlot, body: StoppedBody): Promise<void> => {
       if (this.inactive) { slot.resolve(null); return; }
       if (loop.plan && !loop.plan.finished) {
         loop.plan.finished = true;
         await this.disarmReturnStop();
       }
-      this.presentHits(body);
+      this.presentHits(body, active);
       slot.resolve(event);
     };
     try {
@@ -1366,13 +1578,33 @@ export class Router {
         }
         const { event, slot, pausePending } = signal;
         const body = event.body as StoppedBody;
+        active.clear();
+        const before = body.hitBreakpointIds ?? [];
+        if (pausePending && before.some(id => this.state.breakpoints.rolesOf(id)?.targets)) {
+          body.reason = 'pause';
+          delete body.hitBreakpointIds;
+          await surface(event, slot, body);
+          return;
+        }
+        if (!pausePending && !(await this.filterConditions(body, active))) {
+          await surface(event, slot, body);
+          return;
+        }
+        if (active.size && this.state.pausePending) {
+          slot.resolve(null);
+          continue;
+        }
         const hits = body.hitBreakpointIds ?? [];
+        if (before.length && !hits.length && body.reason === 'breakpoint') {
+          body.reason = 'step';
+          delete body.hitBreakpointIds;
+        }
         const plan = loop.plan;
         const onThread = body.threadId === undefined || body.threadId === loop.threadId;
         const returnHit =
           plan !== undefined && onThread && hits.length > 0 && hits.every((id) => this.instructionBreakpointIds.has(id));
-        const logged = !returnHit && onThread && hits.length > 0 && this.state.breakpoints.logMessagesOf(hits).length > 0;
-        const logpointOnly = logged && this.state.breakpoints.isLogpointOnlyHit(hits);
+        const logged = !returnHit && onThread && hits.length > 0 && this.state.breakpoints.logMessagesOf(hits, active).length > 0;
+        const logpointOnly = logged && this.state.breakpoints.isLogpointOnlyHit(hits, active);
         if (logged) {
           // A logpoint on a stop of the walk: logged, then judged like any step stop when
           // nothing on the line pauses (the engine reports a step that ends on a breakpoint
@@ -1384,7 +1616,7 @@ export class Router {
             await surface(event, slot, body);
             return;
           }
-          await this.emitLogpoints(loop.threadId, hits);
+          await this.emitLogpoints(loop.threadId, hits, active);
           if (this.state.pausePending) {
             // The pause that arrived meanwhile is answered by the engine's re-reported stop.
             slot.resolve(null);
@@ -1398,11 +1630,31 @@ export class Router {
             return;
           }
         }
-        const raw = await this.fetchStack(loop.threadId, 4);
+        // A hit the shim consumed (a logpoint, a false condition) cut the engine command short
+        // where the hit was: the step goes on as the command it was (see `recoverStep`).
+        const consumed = before.length > 0 && (!hits.length || logpointOnly);
+        const raw = await this.fetchStack(loop.threadId, consumed || owed.length > 0 ? WALK_UP_STACK_LEVELS : 4);
         if (this.inactive) { slot.resolve(null); return; }
         const top = raw?.[0];
-        let continuation: 'next' | 'stepIn' | 'continue' = loop.command === 'stepIn' ? 'stepIn' : 'next';
-        if (returnHit && plan) {
+        const recovery = consumed || owed.length > 0 ? this.recoverStep(consumed, issued, owed, raw ?? []) : { kind: 'judge' as const };
+        let continuation: 'next' | 'stepIn' | 'stepOut' | 'continue' = loop.command === 'stepIn' ? 'stepIn' : 'next';
+        recoverySend = false;
+        if (recovery.kind === 'lost' || (recovery.kind === 'send' && ++walk >= MAX_STEP_ITERATIONS)) {
+          // Not resumed: the stop where the step was cut is shown, and says so (never a landing).
+          const where = top ? `${top.source?.path ? path.basename(top.source.path) : top.name}:${top.line}` : 'an unknown location';
+          const why = recovery.kind === 'lost' ? recovery.reason : `the recovery reached the ${MAX_STEP_ITERATIONS}-stop bound`;
+          body.reason = 'breakpoint';
+          delete body.hitBreakpointIds;
+          body.description = `Step interrupted by a logpoint or a false breakpoint condition; it could not be resumed (${why}). Stopped at ${where}.`;
+          await surface(event, slot, body);
+          return;
+        }
+        if (recovery.kind === 'send') {
+          continuation = recovery.command;
+          recoverySend = recovery.recovery;
+          body.reason = 'step';
+          delete body.hitBreakpointIds;
+        } else if (returnHit && plan) {
           // The performed range returned: walk on from here (generated C after the goto).
           plan.returning = true;
           plan.cycles += 1;
@@ -1483,6 +1735,7 @@ export class Router {
         // skips libcob (no debug info) by itself. `stepOut` continues with `next`.
         let next: DebugProtocol.Response;
         if (this.inactive) { slot.resolve(null); return; }
+        issued = { command: continuation, frame: top?.name, below: raw ? namesBelow(raw) : undefined, recovery: recoverySend };
         try {
           next = await this.engine.request(continuation, { threadId: loop.threadId });
         } catch (error) {
@@ -1585,12 +1838,13 @@ export class Router {
       this.deliverStepSignal({ kind: 'stopped', event, slot, pausePending: context.pausePending });
       return;
     }
-    if (await this.logAndResume(body, context)) {
+    const active = new Map<number, SentEntry>();
+    if (await this.logAndResume(body, context, active)) {
       slot.resolve(null);
       return;
     }
     const entryHit = this.entryStop?.engineId !== undefined && (body.hitBreakpointIds ?? []).includes(this.entryStop.engineId);
-    this.presentHits(body);
+    this.presentHits(body, active);
     await this.finishEntryStop(body, entryHit);
     try {
       await this.retargetToCobolThread(body, context);

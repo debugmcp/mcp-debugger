@@ -64,11 +64,10 @@ export interface DapCommandPayload extends QueuedDapCommand {
   sessionId: string;
   /** Snapshot of the origin at dispatch, before any intervening stopped event. */
   originAllStopped?: boolean;
-  /**
-   * Per-request timeout override (ms) for the worker request tracker and the
-   * DAP socket. Absent = layer defaults (30s). Issue #142.
-   */
+  /** One budget including IPC, queueing and routing. */
   timeoutMs?: number;
+  /** Monotonic milliseconds on the same host as the worker. */
+  sentAtMs?: number;
 }
 
 export interface TerminatePayload {
@@ -81,6 +80,7 @@ export type ParentCommand = ProxyInitPayload | DapCommandPayload | TerminatePayl
 // ===== Response Types =====
 
 export interface ProxyMessage {
+  ending?: import('./ending-latch.js').DecodeEvidence;
   type: 'status' | 'dapResponse' | 'dapEvent' | 'error';
   sessionId: string;
   [key: string]: unknown;
@@ -271,6 +271,9 @@ export interface IProcessSpawner {
  * DAP client abstraction matching MinimalDapClient interface
  */
 export interface IDapClient {
+  readonly programEnding?: import('./ending-latch.js').EndingLatch;
+  readonly disconnectEnding?: import('./ending-latch.js').EndingLatch;
+  readonly ending?: import('./ending-latch.js').EndingLatch;
   connect(): Promise<void>;
   sendRequest<T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,
@@ -278,6 +281,8 @@ export interface IDapClient {
     timeoutMs?: number,
     /** Immediately before writing, after any routing or stepper preparation. */
     onWrite?: () => void,
+    /** The worker owns expiry when present, including on a routed socket. */
+    expiry?: RequestExpiry,
     /**
      * The engine-wire funnel's guard failed and the request goes out unchecked
      * (issue #1487): called with the "Not checked" note before it is written.
@@ -414,11 +419,15 @@ export interface TrackedRequest {
   timestamp: number;
 }
 
-/**
- * Request tracker interface
- */
+/** The tracker owns the timer. Routed clients observe its expiry. */
+export interface RequestExpiry {
+  readonly signal: AbortSignal;
+  /** Check the same deadline even when I/O runs before an overdue timer. */
+  expired(): boolean;
+}
+
 export interface IRequestTracker {
-  track(requestId: string, command: string, timeoutMs?: number): void;
+  track(requestId: string, command: string, timeoutMs?: number, sentAtMs?: number): RequestExpiry;
   complete(requestId: string): void;
   clear(): void;
   getPending(): Map<string, TrackedRequest>;
@@ -473,7 +482,8 @@ export const PROXY_STEP_WALK_STARTED_EVENT = 'proxyStepWalkStarted';
 // going: it reached its step limit and the step is stepping out (`why: 'limit'`,
 // sent just before the step-out), or js-debug resumed a pause of its own during
 // the walk, after which whether V8 still carries the step is not known
-// (`why: 'resumed'`). Body: `{ threadId, why }`.
+// (`why: 'resumed'`). An acknowledged step superseded by another request
+// uses `why: 'superseded'` before reporting the target state. Body: `{ threadId, why }`.
 export const PROXY_STEP_WALK_ENDED_EVENT = 'proxyStepWalkEnded';
 
 /**

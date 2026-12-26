@@ -7,6 +7,7 @@ import net, { Socket } from 'net';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { movement } from './stop-order.js';
+import { DEFAULT_DAP_REQUEST_TIMEOUT_MS, requestClockMs } from './dap-proxy-request-tracker.js';
 import { DEFAULT_DAP_FAILURE_MESSAGE, DapRequestFailure, DapResponseError, dapResponseErrorText } from './dap-response-error.js';
 import { createLogger } from '../utils/logger.js';
 import fs from 'fs';
@@ -27,10 +28,11 @@ import {
 import { EngineWireFunnel } from './engine-wire-funnel.js';
 import { ChildSessionManager, type ChildSessionOptions } from './child-session-manager.js';
 import { sendSetBreakpointsStamping } from './breakpoint-condition-errors.js';
-import { ERR_DAP_SELF_CONNECT, type IDapClient } from './dap-proxy-interfaces.js';
+import { ERR_DAP_SELF_CONNECT, type IDapClient, type RequestExpiry } from './dap-proxy-interfaces.js';
 export { ERR_DAP_SELF_CONNECT };
 import { markChildMirrorUnanswered, markChildOrigin, markChildSourced } from '../utils/child-origin-events.js';
 import { getErrorMessage } from '../errors/debug-errors.js';
+import { EndingLatch } from './ending-latch.js';
 import { DapFrameDecoder, encodeDapMessage } from './dap-framing.js';
 
 // redirectable: the proxy worker re-points this logger into the per-session
@@ -72,6 +74,7 @@ const CHILD_MIRROR_TIMEOUT_MS = 3000;
 
 export class MinimalDapClient extends EventEmitter implements IDapClient {
   private socket: Socket | null = null;
+  readonly ending = new EndingLatch();
   private decoder = new DapFrameDecoder({
     onError: (error, context) => {
       if (context === 'header' || context === 'overflow') {
@@ -95,7 +98,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
   private pendingRequests = new Map<number, {
     resolve: (response: DebugProtocol.Response) => void;
     reject: (error: Error) => void;
-    timer: NodeJS.Timeout;
+    dispose: () => void;
+    expired: () => boolean;
   }>();
   private nextSeq = 1;
   private isDisconnectingOrDisconnected = false;
@@ -108,6 +112,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
   private traceTruncated = false;
   private adoptedTargets = new Set<string>();
   private childSessions = new Map<string, MinimalDapClient>();
+  get programEnding() { return this.activeChild?.ending ?? this.ending; }
+  disconnectEnding?: EndingLatch;
   private activeChild: MinimalDapClient | null = null;
 
   // The adapter does not echo our start intent in reverse requests (#124).
@@ -145,6 +151,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         ((opts: ChildSessionOptions) => new ChildSessionManager(opts));
 
       this.childSessionManager = createChildSessionManager({
+        onTerminalDecode: evt => this.ending.event(evt.event, evt.body, false),
         policy: this.policy,
         host,
         port,
@@ -267,10 +274,12 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     // onto the log line's own message string.
     if (message.type === 'response') {
       const resp = message as DebugProtocol.Response;
+      const errorMessage = resp.success ? undefined : dapResponseErrorText(resp);
+      const pending = this.pendingRequests.get(resp.request_seq);
+      if (pending && !pending.expired()) this.ending.response(resp, errorMessage);
       debugInfo.success = resp.success;
       debugInfo.request_seq = resp.request_seq;
       if (resp.success === false) {
-        const errorMessage = dapResponseErrorText(resp);
         if (errorMessage) {
           debugInfo.errorMessage = errorMessage;
         }
@@ -279,7 +288,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
     // Add event if it's an event
     if (message.type === 'event') {
-      debugInfo.event = (message as DebugProtocol.Event).event;
+      const event = message as DebugProtocol.Event;
+      this.ending.event(event.event, event.body);
+      debugInfo.event = event.event;
     }
     
     // Log all incoming DAP messages
@@ -311,7 +322,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       const pending = this.pendingRequests.get(response.request_seq);
       
       if (pending) {
-        this.timers.clearTimeout(pending.timer);
+        pending.dispose();
         this.pendingRequests.delete(response.request_seq);
         
         if (response.success) {
@@ -579,6 +590,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         // Closing a discarded socket must not clean up a subsequent retry.
         if (connectionRejected && this.socket !== socket) return;
         logger.info('[MinimalDapClient] Socket closed');
+        if (connected) this.ending.closing('adapter');
+        if (connected) this.ending.decide({ kind: 'connection-closed', expected: this.isDisconnectingOrDisconnected || !!this.ending.disconnect });
         this.emit('close');
         this.cleanup();
         
@@ -595,6 +608,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
   private reportTransportLoss(): void {
     if (this.transportLost || this.isDisconnectingOrDisconnected) return;
+    this.ending.decide({ kind: 'connection-closed', expected: false });
     this.transportLost = true;
     this.emit('transportLost');
   }
@@ -602,8 +616,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
   public async sendRequest<T extends DebugProtocol.Response>(
     command: string,
     args?: unknown,
-    timeoutMs: number = 30000,
+    timeoutMs: number = DEFAULT_DAP_REQUEST_TIMEOUT_MS,
     onWrite?: () => void,
+    expiry?: RequestExpiry,
     onUnchecked?: (note: string) => void
   ): Promise<T> {
     if (!this.socket || this.socket.destroyed) {
@@ -616,17 +631,28 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     }
 
     return this.wireFunnel.send<T>(command, args, (filteredCommand, filteredArgs) =>
-      this.sendUnfilteredRequest<T>(filteredCommand, filteredArgs, timeoutMs, onWrite)
+      this.sendUnfilteredRequest<T>(filteredCommand, filteredArgs, timeoutMs, onWrite, expiry)
     , { onUnchecked });
+  }
+
+  private armRequestExpiry(expire: () => void, timeoutMs: number, expiry?: AbortSignal): () => void {
+    if (expiry) {
+      expiry.addEventListener('abort', expire, { once: true });
+      return () => expiry.removeEventListener('abort', expire);
+    }
+    const timer = this.timers.setTimeout(expire, timeoutMs);
+    return () => this.timers.clearTimeout(timer);
   }
 
   private async sendUnfilteredRequest<T extends DebugProtocol.Response>(
     command: string,
-    args?: unknown,
-    timeoutMs: number = 30000,
-    onWrite?: () => void
+    args: unknown,
+    timeoutMs: number,
+    onWrite?: () => void,
+    expiry?: RequestExpiry
   ): Promise<T> {
 
+    if (expiry?.expired()) throw expiry.signal.reason;
     // A disconnect that leaves the program running (a detach) releases it
     // with nothing of the proxy's left in it (issue #1212): the adapter's
     // disconnect closes the target's CDP socket, so this comes first.
@@ -796,13 +822,17 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         try {
           // A step of a session that steps through skipped code is the proxy
           // stepper's (issue #1130); any other request may end a step in flight.
+          if (expiry?.expired()) throw expiry.signal.reason;
           const stepped = manager?.stepRequest(command, args, ...(onWrite ? [onWrite] : []));
           if (stepped) {
             logger.info(`[MinimalDapClient] '${command}' served by the proxy stepper`);
             return (await stepped) as T;
           }
           await manager?.beforeChildRequest(command);
+          if (expiry?.expired()) throw expiry.signal.reason;
+          if (command === 'disconnect') this.disconnectEnding = this.activeChild.ending;
           logger.info(`[MinimalDapClient] Dispatching '${command}' to child session`);
+          if (expiry) return await this.activeChild.sendRequest<T>(command, args, timeoutMs, onWrite, expiry);
           return await this.activeChild.sendRequest<T>(command, args, timeoutMs, ...(onWrite ? [onWrite] : []));
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -831,6 +861,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
                 seq: this.nextSeq++,
                 request_seq: -1,
                 command,
+                synthetic: true,
                 success: true
               } as DebugProtocol.Response;
               return syntheticResponse as T;
@@ -882,7 +913,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
           // Store breakpoints in ChildSessionManager for mirroring; the
           // promise carries the child's response (or null) for the
           // child-authoritative merge below (issue #500).
-          childMirror = this.childSessionManager.storeBreakpoints(absolutePath, bps, { forceFreshEcho });
+          childMirror = this.childSessionManager.storeBreakpoints(absolutePath, bps, {
+            forceFreshEcho, ...(expiry && { timeoutMs, expiry })
+          });
         }
       } catch {
         // ignore tracking errors
@@ -925,19 +958,31 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     });
     
     const issueRequest = (): Promise<T> => new Promise<T>((resolve, reject) => {
-      // Set up timeout
-      const timer = this.timers.setTimeout(() => {
-        if (this.pendingRequests.has(requestSeq)) {
-          this.pendingRequests.delete(requestSeq);
+      // Routing and policy hooks can yield after the worker's check.
+      if (command === 'disconnect' && this.ending.guardDetach && this.ending.terminated) {
+        reject(Error('the debug adapter had ended the session'));
+        return;
+      }
+      // The worker budget already includes routing. Standalone requests
+      // (including initialization) own their socket timeout here.
+      if (expiry?.expired()) throw expiry.signal.reason;
+      const expire = () => {
+        if (this.pendingRequests.delete(requestSeq)) {
           reject(new DapRequestFailure('socket', `DAP request '${command}' (seq ${requestSeq}) timed out`));
         }
-      }, timeoutMs);
-
-      // Store pending request
+      };
+      const end = expiry ? undefined : requestClockMs() + timeoutMs;
+      const dispose = this.armRequestExpiry(expire, timeoutMs, expiry?.signal);
       this.pendingRequests.set(requestSeq, {
         resolve: resolve as (value: DebugProtocol.Response) => void,
         reject,
-        timer
+        expired: expiry?.expired ?? (() => {
+          if (requestClockMs() < end!) return false;
+          dispose();
+          expire();
+          return true;
+        }),
+        dispose
       });
 
       // Send the request
@@ -946,7 +991,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
       // Socket was already checked above, but TypeScript needs reassurance
       if (!this.socket) {
-        this.timers.clearTimeout(timer);
+        dispose();
         this.pendingRequests.delete(requestSeq);
         this.reportTransportLoss();
         reject(new Error('Socket unexpectedly null'));
@@ -955,8 +1000,11 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
       onWrite?.();
       const failedWrite = (error: unknown) => {
-        this.timers.clearTimeout(timer);
+        dispose();
         this.pendingRequests.delete(requestSeq);
+        if (command === 'disconnect' && this.ending.disconnect?.seq === requestSeq) {
+          this.ending.disconnect.writeError = String(error).slice(0, 200);
+        }
         const code = (error as NodeJS.ErrnoException)?.code;
         const why = error instanceof Error ? error.message : String(error);
         // Signal transport loss before rejecting the request. Only a local
@@ -971,6 +1019,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       };
       try {
         this.socket.write(message, (err) => { if (err) failedWrite(err); });
+        this.ending.submitted(request);
       } catch (error) {
         failedWrite(error);
       }
@@ -1101,6 +1150,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     }
     
     this.isDisconnectingOrDisconnected = true;
+    this.ending.closing('worker');
     logger.info(`[MinimalDapClient] Shutting down: ${reason}`);
     
     // Shutdown any child sessions
@@ -1141,7 +1191,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
   private cleanup(immediate: boolean = false): void {
     // Clear all pending requests
     this.pendingRequests.forEach((pending) => {
-      this.timers.clearTimeout(pending.timer);
+      pending.dispose();
       pending.reject(new Error('DAP client disconnected'));
     });
     this.pendingRequests.clear();

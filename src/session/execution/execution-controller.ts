@@ -28,7 +28,7 @@
  *    One deliberate asymmetry, and the reason rule 2 exists: pause's ended
  *    handler stands down for the stop path, because its wording ('Session
  *    ended before pause took effect') contradicts a stop that was observed.
- *    executeStep's do not — when no stop was seen, `stepSessionEnded` says the
+ *    executeStep's do not — when no stop was seen, `stepEnding` says the
  *    step did not pause and reports how the program ended (`exitCode` included,
  *    issue #1177); when a stop was seen and the session ended during the stack
  *    read, `endedDuringReadMessage` says so. Both ends obey rule 2; they
@@ -40,6 +40,7 @@
  *    because there is no longer a stack to have read. Rule 1 without rule 2 is
  *    how "Paused" came to be returned alongside `state: 'stopped'`.
  */
+import { stepEnding, stepReadEnded, endingFor } from '../endings/composer.js';
 import { stopOrder } from '../../proxy/stop-order.js';
 import { getErrorMessage } from '../../errors/debug-errors.js';
 import {
@@ -59,6 +60,7 @@ import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   PROXY_STEP_LEFT_STACK_EVENT,
   PROXY_STEP_RECORD_EVENTS,
+  PROXY_STEP_WALK_ENDED_EVENT,
   PROXY_STEP_WALK_STARTED_EVENT
 } from '../../proxy/dap-proxy-interfaces.js';
 import type { InFlightStep, ManagedSession } from '../session-store.js';
@@ -92,7 +94,6 @@ import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
 import {
   buildRunToCompletionSummary,
   buildPendingAttachBreakpointClause,
-  describeProgramEnd,
   exitOutputTail,
   withOutputTailClause
 } from '../breakpoints/launch-warnings.js';
@@ -421,6 +422,7 @@ export class ExecutionController {
       const errorMessage = getErrorMessage(error);
       this.ctx.logger.error(`[SM ${logTag} ${sessionId}] Error during step:`, error);
       if (!(error instanceof DapResponseError) && !isTerminalSessionState(session.state)) {
+        session.ending?.observe({ kind: 'error', message: errorMessage });
         this.ctx.updateState(
           session,
           SessionState.ERROR,
@@ -452,8 +454,7 @@ export class ExecutionController {
 
     // Rule 2's wording for this step flavour: the step landed, but the stack
     // read that would say where outlived the session.
-    const endedDuringReadMessage =
-      `${options.successMessage.replace(/\.$/, '')}; the session ended before the stack could be read`;
+    const endedDuringReadMessage = stepReadEnded(options.successMessage);
 
     // The stop recorded before this step was sent; a different object in
     // onStopped is THIS step's stop, whose reason says whether the step ended
@@ -479,11 +480,6 @@ export class ExecutionController {
     // answer says what the latest one means. Only records that arrive while
     // this step waits.
     let latestRecord: StepperRecord | undefined;
-    const onDapEvent = (event: string, body: unknown): void => {
-      if (PROXY_STEP_RECORD_EVENTS.includes(event)) {
-        latestRecord = { event, body };
-      }
-    };
 
     return new Promise((resolve) => {
       let settled = false;
@@ -515,6 +511,21 @@ export class ExecutionController {
         resolve(result);
       };
 
+      const superseded = () => {
+        if (session.inFlightStep === inFlightRecord) session.inFlightStep = undefined;
+        settle({ success: true, state: session.state, data: {
+          pending: true, message: ErrorMessages.proxyStepSuperseded
+        } });
+      };
+      const onDapEvent = (event: string, body: unknown): void => {
+        if (event === PROXY_STEP_WALK_ENDED_EVENT && (body as { why?: string })?.why === 'superseded') {
+          // A replacement step can already be listening for its own reply.
+          if (answered) superseded();
+        } else if (PROXY_STEP_RECORD_EVENTS.includes(event)) {
+          latestRecord = { event, body };
+        }
+      };
+
       let directReader: BoundStopReader | undefined;
       const success = (
         message: string,
@@ -533,20 +544,11 @@ export class ExecutionController {
         });
       };
 
-      const endedFields = (): Pick<StepResultData, 'exitCode' | 'outputTail'> => {
-        const outputTail = exitOutputTail(session);
-        return {
-          ...(typeof session.exitCode === 'number' ? { exitCode: session.exitCode } : {}),
-          ...(outputTail ? { outputTail } : {})
-        };
-      };
-
       const settleEnded = (overrideMessage?: string) => {
-        const extra = endedFields();
-        const message = stopSeen
-          ? endedDuringReadMessage
-          : overrideMessage ?? ErrorMessages.stepSessionEnded(session.exitCode);
-        success(withOutputTailClause(message, extra.outputTail), undefined, extra);
+        const { message, ...fields } = stepEnding(session.ending, session.exitCode, session.run?.attachMode,
+          stopSeen ? endedDuringReadMessage : overrideMessage);
+        const outputTail = exitOutputTail(session);
+        success(withOutputTailClause(message, outputTail), undefined, { ...fields, ...(outputTail ? { outputTail } : {}) });
       };
 
       /** Rule 2: has the session reached a terminal state by settle time? */
@@ -595,8 +597,7 @@ export class ExecutionController {
         // settled with its own wording; this covers the endings that did not
         // (handlers torn down by the core, an exit mapped straight to ERROR).
         if (sessionEnded()) {
-          const extra = endedFields();
-          success(withOutputTailClause(endedDuringReadMessage, extra.outputTail), undefined, extra);
+          settleEnded(endedDuringReadMessage);
           return;
         }
         if (!reader?.ready()) return success(reader && !reader.current() ? changedMessage(session.state) : unreadStop);
@@ -753,8 +754,11 @@ export class ExecutionController {
       proxyManager
         .sendDapRequest(options.command, { threadId: options.threadId },
           { stepOwner: options.stepOwner })
-        .then(() => {
+        .then(response => {
           if (session.proxyManager !== proxyManager || isTerminalSessionState(session.state)) return;
+          // The proxy released the target's raw events before this reply.
+          // They describe the session, but cannot certify this step's landing.
+          if (response?.body?.proxyStepSuperseded === true) return superseded();
           if (this.resumedCurrentStop(session, proxyManager)) {
             if (!settled) session.inFlightStep = inFlightRecord;
             markRunning();
@@ -780,7 +784,7 @@ export class ExecutionController {
             const restoreOrigin = canRestore && settled && session.inFlightStep === inFlightRecord &&
               session.lastStop === lastStopBefore;
             if (!restoreOrigin && (unknownState(session) || continuedSeen() || candidate || missing)) {
-              settle({ success: false, error: unknownState(session) ? `${errorMessage}, state unknown` : errorMessage, state: session.state });
+              settle({ success: false, error: unknownState(session) ? ErrorMessages.withUnknownState(errorMessage) : errorMessage, state: session.state });
               return;
             }
           }
@@ -851,6 +855,7 @@ export class ExecutionController {
             error
           );
           if (!isTerminalSessionState(session.state)) {
+            session.ending?.observe({ kind: 'error', message: errorMessage });
             classifyStep(SessionState.ERROR);
           }
           settle({ success: false, error: errorMessage, state: session.state });
@@ -941,7 +946,7 @@ export class ExecutionController {
           );
         }
         if (unknownState(session)) {
-          return { success: false, error: `${getErrorMessage(error)}, state unknown`, state: session.state };
+          return { success: false, error: ErrorMessages.withUnknownState(getErrorMessage(error)), state: session.state };
         }
       }
       const errorMessage = getErrorMessage(error);
@@ -1147,7 +1152,7 @@ export class ExecutionController {
     // The adapter's answer stands — a refusal (CodeLLDB under noDebug), or
     // no debug target yet (js-debug before the child adopts) — with the why
     // beside it when the launch runs with the debugger off (issue #749).
-    if (unknownState(session)) return { success: false, error: `${errorMessage}, state unknown`, state: session.state };
+    if (unknownState(session)) return { success: false, error: ErrorMessages.withUnknownState(errorMessage), state: session.state };
     const answered = withDebuggerOffWhy(session, outcome.error, errorMessage);
     if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
       return { success: false, error: answered.message, state: session.state };
@@ -1378,13 +1383,16 @@ export class ExecutionController {
       };
     }
     if (state === SessionState.ERROR) {
-      const reason = target.lastProxyError ?? target.programEndExplanation?.note;
+      const diagnosis = target.lastProxyError ?? target.programEndExplanation?.note;
+      const ending = target.ending?.first ? endingFor(target.ending, { tool: 'wait', diagnosis }) : undefined;
+      const reason = ending?.message ?? diagnosis;
       const detail = reason ? `: ${reason}` : '';
       const which = target === session ? 'The debug session' : `Child session ${target.id}`;
       return {
         success: true,
         state,
-        data: { sessionId: target.id, message: explained(`${which} ended in an error state${detail}`), ...stopDuringWait, ...tree() }
+        data: { sessionId: target.id, message: explained(`${which} ended in an error state${detail}`),
+          ...(ending?.detail ? { detail: ending.detail } : {}), ...stopDuringWait, ...tree() }
       };
     }
     if (state === SessionState.STOPPED) {
@@ -1396,17 +1404,17 @@ export class ExecutionController {
       // ends inside its hold (issues #701, #1033); it already joins the
       // adapter's reading of the end (issue #877). A program resumed past a
       // stop keeps the plain message: its breakpoints were not all missed.
-      const ranPast = target.lastStop ? undefined : buildRunToCompletionSummary(target);
+      const ending = endingFor(target.ending, { tool: 'wait', borrowed: target.run.attachMode }, target.exitCode);
+      const ranPast = target.lastStop || target.run.attachMode || target.ending?.first && target.ending.first.kind !== 'terminated' && !target.ending.firstExit
+        ? undefined : buildRunToCompletionSummary(target);
       const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
       return {
         success: true,
         state,
         data: {
           sessionId: target.id,
-          message: explained(ranPast
-            ? ranPast.summary
-            : `${withOutputTailClause(`${describeProgramEnd(target.exitCode)}.`, outputTail)}${target.programEndExplanation?.note ? ` ${target.programEndExplanation.note}` : ''}`),
-          ...(typeof target.exitCode === 'number' ? { exitCode: target.exitCode } : {}),
+          ...ending,
+          message: explained(ranPast?.summary ?? withOutputTailClause(ending.message, outputTail)),
           ...(outputTail ? { outputTail } : {}),
           ...(ranPast?.data ?? {}),
           ...(target.programEndExplanation ? { programEnd: target.programEndExplanation } : {}),

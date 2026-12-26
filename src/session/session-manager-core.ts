@@ -2,6 +2,7 @@
  * Core session management functionality including lifecycle, state management,
  * and event handling.
  */
+import { idleLogOutcome, childReleaseNote, adapterExitNote, diagnosticNote, endingFor, type EndingFields } from './endings/composer.js';
 import { bindStop, observeStep } from './inspection/bound-stop-reader.js';
 import { resumeScope, stopOrder } from '../proxy/stop-order.js';
 import { EventEmitter } from 'events';
@@ -25,7 +26,7 @@ import type {
 import { toInitialBreakpoint, uncheckedNoteField } from '@debugmcp/shared';
 import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS, privateStateNotice, privateStatePath } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
-import { StateShadow } from './machine/shadow.js';
+import { StateShadow, shadowMode } from './machine/shadow.js';
 import type { StateWrite, TestSetupWrite } from './machine/transition-table.js';
 import { isRedactionEnabled } from '../utils/redaction-mode.js';
 import { isSnapshotEnabled } from '../utils/snapshot-mode.js';
@@ -33,6 +34,8 @@ import { getVariableAccessMode, type VariableAccessMode } from '../utils/variabl
 import type { FrameSummary } from './inspection/frame-anchor-resolver.js';
 import { ValidationResultCache } from '../utils/language-availability.js';
 import { unexpectedExitReason } from '../proxy/exit-reason.js';
+import { EndingEvidence, classifyEnding } from './endings/evidence.js';
+
 import { SessionStore, ManagedSession, borrowsProgram } from './session-store.js';
 import type { UnhitBreakpointSummary } from './breakpoints/launch-warnings.js';
 import type { ListedSession, ChildReleaseCause, ToolchainValidationState } from './session-store.js';
@@ -77,6 +80,7 @@ import {
   applyBoundLocation,
   applyHitBreakpointIds,
   keepHitProven,
+  normalizeBreakpointAnswer,
   mirrorsBreakpointsToChild,
   recordTreeVerifiedBreakpoint,
   resetBinding,
@@ -128,6 +132,10 @@ export interface DebugResultData extends ProxyFailureDiagnostics {
    * any user-visible stop. `exitCode` only when the debuggee reported one.
    */
   exitCode?: number;
+  processEnded?: true;
+  released?: true;
+  connectionClosedBy?: 'server' | 'adapter';
+  detail?: string;
   unhitBreakpoints?: UnhitBreakpointSummary[];
   /** Last non-empty output lines captured on this session for a non-zero exit (issues #1254, #1136). */
   outputTail?: string[];
@@ -372,10 +380,6 @@ export type DetachResultData = DebugResultData & Pick<TreeAnswerFields, 'childre
   note?: string;
   /** What the run's attach left in its target (issue #1261); the server words it. */
   attachFootprint?: AttachFootprint;
-  /** The adapter acknowledged the detach and reported no exit: the process was left running (issue #1148). */
-  released?: true;
-  /** The adapter reported that the program exited (issue #1148). */
-  processEnded?: true;
 };
 
 /**
@@ -385,6 +389,7 @@ export type DetachResultData = DebugResultData & Pick<TreeAnswerFields, 'childre
  * target and its descendants' were released to run on.
  */
 export interface CloseSessionOutcome {
+  endingAnswer?: EndingFields;
   closed: boolean;
   /** Every id removed, deepest first then the named session. */
   closedSessionIds: string[];
@@ -392,10 +397,10 @@ export interface CloseSessionOutcome {
   releasedSessionIds?: string[];
   /** Descendants closed with the named session, when any. */
   childrenClosed?: number;
-  /** The named session is a launched tree's child whose process this close ended (the policy's `closeChild: 'terminate'`). */
+  /** Reported root exit, or the existing child close policy pending a per-child account. */
   processEnded?: true;
   /**
-   * The named session's target runs on: a borrowed program whose adapter
+   * The named session borrowed a program whose adapter
    * acknowledged the detach (issue #1148), a child of an attached tree
    * (issue #1343), or a child under `closeChild: 'release'`.
    */
@@ -469,6 +474,12 @@ export interface SessionManagerDependencies {
   adapterRegistry: IAdapterRegistry;
 }
 
+declare module './session-store.js' {
+  interface ManagedSession {
+    ending?: EndingEvidence;
+  }
+}
+
 /**
  * Configuration for SessionManager
  */
@@ -506,8 +517,9 @@ export abstract class SessionManagerCore extends EventEmitter {
 
   protected defaultDapLaunchArgs: Partial<CustomLaunchRequestArguments>;
 
-  // WeakMap to store event handlers for cleanup
-  protected sessionEventHandlers = new WeakMap<ManagedSession, Map<string, (...args: unknown[]) => void>>();
+  // A relaunched session may outlive several independently settling views.
+  private readonly endingViews = new WeakSet<IProxyManager>();
+  protected sessionEventHandlers = new WeakMap<IProxyManager, Map<string, (...args: unknown[]) => void>>();
 
   /**
    * Who wants to know when a session's state changes (issue #849): told after
@@ -881,12 +893,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       });
     }
     const others = report.closedSessionIds.length - 1;
-    const did = {
-      ended: 'its program was ended',
-      released: 'its target was released and keeps running',
-      closed: 'it had no running program',
-      unconfirmed: 'the debug adapter did not confirm that it released its target'
-    }[outcomeOf(root.id)];
+    const did = idleLogOutcome(outcomeOf(root.id));
     this.logger.info(
       `Idle debug session ${root.id} closed: ${did}` +
       (others > 0 ? ` (with ${others} child session${others === 1 ? '' : 's'})` : '')
@@ -1282,7 +1289,9 @@ export abstract class SessionManagerCore extends EventEmitter {
     // ending them. How the tree was started is its run record's, which a
     // child shares with its root (issue #1343): a child of an attached tree
     // is a process this server did not start either.
+    const record = session.ending;
     const preserveTargets = !options.terminateDebuggee && borrowsProgram(session);
+    record?.requestStop(preserveTargets ? 'release' : 'terminate');
     const closedSessionIds: string[] = [];
     const releasedSessionIds: string[] = [];
     const finishClose = this.beginSubtreeClose(sessionId);
@@ -1314,6 +1323,10 @@ export abstract class SessionManagerCore extends EventEmitter {
       const released = childEnd === 'release' || alreadyReleased;
       // An explicit terminating detach ends every child before the root's
       // disconnect can tear down their shared adapter/worker connection.
+      if (options.terminateDebuggee && !session.proxyManager && !session.parentSessionId) {
+        session.ending?.recordAct({ kind: 'terminate-disconnect', outcome: 'not-sent', written: false,
+          message: 'no proxy for this run' });
+      }
       if (options.terminateDebuggee && session.proxyManager) {
         try {
           await session.proxyManager.sendDapRequest('disconnect', { terminateDebuggee: true });
@@ -1345,7 +1358,10 @@ export abstract class SessionManagerCore extends EventEmitter {
         (session.state === SessionState.UNKNOWN || session.state === SessionState.RUNNING || session.state === SessionState.PAUSED)
         ? await releaseAttachedTarget(borrowedRoot, this.logger)
         : undefined);
-      const { closed, stopFailed } = await this.closeSingleSessionReporting(sessionId, { releaseChild: childEnd === 'release' });
+      const result = await this.closeSingleSessionReporting(sessionId, { releaseChild: childEnd === 'release' });
+      const { closed } = result;
+      const failedKill = record?.acts.find(a => a.kind === 'kill' && a.outcome !== 'accepted');
+      const stopFailed = result.stopFailed ?? (failedKill ? 'the server could not stop the server helper process' : undefined);
       // A child's fate is its adapter's close semantics only when its stop
       // succeeded (issue #1325): a stop that failed may have forwarded
       // nothing, and the answer carries that failure alone.
@@ -1354,6 +1370,19 @@ export abstract class SessionManagerCore extends EventEmitter {
           ? { released: released === true, processEnded: childEnd === 'terminate' }
           : { released: false, processEnded: false }
         : this.fateOfClose(release, borrowedRoot);
+      const endingAnswer = !session.parentSessionId && record && (record.first || record.acts.length)
+        ? endingFor(record, {
+            tool: options.terminateDebuggee ? 'detach' : 'close', terminate: options.terminateDebuggee,
+            separateTerminate: !options.terminateDebuggee && !preserveTargets &&
+              session.adapterCapabilities?.supportsTerminateRequest === true &&
+              this.sessionStore.selectPolicy(session.language).terminateBeforeDisconnect === true,
+            borrowed: preserveTargets, fallback: fate, stopFailed, diagnosis: session.lastProxyError ?? session.programEndExplanation?.note
+          }) : undefined;
+      if (endingAnswer) {
+        fate.released = !!endingAnswer.released;
+        fate.processEnded = !!endingAnswer.processEnded;
+        if (fate.released || fate.processEnded) delete fate.unconfirmed;
+      }
       if (closed) {
         closedSessionIds.push(sessionId);
         if (fate.released) {
@@ -1362,6 +1391,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
       return {
         closed,
+        ...(endingAnswer ? { endingAnswer } : {}),
         closedSessionIds,
         ...(releasedSessionIds.length > 0 ? { releasedSessionIds } : {}),
         ...(childrenClosed > 0 ? { childrenClosed } : {}),
@@ -1395,12 +1425,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       const proxy = descendant.proxyManager;
       if (proxy) {
         try {
-          this.cleanupProxyEventHandlers(descendant, proxy);
-        } catch (cleanupError) {
-          this.logger.error(`[SessionManager] Error during listener cleanup for session ${descendant.id}:`, cleanupError);
-        }
-        try {
-          await (isChildProxyView(proxy) ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
+          await this.stopView(descendant, proxy, true);
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : String(error);
           this.logger.warn(`[SessionManager] Releasing child session ${descendant.id} failed (best effort): ${message}`);
@@ -1408,10 +1433,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           descendant.proxyManager = undefined;
         }
       }
-      descendant.programEndExplanation = {
-        note: 'Released: detached with its parent; the process runs on undebugged.',
-        data: { released: true }
-      };
+      descendant.programEndExplanation = childReleaseNote();
       this._updateSessionState(descendant, SessionState.STOPPED, { site: 'releaseDescendants', event: 'release' });
       this.sessionStore.update(descendant.id, { sessionLifecycle: SessionLifecycleState.TERMINATED });
       this.stateShadow.lifecycle(descendant, SessionLifecycleState.TERMINATED, 'releaseDescendants');
@@ -1497,18 +1519,9 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     if (session.proxyManager) {
       session.lastProxyPid = session.proxyManager.getProxyPid?.() ?? session.lastProxyPid;
-      // Always cleanup listeners first
+      const proxy = session.proxyManager;
       try {
-        this.cleanupProxyEventHandlers(session, session.proxyManager);
-      } catch (cleanupError) {
-        this.logger.error(`[SessionManager] Critical error during listener cleanup for session ${sessionId}:`, cleanupError);
-        // Continue with session closure despite cleanup errors
-      }
-
-      // Then stop the proxy
-      try {
-        const proxy = session.proxyManager;
-        await (options.releaseChild && isChildProxyView(proxy) ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
+        await this.stopView(session, proxy, options.releaseChild);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         stopFailed = message;
@@ -1524,9 +1537,10 @@ export abstract class SessionManagerCore extends EventEmitter {
       const deferred = session.deferredWorkerStop;
       session.deferredWorkerStop = undefined;
       try {
-        await deferred.stop();
+        await this.stopView(session, deferred);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
+        stopFailed ??= message;
         this.logger.error(`[SessionManager] Error stopping the deferred worker of session ${sessionId}:`, message);
       }
     }
@@ -1542,15 +1556,15 @@ export abstract class SessionManagerCore extends EventEmitter {
     // The run's logpoint checkers end before the close answers (issue #1334).
     await this.logMessageCheckers.closeSession(sessionId);
 
-    this._updateSessionState(session, SessionState.STOPPED, { site: 'closeSingleSession', event: 'close' });
+    if (session.state === SessionState.ERROR) {
+      this.stateShadow.note(session, { site: 'closeSingleSession', event: 'close' });
+    } else {
+      this._updateSessionState(session, SessionState.STOPPED, { site: 'closeSingleSession', event: 'close' });
+      this.sessionStore.update(sessionId, { sessionLifecycle: SessionLifecycleState.TERMINATED });
+      this.stateShadow.lifecycle(session, SessionLifecycleState.TERMINATED, 'closeSingleSession');
+    }
 
-    // Also update session lifecycle to TERMINATED
-    this.sessionStore.update(sessionId, {
-      sessionLifecycle: SessionLifecycleState.TERMINATED
-    });
-    this.stateShadow.lifecycle(session, SessionLifecycleState.TERMINATED, 'closeSingleSession');
-
-    this.logger.info(`Session ${sessionId} marked as STOPPED/TERMINATED.`);
+    this.logger.info(`Removing session ${sessionId} in state ${session.state}.`);
     this.sessionStore.remove(sessionId);
     this.lastActivityAt.delete(sessionId);
     this.idleHolds.delete(sessionId);
@@ -1627,6 +1641,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     // Children belong to a run (issue #1081): a relaunch, or the teardown of
     // a launch that failed, closes the previous run's children first.
     const preserveTargets = !session.parentSessionId && borrowsProgram(session);
+    session.ending?.requestStop(preserveTargets ? 'release' : 'terminate');
     let childrenClosed = 0;
     for (const descendant of this.descendantsDeepestFirst(session.id)) {
       const releaseChild = this.shouldReleaseDescendant(descendant, preserveTargets);
@@ -1638,15 +1653,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     if (proxyManager) {
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       try {
-        this.cleanupProxyEventHandlers(session, proxyManager);
-      } catch (cleanupError) {
-        this.logger.error(
-          `[SessionManager] Error during listener cleanup for session ${session.id}:`,
-          cleanupError
-        );
-      }
-      try {
-        await proxyManager.stop();
+        await this.stopView(session, proxyManager);
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.error(`[SessionManager] Error stopping proxy for session ${session.id}:`, message);
@@ -1775,7 +1782,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         return;
       }
     }
-    session.pendingProxyStop = proxyManager.stop().catch((err) => {
+    session.pendingProxyStop = this.stopView(session, proxyManager, false, true).catch((err) => {
       this.logger.warn(
         `[SessionManager] Error stopping proxy after '${after}' for session ${session.id}: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -1797,7 +1804,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
     root.deferredWorkerStop = undefined;
     this.logger.info(`[SessionManager] Last child session of ${root.id} ended; reaping its worker`);
-    root.pendingProxyStop = deferred.stop().catch((err) => {
+    root.pendingProxyStop = this.stopView(root, deferred, false, true).catch((err) => {
       this.logger.warn(
         `[SessionManager] Error stopping the deferred worker of session ${root.id}: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -2170,6 +2177,27 @@ export abstract class SessionManagerCore extends EventEmitter {
   ): void {
     const sessionId = session.id;
     const generation = beginProxyGeneration(session);
+    // Children share the run object, but each connection has its own ending.
+    const ending = new EndingEvidence();
+    session.ending = ending;
+    proxyManager.endingRecord = ending;
+    const context = { borrowed: borrowsProgram(session) };
+    proxyManager.receiveEnding = ({ first, start, exit }, interrupted) => {
+      if (!ending.first) ending.observe(first, { ...context, start, interrupted });
+      if (exit && !ending.firstExit) ending.observe(exit);
+    };
+    const endingFacts = () => ({ first: ending.first, start: ending.context.start, interrupted: ending.context.interrupted });
+    const endingState = (result = classifyEnding(ending)) => {
+      if (result.phase === 'ended') {
+        if (result.exitCode !== undefined) session.exitCode = result.exitCode;
+        return SessionState.STOPPED;
+      }
+      if (result.phase === 'failed') return SessionState.ERROR;
+      const message = `[SessionManager ${sessionId}] Terminal event classified as nonterminal phase ${result.phase}`;
+      if (shadowMode() === 'strict') throw new Error(message);
+      this.logger.error(message);
+      return SessionState.ERROR;
+    };
     const handlers = new Map<string, (...args: any[]) => void>(); // eslint-disable-line @typescript-eslint/no-explicit-any -- Event handlers require flexible argument signatures to support various event types
 
     // Reset first-stop tracking for this launch — a session may be re-launched.
@@ -2694,10 +2722,10 @@ export abstract class SessionManagerCore extends EventEmitter {
       // Strip the child-origin marker before anything else so it never leaks
       // past this handler (issues #500/#495).
       const fromChild = consumeChildOrigin(body);
-      const eventBp = body?.breakpoint;
-      if (!eventBp) {
+      if (!body?.breakpoint) {
         return;
       }
+      const eventBp = normalizeBreakpointAnswer(body.breakpoint, () => this.sessionStore.selectPolicy(session.language));
       const mirrorsToChild = mirrorsBreakpointsToChild(() => this.clientBehaviorOf(session));
       // Function breakpoints (issue #271 phase 3) match by adapterId ONLY —
       // DAP breakpoint events carry no function name, and letting them join
@@ -2855,8 +2883,13 @@ export abstract class SessionManagerCore extends EventEmitter {
     proxyManager.on('breakpoint', handleBreakpoint);
     handlers.set('breakpoint', handleBreakpoint);
 
-    // Named function for terminated event
+    // Once teardown starts these listeners may enrich only their own run.
+    const current = () => session.proxyGeneration === generation;
     const handleTerminated = () => {
+      if (!current()) return;
+      if (ending.first?.kind !== 'terminated') ending.observe({ kind: 'terminated' }, context);
+      if (this.endingViews.has(proxyManager) || ending.stopRequested) return;
+      const state = endingState();
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleTerminated: session=${sessionId} currentState=${session.state}`);
@@ -2872,10 +2905,13 @@ export abstract class SessionManagerCore extends EventEmitter {
 
       this.noteUnboundFunctionBreakpoints(session, outputBuffer);
       this.recordProgramEndExplanation(session, outputBuffer);
-      this._updateSessionState(session, SessionState.STOPPED, { site: 'handleTerminated', event: 'terminated' });
+      if (isTerminalSessionState(session.state)) {
+        this.stateShadow.note(session, { site: 'handleTerminated', event: 'terminated' });
+      } else {
+        this._updateSessionState(session, state, { site: 'handleTerminated', event: 'terminated', facts: endingFacts() });
+      }
 
-      // Clean up listeners since proxy is gone
-      this.cleanupProxyEventHandlers(session, proxyManager);
+      this.cleanupProxyEventHandlers(session, proxyManager, true);
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       session.proxyManager = undefined;
 
@@ -2891,22 +2927,38 @@ export abstract class SessionManagerCore extends EventEmitter {
     handlers.set('terminated', handleTerminated);
 
     // Named function for exited event
+    let exitHandled = false;
     const handleExited = (exitCode?: number) => {
+      if (!current() || exitHandled) return;
+      exitHandled = true;
+      if (!ending.firstExit) ending.observe({ kind: 'exited', code: exitCode }, context);
+      const result = classifyEnding(ending);
+      // A promoted X during a failed start is a record-only diagnostic.
+      const noteDiagnostic = () => {
+        if (result.diagnosticExit === undefined || result.first?.kind === 'terminated') return;
+        const explanation = session.programEndExplanation ??= { note: '' };
+        explanation.note = [explanation.note, diagnosticNote(result)].filter(Boolean).join(' ');
+      };
+      if (this.endingViews.has(proxyManager)) {
+        if (result.exitCode !== undefined) session.exitCode = result.exitCode;
+        noteDiagnostic();
+        return;
+      }
+      const state = endingState(result);
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleExited: session=${sessionId} currentState=${session.state} exitCode=${exitCode}`);
       this.logger.info(`[ProxyManager ${sessionId}] Exited event (exitCode=${exitCode})`);
-      // Record the debuggee exit code so a crash (non-zero) is
-      // distinguishable from a clean exit after the fact (issue #220)
-      if (typeof exitCode === 'number') {
-        session.exitCode = exitCode;
-      }
       this.noteUnboundFunctionBreakpoints(session, outputBuffer);
       this.recordProgramEndExplanation(session, outputBuffer);
-      this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExited', event: 'exited' });
+      noteDiagnostic();
+      if (isTerminalSessionState(session.state)) {
+        this.stateShadow.note(session, { site: 'handleExited', event: 'exited' });
+      } else {
+        this._updateSessionState(session, state, { site: 'handleExited', event: 'exited', facts: endingFacts() });
+      }
 
-      // Clean up listeners since proxy is gone
-      this.cleanupProxyEventHandlers(session, proxyManager);
+      this.cleanupProxyEventHandlers(session, proxyManager, true);
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       session.proxyManager = undefined;
 
@@ -3039,7 +3091,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     // most once so duplicate names update distinct entries.
     const handleFunctionBreakpointsSynced = (results: FunctionBreakpointSyncResult[]) => {
       const consumed = new Set<string>();
-      for (const result of results) {
+      for (const answer of results) {
+        const result = normalizeBreakpointAnswer(answer, () => this.sessionStore.selectPolicy(session.language));
         const target = Array.from(session.functionBreakpoints.values()).find(
           (bp) => bp.functionName === result.name && !consumed.has(bp.id)
         );
@@ -3100,7 +3153,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       // answers (ChildConnections.sendBreakpoints), the adapter's word for
       // that process, stamped in full below (issue #1211).
       const mirrorsToChild = mirrorsBreakpointsToChild(() => this.clientBehaviorOf(session));
-      for (const result of results) {
+      for (const answer of results) {
+        const result = normalizeBreakpointAnswer(answer, () => this.sessionStore.selectPolicy(session.language));
         if (typeof result.id !== 'string') {
           continue; // legacy payload without an echo key
         }
@@ -3156,6 +3210,10 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Named function for error event
     const handleError = (error: Error) => {
+      if (!current()) return;
+      ending.observe({ kind: 'error', message: error.message }, context);
+      if (this.endingViews.has(proxyManager) || ending.stopRequested) return;
+      const state = endingState();
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] 'error' event handler called for session ${sessionId}`);
@@ -3168,11 +3226,14 @@ export abstract class SessionManagerCore extends EventEmitter {
       session.lastProxyError = stderrLine && !quotesAdapterStderrLine(error.message, stderrLine)
         ? `${error.message}; adapter stderr: "${stderrLine}"`
         : error.message;
-      this._updateSessionState(session, SessionState.ERROR, { site: 'handleError', event: 'error' });
+      if (isTerminalSessionState(session.state)) {
+        this.stateShadow.note(session, { site: 'handleError', event: 'error' });
+      } else {
+        this._updateSessionState(session, state, { site: 'handleError', event: 'error', facts: endingFacts() });
+      }
       this.recordProxyFailure(session, error);
 
-      // Clean up listeners since proxy is in error state
-      this.cleanupProxyEventHandlers(session, proxyManager);
+      this.cleanupProxyEventHandlers(session, proxyManager, true);
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       session.proxyManager = undefined;
 
@@ -3185,6 +3246,11 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Named function for exit event
     const handleExit = (code: number | null, signal?: string, expected?: boolean) => {
+      if (!current()) return;
+      if (this.endingViews.has(proxyManager) || ending.stopRequested) {
+        if (proxyManager.rawExit) ending.observe(proxyManager.rawExit, context);
+        return;
+      }
       clearPauseIntent(session);
       session.inFlightStep = undefined;
       this.logger.debug(`[SessionManager] handleExit: session=${sessionId} currentState=${session.state} code=${code} signal=${signal} expected=${expected}`);
@@ -3192,44 +3258,30 @@ export abstract class SessionManagerCore extends EventEmitter {
       // The adapter's own last word, when the worker sent one (issue #897).
       const stderrLine = lastAdapterStderrLine(proxyManager.getAdapterStderrTail?.());
       session.lastProxyExit = { code, signal, expected, ...(stderrLine ? { stderrLine } : {}) };
+      const raw = proxyManager.rawExit ?? { kind: 'worker-exit', code, signal, expected };
+      ending.observe(raw, { ...context, start: proxyManager.startStatus, interrupted: proxyManager.rawExit?.interrupted });
       const stateBeforeExit = session.state;
       // Publish the cause before state listeners (including wait_for_stop) wake.
-      if (!isTerminalSessionState(stateBeforeExit) &&
-          ((expected === false && code !== 0) || (expected === undefined && (code || signal)))) {
-        session.programEndExplanation = proxyManager.loss ?? { note: unexpectedExitReason(code, signal, expected === undefined) };
-      }
-      const exitFacts = { exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
-      if (!isTerminalSessionState(session.state)) {
-        if (expected === true) {
-          // Orderly debuggee termination (issue #258): the worker saw a
-          // terminated/exited DAP event or was already shutting down. A
-          // non-zero code here is the debuggee's own exit status (rdbg -c
-          // propagates it) — a normal debugging outcome, not an error.
-          if (typeof code === 'number' && session.exitCode === undefined) {
-            session.exitCode = code;
-          }
-          this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExit.expected', event: 'worker-exit', facts: exitFacts });
-        } else if (expected === false) {
-          // The adapter died or dropped the socket with no preceding
-          // terminal DAP event. Only a clean code 0 counts as normal.
-          this._updateSessionState(
-            session,
-            code === 0 ? SessionState.STOPPED : SessionState.ERROR,
-            { site: 'handleExit.unexpected', event: 'worker-exit', facts: exitFacts }
-          );
-        } else {
-          // Legacy path (real proxy-process exit): clean exit is code 0 or
-          // null with no signal; anything else is an infrastructure error.
-          if (code === 0 || (code === null && !signal)) {
-            this._updateSessionState(session, SessionState.STOPPED, { site: 'handleExit.clean', event: 'worker-exit', facts: exitFacts });
-          } else {
-            this._updateSessionState(session, SessionState.ERROR, { site: 'handleExit.crashed', event: 'worker-exit', facts: exitFacts });
-          }
-        }
+      const state = endingState();
+      const exitFacts = { ...endingFacts(), exit: { code, ...(signal !== undefined ? { signal } : {}), ...(expected !== undefined ? { expected } : {}) } };
+      if (isTerminalSessionState(stateBeforeExit)) {
+        this.stateShadow.note(session, {
+          site: 'handleExit.ended',
+          event: raw.kind === 'adapter-exit' ? 'adapter-exit' : raw.kind === 'connection-closed' ? 'connection-closed' : 'worker-exit',
+          facts: exitFacts
+        });
       } else {
-        // Already ended or failed: no state is written, and the exit is
-        // evidence for the ending the table records.
-        this.stateShadow.note(session, { site: 'handleExit.ended', event: 'worker-exit', facts: exitFacts });
+        if (state === SessionState.ERROR) {
+          session.programEndExplanation = proxyManager.loss ?? { note: unexpectedExitReason(code, signal, expected === undefined) };
+        } else {
+          const note = adapterExitNote(ending);
+          if (note) session.programEndExplanation = { note };
+        }
+        this._updateSessionState(session, state, {
+          site: 'handleExit',
+          event: raw.kind === 'adapter-exit' ? 'adapter-exit' : raw.kind === 'connection-closed' ? 'connection-closed' : 'worker-exit',
+          facts: exitFacts
+        });
       }
 
       if (stateBeforeExit !== SessionState.ERROR && session.state === SessionState.ERROR) {
@@ -3243,8 +3295,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         this.recordProxyFailure(session, exitError);
       }
 
-      // Clean up listeners since proxy is gone
-      this.cleanupProxyEventHandlers(session, proxyManager);
+      this.cleanupProxyEventHandlers(session, proxyManager, true);
       session.lastProxyPid = proxyManager.getProxyPid?.() ?? session.lastProxyPid;
       session.proxyManager = undefined;
 
@@ -3256,6 +3307,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       // process is already dead and handleProxyExit cleaned up (issue #502).
       if (expected !== undefined) {
         this.stopOrDeferWorker(session, proxyManager, 'exit');
+      } else {
+        this.cleanupProxyEventHandlers(session, proxyManager);
       }
     };
     proxyManager.on('exit', handleExit);
@@ -3311,6 +3364,8 @@ export abstract class SessionManagerCore extends EventEmitter {
           ...(body.category === undefined ? { categoryOmitted: true } : {})
         }
       );
+      // A stale callback can finish writing its captured buffer only.
+      if (!current()) return;
       if (entry) {
         this.emit('output-captured', sessionId, entry);
       }
@@ -3364,7 +3419,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
 
     // Store handlers in WeakMap
-    this.sessionEventHandlers.set(session, handlers);
+    this.sessionEventHandlers.set(proxyManager, handlers);
     this.logger.debug(`[SessionManager] Attached ${handlers.size} event handlers for session ${sessionId}`);
   }
 
@@ -3429,15 +3484,36 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
   }
 
-  protected cleanupProxyEventHandlers(session: ManagedSession, proxyManager: IProxyManager): void {
-    clearPauseIntent(session);
-    // Safety check to prevent double cleanup
-    if (!this.sessionEventHandlers.has(session)) {
-      this.logger.debug(`[SessionManager] Cleanup already performed for session ${session.id}`);
-      return;
+  /** Freeze phase and motion before a requested stop. Natural endings
+   * already did so, possibly much earlier for a root with live children. */
+  protected async stopView(session: ManagedSession, proxy: IProxyManager, releaseChild = false, natural = false): Promise<void> {
+    // Explicit false keeps a natural reap distinct from a direct stop().
+    if (proxy.endingRecord) {
+      if (!natural) proxy.endingRecord.requestStop(releaseChild || borrowsProgram(session) ? 'release' : 'terminate');
+      proxy.endingRecord.stopRequested ||= !natural;
     }
+    const cleanup = (retain: boolean) => {
+      try {
+        this.cleanupProxyEventHandlers(session, proxy, retain);
+      } catch (error) {
+        this.logger.error(`[SessionManager] Error during listener cleanup for session ${session.id}:`, error);
+      }
+    };
+    if (!this.endingViews.has(proxy)) {
+      clearPauseIntent(session);
+      cleanup(true);
+    }
+    try {
+      await (releaseChild && isChildProxyView(proxy) ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
+    } finally {
+      cleanup(false);
+    }
+  }
 
-    const handlers = this.sessionEventHandlers.get(session);
+  protected cleanupProxyEventHandlers(session: ManagedSession, proxyManager: IProxyManager, retain = false): void {
+    if (retain) this.endingViews.add(proxyManager);
+    else this.endingViews.delete(proxyManager);
+    const handlers = this.sessionEventHandlers.get(proxyManager);
     if (!handlers) {
       this.logger.debug(`[SessionManager] No handlers found for session ${session.id}`);
       return;
@@ -3447,6 +3523,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     let failedCount = 0;
     
     handlers.forEach((handler, eventName) => {
+      if (retain && ['exited', 'terminated', 'error', 'exit', 'output'].includes(eventName)) return;
+      handlers.delete(eventName);
       try {
         this.logger.debug(`[SessionManager] Removing ${eventName} listener for session ${session.id}`);
         proxyManager.removeListener(eventName, handler);
@@ -3459,7 +3537,10 @@ export abstract class SessionManagerCore extends EventEmitter {
     });
     
     this.logger.info(`[SessionManager] Cleanup complete for session ${session.id}: ${removedCount} removed, ${failedCount} failed`);
-    this.sessionEventHandlers.delete(session);
+    if (!retain) {
+      this.sessionEventHandlers.delete(proxyManager);
+      proxyManager.receiveEnding = undefined;
+    }
   }
 
   /**

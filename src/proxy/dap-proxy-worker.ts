@@ -3,9 +3,10 @@
  * Uses the Adapter Policy pattern to eliminate language-specific hardcoding
  */
 
+import { TERMINAL_SIGNAL_BACKSTOP_MS } from '../dap-core/terminal-timeout.js';
 import { movement, resumesAll, resumeScope, StopOrder } from './stop-order.js';
 import { ChildProcess } from 'child_process';
-import { launchConfigIsAttach } from './proxy-config.js';
+import { adapterContext, launchConfigIsAttach } from './proxy-config.js';
 import { adapterSpawnCwd } from './adapter-cwd.js';
 import { dapSourcePath } from '../utils/dap-source.js';
 import { existsSync } from 'fs';
@@ -21,6 +22,7 @@ import {
   ProxyState,
   StatusMessage,
   DapResponseMessage,
+  RequestExpiry,
   DapEventMessage,
   ErrorMessage,
   BreakpointSyncResult,
@@ -38,6 +40,7 @@ import {
 } from './dap-proxy-interfaces.js';
 import type { IDapMirrorServer, MirrorEndpoint } from './dap-mirror-server.js';
 import { CallbackRequestTracker } from './dap-proxy-request-tracker.js';
+import { EndingLatch, type DecodeEvidence, type ExitSource } from './ending-latch.js';
 import { ChildConnections } from './child-connections.js';
 import { GenericAdapterManager, AdapterStdioSource, AdapterStdioLineInfo } from './dap-proxy-adapter-manager.js';
 import { dapTracePathFor, proxyLogPathFor } from './session-log-layout.js';
@@ -104,8 +107,6 @@ export const MAX_QUEUED_COMMANDS = 256;
  * Phase-1 initialized wait used by the launch-before-config flow.
  */
 export const INITIALIZE_RESPONSE_GRACE_MS = 2000;
-/** Bound on each terminal-signal wait (stdio drain, child flush, the debugger-off launch outcome). */
-const TERMINAL_SIGNAL_BACKSTOP_MS = 2000;
 /**
  * How long the stdio pipes of an adapter that outlives its debuggee must stay
  * silent, after the debuggee's end was reported, to count as drained (issue
@@ -125,6 +126,7 @@ const ADAPTER_STDIO_QUIET_MS = 100;
  * arrive in milliseconds; the cap only matters for a wedged adapter.
  */
 const PRE_DETACH_RESUME_TIMEOUT_MS = 2000;
+
 /**
  * How long the launch-mode terminate that precedes the disconnect (issue
  * #885) may wait for the adapter's response before the disconnect goes out
@@ -157,7 +159,11 @@ const TERMINATE_BEFORE_DISCONNECT_TIMEOUT_MS = 2000;
  */
 const ADAPTER_STDERR_SETTLE_MS = 200;
 
+// Local to this worker. Queue reordering preserves the original expiry.
+type WorkerCommand = DapCommandPayload & { expiry?: RequestExpiry };
+
 export class DapProxyWorker {
+  private ending = new EndingLatch();
   private logger: ILogger | null = null;
   private dapClient: IDapClient | null = null;
   private adapterProcess: ChildProcess | null = null;
@@ -202,15 +208,14 @@ export class DapProxyWorker {
   // Exit-code synthesis bookkeeping (issue #247): a real DAP exited event
   // wins over synthesis, and parent+child terminated events synthesize once
   private exitedEventSeen: boolean = false;
+  private nativeForwarded = false;
+
   private exitSynthesisAttempted: boolean = false;
-  /**
-   * The detaching disconnect in flight (issue #1148): who sent it, and
-   * whether the adapter sent `terminated` since. Reported once, as
-   * `detach_result`: the session's answer says "released" only for a detach
-   * the adapter acknowledged.
-   */
-  private detachInFlight: { trigger: 'detach' | 'close' | 'shutdown'; terminated: boolean } | null = null;
-  private detachReported = false;
+  private rootEnd?: Promise<DebugProtocol.Response>;
+  private joiningEnd = false;
+  private interruptEnd?: () => void;
+  private terminatingAct?: import('../dap-core/types.js').DisconnectAct;
+  private endMotion?: { motion: string; motionAnswered?: boolean };
   /** Armed when adapter stdio forwarding is active (issue #222): resolves once both stdio streams close. */
   private adapterStdioDrained: Promise<void> | null = null;
   /**
@@ -264,7 +269,7 @@ export class DapProxyWorker {
   // debuggeeExitCodeFromOutput. Delve prints the status as a console line —
   // before terminated under noDebug, but in debug mode only in reply to
   // disconnect, which shutdown() sends AFTER terminated is forwarded, i.e.
-  // after the parent has stripped its exited listener. For a policy that
+  // after the parent may have answered a wait. For a policy that
   // declares exitStatusReportedOnDisconnect the terminated slot therefore
   // sends the disconnect itself when nothing has been observed; every sender
   // (that slot, the attach auto-detach, performShutdown) marks
@@ -300,8 +305,8 @@ export class DapProxyWorker {
   // Policy-based state management
   private adapterPolicy: AdapterPolicy = DefaultAdapterPolicy;
   private adapterState: AdapterSpecificState;
-  private commandQueue: (DapCommandPayload | SilentDapCommandPayload)[] = [];
-  private preConnectQueue: DapCommandPayload[] = [];
+  private commandQueue: WorkerCommand[] = [];
+  private preConnectQueue: WorkerCommand[] = [];
 
   // DAP mirror (issue #217): per-session read-only IDE endpoint.
   private mirrorServer: IDapMirrorServer | null = null;
@@ -313,9 +318,11 @@ export class DapProxyWorker {
   private readonly order = new StopOrder();
   private readonly writes = new Map<string, { seq: number; child: boolean }>();
 
-  private writeObserver(payload: DapCommandPayload, child = false): (() => void) | undefined {
+  private writeObserver(payload: WorkerCommand, child = false): (() => void) | undefined {
     if (!movement(payload.dapCommand)) return undefined;
     return () => {
+      // A proxy stepper may have awaited preparation without using a socket.
+      if (payload.expiry?.expired()) throw payload.expiry.signal.reason;
       if (!this.writes.has(payload.requestId)) {
         const seq = child ? this.childConnections?.stopSequence(payload.sessionId) ?? 0 : this.stopSeq;
         this.writes.set(payload.requestId, { seq, child });
@@ -732,6 +739,7 @@ export class DapProxyWorker {
         // Recorded synchronously: the terminated slot's synthesis wait may
         // resolve on this very event (issue #258)
         this.adapterExitCode = code;
+        this.ending.decide({ kind: 'adapter-exit', expected: this.isTerminationExpected(), code, signal: signal ?? undefined });
         // A connect loop still waiting for this process to listen ends now,
         // quoting the exit (issue #963).
         adapterExit.abort({
@@ -778,6 +786,8 @@ export class DapProxyWorker {
         ? await this.connectionManager!.connectWithRetry(spawnConfig.host, spawnConfig.port, connectOptions)
         : await this.connectionManager!.connectWithRetry(spawnConfig.host, spawnConfig.port);
 
+      // An adapter can die while connectWithRetry is resolving.
+      if (!this.ending.decided && this.dapClient.ending) this.ending = this.dapClient.ending;
       // Record the break-on-exception mode on the client so DAP child
       // sessions (js-debug) can apply the same filters (issue #220).
       this.dapClient.setExceptionBreakMode?.(payload.breakOnExceptions ?? 'none');
@@ -824,6 +834,14 @@ export class DapProxyWorker {
       // the SessionManager rather than this worker.
       const isAttachMode = launchConfigIsAttach(payload.launchConfig);
       this.isAttachMode = isAttachMode;
+      if (this.dapClient.ending) {
+        this.dapClient.ending.onHandshake = (stage, verb) => {
+          // The timeout diagnosis names the requested operation even when
+          // a launch uses attach on the socket (rdbg).
+          const command = verb === 'attach' && !isAttachMode ? 'launch' : verb;
+          this.sendStatusSafely('dap_handshake_stage', { stage, command });
+        };
+      }
       // The launcher's decision, stamped on the payload: an attach never
       // carries it, and a launch config reshaped by an adapter transform
       // cannot desync it (issue #746).
@@ -885,14 +903,8 @@ export class DapProxyWorker {
           // so the attach response must not be awaited before handleInitializedEvent.
           const attachPayload = payload.launchConfig || {};
           this.logger!.info(`[Worker] Attach-first mode — sending attach. Keys: ${Object.keys(attachPayload).join(', ')}`);
-          this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'attach' });
-          const attachRequest = this.connectionManager!.sendAttachRequest(
-            this.dapClient,
-            attachPayload
-          ).then((attachResult) => {
-            this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'attach' });
-            return attachResult;
-          });
+          const attachRequest = this.trackedHandshakeRequest('attach', () =>
+            this.connectionManager!.sendAttachRequest(this.dapClient!, attachPayload));
           // Surface early attach failures (connection refused, bad args) instead
           // of waiting out the initialized timeout. Promise.race subscribes to
           // every arm, so this rejection is consumed even when another arm wins.
@@ -1027,14 +1039,8 @@ export class DapProxyWorker {
       return this.describeDirectConnectFailure(this.directConnect, error);
     }
     const message = error instanceof Error ? error.message : String(error);
-    const adapterCmd = payload.adapterCommand;
-    const spawnInfo = adapterCmd
-      ? `Adapter command: ${adapterCmd.command} ${(adapterCmd.args ?? []).join(' ')}`
-      : `Executable: ${payload.executablePath ?? 'unknown'}`;
-    const adapterPid = this.adapterProcess?.pid ?? 'none';
-    const adapterExitCode = this.adapterProcess?.exitCode;
-    const diagnostics = `${spawnInfo} | adapter PID=${adapterPid} exitCode=${adapterExitCode ?? 'n/a'}`;
-    return `Critical initialization error: ${message} [${diagnostics}]`;
+    const context = adapterContext(payload, this.adapterProcess?.pid, this.adapterProcess?.exitCode);
+    return `Critical initialization error: ${message} ${context}`;
   }
 
   /** A failed direct-connect init, worded by endpoint (issue #1139). */
@@ -1045,7 +1051,7 @@ export class DapProxyWorker {
     // wire. A refusal in DAP (DapResponseError) is an answer: that endpoint
     // is a debug server.
     if (this.dapClient && !this.initializeAnswered && !(error instanceof DapResponseError)) {
-      return `Critical initialization error: ${ErrorMessages.directConnectInitializeUnanswered(endpoint, message)}`;
+      return `Critical initialization error: ${ErrorMessages.directConnectInitializeUnanswered(endpoint, message, this.isAttachMode)}`;
     }
     return `Critical initialization error: ${message} [direct connect to ${endpoint.host}:${endpoint.port}; no adapter process was started]`;
   }
@@ -1160,6 +1166,9 @@ export class DapProxyWorker {
   }
 
   private async trackedHandshakeRequest<T>(command: string, run: () => Promise<T>): Promise<T> {
+    // Clients without socket instrumentation retain the manager-level
+    // progress reports. Instrumented clients report once at the socket.
+    if (this.dapClient?.ending) return run();
     this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command });
     const result = await run();
     this.sendStatus('dap_handshake_stage', { stage: 'response_received', command });
@@ -1171,7 +1180,8 @@ export class DapProxyWorker {
     initBehavior: ReturnType<AdapterPolicy['getInitializationBehavior']>,
     isAttachMode: boolean
   ): Promise<DebugProtocol.Capabilities | undefined> {
-    this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'initialize' });
+    const instrumented = !!this.dapClient?.ending;
+    if (!instrumented) this.sendStatus('dap_handshake_stage', { stage: 'request_pending', command: 'initialize' });
     // Promise.resolve: initializeSession stubs may return bare undefined
     // (documented-legal for degenerate adapters).
     const initPromise = Promise.resolve(this.connectionManager!.initializeSession(
@@ -1180,7 +1190,7 @@ export class DapProxyWorker {
       this.adapterPolicy.getDapAdapterConfiguration().type
     )).then((caps) => {
       this.initializeAnswered = true;
-      this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'initialize' });
+      if (!instrumented) this.sendStatus('dap_handshake_stage', { stage: 'response_received', command: 'initialize' });
       return caps;
     });
 
@@ -1308,6 +1318,7 @@ export class DapProxyWorker {
       },
       onCapabilities: (body) => this.mergeAdapterCapabilities(body),
       onStopped: (body) => {
+        this.ending.motion = undefined;
         this.logger!.info(`[Worker] DAP event: stopped reason=${body.reason} threadId=${body.threadId} allThreadsStopped=${body.allThreadsStopped}`);
         // A stop that arrives while an entry stop is held supersedes it: the program moved on.
         if (this.heldEntryStop) {
@@ -1391,6 +1402,7 @@ export class DapProxyWorker {
         this.afterPendingStops(() => this.sendDapEvent('breakpoint', enriched));
       },
       onExited: (body) => {
+        this.ending.event('exited', body, false);
         this.dropHeldEntryStop('the program exited');
         this.logger!.info(`[Worker] DAP event: exited exitCode=${body.exitCode}`);
         // A real exited event stays authoritative - suppress synthesis (issue #247).
@@ -1399,12 +1411,11 @@ export class DapProxyWorker {
         return this.enqueueTerminalSignal('exited', async () => {
           await this.waitForAdapterStdioDrain();
           await this.waitForChildEventFlush();
-          this.terminalDapEventForwarded = true;
-          this.sendDapEvent('exited', body);
+          this.forwardNativeExit();
         });
       },
       onTerminated: (body) => {
-        this.noteTerminatedDuringDetach();
+        this.ending.decide({ kind: 'terminated' });
         this.dropHeldEntryStop('the session terminated');
         this.logger!.info(`[Worker] DAP event: terminated body=${JSON.stringify(body)}`);
         // When adapter stdio is forwarded as debuggee output, the exit-time
@@ -1415,12 +1426,12 @@ export class DapProxyWorker {
         return this.enqueueTerminalSignal('terminated', async () => {
           await this.waitForAdapterStdioDrain();
           await this.waitForChildEventFlush();
-          // Must complete before terminated is forwarded: whichever of
-          // exited/terminated reaches the SessionManager first strips the
-          // other's handler, and shutdown() below tears down the client
+          // An X decoded during any drain or fallback wait belongs ahead
+          // of T. Its own later queue slot will find it already forwarded.
           await this.maybeSynthesizeExitedEvent();
           await this.maybeSynthesizeExitedFromAdapterExit();
           await this.maybeSynthesizeExitedFromOutput();
+          this.forwardNativeExit();
           this.terminalDapEventForwarded = true;
           this.sendDapEvent('terminated', body);
           this.shutdownUnlessChildrenLive();
@@ -2134,12 +2145,13 @@ export class DapProxyWorker {
       }
       case CHILD_ADOPT_COMMAND: {
         const args = (payload.dapArgs ?? {}) as ChildAdoptArgs;
+        let ending: DecodeEvidence | undefined;
         try {
-          const result = await this.childConnections.adopt(payload.sessionId, args);
+          const result = await this.childConnections.adopt(payload.sessionId, args, evidence => { ending = evidence; });
           this.sendDapResponse(payload.requestId, true, { body: result }, undefined, payload.sessionId);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          this.sendDapResponse(payload.requestId, false, undefined, message, payload.sessionId);
+          this.sendDapResponse(payload.requestId, false, undefined, message, payload.sessionId, undefined, ending);
         }
         return;
       }
@@ -2159,7 +2171,12 @@ export class DapProxyWorker {
   }
 
   /** A child session's DAP request, answered on the child's envelope (issue #1081). */
-  private async forwardToChild(childClient: IDapClient, payload: DapCommandPayload): Promise<void> {
+  private async forwardToChild(childClient: IDapClient, payload: WorkerCommand): Promise<void> {
+    const expiry = payload.expiry = this.requestTracker.track(
+      payload.requestId, payload.dapCommand, payload.timeoutMs, payload.sentAtMs,
+      (id, command, ms) => this.handleRequestTimeout(id, command, ms, payload.sessionId)
+    );
+    if (expiry.expired()) return;
     try {
       // Function breakpoints of an adapter that has no request for them are
       // answered here: sent, they would never be answered (issue #1219).
@@ -2174,12 +2191,15 @@ export class DapProxyWorker {
       const stepped = this.childConnections?.stepRequest(payload.sessionId, payload.dapCommand, payload.dapArgs, onWrite);
       if (!stepped) {
         await this.childConnections?.beforeRequest(payload.sessionId, payload.dapCommand, payload.dapArgs);
+        if (expiry.expired()) return;
       }
       const response = stepped
         ? await stepped
-        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, ...this.requestHooks(payload, onWrite));
+        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, onWrite, expiry, ...this.uncheckedHook(payload));
+      if (expiry.expired()) return;
       this.sendDapResponse(payload.requestId, true, response, undefined, payload.sessionId);
     } catch (error) {
+      if (expiry.expired()) return;
       const message = error instanceof Error ? error.message : String(error);
       this.logger?.warn(`[Worker] Child session ${payload.sessionId} request ${payload.dapCommand} failed: ${message}`);
       this.sendDapResponse(
@@ -2213,10 +2233,16 @@ export class DapProxyWorker {
     void this.shutdown();
   }
 
+  private trackRequest(payload: WorkerCommand): RequestExpiry {
+    return payload.expiry ??= this.requestTracker.track(
+      payload.requestId, payload.dapCommand, payload.timeoutMs, payload.sentAtMs
+    );
+  }
+
   /**
    * Handle DAP commands from the parent process
    */
-  private async handleDapCommand(payload: DapCommandPayload): Promise<void> {
+  private async handleDapCommand(payload: WorkerCommand): Promise<void> {
     // Mirror pseudo-commands (issue #217) are intercepted before the
     // connectivity bail and the policy queue decision: they must never be
     // queued to the adapter, and their errors should be mirror-specific.
@@ -2256,6 +2282,8 @@ export class DapProxyWorker {
       return;
     }
 
+    const expiry = this.trackRequest(payload);
+    if (expiry.expired()) return;
     // Check if we're connected
     if (!this.dapClient) {
       if (this.state === ProxyState.INITIALIZING) {
@@ -2350,9 +2378,7 @@ export class DapProxyWorker {
         return;
       }
 
-      // Track request (payload.timeoutMs overrides the tracker default when present)
-      await this.beforeForwardingDapCommand(payload);
-      this.requestTracker.track(payload.requestId, payload.dapCommand, payload.timeoutMs);
+      if (payload.dapCommand === 'restart') this.rearmEntryStopForRestart();
 
       // Log setBreakpoints for debugging
       if (payload.dapCommand === 'setBreakpoints') {
@@ -2383,13 +2409,15 @@ export class DapProxyWorker {
       }
       let response: DebugProtocol.Response;
       try {
-        response = await this.sendTrackedRequest(this.dapClient, payload, dapArgs);
+        response = await this.dispatchTrackedRequest(this.dapClient, payload, dapArgs);
       } finally {
         if (answersBreakpointIds) {
           this.setBreakpointsInFlight--;
+          if (expiry.expired()) this.releaseHeldBreakpointEvents();
         }
       }
 
+      if (expiry.expired()) return;
       if (answersBreakpointIds) {
         const sourcePath = (dapArgs as { source?: { path?: string } } | undefined)?.source?.path;
         let answered = (response as { body?: { breakpoints?: DebugProtocol.Breakpoint[] } }).body?.breakpoints;
@@ -2437,14 +2465,8 @@ export class DapProxyWorker {
         }
       }
 
-      // Complete tracking
-      this.requestTracker.complete(payload.requestId);
-
       // Send response; a detach's outcome goes first, so the session has it
       // when its request settles (issue #1148).
-      if (payload.dapCommand === 'disconnect') {
-        this.reportDetach(true);
-      }
       this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId)?.seq, payload.originAllStopped);
       this.sendDapResponse(payload.requestId, true, response);
 
@@ -2454,15 +2476,12 @@ export class DapProxyWorker {
         this.startInitialStopIfNeeded(payload.dapCommand, payload.dapArgs);
       }
     } catch (error) {
-      this.requestTracker.complete(payload.requestId);
+      if (expiry.expired()) return;
       const message = error instanceof Error ? error.message : String(error);
       this.logger!.error(`[Worker] DAP command ${payload.dapCommand} failed:`, { error: message });
       // An answer that never came names no id: whatever was waiting for it
       // goes out as it came, ahead of the failure (issue #790).
       this.releaseHeldBreakpointEvents();
-      if (payload.dapCommand === 'disconnect') {
-        this.reportDetach(false, message);
-      }
       this.sendDapResponse(payload.requestId, false, error instanceof DapResponseError ? error.response : undefined, message,
         this.currentSessionId, DapRequestFailure.workerKind(error));
     }
@@ -2488,6 +2507,7 @@ export class DapProxyWorker {
     let remaining = ordered.length;
     for (const payload of ordered) {
       remaining--;
+      let expiry: RequestExpiry | undefined;
       try {
         const silent = ((payload as SilentDapCommandPayload).__silent === true);
         this.logger?.info(
@@ -2501,18 +2521,16 @@ export class DapProxyWorker {
           continue;
         }
 
-        await this.beforeForwardingDapCommand(payload);
-        this.requestTracker.track(payload.requestId, payload.dapCommand, payload.timeoutMs);
-        const response = await this.sendTrackedRequest(this.dapClient!, payload, payload.dapArgs);
+        expiry = this.trackRequest(payload);
+        if (expiry.expired()) continue;
+        if (payload.dapCommand === 'restart') this.rearmEntryStopForRestart();
+        const response = await this.dispatchTrackedRequest(this.dapClient!, payload, payload.dapArgs);
+        if (expiry.expired()) continue;
         
         if (this.adapterPolicy.updateStateOnCommand) {
           this.adapterPolicy.updateStateOnCommand(payload.dapCommand, payload.dapArgs || {}, this.adapterState);
         }
         
-        this.requestTracker.complete(payload.requestId);
-        if (payload.dapCommand === 'disconnect') {
-          this.reportDetach(true);
-        }
         this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId)?.seq, payload.originAllStopped);
         this.sendDapResponse(payload.requestId, true, response);
 
@@ -2521,12 +2539,9 @@ export class DapProxyWorker {
           this.startInitialStopIfNeeded(payload.dapCommand, payload.dapArgs, true);
         }
       } catch (error) {
-        this.requestTracker.complete(payload.requestId);
+        if (expiry?.expired()) continue;
         const message = error instanceof Error ? error.message : String(error);
         this.logger!.error(`[Worker] Queued DAP command ${payload.dapCommand} failed:`, { error: message });
-        if (payload.dapCommand === 'disconnect') {
-          this.reportDetach(false, message);
-        }
         this.sendDapResponse(payload.requestId, false, error instanceof DapResponseError ? error.response : undefined, message,
           this.currentSessionId, DapRequestFailure.workerKind(error));
       }
@@ -2634,7 +2649,7 @@ export class DapProxyWorker {
   /**
    * Handle request timeout
    */
-  private handleRequestTimeout(requestId: string, command: string, timeoutMs: number): void {
+  private handleRequestTimeout(requestId: string, command: string, timeoutMs: number, sessionId = this.currentSessionId): void {
     this.logger!.error(`[Worker] DAP request '${command}' (id: ${requestId}) timed out after ${timeoutMs}ms`);
     // Milliseconds under a second (issue #1037): the attach thread poll uses
     // sub-second timeouts, and a rounded "0s" reads as a misconfigured timeout.
@@ -2643,8 +2658,8 @@ export class DapProxyWorker {
       requestId,
       false,
       undefined,
-      `Request '${command}' timed out after ${duration}`,
-      this.currentSessionId, 'tracker'
+      ErrorMessages.dapRequestTimedOut(command, duration),
+      sessionId, 'tracker'
     );
   }
 
@@ -2670,7 +2685,7 @@ export class DapProxyWorker {
       if (this.shutdownPromise) {
         this.logger?.info('[Worker] Terminate received during in-flight shutdown; awaiting completion.');
         await this.shutdownPromise;
-        this.sendStatus('terminated', { expected: true });
+        if (!this.terminatingAct) this.sendStatus('terminated', { expected: true });
       } else {
         // State poked without an in-flight shutdown (tests only).
         this.logger?.info('[Worker] Already shutting down or terminated.');
@@ -2681,33 +2696,12 @@ export class DapProxyWorker {
     // Use optional chaining since logger might be null if not initialized
     this.logger?.info('[Worker] Received terminate command.');
 
-    // Auto-detach for attach mode: send DAP disconnect with terminateDebuggee=false
-    // BEFORE shutdown. This prevents killing the debuggee when close_debug_session
-    // is called without an explicit detach_from_process first.
-    // For launch mode, we let shutdown() handle it with terminateDebuggee=true so
-    // the launched process is properly cleaned up.
-    if (this.isAttachMode && this.state === ProxyState.CONNECTED && this.connectionManager && this.dapClient && !this.dapDisconnectSent) {
-      this.logger?.info('[Worker] Attach mode: auto-detaching with terminateDebuggee=false before shutdown.');
-      await this.resumeBeforeDetach('close');
-      await this.childConnections?.releaseAllHeld('root detach');
-      // The resume may have waited: the adapter can have ended or dropped the
-      // socket meanwhile, and a concurrent shutdown may have torn the client down.
-      if (this.connectionManager && this.dapClient && !this.dapDisconnectSent) {
-        this.dapDisconnectSent = true;
-        this.beginDetach('close');
-        try {
-          const outcome = await this.connectionManager.disconnect(this.dapClient, false);
-          this.reportDetach(outcome?.answered === true, outcome?.error);
-        } catch (e) {
-          this.logger?.warn('[Worker] Auto-detach disconnect failed (best effort):', e);
-          this.reportDetach(false, e instanceof Error ? e.message : String(e));
-        }
-        this.dapClient = null;
-      }
+    if (!this.rootEnd && this.isAttachMode && this.state === ProxyState.CONNECTED && this.connectionManager && this.dapClient) {
+      await this.endRoot('close', false).catch(() => {});
     }
 
     await this.shutdown();
-    this.sendStatus('terminated', { expected: true });
+    if (!this.terminatingAct) this.sendStatus('terminated', { expected: true });
   }
 
   /**
@@ -2735,58 +2729,25 @@ export class DapProxyWorker {
     this.state = ProxyState.SHUTTING_DOWN;
     this.logger?.info('[Worker] Initiating shutdown sequence...');
 
-    // Clear request tracking
-    this.requestTracker.clear();
-
     // A child still held unanswered would stay parked once this worker is
     // gone (issue #1081): release every held report first, so each runs.
-    await this.childConnections?.releaseAllHeld('worker shutdown');
-
-    // Close the mirror before the DAP disconnect so mirror clients receive
-    // terminated even if the adapter disconnect eats its 1s cap (#217).
-    await this.closeMirror({ notifyClients: true });
-
-    // Graceful DAP disconnect FIRST, while the socket is still alive (#156) —
-    // launch-mode adapters only terminate their debuggee when they receive
-    // disconnect with terminateDebuggee=true (rdbg keeps it alive and re-arms
-    // on a bare socket drop). For attach mode via handleTerminate(), dapClient
-    // is already null (handled by auto-detach above); on other paths (signals,
-    // crashes, parent death) attach mode uses terminateDebuggee=false to
-    // preserve the debuggee. disconnect() caps the request at 1s and a dead
-    // socket rejects synchronously, so this cannot stall shutdown. The
-    // terminated slot may already have sent it (issue #753: Delve states the
-    // exit status only in reply to disconnect), in which case the client is
-    // already torn down and only the shutdown() below remains. For a policy
-    // that pins terminateBeforeDisconnect (Dart/Flutter, issue #885) a DAP
-    // `terminate` goes out first, under its own cap, so a `flutter run` app
-    // receives `app.stop` — the SDK's disconnect alone SIGKILLs only the
-    // adapter's own tool processes and leaves the app running.
-    if (this.connectionManager && this.dapClient && !this.dapDisconnectSent) {
-      if (this.isAttachMode) {
-        await this.resumeBeforeDetach('shutdown');
-      } else {
-        await this.terminateBeforeDisconnect();
-      }
-      // Either wait can be long: re-check the client, since the adapter's own
-      // terminated or socket close may have landed meanwhile (the Flutter
-      // adapter exits by itself once its terminate is answered), and the
-      // flag, since a session-sent disconnect can land during the wait.
-      if (this.connectionManager && this.dapClient && !this.dapDisconnectSent) {
-        this.dapDisconnectSent = true;
-        const terminateDebuggee = !this.isAttachMode;
-        if (!terminateDebuggee) {
-          this.beginDetach('shutdown');
-        }
-        const outcome = await this.connectionManager.disconnect(this.dapClient, terminateDebuggee);
-        this.reportDetach(outcome?.answered === true, outcome?.error);
-      }
+    if (this.rootEnd) {
+      const joined = this.joinRootEnd();
+      await this.childConnections?.releaseAllHeld('worker shutdown');
+      await this.closeMirror({ notifyClients: true });
+      await joined;
+    } else if (this.connectionManager && this.dapClient) {
+      await this.endRoot('shutdown', !this.isAttachMode).catch(() => {});
+    } else {
+      await this.childConnections?.releaseAllHeld('worker shutdown');
+      await this.closeMirror({ notifyClients: true });
     }
 
-    // THEN reject any in-flight DAP requests and destroy the socket (no-op if
-    // connectionManager.disconnect() above already tore the client down).
     if (this.dapClient) {
       this.dapClient.shutdown('worker shutdown');
     }
+    // The forwarded disconnect also relies on its tracker until the join finishes.
+    this.requestTracker.clear();
     this.dapClient = null;
 
     // Every child connection this worker opened is closed here, after the
@@ -2823,6 +2784,7 @@ export class DapProxyWorker {
     }
     this.adapterProcess = null;
 
+    if (this.terminatingAct) this.sendStatusSafely('terminated', { expected: true, disconnect: this.terminatingAct });
     this.state = ProxyState.TERMINATED;
     this.logger?.info('[Worker] Shutdown sequence completed.');
   }
@@ -2981,11 +2943,13 @@ export class DapProxyWorker {
       );
       this.noteResumeCommand('continue', args, response, writtenAfter, stop.allThreadsStopped);
       this.logger?.info(`[Worker] Pre-detach resume (${trigger}): continued thread ${stop.threadId} ahead of the disconnect (issue #763)`);
-      this.sendStatusSafely('pre_detach_resume', { trigger, threadId: stop.threadId, resumed: true });
+      this.sendStatusSafely('pre_detach_resume', { trigger, threadId: stop.threadId, resumed: true, outcome: 'answered', ...this.endMotion });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger?.warn(`[Worker] Pre-detach resume (${trigger}) refused, detaching anyway: ${message}`);
-      this.sendStatusSafely('pre_detach_resume', { trigger, threadId: stop.threadId, resumed: false, error: message });
+      this.sendStatusSafely('pre_detach_resume', { trigger, threadId: stop.threadId, resumed: false, error: message,
+        ...this.endMotion, outcome: error instanceof DapResponseError ? 'refused' :
+          error instanceof DapRequestFailure && error.kind === 'socket' ? 'expired' : 'no-answer' });
     }
   }
 
@@ -3025,84 +2989,111 @@ export class DapProxyWorker {
     }
   }
 
-  /**
-   * The session's own disconnect (detach_from_process) comes through the
-   * command paths: resume first where the policy asks, and mark the request
-   * sent before it goes out so the attach-mode auto-detach in
-   * handleTerminate does not repeat it (measured on the wire during issue
-   * #763) — "sent" means it went out, not that it was answered. Launch-mode
-   * disconnects are left alone: performShutdown's terminateDebuggee=true
-   * disconnect must still follow one the session sent with false.
-   */
-  private async beforeForwardingDapCommand(payload: DapCommandPayload): Promise<void> {
-    if (payload.dapCommand === 'restart') {
-      this.rearmEntryStopForRestart();
-      return;
-    }
-    if (payload.dapCommand !== 'disconnect') {
-      return;
-    }
-    // A disconnect that leaves the target running is a detach whatever the
-    // session's mode — detach_from_process on a launch session detaches too,
-    // and the same LLDB resume loop awaits its stepped thread.
-    const detaching = (payload.dapArgs as { terminateDebuggee?: boolean } | undefined)?.terminateDebuggee === false;
-    if (detaching) {
-      await this.resumeBeforeDetach('detach');
-    }
-    await this.childConnections?.releaseAllHeld('root disconnect');
-    // A held child's release can wait for a throwaway attach. A terminated
-    // event during that wait precedes this disconnect and cannot acknowledge it.
-    if (detaching) {
-      this.beginDetach('detach');
-    }
-    if (this.isAttachMode) {
-      this.dapDisconnectSent = true;
-    }
+  private dispatchTrackedRequest(client: IDapClient, payload: DapCommandPayload, args: unknown) {
+    if (payload.dapCommand !== 'disconnect') return this.sendTrackedRequest(client, payload, args);
+    return this.endRoot('detach', (args as { terminateDebuggee?: boolean })?.terminateDebuggee !== false, payload);
   }
 
-  /** A detaching disconnect is about to go out (issue #1148). */
-  private beginDetach(trigger: 'detach' | 'close' | 'shutdown'): void {
-    if (!this.detachReported) {
-      this.detachInFlight = { trigger, terminated: false };
-    }
+  // Publish before even the first policy hook. Shutdown, #753 and both
+  // forwarding paths must observe the same operation, including its failure.
+  private endRoot(trigger: 'close' | 'shutdown' | 'detach' | 'early', terminate: boolean, payload?: DapCommandPayload) {
+    return this.rootEnd ??= Promise.resolve().then(() => this.runRootEnd(trigger, terminate, payload));
   }
 
-  /**
-   * `terminated` while a detaching disconnect is in flight is the adapter's
-   * reply to it (issue #1148). debugpy answers that way, and the shutdown
-   * this worker starts on the event is what fails the pending request, so
-   * the request's own failure says nothing about the detach.
-   */
-  private noteTerminatedDuringDetach(): void {
-    if (this.detachInFlight) {
-      this.detachInFlight.terminated = true;
-    }
+  private async joinRootEnd(): Promise<void> {
+    this.joiningEnd = true;
+    this.interruptEnd?.();
+    await this.rootEnd?.catch(() => {});
   }
 
-  /**
-   * Tell the parent what became of the detaching disconnect (issue #1148),
-   * once: acknowledged by its response or by `terminated` in reply, or not
-   * at all; and whether an `exited` event says the program ended. A
-   * terminating disconnect reports nothing: no detach was begun.
-   */
-  private reportDetach(answered: boolean, error?: string): void {
-    const inFlight = this.detachInFlight;
-    if (!inFlight || this.detachReported) {
-      return;
-    }
-    this.detachInFlight = null;
-    this.detachReported = true;
-    const by = answered ? 'response' : inFlight.terminated ? 'terminated' : undefined;
-    this.logger?.info(
-      `[Worker] Detaching disconnect (${inFlight.trigger}): ${by ? `acknowledged by ${by}` : `not acknowledged${error ? ` (${error})` : ''}`}${this.exitedEventSeen ? '; the program exited' : ''}`
-    );
-    this.sendStatusSafely('detach_result', {
-      trigger: inFlight.trigger,
-      acknowledged: by !== undefined,
-      ...(by !== undefined ? { by } : {}),
-      ...(this.exitedEventSeen ? { debuggeeExited: true } : {}),
-      ...(by === undefined && error !== undefined ? { error } : {})
+  // Only a forwarded, borrowed detach needs extra time at shutdown. The
+  // connection manager already bounds its own local disconnects at 1 s.
+  private async forwardDisconnect(client: IDapClient, payload: DapCommandPayload, terminate: boolean) {
+    let timer: NodeJS.Timeout | undefined;
+    const closing = new Promise<never>((_, reject) => {
+      this.interruptEnd = () => {
+        if (this.isAttachMode && !terminate) {
+          timer = setTimeout(() => reject(new DapRequestFailure('shutdown',
+            'we closed after waiting for the disconnect response')), TERMINAL_SIGNAL_BACKSTOP_MS);
+        } else reject(new DapRequestFailure('shutdown', 'we closed during worker shutdown'));
+      };
     });
+    try {
+      const pending = this.sendTrackedRequest(client, payload, payload.dapArgs);
+      // Shutdown can have joined while the resume or held-child release ran.
+      if (this.joiningEnd) this.interruptEnd?.();
+      return await Promise.race([pending, closing]);
+    } finally {
+      clearTimeout(timer);
+      this.interruptEnd = undefined;
+    }
+  }
+
+  private async runRootEnd(trigger: 'close' | 'shutdown' | 'detach' | 'early', terminate: boolean, payload?: DapCommandPayload) {
+    const client = this.dapClient!;
+    const program = client.programEnding ?? this.ending;
+    if (program.motion) this.endMotion = { motion: program.motion, motionAnswered: program.motionAnswered };
+    const kind = terminate ? 'terminate-disconnect' : 'detach';
+    let response: (DebugProtocol.Response & { synthetic?: boolean }) | undefined;
+    let failure: unknown;
+    let missingResponse = false;
+    try {
+      if (trigger === 'shutdown' || trigger === 'early') {
+        if (trigger === 'shutdown') await this.childConnections?.releaseAllHeld('worker shutdown');
+        await this.closeMirror({ notifyClients: true });
+      }
+      if (trigger !== 'early') {
+        if (!terminate) await this.resumeBeforeDetach(trigger);
+        else if (!payload) await this.terminateBeforeDisconnect();
+        if (trigger !== 'shutdown') await this.childConnections?.releaseAllHeld(payload ? 'root disconnect' : 'root detach');
+      }
+      if (payload && !terminate && (this.terminalSignalArrived || program.terminated)) {
+        throw Error('the debug adapter had ended the session');
+      }
+      this.dapDisconnectSent = true;
+      if (payload) {
+        if (!terminate) program.guardDetach = true;
+        response = await this.forwardDisconnect(client, payload, terminate);
+      } else {
+        const result = await this.connectionManager!.disconnect(client, terminate);
+        if (!result?.answered) throw result?.failure ?? Error(result?.error ?? 'no disconnect response');
+        missingResponse = !result.response;
+        response = result.response ?? {
+          type: 'response', command: 'disconnect', success: true, request_seq: -1, seq: 0, synthetic: true
+        };
+      }
+      return response;
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      const closed = failure instanceof DapRequestFailure && failure.kind === 'shutdown';
+      const stamp = (client.disconnectEnding ?? client.ending)?.disconnect;
+      const synthetic = response?.synthetic;
+      const message = failure instanceof Error ? failure.message : failure ? String(failure) : undefined;
+      const refused = failure instanceof DapResponseError;
+      const timedOut = !payload && !refused && /timed out/i.test(message ?? '');
+      const closedBy = closed || timedOut ? 'worker' : stamp?.closedBy;
+      // A matching T acknowledges the physical detach even if shutdown
+      // later ends the response wait. A real reply still decides refusal.
+      const by = synthetic || (terminate && !response && !refused) || (closedBy === 'worker' && !stamp?.terminated) ? undefined
+        : response || refused ? 'response' : stamp?.terminated ? 'terminated' : stamp?.exited ? 'exited' : undefined;
+      const acknowledged = !refused && (by === 'response' || by === 'terminated');
+      const disconnect: import('../dap-core/types.js').DisconnectAct = {
+        kind, ...stamp, written: !!stamp, connection: client.disconnectEnding ? 'target' : 'root',
+        ...this.endMotion, synthetic, by,
+        outcome: synthetic ? (stamp ? 'no-answer' : 'not-sent') : response ? 'answered'
+          : failure instanceof DapResponseError ? 'refused' : stamp ? 'no-answer' : 'not-sent',
+        closedBy,
+        message: message?.slice(0, 200)
+      };
+      if (terminate) this.terminatingAct = disconnect;
+      else this.sendStatusSafely('detach_result', {
+        trigger: trigger === 'early' ? 'shutdown' : trigger, disconnect,
+        acknowledged, ...(acknowledged && { by }), ...(this.exitedEventSeen && { debuggeeExited: true }),
+        ...(!acknowledged && { error: missingResponse ? 'no disconnect response' : synthetic ? 'the debug target was lost' : message })
+      });
+    }
   }
 
   /**
@@ -3140,7 +3131,7 @@ export class DapProxyWorker {
    * parent at once when the guard fails and the request goes out unchecked, so
    * the note reaches the answer even if the adapter is lost first (issue #1487).
    */
-  private uncheckedObserver(payload: DapCommandPayload): ((note: string) => void) | undefined {
+  private uncheckedObserver(payload: WorkerCommand): ((note: string) => void) | undefined {
     if (!ENGINE_EXPRESSION_COMMANDS.has(payload.dapCommand)) return undefined;
     return (note) => {
       const message: DapRequestNoteMessage = {
@@ -3150,21 +3141,17 @@ export class DapProxyWorker {
     };
   }
 
-  /** `sendRequest`'s trailing hooks: `[onWrite]`, `[onWrite, onUnchecked]`, or none. */
-  private requestHooks(
-    payload: DapCommandPayload, onWrite: (() => void) | undefined
-  ): [onWrite?: () => void, onUnchecked?: (note: string) => void] {
+  /** `sendRequest`'s trailing hook, only for the requests the funnel judges: no trailing `undefined` elsewhere. */
+  private uncheckedHook(payload: WorkerCommand): [] | [onUnchecked: (note: string) => void] {
     const onUnchecked = this.uncheckedObserver(payload);
-    if (onUnchecked) return [onWrite, onUnchecked];
-    return onWrite ? [onWrite] : [];
+    return onUnchecked ? [onUnchecked] : [];
   }
 
-  private sendTrackedRequest(client: IDapClient, payload: DapCommandPayload, args: unknown) {
-    const hooks = this.requestHooks(payload, this.writeObserver(payload));
-    if (hooks.length > 0) return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, ...hooks);
-    return payload.timeoutMs !== undefined
-      ? client.sendRequest(payload.dapCommand, args, payload.timeoutMs)
-      : client.sendRequest(payload.dapCommand, args);
+  private sendTrackedRequest(client: IDapClient, payload: WorkerCommand, args: unknown) {
+    const onWrite = this.writeObserver(payload);
+    const { expiry } = payload;
+    if (expiry?.expired()) throw expiry.signal.reason;
+    return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, onWrite, expiry, ...this.uncheckedHook(payload));
   }
 
   private noteResumeCommand(command: string, args: unknown, response: unknown, writtenAfter?: number, originAllStopped?: boolean): void {
@@ -3177,7 +3164,7 @@ export class DapProxyWorker {
     const threadId = (args as { threadId?: number } | undefined)?.threadId;
     const reported = (response as DebugProtocol.ContinueResponse | undefined)?.body?.allThreadsContinued;
     const allThreadsContinued = movement(command) ? resumesAll(command, reported, originAllStopped) : reported ?? true;
-    // A late answer after the tracker timed out has lost its boundary.
+    // Never infer motion without a write boundary once a stop has been published.
     if (movement(command) && writtenAfter === undefined && this.replaySeq > 0) return;
     if (writtenAfter !== undefined) {
       this.order.resume(writtenAfter, threadId, allThreadsContinued);
@@ -3254,6 +3241,7 @@ export class DapProxyWorker {
       type: 'status',
       status,
       sessionId: sessionId || 'unknown',
+      ...(['adapter_exited', 'dap_connection_closed', 'terminated'].includes(status) && this.ending.wire()),
       ...extra
     };
     this.dependencies.messageSender.send(message);
@@ -3271,8 +3259,10 @@ export class DapProxyWorker {
     response?: unknown,
     error?: string,
     sessionId: string | null = this.currentSessionId,
-    failureKind?: WorkerFailureKind
+    failureKind?: WorkerFailureKind,
+    ending?: DecodeEvidence
   ): void {
+    this.requestTracker.complete(requestId);
     const write = this.writes.get(requestId);
     const writtenAfter = write?.seq;
     // A timeout cannot certify motion, but the mirror must not replay the
@@ -3283,6 +3273,7 @@ export class DapProxyWorker {
     }
     this.writes.delete(requestId);
     const message: DapResponseMessage = {
+      ...(ending && { ending }),
       ...(writtenAfter !== undefined && { writtenAfter }),
       ...(failureKind && { failureKind }),
       type: 'dapResponse',
@@ -3307,7 +3298,7 @@ export class DapProxyWorker {
    * missing file (signal kill, user stop) is the normal no-exitCode path.
    */
   private async maybeSynthesizeExitedEvent(): Promise<void> {
-    if (this.exitedEventSeen || this.exitSynthesisAttempted) {
+    if (this.ending.nativeExit || this.exitedEventSeen || this.exitSynthesisAttempted) {
       return;
     }
     this.exitSynthesisAttempted = true;
@@ -3326,7 +3317,7 @@ export class DapProxyWorker {
       const raw = (await this.dependencies.fileSystem.readFile(exitFile, 'utf8')).trim();
       const exitCode = Number.parseInt(raw, 10);
       if (Number.isFinite(exitCode)) {
-        this.emitSynthesizedExited(exitCode, `[Worker] Synthesizing 'exited' from recorded debuggee exit code ${exitCode}`);
+        this.emitSynthesizedExited(exitCode, 'exit-file', `[Worker] Synthesizing 'exited' from recorded debuggee exit code ${exitCode}`);
       } else {
         this.logger?.warn?.(`[Worker] Unparseable exit code file content: '${raw}'`);
       }
@@ -3354,7 +3345,7 @@ export class DapProxyWorker {
    */
   private async maybeSynthesizeExitedFromAdapterExit(): Promise<void> {
     if (
-      this.exitedEventSeen ||
+      this.ending.nativeExit || this.exitedEventSeen ||
       this.adapterExitSynthesisAttempted ||
       !this.adapterExitCodeIsDebuggeeExitCode ||
       !this.adapterProcess
@@ -3388,10 +3379,18 @@ export class DapProxyWorker {
 
     const exitCode = this.adapterExitCode;
     if (typeof exitCode === 'number') {
-      this.emitSynthesizedExited(exitCode, `[Worker] Synthesizing 'exited' from adapter process exit code ${exitCode} (issue #258)`);
+      this.emitSynthesizedExited(exitCode, 'adapter-process-status', `[Worker] Synthesizing 'exited' from adapter process exit code ${exitCode} (issue #258)`);
     } else {
       this.logger?.info?.('[Worker] Adapter exit code unavailable (signal kill or still running); exitCode stays unknown');
     }
+  }
+
+  private forwardNativeExit(): void {
+    const native = this.ending.nativeExit;
+    if (!native || this.nativeForwarded) return;
+    this.nativeForwarded = true;
+    this.terminalDapEventForwarded = true;
+    this.sendDapEvent('exited', native.body);
   }
 
   /**
@@ -3399,10 +3398,13 @@ export class DapProxyWorker {
    * exitedEventSeen so no later synthesis path (js shim #247, adapter process
    * status #258, console line #753) emits a second one, then forward.
    */
-  private emitSynthesizedExited(exitCode: number, why: string): void {
+  private emitSynthesizedExited(exitCode: number, source: ExitSource, why: string): void {
+    if (this.ending.nativeExit) return;
     this.exitedEventSeen = true;
     this.logger?.info?.(why);
-    this.sendDapEvent('exited', { exitCode });
+    const body = { exitCode };
+    if (source === 'exit-file') this.dapClient?.programEnding?.markExit(body);
+    this.sendDapEvent('exited', body, this.currentSessionId, undefined, source);
   }
 
   /**
@@ -3432,8 +3434,7 @@ export class DapProxyWorker {
    * status S" and never sends exited. Under noDebug the line precedes
    * terminated and is already recorded. In debug mode Delve prints it only in
    * reply to disconnect, which shutdown() would send AFTER terminated is
-   * forwarded — too late, the parent strips its exited listener on
-   * terminated. So for a policy that also declares
+   * forwarded, too late for the first wait. So for a policy that also declares
    * exitStatusReportedOnDisconnect, when nothing has been observed, send the
    * disconnect from here first — closing the DAP mirror ahead of it exactly
    * as performShutdown does (#217), since client.disconnect() strips the
@@ -3447,7 +3448,7 @@ export class DapProxyWorker {
    */
   private async maybeSynthesizeExitedFromOutput(): Promise<void> {
     if (
-      this.exitedEventSeen ||
+      this.ending.nativeExit || this.exitedEventSeen ||
       this.outputExitSynthesisAttempted ||
       !this.adapterPolicy.debuggeeExitCodeFromOutput
     ) {
@@ -3463,21 +3464,12 @@ export class DapProxyWorker {
       this.connectionManager &&
       this.dapClient
     ) {
-      this.dapDisconnectSent = true;
-      this.logger?.info?.('[Worker] No exit status observed; sending DAP disconnect ahead of terminated so the adapter reports it (issue #753)');
-      await this.closeMirror({ notifyClients: true });
-      try {
-        await this.connectionManager.disconnect(this.dapClient, !this.isAttachMode);
-      } catch (err) {
-        // disconnect() contains its own failures; a failed disconnect must never withhold terminated
-        const msg = err instanceof Error ? err.message : String(err);
-        this.logger?.warn?.(`[Worker] Early disconnect failed (continuing): ${msg}`);
-      }
+      await this.endRoot('early', !this.isAttachMode).catch(() => {});
     }
 
     const exitCode = this.observedDebuggeeExitCode;
     if (typeof exitCode === 'number') {
-      this.emitSynthesizedExited(exitCode, `[Worker] Synthesizing 'exited' from adapter-reported exit status ${exitCode} (issue #753)`);
+      this.emitSynthesizedExited(exitCode, 'console-line', `[Worker] Synthesizing 'exited' from adapter-reported exit status ${exitCode} (issue #753)`);
     } else {
       this.logger?.info?.('[Worker] Adapter reported no exit status; exitCode stays unknown');
     }
@@ -3735,9 +3727,10 @@ export class DapProxyWorker {
     };
   }
 
-  private sendDapEvent(event: string, body: unknown, sessionId: string | null = this.currentSessionId, stopSeq?: number): void {
+  private sendDapEvent(event: string, body: unknown, sessionId: string | null = this.currentSessionId, stopSeq?: number, source?: ExitSource): void {
     const message: DapEventMessage = {
       type: 'dapEvent',
+      ...((event === 'terminated' || event === 'exited') && this.ending.wire(event, body, source)),
       ...(stopSeq !== undefined && { stopSeq }),
       event,
       body,
@@ -3749,6 +3742,7 @@ export class DapProxyWorker {
   private sendError(message: string, sessionId: string | null = this.currentSessionId): void {
     const errorMessage: ErrorMessage = {
       type: 'error',
+      ...this.ending.wire(),
       message,
       sessionId: sessionId || 'unknown',
       ...this.adapterStderrTailExtra()

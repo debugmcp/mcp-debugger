@@ -18,6 +18,7 @@
  * It touches nothing: no teardown of a live proxy, no state change, no
  * per-launch reset, no record on the session.
  */
+import { endingFor } from '../endings/composer.js';
 import {
   SessionState,
   SessionLifecycleState,
@@ -28,10 +29,11 @@ import {
 import { ProtocolError } from '@modelcontextprotocol/server';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { stopOrder } from '../../proxy/stop-order.js';
-import { unanswered } from '../../proxy/dap-response-error.js';
+import { unanswered, DapResponseError } from '../../proxy/dap-response-error.js';
 import { checkLaunchToolchain, resolveBackendVersion } from '../../utils/language-availability.js';
 import { setCuratedMessage } from '../breakpoints/hit-verification.js';
 import type { CustomLaunchRequestArguments, DebugResult, LaunchResultData, PausedChildSummary, StopSnapshot } from '../session-manager-core.js';
+import { EndingEvidence } from '../endings/evidence.js';
 import type { ManagedSession, ToolchainValidationState } from '../session-store.js';
 import type { LaunchContext } from '../operations-context.js';
 import { landingFields, type StopLanding } from '../inspection/stop-location.js';
@@ -501,6 +503,7 @@ export class DebugLauncher {
     this.ctx.stateShadow.noteReplacement(session, 'launch.replace', replacing);
 
     // Update to INITIALIZING state and set lifecycle to ACTIVE
+    const previousEnding = session.ending;
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'launch', event: 'start' });
 
     // Explicitly set lifecycle state to ACTIVE when starting debugging.
@@ -758,7 +761,7 @@ export class DebugLauncher {
       // re-read (issue #849) sees the RUNNING the continue sets in the same
       // call stack. Best effort, like every landing read: a stack that cannot
       // be read leaves the answer as it was.
-      const { landing, snapshot, pausedChild, childMessage, rootReason } = await this.describeLaunchStop(finalSession, readiness === 'running');
+      const { landing, snapshot, pausedChild, childMessage, rootReason, rootDescription } = await this.describeLaunchStop(finalSession, readiness === 'running');
       finalState = finalSession.state;
       // The policy's word is a static pin; a stop that arrived anyway is the
       // stronger evidence (an adapter build that ignores the flag after all):
@@ -866,6 +869,8 @@ export class DebugLauncher {
           message: withReleasedChildren(
             `Debugging started for ${scriptPath}. Current state: ${finalState}` +
             (runToCompletion ? `. ${runToCompletion.summary}` : '') +
+            (finalState === SessionState.PAUSED && rootDescription
+              ? '. ' + rootDescription : '') +
             (stillRunning ? `. ${stillRunning}` : ''),
             describeReleasedChildren(finalSession)
           ),
@@ -943,7 +948,13 @@ export class DebugLauncher {
           sessionLifecycle: SessionLifecycleState.CREATED,
         });
         this.ctx.stateShadow.lifecycle(session, SessionLifecycleState.CREATED, 'launch.refused');
+      } else if (session.state === SessionState.STOPPED && session.ending && session.ending !== previousEnding) {
+        session.ending.observe({ kind: 'start-failed', message: errorMessage });
+        this.ctx.stateShadow.note(session, { site: 'launch.failed', event: 'start-failed' });
       } else {
+        // Preparation can fail before this run installs its proxy handlers.
+        if (!session.ending || session.ending === previousEnding) session.ending = new EndingEvidence();
+        session.ending.observe({ kind: 'error', message: errorMessage });
         this.ctx.updateState(session, SessionState.ERROR, { site: 'launch.failed', event: 'start-failed' });
       }
 
@@ -1092,6 +1103,7 @@ export class DebugLauncher {
   private async describeLaunchStop(root: ManagedSession, includeChildren: boolean): Promise<{
     landing: StopLanding;
     rootReason?: string;
+    rootDescription?: string;
     snapshot?: StopSnapshot;
     pausedChild?: PausedChildSummary;
     childMessage?: string;
@@ -1113,7 +1125,10 @@ export class DebugLauncher {
         if (reader.selected()) return { landing: { note: unreadStop } };
         continue;
       }
-      if (target === root) return { landing, snapshot, rootReason: reader.stop.reason };
+      if (target === root) {
+        const { reason, description } = reader.stop;
+        return { landing, snapshot, rootReason: reason, rootDescription: reason === 'breakpoint' || reason === 'function breakpoint' ? description : undefined };
+      }
       const reason = reader.stop.reason;
       return {
         landing: {},
@@ -1168,6 +1183,7 @@ export class DebugLauncher {
       // From a running program no state is written; the table's row is recorded.
       this.ctx.stateShadow.note(session, { site: 'hotRestart.sent', event: 'hot-restart' });
     }
+    const record = session.ending;
     try {
       await proxyManager.sendDapRequest('restart', {});
     } catch (error) {
@@ -1182,11 +1198,10 @@ export class DebugLauncher {
         });
       }
       const message = error instanceof Error ? error.message : String(error);
-      return {
-        success: false,
-        state: session.state,
-        error: missing ? message : `The adapter refused the restart request: ${message}`
-      };
+      const data = endingFor(record, { tool: 'restart',
+        restartFailure: { message, missing, refused: error instanceof DapResponseError }
+      });
+      return { success: false, state: session.state, error: data.message, ...(record?.first || data.detail ? { data } : {}) };
     }
 
     const readiness = await waitForLaunchReadiness(this.ctx, {

@@ -16,7 +16,7 @@ ENV DEBUG_MCP_DISABLE_LANGUAGES=${DISABLE_LANGUAGES}
 COPY ci/pinned/corepack/package.json ci/pinned/corepack/package-lock.json /opt/corepack/
 RUN npm ci --prefix /opt/corepack --ignore-scripts --no-audit --no-fund \
  && ln -s /opt/corepack/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
- && corepack enable && corepack prepare pnpm@12.4.1 --activate
+ && corepack enable && corepack prepare pnpm@12.10.0 --activate
 
 # Set application directory
 WORKDIR /app

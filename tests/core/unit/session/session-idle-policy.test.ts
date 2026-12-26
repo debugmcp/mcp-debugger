@@ -343,7 +343,7 @@ describe('SessionManager idle policy (issue #1025, step 2)', () => {
   // What an expiry leaves behind (issue #1025, the second look): the agent that
   // comes back to a closed session is told what happened, not "not found".
   describe('the record an expiry leaves', () => {
-    it('names when a launch root was closed, how long it sat idle, the window, and that its program was ended', async () => {
+    it('names when a launch root was closed, how long it sat idle, the window, and that debugging ended', async () => {
       const rootId = await startRoot();
       const at = now() + WINDOW + 60_000;
       const idleMs = sessionManager.idleMsOf(rootId, at);
@@ -575,7 +575,7 @@ describe('SessionManager idle policy (issue #1025, step 2)', () => {
       await sessionManager.sweepIdle(WINDOW, { now: now() + WINDOW + 1 });
 
       expect(dependencies.mockLogger.info).toHaveBeenCalledWith(
-        expect.stringContaining(`Idle debug session ${rootId} closed: its program was ended`)
+        expect.stringContaining(`Idle debug session ${rootId} closed: debugging ended`)
       );
     });
 

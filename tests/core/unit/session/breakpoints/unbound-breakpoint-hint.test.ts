@@ -8,7 +8,7 @@
  * them, and verifies Python's attach-only debugpy file-missing hint.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DebugLanguage, SessionState, type UnboundBreakpointContext } from '@debugmcp/shared';
+import { DebugLanguage, ENGINE_GUARD_UNCHECKED_FIELD, SessionState, type UnboundBreakpointContext } from '@debugmcp/shared';
 import { DebugMcpServer } from '../../../../../src/server.js';
 import { registerToolHandlers } from '../../../../../src/server/tool-dispatch.js';
 import type { ToolResult } from '../../../../../src/server/tool-result.js';
@@ -58,7 +58,7 @@ function refusal(command: string, message: string): DapResponseError {
   });
 }
 
-describe('Ruby attach unbound-path answers stay character-for-character identical (#357, #1320)', () => {
+describe('Unbound breakpoint answers (#357, #1320, #1514)', () => {
   let core: DebugMcpServer;
   let callTool: CallTool;
   let sendDapRequest: ReturnType<typeof vi.fn>;
@@ -90,6 +90,76 @@ describe('Ruby attach unbound-path answers stay character-for-character identica
     } as unknown as IProxyManager;
     return info.id;
   }
+
+  it.each([DebugLanguage.CPP, DebugLanguage.RUST, DebugLanguage.COBOL])(
+    'reports zero CodeLLDB locations on %s attach and launch', async language => {
+      for (const attach of [true, false]) {
+        const sessionId = await createPausedSession(language, attach);
+        for (const target of [{ file: '/work/app.cpp', line: 15 }, { function: 'tick' }]) {
+          sendDapRequest.mockResolvedValueOnce({
+            body: { breakpoints: [{ id: 7, verified: true, message: 'Resolved locations: 0' }] }
+          });
+          const res = parseToolJson(await callTool({
+            method: 'tools/call', params: { name: 'set_breakpoint', arguments: { sessionId, ...target } }
+          }));
+          expect(res.verified).toBe(false);
+          const list = parseToolJson(await callTool({
+            method: 'tools/call', params: { name: 'list_breakpoints', arguments: { sessionId } }
+          }));
+          const line = 'file' in target;
+          expect(line ? list.breakpoints : list.functionBreakpoints).toEqual([
+            expect.objectContaining({ adapterId: 7, verified: false })
+          ]);
+          expect(res.message).toBe('Resolved locations: 0');
+          expect(res.warning).toContain(line ? 'found this line' : 'found this function');
+          expect(res.warning).toContain('no address in the running process yet');
+          expect(res.warning).toContain('cannot stop there');
+          expect(String(res.warning).includes("cannot read the process's memory")).toBe(attach);
+        }
+      }
+    }
+  );
+
+  it('explains an already unverified CodeLLDB zero without claiming a read failure', async () => {
+    const sessionId = await createPausedSession(DebugLanguage.CPP, false);
+    sendDapRequest.mockResolvedValueOnce({
+      body: { breakpoints: [{ verified: false, message: 'Resolved locations: 0' }] }
+    });
+    const res = parseToolJson(await callTool({
+      method: 'tools/call', params: { name: 'set_breakpoint', arguments: { sessionId, file: '/work/app.cpp', line: 15 } }
+    }));
+    expect(res.verified).toBe(false);
+    expect(res.message).toBe('Resolved locations: 0');
+    expect(res.warning).toContain('has not found a location');
+    expect(res.warning).not.toContain('memory');
+  });
+
+  it('explains a CodeLLDB zero sent unchecked by the engine-wire funnel: the note is the server\'s, not the engine\'s words (#1487 x #1525)', async () => {
+    const sessionId = await createPausedSession(DebugLanguage.CPP, false);
+    const note = 'Not checked (the check failed: guard bug); sent as written.';
+    sendDapRequest.mockResolvedValueOnce({
+      body: { breakpoints: [{ verified: true, message: 'Resolved locations: 0', [ENGINE_GUARD_UNCHECKED_FIELD]: note }] }
+    });
+    const res = parseToolJson(await callTool({
+      method: 'tools/call', params: { name: 'set_breakpoint', arguments: { sessionId, file: '/work/app.cpp', line: 15 } }
+    }));
+    expect(res.verified).toBe(false);
+    expect(res.message).toBe(`Resolved locations: 0 ${note}`);
+    expect(res.warning).toContain('no address in the running process yet');
+  });
+
+  it.each([
+    [DebugLanguage.CPP, 'Resolved locations: 1'],
+    [DebugLanguage.CPP, 'Resolved locations: 0 elsewhere'],
+    [DebugLanguage.PYTHON, 'Resolved locations: 0']
+  ] as const)('preserves %s verification for %s', async (language, message) => {
+    const sessionId = await createPausedSession(language, true);
+    sendDapRequest.mockResolvedValueOnce({ body: { breakpoints: [{ verified: true, message }] } });
+    const res = parseToolJson(await callTool({
+      method: 'tools/call', params: { name: 'set_breakpoint', arguments: { sessionId, file: '/work/app.cpp', line: 15 } }
+    }));
+    expect(res).toMatchObject({ verified: true, message });
+  });
 
   it('pins the exact set_breakpoint and list_breakpoints answers when rdbg refuses a path on attach', async () => {
     const sessionId = await createPausedSession(DebugLanguage.RUBY, true);

@@ -247,7 +247,8 @@ The runtime-affecting variables the server and its adapters read (the [developme
 | `CPP_MSVC_BEHAVIOR` / `RUST_MSVC_BEHAVIOR` | `warn` (default) \| `error` \| `continue` when a cpp/rust target has MSVC PDB symbols |
 | `RUST_AUTO_SUGGEST_GNU` | `0`/`false`/`no` suppresses the "switch to the GNU toolchain" suggestion (on by default) |
 | `CARGO_BUILD_TARGET` / `RUST_TARGET` / `RUSTFLAGS` | Read only as signals that a `*-pc-windows-gnu` target is in play — gates the Windows `dlltool` warning |
-| `MCP_RUST_ALLOW_PREBUILT` / `MCP_CPP_ALLOW_PREBUILT` | `true` lets the rust/cpp adapter debug a prebuilt binary with no toolchain installed (implied by `MCP_CONTAINER=true`); the cobol adapter needs no flag — a prebuilt COBOL executable launches without cobc, with the engine's C view only |
+| `MCP_RUST_ALLOW_PREBUILT` | `true` lets the Rust adapter debug a prebuilt binary with no toolchain installed (implied by `MCP_CONTAINER=true`); the COBOL adapter needs no flag — a prebuilt COBOL executable launches without cobc, with the engine's C view only |
+| `MCP_CPP_ALLOW_PREBUILT` | Accepted for compatibility and ignored. C/C++ prebuilt launches and PID attach need no compiler. Source compilation requires one. |
 | `COBC_PATH` | Pin the GnuCOBOL compiler (`cobc`) — checked before PATH and the known install directories (none on Windows: an MSYS2 `cobc` must be on PATH or named here) |
 | `COB_CONFIG_DIR` / `COB_COPY_DIR` | GnuCOBOL's own dialect-configuration and copybook directories; the adapter sets them to `<prefix>/share/gnucobol/{config,copy}` when cobc's install has them and you have not (MSYS2's cobc cannot find its config outside an MSYS2 shell) |
 | `DART_SDK` / `DART_PATH` | Dart SDK root (or its `bin/dart`) — checked before `dart` on PATH, a Flutter checkout's bundled SDK and the known install directories |

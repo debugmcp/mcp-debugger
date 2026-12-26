@@ -115,7 +115,7 @@ Dart attaches by VM-service URI, never by process id:
   desktop case**: its `app.debugPort` URI is a plain loopback socket and attaching through it works
   (measured, #1011); a simulator UDID without a URI is refused up front the same way, because
   `flutter attach -d <udid>` alone waits forever there (#1020).
-- Detach (`detach_from_process`, or closing the session) leaves the target running.
+- Detach (`detach_from_process`, or closing the session) asks the adapter to release the target and reports whether it confirmed the detach.
 
 After attaching to a running program the session is paused; an isolate idle in an `await` shows an
 empty stack until it next runs code. The same holds for `pause_execution` on a program that idles

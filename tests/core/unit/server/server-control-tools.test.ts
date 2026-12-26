@@ -56,6 +56,29 @@ describe('Server Control Tools Tests', () => {
   });
 
   describe('set_breakpoint', () => {
+    it.each([
+      [true, 'adapter-default', true, 'Unbound breakpoint'],
+      [true, 'adapter-default', false, 'Invalid condition'],
+      [true, 'autoAttachChildProcesses: false', true],
+      [true, undefined, false],
+      [false, 'autoAttachChildProcesses: false', false]
+    ] as const)('scopes the unbound hint to attach=%s, child opt-out=%s (#1522)', async (attachMode, childDebuggingOptedOut, hint, message = 'Unbound breakpoint') => {
+      mockSessionManager.getSession.mockReturnValue({
+        id: 'test-session', language: 'javascript', state: 'running', sessionLifecycle: 'ACTIVE',
+        run: { attachMode, childDebuggingOptedOut }
+      });
+      mockSessionManager.setBreakpoint.mockResolvedValue({
+        breakpoint: { id: 'bp', file: '/worker.js', line: 3, verified: false, message }
+      });
+      const result = await callToolHandler({
+        method: 'tools/call',
+        params: { name: 'set_breakpoint', arguments: { sessionId: 'test-session', file: '/worker.js', line: 3 } }
+      });
+      const answer = JSON.parse(result.content[0].text);
+      expect(answer.message).toBe(message);
+      expect(answer.warning.includes("If a breakpoint's code runs only in a process the target starts")).toBe(hint);
+    });
+
     it('stores a breakpoint on a TERMINATED session for the next launch (issue #806)', async () => {
       // The program has exited (or only dry-ran); the breakpoint is queued
       // verified:false and the next launch carries it. Remove/list/clear already

@@ -78,6 +78,8 @@ const stubAdapterConnect = () =>
     'startAdapterAndConnect'
   ).mockResolvedValue(undefined);
 
+const trackedExpiry = expect.objectContaining({ signal: expect.any(AbortSignal), expired: expect.any(Function) });
+
 describe('DapProxyWorker', () => {
   let worker: DapProxyWorker;
   let dependencies: DapProxyDependencies;
@@ -955,7 +957,7 @@ describe('DapProxyWorker', () => {
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
 
-      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: true }));
+      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: true }), undefined, undefined, trackedExpiry);
     });
 
     it('forces stopOnEntry=true for a cdp-delivery policy when a pre-launch logpoint exists (issue #850)', async () => {
@@ -989,7 +991,7 @@ describe('DapProxyWorker', () => {
         dapCommand: 'launch',
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
-      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: true }));
+      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: true }), undefined, undefined, trackedExpiry);
 
       // plain line breakpoints alone leave the launch config untouched
       sendRequest.mockClear();
@@ -1007,7 +1009,7 @@ describe('DapProxyWorker', () => {
         dapCommand: 'launch',
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
-      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: false }));
+      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: false }), undefined, undefined, trackedExpiry);
     });
 
     it('leaves the launch config alone without pending function breakpoints or without cdp delivery', async () => {
@@ -1033,7 +1035,7 @@ describe('DapProxyWorker', () => {
         dapCommand: 'launch',
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
-      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: false }));
+      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: false }), undefined, undefined, trackedExpiry);
 
       // dap-delivered policy with pending fn-bps: also untouched
       (worker as any).adapterPolicy = { ...basePolicy, functionBreakpointsVia: undefined };
@@ -1045,7 +1047,7 @@ describe('DapProxyWorker', () => {
         dapCommand: 'launch',
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
-      expect(sendRequest).toHaveBeenLastCalledWith('launch', expect.objectContaining({ stopOnEntry: false }));
+      expect(sendRequest).toHaveBeenLastCalledWith('launch', expect.objectContaining({ stopOnEntry: false }), undefined, undefined, trackedExpiry);
     });
 
     it('forwards DAP breakpoint events to the parent (issue #236)', () => {
@@ -3890,9 +3892,10 @@ describe('DapProxyWorker', () => {
         requestId, cmd: 'dap', sessionId: 's', dapCommand: 'disconnect', dapArgs: { terminateDebuggee }
       });
 
-      function wire(sendRequest = vi.fn().mockResolvedValue({}), disconnect = vi.fn().mockResolvedValue({ answered: true })) {
+      const answered = { answered: true, response: { type: 'response', command: 'disconnect', success: true, request_seq: 1, seq: 2 } };
+      function wire(sendRequest = vi.fn().mockResolvedValue({}), disconnect = vi.fn().mockResolvedValue(answered)) {
         (worker as any).logger = mockLogger;
-        (worker as any).dapClient = { ...mockDapClient, sendRequest };
+        (worker as any).dapClient = { ...mockDapClient, sendRequest, ending: (worker as any).ending };
         (worker as any).adapterPolicy = plainPolicy;
         (worker as any).adapterState = {};
         (worker as any).processManager = { shutdown: vi.fn().mockResolvedValue(undefined) };
@@ -3917,8 +3920,9 @@ describe('DapProxyWorker', () => {
       it('takes terminated sent in reply as the acknowledgement when the request then fails (debugpy)', async () => {
         const sendRequest = vi.fn().mockImplementation(async (command: string) => {
           if (command === 'disconnect') {
-            // The adapter's `terminated`, then the worker's own teardown of the client.
-            (worker as any).noteTerminatedDuringDetach();
+            // The adapter closes its end after T on the submitted connection.
+            (worker as any).ending.submitted({ command: 'disconnect', seq: 1 });
+            (worker as any).ending.event('terminated', {});
             throw new Error('DAP client disconnected');
           }
           return {};
@@ -3951,11 +3955,11 @@ describe('DapProxyWorker', () => {
 
       it('does not count a terminated that came before the detach was sent', async () => {
         wire(vi.fn().mockRejectedValue(new Error('DAP client disconnected')));
-        (worker as any).noteTerminatedDuringDetach();
+        (worker as any).ending.event('terminated', {});
 
         await detach('detach-5');
 
-        expect(results()).toEqual([{ trigger: 'detach', acknowledged: false, by: undefined, debuggeeExited: undefined, error: 'DAP client disconnected' }]);
+        expect(results()).toEqual([{ trigger: 'detach', acknowledged: false, by: undefined, debuggeeExited: undefined, error: 'the debug adapter had ended the session' }]);
       });
 
       it('reports nothing for a terminating disconnect', async () => {
@@ -3967,7 +3971,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports the auto-detach close_debug_session triggers, answered or not', async () => {
-        wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        wire();
         await worker.handleTerminate();
         expect(results()).toEqual([{ trigger: 'close', acknowledged: true, by: 'response', debuggeeExited: undefined, error: undefined }]);
       });
@@ -3983,7 +3987,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports the detaching disconnect of the shutdown path in attach mode', async () => {
-        const { disconnect } = wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        const { disconnect } = wire();
         (worker as any).adapterProcess = { pid: 4242 };
 
         await worker.shutdown();
@@ -3993,7 +3997,7 @@ describe('DapProxyWorker', () => {
       });
 
       it('reports nothing for a launch-mode shutdown, whose disconnect ends the program', async () => {
-        const { disconnect } = wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
+        const { disconnect } = wire();
         (worker as any).isAttachMode = false;
         (worker as any).adapterProcess = { pid: 4242 };
 
@@ -4007,7 +4011,7 @@ describe('DapProxyWorker', () => {
         // The resume goes first; the detach begins when its disconnect is about to go out.
         const sendRequest = vi.fn().mockImplementation(async (command: string) => {
           if (command === 'continue') {
-            (worker as any).noteTerminatedDuringDetach();
+            (worker as any).ending.event('terminated', {});
             return {};
           }
           throw new Error('DAP client disconnected');
@@ -4018,16 +4022,14 @@ describe('DapProxyWorker', () => {
 
         await detach('detach-8');
 
-        expect(results()).toEqual([{ trigger: 'detach', acknowledged: false, by: undefined, debuggeeExited: undefined, error: 'DAP client disconnected' }]);
+        expect(results()).toEqual([{ trigger: 'detach', acknowledged: false, by: undefined, debuggeeExited: undefined, error: 'the debug adapter had ended the session' }]);
       });
 
       it('reports once per worker: a detach that arrives after a shutdown report adds nothing', async () => {
-        wire(undefined, vi.fn().mockResolvedValue({ answered: true }));
-        (worker as any).beginDetach('shutdown');
-        (worker as any).reportDetach(true);
-
-        (worker as any).beginDetach('detach');
-        (worker as any).reportDetach(true);
+        wire();
+        const first = (worker as any).endRoot('shutdown', false);
+        expect((worker as any).endRoot('detach', true)).toBe(first);
+        await first;
 
         expect(results()).toEqual([{ trigger: 'shutdown', acknowledged: true, by: 'response', debuggeeExited: undefined, error: undefined }]);
       });
@@ -4046,16 +4048,16 @@ describe('DapProxyWorker', () => {
           closeAll: vi.fn().mockResolvedValue(undefined),
           releaseAllHeld: vi.fn().mockImplementation(async () => {
             order.push('release');
-            (worker as any).noteTerminatedDuringDetach();
+            (worker as any).ending.event('terminated', {});
           })
         };
 
         await detach('detach-during-child-release');
 
-        expect(order).toEqual(['release', 'disconnect']);
+        expect(order).toEqual(['release']);
         expect(results()).toEqual([{
           trigger: 'detach', acknowledged: false, by: undefined,
-          debuggeeExited: undefined, error: 'DAP client disconnected'
+          debuggeeExited: undefined, error: 'the debug adapter had ended the session'
         }]);
       });
 
@@ -4108,7 +4110,7 @@ describe('DapProxyWorker', () => {
 
         expect(sendRequest.mock.calls.map((call) => call[0])).toEqual(['continue', 'disconnect']);
         expect(sendRequest).toHaveBeenNthCalledWith(1, 'continue', { threadId: 25096 }, 2000, expect.any(Function));
-        expect(sendRequest).toHaveBeenNthCalledWith(2, 'disconnect', { terminateDebuggee: false });
+        expect(sendRequest).toHaveBeenNthCalledWith(2, 'disconnect', { terminateDebuggee: false }, undefined, undefined, trackedExpiry);
         expect(statuses()).toEqual([{ trigger: 'detach', threadId: 25096, resumed: true, error: undefined }]);
         // The resume cleared the stop, and the forwarded disconnect is marked
         // sent, so handleTerminate neither resumes nor detaches again.
@@ -4183,7 +4185,7 @@ describe('DapProxyWorker', () => {
         expect(statuses()).toEqual([{ trigger: 'shutdown', threadId: 25096, resumed: true, error: undefined }]);
       });
 
-      it('resumes ahead of a launch session\'s detaching disconnect too, and the shutdown\'s terminating disconnect still follows', async () => {
+      it('resumes ahead of a launch session\'s detaching disconnect too, and shutdown joins that disconnect', async () => {
         // detach_from_process on a LAUNCH session detaches as well; the same
         // LLDB resume loop awaits its stepped thread. Only the attach-mode
         // bookkeeping (dapDisconnectSent) is mode-specific.
@@ -4196,7 +4198,7 @@ describe('DapProxyWorker', () => {
         await worker.handleTerminate();
 
         expect(sendRequest.mock.calls.map((call) => call[0])).toEqual(['continue', 'disconnect']);
-        expect(connectionStub.disconnect).toHaveBeenCalledWith(expect.anything(), true);
+        expect(connectionStub.disconnect).not.toHaveBeenCalled();
         expect(statuses()).toEqual([{ trigger: 'detach', threadId: 25096, resumed: true, error: undefined }]);
       });
 
@@ -4548,15 +4550,15 @@ describe('DapProxyWorker', () => {
 
       await worker.handleCommand(payload);
 
-      expect(trackSpy).toHaveBeenCalledWith('req-timeout-fwd', 'evaluate', 60000);
-      // An evaluate carries the engine-wire funnel's unchecked hook after onWrite (issue #1487).
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 60000, undefined, expect.any(Function));
+      expect(trackSpy).toHaveBeenCalledWith('req-timeout-fwd', 'evaluate', 60000, undefined);
+      // An evaluate carries the engine-wire funnel's unchecked hook after the expiry (issue #1487).
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 60000, undefined, trackedExpiry, expect.any(Function));
 
       trackSpy.mockRestore();
       mockDapClient.sendRequest = vi.fn().mockResolvedValue({ body: {} });
     });
 
-    it('omits the timeout argument to the DAP client when payload has no timeoutMs', async () => {
+    it('passes the tracker signal with no timeout override when payload has no timeoutMs', async () => {
       mockMessageSender.send.mockClear();
       (worker as any).dapClient = mockDapClient;
       (worker as any).state = ProxyState.CONNECTED;
@@ -4576,7 +4578,7 @@ describe('DapProxyWorker', () => {
 
       await worker.handleCommand(payload);
 
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('threads', {});
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('threads', {}, undefined, undefined, trackedExpiry);
 
       mockDapClient.sendRequest = vi.fn().mockResolvedValue({ body: {} });
     });
@@ -4631,6 +4633,49 @@ describe('DapProxyWorker', () => {
   });
 
   describe('Command queue draining', () => {
+    it.each([
+      ['queue', 'preparation'], ['child', 'preparation'],
+      ['queue', 'request'], ['child', 'request']
+    ])('#1475 expires during %s %s with one outcome', async (path, phase) => {
+      vi.useFakeTimers();
+      try {
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const preparing = phase === 'preparation';
+        const sendRequest = vi.fn(async () => {
+          await held;
+          throw new Error('socket rejected after expiry');
+        });
+        const child = { sendRequest };
+        const root = { sendRequest: vi.fn().mockImplementation((command: string) =>
+          command === 'configurationDone' ? (preparing ? held : undefined) : sendRequest()) };
+        Object.assign(worker, {
+          currentSessionId: 'root', dapClient: root, logger: mockLogger, state: ProxyState.CONNECTED,
+          childConnections: path === 'child' ? {
+            clientOf: () => child, unarmedFunctionBreakpoints: () => undefined,
+            stepRequest: () => undefined, beforeRequest: () => preparing ? held : undefined
+          } : undefined,
+          adapterPolicy: {
+            ...DefaultAdapterPolicy, shouldQueueCommand: () => ({ shouldQueue: true, shouldDefer: true }),
+            getInitializationBehavior: () => ({ deferConfigDone: true })
+          }
+        });
+        const sessionId = path === 'child' ? 'child' : 'root';
+        const handling = worker.handleCommand({
+          cmd: 'dap', sessionId, requestId: 'held', dapCommand: 'continue', dapArgs: {}, timeoutMs: 400
+        });
+        await vi.advanceTimersByTimeAsync(400);
+        const replies = () => mockMessageSender.send.mock.calls.map(([m]) => m).filter(m => m.type === 'dapResponse');
+        expect.soft(replies()).toMatchObject([{ sessionId, success: false, failureKind: 'tracker' }]);
+        release();
+        await handling;
+        expect(sendRequest).toHaveBeenCalledTimes(preparing ? 0 : 1);
+        expect(replies()).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('flushes queued commands and injects deferred configurationDone', async () => {
       (worker as any).dapClient = mockDapClient;
       (worker as any).logger = mockLogger;
@@ -4673,7 +4718,7 @@ describe('DapProxyWorker', () => {
       expect(shouldQueueSpy).toHaveBeenCalledWith('launch', expect.any(Object));
       expect(mockDapClient.sendRequest).toHaveBeenCalledTimes(2);
       expect(mockDapClient.sendRequest).toHaveBeenCalledWith('configurationDone', {});
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('launch', {});
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('launch', {}, undefined, undefined, trackedExpiry);
 
       const responses = mockMessageSender.send.mock.calls.filter(
         ([message]) => message.type === 'dapResponse' && message.requestId === 'req-queue'
@@ -4716,8 +4761,10 @@ describe('DapProxyWorker', () => {
 
       await worker.handleCommand(payload);
 
-      expect(trackSpy).toHaveBeenCalledWith('req-queue-timeout', 'evaluate', 45000);
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 45000, undefined, expect.any(Function));
+      expect(trackSpy).toHaveBeenCalledTimes(1);
+      expect(trackSpy).toHaveBeenCalledWith('req-queue-timeout', 'evaluate', 45000, undefined);
+      // An evaluate carries the engine-wire funnel's unchecked hook after the expiry (issue #1487).
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 45000, undefined, trackedExpiry, expect.any(Function));
 
       trackSpy.mockRestore();
       mockDapClient.sendRequest = vi.fn().mockResolvedValue({ body: {} });
@@ -4824,7 +4871,7 @@ describe('DapProxyWorker', () => {
       await (worker as any).drainCommandQueue();
 
       expect(ensureSpy).not.toHaveBeenCalled();
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('attach', {});
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('attach', {}, undefined, undefined, trackedExpiry);
     });
 
     it('queued launch with stopOnEntry triggers ensureInitialStop from drainCommandQueue', async () => {
@@ -4887,7 +4934,7 @@ describe('DapProxyWorker', () => {
           type: 'dapResponse',
           requestId: 'timeout-req',
           success: false,
-          error: "Request 'threads' timed out after 2s"
+          error: "Request 'threads' timed out after 2s. The operation may still take effect."
         })
       );
 
@@ -4911,7 +4958,7 @@ describe('DapProxyWorker', () => {
         expect.objectContaining({
           requestId: 'short-req',
           success: false,
-          error: "Request 'threads' timed out after 400ms"
+          error: "Request 'threads' timed out after 400ms. The operation may still take effect."
         })
       );
 

@@ -253,12 +253,10 @@ Two measured effects the answers name:
   run undebugged (JavaScript spike, row 3). In an **attached** tree the child and its descendants
   are released, deepest first, with `disconnect(terminateDebuggee: false)` on each connection, as
   the root's close releases them: debugpy resumes the child and it runs undebugged (Python spike,
-  row 3). The server did not start those processes, so no close of one of its sessions ends them;
-  `detach_from_process { terminateProcess: true }` on the root does. The named child's answer says
-  which (`processEnded: true` / `released: true`), and neither when stopping the child failed: the
-  answer then carries that failure as its `warning` (issue #1325). A child's `released` and
-  `processEnded` are read from the request the close sent, not yet from the adapter's answer to
-  it (issue #1350). Closing a non-root subtree never shuts down the shared worker or adapter.
+  row 3). A terminating detach on the root requests termination. A child's close
+  still reports `processEnded` or `released` from the adapter's close policy
+  because it has no account of the reply (issue #1350). A failed child stop reports a warning and
+  `success: false` (issue #1325). Closing a non-root subtree never shuts down the shared worker or adapter.
 - Closing or idle-reaping an **attach root** preserves the external targets: every descendant is
   detached deepest-first with `disconnect(terminateDebuggee: false)` and the adapter's existing
   resume-before-detach policy, then the root is detached. All selected rows are removed and the
@@ -304,7 +302,7 @@ Two measured effects the answers name:
 Adoption is on by default for launches. The Python launch transform stops defaulting `subProcess` to `false`
 (that default existed only because of the park hang, which adoption removes; the warning that
 names the hang goes with it) and the JavaScript launch transform defaults
-`autoAttachChildProcesses` to `true`. The JavaScript attach transform and raw policy default it to `false`, preserving 0.26.0's off default: no bootloader is injected into the target for future children. Pass `adapterConfig: { autoAttachChildProcesses: true }` on the attach to make processes the target starts afterwards debuggable. An explicit attach boolean is retained. Opt-in requires the target and its children to be able to load the server's js-debug bootloader and reach its debugger endpoint; later children load a file from this server through `NODE_OPTIONS` and wait at startup for the debugger, so they can fail if the file is unavailable, start late if forks outpace attaches, or remain waiting if forked during detach (#1286). An
+`autoAttachChildProcesses` to `true`. The JavaScript attach transform and raw policy default it to `false`, preserving 0.26.0's off default: no bootloader is injected into the target for future children. Pass `adapterConfig: { autoAttachChildProcesses: true }` on the attach to make processes the target starts afterwards debuggable. Child processes must be able to connect to a socket the debugger creates with its own umask. In practice this means the same user, root, or a shared group with a group-writable socket (umask 002). On Linux the server refuses the option for a different non-root UID when the umask removes group and other write. For a forwarded port it checks only the local listener. If the debugger and forwarder run as the same user but the target runs as another user, the option is applied and children without socket access wait indefinitely. It leaves the option enabled when ownership is unknown, including remote endpoints, macOS and Windows. Use a local PID to check the target behind a forwarder (#1522). Opt-in requires the target and its children to be able to load the server's js-debug bootloader and reach its debugger endpoint; later children load a file from this server through `NODE_OPTIONS` and wait at startup for the debugger, so they can fail if the file is unavailable, start late if forks outpace attaches, or remain waiting if forked during detach (#1286). An
 explicit `false` in `dapLaunchArgs` turns adoption off for that launch and children run
 undebugged, as they did before the tree (JavaScript attach accepts an explicit
 `adapterConfig: { autoAttachChildProcesses: false }`, which keeps its default for future children;

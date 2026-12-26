@@ -19,10 +19,23 @@
  * replace-all for a `node_modules` location it cannot map to a UI location,
  * while the CDP breakpoint underneath keeps firing.
  */
-import type { Breakpoint, DapClientBehavior, FunctionBreakpoint } from '@debugmcp/shared';
+import type { AdapterPolicy, Breakpoint, DapClientBehavior, FunctionBreakpoint } from '@debugmcp/shared';
 import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
 import type { ManagedSession } from '../session-store.js';
+
+/** Apply the same connection-specific verdict to live answers, startup echoes and events. */
+export function normalizeBreakpointAnswer<T extends { verified: boolean; message?: string }>(
+  answer: T,
+  read: () => AdapterPolicy | undefined
+): T & { locationFound?: boolean } {
+  try {
+    return read()?.normalizeBreakpointAnswer?.(answer) ?? answer;
+  } catch {
+    // A missing policy must not prevent the adapter's answer reaching the caller.
+    return answer;
+  }
+}
 
 const windowsPathish = /^[a-z]:[\\/]/i;
 
@@ -157,9 +170,10 @@ export function keepPendingAnswer(
 /**
  * The record's own words with the server's "Not checked" note taken off: only
  * the exact note this server appended (`keepUncheckedNote`), never anything
- * parsed out of an adapter's text (issue #1487).
+ * parsed out of an adapter's text (issue #1487). What a policy reads as the
+ * adapter's message (`describeUnboundBreakpoint`) is this, not `message`.
  */
-function ownWords(record: Breakpoint | FunctionBreakpoint): string | undefined {
+export function adapterWordsOf(record: Breakpoint | FunctionBreakpoint): string | undefined {
   const { message, uncheckedNote: note } = record;
   if (message === undefined || note === undefined) {
     return message;
@@ -200,7 +214,7 @@ export function setAdapterMessage(
   verified: boolean,
   answer?: { readonly unchecked: string | undefined }
 ): void {
-  const own = ownWords(record);
+  const own = adapterWordsOf(record);
   if (answer !== undefined) {
     record.uncheckedNote = answer.unchecked;
   }

@@ -1,3 +1,4 @@
+import { EndingEvidence } from '../../../src/session/endings/evidence.js';
 /**
  * The #729 regression, driven end to end through the real process wrapper.
  *
@@ -220,7 +221,37 @@ describe('ProxyManager while the worker exit is held for the IPC drain (issue #7
     expect(proxyManager.loss?.note).toMatch(/IPC disconnected.*SIGKILL/);
   });
 
-  it('stop reaps a live worker after IPC disconnect even when terminate cannot be sent', async () => {
+  it('does not record a failed kill during the real wrapper IPC drain', async () => {
+    const record = new EndingEvidence();
+    proxyManager.endingRecord = record;
+    await proxyManager.start(config);
+    const manager = proxyManager as unknown as { stopTimeoutMs: number; proxyProcess: { exitCode: number | null; kill(): boolean } };
+    const wrapper = manager.proxyProcess;
+    const kill = vi.spyOn(wrapper, 'kill');
+    vi.useFakeTimers();
+    try {
+      const stopping = proxyManager.stop();
+      await vi.advanceTimersByTimeAsync(manager.stopTimeoutMs - 1);
+      child.emit('exit', 0, null);
+      expect(wrapper.exitCode).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      await stopping;
+      expect(kill).toHaveReturnedWith(false);
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(record.acts.some(act => act.kind === 'kill')).toBe(false);
+    } finally {
+      child.emit('disconnect');
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['accepted', 'rejected', 'threw'])('records worker kill %s after IPC disconnect', async outcome => {
+    const record = new EndingEvidence();
+    proxyManager.endingRecord = record;
+    child.kill.mockImplementation(() => {
+      if (outcome === 'threw') throw Error('kill failed');
+      return outcome === 'accepted';
+    });
     await proxyManager.start(config);
     child.connected = false;
     child.emit('disconnect');
@@ -231,6 +262,7 @@ describe('ProxyManager while the worker exit is held for the IPC drain (issue #7
       await vi.advanceTimersByTimeAsync(25_000);
       await stopping;
       expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+      expect(record.acts.at(-1)).toMatchObject({ kind: 'kill', outcome: outcome === 'threw' ? 'rejected' : outcome });
     } finally {
       vi.useRealTimers();
     }

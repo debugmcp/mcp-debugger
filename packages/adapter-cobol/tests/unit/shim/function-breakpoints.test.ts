@@ -6,12 +6,14 @@
  * the engine as function breakpoints.
  */
 import { describe, expect, it, afterEach } from 'vitest';
+import { CobolAdapterPolicy } from '@debugmcp/shared';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolManifest } from '../../../src/manifest/schema.js';
 import { FUNCTION_BP_ID_BASE } from '../../../src/shim/breakpoint-table.js';
+import { installMemory } from './fake-engine.js';
 import type { FakeEngine } from './fake-engine.js';
-import { callsManifest, helloManifest } from './fixtures.js';
+import { callsManifest, helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, tick, type Harness } from './harness.js';
 
 const ROOT = path.resolve('/work/cobol/examples');
@@ -62,6 +64,68 @@ describe('cobol shim function breakpoints', () => {
   afterEach(async () => {
     await h?.cleanup();
     h = undefined;
+  });
+
+  it('reports only matching paragraph IDs and refuses data-name conditions on C symbols', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: engine => {
+      installMemory(engine, helloMemory());
+      codelldbBreakpoints(engine);
+      engine.on('stackTrace', () => ({ stackFrames: [frame(1, 'HELLO_', HELLO_COB, 37)] }));
+    } });
+    await bringUp(h);
+    const reply = await h.client.request('setFunctionBreakpoints', { breakpoints: [
+      { name: '1000-INIT', condition: 'WS-IDX < 2' },
+      { name: '1000-INIT', condition: 'WS-IDX = 2' },
+      { name: 'HELLO_', condition: 'WS-IDX = 2' },
+      { name: '1000-INIT', condition: 'MISSING = 2' }
+    ] });
+    const bps = (reply.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    expect(bps[2]).toMatchObject({ verified: false, message: expect.stringMatching(/^Withheld .*C symbols.*nat/) });
+    expect(bps[3]).toMatchObject({ verified: false, message: expect.stringMatching(/^Withheld .*MISSING.*not found/) });
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [bps[1].id] });
+  });
+
+  it('discards partial matching IDs when a later operand read fails', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: engine => {
+      installMemory(engine, helloMemory());
+      codelldbBreakpoints(engine);
+      engine.on('stackTrace', () => ({ stackFrames: [frame(1, 'HELLO_', HELLO_COB, 37)] }));
+    } });
+    await bringUp(h);
+    const reply = await h.client.request('setFunctionBreakpoints', { breakpoints: [
+      { name: '1000-INIT', condition: 'WS-IDX > 3' },
+      { name: '0000-MAIN', condition: 'WS-AMOUNT(WS-IDX + 9) > 0' }
+    ] });
+    const bps = (reply.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1, 2] });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({
+      description: expect.stringContaining('out of range'), hitBreakpointIds: bps.map(bp => bp.id)
+    });
+  });
+
+  it.each([true, false])('keeps the paragraph zero answer for the policy (attach=%s, #1514)', async attachMode => {
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: engine => {
+      engine.on('setBreakpoints', () => ({
+        breakpoints: [{ id: 1, line: 37, verified: true, message: 'Resolved locations: 0' }]
+      }));
+    } });
+    if (attachMode) {
+      await h.client.request('initialize', { clientID: 'test', adapterID: 'lldb' });
+      await h.client.request('attach', { pid: 42, __cobol: { manifestDirs: [h.manifestDir] } });
+    } else {
+      await bringUp(h);
+    }
+    const response = await h.client.request('setFunctionBreakpoints', { breakpoints: [{ name: '1000-INIT' }] });
+    const [fn] = (response.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    expect(fn.verified).toBe(false);
+    expect(fn).toMatchObject({ message: 'Resolved locations: 0', locationFound: true });
+    const normalized = CobolAdapterPolicy.normalizeBreakpointAnswer(fn);
+    const hint = CobolAdapterPolicy.describeUnboundBreakpoint({
+      outcome: 'unverified', message: fn.message!, attachMode, locationFound: normalized.locationFound, functionBreakpoint: true
+    });
+    expect(hint).toContain('found this function');
+    expect(hint?.includes("cannot read the process's memory")).toBe(attachMode);
   });
 
   it('resolves a paragraph name to its first statement, sends it with the file union and answers under a shim id', async () => {
@@ -201,7 +265,7 @@ describe('cobol shim function breakpoints', () => {
     h = await startShim({ manifests: [manifest], engineSetup: (engine) => ({ sends } = codelldbBreakpoints(engine)) });
     await bringUp(h);
     const response = await h.client.request('setFunctionBreakpoints', {
-      breakpoints: [{ name: 'OUT_SEC', condition: 'WS-IDX > 2' }, { name: '100-EXIT' }, { name: '100-EXIT OF OUT_SEC' }, { name: 'HELLO_' }]
+      breakpoints: [{ name: 'OUT_SEC', condition: '/nat idx > 2' }, { name: '100-EXIT' }, { name: '100-EXIT OF OUT_SEC' }, { name: 'HELLO_' }]
     });
     const bps = (response.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
     expect(bps[0]).toMatchObject({ verified: true, line: 37 });

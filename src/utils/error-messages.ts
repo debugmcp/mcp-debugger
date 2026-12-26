@@ -150,16 +150,20 @@ const ATTACH_FORM_WORDS: Record<AttachForm, string> = {
 const describeAttachForms = (accepted: readonly AttachForm[]): string =>
   accepted.map((form) => ATTACH_FORM_WORDS[form]).join(' or ');
 
-/**
- * What an unconfirmed release can have done, after the connection to the
- * adapter was closed (issue #1325): an adapter that belongs to the target can
- * end itself when its client leaves before it has replied.
- */
-const RELEASE_UNCONFIRMED_CONSEQUENCE =
-  'if the adapter belongs to the target (it was listening before this session attached), the target\'s debug port ' +
-  'may have closed with it. Whether the process is still running is not known';
+const DAP_TIMEOUT_WARNING = 'The operation may still take effect.';
 
 export const ErrorMessages = {
+  withUnknownState: (message: string) => {
+    const warning = '. ' + DAP_TIMEOUT_WARNING;
+    if (message.endsWith(warning)) {
+      return `${message.slice(0, -warning.length)}, leaving the state unknown because ${DAP_TIMEOUT_WARNING.toLowerCase()}`;
+    }
+    return `${message.replace(/\.$/, '')}, state unknown`;
+  },
+
+  dapRequestTimedOut: (command: string, duration: string) =>
+    `Request '${command}' timed out after ${duration}. ${DAP_TIMEOUT_WARNING}`,
+
   /**
    * Error message for DAP request timeouts
    * Occurs when: A Debug Adapter Protocol request doesn't receive a response within the timeout period
@@ -170,14 +174,14 @@ export const ErrorMessages = {
    */
   dapRequestTimeout: (command: string, timeout: number) =>
     `Debug adapter did not respond to '${command}' request within ${timeout}s. ` +
-    `This typically means the debug adapter has crashed or lost connection. ` +
+    `${DAP_TIMEOUT_WARNING} ` +
     // One sentence for every kind of session (issue #1213). It used to say
     // "Try restart_debugging" to all of them, and restart_debugging replays a
     // launch: it refuses an attach session and a child session. The layer
     // that words this cannot tell the kinds apart reliably (launch arguments
     // can be attach-shaped, and a child's requests travel on its root's
     // worker), so it names each way back and whose it is.
-    `To go on, start the program again: restart_debugging if this session was started with start_debugging, ` +
+    `If you need to start the program again, use restart_debugging if this session was started with start_debugging, ` +
     `attach_to_process if it was attached (restart_debugging refuses an attach session); ` +
     `a child session comes back with its parent. ` +
     `If the problem persists, check the debug adapter logs.`,
@@ -194,7 +198,7 @@ export const ErrorMessages = {
   dapRequestNoAnswerWithin: (command: string, budgetMs: number, graceMs: number) =>
     `Debug adapter did not respond to '${command}' request within ${Math.round(budgetMs)} ms ` +
     `(the deadline it was sent under, and a ${graceMs} ms grace after it). ` +
-    `This typically means the debug adapter is busy, has crashed or lost connection. ` +
+    `${DAP_TIMEOUT_WARNING} ` +
     `If the problem persists, check the debug adapter logs.`,
 
   /**
@@ -202,11 +206,9 @@ export const ErrorMessages = {
    * 'timeout' tool argument (evaluate_expression, hot_reload)
    * Occurs when: A DAP request times out but the operation may simply need more time than the default allows
    * Used in: src/session/session-manager-operations.ts
-   * Note: DAP has no cancel — the debuggee keeps executing the operation after the timeout fires
    */
   dapRequestTimeoutHint: () =>
-    `If the operation is expected to take this long, retry with a larger 'timeout' (ms) argument. ` +
-    `Note the operation may still be running in the debuggee.`,
+    `If it is safe to retry, you can use a larger 'timeout' (ms) argument.`,
 
   /**
    * Error message for proxy initialization timeouts
@@ -233,11 +235,12 @@ export const ErrorMessages = {
    * @param timeout - The timeout duration in seconds
    * @param progress - How far initialization got (issue #493); omit for the generic message
    */
-  proxyInitTimeout: (timeout: number, progress?: ProxyInitProgress) => {
+  proxyInitTimeout: (timeout: number, progress?: ProxyInitProgress, attach = true) => {
     const base = `Debug proxy initialization did not complete within ${timeout}s.`;
     const direct = progress?.directConnect;
     if (direct) {
       const endpoint = `${direct.host}:${direct.port}`;
+      if (!attach) return `${base} The launch handshake with ${endpoint} did not complete.`;
       if (!progress.transportConnected) {
         return `${base} No connection to ${endpoint} was established. Nothing was started for this attach: ` +
           `check the host and port, and that ${direct.listener ?? 'the debug server'} is listening there and reachable from this machine.`;
@@ -288,8 +291,8 @@ export const ErrorMessages = {
    * @param endpoint - What the worker dialed
    * @param detail - The failure as the DAP client reported it
    */
-  directConnectInitializeUnanswered: (endpoint: DirectConnectEndpoint, detail: string) =>
-    `${endpoint.host}:${endpoint.port} never answered the DAP "initialize" request (${detail}). ${notADebugServer(endpoint)}`,
+  directConnectInitializeUnanswered: (endpoint: DirectConnectEndpoint, detail: string, attach = true) =>
+    `${endpoint.host}:${endpoint.port} never answered the DAP "initialize" request (${detail}). ${attach ? notADebugServer(endpoint) : 'Check that the endpoint speaks DAP.'}`,
 
   /**
    * A direct-connect attach whose connection ended during the handshake,
@@ -302,9 +305,10 @@ export const ErrorMessages = {
    * @param endpoint - What the worker dialed
    * @param endedByDebugServer - The endpoint sent DAP `terminated` before the connection closed
    */
-  directConnectEndedDuringHandshake: (endpoint: DirectConnectEndpoint, endedByDebugServer: boolean) => {
+  directConnectEndedDuringHandshake: (endpoint: DirectConnectEndpoint, endedByDebugServer: boolean, attach = true) => {
     const at = `${endpoint.host}:${endpoint.port}`;
     const listener = endpoint.listener ?? 'the debug server';
+    if (!attach) return `The connection to ${at} ended during the DAP handshake, before initialization completed.`;
     return endedByDebugServer
       ? `${at} ended the debug session during the DAP handshake: it sent "terminated" and the connection closed. ` +
         `Nothing was started for this attach, so there is nothing to retry on this side: check that ${listener} is still running there and accepts a client.`
@@ -325,6 +329,8 @@ export const ErrorMessages = {
     `The exception was raised in '${raised}', which has already unwound: its variables are readable.` +
     (live ? ` Execution is paused in '${live.name}' (${live.where}); a step continues from there.` : ''),
 
+  proxyStepSuperseded: 'Another request superseded the step before a landing was confirmed. Check the current state of the session with list_debug_sessions. Use get_stack_trace if paused or wait_for_stop if running.',
+
   /**
    * Informational message for step operations still executing after the grace window (issues #849, #1178).
    * Occurs when: A step operation (stepOver, stepInto, stepOut) doesn't receive a 'stopped' event
@@ -339,17 +345,6 @@ export const ErrorMessages = {
     `(e.g. stepping over a long-running call). The session remains 'running' and becomes 'paused' ` +
     `if the step completes; some debug engines can drop a step (see docs/KNOWN_ISSUES.md). ` +
     `Call wait_for_stop to wait, or pause_execution to interrupt.`,
-
-  /**
-   * Terminal message when the debuggee or session ends before a step pauses (issue #1177).
-   * True both when the step legitimately ran the program to its end and when the engine dropped
-   * the step; never claims the step landed or "completed".
-   * Used in: src/session/execution/execution-controller.ts
-   */
-  stepSessionEnded: (exitCode?: number) =>
-    typeof exitCode === 'number'
-      ? `The step did not pause. ${exitCode === 0 ? 'The program ran to completion (exit code 0)' : `The program exited with code ${exitCode}`}.`
-      : 'The step did not pause: the session ended.',
 
   /**
    * Error message when the debug adapter declines a step request without resuming execution (issue #1179).
@@ -1101,90 +1096,6 @@ export const ErrorMessages = {
   functionBreakpointsNotArmedInChildSession: () =>
     `Function breakpoints are not armed in a child session: this adapter arms them only in the process the ` +
     `session launched or attached to. Set a line breakpoint in the child's code instead.`,
-
-  /**
-   * The detach answer when the adapter acknowledged the detach (issue #1148)
-   * Occurs when: the adapter answered the detaching disconnect, or sent
-   * `terminated` in reply to it, and reported no exit of the program
-   * Used in: src/session/attach/attach-controller.ts
-   */
-  detachReleased: () =>
-    'Detached from process: the debug adapter confirmed the detach, and the process was left running',
-
-  /**
-   * The detach answer when the adapter reported that the program exited (issue #1148)
-   * Used in: src/session/attach/attach-controller.ts
-   */
-  detachProgramEnded: () =>
-    'Detached from process: the debug adapter reported that the program had exited, so there is no process left running',
-
-  /**
-   * The detach answer when nothing acknowledged the detach (issue #1148)
-   * Occurs when: the detaching disconnect was neither answered nor followed
-   * by `terminated` within its bound (`no answer within 10000 ms`), or the
-   * worker reported nothing. The worker is stopped all the same, which
-   * closes its connection to the adapter; what that did to the target is
-   * not something the server saw. An adapter that belongs to the target can
-   * end itself when its client leaves before it has replied, taking the
-   * target's debug port with it (issue #1325), so the answer says that may
-   * have happened. It used to answer "process still running".
-   * Used in: src/session/attach/attach-controller.ts
-   * @param reason - Why there is no acknowledgement
-   * @param look - What a look at the target's pid showed, for a pid attach
-   */
-  detachUnconfirmed: (reason: string, look?: string) =>
-    `Detached, but the debug adapter did not confirm the release (${reason}). The debugger was stopped anyway, ` +
-    `and its connection to the adapter was closed: ${RELEASE_UNCONFIRMED_CONSEQUENCE}${look ? `: ${look}` : ''}`,
-
-  /**
-   * The close answer's warning when the detach of a borrowed program was not acknowledged (issue #1148)
-   * Occurs when: as detachUnconfirmed, for close_debug_session on an attach
-   * session (its release is the same request under the same bound, issue
-   * #1325), or for the worker's own close-time detach where that one ran.
-   * The connection is said to be closed only when stopping the worker
-   * succeeded; when that failed too, the answer says so, with why (issue
-   * #1325): the close removes the session either way.
-   * Used in: src/server/handlers/session-tools.ts, src/session/attach/attach-controller.ts
-   * @param reason - Why there is no acknowledgement
-   * @param stopFailed - Why stopping the session's worker failed, when it did
-   */
-  closeReleaseUnconfirmed: (reason: string, stopFailed?: string) =>
-    `The debug adapter did not confirm that it released the process (${reason}). ` +
-    (stopFailed === undefined
-      ? `The connection to the adapter was closed: ${RELEASE_UNCONFIRMED_CONSEQUENCE}`
-      : `Stopping the debugger then failed (${stopFailed}), so whether its connection to the adapter was closed, ` +
-        `and with it a debug port that belongs to the target, is not known. Whether the process is still running is not known`),
-
-  /**
-   * The close answer's warning when stopping the session's worker failed and
-   * no unconfirmed release already says so (issue #1325)
-   * Occurs when: a close_debug_session that joined a detach whose own stop
-   * failed after its confirmed release, and whose own stop of the worker
-   * failed too, or any close whose release was confirmed and whose stop
-   * failed: the release is what the adapter answered; the stop is the
-   * worker, which the close did not see end. Also any other close whose stop
-   * failed, a child's among them, whose answer then claims neither
-   * processEnded nor released. The session is removed either way.
-   * Used in: src/server/handlers/session-tools.ts
-   * @param stopFailed - Why stopping the session's worker failed
-   */
-  closeStopFailed: (stopFailed: string) =>
-    `Stopping the debugger failed (${stopFailed}): the session was removed all the same, and whether its ` +
-    `connection to the adapter was closed is not known`,
-
-  /**
-   * The detach answer when the release it would have sent was already in
-   * flight from a close_debug_session (issue #1325)
-   * Occurs when: detach_from_process arrives while a close of the same
-   * session is releasing its target. The detach sends nothing of its own: a
-   * second `disconnect` on the same connection is what destroyed the
-   * target's debug port. It answers from that close's release, and says
-   * whose release it was and that the close removed the session.
-   * Used in: src/session/attach/attach-controller.ts
-   * @param fate - The detach sentence for what the close's release observed
-   */
-  detachJoinedClose: (fate: string) =>
-    `${fate}. The release was the one the close_debug_session already in progress sent; that close also removed the session`,
 
   /**
    * Refusal of a plain detach on a session that launched its program (issue #1151)

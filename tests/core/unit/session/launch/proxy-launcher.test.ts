@@ -32,7 +32,8 @@ import {
   type ExceptionBreakMode,
   type FunctionBreakpoint,
   type IDebugAdapter,
-  type LanguageSpecificLaunchConfig
+  type LanguageSpecificLaunchConfig,
+  type LogpointPolicy
 } from '@debugmcp/shared';
 import { FakeDebugAdapter } from '../../../../test-utils/fakes/fake-debug-adapter.js';
 import { MockProxyManager } from '../../../../test-utils/mocks/mock-proxy-manager.js';
@@ -1055,7 +1056,7 @@ describe("ProxyLauncher.start: the run's logpoint check (issue #1334)", () => {
   }
 
   /** The harness with a policy that spawns its adapter and checks logpoints the way `check` says. */
-  function checkingHarness(check: NonNullable<NonNullable<AdapterPolicy['logpoints']>['validate']>) {
+  function checkingHarness(check: NonNullable<LogpointPolicy['validate']>) {
     const adapter = new FakeDebugAdapter({ resolveExecutablePath: async () => FAKE_EXE }).withAttachSupport();
     const proxyManager = new MockProxyManager();
     const h = makeHarness({ adapter, proxyManager });

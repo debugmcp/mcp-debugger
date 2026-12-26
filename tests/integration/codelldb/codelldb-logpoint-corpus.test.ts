@@ -9,7 +9,7 @@
  *     at the subsequent pausing breakpoint, must answer `threads`, `stackTrace`,
  *     `scopes`, AND `variables` (proving the session remains usable), emit the
  *     expected formatted logpoint text when specified, and exit 0.
- *   - Guard REFUSES (hit-time logpoint panic) => `setBreakpoints` (both verified),
+ *   - Guard REFUSES (hit-time logpoint panic) => `setBreakpoints` (both located),
  *     `configurationDone`, and `launch` must succeed, and hitting the logpoint
  *     must abort the CodeLLDB process on its own (without harness kill) with the
  *     measured platform exit status (`0xC0000409` on Windows, `255` on Linux;
@@ -346,10 +346,9 @@ export interface CobolCorpusEntry {
 /**
  * COBOL differential corpus exercised against the real bundled `cobol-shim.js`
  * + vendored CodeLLDB 1.12.3 + GnuCOBOL-compiled `examples/cobol/hello.cob`
- * (`P3-1`): `logMessage`s never reach CodeLLDB (the shim interpolates them),
- * whereas `condition`s on line breakpoints, conditional logpoints, COBOL
- * paragraph function breakpoints, and C-symbol function breakpoints all reach
- * CodeLLDB verbatim (trimmed) under the run's `expressions` mode.
+ * The shim interpolates log messages and evaluates COBOL conditions locally.
+ * Explicit /nat and /py conditions and bare native-mode conditions reach CodeLLDB. Invalid syntax must fail at set time
+ * even when the probe bypasses the server's policy checks.
  */
 export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
   {
@@ -361,9 +360,18 @@ export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
     expectedPolicy: 'accepts'
   },
   {
-    label: 'COBOL false condition 1 == 0 on hello.cob:37 runs past 37 to pause at 48',
+    label: 'COBOL false condition WS-IDX > 0 on hello.cob:37 runs past 37 to pause at 48',
     mode: 'line-condition',
-    condition: '1 == 0',
+    condition: 'WS-IDX > 0',
+    logpointLine: 37,
+    pauseLine: 48,
+    expectedPolicy: 'accepts'
+  },
+  {
+    // A COBOL condition is the shim's (#1534): an overflowing literal never reaches CodeLLDB.
+    label: 'COBOL condition WS-IDX = 4294967296 is evaluated by the shim: runs past 37 to pause at 48',
+    mode: 'line-condition',
+    condition: 'WS-IDX = 4294967296',
     logpointLine: 37,
     pauseLine: 48,
     expectedPolicy: 'accepts'
@@ -818,6 +826,7 @@ export function assertAcceptedProbeSurvived(
   expect(outcome.setRequestWritten, `${label}: breakpoint request not sent`).toBe(true);
   expect(outcome.setResponseReceived, `${label}: breakpoint request not answered`).toBe(true);
   expect(outcome.debuggeeLaunched, `${label}: launch did not complete`).toBe(true);
+  expect(outcome.breakpointsVerified, `${label}: both breakpoints must bind by the pause`).toBe(true);
   expect(outcome.killedByHarness, `${label}: adapter hung and was killed by harness`).toBe(false);
   if (options?.isLogpoint !== false) {
     expect(outcome.stopsAtLogpoint, `${label}: logpoint paused execution instead of logging`).toBe(0);
@@ -1253,11 +1262,22 @@ async function runRawCodeLldbProbe(
       ...(spec.adapterSettings ? { _adapterSettings: spec.adapterSettings } : {})
     });
 
+    // A shim refusal can end the probe before configurationDone answers the pending launch.
+    void launchPromise.catch(() => undefined);
     await waitForEvent((e) => e.event === 'initialized');
 
-    let firstBpId: number | undefined;
+    // Before configurationDone the COBOL shim can report a location with no loaded code yet.
+    type ProbeBreakpoint = DebugProtocol.Breakpoint & { locationFound?: boolean };
+    const planted = (response: DebugProtocol.Response, count: number): ProbeBreakpoint[] => {
+      const bps = (response.body as { breakpoints?: ProbeBreakpoint[] } | undefined)?.breakpoints ?? [];
+      if (bps.length !== count || bps.some(bp => bp.verified !== true && bp.locationFound !== true)) {
+        throw new Error(`${response.command}: expected ${count} located breakpoint(s): ${JSON.stringify(bps)}`);
+      }
+      return bps;
+    };
+    let first: ProbeBreakpoint | undefined;
+    let pause: ProbeBreakpoint;
     let boundFirstLine = effectiveLogpointLine;
-    let pauseBpId: number | undefined;
     let boundPauseLine = effectivePauseLine;
 
     if (spec.mode === 'evaluate') {
@@ -1267,13 +1287,12 @@ async function runRawCodeLldbProbe(
       });
       setResponseReceived = pauseSetup.success;
       setRequestWritten = true;
-      const pauseBps = ((pauseSetup.body ?? {}) as { breakpoints?: Array<{ id?: number; verified?: boolean; line?: number }> }).breakpoints ?? [];
-      breakpointsVerified = pauseBps[0]?.verified === true;
-      if (!pauseSetup.success || !breakpointsVerified) {
+      if (!pauseSetup.success) {
         throw new Error(`Failed setting pause breakpoint: ${JSON.stringify(pauseSetup)}`);
       }
-      pauseBpId = pauseBps[0]?.id;
-      boundPauseLine = pauseBps[0]?.line ?? effectivePauseLine;
+      // An evaluate probe plants only the pause breakpoint: there is no first one.
+      [pause] = planted(pauseSetup, 1);
+      boundPauseLine = pause.line ?? effectivePauseLine;
     } else if (spec.mode === 'function-condition') {
       // Plant pausing line breakpoint first so an accepted false/dropped function condition still pauses at pauseLine.
       const pauseSetup = await sendRequest('setBreakpoints', {
@@ -1283,9 +1302,8 @@ async function runRawCodeLldbProbe(
       if (!pauseSetup.success) {
         throw new Error(`Failed setting pause breakpoint: ${JSON.stringify(pauseSetup)}`);
       }
-      const pauseBps = ((pauseSetup.body ?? {}) as { breakpoints?: Array<{ id?: number; verified?: boolean; line?: number }> }).breakpoints ?? [];
-      pauseBpId = pauseBps[0]?.id;
-      boundPauseLine = pauseBps[0]?.line ?? effectivePauseLine;
+      [pause] = planted(pauseSetup, 1);
+      boundPauseLine = pause.line ?? effectivePauseLine;
 
       const fnReqPromise = sendRequest(
         'setFunctionBreakpoints',
@@ -1338,8 +1356,7 @@ async function runRawCodeLldbProbe(
       if (!fnRes.success) {
         throw new Error(`setFunctionBreakpoints failed: ${JSON.stringify(fnRes)}`);
       }
-      const fnBps = ((fnRes.body ?? {}) as { breakpoints?: Array<{ verified?: boolean }> }).breakpoints ?? [];
-      breakpointsVerified = Boolean(fnBps[0]?.verified && pauseBps[0]?.verified);
+      [first] = planted(fnRes, 1);
     } else {
       const firstBp: DebugProtocol.SourceBreakpoint =
         spec.mode === 'logpoint'
@@ -1404,22 +1421,13 @@ async function runRawCodeLldbProbe(
       if (!bpRes.success) {
         throw new Error(`setBreakpoints failed: ${JSON.stringify(bpRes)}`);
       }
-      const plantedBps =
-        ((bpRes.body ?? {}) as {
-          breakpoints?: Array<{ id?: number; verified?: boolean; line?: number }>;
-        }).breakpoints ?? [];
-      breakpointsVerified = plantedBps[0]?.verified === true && plantedBps[1]?.verified === true;
-      if (!breakpointsVerified) {
-        throw new Error(
-          `Breakpoints failed to bind at lines ${effectiveLogpointLine}/${effectivePauseLine}: ${JSON.stringify(plantedBps)}`
-        );
-      }
-      firstBpId = plantedBps[0]?.id;
-      boundFirstLine = plantedBps[0]?.line ?? effectiveLogpointLine;
-      pauseBpId = plantedBps[1]?.id;
-      boundPauseLine = plantedBps[1]?.line ?? effectivePauseLine;
+      [first, pause] = planted(bpRes, 2);
+      boundFirstLine = first.line ?? effectiveLogpointLine;
+      boundPauseLine = pause.line ?? effectivePauseLine;
     }
 
+    const firstBpId = first?.id;
+    const pauseBpId = pause.id;
     const configRes = await sendRequest('configurationDone', {});
     if (!configRes.success) {
       throw new Error(`configurationDone failed: ${JSON.stringify(configRes)}`);
@@ -1452,12 +1460,12 @@ async function runRawCodeLldbProbe(
             (typeof firstBpId === 'number' &&
               Array.isArray(stopBody.hitBreakpointIds) &&
               stopBody.hitBreakpointIds.includes(firstBpId)) ||
-            frames.some(
+            (spec.mode !== 'function-condition' && frames.some(
               (f) =>
                 f.line === boundFirstLine &&
                 typeof f.source?.path === 'string' &&
                 path.basename(f.source.path).toLowerCase() === targetBasename
-            );
+            ));
           if (hitFirstBp && boundFirstLine !== boundPauseLine) {
             stopsAtLogpoint += 1;
           }
@@ -1546,6 +1554,14 @@ async function runRawCodeLldbProbe(
       // Expected ONLY when a hit-time panic aborts CodeLLDB and closes the DAP socket;
       // wait below for the natural process exit before any fallback kill.
     }
+
+    // The event buffer also captures changes that raced the launch response.
+    const verified = (bp: ProbeBreakpoint) => bp.verified === true || bufferedEvents.some(evt => {
+      if (evt.event !== 'breakpoint' || typeof bp.id !== 'number') return false;
+      const body = evt.body as DebugProtocol.BreakpointEvent['body'];
+      return body.reason === 'changed' && body.breakpoint.id === bp.id && body.breakpoint.verified === true;
+    });
+    breakpointsVerified = (first === undefined || verified(first) || stopsAtLogpoint > 0) && (verified(pause) || reachedPause);
 
     // Close the client socket after `disconnect` so CodeLLDB's `--port` session loop
     // sees EOF and exits naturally, or give a crashing CodeLLDB process up to 5 s to
@@ -2044,6 +2060,9 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       assertAcceptedProbeSurvived({ ...validAccepted, setResponseReceived: false }, 'H3-no-resp')
     ).toThrow(/breakpoint request not answered/);
     expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, breakpointsVerified: false }, 'H3-unbound')
+    ).toThrow(/both breakpoints must bind/);
+    expect(() =>
       assertAcceptedProbeSurvived({ ...validAccepted, killedByHarness: true }, 'H3-hung-killed')
     ).toThrow(/killed by harness/);
     expect(() =>
@@ -2319,9 +2338,11 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       const policyVerdict = withheldReason === undefined ? 'accepts' : 'withholds';
       expect(policyVerdict, entry.label).toBe(entry.expectedPolicy);
 
+      // A logpoint field the shim evaluates on CodeLLDB aborts the engine at the hit
+      // (issue #1487); every other withheld row is a condition the shim itself refuses
+      // at set time (#1534), so CodeLLDB never sees it.
       const hitPanic = policyVerdict === 'withholds' && entry.panicStage === 'hit';
-      const expectSetTimePanic = policyVerdict === 'withholds' && !hitPanic;
-      const outcome = await runRawCodeLldbProbe(codelldbPath, cobolTarget, {
+      const probe = runRawCodeLldbProbe(codelldbPath, cobolTarget, {
         mode: entry.mode,
         logMessage: entry.logMessage,
         condition: entry.condition,
@@ -2329,15 +2350,20 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
         expressions: entry.expressions,
         logpointLine: entry.logpointLine,
         pauseLine: entry.pauseLine,
-        expectSetTimePanic
+        expectSetTimePanic: false
       });
+      if (policyVerdict === 'withholds' && !hitPanic) {
+        // Even a direct DAP client now gets a set-time error before CodeLLDB sees the input.
+        await expect(probe, entry.label).rejects.toThrow('Unsupported COBOL breakpoint condition');
+        console.log(`[codelldb-logpoint-corpus.test.ts][cobol] ${entry.label} | withholds | refused by the shim at set time`);
+        continue;
+      }
+      const outcome = await probe;
 
       const summary =
         policyVerdict === 'accepts'
           ? `alive (exit=${outcome.exitCode}, usable=${outcome.sessionUsable}, log=${JSON.stringify(outcome.logpointOutput.at(-1) ?? '')})`
-          : hitPanic
-            ? `aborted at hit (code=${outcome.adapterExitCode}, sig=${outcome.adapterSignal}, stderr=${JSON.stringify(outcome.stderrSummary)})`
-            : `set-panicked (stderr=${JSON.stringify(outcome.stderrSummary)})`;
+          : `aborted at hit (code=${outcome.adapterExitCode}, sig=${outcome.adapterSignal}, stderr=${JSON.stringify(outcome.stderrSummary)})`;
       console.log(
         `[codelldb-logpoint-corpus.test.ts][cobol] ${entry.label} | ${policyVerdict} | ${summary}`
       );
@@ -2347,7 +2373,10 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
           isLogpoint: entry.mode === 'logpoint',
           expectOutputContains: entry.expectOutputContains
         });
-      } else if (hitPanic) {
+        if (entry.mode === 'line-condition' && !entry.expressions) {
+          expect(outcome.stopsAtLogpoint, entry.label).toBe(entry.condition === 'WS-IDX == 0' ? 1 : 0);
+        }
+      } else {
         // The shim's own `evaluate` at the hit is not visible here: the logpoint bound, the
         // program launched, never reached the pause, and the shim left with the engine's
         // evaluate-panic status (issue #1487).
@@ -2367,8 +2396,6 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
         if (!verdict.aborted) {
           throw new Error(`${label}: ${verdict.reason}`);
         }
-      } else {
-        assertRefusedSetTimeConditionPanicked(outcome, `cobol: ${entry.label}`);
       }
     }
   }, 300_000);

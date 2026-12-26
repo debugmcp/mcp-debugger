@@ -13,13 +13,17 @@
  * `language`, and `matchesAdapter` only recognises the shim's own argv so a
  * language-less payload can never be mistaken for rust/cpp.
  */
+import { CODELLDB_LOGPOINT_PORT_VERSION } from '../utils/codelldb-logpoint.js';
+import { parseCobolBreakpointCondition } from './cobol-breakpoint-condition.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
-import type { AdapterPolicy, GeneratedFileCandidate, GeneratedFileContext, LocalVariableExtraction } from './adapter-policy.js';
+import type { AdapterPolicy, GeneratedFileCandidate, GeneratedFileContext, LocalVariableExtraction, LogMessageChecker, LogpointGateContext } from './adapter-policy.js';
 import { emptyLocalVariableExtraction } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import {
   normalizeLldbStopReason,
+  normalizeLldbBreakpoint,
+  describeLldbUnboundBreakpoint,
   lldbGeneratedFileCandidates,
   validateCodeLLDBExecutable,
   buildLldbSpawnConfig,
@@ -203,6 +207,28 @@ function isCobolFatalErrorLine(line: string): boolean {
   return marker > 0 && marker + LIBCOB_LOCATED_ERROR.length < rest.length;
 }
 
+function validateCondition(condition: string, checker?: LogMessageChecker, gate?: LogpointGateContext) {
+  const parsed = parseCobolBreakpointCondition(condition, gate?.runConfig?.expressions === 'native');
+  if (parsed.kind === 'cobol') return { status: 'runs' } as const;
+  const verdict = validateLldbCondition(condition, checker, gate, {
+    supportsNativeExpressions: true,
+    allowsExpressionsOverride: true,
+    // A native condition is trimmed by the shim (ECMAScript) before CodeLLDB trims it (Rust).
+    shimTrimsCondition: true
+  });
+  if (parsed.kind === 'invalid') {
+    // Before launch the explicit engine mode is not known. Preserve the LLDB
+    // overflow guard's deferred verdict and defer generated buffer expressions.
+    if (!gate?.runConfig && verdict?.status === 'unchecked' && gate?.backendVersion === CODELLDB_LOGPOINT_PORT_VERSION) return verdict;
+    if (!gate?.runConfig && /^[a-z_]\w*\s*\[/i.test(condition.trim())) {
+      return { status: 'unchecked', note: 'Use /nat or expressions: native. This condition will be withheld in default COBOL mode.' } as const;
+    }
+    const reason = verdict?.status === 'refused' ? parsed.reason + ' ' + verdict.reason : parsed.reason;
+    return { status: 'refused', reason } as const;
+  }
+  return verdict;
+}
+
 export const CobolAdapterPolicy = {
   name: 'cobol',
   programOutput: {
@@ -220,10 +246,11 @@ export const CobolAdapterPolicy = {
   // that is not COBOL data, however, the shim sends to CodeLLDB as an
   // `evaluate` at every hit (`router.ts` `evaluateForLog`), so a field in the
   // pinned engine's evaluate abort set withholds the logpoint (issue #1487).
-  // Breakpoint `condition`s ARE forwarded verbatim (trimmed) by the shim to
-  // CodeLLDB (`breakpoint-table.ts:136, 173, 182`, `router.ts:493, 536`) and
-  // honour `expressions` (`'simple' | 'native' | 'python'`), so conditions
-  // carry the CodeLLDB 1.12.3 `.N` `u32`-overflow guard (issue #1358).
+  // A breakpoint `condition` over COBOL data names is evaluated by the shim
+  // (#1534) and never reaches CodeLLDB; only a native condition (`/nat`,
+  // `/py`, or any condition under `expressions: native`) is forwarded,
+  // trimmed (`breakpoint-table.ts` `targetFor`), and honours `expressions`,
+  // so only those carry the CodeLLDB 1.12.3 panic guard (issues #1358, #1487).
   logpoints: {
     supported: true,
     grammar: 'cobol',
@@ -231,14 +258,8 @@ export const CobolAdapterPolicy = {
     honoursCondition: true,
     hold: 'shim',
     validate: (logMessage, condition, checker, gate) =>
-      validateCobolBreakpoint(logMessage, condition, checker, gate),
-    validateCondition: (condition, checker, gate) =>
-      validateLldbCondition(condition, checker, gate, {
-        supportsNativeExpressions: true,
-        allowsExpressionsOverride: true,
-        // The shim trims a condition (ECMAScript) before CodeLLDB does (Rust).
-        shimTrimsCondition: true
-      }),
+      validateCobolBreakpoint(logMessage, condition, checker, gate, validateCondition),
+    validateCondition,
     withholdFromWire: (bp, gate) => withholdCobolBreakpointFromWire(bp, gate),
     // The shim forwards every `evaluate` that is not COBOL data to CodeLLDB
     // unchanged (`router.ts` `onEvaluate`), so the engine's evaluate abort set
@@ -264,6 +285,8 @@ export const CobolAdapterPolicy = {
   },
 
   normalizeStopReason: normalizeLldbStopReason,
+  normalizeBreakpointAnswer: normalizeLldbBreakpoint,
+  describeUnboundBreakpoint: describeLldbUnboundBreakpoint,
   shouldSuppressOutputEvent: lldbShouldSuppressOutputEvent,
 
   filterStackFrames: filterCobolStackFrames,

@@ -65,6 +65,14 @@ describe('Server Breakpoint Management Tools', () => {
     vi.clearAllMocks();
   });
 
+  it('describes the socket access requirement alongside child startup costs (#1522)', async () => {
+    const result = await listToolsHandler({ method: 'tools/list', params: {} });
+    const attach = result.tools.find((tool: { name: string }) => tool.name === 'attach_to_process');
+    expect(attach?.inputSchema.properties?.adapterConfig).toMatchObject({
+      description: expect.stringMatching(/autoAttachChildProcesses.*socket.*umask.*same user.*root.*removes group and other write.*forwarder.*option.*children.*wait.*macOS.*Windows.*NODE_OPTIONS/)
+    });
+  });
+
   it('advertises the three breakpoint-management tools', async () => {
     const result = await listToolsHandler({ method: 'tools/list', params: {} });
     const names = result.tools.map((t: { name: string }) => t.name);

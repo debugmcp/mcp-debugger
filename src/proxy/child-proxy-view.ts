@@ -119,6 +119,8 @@ export function childReportedOf(message: Extract<ProxyStatusMessage, { status: '
 }
 
 export class ChildProxyView extends EventEmitter implements IChildProxyView {
+  rawExit?: IProxyManager['rawExit'];
+  receiveEnding?: IProxyManager['receiveEnding'];
   private connectionOpen = false;
   private adoptionStarted = false;
   private pendingAdoption: Promise<DebugProtocol.Response> | undefined;
@@ -179,10 +181,13 @@ export class ChildProxyView extends EventEmitter implements IChildProxyView {
    * `terminateDebuggee` is false, the detach cascade) and forget the view.
    * The worker, the adapter and the root's own state are untouched.
    */
-  async stop(options: ChildStopOptions = {}): Promise<void> {
-    if (this.stopped) {
-      return;
-    }
+  stop(options: ChildStopOptions = {}): Promise<void> {
+    return this.stopping ??= this.closeConnection(options);
+  }
+
+  private stopping?: Promise<void>;
+
+  private async closeConnection(options: ChildStopOptions): Promise<void> {
     const terminateDebuggee = options.terminateDebuggee ?? true;
     this.stopped = true;
     const needsClose = this.connectionOpen || this.adoptionStarted;

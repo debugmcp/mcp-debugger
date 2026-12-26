@@ -313,42 +313,63 @@ function isRecordType(ts, checker, type) {
     !checker.getIndexInfoOfType(part, ts.IndexKind.Number));
 }
 
+/** Each property name of an object type, with its symbol in every union variant that declares it. */
+function objectFields(ts, checker, type) {
+  const fields = new Map();
+  for (const variant of type.isUnion() ? type.types : [type]) {
+    for (const field of checker.getPropertiesOfType(variant)) {
+      fields.set(field.name, [...(fields.get(field.name) ?? []), field]);
+    }
+  }
+  return fields;
+}
+
 /**
  * The contract: every property of the `AdapterPolicy` type (inherited ones included), plus
  * every optional property of the object a descriptor getter returns, named `getter().field`.
  * A descriptor getter is a member callable with no arguments that returns an object. Its
  * optional properties are switches each engine sets or leaves out on its own, exactly like an
  * optional member of the interface; its required properties are the value every implementer
- * must give, counted once as the getter. Properties of a switch's value
- * (`exceptionFilters.uncaught`) are that value's shape, not further switches.
+ * must give, counted once as the getter. The optional properties of an object-valued member are
+ * switches in the same way, named `member.field` (`logpoints.toWire`), in whichever variant of a
+ * union they are declared. Properties of a switch's value (`exceptionFilters.uncaught`) are that
+ * value's shape, not further switches.
  */
 function contractMembers(an, anchors) {
   const { ts, checker } = an;
   const properties = checker.getPropertiesOfType(anchors.policyType);
   if (properties.length === 0) throw new StructureError('The AdapterPolicy type has no members.');
   const members = [];
-  /** Every field (optional or not) of each descriptor's returned type, for the outside-keys report. */
-  members.descriptorFields = new Map();
+  /** Every field (optional or not) of each object the members hold or return, for the outside-keys report. */
+  members.objectFields = new Map();
+  const addFields = (owner, objectType) => {
+    const fields = objectFields(ts, checker, objectType);
+    members.objectFields.set(owner.prefix, new Set(fields.keys()));
+    for (const [name, symbols] of fields) {
+      if (!symbols.some(symbol => symbol.flags & ts.SymbolFlags.Optional)) continue;
+      members.push({
+        key: `${owner.prefix}.${name}`,
+        owner,
+        field: name,
+        decls: [...new Set(symbols.flatMap(symbol => symbol.declarations ?? []))],
+        boolean: symbols.every(symbol => isBooleanType(ts, checker.getNonNullableType(checker.getTypeOfSymbol(symbol))))
+      });
+    }
+  };
   for (const property of properties) {
     const type = checker.getNonNullableType(checker.getTypeOfSymbol(property));
     members.push({ key: property.name, name: property.name, decls: property.declarations ?? [], boolean: isBooleanType(ts, type) });
+    if (isRecordType(ts, checker, type)) {
+      addFields({ name: property.name, prefix: property.name, called: false }, type);
+      continue;
+    }
     const signatures = type.getCallSignatures();
     if (signatures.length !== 1) continue;
     const [signature] = signatures;
     if (signature.parameters.some(param => !param.valueDeclaration || !checker.isOptionalParameter(param.valueDeclaration))) continue;
     const returned = checker.getNonNullableType(signature.getReturnType());
     if (!isRecordType(ts, checker, returned)) continue;
-    members.descriptorFields.set(property.name, new Set(checker.getPropertiesOfType(returned).map(field => field.name)));
-    for (const field of checker.getPropertiesOfType(returned)) {
-      if (!(field.flags & ts.SymbolFlags.Optional)) continue;
-      members.push({
-        key: `${property.name}().${field.name}`,
-        getter: property.name,
-        field: field.name,
-        decls: field.declarations ?? [],
-        boolean: isBooleanType(ts, checker.getNonNullableType(checker.getTypeOfSymbol(field)))
-      });
-    }
+    addFields({ name: property.name, prefix: `${property.name}()`, called: true }, returned);
   }
   return members;
 }
@@ -567,22 +588,23 @@ function onPlatform(platform, fn) {
  * keys it sets, copied out while the platform is active. A getter that mutates and returns one
  * shared descriptor would otherwise show every platform its last platform's values.
  */
-function readEngine(engine, members, getters, platform) {
+function readEngine(engine, members, owners, platform) {
   const values = new Map();
   const keys = new Set(Object.keys(engine.policy));
-  for (const member of members) if (!member.getter) values.set(member.key, engine.policy[member.name]);
-  for (const getter of getters) {
-    const fn = engine.policy[getter];
-    if (typeof fn !== 'function') continue;
-    let result;
-    try {
-      result = fn.call(engine.policy);
-    } catch (error) {
-      throw new StructureError(`${engine.name}'s ${getter}() threw when called with no arguments on ${platform}: ${describe(error)}`);
+  for (const member of members) if (!member.owner) values.set(member.key, engine.policy[member.name]);
+  for (const owner of owners) {
+    let result = engine.policy[owner.name];
+    if (owner.called) {
+      if (typeof result !== 'function') continue;
+      try {
+        result = result.call(engine.policy);
+      } catch (error) {
+        throw new StructureError(`${engine.name}'s ${owner.name}() threw when called with no arguments on ${platform}: ${describe(error)}`);
+      }
     }
     if (result === null || typeof result !== 'object') continue;
-    for (const key of Object.keys(result)) keys.add(`${getter}().${key}`);
-    for (const member of members) if (member.getter === getter) values.set(member.key, result[member.field]);
+    for (const key of Object.keys(result)) keys.add(`${owner.prefix}.${key}`);
+    for (const member of members) if (member.owner === owner) values.set(member.key, result[member.field]);
   }
   return { values, keys };
 }
@@ -590,15 +612,15 @@ function readEngine(engine, members, getters, platform) {
 /**
  * Who uses each member. An engine uses a member when its policy object (after every spread and
  * helper has been applied, because this is the object itself) has it set to a value other than
- * `undefined` on some platform; for a descriptor switch, when the object its getter returns
- * does. `false` is a use except where every read of a boolean member is a truth test
+ * `undefined` on some platform; for a field, when the object the member holds or its getter
+ * returns does. `false` is a use except where every read of a boolean member is a truth test
  * (`classifyReads`).
  */
 function memberUsage(members, reads, engines) {
   const usersOf = new Map(members.map(member => [member.key, []]));
-  const getters = [...new Set(members.filter(member => member.getter).map(member => member.getter))];
-  const declared = new Set(members.filter(member => !member.getter).map(member => member.name));
-  for (const [getter, fields] of members.descriptorFields) for (const field of fields) declared.add(`${getter}().${field}`);
+  const owners = [...new Set(members.filter(member => member.owner).map(member => member.owner))];
+  const declared = new Set(members.filter(member => !member.owner).map(member => member.name));
+  for (const [prefix, fields] of members.objectFields) for (const field of fields) declared.add(`${prefix}.${field}`);
   const isUse = (member, value) => {
     if (value === undefined) return false;
     const stat = reads.get(member.key);
@@ -607,12 +629,12 @@ function memberUsage(members, reads, engines) {
   };
   const outside = [];
   for (const engine of engines) {
-    const views = PLATFORMS.map(platform => onPlatform(platform, () => readEngine(engine, members, getters, platform)));
+    const views = PLATFORMS.map(platform => onPlatform(platform, () => readEngine(engine, members, owners, platform)));
     for (const member of members) {
       if (views.some(view => isUse(member, view.values.get(member.key)))) usersOf.get(member.key).push(engine.name);
     }
-    // Keys the engine sets that the contract does not declare: on the policy, or in what a
-    // descriptor getter returns.
+    // Keys the engine sets that the contract does not declare: on the policy, in an object it
+    // holds, or in what a descriptor getter returns.
     const keys = new Set(views.flatMap(view => [...view.keys]));
     outside.push(...[...keys].filter(key => !declared.has(key)).map(key => `${engine.name}: ${key}`));
   }

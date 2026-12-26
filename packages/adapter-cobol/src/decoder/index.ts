@@ -16,6 +16,6 @@ export type {
   DecodedValue,
   SignSeen
 } from './types.js';
-export { decodeItem, describeType, reconstructPictureFromAttr } from './cobol-value-decoder.js';
+export { comparisonKind, decodeItem, describeType, reconstructPictureFromAttr } from './cobol-value-decoder.js';
 export { formatNumeric } from './format.js';
 export { evaluateCondition } from './conditions.js';

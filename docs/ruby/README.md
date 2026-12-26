@@ -153,8 +153,8 @@ already running), so you can set breakpoints and inspect immediately. Detach wit
 detach_from_process { "sessionId": "...", "terminateProcess": false }
 ```
 
-The target keeps running after detach, and `rdbg` keeps listening — you can re-attach
-later. Pass `terminateProcess: true` to kill the target instead.
+Detach requests release. If the target and `rdbg` keep running, you can re-attach
+later. Pass `terminateProcess: true` to request termination instead.
 
 Note: in attach mode there is no adapter process between mcp-debugger and the target, so
 `get_output` captures nothing — the program's stdio stays on whatever terminal (or pod

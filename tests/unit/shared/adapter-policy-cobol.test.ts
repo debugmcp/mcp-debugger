@@ -328,3 +328,33 @@ describe('extractCobolLocalVariables', () => {
     expect(CobolAdapterPolicy.extractLocalVariables).toBe(extractCobolLocalVariables);
   });
 });
+
+describe('the CodeLLDB 1.12.3 guard follows where a COBOL condition goes (#1534 x #1487)', () => {
+  const gate = (expressions?: string) => ({ backendVersion: '1.12.3', runConfig: expressions ? { expressions } : {} });
+  const withhold = (condition: string, expressions?: string) =>
+    CobolAdapterPolicy.logpoints.withholdFromWire!({ condition }, gate(expressions));
+
+  it('never withholds a condition over data names: the shim evaluates it, CodeLLDB never sees it', () => {
+    expect(withhold('WS-IDX = 4294967296')).toBeUndefined();
+    expect(withhold('WS-TOTAL > 18446744073709551616 OR WS-IDX = 0')).toBeUndefined();
+  });
+
+  it('judges a native condition as CodeLLDB will, after the shim\'s trim', () => {
+    expect(withhold('/nat x.4294967296 == 1')).toBeUndefined();
+    expect(withhold('x.4294967296 == 1', 'native')).toBeUndefined();
+    expect(withhold('/py x.4294967296 == 1')).toBeUndefined();
+  });
+
+  it('withholds a condition the shim cannot read, with the shim\'s reason, bounded', () => {
+    const reason = withhold('x.4294967296 == 1');
+    expect(reason).toMatch(/^Withheld \(not sent to (CodeLLDB 1\.12\.3|COBOL shim)\): /);
+    const long = withhold('x.' + '9'.repeat(100_000) + ' == 1')!;
+    expect(long).toBeDefined();
+    expect(long.length).toBeLessThan(1_000);
+  });
+
+  it('still withholds a logpoint field the shim sends to CodeLLDB at the hit', () => {
+    expect(CobolAdapterPolicy.logpoints.withholdFromWire!({ logMessage: 'v={x.4294967296}' }, gate())).toMatch(/^Withheld \(not sent to CodeLLDB 1\.12\.3\): /);
+    expect(CobolAdapterPolicy.logpoints.withholdFromWire!({ logMessage: 'v={WS-TOTAL}', condition: 'WS-IDX = 4294967296' }, gate())).toBeUndefined();
+  });
+});

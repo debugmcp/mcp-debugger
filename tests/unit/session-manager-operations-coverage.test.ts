@@ -1,3 +1,4 @@
+import { endingMessages } from '../../src/session/endings/composer.js';
 import { scriptedStops } from '../test-utils/helpers/numbered-stop.js';
 import type { ResolveFrameAnchorOptions } from '../../src/session/inspection/frame-anchor-resolver.js';
 /**
@@ -3974,7 +3975,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('disconnect', {
         terminateDebuggee: false
       }, { timeoutMs: 10_000 });
-      expect(result.data?.message).toBe(ErrorMessages.detachReleased());
+      expect(result.data?.message).toBe(endingMessages.detachReleased());
 
     });
 
@@ -4029,7 +4030,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       const result = await operations.detachFromProcess('test-session', true);
 
       expect(result.success).toBe(true);
-      expect(result.data?.message).toContain('terminated process');
+      expect(result.data?.message).toBe('The server did not record whether the adapter answered the termination request.');
       // The result says terminated, so the adapter is told to terminate (issue
       // #763 review): the close's own teardown would only detach — and resume.
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('disconnect', { terminateDebuggee: true });
@@ -4059,7 +4060,8 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       const result = await operations.detachFromProcess('test-session', false);
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('Process already gone');
+      expect(result.error).toBe('Failed to detach.');
+      expect(result.data?.detail).toBe('Process already gone');
     });
 
     it('detachFromProcess should throw SessionNotFoundError for unknown session', async () => {
@@ -4154,7 +4156,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
         expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('disconnect', { terminateDebuggee: false }, { timeoutMs: 10_000 });
         expect(result.data?.resumedBeforeDetach).toBe(true);
         expect(result.data?.warning).toBeUndefined();
-        expect(result.data?.message).toBe(ErrorMessages.detachReleased());
+        expect(result.data?.message).toBe(endingMessages.detachReleased());
 
       });
 
@@ -4183,7 +4185,7 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
           expect(result.success).toBe(true);
           expect(result.data?.resumedBeforeDetach).toBe(false);
           expect(result.data?.warning).toBe(
-            'Could not resume the stopped target before detaching (process is not stopped); ' +
+            'Could not resume the stopped target before detaching (resume failed); ' +
             'CodeLLDB on Windows single-steps a stepped thread on detach (STATUS_SINGLE_STEP)'
           );
           expect(mockProxyManager.stop).toHaveBeenCalled();

@@ -65,3 +65,7 @@ attach_to_process {"sessionId": "<id>", "processId": 4242, "adapterConfig": {"ma
 | Runtime error never pauses | `runtimeChecks` unset | `"runtimeChecks": true` |
 | Module breakpoint never verifies | Module not loaded / not found | Wait for the CALL; check `modules` / `COB_LIBRARY_PATH` |
 | `cobol-shim.js not found` | Adapter package not built | `pnpm --filter @debugmcp/adapter-cobol run build` |
+
+## Breakpoint conditions
+
+Bare conditions now use COBOL names by default. Try `RX > 15 AND WS-REC-TYPE = 'R'`, `WS-RATE(WS-TIER) > 0.02` or `WS-NAME IN WS-REC(1:1) = 'A'`. Compare fixed-point numbers or compare text with text. Use literals instead of figurative constants. For engine expressions use `/nat` for C or `/py` for Python. With `expressions: "native"`, bare conditions go to CodeLLDB. Provide `sources` or `manifestDirs` on attach. Check launch warnings and `list_breakpoints` for conditions rejected when the manifest loads. A false hit still briefly stops the process to read memory.

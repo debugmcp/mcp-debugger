@@ -697,6 +697,24 @@ describe('SessionManager - DAP Operations', () => {
       return { session, bp };
     }
 
+    it('follows CodeLLDB from zero locations to a resolved event (#1514)', async () => {
+      const { session, bp } = await createSessionWithUnverifiedBp();
+      overridePolicy(sessionManager, CppAdapterPolicy);
+      const zero = { verified: true, message: 'Resolved locations: 0' };
+      dependencies.mockProxyManager.simulateEvent('breakpoints-synced', [
+        { id: bp.id, file: 'test.py', line: 10, adapterId: 55, ...zero }
+      ]);
+      const [stored] = sessionManager.listBreakpoints(session.id);
+      expect(stored).toMatchObject({ verified: false, adapterId: 55, line: 10, message: zero.message });
+      const changed = (message: string) => dependencies.mockProxyManager.simulateEvent('breakpoint', {
+        reason: 'changed', breakpoint: { id: 55, line: 11, verified: true, message }
+      });
+      changed(zero.message);
+      expect(stored.verified).toBe(false);
+      changed('Resolved locations: 1');
+      expect(stored).toMatchObject({ verified: true, line: 11, message: 'Resolved locations: 1' });
+    });
+
     it('applies deferred verification to the stored breakpoint by adapter id', async () => {
       const { session } = await createSessionWithUnverifiedBp(55);
 
@@ -2255,7 +2273,8 @@ describe('SessionManager - DAP Operations', () => {
           expect(result.state).toBe(SessionState.STOPPED);
           expect(result.data?.message).toBe('Stepped over; the session ended before the stack could be read');
           expect(result.data?.location).toBeUndefined();
-          if (event !== 'terminated') expect(result.data?.exitCode).toBe(7);
+          if (event === 'exited') expect(result.data).toMatchObject({ processEnded: true, exitCode: 7 });
+          else expect(result.data?.exitCode).toBeUndefined();
           release!({ success: true, body: { stackFrames: [] } });
           await vi.runAllTimersAsync();
         }
@@ -2621,7 +2640,8 @@ describe('SessionManager - DAP Operations', () => {
         refuseHotRestart = true;
         const refusedRestart = await sessionManager.restartDebugging(session.id);
         expect(refusedRestart.success).toBe(false);
-        expect(refusedRestart.error).toContain('The adapter refused the restart request: hot restart refused');
+        expect(refusedRestart.error).toBe('The restart request failed');
+        expect(refusedRestart.data?.detail).toBe('hot restart refused');
         expect([...(sessionManager.getSession(session.id)?.run.deliveredStepFilterHints ?? [])]).toEqual(['Shared tree hint.']);
 
         const rootAfterRefusedHotRestart = sessionManager.stepInto(session.id);
@@ -3021,7 +3041,7 @@ describe('SessionManager - DAP Operations', () => {
         const result = await pending;
         expect(result.success).toBe(true);
         expect(result.state).toBe(SessionState.STOPPED);
-        expect(result.data?.exitCode).toBe(7);
+        expect(result.data).toMatchObject({ processEnded: true, exitCode: 7 });
         expect(result.data?.outputTail).toEqual(['died during stack read']);
         expect(result.data?.message).toBe(
           'Stepped over; the session ended before the stack could be read. See outputTail (get_output has the full output).'
@@ -6241,6 +6261,18 @@ describe('SessionManager - DAP Operations', () => {
       expect(normalizeStopReason.mock.calls.at(-1)![2]).toMatchObject({ sessionMode: 'launch', stopOnEntry: false });
     });
 
+    it('reports a condition read failure inside the launch hold', async () => {
+      const session = await sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      const description = 'COBOL breakpoint condition failed: WS-NUM: invalid digit';
+      const proxy = dependencies.mockProxyManager;
+      const emit = proxy.emit.bind(proxy);
+      vi.spyOn(proxy, 'emit').mockImplementation((event, ...args) => event === 'stopped'
+        ? emit(event, 1, 'breakpoint', { reason: 'breakpoint', threadId: 1, description })
+        : emit(event, ...args));
+      const result = await sessionManager.startDebugging(session.id, 'test.py', undefined, { stopOnEntry: true } as never);
+      expect(result.data).toMatchObject({ reason: 'breakpoint', message: expect.stringContaining(description) });
+    });
+
     it('warns at launch about unbound function breakpoints on eager adapters (#308)', async () => {
       const session = await sessionManager.createSession({
         language: DebugLanguage.MOCK,
@@ -6255,6 +6287,9 @@ describe('SessionManager - DAP Operations', () => {
       // re-sync leaves the fn bp unverified — the eager-policy warning fires.
       const warning = (result.data as { warning?: string } | undefined)?.warning;
       expect(warning).toMatch(/not bound at launch/);
+      expect(warning).toContain('will bind only if code defining it is loaded later');
+      expect(warning).toMatch(/if it never binds, check the symbol name/i);
+      expect(warning).not.toContain('will not stop there');
       expect(warning).toContain("'main'");
     });
 
@@ -6320,6 +6355,21 @@ describe('SessionManager - DAP Operations', () => {
       (sessionManager as unknown as { noteUnboundFunctionBreakpoints: (s: unknown) => void })
         .noteUnboundFunctionBreakpoints(managed);
       expect(managed.outputBuffer!.read(0, 20).entries.length).toBe(before);
+    });
+
+    it('keeps the CodeLLDB function id through a zero startup echo and resolves by id (#1514)', async () => {
+      const session = await createPausedSession(sessionManager, dependencies);
+      overridePolicy(sessionManager, CppAdapterPolicy);
+      const functions = sessionManager.getSession(session.id)!.functionBreakpoints;
+      functions.set('f', { id: 'f', functionName: 'tick', verified: false });
+      dependencies.mockProxyManager.simulateEvent('function-breakpoints-synced', [
+        { name: 'tick', id: 7, verified: true, message: 'Resolved locations: 0' }
+      ]);
+      expect(functions.get('f')).toMatchObject({ verified: false, adapterId: 7, message: 'Resolved locations: 0' });
+      dependencies.mockProxyManager.simulateEvent('breakpoint', {
+        reason: 'changed', breakpoint: { id: 7, verified: true, message: 'Resolved locations: 1' }
+      });
+      expect(functions.get('f')).toMatchObject({ verified: true, message: 'Resolved locations: 1' });
     });
 
     it('stamps adapter ids from the pre-launch function-breakpoints-synced event', async () => {

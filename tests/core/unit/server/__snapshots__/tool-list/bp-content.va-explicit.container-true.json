@@ -366,7 +366,7 @@
             },
             "adapterConfig": {
               "type": "object",
-              "description": "Adapter-specific attach configuration merged into the attach config before the adapter transforms it (e.g. C/C++/LLDB: program — the binary path for symbol resolution when /proc/<pid>/maps paths are not openable, as in a kubectl-debug ephemeral container — or initCommands like \"settings set target.exec-search-paths /proc/<pid>/root\"). Reserved keys request/__attachMode are ignored; set stopOnEntry via the top-level parameter. Keys the adapter does not recognize are still forwarded to the debugger and named in the response warning — a near-miss of a supported key gets a did-you-mean suggestion. js-debug pins its attach orchestration keys (address/port/continueOnAttach/attachExistingChildren) over caller values. JavaScript: by default an attach does not debug the processes the target starts afterwards. adapterConfig: { autoAttachChildProcesses: true } debugs them as child sessions for a target reached through a local endpoint, but it changes the target: each process the target starts from then on is made to load a file from this server (through NODE_OPTIONS) and to wait at startup until the debugger has attached to it. So such a process can fail to start if the target cannot load this server's file (for example, through a localhost port forward), starts late when the target forks faster than the debugger attaches, and can be left waiting if it is forked during a detach (#1286).",
+              "description": "Adapter-specific attach configuration merged into the attach config before the adapter transforms it (e.g. C/C++/LLDB: program — the binary path for symbol resolution when /proc/<pid>/maps paths are not openable, as in a kubectl-debug ephemeral container — or initCommands like \"settings set target.exec-search-paths /proc/<pid>/root\"). Reserved keys request/__attachMode are ignored; set stopOnEntry via the top-level parameter. Keys the adapter does not recognize are still forwarded to the debugger and named in the response warning — a near-miss of a supported key gets a did-you-mean suggestion. js-debug pins its attach orchestration keys (address/port/continueOnAttach/attachExistingChildren) over caller values. JavaScript: by default an attach does not debug the processes the target starts afterwards. adapterConfig: { autoAttachChildProcesses: true } debugs them as child sessions for a target reached through a local endpoint. Child processes must be able to connect to a socket the debugger creates with its own umask. In practice this means the same user, root, or a shared group with a group-writable socket (umask 002). On Linux the server refuses the option for a different non-root UID when the umask removes group and other write. For a forwarded port it checks only the local listener. If the debugger and forwarder run as the same user but the target runs as another user, the option is applied and children without socket access wait indefinitely. It leaves the option enabled when ownership is unknown, including remote endpoints, macOS and Windows. Children without access can wait indefinitely. Enabling it changes the target: each process the target starts from then on is made to load a file from this server (through NODE_OPTIONS) and to wait at startup until the debugger has attached to it. So such a process can fail to start if the target cannot load this server's file (for example, through a localhost port forward), starts late when the target forks faster than the debugger attaches, and can be left waiting if it is forked during a detach (#1286).",
               "additionalProperties": true
             }
           },
@@ -377,7 +377,7 @@
       },
       {
         "name": "detach_from_process",
-        "description": "Detach from a process the session attached to, asking the debugger to leave it running; the answer's released, processEnded or warning says what became of it. A program the session launched ends with its session: a plain detach there is refused (use close_debug_session, or terminateProcess: true)",
+        "description": "Detach from a process the session attached to, asking the debugger to release it; the answer's released means the adapter confirmed the detach, processEnded means an exit was observed. A plain detach from a launched program is refused (use close_debug_session, or terminateProcess: true)",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -387,7 +387,7 @@
             },
             "terminateProcess": {
               "type": "boolean",
-              "description": "Whether to terminate the process on detach (default: false)"
+              "description": "Whether to request termination on detach (default: false)"
             }
           },
           "required": [
@@ -427,7 +427,7 @@
       },
       {
         "name": "close_debug_session",
-        "description": "Close a debugging session, with its child sessions. The debugger is asked to end a program the session launched, and to detach from a process it attached to and leave it running. While the session is still attached, the answer says what became of the process: released (detached; it keeps running), processEnded (it ended), or a warning that the debugger did not confirm the detach. Close every session when done, even after a failure",
+        "description": "Close a debugging session, with its child sessions. The debugger is asked to end a program the session launched, and to detach from a process it attached to and leave it running. The answer reports the request and what the adapter confirmed. released confirms a detach, processEnded an observed program exit. A detach does not establish whether the process still runs. Close every session when done, even after a failure",
         "inputSchema": {
           "type": "object",
           "properties": {

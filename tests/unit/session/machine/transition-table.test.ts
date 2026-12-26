@@ -51,6 +51,7 @@ const GUARD_CONTEXTS: Record<GuardName, { holds: GuardContext; fails: GuardConte
     fails: { stop: STOP_A, lastShownStop: STOP_A, runNow: 1, since: TOKEN_A }
   },
   'shown-stop-kept': { holds: { stop: STOP_A, lastShownStop: STOP_A }, fails: { stop: STOP_B, lastShownStop: STOP_A } },
+  'program-end': { holds: { first: { kind: 'terminated' }, start: 'succeeded' }, fails: { first: { kind: 'terminated' }, start: 'pending' } },
   'clean-exit': { holds: { exit: { code: 0, expected: false } }, fails: { exit: { code: 1, expected: false } } }
 };
 
@@ -63,6 +64,7 @@ const MISSING_FACTS: Record<GuardName, GuardContext> = {
   'no-continued-since': { runNow: 1, continuedNow: 0 },
   'newer-stop-shown': { stop: STOP_B, lastShownStop: STOP_B, runNow: 1 },
   'shown-stop-kept': { stop: STOP_A },
+  'program-end': {},
   'clean-exit': {}
 };
 
@@ -86,12 +88,14 @@ const HOLES: Partial<Record<SessionEvent, Phase[]>> = {
   'answer-failed': ['created', 'starting', 'running', 'unknown', 'paused', 'ended', 'failed'],
   'continued-uncertain': ['created', 'starting', 'unknown', 'ended', 'failed'],
   'continued': ['created', 'ended', 'failed'],
-  'terminated': ['created', 'ended', 'failed'],
-  'exited': ['created', 'ended', 'failed'],
-  'worker-exit': ['created', 'ended', 'failed'],
-  'error': ['created', 'ended', 'failed'],
+  'terminated': ['created'],
+  'exited': ['created'],
+  'connection-closed': ['created'],
+  'adapter-exit': ['created'],
+  'worker-exit': ['created'],
+  'error': ['created'],
   'adopt': ['starting', 'running', 'unknown', 'paused', 'ended', 'failed'],
-  'release': ['created', 'starting', 'failed'],
+  'release': ['created', 'starting'],
   'stale': ['created', 'starting', 'running', 'unknown', 'paused', 'ended', 'failed']
 };
 
@@ -100,20 +104,13 @@ const FUTURE: Record<string, string> = {
   'stop-hidden-unseen': 'hidden-stop',
   'stop-hidden-paused': 'hidden-stop',
   'resume-unseen-same': 'hidden-stop',
-  'terminated-evidence': 'endings',
-  'exited-evidence': 'endings',
-  'worker-exit-evidence': 'endings',
-  'error-evidence': 'endings',
-  'close-failed-kept': 'endings',
   'stale': 'stop-record'
 };
 
 /** The rows kept for today's behaviour, and the stage that removes each. */
 const LEGACY: Record<string, string> = {
-  'start-failed-ended': 'endings',
   'stop-hidden': 'hidden-stop',
   'resume-unseen': 'hidden-stop',
-  'close-failed': 'endings'
 };
 
 const resolve = (to: Phase | 'same', from: Phase): Phase => (to === 'same' ? from : to);
@@ -235,6 +232,7 @@ describe('the transition table', () => {
                 { since: { runId: boundary.runId, continued: boundary.continued, fromStop: lastStop } },
                 { since: { runId: boundary.runId, continued: boundary.continued + 1, fromStop: lastStop } },
                 { since: { runId: boundary.runId, continued: boundary.continued, fromStop: STOP_B } },
+                { first: { kind: 'terminated' }, start: 'pending' },
                 { exit: { code: 0, expected: true } },
                 { exit: { code: 1, expected: false } }
               ];
@@ -351,19 +349,15 @@ describe('the transition table', () => {
       }
     });
 
-    it('terminal evidence is the endings stage\'s: no terminal event after the ending is in force today', () => {
-      for (const event of ['terminated', 'exited', 'worker-exit', 'error'] as const) {
-        expect(evaluateTransition('ended', event, 'ended').verdict).toBe('no-row');
-        expect(evaluateTransition('failed', event, 'failed').verdict).toBe('no-row');
+    it('terminal evidence and removal preserve the first phase', () => {
+      for (const event of ['terminated', 'exited', 'worker-exit', 'adapter-exit', 'connection-closed',
+        'error', 'start-failed', 'release', 'close'] as const) {
+        for (const phase of ['ended', 'failed'] as const) {
+          expect(evaluateTransition(phase, event, phase).verdict).toBe('legal');
+          expect(evaluateTransition(phase, event, phase === 'ended' ? 'failed' : 'ended').verdict)
+            .toBe('no-row');
+        }
       }
-      expect(evaluateTransition('failed', 'terminated', 'ended').why).toBe('no row for terminated from failed');
-    });
-
-    it('the close that rewrites a failure as ended is legacy until the endings stage', () => {
-      const verdict = evaluateTransition('failed', 'close', 'ended');
-      expect(verdict.verdict).toBe('legacy');
-      expect(verdict.row?.legacy).toBe('endings');
-      expect(evaluateTransition('failed', 'close', 'failed').verdict).toBe('no-row');
     });
 
     it('the transient pause and the resume out of it are legacy until the hidden-stop stage', () => {
@@ -414,7 +408,7 @@ describe('the transition table', () => {
     it('take the row in force where it goes', () => {
       expect(evaluateVirtual('running', 'hot-restart')).toMatchObject({ verdict: 'legal', to: 'running' });
       expect(evaluateVirtual('paused', 'continued')).toMatchObject({ verdict: 'legal', to: 'paused' });
-      expect(evaluateVirtual('failed', 'worker-exit').verdict).toBe('no-row');
+      expect(evaluateVirtual('failed', 'worker-exit').verdict).toBe('legal');
       expect(evaluateVirtual('starting', 'hot-restart').verdict).toBe('no-row');
     });
   });
@@ -440,4 +434,8 @@ describe('the transition table', () => {
       expect(siteNames('no-such-site', 'resume')).toBe(false);
     });
   });
+});
+
+it('clean worker exit before start success is a handshake failure', () => {
+  expect(GUARDS['clean-exit']({ start: 'pending', exit: { code: 0 } })).toBe(false);
 });

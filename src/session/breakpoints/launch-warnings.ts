@@ -7,6 +7,7 @@
  * (their tests called them off the prototype with a bare receiver to prove
  * it); as free functions the purity is the signature rather than a convention.
  */
+import { endingFor } from '../endings/composer.js';
 import {
   getPolicyForLanguage,
   isWithheldBreakpointMessage,
@@ -29,10 +30,14 @@ export function buildPendingAttachBreakpointClause(
   arming: Pick<LaunchArming, 'lineBreakpoints' | 'logpointsThatPause' | 'functionBreakpoints'>,
   run: Pick<RunFacts, 'attached' | 'childDebuggingOptedOut' | 'breakpointStopOccurred'>
 ): string | undefined {
-  if (!run.attached || run.childDebuggingOptedOut === undefined ||
-      run.breakpointStopOccurred || !hasPausingBreakpoint(arming)) {
+  if (run.breakpointStopOccurred || !hasPausingBreakpoint(arming)) {
     return undefined;
   }
+  return attachChildBreakpointHint(run);
+}
+
+export function attachChildBreakpointHint(run: Pick<RunFacts, 'attached' | 'childDebuggingOptedOut'> | undefined): string | undefined {
+  if (!run?.attached || run.childDebuggingOptedOut === undefined) return undefined;
   return "If a breakpoint's code runs only in a process the target starts (a fork or a worker process), this attach does not debug that process: " +
     'see adapterConfig.autoAttachChildProcesses in the attach_to_process description for what turning that on costs.';
 }
@@ -174,6 +179,10 @@ export function exitOutputTail(
   if (typeof session.exitCode !== 'number' || session.exitCode === 0) {
     return undefined;
   }
+  return programOutputTail(session);
+}
+
+function programOutputTail(session: Partial<Pick<ManagedSession, 'outputBuffer' | 'language'>>): string[] | undefined {
   const contract = session.language ? getPolicyForLanguage(session.language).programOutput : undefined;
   const runs = joinConsecutiveRuns(session.outputBuffer?.readBuffered() ?? []);
   const programLines: ProgramLine[] = [];
@@ -492,19 +501,6 @@ export interface RunToCompletionSummary {
 }
 
 /**
- * How the program ended, by the exit code the debuggee reported — or did not
- * (attach targets, signal-killed debuggees and adapters that send no `exited`
- * leave it undefined). No trailing period: callers continue the sentence.
- */
-export function describeProgramEnd(exitCode: number | undefined): string {
-  return typeof exitCode !== 'number'
-    ? 'The program ended without reporting an exit code'
-    : exitCode === 0
-      ? 'The program ran to completion (exit code 0)'
-      : `The program exited with code ${exitCode}`;
-}
-
-/**
  * Run-to-completion summary (issue #701). Built when the launch ends in
  * STOPPED. Says how the program ended — with its exit code when the debuggee
  * reported one (attach targets, signal-killed debuggees and adapters that
@@ -523,10 +519,16 @@ export function describeProgramEnd(exitCode: number | undefined): string {
  * did pause, so it counts.
  */
 export function buildRunToCompletionSummary(
-  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation'> &
+  session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation' | 'ending'> &
     Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
 ): RunToCompletionSummary {
-  const base = summarizeProgramEnd(session);
+  const { message, ...fields } = endingFor(session.ending, { tool: 'summary', borrowed: session.run?.attachMode }, session.exitCode);
+  const tail = session.ending?.first?.kind === 'adapter-exit' ? programOutputTail(session) : exitOutputTail(session);
+  const base = summarizeProgramEnd(session, tail, message.replace(/\.$/, ''));
+  Object.assign(base.data, fields);
+  if (session.ending?.first && !fields.processEnded && session.ending.first.kind !== 'terminated') {
+    return { summary: message, data: base.data };
+  }
   // What the adapter read into the end (issue #877: the devices a Flutter launch found when
   // its deviceId matched none) joins the sentence and the data — under the policy's own
   // keys, the summary's own fields winning, as in wait_for_stop and the session listing.
@@ -542,11 +544,11 @@ export function buildRunToCompletionSummary(
 
 function summarizeProgramEnd(
   session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities'> &
-    Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
+    Partial<Pick<ManagedSession, 'run'>>,
+  outputTail: string[] | undefined,
+  ended: string
 ): RunToCompletionSummary {
   const exitCode = session.exitCode;
-  const ended = describeProgramEnd(exitCode);
-  const outputTail = exitOutputTail(session);
   const data: RunToCompletionSummary['data'] = {
     ...(typeof exitCode === 'number' ? { exitCode } : {}),
     ...(outputTail ? { outputTail } : {})
@@ -704,8 +706,8 @@ export function buildFunctionBreakpointLaunchWarning(
   if (unresolved.length > 0) {
     sentences.push(
       `Function breakpoint(s) not bound at launch: ${unresolved.join('; ')}. ` +
-        `The adapter could not resolve the name, so the program will not stop there — ` +
-        `check the symbol name; list_breakpoints shows the current state`
+        `For each unresolved symbol, the breakpoint will bind only if code defining it is loaded later. ` +
+        `If it never binds, check the symbol name. Use list_breakpoints to check the current state.`
     );
   }
   return sentences.length > 0 ? sentences.join('; ') : undefined;

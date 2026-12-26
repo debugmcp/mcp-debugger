@@ -371,15 +371,17 @@ describe('SessionManager - Integration Tests', () => {
       expect(read?.entries.map(e => e.output)).toEqual(['early\n']);
     });
 
-    it('keeps output readable after termination but stops capturing (handlers removed)', async () => {
+    it('keeps capturing after termination until the view stop settles', async () => {
       const session = await startSession();
 
       dependencies.mockProxyManager.simulateEvent('output', { category: 'stdout', output: 'before exit\n' });
       dependencies.mockProxyManager.simulateEvent('terminated');
       dependencies.mockProxyManager.simulateEvent('output', { category: 'stdout', output: 'after exit\n' });
+      await vi.runAllTimersAsync();
+      dependencies.mockProxyManager.simulateEvent('output', { category: 'stdout', output: 'after settlement\n' });
 
       const read = sessionManager.getSession(session.id)?.outputBuffer?.read(0, 100);
-      expect(read?.entries.map(e => e.output)).toEqual(['before exit\n']);
+      expect(read?.entries.map(e => e.output)).toEqual(['before exit\n', 'after exit\n']);
     });
 
     it('starts a fresh buffer with restarted seq on re-launch', async () => {

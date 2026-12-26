@@ -1,3 +1,4 @@
+import { ChildSessionManager } from '../../../../src/proxy/child-session-manager.js';
 import { resolve } from 'node:path';
 import { ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
@@ -678,7 +679,7 @@ function gate() {
 }
 
 // Required: changed or described at B. No response should pass this stop.
-it('B2 TODAY: bridge holds B and output while B frames answer under A', async () => {
+it('B2 TODAY (#1511): bridge holds B and output while B frames answer under A', async () => {
   await s.open();
   const childRoutedCommands = new Set<string>();
   policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
@@ -1154,9 +1155,8 @@ it('M5 wait rebinds across proxy replacement', async () => {
   expect(today(await answer)).toMatchObject({ locals: { who: 'B' }, frames: [expect.objectContaining({ name: 'B' })] });
 });
 
-// Required: unchanged. Begin inside the stepper's afterLeaving window,
-// after the CDP write. Drive the actual queue from the target socket.
-it('M4 TODAY: stepper cancellation discards the held stop and resume', async () => {
+// Begin just after the CDP resume write and drive the queue from the target socket.
+it('M4 stepper teardown discards the held stop and resume', async () => {
   await s.open();
   policy({ supportsReverseStartDebugging: true });
   await s.launch();
@@ -1164,10 +1164,11 @@ it('M4 TODAY: stepper cancellation discards the held stop and resume', async () 
   const delivered: string[] = [];
   const stepper = new JsStepper({
     target: { sendRequest: async () => { throw Error('No engine requests during cancellation'); } },
-    deliver: e => delivered.push(e.event)
+    deliver: e => {
+      delivered.push(e.event);
+      (manager as unknown as { forwardChildEvent(evt: unknown): void }).forwardChildEvent(e);
+    }
   });
-  // Harness-dependent mid-step state. PR 3 must revisit chain/finish when
-  // the stepper publishes through the ordered path.
   const chain = { leaving: true, stoppedSeen: 0, kept: 0, afterLeaving: [], commands: [] };
   Object.assign(stepper, { chain });
   Object.assign(manager, { stepper });
@@ -1175,9 +1176,9 @@ it('M4 TODAY: stepper cancellation discards the held stop and resume', async () 
     const barrier = once(s.proxy, 'output');
     child.send(stopped('breakpoint', 2), event('continued', { threadId: 2 }), event('output', { output: 'done' }));
     await barrier;
-    expect(chain.afterLeaving).toHaveLength(2);
+    expect(delivered).toEqual([]);
     stepper.detachCdp();
-    await (stepper as unknown as { finish(chain: object, reason: string): Promise<void> }).finish(chain, 'cancelled');
+    stepper.detachCdp(); // repeated teardown cannot release the batch again
     expect({ events: s.events, delivered, held: chain.afterLeaving }).toMatchSnapshot();
     expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
   } finally {
@@ -1841,7 +1842,7 @@ it.each(['continued', 'stop', 'end'])('timeout preserves earlier %s', async evid
   expect(state()).toBe(evidence === 'continued' ? 'running' : evidence === 'stop' ? 'paused' : 'stopped');
 });
 
-it('worker timeout leaves an unconfirmed resume unknown', async () => {
+it('#1475 worker timeout leaves an unconfirmed resume unknown', async () => {
   await s.open();
   await s.launch();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1850,7 +1851,9 @@ it('worker timeout leaves an unconfirmed resume unknown', async () => {
   await sent;
   await vi.advanceTimersByTimeAsync(30_000);
   vi.useRealTimers();
-  expect(JSON.parse(await answer)).toMatchObject({ state: 'unknown', error: expect.stringContaining('state unknown') });
+  expect(JSON.parse(await answer)).toMatchObject({
+    state: 'unknown', error: "Request 'continue' timed out after 30s, leaving the state unknown because the operation may still take effect."
+  });
 });
 
 it('unknown pause without a stop stays pending', async () => {
@@ -2136,7 +2139,7 @@ it('review built worker timeout carries the write boundary', async () => {
   const sent = s.dap.hold('continue');
   const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 300 }).catch(error => error);
   await sent;
-  expect(await result).toMatchObject({ kind: 'tracker', writtenAfter: 1, message: "Request 'continue' timed out after 300ms" });
+  expect(await result).toMatchObject({ kind: 'tracker', writtenAfter: 1, message: "Request 'continue' timed out after 300ms. The operation may still take effect." });
 });
 
 function clientSocket(client: unknown) {
@@ -2245,14 +2248,20 @@ it.each(['clean', 'expected', 'ended'])('loss guard preserves %s ending', async 
   await s.launch();
   const session = s.manager.getSession(s.id)!;
   if (mode === 'ended') {
-    // Simulate a late callback after another end. The shadow's evidence row is future work.
-    vi.spyOn((s.manager as unknown as { stateShadow: { note(): void } }).stateShadow, 'note').mockImplementationOnce(() => {});
+    // Simulate a late callback after another end.
     Object.assign(session, { state: 'stopped', programEndExplanation: { note: 'Already ended' } });
   }
   s.ipc.emit('message', { type: 'status', status: 'adapter_exited', sessionId: s.id,
     expected: mode === 'expected', code: mode === 'clean' ? 0 : 17 });
   expect(session.state).toBe('stopped');
-  expect((await lossRow()).endNote).toBe(mode === 'ended' ? 'Already ended' : undefined);
+  const row = await lossRow();
+  if (mode === 'expected') {
+    // E4a with status 17. Adapter detail is not a loss or a program code.
+    expect(row.endNote).toBe("The debug adapter exited with 17. The program's own exit was not observed.");
+    expect(row.exitCode).toBeUndefined();
+  } else {
+    expect(row.endNote).toBe(mode === 'ended' ? 'Already ended' : undefined);
+  }
 });
 
 it.each(['end', 'close', 'restart', 'detach'])('no loss on ordinary %s', async mode => {
@@ -2891,4 +2900,819 @@ it.each([true, false])('review5b sibling continue reply all=%s applies Rule B be
   const result = today(await answer);
   expect(result.frames).toHaveLength(allThreadsContinued ? 0 : 1);
   if (allThreadsContinued) expect(result.lastStop).toBeUndefined();
+});
+
+const noSource = { stackFrames: [{ id: 10, name: 'runtime', line: 0, column: 0 }] };
+const threeThreads = { threads: [...threads.threads, { id: 3, name: 'program' }] };
+
+it.each(['list refusal', 'malformed list', 'unwind refusal', 'malformed stack', 'refusal then runtime', 'accepted empty'])('implicit scan cache after %s', async mode => {
+  await s.open();
+  await s.launch();
+  const seen = s.observe(1);
+  s.dap.send(stopped('pause'));
+  await seen;
+  const primary = s.dap.hold('stackTrace');
+  const list = s.dap.hold('threads');
+  const first = s.call('get_stack_trace');
+  s.dap.send(response(await primary, noSource));
+  if (mode === 'list refusal' || mode === 'malformed list') {
+    s.dap.send(response(await list, { threads: {} }, mode === 'list refusal' ? 'timed out' : undefined));
+  } else if (mode === 'refusal then runtime') {
+    const refused = s.dap.hold('stackTrace');
+    const runtime = s.dap.hold('stackTrace');
+    s.dap.send(response(await list, threeThreads));
+    s.dap.send(response(await refused, {}, 'thread is running'));
+    s.dap.send(response(await runtime, noSource));
+  } else {
+    const sibling = s.dap.hold('stackTrace');
+    s.dap.send(response(await list, threads));
+    const body = mode === 'malformed stack' ? {} : { stackFrames: [] };
+    s.dap.send(response(await sibling, body, mode === 'unwind refusal' ? 'timed out' : undefined));
+  }
+  expect(today(await first)).toMatchObject({ threadId: 1, lastStop: { reason: 'pause' } });
+  const next = s.dap.hold('stackTrace');
+  const retryList = mode === 'refusal then runtime' && s.dap.hold('threads');
+  const second = s.call('get_stack_trace');
+  s.dap.send(response(await next, noSource));
+  if (retryList) void retryList.then(request => s.dap.send(response(request, threeThreads)));
+  expect(today(await second)).toMatchObject({ threadId: mode === 'accepted empty' ? 1 : 2 });
+});
+
+it('stops after two refused scans but still allows an explicit thread and a fresh stop', async () => {
+  await s.open();
+  await s.launch();
+  const pause = async () => {
+    const seen = s.observe(1);
+    s.dap.send(stopped('pause'));
+    await seen;
+  };
+  await pause();
+  for (let i = 0; i < 2; i++) {
+    const primary = s.dap.hold('stackTrace');
+    const sibling = s.dap.hold('stackTrace');
+    const read = s.call('get_stack_trace');
+    s.dap.send(response(await primary, noSource));
+    s.dap.send(response(await sibling, {}, 'thread is running'));
+    expect(today(await read)).toMatchObject({ threadId: 1 });
+  }
+  const implicit = async () => {
+    const primary = s.dap.hold('stackTrace');
+    const read = s.call('get_stack_trace');
+    s.dap.send(response(await primary, noSource));
+    return today(await read);
+  };
+  const before = s.dap.requests.length;
+  expect(await implicit()).toMatchObject({ threadId: 1 });
+  expect(s.dap.requests.slice(before).map(r => r.command)).toEqual(['stackTrace']);
+  expect(today(await s.call('get_stack_trace', { threadId: 2 }))).toMatchObject({ threadId: 2, frames: [{ line: 22 }] });
+  await pause();
+  expect(await implicit()).toMatchObject({ threadId: 2, frames: [{ line: 32 }] });
+});
+
+it.each(['root', 'child', 'child loss', 'js-debug', 'replacement'])('implicit sibling probe on %s', async mode => {
+  await s.open();
+  const adopted = mode.startsWith('child');
+  if (adopted) policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  if (mode === 'js-debug') policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: JsDebugAdapterPolicy.getDapClientBehavior().childRoutedCommands
+  }) });
+  await s.launch();
+  let id = s.id;
+  let dap = s.dap;
+  if (adopted) {
+    const ready = once(s.manager, 'child-session-adopted');
+    dap = s.dap.reportChild();
+    [id] = await ready;
+    await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('paused'));
+  }
+  if (mode === 'js-debug') dap = (await s.target()).child;
+  const view = s.manager.getSession(id)!.proxyManager!;
+  const paused = once(view, 'stopped');
+  dap.send(stopped('pause'));
+  await paused;
+  const before = s.dap.requests.length;
+  const rootWrite = vi.spyOn(s.proxy, 'setCurrentThreadId');
+  const write = adopted ? vi.spyOn(view, 'setCurrentThreadId') : rootWrite;
+  const primary = dap.hold('stackTrace');
+  const pending = s.call('get_stack_trace', { sessionId: id });
+  let read = await primary;
+  if (mode === 'replacement') {
+    const retry = dap.hold('stackTrace');
+    dap.send(stopped('pause'), response(read, stack('obsolete', 1, 3)));
+    read = await retry;
+  }
+  const list = dap.hold('threads');
+  dap.send(response(read, noSource));
+  const sibling = dap.hold('stackTrace');
+  dap.send(response(await list, threeThreads));
+  const refused = await sibling;
+  expect(refused.arguments.threadId).toBe(2);
+  if (mode === 'child loss') {
+    await dap.close();
+    expect(await pending).toMatch(/adapter connection closed unexpectedly/i);
+    expect(write).not.toHaveBeenCalledWith(3);
+  } else {
+    const winner = dap.hold('stackTrace');
+    dap.send(response(refused, {}, 'unavailable'));
+    const candidate = await winner;
+    expect(candidate.arguments.threadId).toBe(3);
+    expect(write).not.toHaveBeenCalledWith(3);
+    dap.send(response(candidate, stack('program', 2, 3)));
+    expect(today(await pending)).toMatchObject({ threadId: 3, frames: [{ line: 23 }] });
+    expect(write.mock.calls.filter(([thread]) => thread === 3)).toHaveLength(1);
+  }
+  if (adopted) expect(rootWrite).not.toHaveBeenCalled();
+  if (dap !== s.dap) expect(s.dap.requests.slice(before)).toEqual([]);
+});
+
+it.each(['mock', 'Python', 'netcoredbg'])('plain scripted attach counts for %s', async shape => {
+  await s.open();
+  const pauses = shape !== 'mock';
+  s.dap.initial = pauses ? '' : 'pause';
+  policy({
+    getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
+    ...(pauses && { getAttachBehavior: shape === 'Python' ? PythonAdapterPolicy.getAttachBehavior : () => ({ pauseAfterAttach: true }) })
+  });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  const pause = pauses && s.dap.hold('pause');
+  const answer = s.call('attach_to_process', { processId: 4242 });
+  if (pause) s.dap.send(response(await pause), stopped('pause'));
+  expect(today(await answer)).toMatchObject({ state: 'paused' });
+  expect(s.dap.requests.map(r => r.command)).toEqual([
+    'initialize', 'attach', 'configurationDone', 'threads', pauses ? 'pause' : 'stackTrace', 'stackTrace', 'scopes', 'variables'
+  ]);
+});
+
+const pausedStackReadyTimeoutMs = 250, pausedStackReadyIntervalMs = 25;
+
+it.each([
+  ['server', 'reply first'], ['server', 'timeout first'], ['server', 'early timeout'],
+  ['user', 'reply first'], ['user', 'timeout first'], ['user', 'early timeout']
+])('empty %s pause with two loaded modules stays paused (%s)', async (owner, order) => {
+  await s.open();
+  s.dap.initial = '';
+  policy({
+    getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
+    getAttachBehavior: () => ({ pauseAfterAttach: owner === 'server' })
+  });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  Object.assign(s.manager, { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs });
+  const configured = s.dap.hold('configurationDone');
+  const pause = s.dap.hold('pause');
+  const attach = s.call('attach_to_process', { processId: 4242 });
+  s.dap.send(
+    ...[1, 2].flatMap(id => [
+      event('thread', { reason: 'started', threadId: id }),
+      event('module', { reason: 'new', module: { id, name: 'module' + id } })
+    ]),
+    response(await configured)
+  );
+  if (owner === 'user') await attach;
+  const answer = owner === 'user' ? s.call('pause_execution') : attach;
+  const first = s.dap.hold('stackTrace');
+  s.dap.send(response(await pause), stopped('pause'));
+  const initial = await first;
+  expect(s.events).toEqual(['pause/1']);
+  expect(s.manager.getSession(s.id)?.state).toBe('paused');
+  await emptyStackPoll(initial, order);
+  const result = await answer;
+  expect(JSON.parse(result).state).toBe('paused');
+  expect(result).toContain('no stack frames within 250ms');
+  expect(s.dap.requests.filter(r => r.command === 'continue')).toHaveLength(0);
+  expect(s.dap.requests.filter(r => r.command === 'pause')).toHaveLength(1);
+});
+
+it('implicit get_stack_trace retains the pause when the poll timeout arrives early', async () => {
+  await s.open();
+  await s.launch();
+  await s.stop('pause');
+  Object.assign(s.manager, { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs });
+  const first = s.dap.hold('stackTrace');
+  const answer = s.call('get_stack_trace');
+  await emptyStackPoll(await first, 'early timeout');
+  expect(JSON.parse(await answer)).toMatchObject({
+    stackFrames: [], note: expect.stringContaining('no stack frames within 250ms'),
+    stopReason: 'pause', lastStop: { reason: 'pause', threadId: 1 }
+  });
+});
+
+it('wait_for_stop includes the empty-stack note when a pause readiness poll times out', async () => {
+  await s.open();
+  s.dap.initial = '';
+  await s.launch(false);
+  Object.assign(s.manager, { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs });
+  const first = s.dap.hold('stackTrace');
+  const answer = s.call('wait_for_stop');
+  await s.stop('pause');
+  await emptyStackPoll(await first, 'timeout first');
+  expect(JSON.parse(await answer)).toMatchObject({
+    state: 'paused', message: 'Paused (pause)',
+    note: expect.stringContaining('no stack frames within 250ms')
+  });
+});
+
+async function emptyStackPoll(initial: typeof s.dap.requests[number], order: string) {
+  // Every order starts with an accepted empty stack before the first poll.
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  const replyEmpty = async (request: typeof initial) => {
+    const decoded = s.decoded('stackTrace');
+    s.dap.send(response(request, { stackFrames: [] }));
+    await decoded;
+  };
+  const poll = s.dap.hold('stackTrace');
+  await replyEmpty(initial);
+  await vi.advanceTimersByTimeAsync(pausedStackReadyIntervalMs);
+  const request = await poll;
+  expect(request.arguments.threadId).toBe(1);
+  if (order === 'reply first') {
+    // Leave exactly one interval for the final sleep after the sibling scan.
+    await vi.advanceTimersByTimeAsync(pausedStackReadyTimeoutMs - 2 * pausedStackReadyIntervalMs);
+    const sibling = s.dap.hold('stackTrace');
+    await replyEmpty(request);
+    await replyEmpty(await sibling);
+    await vi.advanceTimersByTimeAsync(pausedStackReadyIntervalMs);
+  } else if (order === 'early timeout') {
+    // Let the socket timeout reach the parent with its clock still at 249 ms.
+    await vi.advanceTimersByTimeAsync(pausedStackReadyTimeoutMs - pausedStackReadyIntervalMs - 1);
+    s.expire!();
+  } else {
+    await vi.advanceTimersByTimeAsync(pausedStackReadyTimeoutMs - pausedStackReadyIntervalMs);
+  }
+}
+
+it.each(['wait_for_stop', 'step_over', 'continue_execution', 'pause_execution',
+  'start_debugging', 'attach_to_process', 'locals', 'continued', 'child'])
+('#1348 one landing across replacement: %s', async mode => {
+  await s.open();
+  if (mode === 'child') policy({ childAdoption: PythonAdapterPolicy.childAdoption,
+    getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  const launching = mode === 'start_debugging' || mode === 'attach_to_process';
+  if (launching) s.dap.initial = 'breakpoint';
+  else await s.launch();
+  if (mode === 'pause_execution') await s.call('continue_execution');
+  if (mode === 'locals' || mode === 'child') await s.stop('breakpoint');
+  const commands: Record<string, string> = {
+    step_over: 'next', continue_execution: 'continue', pause_execution: 'pause'
+  };
+  const command = commands[mode];
+  const sent = command && s.dap.hold(command);
+  const read = () => s.dap.hold(mode === 'locals' ? 'variables' : 'stackTrace');
+  let held = !sent && read();
+  const answer = mode === 'start_debugging' ? s.launch() : mode === 'attach_to_process' ? attach() :
+    s.call(command ? mode : 'wait_for_stop');
+  if (sent) {
+    const motion = await sent;
+    held = read();
+    if (mode === 'continue_execution') {
+      await s.stop('breakpoint');
+      s.dap.send(response(motion));
+    } else s.dap.send(response(motion), stopped('step'));
+  }
+  if (mode === 'attach_to_process' && held) {
+    const verifier = await held;
+    held = read();
+    s.dap.send(response(verifier, stack('A', 1)));
+  }
+  if (!held) throw Error('missing landing');
+  const request = await held;
+  const prior = mode === 'locals' ? { variables: [{ name: 'who', value: 'A', variablesReference: 0 }] } :
+    s.dap.frame(request.arguments.threadId);
+  if (mode === 'child') {
+    const adopted = once(s.manager, 'child-session-adopted');
+    const child = s.dap.reportChild();
+    child.name = 'B';
+    const [sessionId] = await adopted;
+    expect(JSON.parse(await s.call('wait_for_stop', { sessionId })).snapshot.frames[0].name).toBe('B');
+  } else {
+    if (mode === 'continued') await continued(1);
+    s.dap.name = 'B';
+    const seen = once(s.proxy, 'stopped');
+    s.dap.send(event('stopped', { reason: 'exception', threadId: 2, text: 'BError',
+      description: 'B failure', hitBreakpointIds: [42] }));
+    await seen;
+  }
+  s.dap.send(response(request, prior));
+  // Keep the complete wire answer, including omitted fields and step wording.
+  expect(await answer).toMatchSnapshot();
+});
+
+it('TODAY: handles issued at stop A go to the adapter unchanged at stop B (this peer accepts them)', async () => {
+  await s.open();
+  await s.launch();
+  const frameId = JSON.parse(await s.call('get_stack_trace')).stackFrames[0].id;
+  const scope = JSON.parse(await s.call('get_scopes', { frameId })).scopes[0].variablesReference;
+  s.dap.name = 'B';
+  await s.stop('breakpoint', 2);
+  expect([frameId, scope]).toEqual([110, 111]);
+  expect(await s.call('get_stack_trace')).toMatchSnapshot();
+  expect(await s.call('get_local_variables')).toMatchSnapshot();
+  // The server does not judge a handle's age: the adapter does. This scripted peer accepts A's numbers at B,
+  // so the reads below describe B. A real adapter drops its handles on resume and refuses them.
+  expect(await s.call('get_variables', { scope })).toMatchSnapshot();
+  const held = s.dap.hold('evaluate');
+  const answer = s.call('evaluate_expression', { expression: 'who', frameId });
+  const request = await held;
+  expect(request.arguments.frameId).toBe(frameId);
+  s.dap.send(response(request, { result: 'B', variablesReference: 0 }));
+  expect(JSON.parse(await answer)).toEqual({ success: true, result: 'B', variablesReference: 0 });
+});
+
+it.each(['tracker', 'tool'])('#1528 a superseded step delivers continued and stopped once when its acknowledgement is late (%s)', async mode => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: new Set(['stepIn'])
+  }) });
+  await s.launch();
+  if (mode === 'tracker') {
+    const move = s.dap.hold('continue');
+    const moving = s.call('continue_execution');
+    s.dap.send(response(await move, { allThreadsContinued: true }));
+    await moving;
+    expect(s.manager.getSession(s.id)?.state).toBe('running');
+  }
+  const { manager } = await s.target();
+  const sent = gate(), ack = gate();
+  const frame = {
+    functionName: 'main', functionLocation: { scriptId: '1', lineNumber: 0, columnNumber: 0 },
+    location: { scriptId: '1', lineNumber: 10, columnNumber: 0 }
+  };
+  const resume = { seq: 1, type: 'event', event: 'continued', body: { threadId: 1, allThreadsContinued: true } };
+  const landing = { seq: 2, type: 'event', event: 'stopped', body: { threadId: 1, reason: 'breakpoint' } };
+  const cdp = Object.assign(new EventEmitter(), {
+    isConnected: () => true,
+    async send<T>(method: string): Promise<T> {
+      if (method === 'Debugger.stepInto') {
+        cdp.emit('cdp-event', 'Debugger.resumed', {});
+        if (!stepper.withholds(resume)) deliver(resume);
+        cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame] });
+        if (!stepper.withholds(landing)) deliver(landing);
+        sent.release();
+        await ack.wait;
+      }
+      return {} as T;
+    }
+  });
+  const deliver = vi.fn((evt) => (manager as unknown as { forwardChildEvent(evt: unknown): void }).forwardChildEvent(evt));
+  const stepper = new JsStepper({
+    target: { sendRequest: async () => ({ body: { stackFrames: [{ name: 'main' }] } }) as never }, deliver
+  });
+  Object.assign(manager, { stepper });
+  stepper.attachCdp(cdp);
+  stepper.setEnabled(true);
+  cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame] });
+  const result = mode === 'tool' ? s.call('step_into') : s.proxy.sendDapRequest('stepIn', { threadId: 1 }, { timeoutMs: 100 }).catch(error => error);
+  await sent.wait;
+  await stepper.beforeRequest('continue');
+  if (mode === 'tracker') {
+    expect(await result).toMatchObject({ kind: 'tracker' });
+    ack.release();
+  } else {
+    ack.release();
+    const answer = JSON.parse(await result);
+    expect(answer).toMatchObject({ success: true, pending: true });
+    expect(answer).not.toHaveProperty('location');
+  }
+  expect(stepper.describe().paused).toBe(true);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(deliver.mock.calls.map(([evt]) => evt)).toEqual([resume, landing]);
+  expect(s.events.slice(-2)).toEqual(['continued', 'breakpoint/1']);
+  expect(s.manager.getSession(s.id)?.lastStepProvenance).toBeUndefined();
+  expect(s.manager.getSession(s.id)?.state).toBe('paused');
+});
+
+it.each(['step_into', 'step_out'])('#1528 %s ends with the program while walk pauses are held', async tool => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: new Set(['stepIn', 'stepOut'])
+  }) });
+  await s.launch();
+  const { manager } = await s.target();
+  const frame = { functionName: 'main', location: { scriptId: '1', lineNumber: 0 } };
+  const forward = (evt: unknown) => (manager as unknown as { forwardChildEvent(e: unknown): void }).forwardChildEvent(evt);
+  const commands: string[] = [];
+  const cdp = Object.assign(new EventEmitter(), {
+    isConnected: () => true,
+    async send<T>(method: string): Promise<T> {
+      commands.push(method);
+      cdp.emit('cdp-event', 'Debugger.resumed', {});
+      stepper.withholds({ seq: 1, type: 'event', event: 'continued', body: { threadId: 1 } });
+      if (method === 'Debugger.resume' || commands.length === 4) {
+        const end = { seq: 3, type: 'event', event: 'terminated', body: {} };
+        if (!stepper.withholds(end)) forward(end);
+      } else {
+        cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame] });
+        stepper.withholds({ seq: 2, type: 'event', event: 'stopped', body: { threadId: 1, reason: 'pause' } });
+      }
+      return {} as T;
+    }
+  });
+  const deliver = vi.fn(forward);
+  const stepper = new JsStepper({
+    target: { sendRequest: async () => ({ body: { stackFrames: [{
+      name: 'processTicksAndRejections', presentationHint: commands.length ? 'deemphasize' : 'normal'
+    }] } }) as never }, deliver
+  });
+  Object.assign(manager, { stepper });
+  stepper.attachCdp(cdp);
+  stepper.setEnabled(true);
+  cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame] });
+  const answer = JSON.parse(await s.call(tool));
+  expect(commands).toEqual(tool === 'step_into' ? Array(4).fill('Debugger.stepInto') : ['Debugger.stepOut', 'Debugger.resume']);
+  expect(deliver.mock.calls.map(([e]) => (e as {event: string}).event)).not.toContain('stopped');
+  expect(answer).toMatchObject({ success: true, state: 'stopped' });
+  expect(answer.message).toMatch(/ended|completion/);
+});
+
+it.each(['origin', 'ack', 'walking'])('#1528 supersession during %s clears only the interrupted step', async phase => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: new Set(['stepIn'])
+  }) });
+  await s.launch();
+  const { manager } = await s.target();
+  const entered = gate(), release = gate();
+  const cdp = Object.assign(new EventEmitter(), {
+    isConnected: () => true,
+    async send<T>(): Promise<T> {
+      entered.release();
+      if (phase === 'ack') await release.wait;
+      return {} as T;
+    }
+  });
+  const stepper = new JsStepper({
+    target: { sendRequest: async () => {
+      if (phase === 'origin') { entered.release(); await release.wait; }
+      return { body: { stackFrames: [{ name: 'main' }] } } as never;
+    } },
+    deliver: e => (manager as unknown as { forwardChildEvent(evt: unknown): void }).forwardChildEvent(e)
+  });
+  Object.assign(manager, { stepper });
+  stepper.attachCdp(cdp);
+  stepper.setEnabled(true);
+  cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [{ location: { scriptId: '1', lineNumber: 1 } }] });
+  const result = s.call('step_into');
+  await entered.wait;
+  const execution = (s.manager as unknown as { execution: { resumedCurrentStop(): boolean } }).execution;
+  const resumed = vi.spyOn(execution, 'resumedCurrentStop');
+  if (phase === 'walking') {
+    await vi.waitFor(() => expect(resumed).toHaveBeenCalled());
+    resumed.mockClear();
+  }
+  const session = s.manager.getSession(s.id)!;
+  expect(session.inFlightStep).toBeDefined();
+  await stepper.beforeRequest('continue');
+  release.release();
+  const answer = JSON.parse(await result);
+  expect(answer).toMatchObject({ success: true, pending: true });
+  expect(answer.message).toMatch(/superseded.*current state/i);
+  expect(session.inFlightStep).toBeUndefined();
+  expect(resumed).not.toHaveBeenCalled();
+});
+
+it.each(['silent', 'late', 'blocked'] as const)('#1475 one continue outcome with %s adapter', async mode => {
+  await s.open();
+  await s.launch();
+  const entered = gate();
+  const hook = gate();
+  // Route once through the real beforeChildRequest path, using the scripted
+  // connection as the target. Subsequent sends go straight to its socket.
+  let route = true;
+  const client = s.client as unknown as { childSessionManager?: object; activeChild?: unknown };
+  client.activeChild = s.client;
+  client.childSessionManager = {
+    shouldRouteToChild: (command: string) => route && command === 'continue',
+    hasActiveChildren: () => true,
+    stepRequest: () => undefined,
+    beforeChildRequest: () => {
+      route = false;
+      entered.release();
+      return hook.wait;
+    }
+  };
+  const replies: boolean[] = [];
+  let requestId: string | undefined;
+  s.ipc.on('message', m => {
+    if (m.type !== 'dapResponse') return;
+    requestId ??= m.requestId;
+    if (m.requestId === requestId) replies.push(m.success);
+  });
+  const worker = s.worker as unknown as { noteResumeCommand(command: string): void };
+  const resume = vi.spyOn(worker, 'noteResumeCommand');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const socketTimers = vi.spyOn((s.client as unknown as { timers: { setTimeout: typeof setTimeout } }).timers, 'setTimeout');
+  const timers = vi.getTimerCount();
+  const sent = s.dap.hold('continue');
+  const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 400 }).catch(error => error);
+  await entered.wait;
+  const release = () => {
+    hook.release();
+    client.childSessionManager = undefined;
+  };
+  if (mode !== 'blocked') {
+    if (mode === 'late') await vi.advanceTimersByTimeAsync(100);
+    release();
+    await sent;
+    // One worker timer and the parent no-answer backstop.
+    expect(socketTimers).not.toHaveBeenCalled();
+    expect(vi.getTimerCount() - timers).toBe(2);
+  }
+  await vi.advanceTimersByTimeAsync(mode === 'late' ? 300 : 400);
+  expect(await result).toMatchObject({ kind: 'tracker' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const replay = s.lastStop;
+  if (mode === 'blocked') {
+    expect(replay).toMatchObject({ threadId: 1 });
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  client.activeChild = undefined;
+  if (mode !== 'silent') {
+    if (mode === 'late') await s.stop('breakpoint', 2);
+    // A second round trip flushes any write released by the hook.
+    await s.proxy.sendDapRequest('threads', {});
+    const request = s.dap.requests.find(r => r.command === 'continue');
+    if (request) {
+      const decoded = s.decoded('continue');
+      s.dap.send(response(request));
+      await decoded;
+    }
+    expect.soft(s.client.ending.motionAnswered).not.toBe(true);
+    expect.soft(s.lastStop).toEqual(mode === 'late' ? { reason: 'breakpoint', threadId: 2 } : replay);
+    expect.soft(request !== undefined).toBe(mode === 'late');
+    expect.soft(resume.mock.calls.filter(([command]) => command === 'continue')).toHaveLength(0);
+  }
+  expect(replies).toEqual([false]);
+});
+
+it('#1475 a socket timeout retires the sequence before a late success can mark motion answered', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('next');
+  const result = s.client.sendRequest('next', { threadId: 1 }).catch(error => error);
+  const request = await sent;
+  s.expire!();
+  expect(await result).toMatchObject({ kind: 'socket' });
+  const decoded = s.decoded('next');
+  s.dap.send(response(request));
+  await decoded;
+  expect(s.client.ending.motionAnswered).toBe(false);
+});
+
+it('#1475 an overdue socket response cannot win before the timer callback runs', async () => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('continue');
+  const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 400 }).catch(error => error);
+  const request = await sent;
+  const decoded = s.decoded('continue');
+  const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(process.hrtime.bigint() + 6000000000n);
+  try {
+    s.dap.send(response(request));
+    await decoded;
+    expect.soft(s.client.ending.motionAnswered).toBe(false);
+    expect(await result).toMatchObject({ kind: 'tracker', writtenAfter: 1 });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('#1475 IPC delivery after the parent backstop cannot start a fresh continue', async () => {
+  await s.open();
+  await s.launch();
+  const entered = gate();
+  const deliver = gate();
+  const handled = gate();
+  const handle = s.worker.handleCommand.bind(s.worker);
+  vi.spyOn(s.worker, 'handleCommand').mockImplementationOnce(async payload => {
+    entered.release();
+    await deliver.wait;
+    await handle(payload);
+    handled.release();
+  });
+  vi.useFakeTimers({ toFake: ['hrtime', 'setTimeout', 'clearTimeout'] });
+  const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 400 }).catch(error => error);
+  await entered.wait;
+  await vi.advanceTimersByTimeAsync(5400);
+  expect(await result).toMatchObject({ kind: 'backstop' });
+  deliver.release();
+  await handled.wait;
+  expect(s.dap.requests.map(r => r.command)).not.toContain('continue');
+  expect(s.lastStop).toMatchObject({ reason: 'entry', threadId: 1 });
+});
+
+it.each(['verified', 'short', 'clear'])('#1475 expired child mirror ignores a late %s reply', async mode => {
+  await s.open();
+  await s.launch();
+  const manager = new ChildSessionManager({
+    host: '127.0.0.1', port: 1,
+    policy: { ...MockAdapterPolicy, getDapClientBehavior: () => ({
+      ...MockAdapterPolicy.getDapClientBehavior(), mirrorBreakpointsToChild: true
+    }) }
+  });
+  const entered = gate();
+  const release = gate();
+  const readEcho = vi.fn();
+  let writes = 0;
+  const sendRequest = vi.fn(async (..._args: unknown[]) => {
+    if (++writes === (mode === 'clear' ? 2 : 1)) {
+      entered.release();
+      await release.wait;
+    }
+    const breakpoints = mode === 'verified' ? [{ id: 817, verified: true, line: 42 }] : [];
+    return { success: true, get body() { readEcho(); return { breakpoints }; } };
+  });
+  Object.assign(manager, { activeChild: { sendRequest } });
+  const event = vi.fn();
+  manager.on('childEvent', event);
+  const mirror = vi.spyOn(manager, 'storeBreakpoints');
+  const client = s.client as unknown as { childSessionManager?: ChildSessionManager };
+  client.childSessionManager = manager;
+  vi.useFakeTimers({ toFake: ['hrtime', 'setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('setBreakpoints');
+  const result = s.proxy.sendDapRequest('setBreakpoints', {
+    source: { path: resolve('late.js') }, breakpoints: [{ line: 42 }], __mcpForceFreshEcho: true
+  }, { timeoutMs: 400 }).catch(error => error);
+  try {
+    await entered.wait;
+    await sent;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await result).toMatchObject({ kind: 'tracker' });
+    release.release();
+    await mirror.mock.results[0].value;
+    if (mode !== 'clear') expect(readEcho).not.toHaveBeenCalled();
+    expect.soft(event).not.toHaveBeenCalled();
+    expect.soft((manager as unknown as { childEchoedIds: Map<string, unknown> }).childEchoedIds.size).toBe(0);
+    expect.soft(writes).toBe(mode === 'clear' ? 2 : 1);
+    expect(mirror.mock.calls[0][2]?.expiry?.signal.aborted).toBe(true);
+    for (const call of sendRequest.mock.calls) expect(call[2]).toBe(400);
+  } finally {
+    client.childSessionManager = undefined;
+  }
+});
+
+it('#1475 standalone retires a live socket sequence before decode', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('next');
+  const result = s.client.sendRequest('next', { threadId: 1 }, 400).catch(error => error);
+  const request = await sent;
+  const decoded = s.decoded('next');
+  const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(process.hrtime.bigint() + 6000000000n);
+  try {
+    s.dap.send(response(request));
+    await decoded;
+    expect.soft(s.client.ending.motionAnswered).toBe(false);
+    expect(await result).toBeInstanceOf(Error);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each(['verdict', 'clear'])('#1475 an answered root leaves the slow child %s live', async mode => {
+  await s.open();
+  await s.launch();
+  const manager = new ChildSessionManager({
+    host: '127.0.0.1', port: 1,
+    policy: { ...MockAdapterPolicy, getDapClientBehavior: () => ({
+      ...MockAdapterPolicy.getDapClientBehavior(), mirrorBreakpointsToChild: true
+    }) }
+  });
+  const release = gate();
+  const writes: number[] = [];
+  const verified = { id: 817, verified: true, line: 42 };
+  const sendRequest = async (_command: string, args: { breakpoints: unknown[] }) => {
+    writes.push(args.breakpoints.length);
+    if (mode === 'clear' && writes.length === 1) return { body: { breakpoints: [] } };
+    await release.wait;
+    return { success: true, body: { breakpoints: args.breakpoints.map(() => verified) } };
+  };
+  Object.assign(manager, { activeChild: { sendRequest } });
+  const changed = vi.fn();
+  manager.on('childEvent', changed);
+  const mirror = vi.spyOn(manager, 'storeBreakpoints');
+  const client = s.client as unknown as { childSessionManager?: ChildSessionManager };
+  client.childSessionManager = manager;
+  try {
+    const result = await s.proxy.sendDapRequest('setBreakpoints', {
+      source: { path: resolve('slow.js') }, breakpoints: [{ line: 42 }], __mcpForceFreshEcho: mode === 'clear'
+    });
+    expect(result).toMatchObject({ success: true });
+    expect(writes).toEqual(mode === 'clear' ? [1, 0] : [1]);
+    expect(changed).not.toHaveBeenCalled();
+    release.release();
+    const reply = await mirror.mock.results[0].value;
+    expect(writes).toEqual(mode === 'clear' ? [1, 0, 1] : [1]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(reply).toMatchObject({ body: { breakpoints: [verified] } });
+  } finally {
+    release.release();
+    client.childSessionManager = undefined;
+  }
+});
+
+it('#1475 shutdown answers the outstanding child request with its disconnect', async () => {
+  await s.open();
+  policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  await s.launch();
+  const adopted = once(s.manager, 'child-session-adopted');
+  const child = s.dap.reportChild();
+  const [id] = await adopted;
+  await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('paused'));
+  const sent = child.hold('evaluate');
+  const answer = s.call('evaluate_expression', { sessionId: id, expression: 'x' });
+  await sent;
+  const replies: unknown[] = [];
+  s.ipc.on('message', m => {
+    if (m.type === 'dapResponse' && m.sessionId === id) replies.push(m);
+  });
+  await (s.worker as unknown as { shutdown(): Promise<void> }).shutdown();
+  await vi.waitFor(() => expect(replies).toMatchObject([{ success: false, error: 'DAP client disconnected' }]));
+  expect(await answer).toContain('DAP client disconnected');
+});
+
+it('#1475 pause timeout reports the unknown state without double punctuation', async () => {
+  await unanswered();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'hrtime'] });
+  const held = s.dap.hold('pause');
+  const answer = s.call('pause_execution');
+  await held;
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(JSON.parse(await answer).error).toBe("Request 'pause' timed out after 30s, leaving the state unknown because the operation may still take effect.");
+});
+
+it('#1475 a setBreakpoints timeout releases the held breakpoint event', async () => {
+  await s.open();
+  await s.launch();
+  const observed: unknown[] = [];
+  s.ipc.on('message', m => {
+    if (m.type === 'dapResponse') observed.push(m.failureKind);
+    if (m.type === 'dapEvent' && m.event === 'breakpoint') observed.push(m.body);
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'hrtime'] });
+  const sent = s.dap.hold('setBreakpoints');
+  const answer = s.proxy.sendDapRequest('setBreakpoints', {
+    source: { path: resolve('held.js') }, breakpoints: [{ line: 42 }]
+  }, { timeoutMs: 400 }).catch(error => error);
+  await sent;
+  const body = { reason: 'changed', breakpoint: { id: 817, verified: true, line: 42 } };
+  s.client.emit('breakpoint', body);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(observed).toEqual([]);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(await answer).toMatchObject({ kind: 'tracker' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(observed).toEqual(['tracker', body]);
+});
+
+it('#1475 an answered request has no second outcome at its deadline', async () => {
+  await s.open();
+  await s.launch();
+  const replies: boolean[] = [];
+  s.ipc.on('message', m => {
+    if (m.type === 'dapResponse') replies.push(m.success);
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'hrtime'] });
+  await s.proxy.sendDapRequest('threads', {}, { timeoutMs: 400 });
+  await vi.advanceTimersByTimeAsync(400);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(replies).toEqual([true]);
+});
+
+it.each(['set', 'clear'])('#1475 an unanswered child %s stays bounded after the root answers', async mode => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), mirrorBreakpointsToChild: true
+  }) });
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['hrtime', 'setTimeout', 'clearTimeout'] });
+  const { manager, child, target } = await s.target();
+  const mirror = manager as unknown as ChildSessionManager;
+  const changed = vi.fn();
+  mirror.on('childEvent', changed);
+  const pending = (target as unknown as { pendingRequests: Map<number, unknown> }).pendingRequests;
+  const before = vi.getTimerCount();
+  const first = child.hold('setBreakpoints');
+  const answer = s.proxy.sendDapRequest('setBreakpoints', {
+    source: { path: resolve('slow.js') }, breakpoints: [{ line: 42 }], __mcpForceFreshEcho: mode === 'clear'
+  });
+  let held = await first;
+  if (mode === 'clear') {
+    const clear = child.hold('setBreakpoints');
+    child.send(response(held, { breakpoints: [] }));
+    held = await clear;
+  }
+  // The root captured real timers before the child was connected.
+  expect(await answer).toMatchObject({ success: true });
+  expect(pending.size).toBe(1);
+  expect.soft(vi.getTimerCount() - before).toBe(1);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect.soft(pending.size).toBe(0);
+  const decoded = s.decoded('setBreakpoints', target);
+  child.send(response(held, { breakpoints: mode === 'clear' ? [] : [{ id: 817, verified: true, line: 42 }] }));
+  await decoded;
+  await target.sendRequest('threads');
+  expect(child.requests.filter(r => r.command === 'setBreakpoints').map(r => r.arguments.breakpoints.length))
+    .toEqual(mode === 'clear' ? [1, 0] : [1]);
+  expect(changed).not.toHaveBeenCalled();
 });

@@ -189,8 +189,8 @@ export abstract class SessionManagerOperations extends SessionManagerData {
       findFreePort: () => this.findFreePort(),
       setupProxyEventHandlers: (session, proxyManager, effectiveLaunchArgs) =>
         this.setupProxyEventHandlers(session, proxyManager, effectiveLaunchArgs),
-      cleanupProxyEventHandlers: (session, proxyManager) =>
-        this.cleanupProxyEventHandlers(session, proxyManager),
+      stopView: (session, proxyManager) =>
+        this.stopView(session, proxyManager),
       stopProxyPreservingSession: (session) => this.stopProxyPreservingSession(session),
       closeSession: (sessionId) => this.closeSession(sessionId),
       closeSessionReporting: (sessionId, options) => this.closeSessionReporting(sessionId, options),

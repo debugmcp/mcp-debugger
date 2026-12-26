@@ -241,7 +241,7 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
       if (!compiler) {
         warnings.push({
           code: 'CPP_COMPILER_NOT_FOUND',
-          message: `No C/C++ compiler found (tried: ${[...CPP_COMPILER_CANDIDATES, ...C_COMPILER_CANDIDATES].join(', ')}). Prebuilt-binary debugging still works; install a compiler for source-file launch (MSYS2/MinGW-w64 on Windows, build-essential on Debian/Ubuntu, Xcode CLT on macOS).`
+          message: `No C/C++ compiler found (tried: ${[...CPP_COMPILER_CANDIDATES, ...C_COMPILER_CANDIDATES].join(', ')}). Prebuilt launches and PID attach work without a compiler. Install a compiler for source-file launch (MSYS2/MinGW-w64 on Windows, build-essential on Debian/Ubuntu, Xcode CLT on macOS).`
         });
       }
     } catch (error) {
@@ -287,7 +287,6 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     }
 
     let execPath: string;
-    const relaxedMode = this.getRelaxedToolchainMode();
 
     if (preferredPath) {
       try {
@@ -300,20 +299,9 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
         );
       }
     } else {
-      const compiler = await findAnyCompiler();
-      if (compiler) {
-        execPath = compiler;
-      } else if (relaxedMode.enabled) {
-        execPath = relaxedMode.placeholder;
-        this.dependencies.logger?.warn(
-          `[CppDebugAdapter] No C/C++ compiler found but ${relaxedMode.reason} active; assuming host-provided binaries`
-        );
-      } else {
-        throw new AdapterError(
-          this.getMissingExecutableError(),
-          AdapterErrorCode.EXECUTABLE_NOT_FOUND
-        );
-      }
+      // This resolver also runs for attach and prebuilt launches. CodeLLDB
+      // ignores the compiler path. Only prepareSourceBinary needs a compiler.
+      execPath = (await findAnyCompiler()) ?? (process.env.MCP_CPP_EXECUTABLE_PLACEHOLDER || 'cpp-prebuilt-binary');
     }
 
     this.executablePathCache.set(cacheKey, {
@@ -322,20 +310,6 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     });
 
     return execPath;
-  }
-
-  private getRelaxedToolchainMode(): { enabled: boolean; reason: string; placeholder: string } {
-    const placeholder = process.env.MCP_CPP_EXECUTABLE_PLACEHOLDER || 'cpp-prebuilt-binary';
-
-    if (process.env.MCP_CPP_ALLOW_PREBUILT === 'true') {
-      return { enabled: true, reason: 'MCP_CPP_ALLOW_PREBUILT', placeholder };
-    }
-
-    if (process.env.MCP_CONTAINER === 'true') {
-      return { enabled: true, reason: 'MCP_CONTAINER', placeholder };
-    }
-
-    return { enabled: false, reason: 'auto-detect', placeholder };
   }
 
   getDefaultExecutableName(): string {
@@ -778,8 +752,7 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     return `No C/C++ compiler found (tried: ${[...CPP_COMPILER_CANDIDATES, ...C_COMPILER_CANDIDATES].join(', ')}).
 
 A compiler is only required when launching a .c/.cpp source file directly —
-debugging a prebuilt executable works without one (set MCP_CPP_ALLOW_PREBUILT=true
-to skip this check).
+prebuilt launches and PID attach work without one.
 
 Install:
   - Windows: MSYS2/MinGW-w64 or LLVM/clang

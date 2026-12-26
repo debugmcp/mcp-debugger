@@ -204,7 +204,10 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
           policy.logpoints.withholdFromWire!({ logMessage: `v={${text}}`, condition: text }, gate)
         );
         if (withheld !== undefined) {
-          expect(withheld).toMatch(/^Withheld \(not sent to CodeLLDB 1\.12\.3\): /);
+          // A COBOL condition the shim cannot read is withheld with the shim's reason (#1534).
+          expect(withheld).toMatch(policy === CobolAdapterPolicy
+            ? /^Withheld \(not sent to (CodeLLDB 1\.12\.3|COBOL shim)\): /
+            : /^Withheld \(not sent to CodeLLDB 1\.12\.3\): /);
           expect(withheld.length, label(text)).toBeLessThan(REASON_BOUND);
         }
       }

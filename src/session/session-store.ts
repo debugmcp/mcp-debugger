@@ -5,6 +5,7 @@
  * state management without external dependencies. This improves
  * testability and follows the Single Responsibility Principle.
  */
+import { listedEnding } from './endings/composer.js';
 import { v4 as uuidv4 } from 'uuid';
 import {
   DebugLanguage,
@@ -586,7 +587,9 @@ export class SessionStore {
         : {}),
       exitCode: s.exitCode,
       // What the adapter read into the program's end (issue #877), once it has ended.
-      ...(s.programEndExplanation && isTerminalSessionState(s.state) ? { programEnd: s.programEndExplanation } : {}),
+      ...(isTerminalSessionState(s.state) && s.ending && (s.ending.first || s.ending.acts.length)
+        ? { programEnd: listedEnding(s.ending, s.lastProxyError, s.programEndExplanation) }
+        : s.programEndExplanation && isTerminalSessionState(s.state) ? { programEnd: s.programEndExplanation } : {}),
       ...(s.state === SessionState.ERROR && s.failureDiagnostics
         ? { diagnostics: s.failureDiagnostics }
         : {}),

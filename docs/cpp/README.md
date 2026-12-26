@@ -14,7 +14,7 @@ MCP Client → mcp-debugger → proxy worker → CodeLLDB (vendored) → LLDB �
 
 ## Prerequisites
 
-- **To debug a prebuilt executable: nothing beyond the vendored CodeLLDB.**
+- **Prebuilt launches and PID attach need only the vendored CodeLLDB.**
 - To launch a lone source file (auto-compile) you need a compiler on PATH — probed in order: `g++`, `clang++`, `c++` (C++); `gcc`, `clang`, `cc` (C):
   - **Windows**: MSYS2/MinGW-w64 (`pacman -S mingw-w64-x86_64-gcc`) or LLVM/clang
   - **Ubuntu/Debian**: `sudo apt install build-essential`
@@ -54,7 +54,7 @@ PID only: a `port`, or a non-loopback `host`, is refused by name before CodeLLDB
 
 - The target is held paused after attach (`stopOnEntry` defaults to `true` for attach in every language, not just C/C++; pass `false` to resume immediately). That initial stop is reported as `lastStop.reason: "pause"` (`stopReason: "pause"` in `get_stack_trace`). On Windows it is the `DebugBreakProcess` break-in Windows injects to stop the target, which CodeLLDB reports as an `0x80000003` exception on a helper thread — the adapter's own words stay beside the pause as `rawReason: "exception"` and `description: "Exception 0x80000003 encountered at address …"`, and the anchored thread is the program's (issue #817). A `stopOnEntry: false` attach has no initial stop, so a break-in met first there (a real `__debugbreak()`) is reported as the exception it is.
 - `pause_execution` on a **launched** program gets the same treatment on Windows: the break-in lands on the injected helper thread, and the default `get_stack_trace` shows the first thread whose stack reaches the program (the one in `main`, typically) with a `note` naming the thread the stop was reported on; pass that `threadId` to see the ntdll frames (issue #898).
-- `detach_from_process` leaves the target running. On Windows a stopped target is resumed (DAP `continue`) before the `disconnect` — on detach, on `close_debug_session` and on shutdown — and the detach result reports `data.resumedBeforeDetach: true`: CodeLLDB's Windows detach resumes each thread with the resume state of its last stop, and after a `step_over`/`step_into` that state is still "stepping", so the target would single-step with no debugger attached and exit with `STATUS_SINGLE_STEP` (`0x80000004`) (issue #763). A refused continue leaves `resumedBeforeDetach: false` and a `data.warning`.
+- `detach_from_process` asks the adapter to release the target and reports whether it confirmed the detach. On Windows a stopped target is resumed (DAP `continue`) before the `disconnect` — on detach, on `close_debug_session` and on shutdown — and the detach result reports `data.resumedBeforeDetach: true`: CodeLLDB's Windows detach resumes each thread with the resume state of its last stop, and after a `step_over`/`step_into` that state is still "stepping", so the target would single-step with no debugger attached and exit with `STATUS_SINGLE_STEP` (`0x80000004`) (issue #763). A refused continue leaves `resumedBeforeDetach: false` and a `data.warning`.
 - **Linux**: `kernel.yama.ptrace_scope=1` (the default on many distros) only allows attaching to child processes. For arbitrary processes: `sudo sysctl kernel.yama.ptrace_scope=0` (temporary) or run the server with `CAP_SYS_PTRACE`.
 - **Windows**: attach requires same-or-higher privilege than the target.
 - Adapter-specific attach extras go in `adapterConfig` (issue #336): `program` is CodeLLDB's explicit-binary hint for symbol resolution, and `initCommands` runs LLDB commands before the attach. Both matter when the module paths in `/proc/<pid>/maps` are not openable from the debugger's mount namespace (e.g. a kubectl-debug ephemeral container):
@@ -125,7 +125,8 @@ A prebuilt executable runs as it is given; a lone source file is recompiled when
 ## Troubleshooting
 
 - **"CodeLLDB executable not found"** — run `pnpm --filter @debugmcp/codelldb-common run build:adapter`, or set `CODELLDB_PATH`.
-- **"No C/C++ compiler found"** — only matters for source-file launch; install a compiler or pass a prebuilt binary. `MCP_CPP_ALLOW_PREBUILT=true` skips the check.
+- **"Resolved locations: 0"** means the breakpoint has no address in the running process yet. CodeLLDB may have found the line or function in a module, but the breakpoint cannot stop there until CodeLLDB resolves the address. If CodeLLDB has not found a location yet, the module may still need to load. On attach, zero can also mean the debugger cannot read the process's memory.
+- **"No C/C++ compiler found"** — only matters for source-file launch; install a compiler or pass a prebuilt binary. `MCP_CPP_ALLOW_PREBUILT=true` is still accepted and has no effect.
 - **Variables show `<unavailable>`** — MSVC PDB binary (rebuild with MinGW/clang for DWARF) or optimized build (use `-O0`).
 - **Breakpoints not binding** — binary built without debug info or with DWARF-5 on Windows (MinGW gcc's default; rebuild with `-gdwarf-4`), or the source moved since compilation (use `sourceMap`).
 - **Attach fails with EPERM (Linux)** — see ptrace scope above.

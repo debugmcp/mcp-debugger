@@ -141,13 +141,8 @@ export interface OperationsContext {
     proxyManager: IProxyManager,
     effectiveLaunchArgs: Partial<CustomLaunchRequestArguments>
   ): void;
-  /**
-   * The inverse of `setupProxyEventHandlers`. Detach removes the listeners
-   * before it stops the worker — closeSession's ordering — so the proxy's own
-   * exit cannot be read by the session's handlers as the debuggee finishing
-   * (issue #711).
-   */
-  cleanupProxyEventHandlers(session: ManagedSession, proxyManager: IProxyManager): void;
+  /** Stop this view, retaining evidence and output until settlement. */
+  stopView(session: ManagedSession, proxyManager: IProxyManager): Promise<void>;
   /** Resolves with how many descendants the teardown closed (issue #1081). */
   stopProxyPreservingSession(session: ManagedSession): Promise<number>;
   closeSession(sessionId: string): Promise<boolean>;
@@ -269,7 +264,7 @@ export type AttachContext = Pick<
   | 'selectPolicy'
   | 'getStackTraceDetailed'
   | 'stopProxyPreservingSession'
-  | 'cleanupProxyEventHandlers'
+  | 'stopView'
   | 'closeSession'
   | 'closeSessionReporting'
   | 'descendantsOf'

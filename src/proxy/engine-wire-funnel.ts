@@ -41,7 +41,7 @@ import {
   type EngineExpressionRequest,
   type LogpointGateContext
 } from '@debugmcp/shared';
-import type { IDapClient } from './dap-proxy-interfaces.js';
+import type { IDapClient, RequestExpiry } from './dap-proxy-interfaces.js';
 import { DapResponseError } from './dap-response-error.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -488,6 +488,8 @@ export function attachEngineWireFunnel(
     args?: unknown,
     timeoutMs?: number,
     _onWrite?: () => void,
+    // As on main: a wrapped (non-MinimalDapClient) client gets neither hook nor expiry.
+    _expiry?: RequestExpiry,
     onUnchecked?: (note: string) => void
   ): Promise<T> =>
     funnel.send<T>(command, args, (filteredCmd, filteredArgs) =>

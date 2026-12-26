@@ -125,10 +125,11 @@ interface ChildConnection {
    * on (the `terminated`, the closed status) leaves after them, in order.
    */
   ending?: Promise<void>;
+  settling?: boolean;
 }
 
-/** Forwarded as-is under the child's session id; `terminated` and `close` have their own handling. */
-const FORWARDED_CHILD_EVENTS = ['output', 'stopped', 'continued', 'thread', 'exited', 'breakpoint'] as const;
+/** Forwarded as-is under the child's session id; terminal signals have their own handling. */
+const FORWARDED_CHILD_EVENTS = ['output', 'stopped', 'continued', 'thread', 'breakpoint'] as const;
 
 /** Whether the adapter acknowledged letting a non-adopted child continue running (issue #1221). */
 export type ChildReleaseOutcome = 'confirmed' | 'unconfirmed' | 'closed';
@@ -245,7 +246,11 @@ export class ChildConnections extends EventEmitter {
    * request. On any failure the request is released instead and the
    * connection torn down.
    */
-  async adopt(childSessionId: string, args: ChildAdoptArgs): Promise<ChildAdoptResult> {
+  async adopt(
+    childSessionId: string,
+    args: ChildAdoptArgs,
+    onFailure?: (ending: import('./ending-latch.js').DecodeEvidence) => void
+  ): Promise<ChildAdoptResult> {
     const deps = this.options.adoption;
     const contract = deps?.policy.childAdoption;
     if (!deps || !contract) {
@@ -363,6 +368,8 @@ export class ChildConnections extends EventEmitter {
       logger.warn(`[ChildConnections] Adoption of child ${held.report.targetId} as session ${childSessionId} failed: ${message}`);
       // close() marks the connection before it cancels the handshake and
       // sends its own disconnect; that path is left as it was.
+      const ending = client?.ending?.wire().ending;
+      if (ending) onFailure?.(ending);
       const cancelledByClose = connection?.closed === true;
       if (connection) {
         connection.closed = true;
@@ -431,6 +438,9 @@ export class ChildConnections extends EventEmitter {
       if (held.connectionSessionId === sessionId) {
         this.release(reportId, 'reporting child session closed');
       }
+    }
+    if (connection.settling) {
+      this.options.logger.warn(`[ChildConnections] Child session ${sessionId}: abandoning outstanding CDP settle on explicit close`);
     }
     connection.closed = true;
     this.clients.delete(sessionId);
@@ -702,7 +712,7 @@ export class ChildConnections extends EventEmitter {
       stepper,
       bridge,
       sendRequest: (command, args, timeoutMs) => client.sendRequest(command, args, timeoutMs),
-      deliverStep: (event) => this.sendEvent(sessionId, event.event, event.body),
+      deliverStep: (event) => this.sendEvent(sessionId, event.event, event.body, connection),
       ...(cdpClientFactory ? { cdpClientFactory } : {})
     });
     // The session's choice is the root's: its start request's `smartStep`, a
@@ -809,26 +819,36 @@ export class ChildConnections extends EventEmitter {
             connection.services?.stepper?.withholds({ seq: 0, type: 'event', event, body } as DebugProtocol.Event)) {
           return;
         }
-        if (event === 'exited') connection.terminatedSeen = true;
-        inOrder(() => this.sendEvent(sessionId, event, body));
+        inOrder(() => this.sendEvent(sessionId, event, body, connection));
       });
     }
-    client.on('terminated', (body: unknown) => {
-      connection.terminatedSeen = true;
-      const services = connection.services;
-      if (!services?.bridge || connection.closed) {
-        inOrder(() => this.sendEvent(sessionId, 'terminated', body));
-        return;
-      }
-      // The child's last logpoint lines come on its CDP socket, and were
-      // measured to arrive about 1 ms after this event (issue #1212). The
-      // parent takes a child's output until its end: hold the end behind
-      // one bounded round trip on that socket.
-      const settled = services.settle().catch(() => undefined);
-      connection.ending = (connection.ending ?? Promise.resolve())
-        .then(() => settled)
-        .then(held(() => this.sendEvent(sessionId, 'terminated', body)));
-    });
+    // Both terminal events share the first bounded CDP round trip. The
+    // bridge's output bypasses this chain, so it reaches the parent first.
+    let pendingExit: { body: unknown } | undefined;
+    const flushExit = () => {
+      if (!pendingExit) return;
+      const { body } = pendingExit;
+      pendingExit = undefined;
+      this.sendEvent(sessionId, 'exited', body, connection);
+    };
+    for (const event of ['terminated', 'exited'] as const) {
+      client.on(event, (body: unknown) => {
+        connection.services?.stepper?.detachCdp();
+        connection.terminatedSeen = true;
+        if (event === 'exited') pendingExit ??= { body };
+        const services = connection.services;
+        if (!connection.ending && services?.bridge && !connection.closed) {
+          connection.settling = true;
+          connection.ending = services.settle().catch(() => undefined).then(() => {
+            connection.settling = false;
+          });
+        }
+        inOrder(() => {
+          flushExit();
+          if (event === 'terminated') this.sendEvent(sessionId, event, body, connection);
+        });
+      });
+    }
     client.on('transportLost', () => {
       if (!connection.closed && !connection.terminatedSeen) this.onConnectionClosed(connection);
     });
@@ -836,6 +856,7 @@ export class ChildConnections extends EventEmitter {
       if (this.clients.get(sessionId) !== connection) return;
       const message: ErrorMessage = {
         type: 'error',
+        ...client.ending?.wire(),
         sessionId,
         message: error instanceof Error ? error.message : String(error)
       };
@@ -858,6 +879,7 @@ export class ChildConnections extends EventEmitter {
       type: 'status',
       status: 'dap_connection_closed',
       sessionId: connection.sessionId,
+      ...connection.client.ending?.wire(),
       expected: connection.terminatedSeen || connection.closed
     };
     this.options.messageSender.send(message);
@@ -878,9 +900,9 @@ export class ChildConnections extends EventEmitter {
     return this.clients.get(sessionId)?.stopSeq ?? 0;
   }
 
-  private sendEvent(sessionId: string, event: string, body: unknown): void {
+  private sendEvent(sessionId: string, event: string, body: unknown, connection = this.clients.get(sessionId)): void {
     const message: DapEventMessage = { type: 'dapEvent', sessionId, event, body };
-    const connection = this.clients.get(sessionId);
+    if (event === 'terminated' || event === 'exited') Object.assign(message, connection?.client.ending?.wire(event, body));
     if (event === 'stopped' && connection) message.stopSeq = ++connection.stopSeq;
     this.options.messageSender.send(message);
   }

@@ -1,7 +1,7 @@
 /**
  * CodeLLDB-generic policy helpers shared by every LLDB-backed adapter policy
- * (rust, cpp). These encode engine-level quirks — they are identical for any
- * language debugged through CodeLLDB, so both policies compose them instead
+ * (rust, cpp, cobol). These encode engine-level quirks — they are identical for any
+ * language debugged through CodeLLDB, so the policies compose them instead
  * of copy-pasting (issue #325).
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
@@ -19,6 +19,7 @@ import type {
   LogMessageVerdict,
   LogpointGateContext,
   StopReasonContext,
+  UnboundBreakpointContext,
   UnresolvedSourceContext
 } from './adapter-policy.js';
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
@@ -35,7 +36,32 @@ import {
   type CodeLldbEvaluateFailure
 } from '../utils/codelldb-logpoint.js';
 import { cobolLogMessageFields } from '../utils/cobol-logpoint.js';
+import { parseCobolBreakpointCondition } from './cobol-breakpoint-condition.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
+
+/**
+ * CodeLLDB exposes the location count only in the DAP message (#1514).
+ * Match the complete zero-count answer, leaving other diagnostics untouched.
+ * Keep the id so a later breakpoint event can report a binding.
+ */
+const ZERO_LOCATIONS = 'Resolved locations: 0';
+
+export function normalizeLldbBreakpoint<T extends { verified: boolean; message?: string; locationFound?: boolean }>(
+  answer: T
+): T & { locationFound?: boolean } {
+  if (answer.message !== ZERO_LOCATIONS) return answer;
+  // The COBOL shim may already have reconciled this answer before forwarding it.
+  return { ...answer, verified: false, locationFound: answer.locationFound ?? answer.verified };
+}
+
+export function describeLldbUnboundBreakpoint(info: UnboundBreakpointContext): string | undefined {
+  if (info.outcome !== 'unverified' || info.message !== ZERO_LOCATIONS) return undefined;
+  const target = info.functionBreakpoint ? 'function' : 'line';
+  const explanation = info.locationFound
+    ? `CodeLLDB found this ${target}, but it has no address in the running process yet. The breakpoint cannot stop there until CodeLLDB resolves the address.`
+    : 'CodeLLDB has not found a location for this breakpoint yet.';
+  return explanation + (info.attachMode ? " This can mean the debugger cannot read the process's memory." : '');
+}
 
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */
 export const LLDB_LOCAL_SCOPE_NAMES = ['Local', 'Locals'] as const;
@@ -1056,23 +1082,35 @@ function cobolLogpointReason(failure: CodeLldbEvaluateFailure): string {
 }
 
 /**
- * `CobolAdapterPolicy.logpoints.withholdFromWire` (issues #1358, #1487): the
- * breakpoint's `condition` reaches CodeLLDB verbatim (trimmed) as in Rust and
- * C/C++; its `logMessage` never does, but the shim sends each field that is not
- * COBOL data to CodeLLDB as an `evaluate` at every hit, so a field in the
- * evaluate abort set withholds the breakpoint.
+ * `CobolAdapterPolicy.logpoints.withholdFromWire` (issues #1358, #1487, #1534).
+ * A breakpoint `condition` over COBOL data names is evaluated by the shim and
+ * never reaches CodeLLDB; a native one (`/nat`, `/py`, or any condition under
+ * `expressions: native`) is forwarded trimmed, as in Rust and C/C++, and gets
+ * the engine guard; a condition the shim cannot read is refused by the shim, so
+ * it is withheld with the shim's reason. The `logMessage` never reaches CodeLLDB,
+ * but the shim sends each field that is not COBOL data to CodeLLDB as an
+ * `evaluate` at every hit, so a field in the evaluate abort set withholds the
+ * breakpoint.
  */
 export function withholdCobolBreakpointFromWire(
   bp: { readonly logMessage?: string; readonly condition?: string },
   gate: LogpointGateContext
 ): string | undefined {
-  const condition = withholdLldbBreakpointFromWire({ condition: bp.condition }, gate, {
-    supportsNativeExpressions: true,
-    allowsExpressionsOverride: true,
-    shimTrimsCondition: true
-  });
-  if (condition !== undefined || bp.logMessage === undefined || gate.backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
-    return condition;
+  if (bp.condition !== undefined) {
+    const parsed = parseCobolBreakpointCondition(bp.condition, gate.runConfig?.expressions === 'native');
+    if (parsed.kind !== 'cobol') {
+      const condition = withholdLldbBreakpointFromWire({ condition: bp.condition }, gate, {
+        supportsNativeExpressions: true,
+        allowsExpressionsOverride: true,
+        shimTrimsCondition: true
+      }) ?? (parsed.kind === 'invalid' ? WITHHELD_BREAKPOINT_PREFIX + 'COBOL shim): ' + parsed.reason : undefined);
+      if (condition !== undefined) {
+        return condition;
+      }
+    }
+  }
+  if (bp.logMessage === undefined || gate.backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
+    return undefined;
   }
   const mode = resolveCodeLldbExpressionMode(gate.runConfig ?? {}, true);
   const failure = cobolLogpointAbort(bp.logMessage, mode === 'unknown' ? 'simple' : mode);
@@ -1090,10 +1128,11 @@ export function validateCobolBreakpoint(
   logMessage: string | undefined,
   condition: string | undefined,
   checker: LogMessageChecker | undefined,
-  gate: LogpointGateContext | undefined
+  gate: LogpointGateContext | undefined,
+  // The COBOL policy's condition check (#1534): a condition over data names is the shim's.
+  validateCondition: (condition: string, checker?: LogMessageChecker, gate?: LogpointGateContext) => LogMessageVerdict | undefined
 ): LogMessageVerdict | undefined {
-  const options = { supportsNativeExpressions: true, allowsExpressionsOverride: true, shimTrimsCondition: true };
-  const conditionVerdict = condition !== undefined ? validateLldbCondition(condition, checker, gate, options) : undefined;
+  const conditionVerdict = condition !== undefined ? validateCondition(condition, checker, gate) : undefined;
   if (conditionVerdict?.status === 'refused' || logMessage === undefined) {
     return conditionVerdict;
   }
