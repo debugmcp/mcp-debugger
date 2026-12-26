@@ -698,12 +698,12 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
         expect(cobolLog.success, JSON.stringify(cobolLog)).toBe(true);
         expect((cobolLog as { warning?: string }).warning).toBeUndefined();
 
-        // 4. Control conditional breakpoint (`WS-IDX == 0` at `hello.cob:48`): pauses normally!
+        // 4. Control conditional breakpoint (`WS-IDX == 6` at `hello.cob:48`): pauses normally!
         const controlBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
           sessionId: currentSessionId,
           file: cobol!.script,
           line: cobol!.laterLine, // line 48
-          condition: 'WS-IDX == 0'
+          condition: 'WS-IDX == 6'
         });
         expect(controlBp.success, JSON.stringify(controlBp)).toBe(true);
 

@@ -6,7 +6,7 @@ import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { ContentAddressingNotSupportedError } from '../../errors/debug-errors.js';
 import { attachChildBreakpointHint, buildAttachBreakpointScopeWarning } from '../../session/breakpoints/launch-warnings.js';
 import { publicBreakpoint } from '../../session/breakpoints/logpoint-checks.js';
-import { Breakpoint, FunctionBreakpoint, SessionState } from '@debugmcp/shared';
+import { Breakpoint, FunctionBreakpoint, SessionState, isWithheldBreakpointMessage } from '@debugmcp/shared';
 import {
   BP_ADDRESSING_ENV_KEY,
   getBpAddressingMode,
@@ -146,7 +146,7 @@ async function setFunctionBreakpointBranch(ctx: ToolContext, args: WithSessionId
       debuggerOffNote(ctx, args.sessionId, breakpoint.verified)
     ].filter(Boolean);
     return jsonResult({
-      success: true,
+      success: breakpoint.verified || !isWithheldBreakpointMessage(breakpoint.message),
       breakpointId: breakpoint.id,
       // Disclosed only when a policy rewrite changed the name (issue #550);
       // an undefined value drops the key.
@@ -251,7 +251,7 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
       debuggerOffNote(ctx, args.sessionId, breakpoint.verified)
     ].filter(Boolean);
     const result: ToolResult = jsonResult({
-      success: true,
+      success: breakpoint.verified || !isWithheldBreakpointMessage(breakpoint.message),
       breakpointId: breakpoint.id,
       file: breakpoint.file,
       line: breakpoint.line,

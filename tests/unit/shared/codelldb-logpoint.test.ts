@@ -570,7 +570,7 @@ describe('Session expression mode (`expressions` on C++ vs Rust, M1)', () => {
     ).toBeUndefined();
 
     // COBOL (`P3-1`): `logMessage` is interpolated by the COBOL shim and never withheld,
-    // while `condition` reaches CodeLLDB verbatim and follows the same `expressions` rules as C++.
+    // while unsupported conditions are refused even before the engine mode is known.
     expect(
       CobolAdapterPolicy.logpoints.validate!('total={WS-TOTAL} bad={result:?}', undefined, undefined, {
         backendVersion: pinnedVersion,
@@ -584,13 +584,7 @@ describe('Session expression mode (`expressions` on C++ vs Rust, M1)', () => {
         undefined,
         preLaunchGate
       )
-    ).toEqual({
-      status: 'unchecked',
-      note: formatCppPrelaunchDeferredNote(
-        validateCodeLldbCondition('x.4294967296 == 1', 'simple')!,
-        'breakpoint'
-      )
-    });
+    ).toMatchObject({ status: 'unchecked', note: expect.stringContaining('will be withheld') });
     expect(
       CobolAdapterPolicy.logpoints.validateCondition!('x.4294967296 == 1', undefined, {
         backendVersion: pinnedVersion,
@@ -924,3 +918,22 @@ describe('MIT legal notice preservation in bundles and supply-chain disclosures 
     expect(supplyChain).toContain(CODELLDB_LOGPOINT_PORT_COMMIT);
   });
 });
+
+it('rejects unsupported COBOL conditions by name before launch and on replay', () => {
+  const policy = CobolAdapterPolicy.logpoints;
+  const condition = 'RX + 2 > 15';
+  const gate = { backendVersion: '1.13.0', runConfig: {} };
+  expect(policy.validateCondition(condition, undefined, gate)).toMatchObject({ status: 'refused', reason: expect.stringContaining(condition) });
+  expect(policy.validate('hi', condition, undefined, gate)).toMatchObject({ status: 'refused' });
+  expect(policy.withholdFromWire({ condition }, gate)).toContain(condition);
+  expect(policy.validateCondition('WS_CNT IN REC(2) > 1', undefined, gate)).toEqual({ status: 'runs' });
+  expect(policy.withholdFromWire({ condition: '/py True' }, gate)).toBeUndefined();
+  expect(policy.withholdFromWire({ condition: 'b_18[0] == 82' }, { ...gate, runConfig: { expressions: 'native' } })).toBeUndefined();
+  expect(policy.validateCondition('RX > 15', undefined, gate)).toEqual({ status: 'runs' });
+});
+
+it.each(['', 'RX', 'RX >', 'RX > 1 OR', 'RX > 1 AND NOT', 'RX > 15.', 'OF = 1', "RX = '\u20ac'", 'RX = SPACE', 'RX = ZERO', '(RX = 1)', "WS-X = 'R", 'RX = 1.2.3', '/nat'])(
+  'rejects incomplete or unsupported COBOL grammar %j', condition => {
+    expect(CobolAdapterPolicy.logpoints.validateCondition(condition)).toMatchObject({ status: 'refused' });
+  }
+);

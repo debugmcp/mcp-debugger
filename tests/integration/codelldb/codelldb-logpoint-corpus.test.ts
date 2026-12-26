@@ -309,10 +309,9 @@ export interface CobolCorpusEntry {
 /**
  * COBOL differential corpus exercised against the real bundled `cobol-shim.js`
  * + vendored CodeLLDB 1.12.3 + GnuCOBOL-compiled `examples/cobol/hello.cob`
- * (`P3-1`): `logMessage`s never reach CodeLLDB (the shim interpolates them),
- * whereas `condition`s on line breakpoints, conditional logpoints, COBOL
- * paragraph function breakpoints, and C-symbol function breakpoints all reach
- * CodeLLDB verbatim (trimmed) under the run's `expressions` mode.
+ * The shim interpolates log messages and evaluates COBOL conditions locally.
+ * Explicit /nat and /py conditions and bare native-mode conditions reach CodeLLDB. Invalid syntax must fail at set time
+ * even when the probe bypasses the server's policy checks.
  */
 export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
   {
@@ -324,9 +323,9 @@ export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
     expectedPolicy: 'accepts'
   },
   {
-    label: 'COBOL false condition 1 == 0 on hello.cob:37 runs past 37 to pause at 48',
+    label: 'COBOL false condition WS-IDX > 0 on hello.cob:37 runs past 37 to pause at 48',
     mode: 'line-condition',
-    condition: '1 == 0',
+    condition: 'WS-IDX > 0',
     logpointLine: 37,
     pauseLine: 48,
     expectedPolicy: 'accepts'
@@ -912,6 +911,8 @@ async function runRawCodeLldbProbe(
       ...(spec.expressions ? { expressions: spec.expressions } : {})
     });
 
+    // A shim refusal can end the probe before configurationDone answers the pending launch.
+    void launchPromise.catch(() => undefined);
     await waitForEvent((e) => e.event === 'initialized');
 
     // Before configurationDone the COBOL shim can report a location with no loaded code yet.
@@ -1839,8 +1840,7 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
       const policyVerdict = withheldReason === undefined ? 'accepts' : 'withholds';
       expect(policyVerdict, entry.label).toBe(entry.expectedPolicy);
 
-      const expectSetTimePanic = policyVerdict === 'withholds';
-      const outcome = await runRawCodeLldbProbe(codelldbPath, cobolTarget, {
+      const probe = runRawCodeLldbProbe(codelldbPath, cobolTarget, {
         mode: entry.mode,
         logMessage: entry.logMessage,
         condition: entry.condition,
@@ -1848,24 +1848,20 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
         expressions: entry.expressions,
         logpointLine: entry.logpointLine,
         pauseLine: entry.pauseLine,
-        expectSetTimePanic
+        expectSetTimePanic: false
       });
-
-      const summary =
-        policyVerdict === 'accepts'
-          ? `alive (exit=${outcome.exitCode}, usable=${outcome.sessionUsable}, log=${JSON.stringify(outcome.logpointOutput.at(-1) ?? '')})`
-          : `set-panicked (stderr=${JSON.stringify(outcome.stderrSummary)})`;
-      console.log(
-        `[codelldb-logpoint-corpus.test.ts][cobol] ${entry.label} | ${policyVerdict} | ${summary}`
-      );
-
-      if (policyVerdict === 'accepts') {
-        assertAcceptedProbeSurvived(outcome, `cobol: ${entry.label}`, {
-          isLogpoint: entry.mode === 'logpoint',
-          expectOutputContains: entry.expectOutputContains
-        });
-      } else {
-        assertRefusedSetTimeConditionPanicked(outcome, `cobol: ${entry.label}`);
+      if (policyVerdict === 'withholds') {
+        // Even a direct DAP client now gets a set-time error before CodeLLDB sees the input.
+        await expect(probe, entry.label).rejects.toThrow('Unsupported COBOL breakpoint condition');
+        continue;
+      }
+      const outcome = await probe;
+      assertAcceptedProbeSurvived(outcome, 'cobol: ' + entry.label, {
+        isLogpoint: entry.mode === 'logpoint',
+        expectOutputContains: entry.expectOutputContains
+      });
+      if (entry.mode === 'line-condition' && !entry.expressions) {
+        expect(outcome.stopsAtLogpoint, entry.label).toBe(entry.condition === 'WS-IDX == 0' ? 1 : 0);
       }
     }
   }, 300_000);

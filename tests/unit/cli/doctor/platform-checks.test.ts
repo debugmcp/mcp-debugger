@@ -25,6 +25,25 @@ const makeEnvironment = (env: Record<string, string | undefined>): IEnvironment 
 });
 
 describe('checkYamaPtraceScope', () => {
+  it('recognizes effective CAP_SYS_PTRACE at scope 1 even with high bits set', async () => {
+    const readFile = vi.fn().mockResolvedValueOnce('1').mockResolvedValueOnce('Name:\tnode\nCapEff:\t8000000000080000\n');
+    const result = await checkYamaPtraceScope(makeFileSystem({ readFile }), 'linux');
+    expect(readFile).toHaveBeenLastCalledWith('/proc/self/status', 'utf8');
+    expect(result).toMatchObject({ status: 'ok', detail: expect.stringContaining('CAP_SYS_PTRACE') });
+    expect(result.fixHint).toBeUndefined();
+  });
+
+  it.each(['CapPrm: 80000\nCapEff: 40000', 'CapEff: 80000xyz', undefined])(
+    'qualifies scope 1 when the capability is absent or unknown (%s)', async status => {
+      const readFile = vi.fn().mockResolvedValueOnce('1');
+      if (status) readFile.mockResolvedValueOnce(status);
+      else readFile.mockRejectedValueOnce(new Error('EACCES'));
+      const result = await checkYamaPtraceScope(makeFileSystem({ readFile }), 'linux');
+      expect(result.status).toBe('warn');
+      expect(result.detail).toContain('unless the server has CAP_SYS_PTRACE');
+    }
+  );
+
   it('is skipped on non-linux platforms without touching the filesystem', async () => {
     const fileSystem = makeFileSystem();
 

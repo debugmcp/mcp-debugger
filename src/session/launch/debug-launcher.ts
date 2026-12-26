@@ -761,7 +761,7 @@ export class DebugLauncher {
       // re-read (issue #849) sees the RUNNING the continue sets in the same
       // call stack. Best effort, like every landing read: a stack that cannot
       // be read leaves the answer as it was.
-      const { landing, snapshot, pausedChild, childMessage, rootReason } = await this.describeLaunchStop(finalSession, readiness === 'running');
+      const { landing, snapshot, pausedChild, childMessage, rootReason, rootDescription } = await this.describeLaunchStop(finalSession, readiness === 'running');
       finalState = finalSession.state;
       // The policy's word is a static pin; a stop that arrived anyway is the
       // stronger evidence (an adapter build that ignores the flag after all):
@@ -869,6 +869,8 @@ export class DebugLauncher {
           message: withReleasedChildren(
             `Debugging started for ${scriptPath}. Current state: ${finalState}` +
             (runToCompletion ? `. ${runToCompletion.summary}` : '') +
+            (finalState === SessionState.PAUSED && rootDescription
+              ? '. ' + rootDescription : '') +
             (stillRunning ? `. ${stillRunning}` : ''),
             describeReleasedChildren(finalSession)
           ),
@@ -1101,6 +1103,7 @@ export class DebugLauncher {
   private async describeLaunchStop(root: ManagedSession, includeChildren: boolean): Promise<{
     landing: StopLanding;
     rootReason?: string;
+    rootDescription?: string;
     snapshot?: StopSnapshot;
     pausedChild?: PausedChildSummary;
     childMessage?: string;
@@ -1122,7 +1125,10 @@ export class DebugLauncher {
         if (reader.selected()) return { landing: { note: unreadStop } };
         continue;
       }
-      if (target === root) return { landing, snapshot, rootReason: reader.stop.reason };
+      if (target === root) {
+        const { reason, description } = reader.stop;
+        return { landing, snapshot, rootReason: reason, rootDescription: reason === 'breakpoint' || reason === 'function breakpoint' ? description : undefined };
+      }
       const reason = reader.stop.reason;
       return {
         landing: {},
