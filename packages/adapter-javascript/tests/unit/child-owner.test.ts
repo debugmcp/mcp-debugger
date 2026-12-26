@@ -61,6 +61,18 @@ describe('Linux socket access before child following (#1522)', () => {
     expect(readFile).toHaveBeenCalledWith(tcp6, 'utf8');
   });
 
+  it('matches an IPv4-mapped loopback listener in tcp6', async () => {
+    files.set(tcp6, row('0000000000000000FFFF00000100007F:240D', 1002));
+    expect(await probeChildOwner({ host: '::ffff:127.0.0.1', port: 9229 }))
+      .toEqual({ ...blocked, listener: '[::ffff:127.0.0.1]:9229', uid: 1002 });
+  });
+
+  it('defaults a secure WebSocket to port 443', async () => {
+    files.set(tcp, row('0100007F:01BB'));
+    expect(await probeChildOwner({ ...endpoint, websocketAddress: 'wss://127.0.0.1/id' }))
+      .toEqual({ ...blocked, listener: '127.0.0.1:443' });
+  });
+
   it('uses the direct WebSocket host and port even beside a PID', async () => {
     files.set(tcp6, row('00000000000000000000000001000000:240E', 1002));
     expect(await probeChildOwner({ ...endpoint, pid: 38, websocketAddress: 'ws://[::1]:9230/id' }))
@@ -91,7 +103,8 @@ describe('Linux socket access before child following (#1522)', () => {
   });
 
   it.each([
-    [1001, 0o022, true], [0, 0o022, false], [1001, 0o002, false], [1000, 0o022, false]
+    [1001, 0o022, true], [0, 0o022, false], [1001, 0o002, false],
+    [1001, 0o020, false], [1001, 0o000, false], [1000, 0o022, false]
   ] as const)('guards the actual transform for uid %i with mask %i', async (uid, mask, refuse) => {
     files.set(tcp, row(undefined, uid));
     umask.mockReturnValue(mask);

@@ -1016,7 +1016,8 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
         throw new AdapterError(
           'Cannot enable adapterConfig.autoAttachChildProcesses because ' + source +
             ' runs as uid ' + blocked.uid + ' and this server runs as uid ' + blocked.serverUid + '. ' +
-            'Processes the target starts could not connect to the debugger socket and would wait for it without end. ' +
+            ('listener' in blocked ? 'If that process is the target, processes it starts' : 'Processes the target starts') +
+            ' could not connect to the debugger socket and would wait for it without end. ' +
             'Without this option the debugger can attach but does not follow children.' +
             ('listener' in blocked ? ' If that port is a forwarder, attach by processId to check the target itself.' : ''),
           AdapterErrorCode.ENVIRONMENT_INVALID

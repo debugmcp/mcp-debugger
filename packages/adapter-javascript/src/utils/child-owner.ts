@@ -52,7 +52,7 @@ async function listenerUid(host: string, port: number): Promise<number | undefin
 export async function probeChildOwner(endpoint: Endpoint): Promise<BlockedOwner | undefined> {
   if (process.platform !== 'linux' || !process.geteuid) return undefined;
   try {
-    if (!(process.umask() & 0o020)) return undefined; // A shared group may connect.
+    if ((process.umask() & 0o022) !== 0o022) return undefined;
     const serverUid = process.geteuid();
     const { pid, websocketAddress } = endpoint;
     let { host, port } = endpoint;

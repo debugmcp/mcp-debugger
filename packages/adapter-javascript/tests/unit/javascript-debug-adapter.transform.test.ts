@@ -807,7 +807,7 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
         await handshake;
       };
       if (owner === 'different') {
-        await expect(attach()).rejects.toThrow(/autoAttachChildProcesses.*listening on 127.0.0.1:9229.*uid 1001.*server runs as uid 1000.*could not connect.*wait.*without end.*without.*attach.*does not follow children.*forwarder.*processId/i);
+        await expect(attach()).rejects.toThrow(/autoAttachChildProcesses.*listening on 127.0.0.1:9229.*uid 1001.*server runs as uid 1000[.] If that process is the target, processes it starts could not connect.*wait.*without end.*without.*attach.*does not follow children.*forwarder.*processId/i);
         expect(sendDapRequest).not.toHaveBeenCalled();
       } else {
         await attach();
@@ -824,7 +824,7 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
       expect(probeChildOwner).not.toHaveBeenCalled();
       await expect(adapter.transformAttachConfig({
         request: 'attach', processId: '123', autoAttachChildProcesses: true
-      } as any)).rejects.toThrow(/autoAttachChildProcesses.*123.*uid 1001.*uid 1000(?!.*forwarder)/);
+      } as any)).rejects.toThrow(/autoAttachChildProcesses.*123.*uid 1001.*uid 1000[.] Processes the target starts could not connect(?!.*forwarder)/);
       expect(probeChildOwner).toHaveBeenCalledWith(expect.objectContaining({ pid: 123 }));
       expect(activateInspector).not.toHaveBeenCalled();
     });
