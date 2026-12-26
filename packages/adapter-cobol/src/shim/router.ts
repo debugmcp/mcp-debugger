@@ -14,7 +14,7 @@
  *     handshake.
  */
 import path from 'node:path';
-import { normalizeLldbBreakpoint } from '@debugmcp/shared';
+import { normalizeLldbBreakpoint, parseCobolBreakpointCondition } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolSection } from '../manifest/schema.js';
 import { COBOL_PRIVATE_KEY, type CobolShimSessionOptions } from '../shim-protocol.js';
@@ -26,7 +26,8 @@ import { entryStopLocation } from './entry-stop.js';
 import { annotateStackFrames, isCobolProgramFrame, isLandedCobolFrame } from './handlers/stack-trace.js';
 import { VariablesHandler } from './handlers/variables.js';
 import type { ShimLogger } from './logger.js';
-import type { FunctionBreakpointRecord } from './breakpoint-table.js';
+import { conditionEvaluator, matchingRoles } from './breakpoint-condition.js';
+import type { FunctionBreakpointRecord, SentEntry } from './breakpoint-table.js';
 import { normalisePath } from './manifest-registry.js';
 import { hexAddress, MemoryReader } from './memory-reader.js';
 import { readPerformDepth, readPerformThrough, readReturnAddress } from './perform-frames.js';
@@ -511,6 +512,18 @@ export class Router {
     return { entries: answered.slice(0, names.length), hook: { verified: ours?.verified ?? false, message: ours?.message } };
   }
 
+  private validConditions(request: DebugProtocol.Request, entries: { condition?: string }[], hasPath = true): boolean {
+    for (const { condition } of entries) {
+      if (condition === undefined) continue;
+      const parsed = parseCobolBreakpointCondition(condition);
+      if (parsed.kind === 'invalid' || (!hasPath && parsed.kind === 'cobol')) {
+        this.client.send(errorResponse(request, parsed.kind === 'invalid' ? parsed.reason : 'COBOL condition requires a source path: ' + condition));
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Function breakpoints, COBOL-shaped: a paragraph, section or PROGRAM-ID name becomes a
    * source breakpoint on its first statement, sent in the union with the client's own line
@@ -521,6 +534,7 @@ export class Router {
   private onSetFunctionBreakpoints(request: DebugProtocol.Request): void {
     const args = this.argsOf<DebugProtocol.SetFunctionBreakpointsArguments>(request);
     const user = args.breakpoints ?? [];
+    if (!this.validConditions(request, user)) return;
     this.serve(request, async () => {
       this.state.ensureManifests();
       const table = this.state.breakpoints;
@@ -538,6 +552,8 @@ export class Router {
           affected.add(normalisePath(resolved.path));
           layout.push({ kind: 'cobol', record });
           this.logger.info(`function breakpoint ${bp.name} -> ${resolved.description} at ${resolved.path}:${resolved.line}`);
+        } else if (resolved.reason === 'not-cobol' && bp.condition && parseCobolBreakpointCondition(bp.condition).kind === 'cobol') {
+          layout.push({ kind: 'failed', message: 'Cannot apply ' + bp.condition + ' to C symbol ' + bp.name + '. Use /nat for C conditions.' });
         } else if (resolved.reason === 'not-cobol') {
           layout.push({ kind: 'engine', index: engineNames.length });
           engineNames.push(bp);
@@ -594,6 +610,7 @@ export class Router {
    */
   private onSetBreakpoints(request: DebugProtocol.Request): void {
     const args = this.argsOf<DebugProtocol.SetBreakpointsArguments>(request);
+    if (!this.validConditions(request, args.breakpoints ?? [], !!args.source?.path)) return;
     if (!args.source?.path) {
       this.forward(request);
       return;
@@ -1146,6 +1163,32 @@ export class Router {
 
   private swallowContinued = 0;
 
+  /** Resolve conditional targets once per stop, before either resume or step handling. */
+  private async filterConditions(body: StoppedBody, active: Map<number, SentEntry>): Promise<boolean> {
+    const hits = body.hitBreakpointIds ?? [];
+    const table = this.state.breakpoints;
+    if (!hits.some(id => table.rolesOf(id)?.targets)) return true;
+    try {
+      const top = body.threadId === undefined ? undefined : (await this.fetchStack(body.threadId, 1))?.[0];
+      const anchor = top && await this.anchorFrame(top.id);
+      if (!anchor) throw new Error('no COBOL frame available');
+      const evaluate = conditionEvaluator(this.state, this.variables, anchor.frame);
+      for (const id of hits) {
+        const entry = table.rolesOf(id);
+        if (entry?.targets) active.set(id, await matchingRoles(entry, evaluate));
+      }
+      body.hitBreakpointIds = hits.filter(id => {
+        const roles = active.get(id);
+        return !roles || roles.user || roles.fnIds.length > 0;
+      });
+      return true;
+    } catch (error) {
+      active.clear();
+      body.description = 'COBOL breakpoint condition failed: ' + errorMessage(error);
+      return false;
+    }
+  }
+
   /**
    * Logpoints (M3): a stop on lines the client asked only to log at emits the interpolated
    * messages as `output` events and resumes the program; the client never sees the stop.
@@ -1153,52 +1196,56 @@ export class Router {
    * client `pause` is the pause's, not a logpoint's: shown as a pause, never resumed.
    * Returns true when the stop was consumed.
    */
-  private async logAndResume(body: StoppedBody, context: StopContext): Promise<boolean> {
-    const hits = body.hitBreakpointIds ?? [];
-    if (hits.length === 0 || body.threadId === undefined || this.state.breakpoints.logMessagesOf(hits).length === 0) {
-      return false;
-    }
+  private async logAndResume(body: StoppedBody, context: StopContext, active: Map<number, SentEntry>): Promise<boolean> {
+    const table = this.state.breakpoints;
+    const original = body.hitBreakpointIds ?? [];
+    const conditional = original.some(id => table.rolesOf(id)?.targets);
+    if (!conditional && !table.logMessagesOf(original).length) return false;
     if (context.pausePending) {
       // The engine re-reports the current stop for a pause on a stopped process (measured
       // in the review of #764): the line was logged when it was first reached.
       body.reason = 'pause';
       delete body.hitBreakpointIds;
-      body.description = 'Paused (on a logpoint line)';
+      body.description = conditional ? 'Paused' : 'Paused (on a logpoint line)';
       return false;
     }
     const generation = this.state.generation;
-    await this.emitLogpoints(body.threadId, hits);
-    if (!this.state.breakpoints.isLogpointOnlyHit(hits)) {
+    if (conditional && !(await this.filterConditions(body, active))) return false;
+    const hits = body.hitBreakpointIds ?? [];
+    if (body.threadId === undefined) return false;
+    await this.emitLogpoints(body.threadId, hits, active);
+    if (body.reason !== 'breakpoint' || (hits.length && !table.isLogpointOnlyHit(hits, active))) {
       return false;
     }
     if (this.inactive || this.state.generation !== generation || this.state.pausePending) {
       // A newer stop or a pause arrived while the message was evaluated: that one owns the
       // process (the pause is answered by the engine's re-reported stop). This stop is history.
-      this.logger.info('logpoint stop superseded while its message was evaluated; not resumed');
+      this.logger.info('breakpoint stop superseded during evaluation; not resumed');
       return true;
     }
     let response: DebugProtocol.Response;
+    const resumeFailed = (reason: string): false => {
+      // A continued event may have already consumed this credit.
+      this.swallowContinued = Math.max(0, this.swallowContinued - 1);
+      if (conditional) {
+        body.description = 'Could not resume after checking breakpoint conditions: ' + reason;
+        if (!hits.length) delete body.hitBreakpointIds;
+      }
+      this.logger.warn('Automatic resume failed: ' + reason);
+      return false;
+    };
     try {
       this.swallowContinued += 1;
       response = await this.engine.request('continue', { threadId: body.threadId });
     } catch (error) {
-      // The engine may have continued (and emitted `continued`, consuming the credit) before
-      // the answer was lost: never below zero.
-      this.swallowContinued = Math.max(0, this.swallowContinued - 1);
-      this.logger.warn('resume after a logpoint failed; the stop is shown', error);
-      return false;
+      return resumeFailed(errorMessage(error));
     }
-    if (!response.success) {
-      this.swallowContinued = Math.max(0, this.swallowContinued - 1);
-      this.logger.warn(`resume after a logpoint refused (${response.message ?? 'no message'}); the stop is shown`);
-      return false;
-    }
-    return true;
+    return response.success || resumeFailed(response.message ?? 'continue refused');
   }
 
   /** Emit every logpoint message the hit ids carry, `{…}` interpolated in the COBOL frame of the stop. */
-  private async emitLogpoints(threadId: number, hits: readonly number[]): Promise<void> {
-    const messages = this.state.breakpoints.logMessagesOf(hits);
+  private async emitLogpoints(threadId: number, hits: readonly number[], active: Map<number, SentEntry>): Promise<void> {
+    const messages = this.state.breakpoints.logMessagesOf(hits, active);
     if (messages.length === 0) {
       return;
     }
@@ -1260,13 +1307,13 @@ export class Router {
    * A stop as the client sees it: hit ids it knows, plus the function breakpoints on those
    * lines, never the shim's own return stops (a stop that was only one of those is a step's).
    */
-  private presentHits(body: StoppedBody): void {
+  private presentHits(body: StoppedBody, active?: Map<number, SentEntry>): void {
     if (body.hitBreakpointIds && body.hitBreakpointIds.length > 0) {
       const foreign = body.hitBreakpointIds.filter((id) => !this.instructionBreakpointIds.has(id));
       if (foreign.length === 0 && body.reason === 'breakpoint') {
         body.reason = 'step';
       }
-      const translated = this.state.breakpoints.translateHitIds(foreign);
+      const translated = this.state.breakpoints.translateHitIds(foreign, active);
       if (translated.length > 0) {
         body.hitBreakpointIds = translated;
       } else {
@@ -1357,13 +1404,14 @@ export class Router {
    * towards neither.
    */
   private async runStepLoop(loop: StepLoop, responded: Promise<DebugProtocol.Response>): Promise<void> {
+    const active = new Map<number, SentEntry>();
     const surface = async (event: DebugProtocol.Event, slot: OutputSlot, body: StoppedBody): Promise<void> => {
       if (this.inactive) { slot.resolve(null); return; }
       if (loop.plan && !loop.plan.finished) {
         loop.plan.finished = true;
         await this.disarmReturnStop();
       }
-      this.presentHits(body);
+      this.presentHits(body, active);
       slot.resolve(event);
     };
     try {
@@ -1382,13 +1430,33 @@ export class Router {
         }
         const { event, slot, pausePending } = signal;
         const body = event.body as StoppedBody;
+        active.clear();
+        const before = body.hitBreakpointIds ?? [];
+        if (pausePending && before.some(id => this.state.breakpoints.rolesOf(id)?.targets)) {
+          body.reason = 'pause';
+          delete body.hitBreakpointIds;
+          await surface(event, slot, body);
+          return;
+        }
+        if (!pausePending && !(await this.filterConditions(body, active))) {
+          await surface(event, slot, body);
+          return;
+        }
+        if (active.size && this.state.pausePending) {
+          slot.resolve(null);
+          continue;
+        }
         const hits = body.hitBreakpointIds ?? [];
+        if (before.length && !hits.length && body.reason === 'breakpoint') {
+          body.reason = 'step';
+          delete body.hitBreakpointIds;
+        }
         const plan = loop.plan;
         const onThread = body.threadId === undefined || body.threadId === loop.threadId;
         const returnHit =
           plan !== undefined && onThread && hits.length > 0 && hits.every((id) => this.instructionBreakpointIds.has(id));
-        const logged = !returnHit && onThread && hits.length > 0 && this.state.breakpoints.logMessagesOf(hits).length > 0;
-        const logpointOnly = logged && this.state.breakpoints.isLogpointOnlyHit(hits);
+        const logged = !returnHit && onThread && hits.length > 0 && this.state.breakpoints.logMessagesOf(hits, active).length > 0;
+        const logpointOnly = logged && this.state.breakpoints.isLogpointOnlyHit(hits, active);
         if (logged) {
           // A logpoint on a stop of the walk: logged, then judged like any step stop when
           // nothing on the line pauses (the engine reports a step that ends on a breakpoint
@@ -1400,7 +1468,7 @@ export class Router {
             await surface(event, slot, body);
             return;
           }
-          await this.emitLogpoints(loop.threadId, hits);
+          await this.emitLogpoints(loop.threadId, hits, active);
           if (this.state.pausePending) {
             // The pause that arrived meanwhile is answered by the engine's re-reported stop.
             slot.resolve(null);
@@ -1601,12 +1669,13 @@ export class Router {
       this.deliverStepSignal({ kind: 'stopped', event, slot, pausePending: context.pausePending });
       return;
     }
-    if (await this.logAndResume(body, context)) {
+    const active = new Map<number, SentEntry>();
+    if (await this.logAndResume(body, context, active)) {
       slot.resolve(null);
       return;
     }
     const entryHit = this.entryStop?.engineId !== undefined && (body.hitBreakpointIds ?? []).includes(this.entryStop.engineId);
-    this.presentHits(body);
+    this.presentHits(body, active);
     await this.finishEntryStop(body, entryHit);
     try {
       await this.retargetToCobolThread(body, context);

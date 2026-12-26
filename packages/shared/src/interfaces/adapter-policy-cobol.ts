@@ -13,9 +13,10 @@
  * `language`, and `matchesAdapter` only recognises the shim's own argv so a
  * language-less payload can never be mistaken for rust/cpp.
  */
+import { parseCobolBreakpointCondition } from './cobol-breakpoint-condition.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
-import type { AdapterPolicy, GeneratedFileCandidate, GeneratedFileContext, LocalVariableExtraction } from './adapter-policy.js';
+import type { AdapterPolicy, GeneratedFileCandidate, GeneratedFileContext, LocalVariableExtraction, LogMessageChecker, LogpointGateContext } from './adapter-policy.js';
 import { emptyLocalVariableExtraction } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import {
@@ -37,6 +38,7 @@ import {
   describeLldbUnresolvedSource,
   lldbShouldSuppressOutputEvent,
   isLldbAdapterOutputLine,
+  WITHHELD_BREAKPOINT_PREFIX,
   validateLldbCondition,
   withholdLldbBreakpointFromWire
 } from './lldb-policy-shared.js';
@@ -203,6 +205,20 @@ function isCobolFatalErrorLine(line: string): boolean {
   return marker > 0 && marker + LIBCOB_LOCATED_ERROR.length < rest.length;
 }
 
+function validateCondition(condition: string, checker?: LogMessageChecker, gate?: LogpointGateContext) {
+  const parsed = parseCobolBreakpointCondition(condition);
+  if (parsed.kind === 'cobol') return { status: 'runs' } as const;
+  const verdict = validateLldbCondition(condition, checker, gate, {
+    supportsNativeExpressions: true,
+    allowsExpressionsOverride: true
+  });
+  if (parsed.kind === 'invalid') {
+    const reason = verdict?.status === 'refused' ? parsed.reason + ' ' + verdict.reason : parsed.reason;
+    return { status: 'refused', reason } as const;
+  }
+  return verdict;
+}
+
 export const CobolAdapterPolicy = {
   name: 'cobol',
   programOutput: {
@@ -217,10 +233,7 @@ export const CobolAdapterPolicy = {
   // `{WS-NAME}` is interpolated by the shim at the stop (its COBOL evaluator,
   // `/nat` for C expressions), which then resumes; the engine never sees a
   // logMessage — CodeLLDB's own interpolation aborts on a COBOL name.
-  // Breakpoint `condition`s, however, ARE forwarded verbatim (trimmed) by the
-  // shim to CodeLLDB (`breakpoint-table.ts:136, 173, 182`, `router.ts:493, 536`)
-  // and honour `expressions` (`'simple' | 'native' | 'python'`), so conditions
-  // carry the CodeLLDB 1.12.3 `.N` `u32`-overflow guard (issue #1358).
+  // Only native conditions reach CodeLLDB. Keep its panic guard for engine syntax.
   logpoints: {
     supported: true,
     grammar: 'cobol',
@@ -228,26 +241,17 @@ export const CobolAdapterPolicy = {
     honoursCondition: true,
     hold: 'shim',
     validate: (_logMessage, condition, checker, gate) =>
-      condition !== undefined
-        ? validateLldbCondition(condition, checker, gate, {
-            supportsNativeExpressions: true,
-            allowsExpressionsOverride: true
-          })
-        : undefined,
-    validateCondition: (condition, checker, gate) =>
-      validateLldbCondition(condition, checker, gate, {
+      condition === undefined ? undefined : validateCondition(condition, checker, gate),
+    validateCondition,
+    withholdFromWire: ({ condition }, gate) => {
+      if (condition === undefined) return undefined;
+      const parsed = parseCobolBreakpointCondition(condition);
+      if (parsed.kind === 'cobol') return undefined;
+      return withholdLldbBreakpointFromWire({ condition }, gate, {
         supportsNativeExpressions: true,
         allowsExpressionsOverride: true
-      }),
-    withholdFromWire: (bp, gate) =>
-      withholdLldbBreakpointFromWire(
-        { condition: bp.condition },
-        gate,
-        {
-          supportsNativeExpressions: true,
-          allowsExpressionsOverride: true
-        }
-      ),
+      }) ?? (parsed.kind === 'invalid' ? WITHHELD_BREAKPOINT_PREFIX + 'COBOL shim): ' + parsed.reason : undefined);
+    }
   },
   // Paragraph, section and PROGRAM-ID names are resolved by the shim to a
   // source breakpoint on the range's first statement (cobc emits them as C

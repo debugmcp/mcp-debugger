@@ -11,8 +11,9 @@ import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolManifest } from '../../../src/manifest/schema.js';
 import { FUNCTION_BP_ID_BASE } from '../../../src/shim/breakpoint-table.js';
+import { installMemory } from './fake-engine.js';
 import type { FakeEngine } from './fake-engine.js';
-import { callsManifest, helloManifest } from './fixtures.js';
+import { callsManifest, helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, tick, type Harness } from './harness.js';
 
 const ROOT = path.resolve('/work/cobol/examples');
@@ -63,6 +64,24 @@ describe('cobol shim function breakpoints', () => {
   afterEach(async () => {
     await h?.cleanup();
     h = undefined;
+  });
+
+  it('reports only matching paragraph IDs and refuses data-name conditions on C symbols', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: engine => {
+      installMemory(engine, helloMemory());
+      codelldbBreakpoints(engine);
+      engine.on('stackTrace', () => ({ stackFrames: [frame(1, 'HELLO_', HELLO_COB, 37)] }));
+    } });
+    await bringUp(h);
+    const reply = await h.client.request('setFunctionBreakpoints', { breakpoints: [
+      { name: '1000-INIT', condition: 'WS-IDX < 2' },
+      { name: '1000-INIT', condition: 'WS-IDX = 2' },
+      { name: 'HELLO_', condition: 'WS-IDX = 2' }
+    ] });
+    const bps = (reply.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    expect(bps[2]).toMatchObject({ verified: false, message: expect.stringContaining('/nat') });
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [bps[1].id] });
   });
 
   it.each([true, false])('keeps the paragraph zero answer for the policy (attach=%s, #1514)', async attachMode => {
@@ -226,7 +245,7 @@ describe('cobol shim function breakpoints', () => {
     h = await startShim({ manifests: [manifest], engineSetup: (engine) => ({ sends } = codelldbBreakpoints(engine)) });
     await bringUp(h);
     const response = await h.client.request('setFunctionBreakpoints', {
-      breakpoints: [{ name: 'OUT_SEC', condition: 'WS-IDX > 2' }, { name: '100-EXIT' }, { name: '100-EXIT OF OUT_SEC' }, { name: 'HELLO_' }]
+      breakpoints: [{ name: 'OUT_SEC', condition: '/nat idx > 2' }, { name: '100-EXIT' }, { name: '100-EXIT OF OUT_SEC' }, { name: 'HELLO_' }]
     });
     const bps = (response.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
     expect(bps[0]).toMatchObject({ verified: true, line: 37 });

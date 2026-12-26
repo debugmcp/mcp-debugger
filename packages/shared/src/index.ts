@@ -264,6 +264,7 @@ export {
   withholdLldbBreakpointFromWire,
   type LldbPolicyGuardOptions
 } from './interfaces/lldb-policy-shared.js';
+export { parseCobolBreakpointCondition, type CobolComparison } from './interfaces/cobol-breakpoint-condition.js';
 export { CobolAdapterPolicy, COBOL_SCOPE_NAMES, COBOL_RUNTIME_ERROR_FILTER } from './interfaces/adapter-policy-cobol.js';
 export { DartAdapterPolicy, DART_LOCAL_SCOPE_NAMES, DART_BRIDGE_BASENAME, explainFlutterProgramEnd, parseFlutterDeviceMiss, splitFlutterBulletRow } from './interfaces/adapter-policy-dart.js';
 export { DapFrameDecoder, encodeDapMessage } from './dap/dap-framing.js';

@@ -706,8 +706,8 @@ export function buildFunctionBreakpointLaunchWarning(
   if (unresolved.length > 0) {
     sentences.push(
       `Function breakpoint(s) not bound at launch: ${unresolved.join('; ')}. ` +
-        `The adapter could not resolve the name, so the program will not stop there — ` +
-        `check the symbol name; list_breakpoints shows the current state`
+        `For each unresolved symbol, the breakpoint will bind if a module that defines it loads. ` +
+        `If it never binds, check the symbol name. Use list_breakpoints to check the current state.`
     );
   }
   return sentences.length > 0 ? sentences.join('; ') : undefined;

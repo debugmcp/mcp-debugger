@@ -6275,6 +6275,9 @@ describe('SessionManager - DAP Operations', () => {
       // re-sync leaves the fn bp unverified — the eager-policy warning fires.
       const warning = (result.data as { warning?: string } | undefined)?.warning;
       expect(warning).toMatch(/not bound at launch/);
+      expect(warning).toContain('will bind if a module that defines it loads');
+      expect(warning).toMatch(/if it never binds, check the symbol name/i);
+      expect(warning).not.toContain('will not stop there');
       expect(warning).toContain("'main'");
     });
 
