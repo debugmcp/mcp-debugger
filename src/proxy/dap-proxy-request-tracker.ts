@@ -14,7 +14,7 @@ export function requestClockMs(): number {
 type OnTimeout = (requestId: string, command: string, timeoutMs: number) => void;
 
 export class RequestTracker implements IRequestTracker {
-  protected pendingRequests = new Map<string, TrackedRequest & { controller: AbortController }>();
+  protected pendingRequests = new Map<string, TrackedRequest>();
   protected defaultTimeoutMs: number;
 
   constructor(defaultTimeoutMs: number = DEFAULT_DAP_REQUEST_TIMEOUT_MS) {
@@ -30,6 +30,7 @@ export class RequestTracker implements IRequestTracker {
     const now = requestClockMs();
     const end = Math.min(now, sentAtMs ?? now) + timeout;
     const expiry = new AbortController();
+    let entry: TrackedRequest | undefined;
     const expire = () => {
       this.complete(requestId);
       expiry.abort();
@@ -39,12 +40,13 @@ export class RequestTracker implements IRequestTracker {
       expire();
     } else {
       const timer = setTimeout(expire, end - now);
-      this.pendingRequests.set(requestId, { requestId, command, timer, timestamp: Date.now(), controller: expiry });
+      entry = { requestId, command, timer, timestamp: Date.now() };
+      this.pendingRequests.set(requestId, entry);
     }
     return {
       signal: expiry.signal,
       expired: () => {
-        if (!expiry.signal.aborted && requestClockMs() >= end && this.isPending(requestId)) expire();
+        if (!expiry.signal.aborted && requestClockMs() >= end && this.pendingRequests.get(requestId) === entry) expire();
         return expiry.signal.aborted;
       }
     };
@@ -53,15 +55,13 @@ export class RequestTracker implements IRequestTracker {
   protected onTimeout?: OnTimeout;
 
   /**
-   * Mark a request as completed and clear its timeout
+   * Retire the timer without signalling a timeout. A child mirror can still answer.
    */
   complete(requestId: string): void {
     const request = this.pendingRequests.get(requestId);
     if (request) {
       clearTimeout(request.timer);
       this.pendingRequests.delete(requestId);
-      // A completed root can leave a child mirror waiting on this signal.
-      request.controller.abort();
     }
   }
 

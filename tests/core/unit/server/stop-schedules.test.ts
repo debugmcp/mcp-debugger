@@ -1,5 +1,4 @@
 import { ChildSessionManager } from '../../../../src/proxy/child-session-manager.js';
-import { RequestTracker } from '../../../../src/proxy/dap-proxy-request-tracker.js';
 import { resolve } from 'node:path';
 import { ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
@@ -1843,7 +1842,7 @@ it.each(['continued', 'stop', 'end'])('timeout preserves earlier %s', async evid
   expect(state()).toBe(evidence === 'continued' ? 'running' : evidence === 'stop' ? 'paused' : 'stopped');
 });
 
-it('worker timeout leaves an unconfirmed resume unknown', async () => {
+it('#1475 worker timeout leaves an unconfirmed resume unknown', async () => {
   await s.open();
   await s.launch();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1852,7 +1851,9 @@ it('worker timeout leaves an unconfirmed resume unknown', async () => {
   await sent;
   await vi.advanceTimersByTimeAsync(30_000);
   vi.useRealTimers();
-  expect(JSON.parse(await answer)).toMatchObject({ state: 'unknown', error: expect.stringContaining('state unknown') });
+  expect(JSON.parse(await answer)).toMatchObject({
+    state: 'unknown', error: "Request 'continue' timed out after 30s, leaving the state unknown because the operation may still take effect."
+  });
 });
 
 it('unknown pause without a stop stays pending', async () => {
@@ -3400,16 +3401,12 @@ it.each(['verified', 'short', 'clear'])('#1475 expired child mirror ignores a la
   }
 });
 
-it.each(['clear', 'complete', 'standalone'])('#1475 %s retires a live socket sequence before decode', async mode => {
+it('#1475 standalone retires a live socket sequence before decode', async () => {
   await s.open();
   await s.launch();
-  const tracker = new RequestTracker();
-  const expiry = mode !== 'standalone' ? tracker.track('child', 'next', 400) : undefined;
   const sent = s.dap.hold('next');
-  const result = s.client.sendRequest('next', { threadId: 1 }, 400, undefined, expiry).catch(error => error);
+  const result = s.client.sendRequest('next', { threadId: 1 }, 400).catch(error => error);
   const request = await sent;
-  if (mode === 'complete') tracker.complete('child');
-  else tracker.clear();
   const decoded = s.decoded('next');
   const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(process.hrtime.bigint() + 6000000000n);
   try {
@@ -3420,4 +3417,114 @@ it.each(['clear', 'complete', 'standalone'])('#1475 %s retires a live socket seq
   } finally {
     clock.mockRestore();
   }
+});
+
+it.each(['verdict', 'clear'])('#1475 an answered root leaves the slow child %s live', async mode => {
+  await s.open();
+  await s.launch();
+  const manager = new ChildSessionManager({
+    host: '127.0.0.1', port: 1,
+    policy: { ...MockAdapterPolicy, getDapClientBehavior: () => ({
+      ...MockAdapterPolicy.getDapClientBehavior(), mirrorBreakpointsToChild: true
+    }) }
+  });
+  const release = gate();
+  const writes: number[] = [];
+  const verified = { id: 817, verified: true, line: 42 };
+  const sendRequest = async (_command: string, args: { breakpoints: unknown[] }) => {
+    writes.push(args.breakpoints.length);
+    if (mode === 'clear' && writes.length === 1) return { body: { breakpoints: [] } };
+    await release.wait;
+    return { success: true, body: { breakpoints: args.breakpoints.map(() => verified) } };
+  };
+  Object.assign(manager, { activeChild: { sendRequest } });
+  const changed = vi.fn();
+  manager.on('childEvent', changed);
+  const mirror = vi.spyOn(manager, 'storeBreakpoints');
+  const client = s.client as unknown as { childSessionManager?: ChildSessionManager };
+  client.childSessionManager = manager;
+  try {
+    const result = await s.proxy.sendDapRequest('setBreakpoints', {
+      source: { path: resolve('slow.js') }, breakpoints: [{ line: 42 }], __mcpForceFreshEcho: mode === 'clear'
+    });
+    expect(result).toMatchObject({ success: true });
+    expect(writes).toEqual(mode === 'clear' ? [1, 0] : [1]);
+    expect(changed).not.toHaveBeenCalled();
+    release.release();
+    const reply = await mirror.mock.results[0].value;
+    expect(writes).toEqual(mode === 'clear' ? [1, 0, 1] : [1]);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(reply).toMatchObject({ body: { breakpoints: [verified] } });
+  } finally {
+    release.release();
+    client.childSessionManager = undefined;
+  }
+});
+
+it('#1475 shutdown answers the outstanding child request with its disconnect', async () => {
+  await s.open();
+  policy({ childAdoption: PythonAdapterPolicy.childAdoption, getDapClientBehavior: PythonAdapterPolicy.getDapClientBehavior });
+  await s.launch();
+  const adopted = once(s.manager, 'child-session-adopted');
+  const child = s.dap.reportChild();
+  const [id] = await adopted;
+  await vi.waitFor(() => expect(s.manager.getSession(id)?.state).toBe('paused'));
+  const sent = child.hold('evaluate');
+  const answer = s.call('evaluate_expression', { sessionId: id, expression: 'x' });
+  await sent;
+  const replies: unknown[] = [];
+  s.ipc.on('message', m => {
+    if (m.type === 'dapResponse' && m.sessionId === id) replies.push(m);
+  });
+  await (s.worker as unknown as { shutdown(): Promise<void> }).shutdown();
+  await vi.waitFor(() => expect(replies).toMatchObject([{ success: false, error: 'DAP client disconnected' }]));
+  expect(await answer).toContain('DAP client disconnected');
+});
+
+it('#1475 pause timeout reports the unknown state without double punctuation', async () => {
+  await unanswered();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'hrtime'] });
+  const held = s.dap.hold('pause');
+  const answer = s.call('pause_execution');
+  await held;
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(JSON.parse(await answer).error).toBe("Request 'pause' timed out after 30s, leaving the state unknown because the operation may still take effect.");
+});
+
+it('#1475 a setBreakpoints timeout releases the held breakpoint event', async () => {
+  await s.open();
+  await s.launch();
+  const observed: unknown[] = [];
+  s.ipc.on('message', m => {
+    if (m.type === 'dapResponse') observed.push(m.failureKind);
+    if (m.type === 'dapEvent' && m.event === 'breakpoint') observed.push(m.body);
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'hrtime'] });
+  const sent = s.dap.hold('setBreakpoints');
+  const answer = s.proxy.sendDapRequest('setBreakpoints', {
+    source: { path: resolve('held.js') }, breakpoints: [{ line: 42 }]
+  }, { timeoutMs: 400 }).catch(error => error);
+  await sent;
+  const body = { reason: 'changed', breakpoint: { id: 817, verified: true, line: 42 } };
+  s.client.emit('breakpoint', body);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(observed).toEqual([]);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(await answer).toMatchObject({ kind: 'tracker' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(observed).toEqual(['tracker', body]);
+});
+
+it('#1475 an answered request has no second outcome at its deadline', async () => {
+  await s.open();
+  await s.launch();
+  const replies: boolean[] = [];
+  s.ipc.on('message', m => {
+    if (m.type === 'dapResponse') replies.push(m.success);
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'hrtime'] });
+  await s.proxy.sendDapRequest('threads', {}, { timeoutMs: 400 });
+  await vi.advanceTimersByTimeAsync(400);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(replies).toEqual([true]);
 });

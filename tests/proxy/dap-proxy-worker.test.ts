@@ -4632,20 +4632,27 @@ describe('DapProxyWorker', () => {
   });
 
   describe('Command queue draining', () => {
-    it.each(['queue', 'child'])('#1475 expires during %s preparation without a later write', async path => {
+    it.each([
+      ['queue', 'preparation'], ['child', 'preparation'],
+      ['queue', 'request'], ['child', 'request']
+    ])('#1475 expires during %s %s with one outcome', async (path, phase) => {
       vi.useFakeTimers();
       try {
         let release!: () => void;
         const held = new Promise<void>(resolve => { release = resolve; });
-        const sendRequest = vi.fn().mockResolvedValue({ success: true });
+        const preparing = phase === 'preparation';
+        const sendRequest = vi.fn(async () => {
+          await held;
+          throw new Error('socket rejected after expiry');
+        });
         const child = { sendRequest };
         const root = { sendRequest: vi.fn().mockImplementation((command: string) =>
-          command === 'configurationDone' ? held : sendRequest(command)) };
+          command === 'configurationDone' ? (preparing ? held : undefined) : sendRequest()) };
         Object.assign(worker, {
           currentSessionId: 'root', dapClient: root, logger: mockLogger, state: ProxyState.CONNECTED,
           childConnections: path === 'child' ? {
             clientOf: () => child, unarmedFunctionBreakpoints: () => undefined,
-            stepRequest: () => undefined, beforeRequest: () => held
+            stepRequest: () => undefined, beforeRequest: () => preparing ? held : undefined
           } : undefined,
           adapterPolicy: {
             ...DefaultAdapterPolicy, shouldQueueCommand: () => ({ shouldQueue: true, shouldDefer: true }),
@@ -4661,7 +4668,7 @@ describe('DapProxyWorker', () => {
         expect.soft(replies()).toMatchObject([{ sessionId, success: false, failureKind: 'tracker' }]);
         release();
         await handling;
-        expect(sendRequest).not.toHaveBeenCalled();
+        expect(sendRequest).toHaveBeenCalledTimes(preparing ? 0 : 1);
         expect(replies()).toHaveLength(1);
       } finally {
         vi.useRealTimers();

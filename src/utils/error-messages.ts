@@ -153,6 +153,14 @@ const describeAttachForms = (accepted: readonly AttachForm[]): string =>
 const DAP_TIMEOUT_WARNING = 'The operation may still take effect.';
 
 export const ErrorMessages = {
+  withUnknownState: (message: string) => {
+    const warning = '. ' + DAP_TIMEOUT_WARNING;
+    if (message.endsWith(warning)) {
+      return `${message.slice(0, -warning.length)}, leaving the state unknown because ${DAP_TIMEOUT_WARNING.toLowerCase()}`;
+    }
+    return `${message.replace(/\.$/, '')}, state unknown`;
+  },
+
   dapRequestTimedOut: (command: string, duration: string) =>
     `Request '${command}' timed out after ${duration}. ${DAP_TIMEOUT_WARNING}`,
 
