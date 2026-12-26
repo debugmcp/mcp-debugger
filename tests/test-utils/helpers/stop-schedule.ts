@@ -131,15 +131,17 @@ export class StopSchedule {
     // Already listening. Skip the spawn retry delay and expose the client's
     // timeout callback so a dropped request needs no wall-clock sleep.
     vi.spyOn(DapConnectionManager.prototype, 'connectWithRetry').mockImplementation(async (host, port) => {
-      this.client = new MinimalDapClient(host, port, this.policy, {
-        timers: {
-          setTimeout: ((callback: () => void, ms: number) => {
-            const timer = setTimeout(callback, ms);
-            this.expire = () => { clearTimeout(timer); callback(); };
-            return timer;
-          }) as typeof setTimeout,
-          clearTimeout
-        }
+      this.client = new MinimalDapClient(host, port, this.policy);
+      // Socket-failure schedules invoke the actual expiry callback even
+      // when it is registered on a signal instead of a standalone timer.
+      const client = this.client as unknown as {
+        armRequestExpiry(expire: () => void, ms: number, signal?: AbortSignal): () => void;
+      };
+      const arm = client.armRequestExpiry.bind(client);
+      vi.spyOn(client, 'armRequestExpiry').mockImplementation((expire, ms, signal) => {
+        const dispose = arm(expire, ms, signal);
+        this.expire = () => { dispose(); expire(); };
+        return dispose;
       });
       await this.client.connect();
       return this.client;

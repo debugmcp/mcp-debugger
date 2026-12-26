@@ -285,14 +285,13 @@ describe('CppDebugAdapter lifecycle and toolchain', () => {
       expect(dependencies.logger.debug).toHaveBeenCalledWith(expect.stringContaining('cached executable path'));
     });
 
-    it('honors MCP_CPP_ALLOW_PREBUILT and the placeholder override', async () => {
+    it.each([undefined, 'true', 'false'])('honors the placeholder regardless of MCP_CPP_ALLOW_PREBUILT=%s', async flag => {
       vi.mocked(findAnyCompiler).mockResolvedValue(null);
-      vi.stubEnv('MCP_CPP_ALLOW_PREBUILT', 'true');
+      vi.stubEnv('MCP_CPP_ALLOW_PREBUILT', flag);
       vi.stubEnv('MCP_CPP_EXECUTABLE_PLACEHOLDER', 'byo-binary');
       const adapter = new CppDebugAdapter(dependencies);
 
       await expect(adapter.resolveExecutablePath()).resolves.toBe('byo-binary');
-      expect(dependencies.logger.warn).toHaveBeenCalledWith(expect.stringContaining('MCP_CPP_ALLOW_PREBUILT'));
     });
   });
 
@@ -430,7 +429,7 @@ describe('CppDebugAdapter lifecycle and toolchain', () => {
       const adapter = new CppDebugAdapter(dependencies);
 
       expect(adapter.getInstallationInstructions()).toContain('-gdwarf-4');
-      expect(adapter.getMissingExecutableError()).toContain('MCP_CPP_ALLOW_PREBUILT');
+      expect(adapter.getMissingExecutableError()).toContain('PID attach');
     });
   });
 

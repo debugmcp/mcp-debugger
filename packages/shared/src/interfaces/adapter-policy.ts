@@ -287,6 +287,9 @@ export interface UnboundBreakpointContext {
    * request itself was refused or failed.
    */
   outcome: 'unverified' | 'syncFailed';
+  /** The engine located the line or function before address resolution. */
+  locationFound?: boolean;
+  functionBreakpoint?: boolean;
   /** The adapter's (or failed sync's) message. */
   message: string;
   /** True for attach sessions, where breakpoint paths are resolved on the target rather than launched locally. */
@@ -556,7 +559,11 @@ export interface LogMessageChecker {
   readonly child?: { readonly targetId: string; readonly configuration: Readonly<Record<string, unknown>> };
 }
 
-type LogpointPolicy = ({ supported: false } | {
+/**
+ * What a policy declares about logpoints. An engine without them cannot translate or check a log
+ * message, but it can still guard plain conditions (`validateCondition`, `withholdFromWire`).
+ */
+export type LogpointPolicy = ({ supported: false; toWire?: undefined; validate?: undefined } | {
   supported: true;
   grammar: 'javascript' | 'debugpy' | 'delve' | 'codelldb' | 'cobol' | 'dart' | 'mock';
   /** Output category after applying the DAP default. */
@@ -697,16 +704,15 @@ export interface AdapterPolicy {
    */
   functionBreakpointsBindLate?: boolean;
 
+  /** Reconcile a DAP verdict with binding evidence in the same answer or event. */
+  normalizeBreakpointAnswer?<T extends { verified: boolean; message?: string }>(
+    answer: T
+  ): T & { locationFound?: boolean };
+
   /**
-   * Explain what an adapter's unbound-breakpoint message (or breakpoint-sync
-   * refusal) means when the adapter's own sentence is about the target's file
-   * system rather than the caller's host (issues #357, #1320). Read by the
-   * breakpoint controller with `outcome: 'unverified'` on `set_breakpoint`
-   * when a line breakpoint comes back unverified with a message (joined to
-   * `warning` after the adapter's own words, which stay first and unchanged),
-   * and with `outcome: 'syncFailed'` on a failed/refused breakpoint sync
-   * (`buildLiveSyncWarning` and `resyncAll`). Return `undefined` unless the
-   * outcome, message and session mode match a known case.
+   * Explain an unverified line or function breakpoint or a failed sync.
+   * The adapter's own words stay unchanged in message. Guidance goes in warning.
+   * Return undefined unless the policy recognizes the outcome and message.
    */
   describeUnboundBreakpoint?(info: UnboundBreakpointContext): string | undefined;
 

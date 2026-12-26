@@ -60,6 +60,7 @@ import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   PROXY_STEP_LEFT_STACK_EVENT,
   PROXY_STEP_RECORD_EVENTS,
+  PROXY_STEP_WALK_ENDED_EVENT,
   PROXY_STEP_WALK_STARTED_EVENT
 } from '../../proxy/dap-proxy-interfaces.js';
 import type { InFlightStep, ManagedSession } from '../session-store.js';
@@ -479,11 +480,6 @@ export class ExecutionController {
     // answer says what the latest one means. Only records that arrive while
     // this step waits.
     let latestRecord: StepperRecord | undefined;
-    const onDapEvent = (event: string, body: unknown): void => {
-      if (PROXY_STEP_RECORD_EVENTS.includes(event)) {
-        latestRecord = { event, body };
-      }
-    };
 
     return new Promise((resolve) => {
       let settled = false;
@@ -513,6 +509,21 @@ export class ExecutionController {
         settled = true;
         cleanup();
         resolve(result);
+      };
+
+      const superseded = () => {
+        if (session.inFlightStep === inFlightRecord) session.inFlightStep = undefined;
+        settle({ success: true, state: session.state, data: {
+          pending: true, message: ErrorMessages.proxyStepSuperseded
+        } });
+      };
+      const onDapEvent = (event: string, body: unknown): void => {
+        if (event === PROXY_STEP_WALK_ENDED_EVENT && (body as { why?: string })?.why === 'superseded') {
+          // A replacement step can already be listening for its own reply.
+          if (answered) superseded();
+        } else if (PROXY_STEP_RECORD_EVENTS.includes(event)) {
+          latestRecord = { event, body };
+        }
       };
 
       let directReader: BoundStopReader | undefined;
@@ -743,8 +754,11 @@ export class ExecutionController {
       proxyManager
         .sendDapRequest(options.command, { threadId: options.threadId },
           { stepOwner: options.stepOwner })
-        .then(() => {
+        .then(response => {
           if (session.proxyManager !== proxyManager || isTerminalSessionState(session.state)) return;
+          // The proxy released the target's raw events before this reply.
+          // They describe the session, but cannot certify this step's landing.
+          if (response?.body?.proxyStepSuperseded === true) return superseded();
           if (this.resumedCurrentStop(session, proxyManager)) {
             if (!settled) session.inFlightStep = inFlightRecord;
             markRunning();
@@ -770,7 +784,7 @@ export class ExecutionController {
             const restoreOrigin = canRestore && settled && session.inFlightStep === inFlightRecord &&
               session.lastStop === lastStopBefore;
             if (!restoreOrigin && (unknownState(session) || continuedSeen() || candidate || missing)) {
-              settle({ success: false, error: unknownState(session) ? `${errorMessage}, state unknown` : errorMessage, state: session.state });
+              settle({ success: false, error: unknownState(session) ? ErrorMessages.withUnknownState(errorMessage) : errorMessage, state: session.state });
               return;
             }
           }
@@ -932,7 +946,7 @@ export class ExecutionController {
           );
         }
         if (unknownState(session)) {
-          return { success: false, error: `${getErrorMessage(error)}, state unknown`, state: session.state };
+          return { success: false, error: ErrorMessages.withUnknownState(getErrorMessage(error)), state: session.state };
         }
       }
       const errorMessage = getErrorMessage(error);
@@ -1138,7 +1152,7 @@ export class ExecutionController {
     // The adapter's answer stands — a refusal (CodeLLDB under noDebug), or
     // no debug target yet (js-debug before the child adopts) — with the why
     // beside it when the launch runs with the debugger off (issue #749).
-    if (unknownState(session)) return { success: false, error: `${errorMessage}, state unknown`, state: session.state };
+    if (unknownState(session)) return { success: false, error: ErrorMessages.withUnknownState(errorMessage), state: session.state };
     const answered = withDebuggerOffWhy(session, outcome.error, errorMessage);
     if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
       return { success: false, error: answered.message, state: session.state };

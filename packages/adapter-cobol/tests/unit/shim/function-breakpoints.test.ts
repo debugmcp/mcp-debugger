@@ -6,6 +6,7 @@
  * the engine as function breakpoints.
  */
 import { describe, expect, it, afterEach } from 'vitest';
+import { CobolAdapterPolicy } from '@debugmcp/shared';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolManifest } from '../../../src/manifest/schema.js';
@@ -62,6 +63,30 @@ describe('cobol shim function breakpoints', () => {
   afterEach(async () => {
     await h?.cleanup();
     h = undefined;
+  });
+
+  it.each([true, false])('keeps the paragraph zero answer for the policy (attach=%s, #1514)', async attachMode => {
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: engine => {
+      engine.on('setBreakpoints', () => ({
+        breakpoints: [{ id: 1, line: 37, verified: true, message: 'Resolved locations: 0' }]
+      }));
+    } });
+    if (attachMode) {
+      await h.client.request('initialize', { clientID: 'test', adapterID: 'lldb' });
+      await h.client.request('attach', { pid: 42, __cobol: { manifestDirs: [h.manifestDir] } });
+    } else {
+      await bringUp(h);
+    }
+    const response = await h.client.request('setFunctionBreakpoints', { breakpoints: [{ name: '1000-INIT' }] });
+    const [fn] = (response.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    expect(fn.verified).toBe(false);
+    expect(fn).toMatchObject({ message: 'Resolved locations: 0', locationFound: true });
+    const normalized = CobolAdapterPolicy.normalizeBreakpointAnswer(fn);
+    const hint = CobolAdapterPolicy.describeUnboundBreakpoint({
+      outcome: 'unverified', message: fn.message!, attachMode, locationFound: normalized.locationFound, functionBreakpoint: true
+    });
+    expect(hint).toContain('found this function');
+    expect(hint?.includes("cannot read the process's memory")).toBe(attachMode);
   });
 
   it('resolves a paragraph name to its first statement, sends it with the file union and answers under a shim id', async () => {

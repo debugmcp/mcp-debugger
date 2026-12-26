@@ -30,10 +30,14 @@ export function buildPendingAttachBreakpointClause(
   arming: Pick<LaunchArming, 'lineBreakpoints' | 'logpointsThatPause' | 'functionBreakpoints'>,
   run: Pick<RunFacts, 'attached' | 'childDebuggingOptedOut' | 'breakpointStopOccurred'>
 ): string | undefined {
-  if (!run.attached || run.childDebuggingOptedOut === undefined ||
-      run.breakpointStopOccurred || !hasPausingBreakpoint(arming)) {
+  if (run.breakpointStopOccurred || !hasPausingBreakpoint(arming)) {
     return undefined;
   }
+  return attachChildBreakpointHint(run);
+}
+
+export function attachChildBreakpointHint(run: Pick<RunFacts, 'attached' | 'childDebuggingOptedOut'> | undefined): string | undefined {
+  if (!run?.attached || run.childDebuggingOptedOut === undefined) return undefined;
   return "If a breakpoint's code runs only in a process the target starts (a fork or a worker process), this attach does not debug that process: " +
     'see adapterConfig.autoAttachChildProcesses in the attach_to_process description for what turning that on costs.';
 }

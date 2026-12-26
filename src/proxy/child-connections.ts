@@ -691,7 +691,7 @@ export class ChildConnections extends EventEmitter {
       stepper,
       bridge,
       sendRequest: (command, args, timeoutMs) => client.sendRequest(command, args, timeoutMs),
-      deliverStep: (event) => this.sendEvent(sessionId, event.event, event.body),
+      deliverStep: (event) => this.sendEvent(sessionId, event.event, event.body, connection),
       ...(cdpClientFactory ? { cdpClientFactory } : {})
     });
     // The session's choice is the root's: its start request's `smartStep`, a
@@ -812,6 +812,7 @@ export class ChildConnections extends EventEmitter {
     };
     for (const event of ['terminated', 'exited'] as const) {
       client.on(event, (body: unknown) => {
+        connection.services?.stepper?.detachCdp();
         connection.terminatedSeen = true;
         if (event === 'exited') pendingExit ??= { body };
         const services = connection.services;

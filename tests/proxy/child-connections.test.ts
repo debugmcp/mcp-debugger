@@ -1402,10 +1402,24 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
     ]);
   });
 
-  it('a request that resumes the child ends a step in flight; any other request leaves it', async () => {
+  it.each(['exited', 'terminated', 'transportLost', 'close'])('discards private fork events at %s', async end => {
     await pausedChild();
     await connections.stepRequest('child-1', 'next', STEP);
+    childClient.emit('continued', { threadId: 1 });
+    childClient.emit('stopped', { reason: 'breakpoint', threadId: 1 });
+    childClient.emit(end, {});
+    const terminal = end === 'exited' || end === 'terminated';
+    await vi.waitFor(() => expect(childEvents().map(e => e.event)).toEqual(
+      terminal ? [end] : []
+    ));
+    expect(connections.stepRequest('child-1', 'next', STEP)).toBeNull();
+  });
 
+  it('a request that resumes the child ends a step in flight; any other request leaves it', async () => {
+    const cdp = await pausedChild();
+    await connections.stepRequest('child-1', 'next', STEP);
+    cdp.resumed();
+    cdp.paused('step', 2);
     await connections.beforeRequest('child-1', 'threads');
     childClient.emit('stopped', { reason: 'pause', threadId: 1 });
     // Still the step's: withheld.
@@ -1413,8 +1427,9 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
 
     await connections.beforeRequest('child-1', 'continue');
     childClient.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] });
-    // The step was given up: the stop is the program's own.
     expect(childEvents()).toEqual([
+      expect.objectContaining({ event: 'proxyStepWalkEnded' }),
+      { event: 'stopped', body: { reason: 'pause', threadId: 1 } },
       { event: 'stopped', body: { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] } }
     ]);
     // A session this worker does not know has nothing to end.

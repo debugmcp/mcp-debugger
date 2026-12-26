@@ -1,7 +1,7 @@
 /**
  * CodeLLDB-generic policy helpers shared by every LLDB-backed adapter policy
- * (rust, cpp). These encode engine-level quirks — they are identical for any
- * language debugged through CodeLLDB, so both policies compose them instead
+ * (rust, cpp, cobol). These encode engine-level quirks — they are identical for any
+ * language debugged through CodeLLDB, so the policies compose them instead
  * of copy-pasting (issue #325).
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
@@ -18,6 +18,7 @@ import type {
   LogMessageVerdict,
   LogpointGateContext,
   StopReasonContext,
+  UnboundBreakpointContext,
   UnresolvedSourceContext
 } from './adapter-policy.js';
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
@@ -30,6 +31,30 @@ import {
   resolveCodeLldbExpressionMode
 } from '../utils/codelldb-logpoint.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
+
+/**
+ * CodeLLDB exposes the location count only in the DAP message (#1514).
+ * Match the complete zero-count answer, leaving other diagnostics untouched.
+ * Keep the id so a later breakpoint event can report a binding.
+ */
+const ZERO_LOCATIONS = 'Resolved locations: 0';
+
+export function normalizeLldbBreakpoint<T extends { verified: boolean; message?: string; locationFound?: boolean }>(
+  answer: T
+): T & { locationFound?: boolean } {
+  if (answer.message !== ZERO_LOCATIONS) return answer;
+  // The COBOL shim may already have reconciled this answer before forwarding it.
+  return { ...answer, verified: false, locationFound: answer.locationFound ?? answer.verified };
+}
+
+export function describeLldbUnboundBreakpoint(info: UnboundBreakpointContext): string | undefined {
+  if (info.outcome !== 'unverified' || info.message !== ZERO_LOCATIONS) return undefined;
+  const target = info.functionBreakpoint ? 'function' : 'line';
+  const explanation = info.locationFound
+    ? `CodeLLDB found this ${target}, but it has no address in the running process yet. The breakpoint cannot stop there until CodeLLDB resolves the address.`
+    : 'CodeLLDB has not found a location for this breakpoint yet.';
+  return explanation + (info.attachMode ? " This can mean the debugger cannot read the process's memory." : '');
+}
 
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */
 export const LLDB_LOCAL_SCOPE_NAMES = ['Local', 'Locals'] as const;

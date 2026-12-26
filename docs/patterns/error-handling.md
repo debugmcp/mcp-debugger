@@ -197,20 +197,27 @@ derived from the adapter's configured behavior.
 
 **Example**: ProxyManager DAP request timeout (`src/proxy/proxy-manager.ts`)
 
-A DAP request rides a three-layer timeout stack, ordered so the layer with the
-most actionable error message fires first:
+The worker request tracker owns the timeout for a forwarded DAP request. Its
+30 s default or the caller's `timeoutMs` includes time spent in IPC, queueing and
+routing. Routed sockets and child breakpoint mirrors share the request's
+expiry signal. Standalone socket calls such as initialization
+own their own timer. Both paths check expiry when decoding a reply, even if the
+timer callback has yet to run. The trace still records late replies.
 
-1. **Socket** (`minimal-dap.ts`) — 30s default, per-request `timeoutMs` override
-2. **Worker request tracker** (`dap-proxy-request-tracker.ts`) — 30s default, same override; its
-   `Request '<cmd>' timed out after Ns` failure (`Nms` under a second, issue #1037) is what callers normally see
-3. **Parent** (`proxy-manager.ts`) — override (or 30s default) **plus a 5s margin**, a backstop
-   that only fires if the worker never responds at all
+A timeout means the server received no answer within the budget. A command
+already sent to the target may still take effect. Check the target's state
+before retrying.
+
+The parent waits for the worker's diagnostic, including the duration in
+milliseconds for sub-second budgets. Its no-answer backstop is the request
+budget plus 5 s. A shared `Deadline` instead gives the worker at most the time
+remaining and holds the request until the deadline plus `PARENT_GRACE_MS`.
 
 `evaluate_expression` and `hot_reload` expose the override as a `timeout` (ms) tool
 argument (issue #142). `resolveDapTimeoutOverride` (`src/session/dap-request-helpers.ts`)
 validates it — positive, finite, clamped to `MAX_DAP_TIMEOUT_MS` (600000) — and the caller
 passes `{ timeoutMs }` to `sendDapRequest`, which threads it over IPC
-(`DapCommandPayload.timeoutMs`) to the worker and socket. On a timeout failure those
+(`DapCommandPayload.timeoutMs`) to the worker. On a timeout failure those
 operations append `ErrorMessages.dapRequestTimeoutHint()` through `withTimeoutHint()`,
 naming the `timeout` argument. These are free functions rather than methods on the session
 manager: `ExpressionEvaluator`, `RedefineClassesController` and `AttachController` each
@@ -220,11 +227,11 @@ expression or result cannot swallow a megabyte of program output. The margin inv
 (worker fires before parent) must hold for any new override plumbing.
 
 ```typescript
-// Timeout handler. The worker/socket timeout (timeoutMs, default 30s)
+// Timeout handler. The worker timeout (timeoutMs, default 30s)
 // fires first and produces the actionable error; this parent timer is a
 // backstop that only fires if the worker never responds at all.
 const effectiveTimeoutMs =
-  (options?.timeoutMs ?? this.defaultDapRequestTimeoutMs) + this.dapParentMarginMs;
+  (options?.timeoutMs ?? DEFAULT_DAP_REQUEST_TIMEOUT_MS) + this.dapParentMarginMs;
 setTimeout(() => {
   if (this.pendingDapRequests.has(requestId)) {
     this.pendingDapRequests.delete(requestId);
