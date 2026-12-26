@@ -285,6 +285,25 @@ describe('SessionManager - launch contract (issues #823, #826, #851)', () => {
       expect(setBreakpointDapCalls()[0].args).toMatchObject({ source: { path: 'test.py' } });
     });
 
+    it('carries manifest refusals from both set echoes through the launch warning', async () => {
+      const sessionId = await createSession();
+      await sessionManager.setBreakpoint(sessionId, { file: 'test.py', line: 5, condition: 'MISSING = 1' });
+      await sessionManager.setFunctionBreakpoint(sessionId, { functionName: 'CONDT_', condition: 'RX > 1' });
+      const [line] = sessionManager.listBreakpoints(sessionId);
+      const started = launch(sessionId);
+      await vi.advanceTimersByTimeAsync(100);
+      proxy().simulateEvent('breakpoints-synced', [
+        { id: line.id, file: line.file, line: 5, verified: false, message: 'Withheld (not sent to CodeLLDB): MISSING not found' }
+      ]);
+      proxy().simulateEvent('function-breakpoints-synced', [
+        { name: 'CONDT_', verified: false, message: 'Withheld (not sent to CodeLLDB): C symbols require /nat' }
+      ]);
+      await vi.advanceTimersByTimeAsync(HOLD_MS);
+      const warning = (started.result()?.data as { warning?: string })?.warning;
+      expect(warning).toContain('MISSING not found');
+      expect(warning).toContain('C symbols require /nat');
+    });
+
     it('is not needed to hear that the adapter rejected the function breakpoints: the worker echoes it and the answer quotes it', async () => {
       const sessionId = await createSession();
       await sessionManager.setFunctionBreakpoint(sessionId, { functionName: 'main' });

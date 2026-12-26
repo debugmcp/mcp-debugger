@@ -50,6 +50,14 @@ const FIXED_NUMERIC_TYPES: ReadonlySet<number> = new Set([
   COB_TYPE.NUMERIC_COMP5
 ]);
 
+/** Same storage categories used by dispatch, available before a frame can be read. */
+export function comparisonKind(item: DecodableItem): 'text' | 'numeric' | undefined {
+  if (!item.attr || isPointer(item) || item.level === 88 || !item.size) return undefined;
+  if (TEXT_TYPES.has(item.attr.type)) return 'text';
+  if (FIXED_NUMERIC_TYPES.has(item.attr.type)) return 'numeric';
+  return undefined;
+}
+
 function isPointer(item: DecodableItem): boolean {
   return item.attr !== undefined && hasFlag(item.attr.flags, COB_FLAG.IS_POINTER);
 }

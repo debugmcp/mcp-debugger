@@ -1,9 +1,13 @@
+import { parseCobolExpression, type CobolDataRef } from '../utils/cobol-expression.js';
+
+type Reference = { source: string; ref: CobolDataRef };
+
 /** OR of AND groups. NOT applies to one comparison. */
 export interface CobolComparison {
   negate: boolean;
-  left: string[];
+  left: Reference;
   operator: string;
-  right: string[] | string | { mantissa: bigint; scale: number };
+  right: Reference | string | { mantissa: bigint; scale: number };
 }
 
 export type CobolBreakpointCondition =
@@ -11,12 +15,13 @@ export type CobolBreakpointCondition =
   | { kind: 'invalid'; reason: string }
   | { kind: 'cobol'; groups: CobolComparison[][] };
 
-export function parseCobolBreakpointCondition(source: string): CobolBreakpointCondition {
+export function parseCobolBreakpointCondition(source: string, native = false): CobolBreakpointCondition {
   const input = source.trim();
-  if (/^\/nat +\S/.test(input)) return { kind: 'native' };
+  if (/^\/(nat|py) +\S/.test(input) || (native && input && !input.startsWith('/'))) return { kind: 'native' };
+  let detail = '';
   const invalid = (): CobolBreakpointCondition => ({
     kind: 'invalid',
-    reason: 'Unsupported COBOL breakpoint condition "' + source + '". Compare a data name with a literal or another name, or use /nat for C (e.g. /nat b_19[0] > 15).'
+    reason: 'Unsupported COBOL breakpoint condition "' + source + '". ' + detail + 'Compare a data name with a literal or another name, or use /nat for C (e.g. /nat b_19[0] > 15).'
   });
   let offset = 0;
   function take(pattern: RegExp): string | undefined {
@@ -26,14 +31,18 @@ export function parseCobolBreakpointCondition(source: string): CobolBreakpointCo
     offset = pattern.lastIndex;
     return match[0].trimStart();
   }
-  function reference(): string[] | undefined {
-    const names: string[] = [];
-    do {
-      const name = take(/\s*[a-z][a-z0-9]*(?:-[a-z0-9]+)*/iy);
-      if (!name || /^(AND|OR|NOT|OF)$/i.test(name)) return undefined;
-      names.push(name.toUpperCase());
-    } while (take(/\s+OF(?=\s)/iy));
-    return names;
+  function reference(): Reference | undefined {
+    // Delimit the operand only. The evaluate parser owns every part of a data reference.
+    const source = take(/\s*[^<>=]*?(?=[<>=]|\s+(?:AND|OR)\s+|$)/iy)?.trim();
+    if (!source) return undefined;
+    const parsed = parseCobolExpression(source);
+    if (!parsed || parsed.fn || parsed.prefix) return undefined;
+    if (/^(AND|OR|NOT)$/.test(parsed.ref.names[0])) return undefined;
+    if (/^(SPACES?|ZERO(?:S|ES)?|HIGH-VALUES?|LOW-VALUES?|QUOTES?|NULLS?)$/.test(parsed.ref.names[0])) {
+      detail = 'Figurative constant ' + parsed.ref.names[0] + ' is unsupported. ';
+      return undefined;
+    }
+    return { source, ref: parsed.ref };
   }
 
   const groups: CobolComparison[][] = [[]];
@@ -42,7 +51,7 @@ export function parseCobolBreakpointCondition(source: string): CobolBreakpointCo
     const left = reference();
     const operator = take(/\s*(?:<>|<=|>=|==|=|<|>)/y);
     if (!left || !operator) return invalid();
-    const decimal = take(/\s*[+-]?\d+(?:\.\d+)?/y);
+    const decimal = take(/\s*[+-]?\d+(?:\.\d+)?(?=\s+(?:AND|OR)\s+|$)/iy);
     const quoted = decimal ? undefined : take(/\s*(?:'(?:''|[^'])*'|"(?:""|[^"])*")/y);
     let right: CobolComparison['right'];
     if (decimal) {

@@ -1,10 +1,60 @@
 import type { CobolComparison } from '@debugmcp/shared';
 import type { SentEntry } from './breakpoint-table.js';
 import { resolveDataName } from './name-resolver.js';
-import { engineFrameId, type CachedFrame, type SessionState } from './session-state.js';
-import type { VariablesHandler } from './handlers/variables.js';
+import { comparisonKind } from '../decoder/index.js';
+import type { ManifestRegistry, ProgramEntry } from './manifest-registry.js';
+import type { CachedFrame } from './session-state.js';
+import type { EvaluateHandler } from './handlers/evaluate.js';
 
-type Scalar = Exclude<CobolComparison['right'], string[]>;
+type Reference = CobolComparison['left'];
+type Scalar = Exclude<CobolComparison['right'], Reference>;
+
+export function validateOperands(registry: ManifestRegistry, entry: ProgramEntry, groups: CobolComparison[][]): void {
+  function lookup(names: string[]) {
+    const resolution = resolveDataName(registry, entry, names);
+    if (resolution.kind !== 'found') {
+      const why = resolution.kind === 'none' ? 'not found' : 'ambiguous';
+      throw new Error(names.join(' OF ') + ' ' + why + ' in ' + entry.program.programId);
+    }
+    return resolution.item;
+  }
+
+  function kind({ source, ref }: Reference) {
+    const item = lookup(ref.names);
+    if (item.level === 88) throw new Error(source + ' is a level-88 condition name');
+    if (item.occursDims.length !== ref.subscripts.length) {
+      throw new Error(source + ' requires ' + item.occursDims.length + ' subscript(s)');
+    }
+    const type = comparisonKind(item);
+    if (!type) throw new Error(source + ' (' + (item.picture ?? item.usage ?? 'group') + ') requires fixed-point or text storage');
+    const operands = [...ref.subscripts, ref.refmod?.start, ref.refmod?.length];
+    operands.forEach((operand, i) => {
+      if (!operand) return;
+      if (operand.kind === 'ident') {
+        const index = lookup([operand.name]);
+        if (index.occursDims.length || comparisonKind(index) !== 'numeric') {
+          throw new Error(operand.name + ' must be a scalar number');
+        }
+      } else {
+        const max = item.occursDims[i]?.max ?? item.size;
+        if (operand.value < 1 || operand.value > max) throw new Error(source + ' index outside 1..' + max);
+      }
+    });
+    const slice = ref.refmod;
+    if (slice?.start.kind === 'int' && slice.length?.kind === 'int' && slice.start.value + slice.length.value - 1 > item.size) {
+      throw new Error(source + ' exceeds the item size');
+    }
+    return slice ? 'text' : type;
+  }
+
+  for (const group of groups) {
+    for (const { left, right } of group) {
+      const lhs = kind(left);
+      const rhs = typeof right === 'string' ? 'text' : 'ref' in right ? kind(right) : 'numeric';
+      if (lhs !== rhs) throw new Error('cannot compare text with a number');
+    }
+  }
+}
 
 function compare(left: Scalar, right: Scalar): number {
   if (typeof left === 'string' && typeof right === 'string') {
@@ -33,20 +83,16 @@ function matches(order: number, operator: string): boolean {
 }
 
 /** Read each operand at most once per stop. Never fall back to evaluating an unknown name as C. */
-export function conditionEvaluator(state: SessionState, variables: VariablesHandler, frame: CachedFrame) {
+export function conditionEvaluator(evaluator: EvaluateHandler, frame: CachedFrame) {
   const values = new Map<string, Scalar>();
-  async function read(names: string[]): Promise<Scalar> {
-    const name = names.join(' OF ');
+  async function read({ source: name }: Reference): Promise<Scalar> {
     const cached = values.get(name);
     if (cached !== undefined) return cached;
-    if (!frame.program) throw new Error('no COBOL program');
-    const resolution = resolveDataName(state.registry, frame.program, names);
-    if (resolution.kind !== 'found') throw new Error(name + (resolution.kind === 'none' ? ' not found' : ' is ambiguous'));
-    const item = resolution.item;
-    if (item.occursDims.length || item.level === 88) throw new Error(name + ' is not a scalar data item');
-    const { decoded, error } = await variables.render(engineFrameId(frame), frame.program, item, []);
+    const outcome = await evaluator.evaluate(name, frame);
+    if (outcome.kind !== 'response') throw new Error(outcome.kind === 'error' ? outcome.message : outcome.reason);
+    const { decoded } = outcome;
     const value = decoded?.numeric ?? (decoded?.kind === 'text' ? decoded.text : undefined);
-    if (value === undefined) throw new Error(name + ': ' + (error ?? decoded?.invalid ?? 'expected fixed-point numeric or text'));
+    if (value === undefined) throw new Error(name + ': ' + (decoded?.invalid ?? outcome.body.result));
     values.set(name, value);
     return value;
   }
@@ -54,7 +100,7 @@ export function conditionEvaluator(state: SessionState, variables: VariablesHand
     for (const group of groups) {
       let pass = true;
       for (const { left, right, operator, negate } of group) {
-        const order = compare(await read(left), Array.isArray(right) ? await read(right) : right);
+        const order = compare(await read(left), typeof right !== 'string' && 'ref' in right ? await read(right) : right);
         if (matches(order, operator) === negate) {
           pass = false;
           break;

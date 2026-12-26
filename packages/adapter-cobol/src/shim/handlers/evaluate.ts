@@ -9,7 +9,7 @@
  * `forward` so the engine gets its turn (it may be a C symbol after all).
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { decodeItem, evaluateCondition } from '../../decoder/index.js';
+import { type DecodedValue, decodeItem, evaluateCondition } from '../../decoder/index.js';
 import { isNumericType } from '../../manifest/attr-constants.js';
 import type { CobolDataItem } from '../../manifest/schema.js';
 import { parseCobolExpression, type RefmodOperand, type SubscriptOperand } from '../cobol-expression.js';
@@ -23,7 +23,7 @@ import type { VariablesHandler } from './variables.js';
 export const HEX_VIEW_CAP_BYTES = 256;
 
 export type EvaluateOutcome =
-  | { kind: 'response'; body: DebugProtocol.EvaluateResponse['body'] }
+  | { kind: 'response'; decoded?: DecodedValue; body: DebugProtocol.EvaluateResponse['body'] }
   | { kind: 'error'; message: string }
   /** Not ours: `reason` is what the combined error says if the engine fails too. */
   | { kind: 'forward'; reason: string };
@@ -129,6 +129,7 @@ export class EvaluateHandler {
     const v = rendered.variable;
     return {
       kind: 'response',
+      decoded: rendered.decoded,
       body: {
         result: v.value,
         type: v.type,
@@ -187,6 +188,7 @@ export class EvaluateHandler {
     const decoded = decodeItem(slice, { size: slice.length, usage: 'DISPLAY', level: item.level, flags: {}, attr: { type: 0x21, digits: 0, scale: 0, flags: 0 } });
     return {
       kind: 'response',
+      decoded,
       body: {
         result: decoded.value,
         type: `PIC X(${length.value}) (${item.qualifiedName}(${start.value}:${length.value}))`,

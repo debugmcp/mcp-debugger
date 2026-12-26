@@ -706,7 +706,7 @@ export function buildFunctionBreakpointLaunchWarning(
   if (unresolved.length > 0) {
     sentences.push(
       `Function breakpoint(s) not bound at launch: ${unresolved.join('; ')}. ` +
-        `For each unresolved symbol, the breakpoint will bind if a module that defines it loads. ` +
+        `For each unresolved symbol, the breakpoint will bind only if code defining it is loaded later. ` +
         `If it never binds, check the symbol name. Use list_breakpoints to check the current state.`
     );
   }

@@ -13,6 +13,7 @@
  * `language`, and `matchesAdapter` only recognises the shim's own argv so a
  * language-less payload can never be mistaken for rust/cpp.
  */
+import { CODELLDB_LOGPOINT_PORT_VERSION } from '../utils/codelldb-logpoint.js';
 import { parseCobolBreakpointCondition } from './cobol-breakpoint-condition.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
@@ -206,13 +207,19 @@ function isCobolFatalErrorLine(line: string): boolean {
 }
 
 function validateCondition(condition: string, checker?: LogMessageChecker, gate?: LogpointGateContext) {
-  const parsed = parseCobolBreakpointCondition(condition);
+  const parsed = parseCobolBreakpointCondition(condition, gate?.runConfig?.expressions === 'native');
   if (parsed.kind === 'cobol') return { status: 'runs' } as const;
   const verdict = validateLldbCondition(condition, checker, gate, {
     supportsNativeExpressions: true,
     allowsExpressionsOverride: true
   });
   if (parsed.kind === 'invalid') {
+    // Before launch the explicit engine mode is not known. Preserve the LLDB
+    // overflow guard's deferred verdict and defer generated buffer expressions.
+    if (!gate?.runConfig && verdict?.status === 'unchecked' && gate?.backendVersion === CODELLDB_LOGPOINT_PORT_VERSION) return verdict;
+    if (!gate?.runConfig && /^[a-z_]\w*\s*\[/i.test(condition.trim())) {
+      return { status: 'unchecked', note: 'Use /nat or expressions: native. This condition will be withheld in default COBOL mode.' } as const;
+    }
     const reason = verdict?.status === 'refused' ? parsed.reason + ' ' + verdict.reason : parsed.reason;
     return { status: 'refused', reason } as const;
   }
@@ -245,7 +252,7 @@ export const CobolAdapterPolicy = {
     validateCondition,
     withholdFromWire: ({ condition }, gate) => {
       if (condition === undefined) return undefined;
-      const parsed = parseCobolBreakpointCondition(condition);
+      const parsed = parseCobolBreakpointCondition(condition, gate.runConfig?.expressions === 'native');
       if (parsed.kind === 'cobol') return undefined;
       return withholdLldbBreakpointFromWire({ condition }, gate, {
         supportsNativeExpressions: true,

@@ -690,7 +690,7 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
           { condition: 'x.4294967296 == 1' },
           { backendVersion: '1.12.3', runConfig: { expressions: 'native' } }
         )
-      ).toContain('Unsupported COBOL breakpoint condition');
+      ).toBeUndefined();
       expect(
         actual?.withholdFromWire?.({ condition: 'x.4294967296 == 1' }, { backendVersion: '1.13.0', runConfig: {} })
       ).toContain('Unsupported COBOL breakpoint condition');

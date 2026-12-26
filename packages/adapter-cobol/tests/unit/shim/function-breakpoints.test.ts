@@ -76,12 +76,32 @@ describe('cobol shim function breakpoints', () => {
     const reply = await h.client.request('setFunctionBreakpoints', { breakpoints: [
       { name: '1000-INIT', condition: 'WS-IDX < 2' },
       { name: '1000-INIT', condition: 'WS-IDX = 2' },
-      { name: 'HELLO_', condition: 'WS-IDX = 2' }
+      { name: 'HELLO_', condition: 'WS-IDX = 2' },
+      { name: '1000-INIT', condition: 'MISSING = 2' }
     ] });
     const bps = (reply.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
-    expect(bps[2]).toMatchObject({ verified: false, message: expect.stringContaining('/nat') });
+    expect(bps[2]).toMatchObject({ verified: false, message: expect.stringMatching(/^Withheld .*C symbols.*nat/) });
+    expect(bps[3]).toMatchObject({ verified: false, message: expect.stringMatching(/^Withheld .*MISSING.*not found/) });
     h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [bps[1].id] });
+  });
+
+  it('discards partial matching IDs when a later operand read fails', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: engine => {
+      installMemory(engine, helloMemory());
+      codelldbBreakpoints(engine);
+      engine.on('stackTrace', () => ({ stackFrames: [frame(1, 'HELLO_', HELLO_COB, 37)] }));
+    } });
+    await bringUp(h);
+    const reply = await h.client.request('setFunctionBreakpoints', { breakpoints: [
+      { name: '1000-INIT', condition: 'WS-IDX > 3' },
+      { name: '0000-MAIN', condition: 'WS-AMOUNT(WS-IDX + 9) > 0' }
+    ] });
+    const bps = (reply.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1, 2] });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({
+      description: expect.stringContaining('out of range'), hitBreakpointIds: bps.map(bp => bp.id)
+    });
   });
 
   it.each([true, false])('keeps the paragraph zero answer for the policy (attach=%s, #1514)', async attachMode => {

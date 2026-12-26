@@ -60,9 +60,9 @@ interface BreakpointTarget {
   native?: string;
 }
 
-function targetFor(condition: string | undefined, target: BreakpointTarget): BreakpointTarget {
+function targetFor(condition: string | undefined, target: BreakpointTarget, native: boolean): BreakpointTarget {
   if (condition === undefined) return target;
-  const parsed = parseCobolBreakpointCondition(condition);
+  const parsed = parseCobolBreakpointCondition(condition, native);
   if (parsed.kind === 'invalid') throw new Error(parsed.reason);
   if (parsed.kind === 'native') target.native = condition.trim();
   else target.groups = parsed.groups;
@@ -110,6 +110,7 @@ export interface EngineSend {
 }
 
 export class BreakpointTable {
+  nativeExpressions = false;
   private readonly files = new Map<string, FileState>();
   private readonly functions = new Map<number, FunctionBreakpointRecord>();
   private nextFunctionId = FUNCTION_BP_ID_BASE;
@@ -179,8 +180,8 @@ export class BreakpointTable {
     // Only a native condition common to every target can go to the engine.
     for (const entry of sent) {
       const targets = [
-        ...entry.userIndices.map(i => targetFor(file.user[i].condition, { logMessage: file.user[i].logMessage })),
-        ...entry.fnIds.map(fnId => targetFor(this.functions.get(fnId)?.condition, { fnId }))
+        ...entry.userIndices.map(i => targetFor(file.user[i].condition, { logMessage: file.user[i].logMessage }, this.nativeExpressions)),
+        ...entry.fnIds.map(fnId => targetFor(this.functions.get(fnId)?.condition, { fnId }, this.nativeExpressions))
       ];
       if (targets.some(t => t.groups)) entry.targets = targets;
       const native = new Set(targets.map(t => t.native));
@@ -226,7 +227,7 @@ export class BreakpointTable {
       for (const index of entry.userIndices) {
         clientView[index] = { ...answer };
         const notes: string[] = [];
-        if (entry.conditionDropped && file.user[index].condition?.trim().startsWith('/nat ')) {
+        if (entry.conditionDropped && file.user[index].condition && parseCobolBreakpointCondition(file.user[index].condition!, this.nativeExpressions).kind === 'native') {
           notes.push(`condition not applied: line ${entry.line} is shared by breakpoints with different conditions`);
         }
         if (entry.hitConditionDropped && file.user[index].hitCondition) {
@@ -247,7 +248,7 @@ export class BreakpointTable {
           record.message = answer.message;
           record.engineId = answer.id;
           if (record.internal && !entry.user && entry.fnIds.every(id => this.functions.get(id)?.internal) && answer.id !== undefined) this.hiddenEngineIds.add(answer.id);
-          record.note = entry.conditionDropped && record.condition?.startsWith('/nat ')
+          record.note = entry.conditionDropped && record.condition && parseCobolBreakpointCondition(record.condition, this.nativeExpressions).kind === 'native'
             ? `condition not applied: line ${entry.line} is shared by breakpoints with different conditions`
             : undefined;
           if (typeof answer.line === 'number') {

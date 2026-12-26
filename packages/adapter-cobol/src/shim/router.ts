@@ -14,7 +14,7 @@
  *     handshake.
  */
 import path from 'node:path';
-import { normalizeLldbBreakpoint, parseCobolBreakpointCondition } from '@debugmcp/shared';
+import { normalizeLldbBreakpoint, parseCobolBreakpointCondition, WITHHELD_BREAKPOINT_PREFIX } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolSection } from '../manifest/schema.js';
 import { COBOL_PRIVATE_KEY, type CobolShimSessionOptions } from '../shim-protocol.js';
@@ -26,7 +26,7 @@ import { entryStopLocation } from './entry-stop.js';
 import { annotateStackFrames, isCobolProgramFrame, isLandedCobolFrame } from './handlers/stack-trace.js';
 import { VariablesHandler } from './handlers/variables.js';
 import type { ShimLogger } from './logger.js';
-import { conditionEvaluator, matchingRoles } from './breakpoint-condition.js';
+import { conditionEvaluator, matchingRoles, validateOperands } from './breakpoint-condition.js';
 import type { FunctionBreakpointRecord, SentEntry } from './breakpoint-table.js';
 import { normalisePath } from './manifest-registry.js';
 import { hexAddress, MemoryReader } from './memory-reader.js';
@@ -106,6 +106,7 @@ interface StepLoop {
   /** The client's request: `stepIn` continues with `stepIn` (into a CALLed program), the rest with `next`. */
   command: string;
   /** Where the step started; a landing on the very same statement is not a completed step. */
+  originDepth?: number;
   origin?: { path?: string; line: number; name: string };
   queued: StepSignal[];
   waiter?: (signal: StepSignal) => void;
@@ -402,6 +403,7 @@ export class Router {
     this.state.invalidateProcess(request.command);
     this.state.mode = request.command === 'attach' ? 'attach' : 'launch';
     const args = request.arguments as Record<string, unknown> | undefined;
+    this.state.breakpoints.nativeExpressions = args?.expressions === 'native';
     // CodeLLDB stops the target after an attach only with stopOnEntry (it resumes otherwise),
     // so only then is the session's first stop the handshake's rather than the program's.
     this.state.attachStopExpected = request.command === 'attach' && args?.stopOnEntry !== false;
@@ -512,10 +514,38 @@ export class Router {
     return { entries: answered.slice(0, names.length), hook: { verified: ours?.verified ?? false, message: ours?.message } };
   }
 
+  /** Preserve the withheld marker through the core's launch and attach warnings. */
+  private conditionRefusal(condition: string | undefined, source?: string, line?: number, procedure?: ReturnType<typeof resolveProcedureName>): string | undefined {
+    if (!condition) return undefined;
+    const parsed = parseCobolBreakpointCondition(condition, this.state.breakpoints.nativeExpressions);
+    if (parsed.kind !== 'cobol') return undefined;
+    this.state.ensureManifests();
+    const registry = this.state.registry;
+    const prefix = WITHHELD_BREAKPOINT_PREFIX + 'CodeLLDB): COBOL condition "' + condition + '". ';
+    if (!registry.programCount) return prefix + 'missing symbol manifest. Provide sources or manifestDirs, or use /nat.';
+    if (procedure && !procedure.ok) {
+      return prefix + (procedure.reason === 'not-cobol' ? 'C symbols require /nat or /py' : procedure.message);
+    }
+    const candidates = procedure?.ok ? [procedure.entry] : registry.programsBySource(source);
+    if (!candidates.length) return prefix + 'no symbol manifest for ' + source + '. Provide sources or manifestDirs.';
+    const owners = candidates.length === 1 ? candidates : candidates.filter(entry => {
+      const id = registry.sourceIdByPath(entry, source!);
+      return id !== undefined && (entry.program.procedure.statements.some(s => s.sourceFileId === id && s.line === line)
+        || registry.procedureAt(entry, id, line!).paragraph !== undefined);
+    });
+    if (owners.length !== 1) return prefix + 'cannot identify a unique program for this line';
+    try {
+      validateOperands(registry, owners[0], parsed.groups);
+    } catch (error) {
+      return prefix + errorMessage(error);
+    }
+    return undefined;
+  }
+
   private validConditions(request: DebugProtocol.Request, entries: { condition?: string }[], hasPath = true): boolean {
     for (const { condition } of entries) {
       if (condition === undefined) continue;
-      const parsed = parseCobolBreakpointCondition(condition);
+      const parsed = parseCobolBreakpointCondition(condition, this.state.breakpoints.nativeExpressions);
       if (parsed.kind === 'invalid' || (!hasPath && parsed.kind === 'cobol')) {
         this.client.send(errorResponse(request, parsed.kind === 'invalid' ? parsed.reason : 'COBOL condition requires a source path: ' + condition));
         return false;
@@ -547,13 +577,14 @@ export class Router {
       const engineNames: DebugProtocol.FunctionBreakpoint[] = [];
       for (const bp of user) {
         const resolved = resolveProcedureName(this.state.registry, bp.name);
-        if (resolved.ok) {
+        const refusal = this.conditionRefusal(bp.condition, undefined, undefined, resolved);
+        if (refusal) {
+          layout.push({ kind: 'failed', message: refusal });
+        } else if (resolved.ok) {
           const record = table.addFunctionBreakpoint(bp.name, resolved.path, resolved.line, resolved.description, bp.condition);
           affected.add(normalisePath(resolved.path));
           layout.push({ kind: 'cobol', record });
           this.logger.info(`function breakpoint ${bp.name} -> ${resolved.description} at ${resolved.path}:${resolved.line}`);
-        } else if (resolved.reason === 'not-cobol' && bp.condition && parseCobolBreakpointCondition(bp.condition).kind === 'cobol') {
-          layout.push({ kind: 'failed', message: 'Cannot apply ' + bp.condition + ' to C symbol ' + bp.name + '. Use /nat for C conditions.' });
         } else if (resolved.reason === 'not-cobol') {
           layout.push({ kind: 'engine', index: engineNames.length });
           engineNames.push(bp);
@@ -615,7 +646,9 @@ export class Router {
       this.forward(request);
       return;
     }
-    const send = this.state.breakpoints.setUserBreakpoints(args.source, args.breakpoints ?? []);
+    const requested = args.breakpoints ?? [];
+    const refusals = requested.map(bp => this.conditionRefusal(bp.condition, args.source.path, bp.line));
+    const send = this.state.breakpoints.setUserBreakpoints(args.source, requested.filter((_, i) => !refusals[i]));
     // Under the file's one spelling (the engine keys its table on the raw path string).
     this.forward(
       { ...request, arguments: { ...args, source: send.args.source, breakpoints: send.args.breakpoints } },
@@ -623,7 +656,9 @@ export class Router {
         transform: (response) => {
           const body = response.body as DebugProtocol.SetBreakpointsResponse['body'] | undefined;
           if (response.success && body && Array.isArray(body.breakpoints)) {
-            body.breakpoints = this.recordLineAnswers(send.key, body.breakpoints);
+            const accepted = this.recordLineAnswers(send.key, body.breakpoints);
+            let index = 0;
+            body.breakpoints = refusals.map(message => message ? { verified: false, message } : accepted[index++]);
           } else if (!response.success) {
             this.state.breakpoints.recordRefusal(send.key, response.message);
           }
@@ -699,7 +734,7 @@ export class Router {
   }
 
   /** Internal `stackTrace`, annotated and cached; the raw frames are returned for callers that need the engine's view. */
-  private async fetchStack(threadId: number, levels: number): Promise<DebugProtocol.StackFrame[] | undefined> {
+  private async fetchStack(threadId: number, levels: number, depth?: { total?: number }): Promise<DebugProtocol.StackFrame[] | undefined> {
     if (this.inactive) return undefined;
     const generation = this.state.generation;
     try {
@@ -709,6 +744,7 @@ export class Router {
       if (!response.success || !body || !Array.isArray(body.stackFrames)) {
         return undefined;
       }
+      if (depth) depth.total = body.totalFrames;
       const raw = body.stackFrames.map((frame) => ({ ...frame, source: frame.source ? { ...frame.source } : undefined }));
       annotateStackFrames(this.state, body.stackFrames, threadId, 0);
       if (levels >= WALK_UP_STACK_LEVELS) {
@@ -967,7 +1003,9 @@ export class Router {
   }
 
   private async startStepLoop(loop: StepLoop, request: DebugProtocol.Request): Promise<void> {
-    const origin = (await this.fetchStack(loop.threadId, 1))?.[0];
+    const depth: { total?: number } = {};
+    const origin = (await this.fetchStack(loop.threadId, 1, depth))?.[0];
+    loop.originDepth = depth.total;
     if (this.inactive) { this.stepLoop = undefined; return; }
     if (origin) {
       loop.origin = { path: origin.source?.path, line: origin.line, name: origin.name };
@@ -1172,7 +1210,7 @@ export class Router {
       const top = body.threadId === undefined ? undefined : (await this.fetchStack(body.threadId, 1))?.[0];
       const anchor = top && await this.anchorFrame(top.id);
       if (!anchor) throw new Error('no COBOL frame available');
-      const evaluate = conditionEvaluator(this.state, this.variables, anchor.frame);
+      const evaluate = conditionEvaluator(this.evaluator, anchor.frame);
       for (const id of hits) {
         const entry = table.rolesOf(id);
         if (entry?.targets) active.set(id, await matchingRoles(entry, evaluate));
@@ -1404,6 +1442,7 @@ export class Router {
    * towards neither.
    */
   private async runStepLoop(loop: StepLoop, responded: Promise<DebugProtocol.Response>): Promise<void> {
+    let returningFromCall = false;
     const active = new Map<number, SentEntry>();
     const surface = async (event: DebugProtocol.Event, slot: OutputSlot, body: StoppedBody): Promise<void> => {
       if (this.inactive) { slot.resolve(null); return; }
@@ -1482,11 +1521,28 @@ export class Router {
             return;
           }
         }
-        const raw = await this.fetchStack(loop.threadId, 4);
+        // An internal breakpoint cancels LLDB's next. While the original
+        // activation is below us, unwind the callee (including C wrappers).
+        const consumed = before.length > 0 && (!hits.length || logpointOnly);
+        const checkCaller: boolean = loop.command === 'next' && (consumed || returningFromCall);
+        const depth: { total?: number } = {};
+        const raw = await this.fetchStack(loop.threadId, checkCaller ? WALK_UP_STACK_LEVELS : 4, depth);
+        returningFromCall = checkCaller && (depth.total !== undefined && loop.originDepth !== undefined
+          ? depth.total > loop.originDepth
+          : !!raw?.slice(1).some(frame => frame.name === loop.origin?.name && frame.source?.path === loop.origin?.path));
         if (this.inactive) { slot.resolve(null); return; }
         const top = raw?.[0];
-        let continuation: 'next' | 'stepIn' | 'continue' = loop.command === 'stepIn' ? 'stepIn' : 'next';
-        if (returnHit && plan) {
+        let continuation: 'next' | 'stepIn' | 'stepOut' | 'continue' = loop.command === 'stepIn' ? 'stepIn' : 'next';
+        if (returningFromCall) {
+          if (++walk >= MAX_STEP_ITERATIONS) {
+            body.description = STEP_BOUND_DESCRIPTION;
+            await surface(event, slot, body);
+            return;
+          }
+          continuation = 'stepOut';
+          body.reason = 'step';
+          delete body.hitBreakpointIds;
+        } else if (returnHit && plan) {
           // The performed range returned: walk on from here (generated C after the goto).
           plan.returning = true;
           plan.cycles += 1;

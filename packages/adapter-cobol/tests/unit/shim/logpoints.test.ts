@@ -9,7 +9,7 @@ import { describe, expect, it, afterEach } from 'vitest';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { installMemory } from './fake-engine.js';
-import { helloManifest, helloMemory } from './fixtures.js';
+import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
 
 const ROOT = path.resolve('/work/cobol/examples');
@@ -47,6 +47,118 @@ function rig(h: Harness, position: DebugProtocol.StackFrame): Rig {
 describe('cobol shim logpoints', () => {
   let h: Harness | undefined;
 
+  it.each([{ logMessage: 'inside' }, { condition: 'LK-A = 99' }])('finishes next across CALL after %j', async bp => {
+    h = await startShim({ manifests: [callsManifest(ROOT)], engineSetup: e => installMemory(e, callsMemory()) });
+    await bringUp(h);
+    const main = path.join(ROOT, 'calls', 'main.cob');
+    const sub = path.join(ROOT, 'calls', 'sub.cob');
+    const caller = frame(2, 'CALLMAIN_', main, 13);
+    const r = rig(h, caller);
+    let stack = [caller];
+    h.engine.on('stackTrace', () => ({ stackFrames: stack.map(f => ({ ...f })), totalFrames: stack.length }));
+    h.engine.on('next', () => {
+      stack = [frame(1, 'CALLSUB_', sub, 15), caller];
+      setImmediate(() => h!.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] }));
+      return {};
+    });
+    h.engine.on('stepOut', () => {
+      r.commands.push('stepOut');
+      stack = [frame(2, 'CALLMAIN_', main, 14)];
+      setImmediate(() => h!.engine.emit('stopped', { reason: 'step', threadId: 1 }));
+      return {};
+    });
+    await h.client.request('setBreakpoints', { source: { path: sub }, breakpoints: [{ line: 15, ...bp }] });
+    await h.client.request('next', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'step' });
+    expect(r.commands).toEqual(['stepOut']);
+    expect(stack[0].line).toBe(14);
+  });
+
+  it('does not apply the native conflict note to a local condition', async () => {
+    h = await startShim({ manifests: [helloManifest(ROOT)] });
+    await bringUp(h);
+    rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const set = await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [
+      { line: 32, condition: 'WS-IDX > 1' }, { line: 32, condition: ' /py True ' }
+    ] });
+    const answers = (set.body as DebugProtocol.SetBreakpointsResponse['body']).breakpoints;
+    expect(answers[0].message).toBeUndefined();
+    expect(answers[1].message).toContain('condition not applied');
+  });
+
+  it('withholds invalid manifest operands individually', async () => {
+    const manifest = helloManifest(ROOT);
+    const item = manifest.programs[0].items.find(i => i.name === 'WS-SCALED')!;
+    item.picture = 'N(4)';
+    item.attr!.type = 0x40;
+    h = await startShim({ manifests: [manifest] });
+    await bringUp(h);
+    const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const conditions = ["WS-SCALED = 'AB'", "WS-GROUP = 'X'", 'WS-AMOUNT > 1', 'WS-STATUS-ACTIVE = 1', 'WS-NAME = 1', 'MISSING = 1', 'WS-ID = 1', 'WS-AMOUNT(6) > 0', 'WS-NAME(19:4) = "XY"'];
+    const reply = await h.client.request('setBreakpoints', { source: { path: HELLO_COB },
+      breakpoints: [...conditions.map(condition => ({ line: 32, condition })), { line: 33 }] });
+    const answers = (reply.body as DebugProtocol.SetBreakpointsResponse['body']).breakpoints;
+    expect(r.sends[0].breakpoints).toEqual([{ line: 33 }]);
+    conditions.forEach((condition, i) => expect(answers[i]).toMatchObject({ verified: false, message: expect.stringContaining(condition) }));
+    expect(answers.at(-1)?.verified).toBe(true);
+  });
+
+  it('uses evaluate references, adjacent quotes and right padding on the shorter item', async () => {
+    const memory = helloMemory();
+    memory.b_24.bytes.set(Buffer.from("O'NEIL".padEnd(20)), 4);
+    h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: e => installMemory(e, memory) });
+    await bringUp(h);
+    const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const reply = await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [
+      { line: 32, condition: "WS-NAME IN WS-GROUP(1:6) = 'O''NEIL' AND WS-STATUS = 'A   ' AND WS-AMOUNT(WS-IDX) = 200" },
+      { line: 33, condition: 'WS-AMOUNT(1) = WS-AMOUNT(2)' }
+    ] });
+    expect(r.sends[0].breakpoints).toHaveLength(2);
+    expect(reply.success).toBe(true);
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1, 2, 999] });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [1, 999] });
+  });
+
+  it('requires a path and a manifest and keeps explicit engine expressions', async () => {
+    h = await startShim({});
+    await bringUp(h);
+    const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const bp = { line: 32, condition: 'RX > 1' };
+    expect((await h.client.request('setBreakpoints', { source: {}, breakpoints: [bp] })).success).toBe(false);
+    const set = await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [bp, { line: 33, condition: '/py True' }] });
+    expect((set.body as DebugProtocol.SetBreakpointsResponse['body']).breakpoints[0]).toMatchObject({
+      verified: false, message: expect.stringMatching(/^Withheld .*manifest.*sources/)
+    });
+    expect(r.sends[0].breakpoints).toEqual([{ line: 33, condition: '/py True' }]);
+  });
+
+  it('forwards bare conditions in native mode', async () => {
+    h = await startShim({});
+    await bringUp(h, { expressions: 'native' });
+    const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const breakpoints = [{ line: 32, condition: 'b_18[0] == 82' }];
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints });
+    expect(r.sends[0].breakpoints).toEqual(breakpoints);
+  });
+
+  it.each([true, false])('preserves a step landing or pending pause on a false hit (pause=%s)', async pause => {
+    h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: e => installMemory(e, helloMemory()) });
+    await bringUp(h);
+    const pos = frame(1, 'HELLO_', HELLO_COB, 32);
+    const r = rig(h, pos);
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 33, condition: 'WS-IDX > 5' }] });
+    h.engine.on('next', () => ({}));
+    h.engine.on('pause', () => ({}));
+    await h.client.request('next', { threadId: 1 });
+    if (pause) await h.client.request('pause', { threadId: 1 });
+    pos.line = 33;
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
+    const stop = await h.client.nextEvent('stopped');
+    expect(stop.body).toMatchObject({ reason: pause ? 'pause' : 'step' });
+    expect(stop.body).not.toHaveProperty('hitBreakpointIds');
+    expect(r.commands).toEqual([]);
+  });
+
   it('filters COBOL conditions before logging or pausing and keeps native conditions on the wire', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: engine => installMemory(engine, helloMemory()) });
     await bringUp(h);
@@ -54,6 +166,7 @@ describe('cobol shim logpoints', () => {
     await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [
       { line: 32, condition: 'WS-SCALED > -123.45' },
       { line: 32, condition: "WS-STATUS = 'R'", logMessage: 'wrong' },
+      { line: 32, logMessage: 'plain' },
       { line: 33, condition: "WS-NAME = 'ALICE' AND NOT WS-SCALED >= WS-ID OF WS-GROUP OR WS-STATUS <> 'A'" },
       { line: 34, condition: '/nat b_19[0] == 1' }
     ] });
@@ -61,11 +174,11 @@ describe('cobol shim logpoints', () => {
     hit([1]);
     await waitFor(() => r.commands.length > 0 || h!.client.events('stopped').length > 0);
     expect(r.commands).toEqual(['continue']);
-    expect(h.client.events('output')).toHaveLength(0);
+    expect(h.client.events('output').map(e => e.body)).toEqual([{ category: 'console', output: 'plain\n' }]);
     expect(h.client.events('stopped')).toHaveLength(0);
     expect(r.sends[0].breakpoints).toEqual([{ line: 32 }, { line: 33 }, { line: 34, condition: '/nat b_19[0] == 1' }]);
     hit([1, 2]);
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [2] });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [1, 2] });
   });
 
   it('compares exact decimals and padded text, short-circuits and preserves unrelated hits', async () => {
@@ -74,8 +187,8 @@ describe('cobol shim logpoints', () => {
     const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
     await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [
       { line: 32, condition: 'ws-scaled < -123.449999999999999999 AND WS-IDX = +2.00' },
-      { line: 33, condition: 'WS-IDX <> 2 AND MISSING > 0 OR WS-SCALED > 0' },
-      { line: 34, condition: "WS-STATUS = 'A' OR MISSING > 0 AND WS-IDX > 3" },
+      { line: 33, condition: 'WS-IDX <> 2 AND WS-AMOUNT(WS-IDX + 8) > 0 OR WS-SCALED > 0' },
+      { line: 34, condition: "WS-STATUS = 'A' OR WS-AMOUNT(WS-IDX + 8) > 0 AND WS-IDX > 3" },
       { line: 35, condition: "WS-NAME > 'ALICE''S'" },
       { line: 36, condition: 'WS-NAME == "ALICE"' }
     ] });
@@ -100,9 +213,9 @@ describe('cobol shim logpoints', () => {
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await bringUp(h);
     const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
-    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, condition: 'MISSING > 0' }] });
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, condition: 'WS-AMOUNT(WS-IDX + 8) > 0' }] });
     h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ description: expect.stringMatching(/MISSING.*not found/) });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ description: expect.stringMatching(/condition failed: .*WS-IDX.*unavailable/) });
     expect(r.commands).toEqual([]);
   });
 
@@ -112,7 +225,7 @@ describe('cobol shim logpoints', () => {
     const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
     const condition = 'WS-SCALED + 1 > 5';
     for (const command of ['setBreakpoints', 'setFunctionBreakpoints']) {
-      const reply = await h.client.request(command, { source: { path: HELLO_COB }, breakpoints: [{ line: 32, name: 'HELLO', condition }] });
+      const reply = await h.client.request(command, { source: { path: HELLO_COB }, breakpoints: [{ line: 32, name: 'HELLO_', condition }] });
       expect(reply.success).toBe(false);
       expect(reply.message).toContain(condition);
       expect(reply.message).toContain('/nat');

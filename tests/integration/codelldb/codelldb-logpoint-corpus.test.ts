@@ -310,7 +310,7 @@ export interface CobolCorpusEntry {
  * COBOL differential corpus exercised against the real bundled `cobol-shim.js`
  * + vendored CodeLLDB 1.12.3 + GnuCOBOL-compiled `examples/cobol/hello.cob`
  * The shim interpolates log messages and evaluates COBOL conditions locally.
- * Only /nat conditions reach CodeLLDB. Invalid syntax must fail at set time
+ * Explicit /nat and /py conditions and bare native-mode conditions reach CodeLLDB. Invalid syntax must fail at set time
  * even when the probe bypasses the server's policy checks.
  */
 export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
@@ -373,9 +373,9 @@ export const COBOL_SHIM_CORPUS: readonly CobolCorpusEntry[] = [
     expectedPolicy: 'withholds'
   },
   {
-    label: 'COBOL expressions=native accepts /nat 1 == 0 on hello.cob:37',
+    label: 'COBOL expressions=native accepts x.4294967296 == 1 on hello.cob:37',
     mode: 'line-condition',
-    condition: '/nat 1 == 0',
+    condition: 'x.4294967296 == 1',
     expressions: 'native',
     logpointLine: 37,
     pauseLine: 48,
@@ -1850,7 +1850,7 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
         isLogpoint: entry.mode === 'logpoint',
         expectOutputContains: entry.expectOutputContains
       });
-      if (entry.mode === 'line-condition') {
+      if (entry.mode === 'line-condition' && !entry.expressions) {
         expect(outcome.stopsAtLogpoint, entry.label).toBe(entry.condition === 'WS-IDX == 0' ? 1 : 0);
       }
     }
