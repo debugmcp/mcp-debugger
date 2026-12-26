@@ -4,7 +4,7 @@
  */
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { ContentAddressingNotSupportedError } from '../../errors/debug-errors.js';
-import { buildAttachBreakpointScopeWarning } from '../../session/breakpoints/launch-warnings.js';
+import { attachChildBreakpointHint, buildAttachBreakpointScopeWarning } from '../../session/breakpoints/launch-warnings.js';
 import { publicBreakpoint } from '../../session/breakpoints/logpoint-checks.js';
 import { Breakpoint, FunctionBreakpoint, SessionState } from '@debugmcp/shared';
 import {
@@ -247,6 +247,7 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
     // unlikely line is the symptom, the old build its likely cause.
     const warnings = [
       recordMessage, logPointGate.capabilityWarning, gatePolicyNote, syncWarning, snapWarning, staleBuild,
+      recordMessage === 'Unbound breakpoint' ? attachChildBreakpointHint(run) : undefined,
       debuggerOffNote(ctx, args.sessionId, breakpoint.verified)
     ].filter(Boolean);
     const result: ToolResult = jsonResult({
