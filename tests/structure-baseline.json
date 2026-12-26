@@ -1,6 +1,6 @@
 {
   "policyMembers": {
-    "count": 111,
+    "count": 112,
     "items": [
       "annotateOutputEvent",
       "buildChildStartArgs",
@@ -86,6 +86,7 @@
       "logpoints.withholdFromWire",
       "matchesAdapter",
       "name",
+      "normalizeBreakpointAnswer",
       "normalizeExceptionTypeName",
       "normalizeFunctionBreakpointName",
       "normalizeStackFrames",
@@ -150,6 +151,10 @@
       {
         "item": "logpoints.withholdFromWire",
         "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "normalizeBreakpointAnswer",
+        "reason": "normalizeBreakpointAnswer: one member shared by the three CodeLLDB policies (cpp, rust, cobol) so a breakpoint CodeLLDB answers with zero resolved locations is not reported as verified; it replaces a debug-adapter type check in the core (#1514)"
       },
       {
         "item": "programOutput.causeLast",

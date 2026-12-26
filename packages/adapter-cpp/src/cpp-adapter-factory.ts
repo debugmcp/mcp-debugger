@@ -101,7 +101,7 @@ export class CppAdapterFactory implements IAdapterFactory {
     // A compiler is only needed for source-file launch
     const foundCompiler = await findAnyCompiler();
     if (!foundCompiler) {
-      warnings.push('No C/C++ compiler found. Prebuilt-binary debugging still works; install g++/clang++ for source-file launch.');
+      warnings.push('No C/C++ compiler found. Prebuilt launches and PID attach work without a compiler. Install g++/clang++ for source-file launch.');
     } else {
       compiler = foundCompiler;
     }

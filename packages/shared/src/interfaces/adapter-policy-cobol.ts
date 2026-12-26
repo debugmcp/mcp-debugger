@@ -20,6 +20,8 @@ import { emptyLocalVariableExtraction } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import {
   normalizeLldbStopReason,
+  normalizeLldbBreakpoint,
+  describeLldbUnboundBreakpoint,
   lldbGeneratedFileCandidates,
   validateCodeLLDBExecutable,
   buildLldbSpawnConfig,
@@ -265,6 +267,8 @@ export const CobolAdapterPolicy = {
   },
 
   normalizeStopReason: normalizeLldbStopReason,
+  normalizeBreakpointAnswer: normalizeLldbBreakpoint,
+  describeUnboundBreakpoint: describeLldbUnboundBreakpoint,
   shouldSuppressOutputEvent: lldbShouldSuppressOutputEvent,
 
   filterStackFrames: filterCobolStackFrames,

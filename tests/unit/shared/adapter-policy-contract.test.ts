@@ -292,7 +292,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'guard' },
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
-    describeUnboundBreakpoint: false,
+    describeUnboundBreakpoint: true,
     honoursNoDebug: undefined,
     terminateBeforeDisconnect: undefined,
     restartViaDapRequest: undefined,
@@ -380,7 +380,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'guard' },
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: undefined,
-    describeUnboundBreakpoint: false,
+    describeUnboundBreakpoint: true,
     honoursNoDebug: true,
     terminateBeforeDisconnect: undefined,
     restartViaDapRequest: undefined,
@@ -402,7 +402,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'native', check: 'condition-guard' }, // #759 shim interpolates logMessage; #1358 conditions reach CodeLLDB
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: true,
-    describeUnboundBreakpoint: false,
+    describeUnboundBreakpoint: true,
     honoursNoDebug: true,
     terminateBeforeDisconnect: undefined,
     restartViaDapRequest: undefined,
@@ -731,6 +731,12 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
   it('pins whether the policy explains an attach-time unbound breakpoint message (issues #357, #1320)', () => {
     expect(typeof policy.describeUnboundBreakpoint === 'function').toBe(pinned.describeUnboundBreakpoint);
     if (!policy.describeUnboundBreakpoint) {
+      return;
+    }
+    if ([DebugLanguage.CPP, DebugLanguage.RUST, DebugLanguage.COBOL].includes(language)) {
+      const answer = { id: 7, line: 5, source: { path: '/fx/tick.cpp' }, verified: true, message: 'Resolved locations: 0' };
+      expect(policy.normalizeBreakpointAnswer?.(answer)).toMatchObject({ ...answer, verified: false });
+      expect(policy.describeUnboundBreakpoint({ outcome: 'syncFailed', message: answer.message, attachMode: true })).toBeUndefined();
       return;
     }
     const ownOutcome: UnboundBreakpointContext['outcome'] =

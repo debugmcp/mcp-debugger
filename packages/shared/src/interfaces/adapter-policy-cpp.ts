@@ -14,6 +14,8 @@
 import type { AdapterPolicy, GeneratedFileContext } from './adapter-policy.js';
 import {
   normalizeLldbStopReason,
+  normalizeLldbBreakpoint,
+  describeLldbUnboundBreakpoint,
   extractLldbLocalVariables,
   lldbGeneratedFileCandidates,
   LLDB_LOCAL_SCOPE_NAMES,
@@ -95,6 +97,8 @@ export const CppAdapterPolicy = {
   },
 
   normalizeStopReason: normalizeLldbStopReason,
+  normalizeBreakpointAnswer: normalizeLldbBreakpoint,
+  describeUnboundBreakpoint: describeLldbUnboundBreakpoint,
   shouldSuppressOutputEvent: lldbShouldSuppressOutputEvent,
 
   /**

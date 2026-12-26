@@ -19,10 +19,23 @@
  * replace-all for a `node_modules` location it cannot map to a UI location,
  * while the CDP breakpoint underneath keeps firing.
  */
-import type { Breakpoint, DapClientBehavior, FunctionBreakpoint } from '@debugmcp/shared';
+import type { AdapterPolicy, Breakpoint, DapClientBehavior, FunctionBreakpoint } from '@debugmcp/shared';
 import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
 import type { ManagedSession } from '../session-store.js';
+
+/** Apply the same connection-specific verdict to live answers, startup echoes and events. */
+export function normalizeBreakpointAnswer<T extends { verified: boolean; message?: string }>(
+  answer: T,
+  read: () => AdapterPolicy | undefined
+): T & { locationFound?: boolean } {
+  try {
+    return read()?.normalizeBreakpointAnswer?.(answer) ?? answer;
+  } catch {
+    // A missing policy must not prevent the adapter's answer reaching the caller.
+    return answer;
+  }
+}
 
 const windowsPathish = /^[a-z]:[\\/]/i;
 

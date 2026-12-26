@@ -45,6 +45,7 @@ export interface FunctionBreakpointRecord {
   note?: string;
   /** The engine's verdict on the line, once the file was sent. */
   verified?: boolean;
+  locationFound?: boolean;
   message?: string;
   engineId?: number;
   /** Private one-shot entry stop, excluded from client ids and function replacement. */
@@ -200,7 +201,7 @@ export class BreakpointTable {
    * lines, and return what the client may see — its own entries, positionally, and nothing
    * of the shim's.
    */
-  recordResponse(key: string, breakpoints: readonly DebugProtocol.Breakpoint[]): DebugProtocol.Breakpoint[] {
+  recordResponse(key: string, breakpoints: readonly (DebugProtocol.Breakpoint & { locationFound?: boolean })[]): DebugProtocol.Breakpoint[] {
     const file = this.files.get(key);
     if (!file) {
       return [...breakpoints];
@@ -232,6 +233,7 @@ export class BreakpointTable {
         const record = this.functions.get(fnId);
         if (record) {
           record.verified = answer.verified;
+          record.locationFound = answer.locationFound;
           record.message = answer.message;
           record.engineId = answer.id;
           if (record.internal && !entry.user && entry.fnIds.every(id => this.functions.get(id)?.internal) && answer.id !== undefined) this.hiddenEngineIds.add(answer.id);
