@@ -1,0 +1,53 @@
+# Throwaway probe for #1539: can rr (record and replay) run on GitHub's hosted Linux runners?
+# It runs only on pushes to its own branch. It is not part of CI and is never merged.
+name: rr probe
+
+on:
+  push:
+    branches: [experiment/rr-ci-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: rr on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - name: Machine facts
+        run: |
+          uname -a
+          grep -m1 -E "model name|CPU part|Hardware" /proc/cpuinfo || true
+          lscpu | grep -i -E "model name|vendor|hypervisor|virtualization|arch" || true
+          systemd-detect-virt || true
+          echo "perf_event_paranoid=$(cat /proc/sys/kernel/perf_event_paranoid)"
+          echo "event sources:"; ls /sys/bus/event_source/devices/ || true
+          grep -c arch_perfmon /proc/cpuinfo || true
+          cat /sys/bus/event_source/devices/cpu/caps/pmu_name 2>/dev/null || echo "no cpu pmu_name"
+      - name: Hardware counters through perf
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" || true
+          sudo sysctl -w kernel.perf_event_paranoid=1 || true
+          perf stat -e cycles,instructions,branches -- /bin/true 2>&1 | tail -15 || true
+      - name: rr from the distribution
+        run: |
+          sudo apt-get install -y -qq rr || true
+          rr --version || true
+          rr record /bin/true; echo "rr record exit=$?"
+        continue-on-error: true
+      - name: rr latest release
+        run: |
+          arch=$(uname -m)
+          url=$(curl -fsSL https://api.github.com/repos/rr-debugger/rr/releases/latest | grep browser_download_url | grep "Linux-${arch}.deb" | head -1 | cut -d '"' -f 4)
+          echo "release: $url"
+          if [ -n "$url" ]; then curl -fsSL -o /tmp/rr.deb "$url" && sudo dpkg -i /tmp/rr.deb || sudo apt-get install -f -y -qq; fi
+          rr --version || true
+          rr record /bin/true; echo "rr record exit=$?"
+          rr record --chaos /bin/true; echo "rr record --chaos exit=$?"
+        continue-on-error: true
