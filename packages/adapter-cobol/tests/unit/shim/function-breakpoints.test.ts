@@ -64,6 +64,19 @@ describe('cobol shim function breakpoints', () => {
     h = undefined;
   });
 
+  it('keeps a zero location answer when describing the paragraph (#1514)', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: engine => {
+      engine.on('setBreakpoints', () => ({
+        breakpoints: [{ id: 1, line: 37, verified: true, message: 'Resolved locations: 0' }]
+      }));
+    } });
+    await bringUp(h);
+    const response = await h.client.request('setFunctionBreakpoints', { breakpoints: [{ name: '1000-INIT' }] });
+    const [fn] = (response.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    expect(fn.verified).toBe(false);
+    expect(fn.message).toContain('no location in the loaded program yet');
+  });
+
   it('resolves a paragraph name to its first statement, sends it with the file union and answers under a shim id', async () => {
     let sends: DebugProtocol.SetBreakpointsArguments[] = [];
     h = await startShim({ manifests: [helloWithStatements()], engineSetup: (engine) => ({ sends } = codelldbBreakpoints(engine)) });

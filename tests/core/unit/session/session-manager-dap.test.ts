@@ -697,6 +697,24 @@ describe('SessionManager - DAP Operations', () => {
       return { session, bp };
     }
 
+    it('follows CodeLLDB from zero locations to a resolved event (#1514)', async () => {
+      const { session, bp } = await createSessionWithUnverifiedBp(55);
+      overridePolicy(sessionManager, CppAdapterPolicy);
+      const zero = { verified: true, message: 'Resolved locations: 0' };
+      dependencies.mockProxyManager.simulateEvent('breakpoints-synced', [
+        { id: bp.id, file: 'test.py', line: 10, adapterId: 55, ...zero }
+      ]);
+      const [stored] = sessionManager.listBreakpoints(session.id);
+      expect(stored).toMatchObject({ verified: false, adapterId: 55 });
+      const changed = (message: string) => dependencies.mockProxyManager.simulateEvent('breakpoint', {
+        reason: 'changed', breakpoint: { id: 55, line: 11, verified: true, message }
+      });
+      changed(zero.message);
+      expect(stored.verified).toBe(false);
+      changed('Resolved locations: 1');
+      expect(stored).toMatchObject({ verified: true, line: 11, message: 'Resolved locations: 1' });
+    });
+
     it('applies deferred verification to the stored breakpoint by adapter id', async () => {
       const { session } = await createSessionWithUnverifiedBp(55);
 

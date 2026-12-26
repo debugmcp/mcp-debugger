@@ -254,6 +254,7 @@ export {
   getLldbAttachBehavior,
   WITHHELD_BREAKPOINT_PREFIX,
   isWithheldBreakpointMessage,
+  normalizeLldbBreakpoint,
   formatLldbWithheldReason,
   formatCppPrelaunchDeferredNote,
   codelldbVersionUncheckedNote,

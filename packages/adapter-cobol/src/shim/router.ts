@@ -14,6 +14,7 @@
  *     handshake.
  */
 import path from 'node:path';
+import { normalizeLldbBreakpoint } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolSection } from '../manifest/schema.js';
 import { COBOL_PRIVATE_KEY, type CobolShimSessionOptions } from '../shim-protocol.js';
@@ -600,7 +601,7 @@ export class Router {
         transform: (response) => {
           const body = response.body as DebugProtocol.SetBreakpointsResponse['body'] | undefined;
           if (response.success && body && Array.isArray(body.breakpoints)) {
-            body.breakpoints = this.state.breakpoints.recordResponse(send.key, body.breakpoints);
+            body.breakpoints = this.recordLineAnswers(send.key, body.breakpoints);
           } else if (!response.success) {
             this.state.breakpoints.recordRefusal(send.key, response.message);
           }
@@ -610,6 +611,12 @@ export class Router {
     );
   }
 
+  // Normalize before the table appends condition notes or replaces the
+  // engine message with a paragraph description (#1514).
+  private recordLineAnswers(key: string, answers: DebugProtocol.Breakpoint[]): DebugProtocol.Breakpoint[] {
+    return this.state.breakpoints.recordResponse(key, answers.map(bp => normalizeLldbBreakpoint(bp, this.state.mode === 'attach')));
+  }
+
   /** Re-send one file's union after the shim's own lines there changed. */
   private async resendFile(key: string): Promise<void> {
     const send = this.state.breakpoints.engineSendFor(key);
@@ -617,7 +624,7 @@ export class Router {
       const response = await this.engine.request('setBreakpoints', send.args);
       const body = response.body as DebugProtocol.SetBreakpointsResponse['body'] | undefined;
       if (response.success && body && Array.isArray(body.breakpoints)) {
-        this.state.breakpoints.recordResponse(key, body.breakpoints);
+        this.recordLineAnswers(key, body.breakpoints);
       } else {
         this.state.breakpoints.recordRefusal(key, response.message ?? 'setBreakpoints refused');
         this.logger.warn(`setBreakpoints for ${send.args.source.path ?? key} refused: ${response.message ?? 'no message'}`);

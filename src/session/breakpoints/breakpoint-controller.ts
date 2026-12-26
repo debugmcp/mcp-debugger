@@ -41,6 +41,7 @@ import { applyLogMessageVerdict, RUN_CHANGED_VERDICT, verdictFor } from './logpo
 import {
   applyBoundLocation,
   keepHitProven,
+  normalizeBreakpointAnswer,
   keepPendingAnswer,
   mirrorsBreakpointsToChild,
   recordTreeVerifiedBreakpoint,
@@ -345,7 +346,7 @@ export class BreakpointController {
         const childSourced = consumeChildSourced(response);
         // Update ALL breakpoints from response (positional match)
         for (let i = 0; i < Math.min(responseBps.length, allBpsForFile.length); i++) {
-          const bpInfo = responseBps[i];
+          const bpInfo = normalizeBreakpointAnswer(responseBps[i], session, () => policy);
           const record = allBpsForFile[i];
           // The parent's answer for a mirroring policy is not authoritative;
           // a child-sourced one, or any non-mirroring adapter's, is.
@@ -936,9 +937,10 @@ export class BreakpointController {
         );
       const responseBps = response?.body?.breakpoints;
       if (responseBps) {
+        const policy = this.wirePolicy(session);
         // Positional match, same DAP guarantee as setBreakpoints
         for (let i = 0; i < Math.min(responseBps.length, allFnBps.length); i++) {
-          const bpInfo = responseBps[i];
+          const bpInfo = normalizeBreakpointAnswer(responseBps[i], session, () => policy);
           const record = allFnBps[i];
           // A stop already proved this breakpoint bound (issue #673): an
           // "unbound" answer keeps the id current and nothing else — the

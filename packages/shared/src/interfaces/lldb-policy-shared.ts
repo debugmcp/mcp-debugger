@@ -1,7 +1,7 @@
 /**
  * CodeLLDB-generic policy helpers shared by every LLDB-backed adapter policy
- * (rust, cpp). These encode engine-level quirks — they are identical for any
- * language debugged through CodeLLDB, so both policies compose them instead
+ * (rust, cpp, cobol). These encode engine-level quirks — they are identical for any
+ * language debugged through CodeLLDB, so the policies compose them instead
  * of copy-pasting (issue #325).
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
@@ -30,6 +30,24 @@ import {
   resolveCodeLldbExpressionMode
 } from '../utils/codelldb-logpoint.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
+
+/**
+ * CodeLLDB exposes the location count only in the DAP message (#1514).
+ * Match the complete zero-count answer, leaving other diagnostics untouched.
+ * Keep the id so a later breakpoint event can report a binding.
+ */
+export function normalizeLldbBreakpoint<T extends { verified: boolean; message?: string }>(
+  answer: T,
+  attached: boolean
+): T {
+  if (answer.message !== 'Resolved locations: 0') return answer;
+  return {
+    ...answer,
+    verified: false,
+    message: 'Resolved locations: 0. This breakpoint has no location in the loaded program yet.' +
+      (attached ? ' The debugger may be unable to read the process.' : '')
+  };
+}
 
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */
 export const LLDB_LOCAL_SCOPE_NAMES = ['Local', 'Locals'] as const;

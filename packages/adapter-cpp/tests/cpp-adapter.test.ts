@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
 import * as path from 'path';
-import { AdapterState, AdapterError, DebugLanguage } from '@debugmcp/shared';
+import { AdapterState, DebugLanguage } from '@debugmcp/shared';
 import type { AdapterConfig, AdapterDependencies } from '@debugmcp/shared';
 
 vi.mock('@debugmcp/codelldb-common', async (importOriginal) => ({
@@ -135,10 +135,28 @@ describe('CppDebugAdapter', () => {
       }
     });
 
-    it('throws when no compiler exists and relaxed mode is off', async () => {
+    it.each(['attach', 'prebuilt', 'main.cpp', 'main.c'])('handles %s without a compiler or flags', async program => {
+      vi.stubEnv('MCP_CONTAINER', undefined);
+      vi.stubEnv('MCP_CPP_ALLOW_PREBUILT', undefined);
+      vi.stubEnv('MCP_CPP_EXECUTABLE_PLACEHOLDER', undefined);
       vi.mocked(findAnyCompiler).mockResolvedValue(null);
-
-      await expect(adapter.resolveExecutablePath()).rejects.toThrow(AdapterError);
+      try {
+        if (program === 'attach') {
+          expect(adapter.transformAttachConfig({ request: 'attach', processId: '42' })).toMatchObject({ pid: 42 });
+        } else if (program === 'prebuilt') {
+          await expect(adapter.transformLaunchConfig({ program } as never)).resolves.toMatchObject({
+            program: path.resolve(program)
+          });
+        } else {
+          vi.mocked(prepareSourceBinary).mockResolvedValue({ success: false, error: 'No compiler found' });
+          await expect(adapter.transformLaunchConfig({ program } as never)).rejects.toThrow(/No compiler found/);
+          return;
+        }
+        expect(prepareSourceBinary).not.toHaveBeenCalled();
+        await expect(adapter.resolveExecutablePath()).resolves.toBe('cpp-prebuilt-binary');
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 
@@ -497,7 +515,7 @@ describe('CppAdapterFactory', () => {
     vi.mocked(findAnyCompiler).mockResolvedValue(null);
     result = await factory.validate();
     expect(result.valid).toBe(true);
-    expect(result.warnings[0]).toMatch(/compiler/i);
+    expect(result.warnings[0]).toMatch(/compiler.*prebuilt.*attach.*source/i);
     expect(result.details).toMatchObject({ codelldbSource: 'env:CODELLDB_PATH' });
   });
 });

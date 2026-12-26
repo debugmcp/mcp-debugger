@@ -80,6 +80,7 @@ import {
   applyBoundLocation,
   applyHitBreakpointIds,
   keepHitProven,
+  normalizeBreakpointAnswer,
   mirrorsBreakpointsToChild,
   recordTreeVerifiedBreakpoint,
   resetBinding,
@@ -2721,10 +2722,10 @@ export abstract class SessionManagerCore extends EventEmitter {
       // Strip the child-origin marker before anything else so it never leaks
       // past this handler (issues #500/#495).
       const fromChild = consumeChildOrigin(body);
-      const eventBp = body?.breakpoint;
-      if (!eventBp) {
+      if (!body?.breakpoint) {
         return;
       }
+      const eventBp = normalizeBreakpointAnswer(body.breakpoint, session, () => this.sessionStore.selectPolicy(session.language));
       const mirrorsToChild = mirrorsBreakpointsToChild(() => this.clientBehaviorOf(session));
       // Function breakpoints (issue #271 phase 3) match by adapterId ONLY —
       // DAP breakpoint events carry no function name, and letting them join
@@ -3090,7 +3091,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     // most once so duplicate names update distinct entries.
     const handleFunctionBreakpointsSynced = (results: FunctionBreakpointSyncResult[]) => {
       const consumed = new Set<string>();
-      for (const result of results) {
+      for (const answer of results) {
+        const result = normalizeBreakpointAnswer(answer, session, () => this.sessionStore.selectPolicy(session.language));
         const target = Array.from(session.functionBreakpoints.values()).find(
           (bp) => bp.functionName === result.name && !consumed.has(bp.id)
         );
@@ -3151,7 +3153,8 @@ export abstract class SessionManagerCore extends EventEmitter {
       // answers (ChildConnections.sendBreakpoints), the adapter's word for
       // that process, stamped in full below (issue #1211).
       const mirrorsToChild = mirrorsBreakpointsToChild(() => this.clientBehaviorOf(session));
-      for (const result of results) {
+      for (const answer of results) {
+        const result = normalizeBreakpointAnswer(answer, session, () => this.sessionStore.selectPolicy(session.language));
         if (typeof result.id !== 'string') {
           continue; // legacy payload without an echo key
         }
