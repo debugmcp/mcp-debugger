@@ -142,6 +142,101 @@ describe('cobol shim logpoints', () => {
     expect(engine.state.stack[0]).toMatchObject({ name: 'CALLMAIN_', line: 14 });
   });
 
+  /**
+   * A scripted engine for the recovery schedules of the step review (#1526): each `next` or
+   * `stepOut` takes the next entry, which says the stack it leaves and the stop it reports.
+   * The stacks are CodeLLDB-shaped (no `totalFrames`, a suspended caller at a generated-C line).
+   */
+  function scriptedEngine(h: Harness, start: DebugProtocol.StackFrame[], script: Array<{ stack: DebugProtocol.StackFrame[]; hit?: number }>) {
+    const state = { stack: start, commands: [] as string[] };
+    h.engine.on('stackTrace', (args: DebugProtocol.StackTraceArguments) => ({
+      stackFrames: state.stack.slice(0, args.levels || state.stack.length).map(f => ({ ...f, source: f.source ? { ...f.source } : undefined }))
+    }));
+    const step = (command: string) => () => {
+      state.commands.push(command);
+      const entry = script.shift();
+      if (!entry) return {};
+      state.stack = entry.stack;
+      setImmediate(() => h.engine.emit('stopped', { reason: entry.hit ? 'breakpoint' : 'step', threadId: 1, ...(entry.hit ? { hitBreakpointIds: [entry.hit] } : {}) }));
+      return {};
+    };
+    h.engine.on('next', step('next'));
+    h.engine.on('stepOut', step('stepOut'));
+    return state;
+  }
+
+  const MAIN = path.join(ROOT, 'calls', 'main.cob');
+  const SUB = path.join(ROOT, 'calls', 'sub.cob');
+  const MAIN_C = path.join(ROOT, 'build', 'main.c');
+  const SUB_C = path.join(ROOT, 'build', 'sub.c');
+  const logged = (h: Harness, text: string) =>
+    h.client.events('output').filter(e => (e.body as DebugProtocol.OutputEvent['body']).output.includes(text)).length;
+
+  it.each([
+    [{ logMessage: 'in-callee' }, { logMessage: 'at-return' }],
+    [{ condition: 'LK-A = 99' }, { condition: 'WS-ARG-A = 99' }]
+  ])('still owes a stepOut cut short in the callee when the recovery lands on another consumed hit (%j, %j)', async (callee, returnSite) => {
+    h = await startShim({ manifests: [callsManifest(ROOT)], engineSetup: e => installMemory(e, callsMemory()) });
+    await bringUp(h);
+    rig(h, frame(2, 'CALLMAIN_', MAIN, 13));
+    const engine = scriptedEngine(h, [frame(2, 'CALLMAIN_', MAIN, 13), frame(3, 'main', MAIN_C, 40)], [
+      // stepOut from CALLMAIN_ is cut short in the CALLed program,
+      { stack: [frame(1, 'CALLSUB_', SUB, 15), frame(4, 'CALLSUB', SUB_C, 30), frame(2, 'CALLMAIN_', MAIN_C, 150), frame(3, 'main', MAIN_C, 40)], hit: 1 },
+      // the recovery climbs out of the body frame and its wrapper,
+      { stack: [frame(4, 'CALLSUB', SUB_C, 30), frame(2, 'CALLMAIN_', MAIN_C, 150), frame(3, 'main', MAIN_C, 40)] },
+      // and lands back in CALLMAIN_ on the return site's own consumed hit:
+      { stack: [frame(2, 'CALLMAIN_', MAIN, 14), frame(3, 'main', MAIN_C, 40)], hit: 2 },
+      // the stepOut from CALLMAIN_ is still owed, and ends in its caller.
+      { stack: [frame(3, 'main', MAIN_C, 41)] }
+    ]);
+    await h.client.request('setBreakpoints', { source: { path: SUB }, breakpoints: [{ line: 15, ...callee }] });
+    await h.client.request('setBreakpoints', { source: { path: MAIN }, breakpoints: [{ line: 14, ...returnSite }] });
+    await h.client.request('stepOut', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'step' });
+    expect(engine.commands).toEqual(['stepOut', 'stepOut', 'stepOut', 'stepOut']);
+    expect(engine.stack[0]).toMatchObject({ name: 'main' });
+    if ('logMessage' in callee) {
+      expect(logged(h, 'in-callee')).toBe(1);
+      expect(logged(h, 'at-return')).toBe(1);
+    }
+  });
+
+  it('lands a next whose recovery returns onto a consumed hit on the next statement there, logging both once', async () => {
+    h = await startShim({ manifests: [callsManifest(ROOT)], engineSetup: e => installMemory(e, callsMemory()) });
+    await bringUp(h);
+    rig(h, frame(2, 'CALLMAIN_', MAIN, 13));
+    const engine = scriptedEngine(h, [frame(2, 'CALLMAIN_', MAIN, 13), frame(3, 'main', MAIN_C, 40)], [
+      { stack: [frame(1, 'CALLSUB_', SUB, 15), frame(4, 'CALLSUB', SUB_C, 30), frame(2, 'CALLMAIN_', MAIN_C, 150), frame(3, 'main', MAIN_C, 40)], hit: 1 },
+      { stack: [frame(4, 'CALLSUB', SUB_C, 30), frame(2, 'CALLMAIN_', MAIN_C, 150), frame(3, 'main', MAIN_C, 40)] },
+      { stack: [frame(2, 'CALLMAIN_', MAIN, 14), frame(3, 'main', MAIN_C, 40)], hit: 2 }
+    ]);
+    await h.client.request('setBreakpoints', { source: { path: SUB }, breakpoints: [{ line: 15, logMessage: 'in-callee' }] });
+    await h.client.request('setBreakpoints', { source: { path: MAIN }, breakpoints: [{ line: 14, logMessage: 'at-return' }] });
+    await h.client.request('next', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'step' });
+    expect(engine.commands).toEqual(['next', 'stepOut', 'stepOut']);
+    expect(engine.stack[0]).toMatchObject({ name: 'CALLMAIN_', line: 14 });
+    expect(logged(h, 'in-callee')).toBe(1);
+    expect(logged(h, 'at-return')).toBe(1);
+  });
+
+  it.each([
+    ['a recursive activation of the frame', [frame(5, 'CALLMAIN_', MAIN, 12), frame(2, 'CALLMAIN_', MAIN_C, 150), frame(3, 'main', MAIN_C, 40)], 12],
+    ['another activation of the same name under a different caller', [frame(1, 'CALLSUB_', SUB, 15), frame(4, 'CALLSUB', SUB_C, 30), frame(6, 'CALLMAIN_', MAIN_C, 150), frame(7, 'OTHER_', MAIN_C, 60)], 15],
+    ['an origin beyond the 64-frame lookup', [frame(1, 'CALLSUB_', SUB, 15), ...Array.from({ length: 70 }, (_, k) => frame(100 + k, `cob_runtime_${k}`, undefined, 1)), frame(2, 'CALLMAIN_', MAIN_C, 150)], 15]
+  ] as const)('does not guess when the step frame is %s: the cut stop is shown, saying why', async (_what, cut, line) => {
+    h = await startShim({ manifests: [callsManifest(ROOT)], engineSetup: e => installMemory(e, callsMemory()) });
+    await bringUp(h);
+    rig(h, frame(2, 'CALLMAIN_', MAIN, 13));
+    const engine = scriptedEngine(h, [frame(2, 'CALLMAIN_', MAIN, 13), frame(3, 'main', MAIN_C, 40)], [{ stack: [...cut], hit: 1 }]);
+    await h.client.request('setBreakpoints', { source: { path: line === 12 ? MAIN : SUB }, breakpoints: [{ line, logMessage: 'cut' }] });
+    await h.client.request('next', { threadId: 1 });
+    const stopped = (await h.client.nextEvent('stopped')).body as DebugProtocol.StoppedEvent['body'];
+    expect(stopped.reason).not.toBe('step');
+    expect(stopped.description).toMatch(/interrupted by a logpoint or a false breakpoint condition.*could not be resumed/);
+    expect(engine.commands).toEqual(['next']);
+  });
+
   it('does not apply the native conflict note to a local condition', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await bringUp(h);
