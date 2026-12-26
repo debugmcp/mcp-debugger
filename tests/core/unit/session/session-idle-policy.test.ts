@@ -464,13 +464,12 @@ describe('SessionManager idle policy (issue #1025, step 2)', () => {
       expect(sessionManager.idleExpiryOf(childId, undefined)?.outcome).toBe('ended');
     });
 
-    it('a child released by an earlier detach is still recorded as released: its process runs on', async () => {
+    it('a child released by an earlier detach keeps its own release acknowledgement', async () => {
       const rootId = await startRoot();
       const childId = await adoptChild(rootId);
-      // What the detach cascade leaves on a released child's retained row.
-      (sessionManager as unknown as { sessionStore: { update(id: string, patch: object): void } })
-        .sessionStore.update(childId, { programEndExplanation: { note: 'Released', data: { released: true } } });
-      dependencies.mockProxyManager.childViews.get(childId)!.simulateEvent('terminated');
+      sessionManager.getSession(rootId)!.run.attachMode = true;
+      sessionManager.getSession(rootId)!.run.programOwnership = 'borrowed';
+      await sessionManager.detachFromProcess(rootId);
       await vi.runAllTimersAsync();
       expect(sessionManager.getSession(childId)!.state).toBe(SessionState.STOPPED);
 

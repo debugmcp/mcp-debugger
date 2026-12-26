@@ -46,7 +46,13 @@ export class ScriptedDapAdapter {
     return this.child;
   }
 
-  private server = createServer(socket => (this.socket && this.child ? this.child : this).accept(socket));
+  readonly connections: ScriptedDapAdapter[] = [];
+  readonly replies: DebugProtocol.Response[] = [];
+  private server = createServer(socket => {
+    const peer = !this.socket || !this.child ? this : !this.child.socket ? this.child : new ScriptedDapAdapter();
+    this.connections.push(peer);
+    peer.accept(socket);
+  });
 
   get eof() { return once(this.socket, 'end').catch(() => this.order.push('reset')); }
   readonly order: string[] = [];
@@ -58,6 +64,7 @@ export class ScriptedDapAdapter {
     const decoder = new DapFrameDecoder();
     socket.on('data', chunk => {
       for (const message of decoder.push(Buffer.from(chunk))) {
+        if (message.type === 'response') this.replies.push(message as DebugProtocol.Response);
         if (message.type === 'request') this.receive(message as Request);
       }
     });
@@ -72,7 +79,7 @@ export class ScriptedDapAdapter {
   }
 
   async close() {
-    this.child?.socket?.destroy();
+    for (const peer of this.connections) peer.socket.destroy();
     this.socket?.destroy();
     await new Promise<void>(resolve => this.server.close(() => resolve()));
   }

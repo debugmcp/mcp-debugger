@@ -159,7 +159,7 @@ export interface OperationsContext {
     options?: { timeoutMs?: number; signal?: AbortSignal }
   ): Promise<void>;
   /** The detach cascade (issue #1081): release every descendant, deepest first; resolves with how many. */
-  releaseDescendants(session: ManagedSession): Promise<number>;
+  releaseDescendants(session: ManagedSession, answers?: Map<string, import('./endings/composer.js').EndingFields>): Promise<number>;
   /** The data layer's `getStackTraceDetailed`: frames plus the filtering metadata. */
   getStackTraceDetailed(
     sessionId: string,

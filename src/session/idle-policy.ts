@@ -73,18 +73,13 @@ export interface IdleExpiryRecord {
   readonly idleMs: number;
   readonly windowMs: number;
   /**
-   * What the close did to the program: a launched one is `ended`, an attached
-   * one `released`. `closed` when there was none to act on — the session never
-   * launched, or its program was already over when the policy came for it.
-   * `unconfirmed` when it was attached and nothing acknowledged the detach
-   * (issue #1148): the close did not see what became of the process.
+   * Per connection. Ended describes debugging, released requires an
+   * acknowledgement, and closed means no program was active at the sweep.
    */
   readonly outcome: 'ended' | 'released' | 'closed' | 'unconfirmed';
-  /**
-   * Why stopping the session's worker failed, when it did (issue #1325): an
-   * `unconfirmed` outcome then cannot say the connection to the adapter was
-   * closed.
-   */
+  /** Child-specific warning, already composed from that child's acts. */
+  readonly reason?: string;
+  /** Why stopping the worker or the child view failed, when it did. */
   readonly stopFailed?: string;
 }
 

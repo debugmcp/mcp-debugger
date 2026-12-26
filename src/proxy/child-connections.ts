@@ -17,6 +17,7 @@
  * parked forever by a silent parent. Every connection opened here is closed
  * here: the adapter lives while any client socket is open.
  */
+import { ConnectionEnd, disconnectResult, type ChildCloseResult } from './connection-end.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import { dapSourcePath } from '../utils/dap-source.js';
@@ -103,6 +104,9 @@ interface HeldReport {
 }
 
 interface ChildConnection {
+  end: ConnectionEnd<ChildCloseResult>;
+  releasingReport?: boolean;
+  disconnectFailed?: boolean;
   stopSeq: number;
   sessionId: string;
   client: IDapClient;
@@ -171,17 +175,20 @@ export class ChildConnections extends EventEmitter {
 
   /** Whether `sessionId` names an adopted child connection of this worker. */
   has(sessionId: string): boolean {
-    return this.clients.has(sessionId);
+    return !!this.clientOf(sessionId);
   }
 
   /** The adopted child's client, for routing its requests. */
   clientOf(sessionId: string): IDapClient | undefined {
-    return this.clients.get(sessionId)?.client;
+    const connection = this.clients.get(sessionId);
+    return connection?.end.pending ? undefined : connection?.client;
   }
 
   /** How many adopted or releasing child connections are open. */
   liveCount(): number {
-    return this.clients.size + this.releases.size;
+    let count = this.releases.size;
+    for (const connection of this.clients.values()) if (!connection.releasingReport) count++;
+    return count;
   }
 
   /**
@@ -293,7 +300,7 @@ export class ChildConnections extends EventEmitter {
         cancelAdoption = (reason) => reject(new Error(reason));
       });
       const wait = <T>(operation: Promise<T>): Promise<T> => Promise.race([operation, cancelled]);
-      connection = { stopSeq: 0, sessionId: childSessionId, client, terminatedSeen: false, closed: false, cancelAdoption };
+      connection = { end: new ConnectionEnd(), stopSeq: 0, sessionId: childSessionId, client, terminatedSeen: false, closed: false, cancelAdoption };
       // Own the socket before connect yields: close/closeAll must also reach
       // pending handshakes, and a root ending must wait for them.
       this.clients.set(childSessionId, connection);
@@ -366,50 +373,28 @@ export class ChildConnections extends EventEmitter {
       clearTimeout(initializedTimer);
       const message = error instanceof Error ? error.message : String(error);
       logger.warn(`[ChildConnections] Adoption of child ${held.report.targetId} as session ${childSessionId} failed: ${message}`);
-      // close() marks the connection before it cancels the handshake and
-      // sends its own disconnect; that path is left as it was.
       const ending = client?.ending?.wire().ending;
       if (ending) onFailure?.(ending);
-      const cancelledByClose = connection?.closed === true;
-      if (connection) {
-        connection.closed = true;
-        connection.cancelAdoption = undefined;
-        this.closeServices(connection);
-        if (this.clients.get(childSessionId) === connection) {
-          this.clients.delete(childSessionId);
+      const closing = connection?.end.pending;
+      if (connection) connection.cancelAdoption = undefined;
+
+      // Once configurationDone went out js-debug can have bound this
+      // target. Choose the owner synchronously and publish the report
+      // outcome before the adoption rejection reaches the server.
+      if (connection && configurationDoneSent && this.lever() === 'throwaway-attach') {
+        if (closing) {
+          this.recordReleaseOutcome(args.reportId, closing.then(() => 'closed' as const));
+        } else {
+          void this.letGoOnItsConnection(connection, held, message, args.reportId);
         }
-      }
-      if (client && configurationDoneSent && !cancelledByClose && this.lever() === 'throwaway-attach') {
-        // The adapter binds the target to this connection once it has
-        // read configurationDone, and a second attach to a target that is
-        // no longer pending is never answered (issue #1219: the fork ran
-        // to its first breakpoint and stayed there, under a closed socket).
-        // So the first lever is the one an adopted child gets: a disconnect
-        // on its own connection. It lets a child the adapter has started
-        // run on. It is best effort: a target the adapter had not started
-        // yet is not resumed by it, and when nothing acknowledges it the
-        // throwaway attach follows, for a target that is still pending.
-        void this.letGoOnItsConnection(deps, client, held, message, args.reportId);
       } else {
-        // The report is no longer held, so the server's release command that
-        // follows joins this outcome via `releaseOutcomes`: let the child go
-        // here, by the policy's lever (including when close() cancelled the
-        // handshake before the target was bound).
-        const giveUpOutcome = this.giveUp(held, `adoption failed: ${message}`);
-        this.recordReleaseOutcome(
-          args.reportId,
-          cancelledByClose ? giveUpOutcome.then((): ChildReleaseOutcome => 'closed') : giveUpOutcome
-        );
-        if (!cancelledByClose) {
-          // When close() cancelled the handshake it is still awaiting its own
-          // disconnect on connection.client: shutting the client down or
-          // announcing empty here would abort that disconnect mid-flight.
-          this.emitEmptyIfSo();
-          try {
-            client?.shutdown(`child adoption failed: ${message}`);
-          } catch {
-            // best effort
-          }
+        // The reverse reply belongs to held.client even during close.
+        // A throwaway release is evidence about the report only.
+        const release = this.giveUp(held, `adoption failed: ${message}`);
+        this.recordReleaseOutcome(args.reportId, closing ? release.then(() => 'closed' as const) : release);
+        if (connection && !closing) {
+          const failed = connection;
+          await failed.end.run(() => this.endConnection(failed));
         }
       }
       throw error;
@@ -421,16 +406,16 @@ export class ChildConnections extends EventEmitter {
     }
   }
 
-  /**
-   * Close an adopted child's connection: `terminateDebuggee` true ends the
-   * child (an explicit close, debugpy's measured semantics), false lets it
-   * run on (the worker going down). Returns false for an unknown session.
-   */
-  async close(sessionId: string, options: { terminateDebuggee: boolean }): Promise<boolean> {
+  close(sessionId: string, options: { terminateDebuggee: boolean; reap?: boolean }): Promise<ChildCloseResult> {
     const connection = this.clients.get(sessionId);
-    if (!connection) {
-      return false;
-    }
+    if (!connection) return Promise.resolve({ closed: false });
+    if (connection.end.pending) return connection.end.pending;
+    if (options.reap && !connection.terminatedSeen) return Promise.resolve({ closed: false });
+    return connection.end.run(() => this.endConnection(connection, options.reap ? undefined : options.terminateDebuggee));
+  }
+
+  private async endConnection(connection: ChildConnection, terminate?: boolean): Promise<ChildCloseResult> {
+    const { sessionId, client } = connection;
     // A grandchild can be reported just as this child is closed. Release it
     // while its reporting socket still exists; its safety timer cannot
     // answer the reverse request after that socket has been destroyed.
@@ -443,30 +428,29 @@ export class ChildConnections extends EventEmitter {
       this.options.logger.warn(`[ChildConnections] Child session ${sessionId}: abandoning outstanding CDP settle on explicit close`);
     }
     connection.closed = true;
-    this.clients.delete(sessionId);
     connection.cancelAdoption?.('child session closed during adoption');
-    // Before the disconnect below, while the child's CDP socket is still
-    // up: letting go of the services is what takes the proxy's things out
-    // of a child that runs on (issue #1212; measured, the clear it sends
-    // lands). Not awaited: this connection no longer counts as live, and
-    // an await here would let the worker's shutdown overtake the
-    // disconnect.
     this.closeServices(connection);
-    const deps = this.options.adoption;
-    try {
-      await deps?.connectionManager.disconnect(connection.client, options.terminateDebuggee);
-    } catch (error) {
-      this.options.logger.warn(
-        `[ChildConnections] Disconnecting child session ${sessionId} failed (best effort): ${error instanceof Error ? error.message : String(error)}`
-      );
+    let disconnect: ChildCloseResult['disconnect'];
+    if (terminate !== undefined) {
+      try {
+        const result = await this.options.adoption?.connectionManager.disconnect(client, terminate);
+        const failure = result?.answered ? undefined : result?.failure ?? result?.error;
+        disconnect = disconnectResult(client, terminate, true, result?.response, failure, true).disconnect;
+      } catch (error) {
+        connection.disconnectFailed = true;
+        this.options.logger.warn(`[ChildConnections] Disconnecting child session ${sessionId} failed: ${String(error)}`);
+        if (connection.releasingReport) this.options.logger.error(`[ChildConnections] Failed to release child: ${String(error)}`);
+        disconnect = disconnectResult(client, terminate, true, undefined, error, true).disconnect;
+      }
     }
     try {
-      connection.client.shutdown('child session closed');
+      client.shutdown('child session closed');
     } catch {
       // best effort
     }
+    if (this.clients.get(sessionId) === connection) this.clients.delete(sessionId);
     this.emitEmptyIfSo();
-    return true;
+    return { closed: true, disconnect, ...client.ending?.wire() };
   }
 
   /** Close every adopted connection without ending the children (the worker is going down). */
@@ -645,25 +629,20 @@ export class ChildConnections extends EventEmitter {
    * releases, so the worker does not stop the adapter underneath it.
    */
   private letGoOnItsConnection(
-    deps: ChildAdoptionDeps,
-    client: IDapClient,
+    connection: ChildConnection,
     held: HeldReport,
     reason: string,
     reportId?: string
   ): Promise<ChildReleaseOutcome> {
     const { logger } = this.options;
     const child = `${held.report.targetId} (${held.report.name})`;
-    const outcomePromise = deps.connectionManager
-      .disconnect(client, false)
-      .then(async (outcome): Promise<ChildReleaseOutcome> => {
-        try {
-          client.shutdown(`child adoption failed: ${reason}`);
-        } catch {
-          // best effort
-        }
-        if (outcome?.answered === false) {
+    connection.releasingReport = true;
+    const outcomePromise = connection.end.run(() => this.endConnection(connection, false))
+      .then(async ({ disconnect: outcome }): Promise<ChildReleaseOutcome> => {
+        if (connection.disconnectFailed) return 'unconfirmed';
+        if (outcome?.outcome !== 'answered' && outcome?.by !== 'terminated') {
           logger.warn(
-            `[ChildConnections] Child ${child}: the adapter did not acknowledge the disconnect after a failed adoption (${outcome.error ?? 'no answer'}); trying the throwaway attach in case the target is still pending`
+            `[ChildConnections] Child ${child}: the adapter did not acknowledge the disconnect after a failed adoption (${outcome?.message ?? 'no answer'}); trying the throwaway attach in case the target is still pending`
           );
           const released = await this.releaseByThrowaway(held, `adoption failed: ${reason}`);
           return released ? 'confirmed' : 'unconfirmed';
@@ -867,7 +846,7 @@ export class ChildConnections extends EventEmitter {
   }
 
   private onConnectionClosed(connection: ChildConnection): void {
-    if (this.clients.get(connection.sessionId) !== connection) {
+    if (connection.end.pending || this.clients.get(connection.sessionId) !== connection) {
       // Closed by this worker already (close()/closeAll()), reported then.
       return;
     }

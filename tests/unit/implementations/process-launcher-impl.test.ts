@@ -175,6 +175,7 @@ describe('ProxyProcessLauncherImpl', () => {
 
     const result = proxyProcess.kill('SIGTERM');
     expect(result).toBe(false);
+    expect(proxyProcess).toHaveProperty('killError', 'Error: kill explosion');
   });
 
   // On win32 any cross-process signal is TerminateProcess on the single PID,

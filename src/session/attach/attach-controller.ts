@@ -13,7 +13,7 @@
  * is reported. A failure after the proxy exists tears it down
  * session-preservingly and reports the proxy-log pointers alongside the error.
  */
-import { inactiveDetach, failedDetach, endingFor, joinedDetach } from '../endings/composer.js';
+import { withChildWarnings, type EndingFields, inactiveDetach, failedDetach, endingFor, joinedDetach } from '../endings/composer.js';
 import { EndingEvidence } from '../endings/evidence.js';
 import type { ManagedSession } from '../session-store.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
@@ -814,6 +814,7 @@ export class AttachController {
     // each runs on undebugged, then detaches the parent.
     let childrenClosed = 0;
     let childrenReleased = 0;
+    const answers = new Map<string, EndingFields>();
     let observed: Pick<EndingRecord, 'release' | 'closed'> = {};
     const finishClose = this.ctx.beginSubtreeClose(sessionId);
 
@@ -827,7 +828,7 @@ export class AttachController {
       } else {
         const proxyManager = session.proxyManager;
         record?.requestStop('release');
-        childrenReleased = await this.ctx.releaseDescendants(session);
+        childrenReleased = await this.ctx.releaseDescendants(session, answers);
 
         // Disconnect without terminating - send DAP disconnect request. In
         // attach mode the worker resumes a stopped target ahead of it where
@@ -864,12 +865,12 @@ export class AttachController {
       }
 
       const release = observed.release;
-      const fate = observed.closed?.endingAnswer ?? endingFor(record, {
+      const fate = observed.closed?.endingAnswer ?? withChildWarnings(endingFor(record, {
         tool: 'detach', terminate: terminateProcess, borrowed: session.run.attachMode,
         resumeFailure,
         fallback: { released: release?.fate === 'released', processEnded: release?.fate === 'program-ended',
           unconfirmed: release?.fate === 'unconfirmed' ? release.reason : undefined }
-      });
+      }), answers);
       const success = !terminateProcess || !!observed.closed?.closed && observed.closed.stopFailed === undefined;
       return answered({
         success,

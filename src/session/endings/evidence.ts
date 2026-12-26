@@ -36,6 +36,7 @@ export type Act = (
   | { kind: 'resume'; threadId?: number; motion?: string; motionAnswered?: boolean; outcome: 'answered' | 'refused' | 'expired' | 'no-answer' }
   | { kind: 'terminate';
       outcome: 'answered' | 'refused' | 'not-sent' | 'synthetic' | 'socket' | 'tracker' | 'unknown' }
+  | { kind: 'tree-shutdown'; outcome: 'requested' }
   | { kind: 'kill'; outcome: 'accepted' | 'rejected' | 'threw' }
 ) & { message?: string };
 
@@ -119,6 +120,7 @@ export function phaseOf({ first, context }: Pick<Evidence, 'first' | 'context'>)
 // Only a physical detach can be acknowledged by terminated. A real
 // response takes precedence, including one that refused the request.
 export function detachChannel(act: DisconnectAct) {
+  if (act.connection === 'child' && (!act.written || (act.outcome === 'answered' && act.by !== 'response'))) return;
   if (act.kind !== 'detach' || act.synthetic || act.written === false || act.beforeWrite) return;
   if (act.outcome === 'answered') return 'response';
   if (act.written && act.outcome === 'no-answer' && act.by === 'terminated') return 'terminated';

@@ -2080,7 +2080,7 @@ describe('ProxyManager.start', () => {
     });
 
     const results = await Promise.all([stopOne, stopTwo]);
-    expect(results).toEqual([undefined, undefined]);
+    expect(results).toEqual([{ exitObserved: true }, { exitObserved: true }]);
     expect(fakeProcess.kill).not.toHaveBeenCalled();
   });
 
@@ -2100,7 +2100,7 @@ describe('ProxyManager.start', () => {
     const start = proxyManager.start(baseConfig);
     const stop = proxyManager.stop();
     await expect(start).rejects.toThrow('The session was closed while starting.');
-    await expect(stop).resolves.toBeUndefined();
+    await expect(stop).resolves.toEqual({ exitObserved: false });
     expect(fakeProcess.sendCommand).not.toHaveBeenCalled();
   });
 
@@ -2111,7 +2111,7 @@ describe('ProxyManager.start', () => {
       fakeProcess.emit('exit', 0, null);
     });
 
-    await expect(proxyManager.stop()).resolves.toBeUndefined();
+    await expect(proxyManager.stop()).resolves.toEqual({ exitObserved: true });
   });
 
   // Leaked timers and listeners from settled operations were the enablers of

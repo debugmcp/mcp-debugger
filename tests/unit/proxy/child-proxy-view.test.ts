@@ -166,8 +166,8 @@ describe('ChildProxyView connection lifecycle and event contract', () => {
   it.each([new Error('socket closed'), 'socket closed'])('detaches even when close fails: %s', async (failure) => {
     await view.adopt({ reportId: 'report' });
     send.mockRejectedValueOnce(failure);
-    await view.stop();
-    await view.stop();
+    await expect(view.stop()).rejects.toBe(failure);
+    await expect(view.stop()).rejects.toBe(failure);
     expect(view.isRunning()).toBe(false);
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('socket closed'));
     expect(root.detachChildView).toHaveBeenCalledTimes(1);

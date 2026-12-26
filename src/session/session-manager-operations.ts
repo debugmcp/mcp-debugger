@@ -194,7 +194,7 @@ export abstract class SessionManagerOperations extends SessionManagerData {
       stopProxyPreservingSession: (session) => this.stopProxyPreservingSession(session),
       closeSession: (sessionId) => this.closeSession(sessionId),
       closeSessionReporting: (sessionId, options) => this.closeSessionReporting(sessionId, options),
-      releaseDescendants: (session) => this.releaseDescendants(session),
+      releaseDescendants: (session, answers) => this.releaseDescendants(session, answers),
       beginSubtreeClose: (sessionId) => this.beginSubtreeClose(sessionId),
       settleInFlightChildReleases: (sessionId, options) => this.settleInFlightChildReleases(sessionId, options),
       getStackTraceDetailed: (sessionId, threadId, includeInternals, opts) =>

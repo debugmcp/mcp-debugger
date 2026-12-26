@@ -740,12 +740,13 @@ describe('SessionManager child sessions (issue #1081)', () => {
       return { rootId, childId, grandchildId, childView, grandchildView };
     }
 
-    it("closing a child ends its process (debugpy's close) and says so", async () => {
+    it("closing a child requests termination without claiming an exit", async () => {
       const { rootId, childId, childView } = await tree();
 
       const outcome = await sessionManager.closeSessionReporting(childId);
 
-      expect(outcome).toEqual({ closed: true, closedSessionIds: expect.any(Array), childrenClosed: 1, processEnded: true });
+      expect(outcome).toMatchObject({ closed: true, closedSessionIds: expect.any(Array), childrenClosed: 1 });
+      expect(outcome.processEnded).toBeUndefined();
       expect(outcome.closedSessionIds).toHaveLength(2);
       expect(outcome.closedSessionIds[1]).toBe(childId);
       expect(outcome.released).toBeUndefined();
@@ -770,7 +771,9 @@ describe('SessionManager child sessions (issue #1081)', () => {
       const outcome = await sessionManager.closeSessionReporting(childId);
 
       expect(stop).toHaveBeenCalledTimes(1);
-      expect(outcome).toEqual({
+      expect(outcome.processEnded).toBeUndefined();
+      expect(outcome.released).toBeUndefined();
+      expect(outcome).toMatchObject({
         closed: true,
         closedSessionIds: [grandchildId, childId],
         // The grandchild's own stop succeeded: a releasing adapter released it.
@@ -844,7 +847,8 @@ describe('SessionManager child sessions (issue #1081)', () => {
 
       const outcome = await sessionManager.closeSessionReporting(childId);
 
-      expect(outcome).toEqual({ closed: true, closedSessionIds: [grandchildId, childId], childrenClosed: 1 });
+      expect(outcome).toMatchObject({ closed: true, closedSessionIds: [grandchildId, childId], childrenClosed: 1 });
+      expect(outcome.processEnded).toBeUndefined();
     });
   });
 
@@ -867,8 +871,13 @@ describe('SessionManager child sessions (issue #1081)', () => {
     it('releases every descendant deepest first before the root detaches, keeps their rows as stopped, and counts them', async () => {
       const { rootId, childId, grandchildId, childView, grandchildView } = await attachTree();
       const order: string[] = [];
-      vi.spyOn(childView, 'stop').mockImplementation(async (options) => { order.push(`child:${options?.terminateDebuggee}`); });
-      vi.spyOn(grandchildView, 'stop').mockImplementation(async (options) => { order.push(`grandchild:${options?.terminateDebuggee}`); });
+      for (const [name, view] of [['child', childView], ['grandchild', grandchildView]] as const) {
+        const stop = view.stop.bind(view);
+        vi.spyOn(view, 'stop').mockImplementation(async options => {
+          order.push(`${name}:${options?.terminateDebuggee}`);
+          await stop(options);
+        });
+      }
       const rootSend = dependencies.mockProxyManager.sendDapRequest.bind(dependencies.mockProxyManager);
       vi.spyOn(dependencies.mockProxyManager, 'sendDapRequest').mockImplementation(async (command, args, options) => {
         if (command === 'disconnect') order.push('root:disconnect');
@@ -887,12 +896,11 @@ describe('SessionManager child sessions (issue #1081)', () => {
         expect(row).toBeDefined();
         expect(row.state).toBe(SessionState.STOPPED);
         expect(row.proxyManager).toBeUndefined();
-        expect(row.programEndExplanation).toEqual({
-          note: 'The server requested release with the parent session.',
-          data: { released: true }
-        });
+        expect(row.programEndExplanation?.data?.released).toBeUndefined();
+        expect(row.ending?.acts).toContainEqual(expect.objectContaining({ kind: 'detach', outcome: 'answered' }));
       }
-      expect(sessionManager.getAllSessions().find((s) => s.id === childId)?.programEnd?.data).toEqual({ released: true });
+      expect(sessionManager.getAllSessions().find((s) => s.id === childId)?.programEnd?.data)
+        .toEqual({ released: true, message: endingMessages.detachReleased('response') });
       expect(sessionManager.getSession(rootId)!.state).toBe(SessionState.STOPPED);
     });
 
@@ -927,7 +935,11 @@ describe('SessionManager child sessions (issue #1081)', () => {
     it('releases reports arriving during child release or the root disconnect without adopting new rows', async () => {
       const { rootId, grandchildView } = await attachTree();
       let finishChildStop!: () => void;
-      vi.spyOn(grandchildView, 'stop').mockImplementation(() => new Promise<void>((resolve) => { finishChildStop = resolve; }));
+      const stop = grandchildView.stop.bind(grandchildView);
+      vi.spyOn(grandchildView, 'stop').mockImplementation(async options => {
+        await new Promise<void>(resolve => { finishChildStop = resolve; });
+        await stop(options);
+      });
       let finishRootDisconnect!: () => void;
       const rootSend = dependencies.mockProxyManager.sendDapRequest.bind(dependencies.mockProxyManager);
       vi.spyOn(dependencies.mockProxyManager, 'sendDapRequest').mockImplementation(async (command, args, options) => {
@@ -974,7 +986,7 @@ describe('SessionManager child sessions (issue #1081)', () => {
 
       const outcome = await sessionManager.closeSessionReporting(childId);
 
-      expect(outcome).toEqual({ closed: true, closedSessionIds: [grandchildId, childId], releasedSessionIds: [grandchildId, childId], childrenClosed: 1, released: true });
+      expect(outcome).toMatchObject({ closed: true, closedSessionIds: [grandchildId, childId], releasedSessionIds: [grandchildId, childId], childrenClosed: 1, released: true });
       expect(outcome.processEnded).toBeUndefined();
     });
   });
@@ -1016,7 +1028,7 @@ describe('SessionManager child sessions (issue #1081)', () => {
 
       const outcome = await sessionManager.closeDebugSession(childId);
 
-      expect(outcome).toEqual({
+      expect(outcome).toMatchObject({
         closed: true,
         closedSessionIds: [grandchildId, childId],
         releasedSessionIds: [grandchildId, childId],
@@ -1072,12 +1084,13 @@ describe('SessionManager child sessions (issue #1081)', () => {
       expect(views[0].stopOptions).toEqual(expected);
     });
 
-    it('leaves a launched tree as it was: closing a child by name ends it and its descendants, and says processEnded', async () => {
+    it('requests termination for the named child and descendants of a launched tree', async () => {
       const { childId, grandchildId, childView, grandchildView } = await tree(undefined);
 
       const outcome = await sessionManager.closeDebugSession(childId);
 
-      expect(outcome).toEqual({ closed: true, closedSessionIds: [grandchildId, childId], childrenClosed: 1, processEnded: true });
+      expect(outcome).toMatchObject({ closed: true, closedSessionIds: [grandchildId, childId], childrenClosed: 1 });
+      expect(outcome.processEnded).toBeUndefined();
       expect(grandchildView.stopOptions).toEqual([undefined]);
       expect(childView.stopOptions).toEqual([undefined]);
     });
@@ -1556,7 +1569,7 @@ describe('SessionManager child sessions (issue #1081)', () => {
 
       const outcome = await sessionManager.closeSessionReporting(childId);
 
-      expect(outcome).toEqual({ closed: true, closedSessionIds: [grandchildId, childId], releasedSessionIds: [grandchildId, childId], childrenClosed: 1, released: true });
+      expect(outcome).toMatchObject({ closed: true, closedSessionIds: [grandchildId, childId], releasedSessionIds: [grandchildId, childId], childrenClosed: 1, released: true });
       expect(outcome.processEnded).toBeUndefined();
       expect(childView.stopOptions[0]).toEqual({ terminateDebuggee: false });
       expect(grandchildView.stopOptions[0]).toEqual({ terminateDebuggee: false });
