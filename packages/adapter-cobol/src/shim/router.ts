@@ -565,10 +565,15 @@ export class Router {
             const { record } = slot;
             const bound = `${path.basename(record.path)}:${record.line}`;
             const note = record.note ? `; ${record.note}` : '';
+            // Preserve the engine's zero count for the policy, including whether
+            // CodeLLDB had located the paragraph before address resolution.
+            const zero = record.locationFound !== undefined;
+            const message = record.verified ? `${record.description} -> ${bound}${note}` : `${record.description} -> ${bound}: ${record.message ?? 'not bound by the engine'}${note}`;
             return {
               id: record.id,
               verified: record.verified ?? false,
-              message: record.verified ? `${record.description} -> ${bound}${note}` : `${record.description} -> ${bound}: ${record.message ?? 'not bound by the engine'}${note}`,
+              ...(zero ? { locationFound: record.locationFound } : {}),
+              message: zero ? record.message + note : message,
               line: record.line,
               source: { name: path.basename(record.path), path: record.path }
             };
@@ -614,7 +619,7 @@ export class Router {
   // Normalize before the table appends condition notes or replaces the
   // engine message with a paragraph description (#1514).
   private recordLineAnswers(key: string, answers: DebugProtocol.Breakpoint[]): DebugProtocol.Breakpoint[] {
-    return this.state.breakpoints.recordResponse(key, answers.map(bp => normalizeLldbBreakpoint(bp, this.state.mode === 'attach')));
+    return this.state.breakpoints.recordResponse(key, answers.map(normalizeLldbBreakpoint));
   }
 
   /** Re-send one file's union after the shim's own lines there changed. */

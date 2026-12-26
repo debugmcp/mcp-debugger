@@ -2725,7 +2725,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       if (!body?.breakpoint) {
         return;
       }
-      const eventBp = normalizeBreakpointAnswer(body.breakpoint, session, () => this.sessionStore.selectPolicy(session.language));
+      const eventBp = normalizeBreakpointAnswer(body.breakpoint, () => this.sessionStore.selectPolicy(session.language));
       const mirrorsToChild = mirrorsBreakpointsToChild(() => this.clientBehaviorOf(session));
       // Function breakpoints (issue #271 phase 3) match by adapterId ONLY —
       // DAP breakpoint events carry no function name, and letting them join
@@ -3092,7 +3092,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     const handleFunctionBreakpointsSynced = (results: FunctionBreakpointSyncResult[]) => {
       const consumed = new Set<string>();
       for (const answer of results) {
-        const result = normalizeBreakpointAnswer(answer, session, () => this.sessionStore.selectPolicy(session.language));
+        const result = normalizeBreakpointAnswer(answer, () => this.sessionStore.selectPolicy(session.language));
         const target = Array.from(session.functionBreakpoints.values()).find(
           (bp) => bp.functionName === result.name && !consumed.has(bp.id)
         );
@@ -3154,7 +3154,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       // that process, stamped in full below (issue #1211).
       const mirrorsToChild = mirrorsBreakpointsToChild(() => this.clientBehaviorOf(session));
       for (const answer of results) {
-        const result = normalizeBreakpointAnswer(answer, session, () => this.sessionStore.selectPolicy(session.language));
+        const result = normalizeBreakpointAnswer(answer, () => this.sessionStore.selectPolicy(session.language));
         if (typeof result.id !== 'string') {
           continue; // legacy payload without an echo key
         }

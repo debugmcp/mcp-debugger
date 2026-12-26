@@ -103,8 +103,18 @@ describe('Unbound breakpoint answers (#357, #1320, #1514)', () => {
             method: 'tools/call', params: { name: 'set_breakpoint', arguments: { sessionId, ...target } }
           }));
           expect(res.verified).toBe(false);
-          expect(res.message).toContain('no location in the loaded program yet');
-          expect(String(res.warning).includes('may be unable to read the process')).toBe(attach);
+          const list = parseToolJson(await callTool({
+            method: 'tools/call', params: { name: 'list_breakpoints', arguments: { sessionId } }
+          }));
+          const line = 'file' in target;
+          expect(line ? list.breakpoints : list.functionBreakpoints).toEqual([
+            expect.objectContaining({ adapterId: 7, verified: false })
+          ]);
+          expect(res.message).toBe('Resolved locations: 0');
+          expect(res.warning).toContain(line ? 'found this line' : 'found this function');
+          expect(res.warning).toContain('no address in the running process yet');
+          expect(res.warning).toContain('cannot stop there');
+          expect(String(res.warning).includes("cannot read the process's memory")).toBe(attach);
         }
       }
     }
@@ -119,7 +129,9 @@ describe('Unbound breakpoint answers (#357, #1320, #1514)', () => {
       method: 'tools/call', params: { name: 'set_breakpoint', arguments: { sessionId, file: '/work/app.cpp', line: 15 } }
     }));
     expect(res.verified).toBe(false);
-    expect(res.message).toBe('Resolved locations: 0. This breakpoint has no location in the loaded program yet.');
+    expect(res.message).toBe('Resolved locations: 0');
+    expect(res.warning).toContain('has not found a location');
+    expect(res.warning).not.toContain('memory');
   });
 
   it.each([

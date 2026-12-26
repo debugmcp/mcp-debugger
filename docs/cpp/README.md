@@ -125,7 +125,7 @@ A prebuilt executable runs as it is given; a lone source file is recompiled when
 ## Troubleshooting
 
 - **"CodeLLDB executable not found"** — run `pnpm --filter @debugmcp/codelldb-common run build:adapter`, or set `CODELLDB_PATH`.
-- **"Resolved locations: 0"** means CodeLLDB has no location for this breakpoint in the loaded program yet. It stays unverified until the debugger reports a binding or a hit. On attach, check whether the debugger can read the process.
+- **"Resolved locations: 0"** means the breakpoint has no address in the running process yet. CodeLLDB may have found the line or function in a module, but the breakpoint cannot stop there until CodeLLDB resolves the address. If CodeLLDB has not found a location yet, the module may still need to load. On attach, zero can also mean the debugger cannot read the process's memory.
 - **"No C/C++ compiler found"** — only matters for source-file launch; install a compiler or pass a prebuilt binary. `MCP_CPP_ALLOW_PREBUILT=true` is still accepted and has no effect.
 - **Variables show `<unavailable>`** — MSVC PDB binary (rebuild with MinGW/clang for DWARF) or optimized build (use `-O0`).
 - **Breakpoints not binding** — binary built without debug info or with DWARF-5 on Windows (MinGW gcc's default; rebuild with `-gdwarf-4`), or the source moved since compilation (use `sourceMap`).

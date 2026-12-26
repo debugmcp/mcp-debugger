@@ -698,14 +698,14 @@ describe('SessionManager - DAP Operations', () => {
     }
 
     it('follows CodeLLDB from zero locations to a resolved event (#1514)', async () => {
-      const { session, bp } = await createSessionWithUnverifiedBp(55);
+      const { session, bp } = await createSessionWithUnverifiedBp();
       overridePolicy(sessionManager, CppAdapterPolicy);
       const zero = { verified: true, message: 'Resolved locations: 0' };
       dependencies.mockProxyManager.simulateEvent('breakpoints-synced', [
         { id: bp.id, file: 'test.py', line: 10, adapterId: 55, ...zero }
       ]);
       const [stored] = sessionManager.listBreakpoints(session.id);
-      expect(stored).toMatchObject({ verified: false, adapterId: 55 });
+      expect(stored).toMatchObject({ verified: false, adapterId: 55, line: 10, message: zero.message });
       const changed = (message: string) => dependencies.mockProxyManager.simulateEvent('breakpoint', {
         reason: 'changed', breakpoint: { id: 55, line: 11, verified: true, message }
       });
@@ -6340,6 +6340,21 @@ describe('SessionManager - DAP Operations', () => {
       (sessionManager as unknown as { noteUnboundFunctionBreakpoints: (s: unknown) => void })
         .noteUnboundFunctionBreakpoints(managed);
       expect(managed.outputBuffer!.read(0, 20).entries.length).toBe(before);
+    });
+
+    it('keeps the CodeLLDB function id through a zero startup echo and resolves by id (#1514)', async () => {
+      const session = await createPausedSession(sessionManager, dependencies);
+      overridePolicy(sessionManager, CppAdapterPolicy);
+      const functions = sessionManager.getSession(session.id)!.functionBreakpoints;
+      functions.set('f', { id: 'f', functionName: 'tick', verified: false });
+      dependencies.mockProxyManager.simulateEvent('function-breakpoints-synced', [
+        { name: 'tick', id: 7, verified: true, message: 'Resolved locations: 0' }
+      ]);
+      expect(functions.get('f')).toMatchObject({ verified: false, adapterId: 7, message: 'Resolved locations: 0' });
+      dependencies.mockProxyManager.simulateEvent('breakpoint', {
+        reason: 'changed', breakpoint: { id: 7, verified: true, message: 'Resolved locations: 1' }
+      });
+      expect(functions.get('f')).toMatchObject({ verified: true, message: 'Resolved locations: 1' });
     });
 
     it('stamps adapter ids from the pre-launch function-breakpoints-synced event', async () => {

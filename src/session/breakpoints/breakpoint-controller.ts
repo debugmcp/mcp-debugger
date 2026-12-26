@@ -75,6 +75,8 @@ export interface BreakpointSyncFailure {
 /** Outcome of a DAP re-send: whether it reached the adapter, and why not. */
 export interface BreakpointSyncOutcome {
   synced: boolean;
+  /** Records the engine located but could not resolve to a process address. */
+  located?: Set<string>;
   warning?: string;
   failure?: BreakpointSyncFailure;
   /**
@@ -234,7 +236,7 @@ export class BreakpointController {
     const warning =
       sync.warning ??
       (!newBreakpoint.verified && newBreakpoint.message !== undefined
-        ? this.unboundBreakpointHint(session, 'unverified', newBreakpoint.message) || undefined
+        ? this.unboundBreakpointHint(session, 'unverified', newBreakpoint.message, sync.located?.has(bpId)) || undefined
         : undefined);
     // A refused re-send has marked the new record (messageOrigin 'refusal');
     // the handler reads that to say the adapter's words once.
@@ -331,6 +333,7 @@ export class BreakpointController {
             ...(options?.forceFreshEcho === true ? { __mcpForceFreshEcho: true } : {}),
           }
         );
+      const outcome: BreakpointSyncOutcome = { synced: true };
       // Read before the body: for a mirroring policy an unanswered mirror
       // means this is the parent session's body alone (issue #1146).
       const targetUnanswered = consumeChildMirrorUnanswered(response);
@@ -346,8 +349,9 @@ export class BreakpointController {
         const childSourced = consumeChildSourced(response);
         // Update ALL breakpoints from response (positional match)
         for (let i = 0; i < Math.min(responseBps.length, allBpsForFile.length); i++) {
-          const bpInfo = normalizeBreakpointAnswer(responseBps[i], session, () => policy);
+          const bpInfo = normalizeBreakpointAnswer(responseBps[i], () => this.ctx.selectStorePolicy(session.language));
           const record = allBpsForFile[i];
+          if (bpInfo.locationFound) (outcome.located ??= new Set()).add(record.id);
           // The parent's answer for a mirroring policy is not authoritative;
           // a child-sourced one, or any non-mirroring adapter's, is.
           const authoritative = !childAuthoritative || childSourced;
@@ -420,7 +424,7 @@ export class BreakpointController {
       }
       return targetUnanswered
         ? { synced: true, unanswered: true, warning: ErrorMessages.breakpointTargetUnanswered(fileLabel(file)) }
-        : { synced: true };
+        : outcome;
     } catch (error) {
       this.ctx.logger.error(
         `[SessionManager] Error sending setBreakpoints to proxy for session ${sessionId}:`,
@@ -680,13 +684,14 @@ export class BreakpointController {
 
   /**
    * Policy guidance for an unbound breakpoint (`unverified`) or a failed
-   * breakpoint sync (`syncFailed`) whose adapter message is about the target's
-   * filesystem (issues #357, #1320). Never throws.
+   * breakpoint sync (`syncFailed`). Never throws.
    */
   private unboundBreakpointHint(
     session: ManagedSession,
     outcome: UnboundBreakpointContext['outcome'],
-    message: string
+    message: string,
+    locationFound?: boolean,
+    functionBreakpoint?: boolean
   ): string {
     try {
       const policy = this.ctx.selectPolicy(session.language);
@@ -694,7 +699,7 @@ export class BreakpointController {
         return '';
       }
       const attachMode = runFactsOf(session, (sessionId) => this.ctx.getSession(sessionId)).attached;
-      return policy.describeUnboundBreakpoint({ outcome, message, attachMode }) ?? '';
+      return policy.describeUnboundBreakpoint({ outcome, message, attachMode, locationFound, functionBreakpoint }) ?? '';
     } catch {
       return '';
     }
@@ -791,7 +796,10 @@ export class BreakpointController {
     const sync = await this.syncFunctionBreakpoints(session);
     // A refused re-send has marked the new record (messageOrigin 'refusal');
     // the handler reads that to say the adapter's words once.
-    return { breakpoint: newBreakpoint, warning: sync.warning };
+    const warning = sync.warning ?? (!newBreakpoint.verified && newBreakpoint.message
+      ? this.unboundBreakpointHint(session, 'unverified', newBreakpoint.message, sync.located?.has(newBreakpoint.id), true) || undefined
+      : undefined);
+    return { breakpoint: newBreakpoint, warning };
   }
 
   /**
@@ -930,6 +938,7 @@ export class BreakpointController {
       this.ctx.logger.info(
         `[SessionManager] Active proxy for session ${sessionId}, sending ${allFnBps.length} function breakpoint(s).`
       );
+      const outcome: BreakpointSyncOutcome = { synced: true };
       const response =
         await session.proxyManager.sendDapRequest<DebugProtocol.SetFunctionBreakpointsResponse>(
           'setFunctionBreakpoints',
@@ -937,11 +946,11 @@ export class BreakpointController {
         );
       const responseBps = response?.body?.breakpoints;
       if (responseBps) {
-        const policy = this.wirePolicy(session);
         // Positional match, same DAP guarantee as setBreakpoints
         for (let i = 0; i < Math.min(responseBps.length, allFnBps.length); i++) {
-          const bpInfo = normalizeBreakpointAnswer(responseBps[i], session, () => policy);
+          const bpInfo = normalizeBreakpointAnswer(responseBps[i], () => this.ctx.selectStorePolicy(session.language));
           const record = allFnBps[i];
+          if (bpInfo.locationFound) (outcome.located ??= new Set()).add(record.id);
           // A stop already proved this breakpoint bound (issue #673): an
           // "unbound" answer keeps the id current and nothing else — the
           // same rule the line path applies. So does a `reason: 'pending'`
@@ -981,7 +990,7 @@ export class BreakpointController {
           }
         }
       }
-      return { synced: true };
+      return outcome;
     } catch (error) {
       this.ctx.logger.error(
         `[SessionManager] Error sending setFunctionBreakpoints to proxy for session ${sessionId}:`,

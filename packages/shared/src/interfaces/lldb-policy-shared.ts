@@ -18,6 +18,7 @@ import type {
   LogMessageVerdict,
   LogpointGateContext,
   StopReasonContext,
+  UnboundBreakpointContext,
   UnresolvedSourceContext
 } from './adapter-policy.js';
 import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
@@ -36,17 +37,23 @@ import { resolveCommand } from '../utils/tool-lookup.js';
  * Match the complete zero-count answer, leaving other diagnostics untouched.
  * Keep the id so a later breakpoint event can report a binding.
  */
-export function normalizeLldbBreakpoint<T extends { verified: boolean; message?: string }>(
-  answer: T,
-  attached: boolean
-): T {
-  if (answer.message !== 'Resolved locations: 0') return answer;
-  return {
-    ...answer,
-    verified: false,
-    message: 'Resolved locations: 0. This breakpoint has no location in the loaded program yet.' +
-      (attached ? ' The debugger may be unable to read the process.' : '')
-  };
+const ZERO_LOCATIONS = 'Resolved locations: 0';
+
+export function normalizeLldbBreakpoint<T extends { verified: boolean; message?: string; locationFound?: boolean }>(
+  answer: T
+): T & { locationFound?: boolean } {
+  if (answer.message !== ZERO_LOCATIONS) return answer;
+  // The COBOL shim may already have reconciled this answer before forwarding it.
+  return { ...answer, verified: false, locationFound: answer.locationFound ?? answer.verified };
+}
+
+export function describeLldbUnboundBreakpoint(info: UnboundBreakpointContext): string | undefined {
+  if (info.outcome !== 'unverified' || info.message !== ZERO_LOCATIONS) return undefined;
+  const target = info.functionBreakpoint ? 'function' : 'line';
+  const explanation = info.locationFound
+    ? `CodeLLDB found this ${target}, but it has no address in the running process yet. The breakpoint cannot stop there until CodeLLDB resolves the address.`
+    : 'CodeLLDB has not found a location for this breakpoint yet.';
+  return explanation + (info.attachMode ? " This can mean the debugger cannot read the process's memory." : '');
 }
 
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */

@@ -1,6 +1,6 @@
 {
   "policyMembers": {
-    "count": 98,
+    "count": 99,
     "items": [
       "annotateOutputEvent",
       "buildChildStartArgs",
@@ -77,6 +77,7 @@
       "logpoints",
       "matchesAdapter",
       "name",
+      "normalizeBreakpointAnswer",
       "normalizeExceptionTypeName",
       "normalizeFunctionBreakpointName",
       "normalizeStackFrames",
@@ -101,7 +102,12 @@
       "updateStateOnResponse",
       "validateExecutable"
     ],
-    "accepted": []
+    "accepted": [
+      {
+        "item": "normalizeBreakpointAnswer",
+        "reason": "One shared member for the three CodeLLDB policies, replacing a type check in the core."
+      }
+    ]
   },
   "oneAdapterMembers": {
     "count": 45,

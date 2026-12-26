@@ -19,8 +19,7 @@
  * replace-all for a `node_modules` location it cannot map to a UI location,
  * while the CDP breakpoint underneath keeps firing.
  */
-import { normalizeLldbBreakpoint, type AdapterPolicy } from '@debugmcp/shared';
-import type { Breakpoint, DapClientBehavior, FunctionBreakpoint } from '@debugmcp/shared';
+import type { AdapterPolicy, Breakpoint, DapClientBehavior, FunctionBreakpoint } from '@debugmcp/shared';
 import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
 import type { ManagedSession } from '../session-store.js';
@@ -28,15 +27,10 @@ import type { ManagedSession } from '../session-store.js';
 /** Apply the same connection-specific verdict to live answers, startup echoes and events. */
 export function normalizeBreakpointAnswer<T extends { verified: boolean; message?: string }>(
   answer: T,
-  session: ManagedSession,
   read: () => AdapterPolicy | undefined
-): T {
-  if (!answer.message) return answer;
+): T & { locationFound?: boolean } {
   try {
-    // Rust, C/C++ and the COBOL shim all declare the same DAP adapter type.
-    return read()?.getDapAdapterConfiguration().type === 'lldb'
-      ? normalizeLldbBreakpoint(answer, session.run?.attachMode === true)
-      : answer;
+    return read()?.normalizeBreakpointAnswer?.(answer) ?? answer;
   } catch {
     // A missing policy must not prevent the adapter's answer reaching the caller.
     return answer;

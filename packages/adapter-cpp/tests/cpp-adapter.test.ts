@@ -114,7 +114,10 @@ describe('CppDebugAdapter', () => {
       const result = await adapter.validateEnvironment();
 
       expect(result.valid).toBe(true);
-      expect(result.warnings.map((w) => w.code)).toContain('CPP_COMPILER_NOT_FOUND');
+      expect(result.warnings).toContainEqual(expect.objectContaining({
+        code: 'CPP_COMPILER_NOT_FOUND',
+        message: expect.stringMatching(/Prebuilt launches and PID attach work without a compiler.*source-file launch/)
+      }));
     });
   });
 
