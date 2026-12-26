@@ -8,6 +8,8 @@ describe('ErrorMessages', () => {
     const message = ErrorMessages.dapRequestTimeout('stackTrace', 10);
     expect(message).toContain('stackTrace');
     expect(message).toContain('10s');
+    expect(message).toContain('The operation may still take effect.');
+    expect(ErrorMessages.dapRequestNoAnswerWithin('next', 400, 250)).toContain('The operation may still take effect.');
   });
 
   it('names the way back for every kind of session, not restart_debugging for all of them (issue #1213)', () => {

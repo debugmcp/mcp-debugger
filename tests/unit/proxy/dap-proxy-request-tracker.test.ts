@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
-import { RequestTracker, CallbackRequestTracker } from '../../../src/proxy/dap-proxy-request-tracker.js';
+import { requestClockMs, RequestTracker, CallbackRequestTracker } from '../../../src/proxy/dap-proxy-request-tracker.js';
 
 describe('RequestTracker', () => {
   let tracker: RequestTracker;
@@ -18,6 +18,25 @@ describe('RequestTracker', () => {
   });
 
   describe('track', () => {
+    it('#1475 arms only the time left after IPC', () => {
+      const report = vi.fn();
+      tracker.track('sent', 'threads', 1000, requestClockMs() - 600, report);
+      vi.advanceTimersByTime(399);
+      expect(report).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(report).toHaveBeenCalledWith('sent', 'threads', 1000);
+    });
+
+    it('#1475 clear removes the timer without reporting or signalling timeout', () => {
+      const report = vi.fn();
+      const expiry = tracker.track('child', 'evaluate', 400, undefined, report);
+      tracker.clear();
+      vi.advanceTimersByTime(400);
+      expect(report).not.toHaveBeenCalled();
+      expect(expiry.expired()).toBe(false);
+      expect(expiry.signal.aborted).toBe(false);
+    });
+
     it('should track a new request', () => {
       tracker.track('req-1', 'continue');
 
@@ -26,12 +45,14 @@ describe('RequestTracker', () => {
     });
 
     it('should replace existing request with same ID', () => {
-      tracker.track('req-1', 'continue');
+      const first = tracker.track('req-1', 'continue', 400);
       const count1 = tracker.getPendingCount();
       
       tracker.track('req-1', 'evaluate'); // Same ID, different command
       const count2 = tracker.getPendingCount();
 
+      vi.advanceTimersByTime(400);
+      expect(first.expired()).toBe(false);
       expect(count1).toBe(1);
       expect(count2).toBe(1); // Still only one request
       expect(tracker.isPending('req-1')).toBe(true);

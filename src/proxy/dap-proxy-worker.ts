@@ -22,6 +22,7 @@ import {
   ProxyState,
   StatusMessage,
   DapResponseMessage,
+  RequestExpiry,
   DapEventMessage,
   ErrorMessage,
   BreakpointSyncResult,
@@ -121,6 +122,7 @@ const ADAPTER_STDIO_QUIET_MS = 100;
  * arrive in milliseconds; the cap only matters for a wedged adapter.
  */
 const PRE_DETACH_RESUME_TIMEOUT_MS = 2000;
+
 /**
  * How long the launch-mode terminate that precedes the disconnect (issue
  * #885) may wait for the adapter's response before the disconnect goes out
@@ -152,6 +154,9 @@ const TERMINATE_BEFORE_DISCONNECT_TIMEOUT_MS = 2000;
  * message and processes none behind it.
  */
 const ADAPTER_STDERR_SETTLE_MS = 200;
+
+// Local to this worker. Queue reordering preserves the original expiry.
+type WorkerCommand = DapCommandPayload & { expiry?: RequestExpiry };
 
 export class DapProxyWorker {
   private ending = new EndingLatch();
@@ -296,8 +301,8 @@ export class DapProxyWorker {
   // Policy-based state management
   private adapterPolicy: AdapterPolicy = DefaultAdapterPolicy;
   private adapterState: AdapterSpecificState;
-  private commandQueue: (DapCommandPayload | SilentDapCommandPayload)[] = [];
-  private preConnectQueue: DapCommandPayload[] = [];
+  private commandQueue: WorkerCommand[] = [];
+  private preConnectQueue: WorkerCommand[] = [];
 
   // DAP mirror (issue #217): per-session read-only IDE endpoint.
   private mirrorServer: IDapMirrorServer | null = null;
@@ -309,9 +314,11 @@ export class DapProxyWorker {
   private readonly order = new StopOrder();
   private readonly writes = new Map<string, { seq: number; child: boolean }>();
 
-  private writeObserver(payload: DapCommandPayload, child = false): (() => void) | undefined {
+  private writeObserver(payload: WorkerCommand, child = false): (() => void) | undefined {
     if (!movement(payload.dapCommand)) return undefined;
     return () => {
+      // A proxy stepper may have awaited preparation without using a socket.
+      if (payload.expiry?.expired()) throw payload.expiry.signal.reason;
       if (!this.writes.has(payload.requestId)) {
         const seq = child ? this.childConnections?.stopSequence(payload.sessionId) ?? 0 : this.stopSeq;
         this.writes.set(payload.requestId, { seq, child });
@@ -2158,7 +2165,12 @@ export class DapProxyWorker {
   }
 
   /** A child session's DAP request, answered on the child's envelope (issue #1081). */
-  private async forwardToChild(childClient: IDapClient, payload: DapCommandPayload): Promise<void> {
+  private async forwardToChild(childClient: IDapClient, payload: WorkerCommand): Promise<void> {
+    const expiry = payload.expiry = this.requestTracker.track(
+      payload.requestId, payload.dapCommand, payload.timeoutMs, payload.sentAtMs,
+      (id, command, ms) => this.handleRequestTimeout(id, command, ms, payload.sessionId)
+    );
+    if (expiry.expired()) return;
     try {
       // Function breakpoints of an adapter that has no request for them are
       // answered here: sent, they would never be answered (issue #1219).
@@ -2173,12 +2185,15 @@ export class DapProxyWorker {
       const stepped = this.childConnections?.stepRequest(payload.sessionId, payload.dapCommand, payload.dapArgs, onWrite);
       if (!stepped) {
         await this.childConnections?.beforeRequest(payload.sessionId, payload.dapCommand, payload.dapArgs);
+        if (expiry.expired()) return;
       }
       const response = stepped
         ? await stepped
-        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, ...(onWrite ? [onWrite] : []));
+        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, onWrite, expiry);
+      if (expiry.expired()) return;
       this.sendDapResponse(payload.requestId, true, response, undefined, payload.sessionId);
     } catch (error) {
+      if (expiry.expired()) return;
       const message = error instanceof Error ? error.message : String(error);
       this.logger?.warn(`[Worker] Child session ${payload.sessionId} request ${payload.dapCommand} failed: ${message}`);
       this.sendDapResponse(
@@ -2212,10 +2227,16 @@ export class DapProxyWorker {
     void this.shutdown();
   }
 
+  private trackRequest(payload: WorkerCommand): RequestExpiry {
+    return payload.expiry ??= this.requestTracker.track(
+      payload.requestId, payload.dapCommand, payload.timeoutMs, payload.sentAtMs
+    );
+  }
+
   /**
    * Handle DAP commands from the parent process
    */
-  private async handleDapCommand(payload: DapCommandPayload): Promise<void> {
+  private async handleDapCommand(payload: WorkerCommand): Promise<void> {
     // Mirror pseudo-commands (issue #217) are intercepted before the
     // connectivity bail and the policy queue decision: they must never be
     // queued to the adapter, and their errors should be mirror-specific.
@@ -2255,6 +2276,8 @@ export class DapProxyWorker {
       return;
     }
 
+    const expiry = this.trackRequest(payload);
+    if (expiry.expired()) return;
     // Check if we're connected
     if (!this.dapClient) {
       if (this.state === ProxyState.INITIALIZING) {
@@ -2349,9 +2372,7 @@ export class DapProxyWorker {
         return;
       }
 
-      // Track request (payload.timeoutMs overrides the tracker default when present)
       if (payload.dapCommand === 'restart') this.rearmEntryStopForRestart();
-      this.requestTracker.track(payload.requestId, payload.dapCommand, payload.timeoutMs);
 
       // Log setBreakpoints for debugging
       if (payload.dapCommand === 'setBreakpoints') {
@@ -2386,9 +2407,11 @@ export class DapProxyWorker {
       } finally {
         if (answersBreakpointIds) {
           this.setBreakpointsInFlight--;
+          if (expiry.expired()) this.releaseHeldBreakpointEvents();
         }
       }
 
+      if (expiry.expired()) return;
       if (answersBreakpointIds) {
         const sourcePath = (dapArgs as { source?: { path?: string } } | undefined)?.source?.path;
         let answered = (response as { body?: { breakpoints?: DebugProtocol.Breakpoint[] } }).body?.breakpoints;
@@ -2436,9 +2459,6 @@ export class DapProxyWorker {
         }
       }
 
-      // Complete tracking
-      this.requestTracker.complete(payload.requestId);
-
       // Send response; a detach's outcome goes first, so the session has it
       // when its request settles (issue #1148).
       this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId)?.seq, payload.originAllStopped);
@@ -2450,7 +2470,7 @@ export class DapProxyWorker {
         this.startInitialStopIfNeeded(payload.dapCommand, payload.dapArgs);
       }
     } catch (error) {
-      this.requestTracker.complete(payload.requestId);
+      if (expiry.expired()) return;
       const message = error instanceof Error ? error.message : String(error);
       this.logger!.error(`[Worker] DAP command ${payload.dapCommand} failed:`, { error: message });
       // An answer that never came names no id: whatever was waiting for it
@@ -2481,6 +2501,7 @@ export class DapProxyWorker {
     let remaining = ordered.length;
     for (const payload of ordered) {
       remaining--;
+      let expiry: RequestExpiry | undefined;
       try {
         const silent = ((payload as SilentDapCommandPayload).__silent === true);
         this.logger?.info(
@@ -2494,15 +2515,16 @@ export class DapProxyWorker {
           continue;
         }
 
+        expiry = this.trackRequest(payload);
+        if (expiry.expired()) continue;
         if (payload.dapCommand === 'restart') this.rearmEntryStopForRestart();
-        this.requestTracker.track(payload.requestId, payload.dapCommand, payload.timeoutMs);
         const response = await this.dispatchTrackedRequest(this.dapClient!, payload, payload.dapArgs);
+        if (expiry.expired()) continue;
         
         if (this.adapterPolicy.updateStateOnCommand) {
           this.adapterPolicy.updateStateOnCommand(payload.dapCommand, payload.dapArgs || {}, this.adapterState);
         }
         
-        this.requestTracker.complete(payload.requestId);
         this.noteResumeCommand(payload.dapCommand, payload.dapArgs, response, this.writes.get(payload.requestId)?.seq, payload.originAllStopped);
         this.sendDapResponse(payload.requestId, true, response);
 
@@ -2511,7 +2533,7 @@ export class DapProxyWorker {
           this.startInitialStopIfNeeded(payload.dapCommand, payload.dapArgs, true);
         }
       } catch (error) {
-        this.requestTracker.complete(payload.requestId);
+        if (expiry?.expired()) continue;
         const message = error instanceof Error ? error.message : String(error);
         this.logger!.error(`[Worker] Queued DAP command ${payload.dapCommand} failed:`, { error: message });
         this.sendDapResponse(payload.requestId, false, error instanceof DapResponseError ? error.response : undefined, message,
@@ -2621,7 +2643,7 @@ export class DapProxyWorker {
   /**
    * Handle request timeout
    */
-  private handleRequestTimeout(requestId: string, command: string, timeoutMs: number): void {
+  private handleRequestTimeout(requestId: string, command: string, timeoutMs: number, sessionId = this.currentSessionId): void {
     this.logger!.error(`[Worker] DAP request '${command}' (id: ${requestId}) timed out after ${timeoutMs}ms`);
     // Milliseconds under a second (issue #1037): the attach thread poll uses
     // sub-second timeouts, and a rounded "0s" reads as a misconfigured timeout.
@@ -2630,8 +2652,8 @@ export class DapProxyWorker {
       requestId,
       false,
       undefined,
-      `Request '${command}' timed out after ${duration}`,
-      this.currentSessionId, 'tracker'
+      ErrorMessages.dapRequestTimedOut(command, duration),
+      sessionId, 'tracker'
     );
   }
 
@@ -2701,9 +2723,6 @@ export class DapProxyWorker {
     this.state = ProxyState.SHUTTING_DOWN;
     this.logger?.info('[Worker] Initiating shutdown sequence...');
 
-    // Clear request tracking
-    this.requestTracker.clear();
-
     // A child still held unanswered would stay parked once this worker is
     // gone (issue #1081): release every held report first, so each runs.
     if (this.rootEnd) {
@@ -2721,6 +2740,8 @@ export class DapProxyWorker {
     if (this.dapClient) {
       this.dapClient.shutdown('worker shutdown');
     }
+    // The forwarded disconnect also relies on its tracker until the join finishes.
+    this.requestTracker.clear();
     this.dapClient = null;
 
     // Every child connection this worker opened is closed here, after the
@@ -3099,12 +3120,11 @@ export class DapProxyWorker {
     this.logger?.info(`[Worker] restart: the entry breakpoint ${this.entryBreakpointAdapterId} at ${this.entryBreakpoint.file}:${this.entryBreakpoint.line} will report the re-run's entry stop`);
   }
 
-  private sendTrackedRequest(client: IDapClient, payload: DapCommandPayload, args: unknown) {
+  private sendTrackedRequest(client: IDapClient, payload: WorkerCommand, args: unknown) {
     const onWrite = this.writeObserver(payload);
-    if (onWrite) return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, onWrite);
-    return payload.timeoutMs !== undefined
-      ? client.sendRequest(payload.dapCommand, args, payload.timeoutMs)
-      : client.sendRequest(payload.dapCommand, args);
+    const { expiry } = payload;
+    if (expiry?.expired()) throw expiry.signal.reason;
+    return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, onWrite, expiry);
   }
 
   private noteResumeCommand(command: string, args: unknown, response: unknown, writtenAfter?: number, originAllStopped?: boolean): void {
@@ -3117,7 +3137,7 @@ export class DapProxyWorker {
     const threadId = (args as { threadId?: number } | undefined)?.threadId;
     const reported = (response as DebugProtocol.ContinueResponse | undefined)?.body?.allThreadsContinued;
     const allThreadsContinued = movement(command) ? resumesAll(command, reported, originAllStopped) : reported ?? true;
-    // A late answer after the tracker timed out has lost its boundary.
+    // Never infer motion without a write boundary once a stop has been published.
     if (movement(command) && writtenAfter === undefined && this.replaySeq > 0) return;
     if (writtenAfter !== undefined) {
       this.order.resume(writtenAfter, threadId, allThreadsContinued);
@@ -3215,6 +3235,7 @@ export class DapProxyWorker {
     failureKind?: WorkerFailureKind,
     ending?: DecodeEvidence
   ): void {
+    this.requestTracker.complete(requestId);
     const write = this.writes.get(requestId);
     const writtenAfter = write?.seq;
     // A timeout cannot certify motion, but the mirror must not replay the
