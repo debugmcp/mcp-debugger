@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { JsDebugAdapterPolicy } from '../../../shared/src/interfaces/adapter-policy-js.js';
 import * as path from 'path';
 import type { ILogger } from '@debugmcp/shared';
 
@@ -786,6 +788,54 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
       expect(cfg.sourceMaps).toBe(false);
       expect(cfg.skipFiles).toEqual(['<node_internals>/**']);
       expect(cfg.continueOnAttach).toBe(true);
+    });
+
+    it.each(['same', 'different', 'unknown'] as const)('guards child following before DAP attach for %s owner (#1522)', async owner => {
+      const probe = vi.fn().mockResolvedValue(owner);
+      Object.assign(adapter, { probeChildOwner: probe });
+      const sendDapRequest = vi.fn().mockResolvedValue({});
+      const events = new EventEmitter();
+      const args = { request: 'attach', host: '127.0.0.1', port: 9229, autoAttachChildProcesses: true };
+      const attach = async () => {
+        const launchConfig = await adapter.transformAttachConfig(args as any);
+        const handshake = JsDebugAdapterPolicy.performHandshake!({
+          proxyManager: Object.assign(events, { isRunning: () => true, sendDapRequest }),
+          sessionId: 'parent', dapLaunchArgs: args, launchConfig, breakpoints: new Map(), scriptPath: 'app.js'
+        } as any);
+        await Promise.resolve();
+        events.emit('dap-event', 'initialized');
+        await handshake;
+      };
+      if (owner === 'different') {
+        await expect(attach()).rejects.toThrow(/autoAttachChildProcesses.*same user.*without.*attach.*does not follow children/i);
+        expect(sendDapRequest).not.toHaveBeenCalled();
+      } else {
+        await attach();
+        expect(sendDapRequest).toHaveBeenCalledWith('attach', expect.objectContaining({ autoAttachChildProcesses: true }));
+      }
+      expect(probe).toHaveBeenCalledWith(expect.objectContaining({ host: '127.0.0.1', port: 9229 }));
+    });
+
+    it('refuses before PID activation and skips ownership checks when off (#1522)', async () => {
+      const probeChildOwner = vi.fn().mockResolvedValue('different');
+      const activateInspector = vi.fn();
+      Object.assign(adapter, { probeChildOwner, activateInspector });
+      await adapter.transformAttachConfig({ request: 'attach', port: 9229 } as any);
+      expect(probeChildOwner).not.toHaveBeenCalled();
+      await expect(adapter.transformAttachConfig({
+        request: 'attach', processId: '123', autoAttachChildProcesses: true
+      } as any)).rejects.toThrow(/autoAttachChildProcesses/);
+      expect(probeChildOwner).toHaveBeenCalledWith(expect.objectContaining({ pid: 123 }));
+      expect(activateInspector).not.toHaveBeenCalled();
+    });
+
+    it('checks the port selected by the handshake when attachSimplePort is present (#1522)', async () => {
+      const probeChildOwner = vi.fn().mockResolvedValue('unknown');
+      Object.assign(adapter, { probeChildOwner });
+      await adapter.transformAttachConfig({
+        request: 'attach', port: 9229, attachSimplePort: '9230', autoAttachChildProcesses: true
+      } as any);
+      expect(probeChildOwner).toHaveBeenCalledWith(expect.objectContaining({ port: 9230 }));
     });
 
     it('defaults autoAttachChildProcesses to false on attach (issue #1286)', async () => {

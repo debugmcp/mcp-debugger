@@ -177,11 +177,22 @@ type WebSocketConstructor = new (url: string) => MinimalWebSocket;
  * a closing handshake: the global WebSocket has no way to destroy its
  * connection, so a peer that ignores the close keeps it open a while longer.
  */
-export function pidViaInspector(
+export async function pidViaInspector(
   webSocketDebuggerUrl: string,
   timeoutMs = DEFAULT_PID_QUERY_TIMEOUT_MS,
   abandoned?: AbortSignal
 ): Promise<number | undefined> {
+  const value = await inspectorValue(webSocketDebuggerUrl, 'process.pid', timeoutMs, abandoned);
+  return typeof value === 'number' ? value : undefined;
+}
+
+/** A single bounded, by-value inspector query shared with the child-owner check. */
+export function inspectorValue(
+  webSocketDebuggerUrl: string,
+  expression: string,
+  timeoutMs = DEFAULT_PID_QUERY_TIMEOUT_MS,
+  abandoned?: AbortSignal
+): Promise<unknown> {
   const WebSocketImpl = (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket;
   if (typeof WebSocketImpl !== 'function') return Promise.resolve(undefined);
   if (abandoned?.aborted) return Promise.resolve(undefined);
@@ -189,13 +200,13 @@ export function pidViaInspector(
     let socket: MinimalWebSocket | undefined;
     let settled = false;
     const onAbandoned = (): void => finish(undefined);
-    const finish = (pid?: number): void => {
+    const finish = (value?: unknown): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       abandoned?.removeEventListener('abort', onAbandoned);
       try { socket?.close(); } catch { /* already closed */ }
-      resolve(pid);
+      resolve(value);
     };
     const timer = setTimeout(() => finish(undefined), timeoutMs);
     abandoned?.addEventListener('abort', onAbandoned, { once: true });
@@ -206,14 +217,14 @@ export function pidViaInspector(
       return;
     }
     socket.onopen = () => {
-      socket!.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: 'process.pid', returnByValue: true } }));
+      socket!.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
     };
     socket.onmessage = (event) => {
       try {
         const message = JSON.parse(String(event.data)) as { id?: number; result?: { result?: { value?: unknown } } };
         if (message.id !== 1) return;
         const value = message.result?.result?.value;
-        finish(typeof value === 'number' ? value : undefined);
+        finish(value);
       } catch {
         finish(undefined);
       }

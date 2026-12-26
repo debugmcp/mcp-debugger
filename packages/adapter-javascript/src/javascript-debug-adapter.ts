@@ -52,6 +52,7 @@ import {
   type InspectorActivationResult,
   SignalledActivationError
 } from './utils/inspector-activation.js';
+import { probeChildOwner } from './utils/child-owner.js';
 import { inspectorFootprint, signalledFootprint } from './utils/inspector-footprint.js';
 
 /**
@@ -261,6 +262,7 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
    */
   protected activateInspector: (options: InspectorActivationOptions) => Promise<InspectorActivationResult> =
     activateInspector;
+  protected probeChildOwner = probeChildOwner;
 
   private currentThreadId: number | null = null;
   private connected = false;
@@ -992,12 +994,26 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
     void _request; void _attachMode; void _processName; void _identifierType;
 
     let attachHost = (host as string | undefined) || '127.0.0.1';
-    let attachPort =
-      typeof port === 'number' ? port
-        : typeof port === 'string' && /^\d+$/.test(port) ? Number(port)
+    const portNumber = (value: unknown) =>
+      typeof value === 'number' && Number.isFinite(value) ? value
+        : typeof value === 'string' && /^\d+$/.test(value) ? Number(value)
         : undefined;
+    let attachPort = portNumber(port);
+    // The policy gives attachSimplePort precedence over the activated or supplied port.
+    const simplePort = portNumber(rest.attachSimplePort);
 
     const byPid = processId !== undefined && processId !== null && processId !== '';
+    // Reject before even signalling a PID, and before js-debug can inject its preload.
+    if (rest.autoAttachChildProcesses === true && await this.probeChildOwner({
+      pid: byPid && simplePort === undefined ? Number(processId) : undefined,
+      host: attachHost, port: simplePort ?? attachPort, websocketAddress: rest.websocketAddress
+    }) === 'different') {
+      throw new AdapterError(
+        'adapterConfig.autoAttachChildProcesses requires the debugger to run as the same user as the target. ' +
+          'Without this option the debugger can attach but does not follow children.',
+        AdapterErrorCode.ENVIRONMENT_INVALID
+      );
+    }
     if (byPid) {
       let activated: InspectorActivationResult;
       try {
@@ -1058,7 +1074,6 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       host: attachHost,
       port: attachPort,
       // Do not inject the bootloader for future children unless explicitly enabled.
-      // An explicit caller boolean always wins.
       autoAttachChildProcesses,
       // Preserve attach's opt-in to the proxy's skipped-code stepper (#1130).
       // This default originated as the #513 pause workaround; upstream #2413
