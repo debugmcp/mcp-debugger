@@ -485,7 +485,11 @@ class ProxyProcessAdapter extends EventEmitter implements IProxyProcess {
     return this.initializationPromise;
   }
   
+  // Preserve the boolean API while allowing stop to distinguish a thrown signal.
+  killError?: string;
+
   kill(signal?: string): boolean {
+    this.killError = undefined;
     // Refuse only once the child has actually exited (or this adapter was
     // disposed, which itself follows the child's exit). Gating on .killed
     // blocked escalation: a delivered signal latches .killed while the
@@ -521,7 +525,8 @@ class ProxyProcessAdapter extends EventEmitter implements IProxyProcess {
 
     try {
       return this.childProcess.kill(signal);
-    } catch {
+    } catch (error) {
+      this.killError = String(error);
       return false;
     }
   }

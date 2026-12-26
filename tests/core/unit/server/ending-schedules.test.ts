@@ -892,7 +892,7 @@ it.each([false, true])('shared stop child=%s', async child => {
   dap.send(event('terminated'));
   const req = await held;
   const original = stop.mock.results[0].value;
-  const joined = (proxy as { stop(opts: object): Promise<void> }).stop({ terminateDebuggee: false });
+  const joined = (proxy as { stop(opts: object): Promise<unknown> }).stop({ terminateDebuggee: false });
   expect.soft(joined).toBe(original);
   if (child) expect.soft(req.arguments.terminateDebuggee).toBe(true);
   const recorder = child ? 0 : 1;

@@ -12,6 +12,7 @@ it('keeps the ending vocabulary in the composer', () => {
     /Detached and terminated process|The debug adapter confirmed the detach|No detach was sent/,
     /The program ended without reporting|The program exited with code|The program ran to completion \(exit code/,
     /refused the restart request|whether the process still runs was not observed|Closed debug session:/,
+    /separate DAP terminate request|requested shutdown of the adapter process tree|Termination not confirmed|Release not confirmed:|stopping the child connection failed/,
     /No termination request was sent|The server requested termination/
   ];
   const sites = readdirSync('src', { recursive: true, encoding: 'utf8' })
@@ -202,7 +203,8 @@ for (const tool of ['close', 'detach', 'restart'] as const) {
           case 'cleanup': record.recordAct({ ...term, beforeWrite: record.first?.kind }); break;
         }
       }
-      const reply = code !== undefined && /reply|terminate/.test(order) ? ' The debug adapter answered the request.' : '';
+      const reply = order.includes('terminate') ? ' The adapter answered the separate DAP terminate request.'
+        : code !== undefined && /reply/.test(order) ? ' The debug adapter answered the request.' : '';
       expect(composeEnding(classifyEnding(record), { tool })).toEqual({
         message: expected + reply + (kind === 'terminate' && !exitAlreadyObserved && code !== undefined
           ? ' Whether the program exited because of this request or on its own was not observed.' : ''), ...(code === undefined ? {} : { processEnded: true, exitCode: code })
@@ -338,7 +340,7 @@ it('states the missing program exit once when Delve resets the connection', () =
   record.recordAct({ ...term, outcome: 'no-answer', closedBy: 'adapter' });
   record.observe({ kind: 'worker-exit', code: 0 });
   expect(composeEnding(classifyEnding(record), { tool: 'close' })).toEqual({
-    message: "The server requested termination. No answer (the adapter closed the connection). The program's exit was not observed. The server helper process exited with 0.",
+    message: "The server requested termination. No answer (the adapter closed the connection). The program's exit was not observed.",
     detail: 'DAP client error: read ECONNRESET', connectionClosedBy: 'adapter'
   });
 });
@@ -361,4 +363,34 @@ it('distinguishes an exit without a code from no observed exit', () => {
     message: 'The server requested termination. The program ended without reporting an exit code. ' +
       'The debug adapter answered the request. Whether the program exited because of this request or on its own was not observed.'
   });
+});
+it('child projections require a real release and exclude prior ends', () => {
+  for (const outcome of ['answered', 'refused', 'no-answer', 'not-sent', 'synthetic'] as const) {
+    for (const prior of [true, false]) {
+      const record = new EndingEvidence();
+      if (prior) record.observe(t, { borrowed: true });
+      record.recordAct({ kind: 'detach', outcome, written: true, by: 'response', connection: 'child', beforeWrite: prior ? 'terminated' : undefined });
+      for (const tool of ['wait', 'list', 'summary', 'close', 'detach'] as const) {
+        const result = composeEnding(classifyEnding(record), { tool });
+        expect(result.released).toBe(!prior && outcome === 'answered' ? true : undefined);
+        expect(result.processEnded).toBeUndefined();
+      }
+    }
+  }
+});
+
+it.each(['close', 'list', 'wait', 'detach', 'summary'] as const)('cut-off or synthetic child reply via %s', tool => {
+  for (const act of [
+    { outcome: 'answered', written: true, closedBy: 'worker' },
+    { outcome: 'answered', written: true, by: 'response', synthetic: true },
+    { outcome: 'no-answer', written: true, closedBy: 'worker' },
+    { outcome: 'answered', written: false, by: 'response' }
+  ] as const) {
+    const record = new EndingEvidence();
+    record.recordAct({ ...act, kind: 'detach', connection: 'child' });
+    expect(classifyEnding(record).fate).toBe('unknown');
+    const fields = composeEnding(classifyEnding(record), { tool });
+    expect(fields.released).toBeUndefined();
+    expect(fields.warning).toMatch(/^Release not confirmed: .+\.$/);
+  }
 });

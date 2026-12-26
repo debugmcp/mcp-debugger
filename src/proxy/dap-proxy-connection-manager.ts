@@ -2,6 +2,7 @@
  * DAP connection management utilities
  */
 
+import { RequestTracker } from './dap-proxy-request-tracker.js';
 import { DapResponseError } from './dap-response-error.js';
 import { toDapSource } from '../utils/dap-source.js';
 import { DebugProtocol } from '@vscode/debugprotocol';
@@ -454,21 +455,30 @@ export class DapConnectionManager {
     // Whether the adapter answered the request (issue #1148): the caller
     // reports it, so a detach nobody acknowledged is not called a release.
     let outcome: DisconnectResult = { answered: true };
+    // Worker-local cleanup has no IPC request id. Give each connection
+    // its own expiry so a late frame cannot update the socket latch before
+    // a delayed timer runs. The same timer also bounds an unresponsive client.
+    const tracker = new RequestTracker();
+    const budget = 1000;
+    const timeout = new Error(`DAP disconnect request timed out after ${budget}ms`);
+    let rejectTimeout!: (error: Error) => void;
+    const expired = new Promise<never>((_, reject) => { rejectTimeout = reject; });
+    const expiry = tracker.track('disconnect', 'disconnect', budget, undefined, () => rejectTimeout(timeout));
     try {
       this.logger.info('[ConnectionManager] Sending "disconnect" request to DAP adapter...');
       const response = await Promise.race([
-        client.sendRequest('disconnect', { terminateDebuggee }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('DAP disconnect request timed out after 1000ms')), 1000)
-        )
+        client.sendRequest('disconnect', { terminateDebuggee }, budget, undefined, expiry),
+        expired
       ]);
       this.logger.info('[ConnectionManager] DAP "disconnect" request completed.');
       if (response) outcome.response = response;
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = expiry.signal.aborted ? timeout.message : e instanceof Error ? e.message : String(e);
       this.logger.warn(`[ConnectionManager] Error or timeout during DAP "disconnect" request: ${message}`);
       outcome = { answered: false, error: message };
       if (e instanceof DapResponseError) outcome.failure = e;
+    } finally {
+      tracker.clear();
     }
 
     // Always call the client's disconnect method to clean up

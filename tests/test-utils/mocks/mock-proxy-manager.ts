@@ -329,6 +329,7 @@ export class MockProxyManager extends EventEmitter implements IProxyManager {
 export class MockChildProxyView extends MockProxyManager implements IChildProxyView {
   public adoptCalls: ChildAdoptArgs[] = [];
   /** How each stop() asked for the connection to be closed (undefined: the default, ending the child). */
+  endingRecord?: IProxyManager['endingRecord'];
   public stopOptions: Array<ChildStopOptions | undefined> = [];
   public shouldFailAdopt = false;
   /** When set, adopt() waits for resolveAdopt() instead of resolving on its own. */
@@ -365,6 +366,10 @@ export class MockChildProxyView extends MockProxyManager implements IChildProxyV
   async stop(options?: ChildStopOptions): Promise<void> {
     this.stopCalls++;
     this.stopOptions.push(options);
+    if (!options?.reap) this.endingRecord?.recordAct({
+      kind: options?.terminateDebuggee === false ? 'detach' : 'terminate-disconnect',
+      connection: 'child', written: true, by: 'response', outcome: 'answered'
+    });
     this._isRunning = false;
   }
 

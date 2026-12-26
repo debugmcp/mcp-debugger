@@ -795,9 +795,9 @@ describe('DapConnectionManager', () => {
 
       await connectionManager.disconnect(mockDapClient);
 
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('disconnect', { 
-        terminateDebuggee: true 
-      });
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith(
+        'disconnect', { terminateDebuggee: true }, 1000, undefined, expect.objectContaining({ expired: expect.any(Function) })
+      );
       expect(mockDapClient.disconnect).toHaveBeenCalled();
       expectDisconnectCleanup();
     });
@@ -807,9 +807,9 @@ describe('DapConnectionManager', () => {
 
       await connectionManager.disconnect(mockDapClient, false);
 
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('disconnect', { 
-        terminateDebuggee: false 
-      });
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith(
+        'disconnect', { terminateDebuggee: false }, 1000, undefined, expect.objectContaining({ expired: expect.any(Function) })
+      );
     });
 
     it('should handle disconnect request timeout', async () => {

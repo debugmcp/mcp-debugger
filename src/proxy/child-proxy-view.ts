@@ -11,6 +11,7 @@
  * connection — never the worker, never the adapter slot. The session layer
  * wires a child exactly like a root, with the same handlers.
  */
+import type { ChildCloseResult } from './connection-end.js';
 import { EventEmitter } from 'events';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { HandshakeProxy, ILogger } from '@debugmcp/shared';
@@ -28,14 +29,17 @@ export interface ChildAdoptResult {
 
 /** How a child's connection is closed: ending the child (the default) or letting it run on. */
 export interface ChildStopOptions {
-  /** `false` releases the child to run undebugged (a detach cascade, issue #1081); default `true`. */
+  reap?: boolean;
+  /** False requests a detach. The default requests termination. */
   terminateDebuggee?: boolean;
 }
 
 export interface IChildProxyView extends IProxyManager {
   readonly childSessionId: string;
-  /** Connection-scoped: close this child's connection, ending the child unless told to release it. */
-  stop(options?: ChildStopOptions): Promise<void>;
+  /** A submitted childClose owns cleanup of the in-flight adoption. */
+  readonly closeRequested?: boolean;
+  /** Returns the outcome on this connection alone. */
+  stop(options?: ChildStopOptions): Promise<ChildCloseResult | void>;
   /**
    * Adopt the held report as this view's connection: the worker opens a
    * connection to the adapter, runs the child handshake with the given
@@ -119,9 +123,11 @@ export function childReportedOf(message: Extract<ProxyStatusMessage, { status: '
 }
 
 export class ChildProxyView extends EventEmitter implements IChildProxyView {
+  endingRecord?: IProxyManager['endingRecord'];
   rawExit?: IProxyManager['rawExit'];
   receiveEnding?: IProxyManager['receiveEnding'];
   private connectionOpen = false;
+  closeRequested = false;
   private adoptionStarted = false;
   private pendingAdoption: Promise<DebugProtocol.Response> | undefined;
   private stopped = false;
@@ -175,36 +181,42 @@ export class ChildProxyView extends EventEmitter implements IChildProxyView {
     }
   }
 
-  /**
-   * Connection-scoped: close this child's connection (debugpy ends the child,
-   * the measured semantics of a child's close — or releases it to run on when
-   * `terminateDebuggee` is false, the detach cascade) and forget the view.
-   * The worker, the adapter and the root's own state are untouched.
-   */
-  stop(options: ChildStopOptions = {}): Promise<void> {
+  /** Concurrent callers join the original close, including its IPC failure. */
+  stop(options: ChildStopOptions = {}): Promise<ChildCloseResult> {
     return this.stopping ??= this.closeConnection(options);
   }
 
-  private stopping?: Promise<void>;
+  private stopping?: Promise<ChildCloseResult>;
 
-  private async closeConnection(options: ChildStopOptions): Promise<void> {
+  private async closeConnection(options: ChildStopOptions): Promise<ChildCloseResult> {
     const terminateDebuggee = options.terminateDebuggee ?? true;
-    this.stopped = true;
     const needsClose = this.connectionOpen || this.adoptionStarted;
+    this.stopped = true;
     this.connectionOpen = false;
-    // The worker registers an adoption before its first await, so the close
-    // also cancels a handshake still in flight on the same IPC channel.
-    if (needsClose && !this.exitEmitted && this.root.isRunning()) {
-      try {
-        await this.root.sendDapRequestAs(this.childSessionId, CHILD_CLOSE_COMMAND, { terminateDebuggee }, { timeoutMs: 5000 });
-      } catch (error) {
-        this.logger.warn(
-          `[ChildProxyView ${this.childSessionId}] close failed (best effort): ${error instanceof Error ? error.message : String(error)}`
-        );
+    try {
+      if (!needsClose || this.exitEmitted || !this.root.isRunning()) return { closed: false };
+      this.closeRequested = true;
+      const response = await this.root.sendDapRequestAs<DebugProtocol.Response & { body?: ChildCloseResult }>(
+        this.childSessionId, CHILD_CLOSE_COMMAND, { terminateDebuggee, ...(options.reap && { reap: true }) }, { timeoutMs: 5000 });
+      const result = response?.body ?? { closed: false };
+      if (result.ending) this.receiveEnding?.(result.ending, false);
+      if (result.disconnect) this.endingRecord?.recordAct(result.disconnect);
+      if (options.reap && !result.closed) {
+        this.connectionOpen = true;
+        this.stopped = false;
+        this.closeRequested = false;
+        this.stopping = undefined;
+      }
+      return result;
+    } catch (error) {
+      this.logger.warn(`[ChildProxyView ${this.childSessionId}] close failed: ${String(error)}`);
+      throw error;
+    } finally {
+      if (this.stopped) {
+        this.connectionOpen = false;
+        this.root.detachChildView(this.childSessionId);
       }
     }
-    this.connectionOpen = false;
-    this.root.detachChildView(this.childSessionId);
   }
 
   async sendDapRequest<T extends DebugProtocol.Response>(

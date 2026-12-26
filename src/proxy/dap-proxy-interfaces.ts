@@ -521,6 +521,7 @@ export interface ChildReleaseArgs {
 
 /** `dapArgs` of CHILD_CLOSE_COMMAND. */
 export interface ChildCloseArgs {
+  reap?: boolean;
   terminateDebuggee: boolean;
 }
 

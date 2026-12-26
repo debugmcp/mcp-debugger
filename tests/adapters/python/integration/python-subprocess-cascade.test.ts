@@ -265,9 +265,11 @@ describe('Python session-tree lifecycle rows (issue #1081) @requires-python', ()
     const { rootId, childId, grandchildId } = await startChain('cascade-close-child-subtree');
     try {
       const closed = await call('close_debug_session', { sessionId: childId });
-      expect(closed.success, JSON.stringify(closed)).toBe(true);
-      expect(closed.childrenClosed, JSON.stringify(closed)).toBe(1);
-      expect(closed.processEnded, JSON.stringify(closed)).toBe(true);
+      expect(closed).toEqual({
+        success: true,
+        childrenClosed: 1,
+        message: `Closed debug session: ${childId}. The server requested termination. The debug adapter answered the request. The program's exit was not observed.`
+      });
 
       const listing = await rows();
       const ids = listing.map((s) => s.id);
@@ -305,9 +307,10 @@ describe('Python session-tree lifecycle rows (issue #1081) @requires-python', ()
       const [closedChild, survivor] = children;
 
       const closed = await call('close_debug_session', { sessionId: closedChild.id });
-      expect(closed.success, JSON.stringify(closed)).toBe(true);
-      expect(closed.processEnded).toBe(true);
-      expect(closed.childrenClosed).toBeUndefined();
+      expect(closed).toEqual({
+        success: true,
+        message: `Closed debug session: ${closedChild.id}. The server requested termination. The debug adapter answered the request. The program's exit was not observed.`
+      });
 
       const after = await rows();
       expect(after.map((s) => s.id)).not.toContain(closedChild.id);

@@ -672,6 +672,7 @@ it('Dart close observes the exit between terminate and cleanup disconnect', asyn
   s.dap.send(response(await disconnect));
   const closed = JSON.parse(await answer);
   expect(ending.acts).toContainEqual(expect.objectContaining({ beforeWrite: 'exited' }));
+  expect(ending.acts).toContainEqual({ kind: 'terminate', outcome: 'answered' });
   expect(closed).toMatchObject({ processEnded: true, exitCode: -1,
-    message: 'Closed debug session: session-0. The server requested termination. The program exited with code -1. Whether the program exited because of this request or on its own was not observed.' });
+    message: 'Closed debug session: session-0. The server requested termination. The program exited with code -1. The adapter answered the separate DAP terminate request. Whether the program exited because of this request or on its own was not observed.' });
 });

@@ -300,13 +300,13 @@ describe('ChildConnections: adopting a reported child', () => {
     connections.on('empty', onEmpty);
     await adopted();
 
-    await expect(connections.close('child-1', { terminateDebuggee: true })).resolves.toBe(true);
+    await expect(connections.close('child-1', { terminateDebuggee: true })).resolves.toMatchObject({ closed: true });
 
     expect(connectionManager.disconnect).toHaveBeenCalledWith(childClient, true);
     expect(childClient.shutdown).toHaveBeenCalled();
     expect(connections.has('child-1')).toBe(false);
     expect(onEmpty).toHaveBeenCalledTimes(1);
-    await expect(connections.close('child-1', { terminateDebuggee: true })).resolves.toBe(false);
+    await expect(connections.close('child-1', { terminateDebuggee: true })).resolves.toEqual({ closed: false });
   });
 
   it('closeAll disconnects every child connection without terminating them', async () => {
@@ -549,7 +549,7 @@ describe('ChildConnections: adopting a reported child', () => {
     await adopted();
     connectionManager.disconnect.mockRejectedValueOnce('disconnect failed');
     childClient.shutdown.mockImplementation(() => { throw new Error('shutdown failed'); });
-    await expect(connections.close('child-1', { terminateDebuggee: false })).resolves.toBe(true);
+    await expect(connections.close('child-1', { terminateDebuggee: false })).resolves.toMatchObject({ closed: true });
     childClient.emit('close');
     expect(sentOf('status', (m) => m.status === 'dap_connection_closed')).toHaveLength(0);
     expect(connections.liveCount()).toBe(0);
@@ -658,7 +658,7 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
       setExceptionBreakpoints: vi.fn(async () => ({ body: {} })),
       setBreakpoints: vi.fn(async () => ({ body: { breakpoints: [{ verified: false }] } })),
       sendConfigurationDone: vi.fn(async () => { resolveAttach(); }),
-      disconnect: vi.fn(async () => ({ answered: true }))
+      disconnect: vi.fn(async () => ({ answered: true, response: { success: true } }))
     };
     connections = new ChildConnections({
       messageSender: { send: (message: unknown) => { sent.push(message as Record<string, unknown>); } },
@@ -911,7 +911,7 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
 
     it('counts that disconnect as a release in flight: the worker is not empty until it has settled', async () => {
       let acknowledge!: () => void;
-      connectionManager.disconnect.mockImplementation(() => new Promise((resolve) => { acknowledge = () => resolve({ answered: true }); }));
+      connectionManager.disconnect.mockImplementation(() => new Promise((resolve) => { acknowledge = () => resolve({ answered: true, response: { success: true } }); }));
       const empty = vi.fn();
       connections.on('empty', empty);
       const { adopting } = await adoptionPastConfigurationDone();
@@ -1017,7 +1017,7 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
       await vi.waitFor(() => expect(connectionManager.disconnect).toHaveBeenCalledWith(childClient, false));
     });
 
-    it('close() during such a handshake keeps its own path: it sends the disconnect without adopt() shutting the socket down underneath it, and the throwaway attach still runs', async () => {
+    it('close() during such a handshake keeps its own path: it sends the disconnect without adopt() shutting the socket down underneath it, and no throwaway races it', async () => {
       let finishDisconnect!: () => void;
       connectionManager.disconnect.mockImplementation(() => new Promise((resolve) => {
         finishDisconnect = () => resolve({ answered: true });
@@ -1034,7 +1034,7 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
       finishDisconnect();
       await closing;
       expect(childClient.shutdown).toHaveBeenCalledWith('child session closed');
-      await throwawayRan(releaseClient);
+      expect(releaseClient.connect).not.toHaveBeenCalled();
       expect(connectionManager.disconnect).toHaveBeenCalledTimes(1);
     });
 
@@ -2065,7 +2065,7 @@ describe('ChildConnections: release confirmation outcomes (issue #1221)', () => 
     };
 
     // Disconnect acknowledged -> confirmed
-    await expect(runLetGoCase(() => Promise.resolve({ answered: true }))).resolves.toEqual({
+    await expect(runLetGoCase(() => Promise.resolve({ answered: true, response: { success: true } }))).resolves.toEqual({
       held: false,
       released: true
     });

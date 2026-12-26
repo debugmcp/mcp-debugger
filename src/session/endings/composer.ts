@@ -122,6 +122,7 @@ interface Request {
   inactive?: boolean;
   resumeFailure?: { error?: string; reason?: string };
   separateTerminate?: boolean;
+  tree?: boolean;
   fallback?: { released?: boolean; processEnded?: boolean; unconfirmed?: string };
 }
 
@@ -142,6 +143,10 @@ function reason(act: DisconnectAct, fields: EndingFields, cancellation?: string)
   if (act.closedBy === 'worker') return act.message === 'we closed after waiting for the disconnect response'
     ? `no answer within ${TERMINAL_SIGNAL_BACKSTOP_MS / 1000} s (the server closed the connection)` : 'no answer (the server closed the connection)';
   if (act.closedBy === 'adapter') return 'no answer (the adapter closed the connection)';
+  if (act.connection === 'child' && act.outcome === 'unknown' && act.message) {
+    addDetail(fields, act.message);
+    return 'stopping the child connection failed';
+  }
   if (act.outcome === 'sent' || act.outcome === 'unknown') {
     if (cancellation) return 'the server cancelled the wait during shutdown';
     return act.kind === 'detach' ? 'the server did not record a reply to the detach request'
@@ -240,8 +245,11 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
     // acknowledgement of a detach requested by the caller.
     if (act.beforeWrite && act.kind === 'detach' && act.written && !disconnects.some(a => a.outcome === 'sent')) continue;
     if (act.kind === 'terminate-disconnect' && (alreadyExited || act.beforeWrite === 'terminated' || act.beforeWrite === 'exited')) continue;
-    const why = act.outcome === 'answered' && !act.synthetic ? '' : reason(act, fields, v.disconnectCancellation);
+    const answered = act.outcome === 'answered' && !act.synthetic &&
+      (act.kind !== 'detach' || act.connection !== 'child' || !!detachChannel(act));
+    const why = answered ? '' : reason(act, fields, v.disconnectCancellation);
     if (act.kind === 'detach') {
+      if (act.connection === 'child' && v.firstExit) continue;
       const channel = detachChannel(act);
       if (channel) {
         if (!ended && !v.firstExit) fields.released = true;
@@ -251,11 +259,17 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
           ? fallback.unconfirmed : undefined;
         const detail = timedOut ? tool === 'detach' ? endingMessages.detachUnconfirmed(timedOut)
           : endingMessages.closeReleaseUnconfirmed(timedOut, stopFailed)
-          : unconfirmedRelease(act, why);
+          : act.connection === 'child' ? `Release not confirmed: ${sentence(why)}` : unconfirmedRelease(act, why);
         parts.push(detail);
         warnings.push(detail);
       }
     } else if (bothFacts || closing) {
+      if (act.connection === 'child' && why && !ended) {
+        const warning = `Termination not confirmed: ${sentence(why)}`;
+        parts.push(warning);
+        warnings.push(warning);
+        continue;
+      }
       if (act.written === false) parts.push(bothFacts ? `The server could not send the request: ${why}` : `No termination request was sent: ${why}`);
       else if (!act.written && !bothFacts && act.outcome !== 'refused') parts.push(`Termination request: ${why}`);
       else terminationReply(why ? why.replace(/^./, initial => initial.toUpperCase()) : 'The debug adapter answered the request');
@@ -276,6 +290,13 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
     }
     if (act.kind === 'terminate' && !alreadyExited) {
       if (act.outcome !== 'answered') addDetail(fields, act.message);
+      if (attempts.length) {
+        parts.push(act.outcome === 'answered' ? 'The adapter answered the separate DAP terminate request'
+          : act.outcome === 'refused' ? 'The adapter refused the separate DAP terminate request'
+          : act.outcome === 'not-sent' ? 'The server could not send the separate DAP terminate request'
+          : 'The server received no reply to the separate DAP terminate request');
+        continue;
+      }
       switch (act.outcome) {
         case 'answered':
           terminationReply('The debug adapter answered the request');
@@ -290,6 +311,7 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
       }
     }
   }
+  if (request.tree && acts.some(a => a.kind === 'tree-shutdown')) parts.push('The server requested shutdown of the adapter process tree');
   if (bothFacts) parts.push(unknownCause);
   if (!parts.length && !first && !acts.some(a => a.kind === 'kill') && (request.separateTerminate || acts.some(a => a.kind === 'terminate' && a.outcome === 'unknown'))) {
     parts.push("The server did not record the adapter's reply");
@@ -315,6 +337,7 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
     else parts.push("Debugging ended; the process's fate was not observed");
   }
   for (const fact of [first, ...v.details]) {
+    if (adapterClosed && fact?.kind === 'worker-exit' && fact.code === 0 && fact !== first) continue;
     if ((fact?.kind === 'adapter-exit' || fact?.kind === 'worker-exit') && typeof fact.code === 'number' &&
         (fact === first || v.phase === 'failed')) {
       parts.push(`The ${fact.kind === 'adapter-exit' ? 'debug adapter' : 'server helper process'} exited with ${fact.code}`);
@@ -346,6 +369,11 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
     addDetail(fields, failure.detail);
     parts.push(failure.message);
   }
+  // Keep the short ordinary child close. The acknowledgement belongs in
+  // the record, and neither the request nor its reply establishes an exit.
+  if (tool === 'close' && !first && !stopFailed && attempts.length === 1 &&
+      attempts[0].connection === 'child' && attempts[0].kind === 'terminate-disconnect' &&
+      attempts[0].outcome === 'answered' && !attempts[0].synthetic) return { message: '' };
   if (warnings.length) fields.warning = warnings.map((warning, i) => i < warnings.length - 1 ? sentence(warning) : warning).join(' ');
   fields.message = parts.map(p => warnings.includes(p) ? p : sentence(p)).join(' ');
   return fields;
@@ -373,7 +401,7 @@ export function closeAnswer(id: string, outcome: Close) {
     success: closed && stopFailed === undefined,
     ...extra,
     ...endingAnswer,
-    message: endingAnswer ? `${message}. ${endingAnswer.message}` : message,
+    message: endingAnswer?.message ? `${message}. ${endingAnswer.message}` : message,
     ...(outcome.processEnded ? { processEnded: true } : {}),
     ...(outcome.released ? { released: true } : {}),
     ...(warning ? { warning } : {})
@@ -414,6 +442,7 @@ const OUTCOME_SENTENCE: Record<IdleExpiryRecord['outcome'], string> = {
 
 /** The outcome sentence, said of what the close observed (issue #1325). */
 export function outcomeSentence(record: IdleExpiryRecord): string {
+  if (record.reason) return record.reason;
   if (record.outcome === 'unconfirmed' && record.stopFailed !== undefined) {
     return `${UNCONFIRMED_RELEASE}; stopping the debugger failed, so whether the connection ` +
       'to the adapter was closed, and with it a debug port that belonged to the target, is not known either.';
@@ -421,8 +450,17 @@ export function outcomeSentence(record: IdleExpiryRecord): string {
   return OUTCOME_SENTENCE[record.outcome];
 }
 
-export function childReleaseNote() {
-  return { note: 'The server requested release with the parent session.', data: { released: true } };
+export function withChildWarnings(own: EndingFields, children: Map<string, EndingFields>): EndingFields;
+export function withChildWarnings(own: EndingFields | undefined, children: Map<string, EndingFields>): EndingFields | undefined;
+export function withChildWarnings(own: EndingFields | undefined, children: Map<string, EndingFields>) {
+  let result = own;
+  for (const [id, answer] of children) {
+    if (!answer.warning) continue;
+    const note = `Child session ${id}. ${answer.warning}`;
+    result = { message: '', ...result, warning: result?.warning ? `${sentence(result.warning)} ${note}` : note };
+    addDetail(result, answer.detail);
+  }
+  return result;
 }
 
 export function stepEnding(record?: EndingEvidence, code?: number, borrowed?: boolean, prefix?: string): EndingFields {

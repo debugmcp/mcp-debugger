@@ -262,7 +262,7 @@ describe('ProxyManager while the worker exit is held for the IPC drain (issue #7
       await vi.advanceTimersByTimeAsync(25_000);
       await stopping;
       expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
-      expect(record.acts.at(-1)).toMatchObject({ kind: 'kill', outcome: outcome === 'threw' ? 'rejected' : outcome });
+      expect(record.acts.at(-1)).toMatchObject({ kind: 'kill', outcome });
     } finally {
       vi.useRealTimers();
     }

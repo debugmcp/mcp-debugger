@@ -62,7 +62,7 @@ export class TestProxyManager extends ProxyManager {
   /**
    * Override stop to be synchronous
    */
-  async stop(): Promise<void> {
+  async stop(): Promise<{ exitObserved: boolean }> {
     // Mark as not running first
     (this as any).isInitialized = false;
     (this as any).proxyProcess = null;
@@ -75,7 +75,7 @@ export class TestProxyManager extends ProxyManager {
     }
 
     this.emit('exit');
-    return Promise.resolve();
+    return { exitObserved: true };
   }
 
   /**
