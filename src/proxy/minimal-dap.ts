@@ -7,7 +7,7 @@ import net, { Socket } from 'net';
 import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { movement } from './stop-order.js';
-import { DEFAULT_DAP_REQUEST_TIMEOUT_MS } from './dap-proxy-request-tracker.js';
+import { DEFAULT_DAP_REQUEST_TIMEOUT_MS, requestClockMs } from './dap-proxy-request-tracker.js';
 import { DEFAULT_DAP_FAILURE_MESSAGE, DapRequestFailure, DapResponseError, dapResponseErrorText } from './dap-response-error.js';
 import { createLogger } from '../utils/logger.js';
 import fs from 'fs';
@@ -99,7 +99,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     resolve: (response: DebugProtocol.Response) => void;
     reject: (error: Error) => void;
     dispose: () => void;
-    expiry?: RequestExpiry;
+    expired: () => boolean;
   }>();
   private nextSeq = 1;
   private isDisconnectingOrDisconnected = false;
@@ -276,7 +276,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       const resp = message as DebugProtocol.Response;
       const errorMessage = resp.success ? undefined : dapResponseErrorText(resp);
       const pending = this.pendingRequests.get(resp.request_seq);
-      if (pending && !pending.expiry?.expired()) this.ending.response(resp, errorMessage);
+      if (pending && !pending.expired()) this.ending.response(resp, errorMessage);
       debugInfo.success = resp.success;
       debugInfo.request_seq = resp.request_seq;
       if (resp.success === false) {
@@ -912,7 +912,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
           // Store breakpoints in ChildSessionManager for mirroring; the
           // promise carries the child's response (or null) for the
           // child-authoritative merge below (issue #500).
-          childMirror = this.childSessionManager.storeBreakpoints(absolutePath, bps, { forceFreshEcho });
+          childMirror = this.childSessionManager.storeBreakpoints(absolutePath, bps, {
+            forceFreshEcho, ...(expiry && { timeoutMs, expiry })
+          });
         }
       } catch {
         // ignore tracking errors
@@ -968,11 +970,17 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
           reject(new DapRequestFailure('socket', `DAP request '${command}' (seq ${requestSeq}) timed out`));
         }
       };
+      const end = expiry ? undefined : requestClockMs() + timeoutMs;
       const dispose = this.armRequestExpiry(expire, timeoutMs, expiry?.signal);
       this.pendingRequests.set(requestSeq, {
         resolve: resolve as (value: DebugProtocol.Response) => void,
         reject,
-        expiry,
+        expired: expiry?.expired ?? (() => {
+          if (requestClockMs() < end!) return false;
+          dispose();
+          expire();
+          return true;
+        }),
         dispose
       });
 

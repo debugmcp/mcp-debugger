@@ -567,6 +567,40 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
       return socket;
     }
 
+    it('#1475 a fork keeps a real stop while its first step acknowledgement is overdue', async () => {
+      const socket = await pausedFork({ rootSteps: true });
+      childClient.sendRequest.mockImplementation(async () => ({
+        success: true, body: { stackFrames: [{ name: 'f' }] }
+      }));
+      const sendCdp = socket.send.bind(socket);
+      let acknowledge!: () => void;
+      const submitted = new Promise<void>(resolve => {
+        vi.spyOn(socket, 'send').mockImplementation(data => {
+          if (JSON.parse(data).method !== 'Debugger.stepOver') return sendCdp(data);
+          acknowledge = () => sendCdp(data);
+          resolve();
+        });
+      });
+      vi.useFakeTimers({ toFake: ['hrtime', 'setTimeout', 'clearTimeout'] });
+      try {
+        const handling = worker.handleCommand({
+          cmd: 'dap', sessionId: 'child-1', requestId: 'late-cdp', dapCommand: 'next',
+          dapArgs: { threadId: 1 }, timeoutMs: 400
+        });
+        await submitted;
+        const stop = { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [7] };
+        childClient.emit('stopped', stop);
+        await vi.advanceTimersByTimeAsync(400);
+        expect(responseTo('late-cdp')).toMatchObject({ success: false, failureKind: 'tracker' });
+        expect.soft(childStops()).toEqual([stop]);
+        acknowledge();
+        await handling;
+        expect(childStops()).toEqual([stop]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     const stepTheFork = (requestId: string): Promise<void> =>
       worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId, dapCommand: 'next', dapArgs: { threadId: 1 } });
 

@@ -199,9 +199,15 @@ derived from the adapter's configured behavior.
 
 The worker request tracker owns the timeout for a forwarded DAP request. Its
 30 s default or the caller's `timeoutMs` includes time spent in IPC, queueing and
-routing. A routed socket uses the same expiry signal. Standalone socket calls
-such as initialization own their own timer. Expiry removes the sequence before
-a late reply can change the session. The trace still records the reply.
+routing. Routed sockets, child breakpoint mirrors and JavaScript step preparation
+share the request's expiry signal. Standalone socket calls such as initialization
+own their own timer. Both paths check expiry when decoding a reply, even if the
+timer callback has yet to run. The trace still records late replies.
+
+The first timely CDP acknowledgement accepts a JavaScript step. Only then can
+the stepper walk skipped frames and report a landing. If the request expires
+first, the stepper forwards any real `continued` and `stopped` events it held
+in arrival order. Later debugger events pass through normally.
 
 The parent waits for the worker's diagnostic, including the duration in
 milliseconds for sub-second budgets. Its no-answer backstop is the request

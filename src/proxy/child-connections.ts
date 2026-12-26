@@ -711,7 +711,7 @@ export class ChildConnections extends EventEmitter {
     const services = new JsTargetServices({
       stepper,
       bridge,
-      sendRequest: (command, args, timeoutMs) => client.sendRequest(command, args, timeoutMs),
+      sendRequest: (command, ...args) => client.sendRequest(command, ...args),
       deliverStep: (event) => this.sendEvent(sessionId, event.event, event.body),
       ...(cdpClientFactory ? { cdpClientFactory } : {})
     });

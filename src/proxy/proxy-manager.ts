@@ -877,6 +877,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (!this.proxyProcess || !this.isInitialized) {
       throw new Error('Proxy not initialized');
     }
+    // Anchor the IPC budget at admission, before any synchronous setup
+    // can spend the remaining time sampled by Deadline.request.
+    const sentAtMs = requestClockMs();
     try {
       return await deadline.request<T>((remainingMs, abandoned, held) =>
         this.dispatchDapRequest<T>(
@@ -885,7 +888,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           args,
           requestedTimeoutMs !== undefined ? Math.min(requestedTimeoutMs, remainingMs) : remainingMs,
           request,
-          { abandoned, held }
+          { abandoned, held, sentAtMs }
         )
       );
     } catch (error) {
@@ -911,11 +914,12 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     args: unknown,
     timeoutMs: number | undefined,
     request?: DapRequestOptions,
-    within?: { abandoned: AbortSignal; held: () => boolean }
+    within?: { abandoned: AbortSignal; held: () => boolean; sentAtMs: number }
   ): Promise<T> {
     if (!this.proxyProcess || !this.isInitialized) {
       throw new Error('Proxy not initialized');
     }
+    const sentAtMs = within?.sentAtMs ?? requestClockMs();
     const abandoned = within?.abandoned;
     const options = timeoutMs !== undefined ? { timeoutMs } : undefined;
     const forRoot = sessionId === this.sessionId;
@@ -927,7 +931,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     const commandToSend = {
       ...(originAllStopped && { originAllStopped }),
       cmd: 'dap',
-      sentAtMs: requestClockMs(),
+      sentAtMs,
       sessionId,
       requestId,
       dapCommand: command,
@@ -1712,7 +1716,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (message.type === 'dapResponse') {
       const requestId = (message as ProxyDapResponseMessage).requestId;
       const pending = this.pendingDapRequests.get(requestId);
-      if (!pending && requestId !== this.activeLaunchBarrierRequestId) {
+      if (!pending && (requestId !== this.activeLaunchBarrierRequestId || message.sessionId !== rootId)) {
         this.logger.debug(`[ProxyManager] Received response for unknown/cancelled request: ${requestId}`);
         return;
       }

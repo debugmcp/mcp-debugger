@@ -316,7 +316,7 @@ export class DapProxyWorker {
 
   private writeObserver(payload: WorkerCommand, child = false): (() => void) | undefined {
     if (!movement(payload.dapCommand)) return undefined;
-    return () => {
+    const onWrite = () => {
       // A proxy stepper may have awaited preparation without using a socket.
       if (payload.expiry?.expired()) throw payload.expiry.signal.reason;
       if (!this.writes.has(payload.requestId)) {
@@ -324,6 +324,8 @@ export class DapProxyWorker {
         this.writes.set(payload.requestId, { seq, child });
       }
     };
+    // Both stepper routes receive this observer before preparing the write.
+    return Object.assign(onWrite, { expiry: payload.expiry });
   }
 
   /** Body of the most recent stopped event; null while running. */

@@ -1,3 +1,5 @@
+import { ChildSessionManager } from '../../../../src/proxy/child-session-manager.js';
+import { RequestTracker } from '../../../../src/proxy/dap-proxy-request-tracker.js';
 import { resolve } from 'node:path';
 import { ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
@@ -3244,6 +3246,7 @@ it.each(['silent', 'late', 'blocked'] as const)('#1475 one continue outcome with
   const worker = s.worker as unknown as { noteResumeCommand(command: string): void };
   const resume = vi.spyOn(worker, 'noteResumeCommand');
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const socketTimers = vi.spyOn((s.client as unknown as { timers: { setTimeout: typeof setTimeout } }).timers, 'setTimeout');
   const timers = vi.getTimerCount();
   const sent = s.dap.hold('continue');
   const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 400 }).catch(error => error);
@@ -3257,6 +3260,7 @@ it.each(['silent', 'late', 'blocked'] as const)('#1475 one continue outcome with
     release();
     await sent;
     // One worker timer and the parent no-answer backstop.
+    expect(socketTimers).not.toHaveBeenCalled();
     expect(vi.getTimerCount() - timers).toBe(2);
   }
   await vi.advanceTimersByTimeAsync(mode === 'late' ? 300 : 400);
@@ -3342,4 +3346,76 @@ it('#1475 IPC delivery after the parent backstop cannot start a fresh continue',
   await handled.wait;
   expect(s.dap.requests.map(r => r.command)).not.toContain('continue');
   expect(s.lastStop).toMatchObject({ reason: 'entry', threadId: 1 });
+});
+
+it.each(['verified', 'short', 'clear'])('#1475 expired child mirror ignores a late %s reply', async mode => {
+  await s.open();
+  await s.launch();
+  const manager = new ChildSessionManager({
+    host: '127.0.0.1', port: 1,
+    policy: { ...MockAdapterPolicy, getDapClientBehavior: () => ({
+      ...MockAdapterPolicy.getDapClientBehavior(), mirrorBreakpointsToChild: true
+    }) }
+  });
+  const entered = gate();
+  const release = gate();
+  let writes = 0;
+  const sendRequest = vi.fn(async (..._args: unknown[]) => {
+    if (++writes === (mode === 'clear' ? 2 : 1)) {
+      entered.release();
+      await release.wait;
+    }
+    const breakpoints = mode === 'verified' ? [{ id: 817, verified: true, line: 42 }] : [];
+    return { success: true, body: { breakpoints } };
+  });
+  Object.assign(manager, { activeChild: { sendRequest } });
+  const event = vi.fn();
+  manager.on('childEvent', event);
+  const mirror = vi.spyOn(manager, 'storeBreakpoints');
+  const client = s.client as unknown as { childSessionManager?: ChildSessionManager };
+  client.childSessionManager = manager;
+  vi.useFakeTimers({ toFake: ['hrtime', 'setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('setBreakpoints');
+  const result = s.proxy.sendDapRequest('setBreakpoints', {
+    source: { path: resolve('late.js') }, breakpoints: [{ line: 42 }], __mcpForceFreshEcho: true
+  }, { timeoutMs: 400 }).catch(error => error);
+  try {
+    await entered.wait;
+    await sent;
+    await vi.advanceTimersByTimeAsync(400);
+    expect(await result).toMatchObject({ kind: 'tracker' });
+    release.release();
+    await mirror.mock.results[0].value;
+    expect.soft(event).not.toHaveBeenCalled();
+    expect.soft((manager as unknown as { childEchoedIds: Map<string, unknown> }).childEchoedIds.size).toBe(0);
+    expect.soft(writes).toBe(mode === 'clear' ? 2 : 1);
+    for (const call of sendRequest.mock.calls) {
+      expect(call[2]).toBe(400);
+      expect(call[4]).toMatchObject({ signal: { aborted: true } });
+    }
+  } finally {
+    client.childSessionManager = undefined;
+  }
+});
+
+it.each(['clear', 'complete', 'standalone'])('#1475 %s retires a live socket sequence before decode', async mode => {
+  await s.open();
+  await s.launch();
+  const tracker = new RequestTracker();
+  const expiry = mode !== 'standalone' ? tracker.track('child', 'next', 400) : undefined;
+  const sent = s.dap.hold('next');
+  const result = s.client.sendRequest('next', { threadId: 1 }, 400, undefined, expiry).catch(error => error);
+  const request = await sent;
+  if (mode === 'complete') tracker.complete('child');
+  else tracker.clear();
+  const decoded = s.decoded('next');
+  const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(process.hrtime.bigint() + 6000000000n);
+  try {
+    s.dap.send(response(request));
+    await decoded;
+    expect.soft(s.client.ending.motionAnswered).toBe(false);
+    expect(await result).toBeInstanceOf(Error);
+  } finally {
+    clock.mockRestore();
+  }
 });

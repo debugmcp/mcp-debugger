@@ -14,7 +14,7 @@ export function requestClockMs(): number {
 type OnTimeout = (requestId: string, command: string, timeoutMs: number) => void;
 
 export class RequestTracker implements IRequestTracker {
-  protected pendingRequests = new Map<string, TrackedRequest>();
+  protected pendingRequests = new Map<string, TrackedRequest & { controller: AbortController }>();
   protected defaultTimeoutMs: number;
 
   constructor(defaultTimeoutMs: number = DEFAULT_DAP_REQUEST_TIMEOUT_MS) {
@@ -39,7 +39,7 @@ export class RequestTracker implements IRequestTracker {
       expire();
     } else {
       const timer = setTimeout(expire, end - now);
-      this.pendingRequests.set(requestId, { requestId, command, timer, timestamp: Date.now() });
+      this.pendingRequests.set(requestId, { requestId, command, timer, timestamp: Date.now(), controller: expiry });
     }
     return {
       signal: expiry.signal,
@@ -60,6 +60,8 @@ export class RequestTracker implements IRequestTracker {
     if (request) {
       clearTimeout(request.timer);
       this.pendingRequests.delete(requestId);
+      // A completed root can leave a child mirror waiting on this signal.
+      request.controller.abort();
     }
   }
 
@@ -67,10 +69,7 @@ export class RequestTracker implements IRequestTracker {
    * Clear all pending requests
    */
   clear(): void {
-    for (const request of this.pendingRequests.values()) {
-      clearTimeout(request.timer);
-    }
-    this.pendingRequests.clear();
+    for (const id of this.pendingRequests.keys()) this.complete(id);
   }
 
   /**
