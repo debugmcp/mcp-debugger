@@ -1137,7 +1137,7 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
     );
   });
 
-  it('a guard that cannot decide (an engine host whose nesting limit was not measured) sends with its note (Major 1)', async () => {
+  it('a deeply nested text is sent with its "Not checked" note, never refused for its depth (issue #1487)', async () => {
     const deep = '/nat ' + '('.repeat(120) + '1' + ')'.repeat(120);
     const notes: string[] = [];
     const written: unknown[] = [];
@@ -1145,34 +1145,36 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
       written.push(args);
       return { type: 'response', seq: 1, request_seq: 1, success: true, command, body: { result: '1', variablesReference: 0 } };
     };
-    const unmeasured = new EngineWireFunnel(CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {}, engineHost: { platform: 'darwin', arch: 'arm64', stackLimitBytes: null } }));
-    const answered = await unmeasured.send('evaluate', { expression: deep, context: 'variables' }, rawSend, { onUnchecked: (note) => notes.push(note) });
+    const funnel = new EngineWireFunnel(CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
+    const answered = await funnel.send('evaluate', { expression: deep, context: 'variables' }, rawSend, { onUnchecked: (note) => notes.push(note) });
     expect(written).toHaveLength(1);
-    expect(notes).toEqual([expect.stringMatching(/^Not checked: evaluate expression nests 120 levels deep/)]);
+    expect(notes).toEqual([expect.stringMatching(/^Not checked: this evaluate expression nests deeply \(depth 120\)\. The pinned engine/)]);
     expect((answered.body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toBe(notes[0]);
-    // The measured host refuses the same request without writing it.
-    const windows = new EngineWireFunnel(CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {}, engineHost: { platform: 'win32', arch: 'x64' } }));
-    const refusal = await windows.send('evaluate', { expression: deep, context: 'variables' }, rawSend).then(() => undefined, (error: unknown) => error);
-    expect(isEngineGuardRefusal(refusal)).toBe(true);
-    expect((refusal as Error).message).toMatch(/overflows its stack at this nesting depth on win32-x64/);
-    expect(written).toHaveLength(1);
-    // A setBreakpoints entry the host leaves unchecked goes out with the typed note.
-    const set = (await unmeasured.send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 3, condition: deep }] }, async (command) => ({
+    // A setBreakpoints entry goes out with the typed note.
+    const set = (await funnel.send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 3, condition: deep }] }, async (command) => ({
       type: 'response', seq: 1, request_seq: 1, success: true, command, body: { breakpoints: [{ id: 1, verified: true }] }
     }))) as DebugProtocol.SetBreakpointsResponse;
-    expect((set.body.breakpoints[0] as unknown as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toMatch(/^Not checked: condition nests 120 levels deep/);
+    expect((set.body.breakpoints[0] as unknown as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toMatch(/^Not checked: this condition nests deeply \(depth 120\)/);
+    // The engine then dies on it: the hook had already told the caller.
+    const lost = await funnel
+      .send('evaluate', { expression: deep, context: 'variables' }, async () => { throw new Error('Debug adapter connection closed unexpectedly'); }, { onUnchecked: (note) => notes.push(note) })
+      .then(() => undefined, (error: unknown) => error);
+    expect((lost as Error).message).toBe('Debug adapter connection closed unexpectedly');
+    expect(notes).toHaveLength(2);
   });
 
-  it('the dry run lists only refusals: a "Not checked" nesting answer is sent, never reported as withheld (Major 1)', () => {
+  it('the dry run lists only refusals: a deeply nested breakpoint is sent, never reported as withheld (issue #1487)', () => {
     const deep = '/nat ' + '('.repeat(120) + '1' + ')'.repeat(120);
     const session = {
-      breakpoints: new Map([['b1', { id: 'b1', file: '/w/a.cpp', line: 3, condition: deep, verified: false }]]),
+      breakpoints: new Map([
+        ['b1', { id: 'b1', file: '/w/a.cpp', line: 3, condition: deep, verified: false }],
+        ['b2', { id: 'b2', file: '/w/a.cpp', line: 4, condition: 'x.4294967296 == 1', verified: false }]
+      ]),
       functionBreakpoints: new Map([['f1', { id: 'f1', functionName: 'main', condition: deep, verified: false }]])
     } as unknown as Parameters<typeof buildDryRunWithheldBreakpointWarning>[0];
-    expect(buildDryRunWithheldBreakpointWarning(session, CppAdapterPolicy, { backendVersion: '1.12.3', runConfig: {}, engineHost: { platform: 'darwin', arch: 'arm64', stackLimitBytes: null } })).toBeUndefined();
-    const windows = buildDryRunWithheldBreakpointWarning(session, CppAdapterPolicy, { backendVersion: '1.12.3', runConfig: {}, engineHost: { platform: 'win32', arch: 'x64' } });
-    expect(windows).toMatch(/^2 breakpoint\(s\) would be withheld/);
-    expect(windows).not.toContain('[object Object]');
+    const warning = buildDryRunWithheldBreakpointWarning(session, CppAdapterPolicy, { backendVersion: '1.12.3', runConfig: {} });
+    expect(warning).toMatch(/^1 breakpoint\(s\) would be withheld without sending to the debugger: a\.cpp:4 /);
+    expect(warning).not.toContain('[object Object]');
   });
 
   it('hooks.onUnchecked: called with the note before the request is written (Gemini review, M18)', async () => {

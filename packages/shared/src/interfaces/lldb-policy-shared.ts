@@ -30,21 +30,15 @@ import {
   CODELLDB_LOGPOINT_PORT_VERSION,
   checkCodeLldbEvaluate,
   checkCodeLldbPreparedExpression,
-  codelldbConditionParserInput,
-  codelldbEvaluatePreparerInput,
-  codelldbFormattedParserInput,
   evaluateCodeLldbCondition,
   evaluateCodeLldbLogpoint,
   extractCodeLldbLogpointFields,
   resolveCodeLldbEvaluateDispatch,
   resolveCodeLldbExpressionMode,
-  type CodeLldbEvaluateFailure,
-  type CodeLldbExpressionMode,
-  type CodeLldbExpressionType
+  type CodeLldbEvaluateFailure
 } from '../utils/codelldb-logpoint.js';
-import { checkCodeLldbNesting, type CodeLldbEngineHost } from '../utils/codelldb-nesting.js';
-import { clipUtf16 } from '../utils/engine-text.js';
 import { cobolLogMessageFields } from '../utils/cobol-logpoint.js';
+import { codelldbDeepNestingNote } from '../utils/codelldb-nesting.js';
 import { parseCobolBreakpointCondition } from './cobol-breakpoint-condition.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
 
@@ -866,80 +860,6 @@ export interface LldbPolicyGuardOptions {
  * the failure is mode-independent), and explains pre-launch C/C++ withholding
  * when the session's `expressions` mode is not yet known.
  */
-/**
- * The nesting guard (issue #1487, Gemini adversarial review, Major 1): a text
- * a parser of the pinned engine descends into deeper than its main-thread
- * stack holds on the host the engine runs on (`checkCodeLldbNesting`).
- */
-type NestingOutcome = { readonly refused: string } | { readonly unchecked: string } | undefined;
-
-type ParserInput = { readonly parser: CodeLldbExpressionType; readonly text: string } | undefined;
-
-function quotedForNesting(text: string): string {
-  return JSON.stringify(text.length > 80 ? clipUtf16(text, 80) + '…' : text);
-}
-
-function nestingDepthText(depth: number): string {
-  // Weighted levels: one decimal is enough to compare with the limit.
-  return String(Math.floor(depth * 10) / 10);
-}
-
-function nestingOutcome(what: string, inputs: readonly ParserInput[], host: CodeLldbEngineHost | undefined): NestingOutcome {
-  let unchecked: NestingOutcome;
-  for (const input of inputs) {
-    if (input === undefined || input.parser === 'python') continue;
-    const verdict = checkCodeLldbNesting(input.text, input.parser, host);
-    if (verdict.status === 'refused') {
-      return {
-        refused:
-          `${what} ${quotedForNesting(input.text)} nests ${nestingDepthText(verdict.depth)} levels deep (a level is a ${verdict.unit}; ` +
-          `other constructs count as the share of the stack they take): CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} overflows its stack ` +
-          `at this nesting depth on ${verdict.host} (its ${input.parser === 'native' ? 'native' : 'Simple'} parser aborted the engine ` +
-          `at ${verdict.firstAbort} levels there), and the limit is ${verdict.limit}; nest it less deeply.`
-      };
-    }
-    if (verdict.status === 'unchecked' && unchecked === undefined) {
-      unchecked = {
-        unchecked:
-          `Not checked: ${what} nests ${nestingDepthText(verdict.depth)} levels deep (a level is a ${verdict.unit}), and how deep ` +
-          `CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION} can nest before its stack overflows was not measured on ` +
-          `${verdict.host ?? 'this engine\'s host'}; sent as written.`
-      };
-    }
-  }
-  return unchecked;
-}
-
-/** A refusal among `outcomes` if there is one, else the first note: a note never hides a refusal. */
-function strongest(...outcomes: NestingOutcome[]): NestingOutcome {
-  return outcomes.find((o) => o !== undefined && 'refused' in o) ?? outcomes.find((o) => o !== undefined);
-}
-
-/** Each logpoint field's parser input under `defaultType`. */
-function logpointParserInputs(logMessage: string, defaultType: CodeLldbExpressionType): ParserInput[] {
-  return extractCodeLldbLogpointFields(logMessage).map((field) => codelldbFormattedParserInput(field, defaultType));
-}
-
-/**
- * The nesting verdict at `set_breakpoint` (the validate path): before the run's
- * `expressions` mode is known an unprefixed text may reach either parser, so a
- * refusal under both is a refusal and one under either is a note.
- */
-function nestingVerdict(
-  defaultType: CodeLldbExpressionMode,
-  host: CodeLldbEngineHost | undefined,
-  outcomeFor: (type: CodeLldbExpressionType) => NestingOutcome
-): LogMessageVerdict | undefined {
-  const outcomes = defaultType === 'unknown' ? [outcomeFor('simple'), outcomeFor('native')] : [outcomeFor(defaultType)];
-  const refused = outcomes.filter((o): o is { refused: string } => o !== undefined && 'refused' in o);
-  if (refused.length === outcomes.length) {
-    return { status: 'refused', reason: refused[0].refused };
-  }
-  const note = outcomes.find((o) => o !== undefined);
-  if (note === undefined) return undefined;
-  return { status: 'unchecked', note: 'refused' in note ? formatCppPrelaunchDeferredNote(note.refused, 'breakpoint') : note.unchecked };
-}
-
 export function validateLldbLogpoint(
   logMessage: string,
   condition: string | undefined,
@@ -980,17 +900,6 @@ export function validateLldbLogpoint(
   if (condDecision.status === 'refused') {
     return { status: 'refused', reason: condDecision.failure.reason };
   }
-  const nesting = nestingVerdict(defaultType, gate?.engineHost ?? checker?.engineHost, (type) =>
-    strongest(
-      nestingOutcome('logMessage field', logpointParserInputs(logMessage, type), gate?.engineHost ?? checker?.engineHost),
-      condition === undefined
-        ? undefined
-        : nestingOutcome('condition', [codelldbConditionParserInput(condition, type, options.shimTrimsCondition)], gate?.engineHost ?? checker?.engineHost)
-    )
-  );
-  if (nesting?.status === 'refused') {
-    return nesting;
-  }
   if (logDecision.status === 'deferred') {
     return {
       status: 'unchecked',
@@ -1003,7 +912,7 @@ export function validateLldbLogpoint(
       note: formatCppPrelaunchDeferredNote(condDecision.failure.reason, 'breakpoint')
     };
   }
-  return nesting ?? { status: 'runs' };
+  return { status: 'runs' };
 }
 
 /**
@@ -1033,20 +942,13 @@ export function validateLldbCondition(
   if (condDecision.status === 'refused') {
     return { status: 'refused', reason: condDecision.failure.reason };
   }
-  const host = gate?.engineHost ?? checker?.engineHost;
-  const nesting = nestingVerdict(defaultType, host, (type) =>
-    nestingOutcome('condition', [codelldbConditionParserInput(condition, type, options.shimTrimsCondition)], host)
-  );
-  if (nesting?.status === 'refused') {
-    return nesting;
-  }
   if (condDecision.status === 'deferred') {
     return {
       status: 'unchecked',
       note: formatCppPrelaunchDeferredNote(condDecision.failure.reason, 'breakpoint')
     };
   }
-  return nesting ?? { status: 'runs' };
+  return { status: 'runs' };
 }
 
 /**
@@ -1089,20 +991,20 @@ export function withholdLldbBreakpointFromWire(
       return formatLldbWithheldReason(condDecision.failure.reason);
     }
   }
-  const mode = defaultType === 'unknown' ? 'simple' : defaultType;
-  const nesting = strongest(
-    bp.logMessage === undefined ? undefined : nestingOutcome('logMessage field', logpointParserInputs(bp.logMessage, mode), gate.engineHost),
-    bp.condition === undefined
-      ? undefined
-      : nestingOutcome('condition', [codelldbConditionParserInput(bp.condition, mode, options.shimTrimsCondition)], gate.engineHost)
-  );
-  return wireOutcome(nesting, formatLldbWithheldReason);
+  // Deep nesting is noted, never refused (`codelldb-nesting.ts`).
+  const note =
+    (bp.logMessage === undefined ? undefined : deepFieldNote(extractCodeLldbLogpointFields(bp.logMessage))) ??
+    (bp.condition === undefined ? undefined : codelldbDeepNestingNote('condition', bp.condition));
+  return note === undefined ? undefined : { unchecked: note };
 }
 
-/** A nesting outcome as the funnel takes it: a refusal's stored reason, or a "Not checked" note. */
-function wireOutcome(outcome: NestingOutcome, format: (reason: string) => string): string | EngineWireUnchecked | undefined {
-  if (outcome === undefined) return undefined;
-  return 'refused' in outcome ? format(outcome.refused) : { unchecked: outcome.unchecked };
+/** The note for the first deeply nested logpoint field. */
+function deepFieldNote(fields: readonly string[]): string | undefined {
+  for (const field of fields) {
+    const note = codelldbDeepNestingNote('logMessage field', field);
+    if (note !== undefined) return note;
+  }
+  return undefined;
 }
 
 /**
@@ -1152,7 +1054,6 @@ export function withholdLldbExpressionFromWire(
   const dispatch = resolveCodeLldbEvaluateDispatch(runConfig);
   let failure: CodeLldbEvaluateFailure | undefined;
   let label: string;
-  let input: ParserInput;
   if (request.command === 'evaluate') {
     const expression = request.args.expression;
     if (typeof expression !== 'string') {
@@ -1160,8 +1061,6 @@ export function withholdLldbExpressionFromWire(
     }
     failure = checkCodeLldbEvaluate({ expression, context: request.args.context }, mode, dispatch);
     label = 'evaluate';
-    const prepared = codelldbEvaluatePreparerInput(expression, request.args.context, dispatch);
-    input = prepared === undefined ? undefined : codelldbFormattedParserInput(prepared, mode);
   } else {
     // `handle_data_breakpoint_info` (`debug_session.rs:1040-1127`): only a
     // request with no variablesReference and no asAddress prepares its name.
@@ -1171,12 +1070,14 @@ export function withholdLldbExpressionFromWire(
     }
     failure = checkCodeLldbPreparedExpression(name, mode);
     label = 'dataBreakpointInfo';
-    input = codelldbFormattedParserInput(name, mode);
   }
   if (failure !== undefined) {
     return formatLldbRefusedExpressionReason(`${label} ${failure.reason}`);
   }
-  return wireOutcome(nestingOutcome(`${label} expression`, [input], gate.engineHost), formatLldbRefusedExpressionReason);
+  // Deep nesting is noted, never refused (`codelldb-nesting.ts`).
+  const text = request.command === 'evaluate' ? request.args.expression : request.args.name;
+  const note = typeof text === 'string' ? codelldbDeepNestingNote(`${label} expression`, text) : undefined;
+  return note === undefined ? undefined : { unchecked: note };
 }
 
 /** The first COBOL logpoint field the shim would send to CodeLLDB 1.12.3 as an aborting `evaluate`. */
@@ -1217,8 +1118,8 @@ export function withholdCobolBreakpointFromWire(
   bp: { readonly logMessage?: string; readonly condition?: string },
   gate: LogpointGateContext
 ): string | EngineWireUnchecked | undefined {
-  // A refusal of either part wins; a "Not checked" answer of the condition waits for the logMessage's verdict.
-  let unchecked: EngineWireUnchecked | undefined;
+  // A refusal of either part wins; a "Not checked" note on the condition waits for the logMessage's verdict.
+  let noted: EngineWireUnchecked | undefined;
   if (bp.condition !== undefined) {
     const parsed = parseCobolBreakpointCondition(bp.condition, gate.runConfig?.expressions === 'native');
     if (parsed.kind !== 'cobol') {
@@ -1233,26 +1134,20 @@ export function withholdCobolBreakpointFromWire(
       if (parsed.kind === 'invalid') {
         return WITHHELD_BREAKPOINT_PREFIX + 'COBOL shim): ' + parsed.reason;
       }
-      unchecked = condition;
+      noted = condition;
     }
   }
   if (bp.logMessage === undefined || gate.backendVersion !== CODELLDB_LOGPOINT_PORT_VERSION) {
-    return unchecked;
+    return noted;
   }
   const mode = resolveCodeLldbExpressionMode(gate.runConfig ?? {}, true);
   const failure = cobolLogpointAbort(bp.logMessage, mode === 'unknown' ? 'simple' : mode);
   if (failure !== undefined) {
     return formatLldbWithheldReason(cobolLogpointReason(failure));
   }
-  return wireOutcome(nestingOutcome('logMessage field', cobolLogpointParserInputs(bp.logMessage, mode === 'unknown' ? 'simple' : mode), gate.engineHost), formatLldbWithheldReason) ?? unchecked;
-}
-
-/** The parser inputs of the COBOL logpoint fields the shim may send to CodeLLDB as an `evaluate` at a hit. */
-function cobolLogpointParserInputs(logMessage: string, defaultType: CodeLldbExpressionType): ParserInput[] {
-  return cobolLogMessageFields(logMessage).map((field) => {
-    const prepared = codelldbEvaluatePreparerInput(field, 'watch');
-    return prepared === undefined ? undefined : codelldbFormattedParserInput(prepared, defaultType);
-  });
+  // A field the shim evaluates on CodeLLDB at the hit: deep nesting is noted, never refused.
+  const note = deepFieldNote(cobolLogMessageFields(bp.logMessage));
+  return note === undefined ? noted : { unchecked: note };
 }
 
 /**
@@ -1284,15 +1179,9 @@ export function validateCobolBreakpoint(
   }
   const runConfig = gate?.runConfig ?? checker?.runConfig ?? checker?.launchConfig;
   const mode = resolveCodeLldbExpressionMode(runConfig, true);
-  const host = gate?.engineHost ?? checker?.engineHost;
-  const nesting = nestingVerdict(mode, host, (type) => nestingOutcome('logMessage field', cobolLogpointParserInputs(logMessage, type), host));
   if (mode !== 'unknown') {
     const failure = cobolLogpointAbort(logMessage, mode);
-    if (failure !== undefined) return { status: 'refused', reason: cobolLogpointReason(failure) };
-    return nesting?.status === 'refused' ? nesting : conditionVerdict ?? nesting;
-  }
-  if (nesting?.status === 'refused') {
-    return nesting;
+    return failure !== undefined ? { status: 'refused', reason: cobolLogpointReason(failure) } : conditionVerdict;
   }
   const everyMode = (['simple', 'native', 'python'] as const).map((m) => cobolLogpointAbort(logMessage, m));
   if (everyMode.every((f) => f !== undefined)) {
@@ -1304,5 +1193,5 @@ export function validateCobolBreakpoint(
       note: formatCppPrelaunchDeferredNote(cobolLogpointReason(everyMode[0]), 'logpoint')
     };
   }
-  return conditionVerdict ?? nesting;
+  return conditionVerdict;
 }

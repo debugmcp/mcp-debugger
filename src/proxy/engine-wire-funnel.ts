@@ -92,7 +92,7 @@ export class EngineWireFunnel {
     if (outcome.ok) {
       const value = outcome.value;
       if (value === undefined) return {};
-      // A guard that could not decide (an engine host whose limit was not measured, issue #1487): sent, with its note.
+      // A guard that sends the request with a note (a deeply nested text, issue #1487): sent, with its note.
       return typeof value === 'string' ? { reason: value } : { unchecked: clipUtf16(value.unchecked, UNCHECKED_NOTE_LIMIT) };
     }
     if (!this.guardFailureLogged) {
@@ -118,7 +118,7 @@ export class EngineWireFunnel {
 
   private currentGate(): LogpointGateContext {
     const gate = this.getGate();
-    return { backendVersion: gate.backendVersion, runConfig: gate.runConfig, engineHost: gate.engineHost };
+    return { backendVersion: gate.backendVersion, runConfig: gate.runConfig };
   }
 
   /** The gate read once per request, on first use, inside the guard's `decide` (so a gate that throws fails open too). */

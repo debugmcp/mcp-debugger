@@ -186,15 +186,12 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
   }, 600_000);
 
   it('the policies\' wire guards: never throw, bounded time', () => {
-    // Each guard runs twice: for an engine host whose nesting limit was measured (a refusal is a
-    // stored reason) and for one with none (a deep text is sent with a bounded "Not checked" note).
-    for (const engineHost of [{ platform: 'win32', arch: 'x64' }, undefined]) {
-    const gate = { backendVersion: '1.12.3', runConfig: { _adapterSettings: { consoleMode: 'evaluate' } }, engineHost };
+    const gate = { backendVersion: '1.12.3', runConfig: { _adapterSettings: { consoleMode: 'evaluate' } } };
+    // A deeply nested text is sent with a bounded "Not checked" note, never refused for its depth.
     const noted = (outcome: unknown): string | undefined => {
       if (outcome !== null && typeof outcome === 'object') {
         const note = (outcome as { unchecked: string }).unchecked;
-        expect(engineHost, 'a measured host never leaves a text unchecked').toBeUndefined();
-        expect(note).toMatch(/^Not checked: /);
+        expect(note).toMatch(/^Not checked: this .+ nests deeply \(depth \d+\)/);
         expect(note.length).toBeLessThan(REASON_BOUND);
         return undefined;
       }
@@ -224,7 +221,6 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
           expect(withheld.length, label(text)).toBeLessThan(REASON_BOUND);
         }
       }
-    }
     }
   }, 600_000);
 

@@ -1688,39 +1688,6 @@ export function checkCodeLldbPreparedExpression(
 }
 
 /**
- * What CodeLLDB 1.12.3's preparer hands a parser for `text` prepared with a
- * format (`prepare_with_format`: `evaluate`, `dataBreakpointInfo`, a logpoint
- * field): which parser, and the text it parses. `undefined` when the format
- * spec is rejected first, so no parser runs (issue #1487, the nesting guard).
- */
-export function codelldbFormattedParserInput(
-  text: string,
-  defaultType: CodeLldbExpressionType
-): { parser: CodeLldbExpressionType; text: string } | undefined {
-  const { body, type } = getExpressionType(text, defaultType);
-  const formatted = getExpressionFormat(body);
-  return formatted.ok ? { parser: type, text: formatted.expr } : undefined;
-}
-
-/**
- * What the preparer hands a parser for a breakpoint `condition`
- * (`expressions::prepare`, after `empty2none`'s trim, and the COBOL shim's
- * before it): which parser, and the text. `undefined` for an empty condition.
- */
-export function codelldbConditionParserInput(
-  condition: string,
-  defaultType: CodeLldbExpressionType,
-  shimTrimsCondition = false
-): { parser: CodeLldbExpressionType; text: string } | undefined {
-  const trimmed = trimRust(shimTrimsCondition ? trimEcmaScript(condition) : condition);
-  if (trimmed.length === 0) {
-    return undefined;
-  }
-  const { body, type } = getExpressionType(trimmed, defaultType);
-  return { parser: type, text: body };
-}
-
-/**
  * Decide whether an `evaluate` request aborts CodeLLDB 1.12.3: the context and
  * console mode decide what reaches the preparer (`codelldbEvaluatePreparerInput`),
  * the expression type decides what the preparer aborts on

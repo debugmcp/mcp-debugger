@@ -800,5 +800,48 @@ describe('Logpoints e2e (set_breakpoint logMessage)', () => {
       },
       90_000
     );
+
+    itCpp(
+      `sends a deeply nested evaluate_expression with a "Not checked" note; when the engine overflows on it the answer keeps the note and the session is reported ended, not paused (issue #1487)${cpp?.available ? '' : ` — ${cpp?.skipReason}`}`,
+      async () => {
+        const createRes = await mcpClient!.callTool({
+          name: 'create_debug_session',
+          arguments: { language: 'cpp', name: 'evaluate-1487-deep-cpp' }
+        });
+        currentSessionId = parseSdkToolResult(createRes).sessionId as string;
+        const pauseBp = await callToolSafely(mcpClient!, 'set_breakpoint', {
+          sessionId: currentSessionId,
+          file: cpp!.script,
+          line: cpp!.laterLine
+        });
+        expect(pauseBp.success, JSON.stringify(pauseBp)).toBe(true);
+        const startRes = await callToolSafely(mcpClient!, 'start_debugging', {
+          sessionId: currentSessionId,
+          scriptPath: cpp!.launchScript ?? cpp!.script,
+          dapLaunchArgs: { stopOnEntry: false, ...(cpp!.dapLaunchArgs ?? {}) }
+        });
+        expect(startRes.success, JSON.stringify(startRes)).toBe(true);
+        expect(await waitForState(currentSessionId, ['paused', 'stopped', 'terminated'])).toBe('paused');
+
+        // Deep nesting is never refused: sent, with the note. 200 nested parentheses under /nat
+        // overflow the pinned engine's main-thread stack on Windows (108 do) and on no measured
+        // Linux stack (Clang stops at 256), so the outcome is the platform's; the note is not.
+        const deep = '/nat ' + '('.repeat(200) + 'count' + ')'.repeat(200);
+        const answer = await callToolSafely(mcpClient!, 'evaluate_expression', { sessionId: currentSessionId, expression: deep });
+        expect(String((answer as { unchecked?: string }).unchecked), JSON.stringify(answer)).toMatch(
+          /^Not checked: this evaluate expression nests deeply \(depth 200\)\. The pinned engine \(CodeLLDB 1\.12\.3\) can overflow its stack on deep nesting; if the session ends here, that is the likely cause\./
+        );
+        if (process.platform === 'win32') {
+          // The engine aborted (0xC00000FD): the answer says so, and the session is not left "paused".
+          expect(answer.success, JSON.stringify(answer)).toBe(false);
+          const state = await waitForState(currentSessionId, ['stopped', 'terminated', 'error']);
+          expect(['stopped', 'terminated', 'error', 'gone'], JSON.stringify(answer)).toContain(state);
+          const list = await callToolSafely(mcpClient!, 'list_debug_sessions', {});
+          const row = ((list as { sessions?: Array<{ id: string; state: string }> }).sessions ?? []).find(s => s.id === currentSessionId);
+          expect(row?.state, JSON.stringify(row)).not.toBe('paused');
+        }
+      },
+      90_000
+    );
   });
 });

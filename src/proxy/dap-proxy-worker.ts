@@ -77,7 +77,6 @@ import {
   ENGINE_EXPRESSION_COMMANDS,
   uncheckedNoteOf
 } from '@debugmcp/shared';
-import { describeEngineHost } from '../utils/engine-host.js';
 
 export type DapProxyWorkerHooks = {
   /**
@@ -621,8 +620,7 @@ export class DapProxyWorker {
       this.connectionManager.setAdapterPolicy(this.adapterPolicy);
       this.connectionManager.setBreakpointGate(() => ({
         backendVersion: this.currentInitPayload?.backendVersion,
-        runConfig: (this.currentInitPayload?.launchConfig ?? {}) as Record<string, unknown>,
-        engineHost: describeEngineHost()
+        runConfig: (this.currentInitPayload?.launchConfig ?? {}) as Record<string, unknown>
       }));
 
       this.logger.info(`[Worker] Script path to debug: ${payload.scriptPath}`);
@@ -819,8 +817,7 @@ export class DapProxyWorker {
             launchConfig: payload.launchConfig,
             getBreakpointGate: () => ({
               backendVersion: this.currentInitPayload?.backendVersion,
-              runConfig: (this.currentInitPayload?.launchConfig ?? {}) as Record<string, unknown>,
-              engineHost: describeEngineHost()
+              runConfig: (this.currentInitPayload?.launchConfig ?? {}) as Record<string, unknown>
             }),
             // The root's own start request decides, a launch's or an attach's (issue #1130).
             stepsThroughSkippedCode: () => this.dapClient?.stepsThroughSkippedCode?.()

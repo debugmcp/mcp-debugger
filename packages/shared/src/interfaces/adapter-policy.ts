@@ -19,7 +19,6 @@ import type { DapClientBehavior } from './dap-client-behavior.js';
 import type { ChildAdoptionContract } from './child-adoption.js';
 import type { LanguageSpecificLaunchConfig } from './debug-adapter.js';
 import type { BreakpointFields } from '../utils/to-source-breakpoint.js';
-import type { CodeLldbEngineHost } from '../utils/codelldb-nesting.js';
 
 export type ChildSessionStrategy =
   | 'none'                     // No child session expected/created
@@ -535,18 +534,12 @@ export interface LogpointGateContext {
    * against the active run's setting and defer `Simple`-only refusals before launch.
    */
   readonly runConfig?: Readonly<Record<string, unknown>>;
-  /**
-   * Where the engine runs, as far as its stack depends on it (issue #1487,
-   * the nesting guard): platform, architecture, and on Linux the stack limit
-   * the engine process inherits. Supplied by the server and the worker, never
-   * read by the guard itself.
-   */
-  readonly engineHost?: CodeLldbEngineHost;
 }
 
 /**
- * A wire guard's answer when it cannot decide (issue #1487): the request goes
- * out as written, with this "Not checked" note on its answer.
+ * A wire guard's answer that sends the request as written with a "Not checked"
+ * note on its answer (issue #1487: a deeply nested text the pinned engine may
+ * overflow its stack on).
  */
 export interface EngineWireUnchecked {
   readonly unchecked: string;
@@ -579,8 +572,6 @@ export interface LogMessageChecker {
   readonly runConfig?: Readonly<Record<string, unknown>>;
   /** Resolved version of the run's debug engine binary when reported by its factory (issue #1358). */
   readonly backendVersion?: string | null;
-  /** Where the run's engine runs (`LogpointGateContext.engineHost`, issue #1487). */
-  readonly engineHost?: CodeLldbEngineHost;
   /** Set when the message is checked for an adopted child session: the adapter's report of it. */
   readonly child?: { readonly targetId: string; readonly configuration: Readonly<Record<string, unknown>> };
 }
