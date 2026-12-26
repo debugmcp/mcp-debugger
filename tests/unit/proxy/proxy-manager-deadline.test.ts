@@ -124,6 +124,21 @@ describe('ProxyManager.sendDapRequest under a deadline', () => {
     vi.useFakeTimers();
   });
 
+  it.each(['worker', 'backstop'])('#1475 drops ending evidence on a duplicate after %s timeout', async source => {
+    root.receiveEnding = vi.fn();
+    const result = watch(root.sendDapRequest('next', {}, { timeoutMs: 400 }));
+    const [cmd] = sentDap();
+    if (source === 'worker') answer(cmd, { success: false, message: 'timed out' });
+    await vi.advanceTimersByTimeAsync(5400);
+    expect(result.state).toBe('rejected');
+    expect(pending()).toBe(0);
+    fakeProcess.emit('message', {
+      type: 'dapResponse', sessionId: 'root', requestId: cmd.requestId, success: true,
+      ending: { first: { kind: 'terminated' }, start: 'succeeded' }
+    });
+    expect(root.receiveEnding).not.toHaveBeenCalled();
+  });
+
   afterEach(async () => {
     vi.useRealTimers();
     fakeProcess.removeAllListeners();
@@ -254,6 +269,39 @@ describe('ProxyManager.sendDapRequest under a deadline', () => {
     d.dispose();
     expect(pending()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('#1475 shares the deadline sample across synchronous launch setup', async () => {
+    const start = process.hrtime.bigint();
+    Object.assign(root, { adapter: { createLaunchBarrier: () => { vi.advanceTimersByTime(300); } } });
+    const result = watch(root.sendDapRequest('launch', {}, { deadline: deadline(400) }));
+    expect.soft(sentDap()[0]).toMatchObject({ timeoutMs: 400, sentAtMs: Number(start / 1000000n) });
+    answer(sentDap()[0]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result.state).toBe('resolved');
+  });
+
+  it('#1475 only the root can supply evidence through its live launch barrier', async () => {
+    const child = root.createChildView!('child');
+    const observeChild = vi.fn();
+    Object.assign(child, { receiveEnding: observeChild });
+    root.receiveEnding = vi.fn();
+    let ready!: () => void;
+    Object.assign(root, { adapter: { createLaunchBarrier: () => ({
+      awaitResponse: false, onRequestSent: vi.fn(), dispose: vi.fn(),
+      waitUntilReady: () => new Promise<void>(resolve => { ready = resolve; })
+    }) } });
+    const result = root.sendDapRequest('launch', {});
+    for (const sessionId of ['child', 'root']) {
+      fakeProcess.emit('message', {
+        type: 'dapResponse', requestId: sentDap()[0].requestId, sessionId, success: true,
+        ending: { first: { kind: 'terminated' }, start: 'succeeded' }
+      });
+    }
+    ready();
+    await result;
+    expect(root.receiveEnding).toHaveBeenCalledTimes(1);
+    expect(observeChild).not.toHaveBeenCalled();
   });
 
   it('a stalled launch barrier is bounded too: abandoned at the backstop and disposed', async () => {
