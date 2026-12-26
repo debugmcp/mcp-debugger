@@ -124,6 +124,21 @@ describe('ProxyManager.sendDapRequest under a deadline', () => {
     vi.useFakeTimers();
   });
 
+  it.each(['worker', 'backstop'])('#1475 drops ending evidence on a duplicate after %s timeout', async source => {
+    root.receiveEnding = vi.fn();
+    const result = watch(root.sendDapRequest('next', {}, { timeoutMs: 400 }));
+    const [cmd] = sentDap();
+    if (source === 'worker') answer(cmd, { success: false, message: 'timed out' });
+    await vi.advanceTimersByTimeAsync(5400);
+    expect(result.state).toBe('rejected');
+    expect(pending()).toBe(0);
+    fakeProcess.emit('message', {
+      type: 'dapResponse', sessionId: 'root', requestId: cmd.requestId, success: true,
+      ending: { first: { kind: 'terminated' }, start: 'succeeded' }
+    });
+    expect(root.receiveEnding).not.toHaveBeenCalled();
+  });
+
   afterEach(async () => {
     vi.useRealTimers();
     fakeProcess.removeAllListeners();

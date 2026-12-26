@@ -28,6 +28,7 @@ import type {
   ProxyDapResponseMessage,
   ProxyMessage
 } from '../dap-core/types.js';
+import { DEFAULT_DAP_REQUEST_TIMEOUT_MS, requestClockMs } from './dap-proxy-request-tracker.js';
 import { DapRequestFailure, DapResponseError } from './dap-response-error.js';
 import { THROWAWAY_RELEASE_TIMEOUT_MS } from './throwaway-release.js';
 import { disposeAdapterQuietly } from '../adapters/adapter-disposal.js';
@@ -435,10 +436,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   private resumeCommands: readonly string[] = [];
   /** Worker exit grace, including any adapter-specific child-release handshake. */
   private stopTimeoutMs = 5000;
-  /** Worker-side DAP request timeout assumed when no per-request override is given. */
-  private defaultDapRequestTimeoutMs = 30000;
   /**
-   * Extra time the parent waits beyond the worker/socket timeout so the
+   * Extra time the parent waits beyond the worker timeout so the
    * worker's own timeout (which produces the actionable error) fires first.
    */
   private dapParentMarginMs = 5000;
@@ -928,6 +927,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     const commandToSend = {
       ...(originAllStopped && { originAllStopped }),
       cmd: 'dap',
+      sentAtMs: requestClockMs(),
       sessionId,
       requestId,
       dapCommand: command,
@@ -1017,14 +1017,14 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         abandoned.addEventListener('abort', onAbandoned, { once: true });
         detach = () => abandoned.removeEventListener('abort', onAbandoned);
       } else {
-        // Timeout handler. The worker/socket timeout (timeoutMs, default 30s)
+        // Timeout handler. The worker timeout (timeoutMs, default 30s)
         // fires first and produces the actionable error; this parent timer is a
         // backstop that only fires if the worker never responds at all. The
         // handle is stored on the pending entry and cleared wherever the entry
         // settles — a fired-but-uncleared backstop would otherwise reject with
         // nobody listening long after the caller has moved on (issue #420).
         const effectiveTimeoutMs =
-          (options?.timeoutMs ?? this.defaultDapRequestTimeoutMs) + this.dapParentMarginMs;
+          (options?.timeoutMs ?? DEFAULT_DAP_REQUEST_TIMEOUT_MS) + this.dapParentMarginMs;
         timer = setTimeout(() => {
           if (this.pendingDapRequests.has(requestId)) {
             removeEntry();
@@ -1712,6 +1712,10 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (message.type === 'dapResponse') {
       const requestId = (message as ProxyDapResponseMessage).requestId;
       const pending = this.pendingDapRequests.get(requestId);
+      if (!pending && requestId !== this.activeLaunchBarrierRequestId) {
+        this.logger.debug(`[ProxyManager] Received response for unknown/cancelled request: ${requestId}`);
+        return;
+      }
       if (pending && message.sessionId !== pending.sessionId) {
         this.logger.debug(
           `[ProxyManager] Ignoring mistagged response for request ${requestId}: expected ${pending.sessionId}, got ${message.sessionId}`

@@ -2,39 +2,55 @@
  * Request tracking utility for managing DAP request timeouts
  */
 
-import { IRequestTracker, TrackedRequest } from './dap-proxy-interfaces.js';
+import type { IRequestTracker, RequestExpiry, TrackedRequest } from './dap-proxy-interfaces.js';
+
+export const DEFAULT_DAP_REQUEST_TIMEOUT_MS = 30000;
+
+// Both processes run on the same host. Wall clock corrections must not extend a request.
+export function requestClockMs(): number {
+  return Number(process.hrtime.bigint() / 1000000n);
+}
+
+type OnTimeout = (requestId: string, command: string, timeoutMs: number) => void;
 
 export class RequestTracker implements IRequestTracker {
   protected pendingRequests = new Map<string, TrackedRequest>();
   protected defaultTimeoutMs: number;
 
-  constructor(defaultTimeoutMs: number = 30000) {
+  constructor(defaultTimeoutMs: number = DEFAULT_DAP_REQUEST_TIMEOUT_MS) {
     this.defaultTimeoutMs = defaultTimeoutMs;
   }
 
   /**
    * Track a new request with timeout
    */
-  track(requestId: string, command: string, timeoutMs?: number): void {
-    // Clear any existing request with same ID
+  track(requestId: string, command: string, timeoutMs?: number, sentAtMs?: number, onTimeout = this.onTimeout): RequestExpiry {
     this.complete(requestId);
-
     const timeout = timeoutMs ?? this.defaultTimeoutMs;
-    const timer = setTimeout(() => {
-      const request = this.pendingRequests.get(requestId);
-      if (request) {
-        this.pendingRequests.delete(requestId);
-        // Base class has no timeout callback; see CallbackRequestTracker for callback support
+    const now = requestClockMs();
+    const end = Math.min(now, sentAtMs ?? now) + timeout;
+    const expiry = new AbortController();
+    const expire = () => {
+      this.complete(requestId);
+      expiry.abort();
+      onTimeout?.(requestId, command, timeout);
+    };
+    if (now >= end) {
+      expire();
+    } else {
+      const timer = setTimeout(expire, end - now);
+      this.pendingRequests.set(requestId, { requestId, command, timer, timestamp: Date.now() });
+    }
+    return {
+      signal: expiry.signal,
+      expired: () => {
+        if (!expiry.signal.aborted && requestClockMs() >= end && this.isPending(requestId)) expire();
+        return expiry.signal.aborted;
       }
-    }, timeout);
-
-    this.pendingRequests.set(requestId, {
-      requestId,
-      command,
-      timer,
-      timestamp: Date.now()
-    });
+    };
   }
+
+  protected onTimeout?: OnTimeout;
 
   /**
    * Mark a request as completed and clear its timeout
@@ -94,36 +110,11 @@ export class RequestTracker implements IRequestTracker {
  * Enhanced request tracker with timeout callbacks
  */
 export class CallbackRequestTracker extends RequestTracker {
-  private onTimeout: (requestId: string, command: string, timeoutMs: number) => void;
-
   constructor(
-    onTimeout: (requestId: string, command: string, timeoutMs: number) => void,
-    defaultTimeoutMs: number = 30000
+    onTimeout: OnTimeout,
+    defaultTimeoutMs: number = DEFAULT_DAP_REQUEST_TIMEOUT_MS
   ) {
     super(defaultTimeoutMs);
     this.onTimeout = onTimeout;
   }
-
-  track(requestId: string, command: string, timeoutMs?: number): void {
-    // Clear any existing request with same ID
-    this.complete(requestId);
-
-    const timeout = timeoutMs ?? this.defaultTimeoutMs;
-    const timer = setTimeout(() => {
-      const request = this.pendingRequests.get(requestId);
-      if (request) {
-        this.pendingRequests.delete(requestId);
-        // Call the timeout handler
-        this.onTimeout(requestId, command, timeout);
-      }
-    }, timeout);
-
-    this.pendingRequests.set(requestId, {
-      requestId,
-      command,
-      timer,
-      timestamp: Date.now()
-    });
-  }
-
 }

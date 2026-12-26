@@ -78,6 +78,8 @@ const stubAdapterConnect = () =>
     'startAdapterAndConnect'
   ).mockResolvedValue(undefined);
 
+const trackedExpiry = expect.objectContaining({ signal: expect.any(AbortSignal), expired: expect.any(Function) });
+
 describe('DapProxyWorker', () => {
   let worker: DapProxyWorker;
   let dependencies: DapProxyDependencies;
@@ -955,7 +957,7 @@ describe('DapProxyWorker', () => {
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
 
-      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: true }));
+      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: true }), undefined, undefined, trackedExpiry);
     });
 
     it('forces stopOnEntry=true for a cdp-delivery policy when a pre-launch logpoint exists (issue #850)', async () => {
@@ -989,7 +991,7 @@ describe('DapProxyWorker', () => {
         dapCommand: 'launch',
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
-      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: true }));
+      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: true }), undefined, undefined, trackedExpiry);
 
       // plain line breakpoints alone leave the launch config untouched
       sendRequest.mockClear();
@@ -1007,7 +1009,7 @@ describe('DapProxyWorker', () => {
         dapCommand: 'launch',
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
-      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: false }));
+      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: false }), undefined, undefined, trackedExpiry);
     });
 
     it('leaves the launch config alone without pending function breakpoints or without cdp delivery', async () => {
@@ -1033,7 +1035,7 @@ describe('DapProxyWorker', () => {
         dapCommand: 'launch',
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
-      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: false }));
+      expect(sendRequest).toHaveBeenCalledWith('launch', expect.objectContaining({ stopOnEntry: false }), undefined, undefined, trackedExpiry);
 
       // dap-delivered policy with pending fn-bps: also untouched
       (worker as any).adapterPolicy = { ...basePolicy, functionBreakpointsVia: undefined };
@@ -1045,7 +1047,7 @@ describe('DapProxyWorker', () => {
         dapCommand: 'launch',
         dapArgs: { program: 'x.js', stopOnEntry: false }
       });
-      expect(sendRequest).toHaveBeenLastCalledWith('launch', expect.objectContaining({ stopOnEntry: false }));
+      expect(sendRequest).toHaveBeenLastCalledWith('launch', expect.objectContaining({ stopOnEntry: false }), undefined, undefined, trackedExpiry);
     });
 
     it('forwards DAP breakpoint events to the parent (issue #236)', () => {
@@ -4108,7 +4110,7 @@ describe('DapProxyWorker', () => {
 
         expect(sendRequest.mock.calls.map((call) => call[0])).toEqual(['continue', 'disconnect']);
         expect(sendRequest).toHaveBeenNthCalledWith(1, 'continue', { threadId: 25096 }, 2000, expect.any(Function));
-        expect(sendRequest).toHaveBeenNthCalledWith(2, 'disconnect', { terminateDebuggee: false });
+        expect(sendRequest).toHaveBeenNthCalledWith(2, 'disconnect', { terminateDebuggee: false }, undefined, undefined, trackedExpiry);
         expect(statuses()).toEqual([{ trigger: 'detach', threadId: 25096, resumed: true, error: undefined }]);
         // The resume cleared the stop, and the forwarded disconnect is marked
         // sent, so handleTerminate neither resumes nor detaches again.
@@ -4548,14 +4550,14 @@ describe('DapProxyWorker', () => {
 
       await worker.handleCommand(payload);
 
-      expect(trackSpy).toHaveBeenCalledWith('req-timeout-fwd', 'evaluate', 60000);
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 60000);
+      expect(trackSpy).toHaveBeenCalledWith('req-timeout-fwd', 'evaluate', 60000, undefined);
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 60000, undefined, trackedExpiry);
 
       trackSpy.mockRestore();
       mockDapClient.sendRequest = vi.fn().mockResolvedValue({ body: {} });
     });
 
-    it('omits the timeout argument to the DAP client when payload has no timeoutMs', async () => {
+    it('passes the tracker signal with no timeout override when payload has no timeoutMs', async () => {
       mockMessageSender.send.mockClear();
       (worker as any).dapClient = mockDapClient;
       (worker as any).state = ProxyState.CONNECTED;
@@ -4575,7 +4577,7 @@ describe('DapProxyWorker', () => {
 
       await worker.handleCommand(payload);
 
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('threads', {});
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('threads', {}, undefined, undefined, trackedExpiry);
 
       mockDapClient.sendRequest = vi.fn().mockResolvedValue({ body: {} });
     });
@@ -4630,6 +4632,42 @@ describe('DapProxyWorker', () => {
   });
 
   describe('Command queue draining', () => {
+    it.each(['queue', 'child'])('#1475 expires during %s preparation without a later write', async path => {
+      vi.useFakeTimers();
+      try {
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const sendRequest = vi.fn().mockResolvedValue({ success: true });
+        const child = { sendRequest };
+        const root = { sendRequest: vi.fn().mockImplementation((command: string) =>
+          command === 'configurationDone' ? held : sendRequest(command)) };
+        Object.assign(worker, {
+          currentSessionId: 'root', dapClient: root, logger: mockLogger, state: ProxyState.CONNECTED,
+          childConnections: path === 'child' ? {
+            clientOf: () => child, unarmedFunctionBreakpoints: () => undefined,
+            stepRequest: () => undefined, beforeRequest: () => held
+          } : undefined,
+          adapterPolicy: {
+            ...DefaultAdapterPolicy, shouldQueueCommand: () => ({ shouldQueue: true, shouldDefer: true }),
+            getInitializationBehavior: () => ({ deferConfigDone: true })
+          }
+        });
+        const sessionId = path === 'child' ? 'child' : 'root';
+        const handling = worker.handleCommand({
+          cmd: 'dap', sessionId, requestId: 'held', dapCommand: 'continue', dapArgs: {}, timeoutMs: 400
+        });
+        await vi.advanceTimersByTimeAsync(400);
+        const replies = () => mockMessageSender.send.mock.calls.map(([m]) => m).filter(m => m.type === 'dapResponse');
+        expect.soft(replies()).toMatchObject([{ sessionId, success: false, failureKind: 'tracker' }]);
+        release();
+        await handling;
+        expect(sendRequest).not.toHaveBeenCalled();
+        expect(replies()).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('flushes queued commands and injects deferred configurationDone', async () => {
       (worker as any).dapClient = mockDapClient;
       (worker as any).logger = mockLogger;
@@ -4672,7 +4710,7 @@ describe('DapProxyWorker', () => {
       expect(shouldQueueSpy).toHaveBeenCalledWith('launch', expect.any(Object));
       expect(mockDapClient.sendRequest).toHaveBeenCalledTimes(2);
       expect(mockDapClient.sendRequest).toHaveBeenCalledWith('configurationDone', {});
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('launch', {});
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('launch', {}, undefined, undefined, trackedExpiry);
 
       const responses = mockMessageSender.send.mock.calls.filter(
         ([message]) => message.type === 'dapResponse' && message.requestId === 'req-queue'
@@ -4715,8 +4753,9 @@ describe('DapProxyWorker', () => {
 
       await worker.handleCommand(payload);
 
-      expect(trackSpy).toHaveBeenCalledWith('req-queue-timeout', 'evaluate', 45000);
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 45000);
+      expect(trackSpy).toHaveBeenCalledTimes(1);
+      expect(trackSpy).toHaveBeenCalledWith('req-queue-timeout', 'evaluate', 45000, undefined);
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, 45000, undefined, trackedExpiry);
 
       trackSpy.mockRestore();
       mockDapClient.sendRequest = vi.fn().mockResolvedValue({ body: {} });
@@ -4823,7 +4862,7 @@ describe('DapProxyWorker', () => {
       await (worker as any).drainCommandQueue();
 
       expect(ensureSpy).not.toHaveBeenCalled();
-      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('attach', {});
+      expect(mockDapClient.sendRequest).toHaveBeenCalledWith('attach', {}, undefined, undefined, trackedExpiry);
     });
 
     it('queued launch with stopOnEntry triggers ensureInitialStop from drainCommandQueue', async () => {

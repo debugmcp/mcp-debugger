@@ -3213,3 +3213,133 @@ it('TODAY: handles issued at stop A go to the adapter unchanged at stop B (this 
   s.dap.send(response(request, { result: 'B', variablesReference: 0 }));
   expect(JSON.parse(await answer)).toEqual({ success: true, result: 'B', variablesReference: 0 });
 });
+
+it.each(['silent', 'late', 'blocked'] as const)('#1475 one continue outcome with %s adapter', async mode => {
+  await s.open();
+  await s.launch();
+  const entered = gate();
+  const hook = gate();
+  // Route once through the real beforeChildRequest path, using the scripted
+  // connection as the target. Subsequent sends go straight to its socket.
+  let route = true;
+  const client = s.client as unknown as { childSessionManager?: object; activeChild?: unknown };
+  client.activeChild = s.client;
+  client.childSessionManager = {
+    shouldRouteToChild: (command: string) => route && command === 'continue',
+    hasActiveChildren: () => true,
+    stepRequest: () => undefined,
+    beforeChildRequest: () => {
+      route = false;
+      entered.release();
+      return hook.wait;
+    }
+  };
+  const replies: boolean[] = [];
+  let requestId: string | undefined;
+  s.ipc.on('message', m => {
+    if (m.type !== 'dapResponse') return;
+    requestId ??= m.requestId;
+    if (m.requestId === requestId) replies.push(m.success);
+  });
+  const worker = s.worker as unknown as { noteResumeCommand(command: string): void };
+  const resume = vi.spyOn(worker, 'noteResumeCommand');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const timers = vi.getTimerCount();
+  const sent = s.dap.hold('continue');
+  const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 400 }).catch(error => error);
+  await entered.wait;
+  const release = () => {
+    hook.release();
+    client.childSessionManager = undefined;
+  };
+  if (mode !== 'blocked') {
+    if (mode === 'late') await vi.advanceTimersByTimeAsync(100);
+    release();
+    await sent;
+    // One worker timer and the parent no-answer backstop.
+    expect(vi.getTimerCount() - timers).toBe(2);
+  }
+  await vi.advanceTimersByTimeAsync(mode === 'late' ? 300 : 400);
+  expect(await result).toMatchObject({ kind: 'tracker' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const replay = s.lastStop;
+  if (mode === 'blocked') {
+    expect(replay).toMatchObject({ threadId: 1 });
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  client.activeChild = undefined;
+  if (mode !== 'silent') {
+    if (mode === 'late') await s.stop('breakpoint', 2);
+    // A second round trip flushes any write released by the hook.
+    await s.proxy.sendDapRequest('threads', {});
+    const request = s.dap.requests.find(r => r.command === 'continue');
+    if (request) {
+      const decoded = s.decoded('continue');
+      s.dap.send(response(request));
+      await decoded;
+    }
+    expect.soft(s.client.ending.motionAnswered).not.toBe(true);
+    expect.soft(s.lastStop).toEqual(mode === 'late' ? { reason: 'breakpoint', threadId: 2 } : replay);
+    expect.soft(request !== undefined).toBe(mode === 'late');
+    expect.soft(resume.mock.calls.filter(([command]) => command === 'continue')).toHaveLength(0);
+  }
+  expect(replies).toEqual([false]);
+});
+
+it('#1475 a socket timeout retires the sequence before a late success can mark motion answered', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('next');
+  const result = s.client.sendRequest('next', { threadId: 1 }).catch(error => error);
+  const request = await sent;
+  s.expire!();
+  expect(await result).toMatchObject({ kind: 'socket' });
+  const decoded = s.decoded('next');
+  s.dap.send(response(request));
+  await decoded;
+  expect(s.client.ending.motionAnswered).toBe(false);
+});
+
+it('#1475 an overdue socket response cannot win before the timer callback runs', async () => {
+  await s.open();
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const sent = s.dap.hold('continue');
+  const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 400 }).catch(error => error);
+  const request = await sent;
+  const decoded = s.decoded('continue');
+  const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(process.hrtime.bigint() + 6000000000n);
+  try {
+    s.dap.send(response(request));
+    await decoded;
+    expect.soft(s.client.ending.motionAnswered).toBe(false);
+    expect(await result).toMatchObject({ kind: 'tracker', writtenAfter: 1 });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('#1475 IPC delivery after the parent backstop cannot start a fresh continue', async () => {
+  await s.open();
+  await s.launch();
+  const entered = gate();
+  const deliver = gate();
+  const handled = gate();
+  const handle = s.worker.handleCommand.bind(s.worker);
+  vi.spyOn(s.worker, 'handleCommand').mockImplementationOnce(async payload => {
+    entered.release();
+    await deliver.wait;
+    await handle(payload);
+    handled.release();
+  });
+  vi.useFakeTimers({ toFake: ['hrtime', 'setTimeout', 'clearTimeout'] });
+  const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 400 }).catch(error => error);
+  await entered.wait;
+  await vi.advanceTimersByTimeAsync(5400);
+  expect(await result).toMatchObject({ kind: 'backstop' });
+  deliver.release();
+  await handled.wait;
+  expect(s.dap.requests.map(r => r.command)).not.toContain('continue');
+  expect(s.lastStop).toMatchObject({ reason: 'entry', threadId: 1 });
+});
