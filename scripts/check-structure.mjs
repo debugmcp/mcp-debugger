@@ -324,9 +324,11 @@ function contractMembers(an, anchors) {
   const members = [];
   // Keep owners even when all their fields are required, for the outside-keys report.
   members.owners = [];
+  const ownerByDeclaration = new Map();
   const addFields = (owner, objectType) => {
     const fields = new Map();
     const declared = new Set();
+    const indexTypes = [];
     let hasRecord = false;
     for (const part of objectType.isUnion() ? objectType.types : [objectType]) {
       if (!(part.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) ||
@@ -335,22 +337,38 @@ function contractMembers(an, anchors) {
       const record = !checker.getIndexInfoOfType(part, ts.IndexKind.Number);
       if (record) hasRecord = true;
       else owner.numberIndex = true;
-      if (checker.getIndexInfoOfType(part, ts.IndexKind.String)) owner.stringIndex = true;
+      for (const { keyType } of checker.getIndexInfosOfType(part)) {
+        if (keyType.flags & ts.TypeFlags.StringLike) indexTypes.push(keyType);
+      }
       for (const field of checker.getPropertiesOfType(part)) {
         declared.add(field.name);
         if (record) fields.set(field.name, [...(fields.get(field.name) ?? []), field]);
       }
     }
     if (!hasRecord) return;
-    owner.declared = declared;
+    owner.acceptsKey = key => declared.has(key) ||
+      (owner.numberIndex && String(Number(key)) === key) ||
+      indexTypes.some(type => checker.isTypeAssignableTo(checker.getStringLiteralType(key), type));
     members.owners.push(owner);
     for (const [name, symbols] of fields) {
+      // Reads resolve to declarations. Reuse within one union is fine, but a
+      // declaration shared across owners cannot identify which member was read.
+      const decls = [...new Set(symbols.flatMap(symbol => symbol.declarations ?? []))];
+      for (const decl of decls) {
+        const previous = ownerByDeclaration.get(decl);
+        if (previous && previous !== owner) {
+          const type = checker.typeToString(checker.getTypeAtLocation(decl.parent));
+          throw new StructureError(`${previous.prefix} and ${owner.prefix} share ${type}.${name}. ` +
+            'Give each member its own type so reads can be attributed.');
+        }
+        ownerByDeclaration.set(decl, owner);
+      }
       if (!symbols.some(symbol => symbol.flags & ts.SymbolFlags.Optional)) continue;
       members.push({
         key: `${owner.prefix}.${name}`,
         owner,
         field: name,
-        decls: [...new Set(symbols.flatMap(symbol => symbol.declarations ?? []))],
+        decls,
         boolean: symbols.every(symbol => isBooleanType(ts, checker.getNonNullableType(checker.getTypeOfSymbol(symbol))))
       });
     }
@@ -382,9 +400,7 @@ function contractMembers(an, anchors) {
 function classifyReads(an, members) {
   const { ts, checker } = an;
   const byDecl = new Map();
-  for (const member of members) for (const decl of member.decls) {
-    byDecl.set(decl, [...(byDecl.get(decl) ?? []), member]);
-  }
+  for (const member of members) for (const decl of member.decls) byDecl.set(decl, member);
   const names = new Set(members.map(member => member.field ?? member.name));
   const reads = new Map(members.map(member => [member.key, { reads: 0, valueReads: 0 }]));
 
@@ -406,29 +422,7 @@ function classifyReads(an, members) {
     viaLiteral.set(decl, member);
     return member;
   };
-  const candidatesOf = symbol => symbol?.declarations?.map(memberOfDeclaration).find(Boolean);
-  const memberOf = (symbol, receiver) => {
-    const candidates = candidatesOf(symbol);
-    if (!candidates || candidates.length === 1) return candidates?.[0];
-    // Several owners share this field declaration. Follow local aliases back to the
-    // policy access, leaving ambiguous reads unattributed instead of guessing an owner.
-    let source = unwrap(ts, receiver);
-    const seen = new Set();
-    while (source && ts.isIdentifier(source) && !seen.has(source)) {
-      seen.add(source);
-      const decl = checker.getSymbolAtLocation(source)?.valueDeclaration;
-      if (!decl || !ts.isVariableDeclaration(decl)) break;
-      source = unwrap(ts, decl.initializer);
-    }
-    if (!source) return;
-    const called = ts.isCallExpression(source);
-    const access = called ? unwrap(ts, source.expression) : source;
-    const key = ts.isPropertyAccessExpression(access) ? access.name :
-      ts.isElementAccessExpression(access) ? access.argumentExpression : access;
-    const policyMember = candidatesOf(checker.getSymbolAtLocation(key))?.find(candidate => !candidate.owner);
-    if (policyMember) return candidates.find(candidate =>
-      candidate.owner?.name === policyMember.name && candidate.owner.called === called);
-  };
+  const memberOf = symbol => symbol?.declarations?.map(memberOfDeclaration).find(Boolean);
 
   const truthTest = node => {
     let current = node;
@@ -459,16 +453,16 @@ function classifyReads(an, members) {
   for (const sf of an.scope) {
     const visit = node => {
       if (ts.isPropertyAccessExpression(node) && names.has(node.name.text) && !isAssignmentTarget(ts, node)) {
-        const member = memberOf(checker.getSymbolAtLocation(node.name), node.expression);
+        const member = memberOf(checker.getSymbolAtLocation(node.name));
         if (member) record(member, node, false);
       } else if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression) &&
         names.has(node.argumentExpression.text) && !isAssignmentTarget(ts, node)) {
-        const member = memberOf(checker.getSymbolAtLocation(node.argumentExpression), node.expression);
+        const member = memberOf(checker.getSymbolAtLocation(node.argumentExpression));
         if (member) record(member, node, false);
       } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
         const name = nameText(ts, node.propertyName ?? node.name);
         if (name && names.has(name)) {
-          const member = memberOf(checker.getPropertyOfType(checker.getTypeAtLocation(node.parent), name), node.parent.parent.initializer);
+          const member = memberOf(checker.getPropertyOfType(checker.getTypeAtLocation(node.parent), name));
           if (member) record(member, node, true);
         }
       }
@@ -622,10 +616,7 @@ function readEngine(engine, members, platform) {
       }
     }
     if (result === null || typeof result !== 'object') continue;
-    if (!owner.stringIndex) for (const key of Object.keys(result)) {
-      if (owner.declared.has(key) || (owner.numberIndex && String(Number(key)) === key)) continue;
-      keys.add(`${owner.prefix}.${key}`);
-    }
+    for (const key of Object.keys(result)) if (!owner.acceptsKey(key)) keys.add(`${owner.prefix}.${key}`);
     for (const member of members) if (member.owner === owner) values.set(member.key, result[member.field]);
   }
   return { values, keys };

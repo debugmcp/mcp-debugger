@@ -341,13 +341,15 @@ describe('AdapterPolicy members and their users', () => {
       return edit;
     }
 
-    it('keeps getter truth tests on the getter when another member shares its type', async () => {
-      const m = await measured({
+    it('rejects a field declaration shared by a getter and a direct member', async () => {
+      const measurement = measured({
         [CONTRACT]: swap('  getClientBehavior(): DapClientBehavior;', '  getClientBehavior(): DapClientBehavior;\n  zDelivery?: DapClientBehavior;'),
         [python]: swap('  describe:', '  zDelivery: {},\n  describe:')
       });
-      expect(m.contract.usersOf.get('getClientBehavior().mirrorBreakpoints')).toEqual(['java']);
-      expect(m.contract.unread).toContain('zDelivery.mirrorBreakpoints');
+      await expect(measurement).rejects.toThrow(StructureError);
+      await expect(measurement).rejects.toThrow(
+        'getClientBehavior() and zDelivery share DapClientBehavior.mirrorBreakpoints. Give each member its own type so reads can be attributed.'
+      );
     });
 
     it('counts a hook alongside a numerically indexed union arm', async () => {
@@ -370,6 +372,14 @@ describe('AdapterPolicy members and their users', () => {
       ));
       expect(m.contract.usersOf.get('delivery.hook')).toEqual(['java']);
       expect(m.contract.outside).toEqual([]);
+    });
+
+    it('allows only matching template index keys on a required-only object', async () => {
+      const m = await measured(delivery(
+        '{ hold: string; [key: `data-${string}`]: unknown }',
+        "{ hold: 'engine', 'data-ok': true, ...{ typo: true } }"
+      ));
+      expect(m.contract.outside).toEqual(['java: delivery.typo']);
     });
 
     it('counts a field once when optional in one arm and required in another', async () => {
