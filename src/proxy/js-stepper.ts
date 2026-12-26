@@ -79,7 +79,6 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import { createLogger } from '../utils/logger.js';
 import { ErrorMessages } from '../utils/error-messages.js';
 import {
-  type RequestExpiry,
   PROXY_STEP_LEFT_STACK_EVENT,
   PROXY_STEP_WALK_ENDED_EVENT,
   PROXY_STEP_WALK_STARTED_EVENT
@@ -90,7 +89,7 @@ const logger = createLogger('js-stepper', { redirectable: true });
 
 /** The slice of the target's DAP connection the stepper needs. */
 export interface StepperTarget {
-  sendRequest<T = unknown>(command: string, args?: unknown, timeoutMs?: number, onWrite?: undefined, expiry?: RequestExpiry): Promise<T>;
+  sendRequest<T = unknown>(command: string, args?: unknown, timeoutMs?: number): Promise<T>;
 }
 
 /** The slice of the CDP proxy client the stepper needs. */
@@ -248,9 +247,6 @@ interface Chain {
    * request that gave it up is the caller's, and V8 has moved on (review 10).
    */
   afterLeaving: DebugProtocol.Event[];
-  /** Raw events held until the first CDP acknowledgement accepts the step. */
-  awaitingAck?: DebugProtocol.Event[];
-  expiry?: RequestExpiry;
   startedAt: number;
 }
 
@@ -373,15 +369,13 @@ export class JsStepper {
    * Serve one step. Resolves when V8 has taken the first command; the one
    * `stopped` of the chain is delivered later.
    */
-  async request(command: string, args?: unknown, onWrite?: (() => void) & { expiry?: RequestExpiry }): Promise<DebugProtocol.Response> {
+  async request(command: string, args?: unknown, onWrite?: () => void): Promise<DebugProtocol.Response> {
     const kind = STEP_OF_COMMAND[command];
     const origin = this.current;
     if (!kind || !origin || !this.cdp) {
       throw new Error(`The JavaScript stepper cannot serve '${command}' now`);
     }
-    const expiry = onWrite?.expiry;
     await this.abandonChain('another step was requested');
-    if (expiry?.expired()) throw expiry.signal.reason;
 
     const top = origin.callFrames[0];
     const chain: Chain = {
@@ -405,39 +399,21 @@ export class JsStepper {
       owedAccounted: false,
       leaving: false,
       afterLeaving: [],
-      expiry,
       startedAt: Date.now()
     };
     this.chain = chain;
     this.owed = 0;
 
-    // Before the first acknowledgement, real DAP events may already have
-    // reached us. If the step fails, forward those events in receipt order.
-    const release = () => {
-      if (this.chain !== chain) return;
-      this.chain = null;
-      for (const event of chain.awaitingAck ?? []) this.deliver(event);
-    };
-    if (expiry) {
-      chain.awaitingAck = [];
-      expiry.signal.addEventListener('abort', release, { once: true });
-    }
     try {
+      // js-debug's mark on the frame the step starts from: a module of Node's
+      // own it skips is then not asked about again at a landing.
       await this.isSkipped(chain, origin);
-      if (expiry?.expired()) throw expiry.signal.reason;
       onWrite?.();
       await this.sendStep(chain, CDP_COMMAND[kind]);
-      if (expiry?.expired()) throw expiry.signal.reason;
     } catch (err) {
-      release();
+      this.chain = null;
       throw err;
-    } finally {
-      expiry?.signal.removeEventListener('abort', release);
-      chain.awaitingAck = undefined;
-      chain.expiry = undefined;
     }
-    // An on-time acknowledgement completes the request. The accepted
-    // step's subsequent walk and landing follow the debugger's events.
     void this.run(chain);
     return { type: 'response', seq: 0, request_seq: -1, command, success: true, body: {} } as DebugProtocol.Response;
   }
@@ -465,7 +441,6 @@ export class JsStepper {
    */
   withholds(event: DebugProtocol.Event): boolean {
     const chain = this.chain;
-    if (event.event === 'continued' || event.event === 'stopped') chain?.awaitingAck?.push(event);
     if (event.event === 'stopped') {
       if (chain?.leaving && chain.stoppedSeen >= chain.kept) {
         // js-debug reports pauses in order, so once every kept pause of the
@@ -834,15 +809,13 @@ export class JsStepper {
   private async marks(chain: Chain, levels: number): Promise<DebugProtocol.StackFrame[] | string> {
     const deadline = Date.now() + this.tunables.verdictCeilingMs;
     for (;;) {
-      if (chain.expiry?.expired()) return 'request expired';
       let failure: string;
       try {
         const answer = await this.target.sendRequest<DebugProtocol.StackTraceResponse>(
           'stackTrace',
           { threadId: chain.threadId ?? 0, startFrame: 0, levels },
-          5000, undefined, chain.expiry
+          5000
         );
-        if (chain.expiry?.expired()) return 'request expired';
         const frames = answer?.body?.stackFrames;
         if (answer?.success !== false && frames && frames.length > 0) {
           return frames;
@@ -851,7 +824,7 @@ export class JsStepper {
       } catch (err) {
         failure = errorText(err);
       }
-      if (chain.cancelled || chain.expiry?.expired() || Date.now() >= deadline) {
+      if (chain.cancelled || Date.now() >= deadline) {
         return failure;
       }
       await this.sleep(1);

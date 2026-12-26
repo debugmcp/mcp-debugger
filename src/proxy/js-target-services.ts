@@ -19,7 +19,6 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import { JS_LOGPOINT_BINDING } from '@debugmcp/shared';
 import { CdpFunctionBreakpointBridge, type ChildDapRequestor } from './cdp-function-breakpoint-bridge.js';
 import { CdpProxyClient } from './cdp-proxy-client.js';
-import type { RequestExpiry } from './dap-proxy-interfaces.js';
 import { JsStepper } from './js-stepper.js';
 
 export interface JsTargetServicesOptions {
@@ -28,7 +27,7 @@ export interface JsTargetServicesOptions {
   /** The adapter's function breakpoints and logpoint delivery go over CDP (issue #295). */
   bridge: boolean;
   /** A request on the target's own DAP connection. */
-  sendRequest: (command: string, args?: unknown, timeoutMs?: number, onWrite?: undefined, expiry?: RequestExpiry) => Promise<unknown>;
+  sendRequest: (command: string, args?: unknown, timeoutMs?: number) => Promise<unknown>;
   /** The one `stopped` the stepper reports for a step it served. */
   deliverStep: (event: DebugProtocol.Event) => void;
   /** Test seam: the bridge itself. */
@@ -51,7 +50,7 @@ export class JsTargetServices {
     this.stepper = options.stepper
       ? new JsStepper({
           target: {
-            sendRequest: (command, ...args) => options.sendRequest(command, ...args) as Promise<never>
+            sendRequest: (command, args, timeoutMs) => options.sendRequest(command, args, timeoutMs) as Promise<never>
           },
           deliver: options.deliverStep
         })

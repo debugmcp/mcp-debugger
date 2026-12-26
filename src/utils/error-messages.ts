@@ -150,7 +150,12 @@ const ATTACH_FORM_WORDS: Record<AttachForm, string> = {
 const describeAttachForms = (accepted: readonly AttachForm[]): string =>
   accepted.map((form) => ATTACH_FORM_WORDS[form]).join(' or ');
 
+const DAP_TIMEOUT_WARNING = 'The operation may still take effect.';
+
 export const ErrorMessages = {
+  dapRequestTimedOut: (command: string, duration: string) =>
+    `Request '${command}' timed out after ${duration}. ${DAP_TIMEOUT_WARNING}`,
+
   /**
    * Error message for DAP request timeouts
    * Occurs when: A Debug Adapter Protocol request doesn't receive a response within the timeout period
@@ -161,14 +166,14 @@ export const ErrorMessages = {
    */
   dapRequestTimeout: (command: string, timeout: number) =>
     `Debug adapter did not respond to '${command}' request within ${timeout}s. ` +
-    `This typically means the debug adapter has crashed or lost connection. ` +
+    `${DAP_TIMEOUT_WARNING} ` +
     // One sentence for every kind of session (issue #1213). It used to say
     // "Try restart_debugging" to all of them, and restart_debugging replays a
     // launch: it refuses an attach session and a child session. The layer
     // that words this cannot tell the kinds apart reliably (launch arguments
     // can be attach-shaped, and a child's requests travel on its root's
     // worker), so it names each way back and whose it is.
-    `To go on, start the program again: restart_debugging if this session was started with start_debugging, ` +
+    `If you need to start the program again, use restart_debugging if this session was started with start_debugging, ` +
     `attach_to_process if it was attached (restart_debugging refuses an attach session); ` +
     `a child session comes back with its parent. ` +
     `If the problem persists, check the debug adapter logs.`,
@@ -185,7 +190,7 @@ export const ErrorMessages = {
   dapRequestNoAnswerWithin: (command: string, budgetMs: number, graceMs: number) =>
     `Debug adapter did not respond to '${command}' request within ${Math.round(budgetMs)} ms ` +
     `(the deadline it was sent under, and a ${graceMs} ms grace after it). ` +
-    `This typically means the debug adapter is busy, has crashed or lost connection. ` +
+    `${DAP_TIMEOUT_WARNING} ` +
     `If the problem persists, check the debug adapter logs.`,
 
   /**
@@ -193,11 +198,9 @@ export const ErrorMessages = {
    * 'timeout' tool argument (evaluate_expression, hot_reload)
    * Occurs when: A DAP request times out but the operation may simply need more time than the default allows
    * Used in: src/session/session-manager-operations.ts
-   * Note: DAP has no cancel — the debuggee keeps executing the operation after the timeout fires
    */
   dapRequestTimeoutHint: () =>
-    `If the operation is expected to take this long, retry with a larger 'timeout' (ms) argument. ` +
-    `Note the operation may still be running in the debuggee.`,
+    `If it is safe to retry, you can use a larger 'timeout' (ms) argument.`,
 
   /**
    * Error message for proxy initialization timeouts

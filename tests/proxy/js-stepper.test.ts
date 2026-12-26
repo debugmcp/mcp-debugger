@@ -1,4 +1,3 @@
-import { RequestTracker } from '../../src/proxy/dap-proxy-request-tracker.js';
 /**
  * The proxy's own JavaScript stepper (issue #1130), against a scripted V8
  * and a scripted js-debug.
@@ -335,45 +334,6 @@ describe('JsStepper (issue #1130)', () => {
     };
     stepper.attachCdp(engine);
     stepper.setEnabled(true);
-  });
-
-  it('#1475 expiration during frame inspection prevents the first CDP step', async () => {
-    engine.pauseAt({ frames: frames(app('main', 10)) });
-    const tracker = new RequestTracker();
-    const expiry = tracker.track('step', 'next', 400);
-    const target = stepper as unknown as { target: { sendRequest(...args: unknown[]): Promise<unknown> } };
-    const read = vi.spyOn(target.target, 'sendRequest').mockImplementation(async () => {
-      tracker.clear();
-      return { body: { stackFrames: [{ name: 'main' }] } };
-    });
-    const request = stepper.request('next', {}, Object.assign(() => {}, { expiry }));
-    await expect(request).rejects.toBeDefined();
-    expect(read.mock.calls[0][4]).toBe(expiry);
-    expect(commands()).toEqual([]);
-  });
-
-  it.each([true, false])('#1475 late CDP acknowledgement preserves raw events, before expiry=%s', async before => {
-    engine.pauseAt({ frames: frames(app('main', 10)) });
-    engine.script.push({ frames: frames(node('internal', 2), app('main', 10)) }, { frames: frames(app('main', 11)) });
-    const tracker = new RequestTracker();
-    const expiry = tracker.track('step', 'next', 100);
-    let ack!: () => void;
-    const held = new Promise<void>(resolve => { ack = resolve; });
-    wrapSend(async (method, params, send) => {
-      if (!before && method === 'Debugger.stepOver') await held;
-      const answer = await send(method, params);
-      if (before && method === 'Debugger.stepOver') await held;
-      return answer;
-    });
-    engine.onDap = event => { if (!stepper.withholds(event)) delivered.push(event); };
-    const request = stepper.request('next', { threadId: 1 }, Object.assign(() => {}, { expiry })).catch(error => error);
-    await new Promise<void>(resolve => expiry.signal.addEventListener('abort', () => resolve(), { once: true }));
-    ack();
-    await request;
-    await settled();
-    expect.soft(commands()).toEqual(['Debugger.stepOver']);
-    expect(delivered.map(e => e.event)).toEqual(['continued', 'stopped']);
-    expect(stopped().reason).toBe('pause');
   });
 
   describe('which requests it serves', () => {

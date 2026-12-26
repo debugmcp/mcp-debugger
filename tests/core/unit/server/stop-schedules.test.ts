@@ -2138,7 +2138,7 @@ it('review built worker timeout carries the write boundary', async () => {
   const sent = s.dap.hold('continue');
   const result = s.proxy.sendDapRequest('continue', { threadId: 1 }, { timeoutMs: 300 }).catch(error => error);
   await sent;
-  expect(await result).toMatchObject({ kind: 'tracker', writtenAfter: 1, message: "Request 'continue' timed out after 300ms" });
+  expect(await result).toMatchObject({ kind: 'tracker', writtenAfter: 1, message: "Request 'continue' timed out after 300ms. The operation may still take effect." });
 });
 
 function clientSocket(client: unknown) {
@@ -3359,6 +3359,7 @@ it.each(['verified', 'short', 'clear'])('#1475 expired child mirror ignores a la
   });
   const entered = gate();
   const release = gate();
+  const readEcho = vi.fn();
   let writes = 0;
   const sendRequest = vi.fn(async (..._args: unknown[]) => {
     if (++writes === (mode === 'clear' ? 2 : 1)) {
@@ -3366,7 +3367,7 @@ it.each(['verified', 'short', 'clear'])('#1475 expired child mirror ignores a la
       await release.wait;
     }
     const breakpoints = mode === 'verified' ? [{ id: 817, verified: true, line: 42 }] : [];
-    return { success: true, body: { breakpoints } };
+    return { success: true, get body() { readEcho(); return { breakpoints }; } };
   });
   Object.assign(manager, { activeChild: { sendRequest } });
   const event = vi.fn();
@@ -3386,6 +3387,7 @@ it.each(['verified', 'short', 'clear'])('#1475 expired child mirror ignores a la
     expect(await result).toMatchObject({ kind: 'tracker' });
     release.release();
     await mirror.mock.results[0].value;
+    if (mode !== 'clear') expect(readEcho).not.toHaveBeenCalled();
     expect.soft(event).not.toHaveBeenCalled();
     expect.soft((manager as unknown as { childEchoedIds: Map<string, unknown> }).childEchoedIds.size).toBe(0);
     expect.soft(writes).toBe(mode === 'clear' ? 2 : 1);

@@ -4925,7 +4925,7 @@ describe('DapProxyWorker', () => {
           type: 'dapResponse',
           requestId: 'timeout-req',
           success: false,
-          error: "Request 'threads' timed out after 2s"
+          error: "Request 'threads' timed out after 2s. The operation may still take effect."
         })
       );
 
@@ -4949,7 +4949,7 @@ describe('DapProxyWorker', () => {
         expect.objectContaining({
           requestId: 'short-req',
           success: false,
-          error: "Request 'threads' timed out after 400ms"
+          error: "Request 'threads' timed out after 400ms. The operation may still take effect."
         })
       );
 

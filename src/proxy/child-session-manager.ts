@@ -218,12 +218,12 @@ export class ChildSessionManager extends EventEmitter {
     this.services = new JsTargetServices({
       stepper: this.dapBehavior.stepsThroughSkippedCode === true,
       bridge: options.policy.functionBreakpointsVia === 'cdp',
-      sendRequest: (command, ...args) => {
+      sendRequest: (command, args, timeoutMs) => {
         const child = this.activeChild;
         if (!child) {
           return Promise.reject(new Error(`No active child session for '${command}'`));
         }
-        return child.sendRequest(command, ...args);
+        return child.sendRequest(command, args, timeoutMs);
       },
       deliverStep: (evt) => this.forwardChildEvent(evt),
       ...(options.cdpBridgeFactory ? { bridgeFactory: options.cdpBridgeFactory } : {}),
