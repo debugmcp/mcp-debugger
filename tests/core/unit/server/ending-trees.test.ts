@@ -389,3 +389,21 @@ it.each(['close_debug_session', 'detach_from_process'])('E19 child stop fails be
       warning: warning + ' Stopping the debugger failed: the session was removed all the same, and whether its connection to the adapter was closed is not known' });
 });
 
+
+it('a child disconnect reply past the cleanup budget cannot confirm a release before the timer runs', async () => {
+  const { id, child, ending } = await tree();
+  const held = child.hold('disconnect');
+  const answer = s.call('close_debug_session', { sessionId: id });
+  const request = await held;
+  const clock = vi.spyOn(process.hrtime, 'bigint').mockReturnValue(process.hrtime.bigint() + 1500000000n);
+  try {
+    child.send(response(request));
+    const warning = 'Release not confirmed: no answer (the server closed the connection).';
+    expect(JSON.parse(await answer)).toEqual({
+      success: true, connectionClosedBy: 'server', warning, message: 'Closed debug session: session-1. ' + warning
+    });
+    expect(ending.acts).toMatchObject([{ kind: 'detach', outcome: 'no-answer', written: true }]);
+  } finally {
+    clock.mockRestore();
+  }
+});
