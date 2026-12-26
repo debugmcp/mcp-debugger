@@ -306,24 +306,6 @@ function isBooleanType(ts, type) {
   return parts.length > 0 && parts.every(part => part.flags & ts.TypeFlags.BooleanLike);
 }
 
-function isRecordType(ts, checker, type) {
-  const parts = type.isUnion() ? type.types : [type];
-  return parts.every(part => (part.flags & ts.TypeFlags.Object || part.flags & ts.TypeFlags.Intersection) &&
-    part.getCallSignatures().length === 0 && part.getConstructSignatures().length === 0 &&
-    !checker.getIndexInfoOfType(part, ts.IndexKind.Number));
-}
-
-/** Each property name of an object type, with its symbol in every union variant that declares it. */
-function objectFields(ts, checker, type) {
-  const fields = new Map();
-  for (const variant of type.isUnion() ? type.types : [type]) {
-    for (const field of checker.getPropertiesOfType(variant)) {
-      fields.set(field.name, [...(fields.get(field.name) ?? []), field]);
-    }
-  }
-  return fields;
-}
-
 /**
  * The contract: every property of the `AdapterPolicy` type (inherited ones included), plus
  * every optional property of the object a descriptor getter returns, named `getter().field`.
@@ -340,11 +322,28 @@ function contractMembers(an, anchors) {
   const properties = checker.getPropertiesOfType(anchors.policyType);
   if (properties.length === 0) throw new StructureError('The AdapterPolicy type has no members.');
   const members = [];
-  /** Every field (optional or not) of each object the members hold or return, for the outside-keys report. */
-  members.objectFields = new Map();
+  // Keep owners even when all their fields are required, for the outside-keys report.
+  members.owners = [];
   const addFields = (owner, objectType) => {
-    const fields = objectFields(ts, checker, objectType);
-    members.objectFields.set(owner.prefix, new Set(fields.keys()));
+    const fields = new Map();
+    const declared = new Set();
+    let hasRecord = false;
+    for (const part of objectType.isUnion() ? objectType.types : [objectType]) {
+      if (!(part.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) ||
+        part.getCallSignatures().length || part.getConstructSignatures().length) continue;
+      // Collections can contribute legal keys to a union, but never switches.
+      const record = !checker.getIndexInfoOfType(part, ts.IndexKind.Number);
+      if (record) hasRecord = true;
+      else owner.numberIndex = true;
+      if (checker.getIndexInfoOfType(part, ts.IndexKind.String)) owner.stringIndex = true;
+      for (const field of checker.getPropertiesOfType(part)) {
+        declared.add(field.name);
+        if (record) fields.set(field.name, [...(fields.get(field.name) ?? []), field]);
+      }
+    }
+    if (!hasRecord) return;
+    owner.declared = declared;
+    members.owners.push(owner);
     for (const [name, symbols] of fields) {
       if (!symbols.some(symbol => symbol.flags & ts.SymbolFlags.Optional)) continue;
       members.push({
@@ -359,16 +358,12 @@ function contractMembers(an, anchors) {
   for (const property of properties) {
     const type = checker.getNonNullableType(checker.getTypeOfSymbol(property));
     members.push({ key: property.name, name: property.name, decls: property.declarations ?? [], boolean: isBooleanType(ts, type) });
-    if (isRecordType(ts, checker, type)) {
-      addFields({ name: property.name, prefix: property.name, called: false }, type);
-      continue;
-    }
+    addFields({ name: property.name, prefix: property.name, called: false }, type);
     const signatures = type.getCallSignatures();
     if (signatures.length !== 1) continue;
     const [signature] = signatures;
     if (signature.parameters.some(param => !param.valueDeclaration || !checker.isOptionalParameter(param.valueDeclaration))) continue;
     const returned = checker.getNonNullableType(signature.getReturnType());
-    if (!isRecordType(ts, checker, returned)) continue;
     addFields({ name: property.name, prefix: `${property.name}()`, called: true }, returned);
   }
   return members;
@@ -387,7 +382,9 @@ function contractMembers(an, anchors) {
 function classifyReads(an, members) {
   const { ts, checker } = an;
   const byDecl = new Map();
-  for (const member of members) for (const decl of member.decls) byDecl.set(decl, member);
+  for (const member of members) for (const decl of member.decls) {
+    byDecl.set(decl, [...(byDecl.get(decl) ?? []), member]);
+  }
   const names = new Set(members.map(member => member.field ?? member.name));
   const reads = new Map(members.map(member => [member.key, { reads: 0, valueReads: 0 }]));
 
@@ -409,7 +406,29 @@ function classifyReads(an, members) {
     viaLiteral.set(decl, member);
     return member;
   };
-  const memberOf = symbol => symbol?.declarations?.map(memberOfDeclaration).find(Boolean);
+  const candidatesOf = symbol => symbol?.declarations?.map(memberOfDeclaration).find(Boolean);
+  const memberOf = (symbol, receiver) => {
+    const candidates = candidatesOf(symbol);
+    if (!candidates || candidates.length === 1) return candidates?.[0];
+    // Several owners share this field declaration. Follow local aliases back to the
+    // policy access, leaving ambiguous reads unattributed instead of guessing an owner.
+    let source = unwrap(ts, receiver);
+    const seen = new Set();
+    while (source && ts.isIdentifier(source) && !seen.has(source)) {
+      seen.add(source);
+      const decl = checker.getSymbolAtLocation(source)?.valueDeclaration;
+      if (!decl || !ts.isVariableDeclaration(decl)) break;
+      source = unwrap(ts, decl.initializer);
+    }
+    if (!source) return;
+    const called = ts.isCallExpression(source);
+    const access = called ? unwrap(ts, source.expression) : source;
+    const key = ts.isPropertyAccessExpression(access) ? access.name :
+      ts.isElementAccessExpression(access) ? access.argumentExpression : access;
+    const policyMember = candidatesOf(checker.getSymbolAtLocation(key))?.find(candidate => !candidate.owner);
+    if (policyMember) return candidates.find(candidate =>
+      candidate.owner?.name === policyMember.name && candidate.owner.called === called);
+  };
 
   const truthTest = node => {
     let current = node;
@@ -440,16 +459,16 @@ function classifyReads(an, members) {
   for (const sf of an.scope) {
     const visit = node => {
       if (ts.isPropertyAccessExpression(node) && names.has(node.name.text) && !isAssignmentTarget(ts, node)) {
-        const member = memberOf(checker.getSymbolAtLocation(node.name));
+        const member = memberOf(checker.getSymbolAtLocation(node.name), node.expression);
         if (member) record(member, node, false);
       } else if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression) &&
         names.has(node.argumentExpression.text) && !isAssignmentTarget(ts, node)) {
-        const member = memberOf(checker.getSymbolAtLocation(node.argumentExpression));
+        const member = memberOf(checker.getSymbolAtLocation(node.argumentExpression), node.expression);
         if (member) record(member, node, false);
       } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
         const name = nameText(ts, node.propertyName ?? node.name);
         if (name && names.has(name)) {
-          const member = memberOf(checker.getPropertyOfType(checker.getTypeAtLocation(node.parent), name));
+          const member = memberOf(checker.getPropertyOfType(checker.getTypeAtLocation(node.parent), name), node.parent.parent.initializer);
           if (member) record(member, node, true);
         }
       }
@@ -588,11 +607,11 @@ function onPlatform(platform, fn) {
  * keys it sets, copied out while the platform is active. A getter that mutates and returns one
  * shared descriptor would otherwise show every platform its last platform's values.
  */
-function readEngine(engine, members, owners, platform) {
+function readEngine(engine, members, platform) {
   const values = new Map();
   const keys = new Set(Object.keys(engine.policy));
   for (const member of members) if (!member.owner) values.set(member.key, engine.policy[member.name]);
-  for (const owner of owners) {
+  for (const owner of members.owners) {
     let result = engine.policy[owner.name];
     if (owner.called) {
       if (typeof result !== 'function') continue;
@@ -603,7 +622,10 @@ function readEngine(engine, members, owners, platform) {
       }
     }
     if (result === null || typeof result !== 'object') continue;
-    for (const key of Object.keys(result)) keys.add(`${owner.prefix}.${key}`);
+    if (!owner.stringIndex) for (const key of Object.keys(result)) {
+      if (owner.declared.has(key) || (owner.numberIndex && String(Number(key)) === key)) continue;
+      keys.add(`${owner.prefix}.${key}`);
+    }
     for (const member of members) if (member.owner === owner) values.set(member.key, result[member.field]);
   }
   return { values, keys };
@@ -618,9 +640,7 @@ function readEngine(engine, members, owners, platform) {
  */
 function memberUsage(members, reads, engines) {
   const usersOf = new Map(members.map(member => [member.key, []]));
-  const owners = [...new Set(members.filter(member => member.owner).map(member => member.owner))];
   const declared = new Set(members.filter(member => !member.owner).map(member => member.name));
-  for (const [prefix, fields] of members.objectFields) for (const field of fields) declared.add(`${prefix}.${field}`);
   const isUse = (member, value) => {
     if (value === undefined) return false;
     const stat = reads.get(member.key);
@@ -629,7 +649,7 @@ function memberUsage(members, reads, engines) {
   };
   const outside = [];
   for (const engine of engines) {
-    const views = PLATFORMS.map(platform => onPlatform(platform, () => readEngine(engine, members, owners, platform)));
+    const views = PLATFORMS.map(platform => onPlatform(platform, () => readEngine(engine, members, platform)));
     for (const member of members) {
       if (views.some(view => isUse(member, view.values.get(member.key)))) usersOf.get(member.key).push(engine.name);
     }
