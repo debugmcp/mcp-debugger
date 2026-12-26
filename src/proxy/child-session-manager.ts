@@ -14,6 +14,7 @@ import type { DapClientBehavior, ChildSessionConfig, ParentStart } from '@debugm
 import { resolveExceptionFilters } from '@debugmcp/shared';
 import { createLogger } from '../utils/logger.js';
 import { createChildSafePolicy } from './child-safe-policy.js';
+import type { RequestExpiry } from './dap-proxy-interfaces.js';
 import type { MinimalDapClient } from './minimal-dap.js';
 import type { CdpFunctionBreakpointBridge } from './cdp-function-breakpoint-bridge.js';
 import type { CdpProxyClient } from './cdp-proxy-client.js';
@@ -421,15 +422,18 @@ export class ChildSessionManager extends EventEmitter {
   private sendChildSetBreakpoints(
     child: MinimalDapClient,
     sourcePath: string,
-    breakpoints: DebugProtocol.SourceBreakpoint[]
+    breakpoints: DebugProtocol.SourceBreakpoint[],
+    options?: { timeoutMs?: number; expiry?: RequestExpiry }
   ): Promise<DebugProtocol.SetBreakpointsResponse> {
+    if (options?.expiry?.expired()) return Promise.reject(options.expiry.signal.reason);
     // A target that is sent a logpoint is told when its logpoints cannot be delivered (issue #1212).
     this.services.noteBreakpoints(breakpoints);
-    const send = (): Promise<DebugProtocol.SetBreakpointsResponse> =>
-      child.sendRequest<DebugProtocol.SetBreakpointsResponse>('setBreakpoints', {
-        source: { path: sourcePath },
-        breakpoints
-      });
+    const args = { source: { path: sourcePath }, breakpoints };
+    // A mirror can outlive the root answer. Each child write needs its own
+    // socket deadline even after the root tracker has retired.
+    const send = (): Promise<DebugProtocol.SetBreakpointsResponse> => options?.timeoutMs !== undefined
+      ? child.sendRequest('setBreakpoints', args, options.timeoutMs)
+      : child.sendRequest('setBreakpoints', args);
     return this.dapBehavior.reportsBreakpointSyntaxErrorsOnStderr
       ? sendSetBreakpointsStamping(child, breakpoints, send)
       : send();
@@ -446,9 +450,9 @@ export class ChildSessionManager extends EventEmitter {
   storeBreakpoints(
     sourcePath: string,
     breakpoints: DebugProtocol.SourceBreakpoint[],
-    options?: { forceFreshEcho?: boolean }
+    options?: { forceFreshEcho?: boolean; timeoutMs?: number; expiry?: RequestExpiry }
   ): Promise<DebugProtocol.SetBreakpointsResponse | null> {
-    if (!this.dapBehavior.mirrorBreakpointsToChild) {
+    if (!this.dapBehavior.mirrorBreakpointsToChild || options?.expiry?.expired()) {
       return Promise.resolve(null);
     }
 
@@ -474,8 +478,9 @@ export class ChildSessionManager extends EventEmitter {
       `[ChildSessionManager:${this.instanceId}] Mirroring ${breakpoints.length} breakpoint(s) for ${absolutePath} to active child`
     );
     const send = (): Promise<DebugProtocol.SetBreakpointsResponse> =>
-      this.sendChildSetBreakpoints(child, absolutePath, breakpoints);
+      this.sendChildSetBreakpoints(child, absolutePath, breakpoints, options);
     return send().then(async resp => {
+      if (options?.expiry?.expired()) return null;
       let effective = resp;
       const echoed = resp?.body?.breakpoints;
       if (
@@ -496,10 +501,7 @@ export class ChildSessionManager extends EventEmitter {
           `[ChildSessionManager:${this.instanceId}] Child echoed ${echoed.length}/${breakpoints.length} breakpoint(s) for ${absolutePath} (no-change short echo); clearing and re-setting for a fresh echo`
         );
         try {
-          await child.sendRequest<DebugProtocol.SetBreakpointsResponse>('setBreakpoints', {
-            source: { path: absolutePath },
-            breakpoints: []
-          });
+          await this.sendChildSetBreakpoints(child, absolutePath, [], options);
           effective = await send();
         } catch (err: unknown) {
           logger.warn(
@@ -507,6 +509,7 @@ export class ChildSessionManager extends EventEmitter {
           );
         }
       }
+      if (options?.expiry?.expired()) return null;
       const summary = (effective?.body?.breakpoints ?? [])
         .map(bp => `id=${bp.id} verified=${bp.verified} line=${bp.line}`)
         .join('; ');

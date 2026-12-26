@@ -81,11 +81,11 @@ const senders: [file: string, lines: number[], command: string][] = [
   ['proxy/child-proxy-view', [152], 'CHILD_ADOPT_COMMAND'],
   ['proxy/child-proxy-view', [196], 'CHILD_CLOSE_COMMAND'],
   ['proxy/child-proxy-view', [229], 'command'],
-  ['proxy/dap-proxy-worker', [2150, 2465, 3098, 3100, 3101], 'payload.dapCommand'],
+  ['proxy/dap-proxy-worker', [2192, 2511, 3127], 'payload.dapCommand'],
   ['proxy/dap-proxy-worker', [2496], 'pause'],
   ['proxy/dap-proxy-worker', [2790], 'command'], // mirror incl. evaluate
   ['proxy/dap-mirror-server', [289], 'command'],
-  ['proxy/minimal-dap', [762], 'command'],
+  ['proxy/minimal-dap', [834, 835], 'command'],
   ['proxy/child-session-manager', [216], 'command'],
   ['proxy/child-session-manager', [784], 'configurationDone'],
   ['proxy/child-session-manager', [834], 'attachArgs.command'],

@@ -64,11 +64,10 @@ export interface DapCommandPayload extends QueuedDapCommand {
   sessionId: string;
   /** Snapshot of the origin at dispatch, before any intervening stopped event. */
   originAllStopped?: boolean;
-  /**
-   * Per-request timeout override (ms) for the worker request tracker and the
-   * DAP socket. Absent = layer defaults (30s). Issue #142.
-   */
+  /** One budget including IPC, queueing and routing. */
   timeoutMs?: number;
+  /** Monotonic milliseconds on the same host as the worker. */
+  sentAtMs?: number;
 }
 
 export interface TerminatePayload {
@@ -263,7 +262,9 @@ export interface IDapClient {
     args?: unknown,
     timeoutMs?: number,
     /** Immediately before writing, after any routing or stepper preparation. */
-    onWrite?: () => void
+    onWrite?: () => void,
+    /** The worker owns expiry when present, including on a routed socket. */
+    expiry?: RequestExpiry
   ): Promise<T>;
   disconnect(): void;
   /**
@@ -395,11 +396,15 @@ export interface TrackedRequest {
   timestamp: number;
 }
 
-/**
- * Request tracker interface
- */
+/** The tracker owns the timer. Routed clients observe its expiry. */
+export interface RequestExpiry {
+  readonly signal: AbortSignal;
+  /** Check the same deadline even when I/O runs before an overdue timer. */
+  expired(): boolean;
+}
+
 export interface IRequestTracker {
-  track(requestId: string, command: string, timeoutMs?: number): void;
+  track(requestId: string, command: string, timeoutMs?: number, sentAtMs?: number): RequestExpiry;
   complete(requestId: string): void;
   clear(): void;
   getPending(): Map<string, TrackedRequest>;

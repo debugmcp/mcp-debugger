@@ -784,7 +784,7 @@ export class ExecutionController {
             const restoreOrigin = canRestore && settled && session.inFlightStep === inFlightRecord &&
               session.lastStop === lastStopBefore;
             if (!restoreOrigin && (unknownState(session) || continuedSeen() || candidate || missing)) {
-              settle({ success: false, error: unknownState(session) ? `${errorMessage}, state unknown` : errorMessage, state: session.state });
+              settle({ success: false, error: unknownState(session) ? ErrorMessages.withUnknownState(errorMessage) : errorMessage, state: session.state });
               return;
             }
           }
@@ -946,7 +946,7 @@ export class ExecutionController {
           );
         }
         if (unknownState(session)) {
-          return { success: false, error: `${getErrorMessage(error)}, state unknown`, state: session.state };
+          return { success: false, error: ErrorMessages.withUnknownState(getErrorMessage(error)), state: session.state };
         }
       }
       const errorMessage = getErrorMessage(error);
@@ -1152,7 +1152,7 @@ export class ExecutionController {
     // The adapter's answer stands — a refusal (CodeLLDB under noDebug), or
     // no debug target yet (js-debug before the child adopts) — with the why
     // beside it when the launch runs with the debugger off (issue #749).
-    if (unknownState(session)) return { success: false, error: `${errorMessage}, state unknown`, state: session.state };
+    if (unknownState(session)) return { success: false, error: ErrorMessages.withUnknownState(errorMessage), state: session.state };
     const answered = withDebuggerOffWhy(session, outcome.error, errorMessage);
     if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
       return { success: false, error: answered.message, state: session.state };

@@ -25,6 +25,8 @@ import { createMockDapClient } from '../test-utils/mocks/dap-client.js';
 import { createMockLogger } from '../test-utils/helpers/test-dependencies.js';
 import { createMockFileSystem, createMockProcessSpawner } from '../test-utils/mocks/dap-proxy-doubles.js';
 
+const trackedExpiry = expect.objectContaining({ signal: expect.any(AbortSignal), expired: expect.any(Function) });
+
 type SentMessage = StatusMessage | DapResponseMessage | DapEventMessage | ErrorMessage;
 
 /** A policy that reports no children (the ten adapters without the tree contract), with debugpy's spawn configuration. */
@@ -280,8 +282,8 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
 
     await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'threads-1', dapCommand: 'threads', dapArgs: {} });
 
-    expect(childClient.sendRequest).toHaveBeenCalledWith('threads', {}, undefined);
-    expect(rootClient.sendRequest).not.toHaveBeenCalledWith('threads', expect.anything(), expect.anything());
+    expect(childClient.sendRequest).toHaveBeenCalledWith('threads', {}, undefined, undefined, trackedExpiry);
+    expect(rootClient.sendRequest.mock.calls.map(([command]) => command)).not.toContain('threads');
     expect(responseTo('threads-1')).toMatchObject({ success: true, sessionId: 'child-1', body: { threads: [{ id: 1, name: 'MainThread' }] } });
 
     // The root keeps its own stamp afterwards.
@@ -428,7 +430,7 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
 
     await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'eval-1', dapCommand: 'evaluate', dapArgs: { expression: 'missing' }, timeoutMs: 1234 });
 
-    expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'missing' }, 1234);
+    expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'missing' }, 1234, undefined, trackedExpiry);
     expect(responseTo('eval-1')).toMatchObject({ success: false, sessionId: 'child-1', error: 'unknown name', body: refusal.body });
   });
 
@@ -612,7 +614,7 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
 
       await stepTheFork('step-2');
 
-      expect(childClient.sendRequest).toHaveBeenCalledWith('next', { threadId: 1 }, undefined, expect.any(Function));
+      expect(childClient.sendRequest).toHaveBeenCalledWith('next', { threadId: 1 }, undefined, expect.any(Function), trackedExpiry);
       expect(socket.sent).not.toContain('Debugger.stepOver');
       expect(responseTo('step-2')).toMatchObject({ success: true, sessionId: 'child-1' });
     });
@@ -626,13 +628,13 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
       await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'eval-3', dapCommand: 'evaluate', dapArgs: { expression: 'x' } });
       childClient.emit('stopped', { reason: 'pause', threadId: 1 });
       // Still the step's own pause: withheld.
-      expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, undefined);
+      expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: 'x' }, undefined, undefined, trackedExpiry);
       expect(childStops()).toEqual([]);
 
       await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'continue-3', dapCommand: 'continue', dapArgs: { threadId: 1 } });
       childClient.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] });
       // The step was given up before the continue went out: this stop is the program's own.
-      expect(childClient.sendRequest).toHaveBeenCalledWith('continue', { threadId: 1 }, undefined, expect.any(Function));
+      expect(childClient.sendRequest).toHaveBeenCalledWith('continue', { threadId: 1 }, undefined, expect.any(Function), trackedExpiry);
       expect(childStops()).toEqual([
         { reason: 'pause', threadId: 1 },
         { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }
