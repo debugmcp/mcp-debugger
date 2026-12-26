@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { JsDebugAdapterPolicy } from '../../../shared/src/interfaces/adapter-policy-js.js';
+import { JsDebugAdapterPolicy } from '@debugmcp/shared';
 import * as path from 'path';
 import type { ILogger } from '@debugmcp/shared';
 
@@ -791,7 +791,7 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
     });
 
     it.each(['same', 'different', 'unknown'] as const)('guards child following before DAP attach for %s owner (#1522)', async owner => {
-      const probe = vi.fn().mockResolvedValue(owner);
+      const probe = vi.fn().mockResolvedValue(owner === 'different' ? { uid: 1001, serverUid: 1000, listener: '127.0.0.1:9229' } : undefined);
       Object.assign(adapter, { probeChildOwner: probe });
       const sendDapRequest = vi.fn().mockResolvedValue({});
       const events = new EventEmitter();
@@ -807,7 +807,7 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
         await handshake;
       };
       if (owner === 'different') {
-        await expect(attach()).rejects.toThrow(/autoAttachChildProcesses.*same user.*without.*attach.*does not follow children/i);
+        await expect(attach()).rejects.toThrow(/autoAttachChildProcesses.*listening on 127.0.0.1:9229.*uid 1001.*server runs as uid 1000.*could not connect.*wait.*without end.*without.*attach.*does not follow children.*forwarder.*processId/i);
         expect(sendDapRequest).not.toHaveBeenCalled();
       } else {
         await attach();
@@ -817,25 +817,33 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
     });
 
     it('refuses before PID activation and skips ownership checks when off (#1522)', async () => {
-      const probeChildOwner = vi.fn().mockResolvedValue('different');
+      const probeChildOwner = vi.fn().mockResolvedValue({ uid: 1001, serverUid: 1000, pid: 123 });
       const activateInspector = vi.fn();
       Object.assign(adapter, { probeChildOwner, activateInspector });
       await adapter.transformAttachConfig({ request: 'attach', port: 9229 } as any);
       expect(probeChildOwner).not.toHaveBeenCalled();
       await expect(adapter.transformAttachConfig({
         request: 'attach', processId: '123', autoAttachChildProcesses: true
-      } as any)).rejects.toThrow(/autoAttachChildProcesses/);
+      } as any)).rejects.toThrow(/autoAttachChildProcesses.*123.*uid 1001.*uid 1000(?!.*forwarder)/);
       expect(probeChildOwner).toHaveBeenCalledWith(expect.objectContaining({ pid: 123 }));
       expect(activateInspector).not.toHaveBeenCalled();
     });
 
     it('checks the port selected by the handshake when attachSimplePort is present (#1522)', async () => {
-      const probeChildOwner = vi.fn().mockResolvedValue('unknown');
-      Object.assign(adapter, { probeChildOwner });
+      const probeChildOwner = vi.fn().mockResolvedValue(undefined);
+      Object.assign(adapter, { probeChildOwner, activateInspector: async () => ({ host: '127.0.0.1', port: 9229 }) });
       await adapter.transformAttachConfig({
-        request: 'attach', port: 9229, attachSimplePort: '9230', autoAttachChildProcesses: true
+        request: 'attach', port: 9229, processId: 123, attachSimplePort: '9230', autoAttachChildProcesses: true
       } as any);
-      expect(probeChildOwner).toHaveBeenCalledWith(expect.objectContaining({ port: 9230 }));
+      expect(probeChildOwner).toHaveBeenCalledWith(expect.objectContaining({ port: 9230, pid: undefined }));
+    });
+
+    it('passes the direct WebSocket address to the ownership check (#1522)', async () => {
+      const probeChildOwner = vi.fn().mockResolvedValue(undefined);
+      Object.assign(adapter, { probeChildOwner });
+      const websocketAddress = 'ws://[::1]:9231/id';
+      await adapter.transformAttachConfig({ request: 'attach', websocketAddress, autoAttachChildProcesses: true } as any);
+      expect(probeChildOwner).toHaveBeenCalledWith(expect.objectContaining({ websocketAddress }));
     });
 
     it('defaults autoAttachChildProcesses to false on attach (issue #1286)', async () => {

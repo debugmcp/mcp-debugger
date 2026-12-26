@@ -65,11 +65,11 @@ describe('Server Breakpoint Management Tools', () => {
     vi.clearAllMocks();
   });
 
-  it('describes the same-user requirement alongside child startup costs (#1522)', async () => {
+  it('describes the socket access requirement alongside child startup costs (#1522)', async () => {
     const result = await listToolsHandler({ method: 'tools/list', params: {} });
     const attach = result.tools.find((tool: { name: string }) => tool.name === 'attach_to_process');
     expect(attach?.inputSchema.properties?.adapterConfig).toMatchObject({
-      description: expect.stringMatching(/autoAttachChildProcesses.*same user.*NODE_OPTIONS/)
+      description: expect.stringMatching(/autoAttachChildProcesses.*socket.*umask.*same user.*root.*group.*forward.*macOS.*Windows.*NODE_OPTIONS/)
     });
   });
 

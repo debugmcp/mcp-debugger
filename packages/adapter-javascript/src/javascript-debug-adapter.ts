@@ -1004,15 +1004,24 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
 
     const byPid = processId !== undefined && processId !== null && processId !== '';
     // Reject before even signalling a PID, and before js-debug can inject its preload.
-    if (rest.autoAttachChildProcesses === true && await this.probeChildOwner({
-      pid: byPid && simplePort === undefined ? Number(processId) : undefined,
-      host: attachHost, port: simplePort ?? attachPort, websocketAddress: rest.websocketAddress
-    }) === 'different') {
-      throw new AdapterError(
-        'adapterConfig.autoAttachChildProcesses requires the debugger to run as the same user as the target. ' +
-          'Without this option the debugger can attach but does not follow children.',
-        AdapterErrorCode.ENVIRONMENT_INVALID
-      );
+    if (rest.autoAttachChildProcesses === true) {
+      const blocked = await this.probeChildOwner({
+        pid: byPid && simplePort === undefined ? Number(processId) : undefined,
+        host: attachHost, port: simplePort ?? attachPort, websocketAddress: rest.websocketAddress
+      });
+      if (blocked) {
+        const source = 'listener' in blocked
+          ? 'the process listening on ' + blocked.listener
+          : 'process ' + blocked.pid + ' (from /proc/' + blocked.pid + '/status)';
+        throw new AdapterError(
+          'Cannot enable adapterConfig.autoAttachChildProcesses because ' + source +
+            ' runs as uid ' + blocked.uid + ' and this server runs as uid ' + blocked.serverUid + '. ' +
+            'Processes the target starts could not connect to the debugger socket and would wait for it without end. ' +
+            'Without this option the debugger can attach but does not follow children.' +
+            ('listener' in blocked ? ' If that port is a forwarder, attach by processId to check the target itself.' : ''),
+          AdapterErrorCode.ENVIRONMENT_INVALID
+        );
+      }
     }
     if (byPid) {
       let activated: InspectorActivationResult;

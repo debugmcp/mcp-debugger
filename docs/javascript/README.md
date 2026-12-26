@@ -291,7 +291,7 @@ Child-process debugging is on by default for a Node launch; a JavaScript attach 
 
 An attach never scans for children that are already running (js-debug's `attachExistingChildren` is pinned off). That scan identifies a child by an inspector port in its arguments, and a child that inherited its parent's `--inspect` flag carries the parent's port, so the session it produced was a second connection to the parent under the child's name (measured 2026-11-26: pausing it paused the parent). To debug a process that has an inspector port of its own, attach to that port in a session of its own.
 
-**Run the debugger as the same user as the target and its children** when enabling child following (#1522). A worker that cannot connect to js-debug's IPC socket can wait indefinitely, even after detach. The bootloader offers no timeout for this wait. If the server detects a different target user, it refuses the option before injecting the preload. If it cannot determine ownership (for example, through a port forward or on Windows), the opt-in still applies. Omit the option to debug just the parent.
+Child processes must be able to connect to a socket the debugger creates with its own umask. In practice this means the same user, root, or a shared group with a group-writable socket (umask 002). On Linux the server refuses the option for a different non-root UID when the umask removes group write. For a forwarded port it checks only the local listener. It leaves the option enabled when ownership is unknown, including remote endpoints, macOS and Windows. Use `processId` to check a local target directly when a port is forwarded. A worker without socket access can wait indefinitely, even after detach. The bootloader offers no timeout for this wait. Omit the option to debug just the parent (#1522).
 
 Opt in with `adapterConfig: { autoAttachChildProcesses: true }` on the attach for a target reached through a local endpoint: each Node process the target starts afterwards loads js-debug's preload through `NODE_OPTIONS` and waits at startup until the debugger attaches. The injected `NODE_OPTIONS` contain `--require …/bootloader.js` and `--max-old-space-size=4096`, which stay there for children started after a detach too; a child can fail to start if the target cannot load this server's preload (for example, through a localhost port forward), starts late when forks outpace debugger attaches (on a 2-vCPU Linux host forking four times a second, only 640 of 1,396 children completed their handshake within 5 s), and can be left waiting if forked during detach (#1286).
 
@@ -566,7 +566,7 @@ and it stays exposed in the way described above.
 For a JavaScript attach with child debugging off, a pending `wait_for_stop` while
 `running`, with a pausing breakpoint armed and no breakpoint-family stop recorded
 in this run, appends this clause to `message` (#1288). On the same kind of attach,
-`set_breakpoint` includes it in `warning` for an unverified ?Unbound breakpoint? (#1522):
+`set_breakpoint` includes it in `warning` for an unverified "Unbound breakpoint" (#1522):
 
 > If a breakpoint's code runs only in a process the target starts (a fork or a worker process), this attach does not debug that process: see adapterConfig.autoAttachChildProcesses in the attach_to_process description for what turning that on costs.
 
