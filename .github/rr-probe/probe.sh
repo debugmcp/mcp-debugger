@@ -25,7 +25,7 @@ cat > replay.gdb <<'GDB'
 set pagination off
 set confirm off
 continue
-bt 3
+bt 4
 watch -l counter
 reverse-continue
 bt 2
@@ -34,8 +34,9 @@ reverse-continue
 bt 2
 info threads
 p counter
+quit
 GDB
-timeout 300 rr replay -x replay.gdb < /dev/null 2>&1 | tail -60 || echo "replay exit=$?"
+timeout 300 rr replay "$(ls -d "$HOME"/.local/share/rr/race-* | head -1)" < replay.gdb 2>&1 | grep -v -E "^(GNU gdb|Copyright|License|This is free|There is NO|Type |For bug|<https|Find the GDB|    <http|For help|This GDB)" | tail -70 || echo "replay exit=$?"
 
 echo "== the same replay twice gives the same event count (determinism)"
 rr dump "$HOME/.local/share/rr/latest-trace" 2>/dev/null | wc -l
@@ -50,16 +51,19 @@ setImmediate(() => order.push('b'));
 require('fs').readFile(__filename, () => { order.push('c'); });
 setTimeout(() => { console.log(order.join('')); }, 20);
 JS
-( time node race.js ) 2>&1 | tail -4
-( time rr record node race.js ) 2>&1 | tail -6; echo "rr node exit=$?"
+( time node race.js ) 2>&1 | tail -12
+( time rr record node race.js ) 2>&1 | tail -12; echo "rr node exit=$?"
 ( time rr record --chaos node race.js ) 2>&1 | tail -6; echo "rr chaos node exit=$?"
 cat > node.gdb <<'GDB'
 set pagination off
 break uv_fs_read
 continue
 bt 6
+reverse-finish
+bt 3
+quit
 GDB
-timeout 120 rr replay -x node.gdb < /dev/null 2>&1 | tail -20 || echo "node replay exit=$?"
+timeout 120 rr replay "$(ls -d "$HOME"/.local/share/rr/node-* | head -1)" < node.gdb 2>&1 | tail -25 || echo "node replay exit=$?"
 
 echo "== Python under rr"
 python3 --version
