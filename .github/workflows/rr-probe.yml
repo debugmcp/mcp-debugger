@@ -51,3 +51,11 @@ jobs:
           rr record /bin/true; echo "rr record exit=$?"
           rr record --chaos /bin/true; echo "rr record --chaos exit=$?"
         continue-on-error: true
+      - uses: actions/checkout@v4
+        if: matrix.runner == 'ubuntu-24.04-arm'
+      - name: Catch a race under chaos mode and replay it backwards (arm64 only, where rr records)
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          sudo apt-get install -y -qq gdb gcc python3 >/dev/null
+          bash .github/rr-probe/probe.sh
+        continue-on-error: true
