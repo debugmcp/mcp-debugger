@@ -7,6 +7,8 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { AdapterPolicy, GeneratedFileContext } from './adapter-policy.js';
 import {
   normalizeLldbStopReason,
+  normalizeLldbBreakpoint,
+  describeLldbUnboundBreakpoint,
   extractLldbLocalVariables,
   lldbGeneratedFileCandidates,
   LLDB_LOCAL_SCOPE_NAMES,
@@ -107,6 +109,8 @@ export const RustAdapterPolicy = {
    * LLDB-backed policy; see normalizeLldbStopReason for the full rules.
    */
   normalizeStopReason: normalizeLldbStopReason,
+  normalizeBreakpointAnswer: normalizeLldbBreakpoint,
+  describeUnboundBreakpoint: describeLldbUnboundBreakpoint,
   shouldSuppressOutputEvent: lldbShouldSuppressOutputEvent,
   // Rust-only (issue #441): cpp sessions never set sourceLanguages:['rust'],
   // so the rust language-support failure can't occur there.

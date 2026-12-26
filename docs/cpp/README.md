@@ -14,7 +14,7 @@ MCP Client → mcp-debugger → proxy worker → CodeLLDB (vendored) → LLDB �
 
 ## Prerequisites
 
-- **To debug a prebuilt executable: nothing beyond the vendored CodeLLDB.**
+- **Prebuilt launches and PID attach need only the vendored CodeLLDB.**
 - To launch a lone source file (auto-compile) you need a compiler on PATH — probed in order: `g++`, `clang++`, `c++` (C++); `gcc`, `clang`, `cc` (C):
   - **Windows**: MSYS2/MinGW-w64 (`pacman -S mingw-w64-x86_64-gcc`) or LLVM/clang
   - **Ubuntu/Debian**: `sudo apt install build-essential`
@@ -125,7 +125,8 @@ A prebuilt executable runs as it is given; a lone source file is recompiled when
 ## Troubleshooting
 
 - **"CodeLLDB executable not found"** — run `pnpm --filter @debugmcp/codelldb-common run build:adapter`, or set `CODELLDB_PATH`.
-- **"No C/C++ compiler found"** — only matters for source-file launch; install a compiler or pass a prebuilt binary. `MCP_CPP_ALLOW_PREBUILT=true` skips the check.
+- **"Resolved locations: 0"** means the breakpoint has no address in the running process yet. CodeLLDB may have found the line or function in a module, but the breakpoint cannot stop there until CodeLLDB resolves the address. If CodeLLDB has not found a location yet, the module may still need to load. On attach, zero can also mean the debugger cannot read the process's memory.
+- **"No C/C++ compiler found"** — only matters for source-file launch; install a compiler or pass a prebuilt binary. `MCP_CPP_ALLOW_PREBUILT=true` is still accepted and has no effect.
 - **Variables show `<unavailable>`** — MSVC PDB binary (rebuild with MinGW/clang for DWARF) or optimized build (use `-O0`).
 - **Breakpoints not binding** — binary built without debug info or with DWARF-5 on Windows (MinGW gcc's default; rebuild with `-gdwarf-4`), or the source moved since compilation (use `sourceMap`).
 - **Attach fails with EPERM (Linux)** — see ptrace scope above.
