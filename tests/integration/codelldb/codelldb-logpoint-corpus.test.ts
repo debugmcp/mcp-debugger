@@ -9,7 +9,7 @@
  *     at the subsequent pausing breakpoint, must answer `threads`, `stackTrace`,
  *     `scopes`, AND `variables` (proving the session remains usable), emit the
  *     expected formatted logpoint text when specified, and exit 0.
- *   - Guard REFUSES (hit-time logpoint panic) => `setBreakpoints` (both verified),
+ *   - Guard REFUSES (hit-time logpoint panic) => `setBreakpoints` (both located),
  *     `configurationDone`, and `launch` must succeed, and hitting the logpoint
  *     must abort the CodeLLDB process on its own (without harness kill) with the
  *     measured platform exit status (`0xC0000409` on Windows, `255` on Linux;
@@ -568,6 +568,7 @@ export function assertAcceptedProbeSurvived(
   expect(outcome.setRequestWritten, `${label}: breakpoint request not sent`).toBe(true);
   expect(outcome.setResponseReceived, `${label}: breakpoint request not answered`).toBe(true);
   expect(outcome.debuggeeLaunched, `${label}: launch did not complete`).toBe(true);
+  expect(outcome.breakpointsVerified, `${label}: both breakpoints must bind by the pause`).toBe(true);
   expect(outcome.killedByHarness, `${label}: adapter hung and was killed by harness`).toBe(false);
   if (options?.isLogpoint !== false) {
     expect(outcome.stopsAtLogpoint, `${label}: logpoint paused execution instead of logging`).toBe(0);
@@ -913,9 +914,18 @@ async function runRawCodeLldbProbe(
 
     await waitForEvent((e) => e.event === 'initialized');
 
-    let firstBpId: number | undefined;
+    // Before configurationDone the COBOL shim can report a location with no loaded code yet.
+    type ProbeBreakpoint = DebugProtocol.Breakpoint & { locationFound?: boolean };
+    const planted = (response: DebugProtocol.Response, count: number): ProbeBreakpoint[] => {
+      const bps = (response.body as { breakpoints?: ProbeBreakpoint[] } | undefined)?.breakpoints ?? [];
+      if (bps.length !== count || bps.some(bp => bp.verified !== true && bp.locationFound !== true)) {
+        throw new Error(`${response.command}: expected ${count} located breakpoint(s): ${JSON.stringify(bps)}`);
+      }
+      return bps;
+    };
+    let first: ProbeBreakpoint;
+    let pause: ProbeBreakpoint;
     let boundFirstLine = effectiveLogpointLine;
-    let pauseBpId: number | undefined;
     let boundPauseLine = effectivePauseLine;
 
     if (spec.mode === 'function-condition') {
@@ -927,9 +937,8 @@ async function runRawCodeLldbProbe(
       if (!pauseSetup.success) {
         throw new Error(`Failed setting pause breakpoint: ${JSON.stringify(pauseSetup)}`);
       }
-      const pauseBps = ((pauseSetup.body ?? {}) as { breakpoints?: Array<{ id?: number; verified?: boolean; line?: number }> }).breakpoints ?? [];
-      pauseBpId = pauseBps[0]?.id;
-      boundPauseLine = pauseBps[0]?.line ?? effectivePauseLine;
+      [pause] = planted(pauseSetup, 1);
+      boundPauseLine = pause.line ?? effectivePauseLine;
 
       const fnReqPromise = sendRequest(
         'setFunctionBreakpoints',
@@ -982,8 +991,7 @@ async function runRawCodeLldbProbe(
       if (!fnRes.success) {
         throw new Error(`setFunctionBreakpoints failed: ${JSON.stringify(fnRes)}`);
       }
-      const fnBps = ((fnRes.body ?? {}) as { breakpoints?: Array<{ verified?: boolean }> }).breakpoints ?? [];
-      breakpointsVerified = Boolean(fnBps[0]?.verified && pauseBps[0]?.verified);
+      [first] = planted(fnRes, 1);
     } else {
       const firstBp: DebugProtocol.SourceBreakpoint =
         spec.mode === 'logpoint'
@@ -1048,22 +1056,13 @@ async function runRawCodeLldbProbe(
       if (!bpRes.success) {
         throw new Error(`setBreakpoints failed: ${JSON.stringify(bpRes)}`);
       }
-      const plantedBps =
-        ((bpRes.body ?? {}) as {
-          breakpoints?: Array<{ id?: number; verified?: boolean; line?: number }>;
-        }).breakpoints ?? [];
-      breakpointsVerified = plantedBps[0]?.verified === true && plantedBps[1]?.verified === true;
-      if (!breakpointsVerified) {
-        throw new Error(
-          `Breakpoints failed to bind at lines ${effectiveLogpointLine}/${effectivePauseLine}: ${JSON.stringify(plantedBps)}`
-        );
-      }
-      firstBpId = plantedBps[0]?.id;
-      boundFirstLine = plantedBps[0]?.line ?? effectiveLogpointLine;
-      pauseBpId = plantedBps[1]?.id;
-      boundPauseLine = plantedBps[1]?.line ?? effectivePauseLine;
+      [first, pause] = planted(bpRes, 2);
+      boundFirstLine = first.line ?? effectiveLogpointLine;
+      boundPauseLine = pause.line ?? effectivePauseLine;
     }
 
+    const firstBpId = first.id;
+    const pauseBpId = pause.id;
     const configRes = await sendRequest('configurationDone', {});
     if (!configRes.success) {
       throw new Error(`configurationDone failed: ${JSON.stringify(configRes)}`);
@@ -1096,12 +1095,12 @@ async function runRawCodeLldbProbe(
             (typeof firstBpId === 'number' &&
               Array.isArray(stopBody.hitBreakpointIds) &&
               stopBody.hitBreakpointIds.includes(firstBpId)) ||
-            frames.some(
+            (spec.mode !== 'function-condition' && frames.some(
               (f) =>
                 f.line === boundFirstLine &&
                 typeof f.source?.path === 'string' &&
                 path.basename(f.source.path).toLowerCase() === targetBasename
-            );
+            ));
           if (hitFirstBp && boundFirstLine !== boundPauseLine) {
             stopsAtLogpoint += 1;
           }
@@ -1161,6 +1160,14 @@ async function runRawCodeLldbProbe(
       // Expected ONLY when a hit-time panic aborts CodeLLDB and closes the DAP socket;
       // wait below for the natural process exit before any fallback kill.
     }
+
+    // The event buffer also captures changes that raced the launch response.
+    const verified = (bp: ProbeBreakpoint) => bp.verified === true || bufferedEvents.some(evt => {
+      if (evt.event !== 'breakpoint' || typeof bp.id !== 'number') return false;
+      const body = evt.body as DebugProtocol.BreakpointEvent['body'];
+      return body.reason === 'changed' && body.breakpoint.id === bp.id && body.breakpoint.verified === true;
+    });
+    breakpointsVerified = (verified(first) || stopsAtLogpoint > 0) && (verified(pause) || reachedPause);
 
     // Close the client socket after `disconnect` so CodeLLDB's `--port` session loop
     // sees EOF and exits naturally, or give a crashing CodeLLDB process up to 5 s to
@@ -1622,6 +1629,9 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
     expect(() =>
       assertAcceptedProbeSurvived({ ...validAccepted, setResponseReceived: false }, 'H3-no-resp')
     ).toThrow(/breakpoint request not answered/);
+    expect(() =>
+      assertAcceptedProbeSurvived({ ...validAccepted, breakpointsVerified: false }, 'H3-unbound')
+    ).toThrow(/both breakpoints must bind/);
     expect(() =>
       assertAcceptedProbeSurvived({ ...validAccepted, killedByHarness: true }, 'H3-hung-killed')
     ).toThrow(/killed by harness/);
