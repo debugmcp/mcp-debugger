@@ -428,8 +428,10 @@ export class ChildSessionManager extends EventEmitter {
     // A target that is sent a logpoint is told when its logpoints cannot be delivered (issue #1212).
     this.services.noteBreakpoints(breakpoints);
     const args = { source: { path: sourcePath }, breakpoints };
-    const send = (): Promise<DebugProtocol.SetBreakpointsResponse> => options?.expiry
-      ? child.sendRequest('setBreakpoints', args, options.timeoutMs, undefined, options.expiry)
+    // A mirror can outlive the root answer. Each child write needs its own
+    // socket deadline even after the root tracker has retired.
+    const send = (): Promise<DebugProtocol.SetBreakpointsResponse> => options?.timeoutMs !== undefined
+      ? child.sendRequest('setBreakpoints', args, options.timeoutMs)
       : child.sendRequest('setBreakpoints', args);
     return this.dapBehavior.reportsBreakpointSyntaxErrorsOnStderr
       ? sendSetBreakpointsStamping(child, breakpoints, send)

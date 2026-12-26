@@ -3392,10 +3392,8 @@ it.each(['verified', 'short', 'clear'])('#1475 expired child mirror ignores a la
     expect.soft(event).not.toHaveBeenCalled();
     expect.soft((manager as unknown as { childEchoedIds: Map<string, unknown> }).childEchoedIds.size).toBe(0);
     expect.soft(writes).toBe(mode === 'clear' ? 2 : 1);
-    for (const call of sendRequest.mock.calls) {
-      expect(call[2]).toBe(400);
-      expect(call[4]).toMatchObject({ signal: { aborted: true } });
-    }
+    expect(mirror.mock.calls[0][2]?.expiry?.signal.aborted).toBe(true);
+    for (const call of sendRequest.mock.calls) expect(call[2]).toBe(400);
   } finally {
     client.childSessionManager = undefined;
   }
@@ -3527,4 +3525,42 @@ it('#1475 an answered request has no second outcome at its deadline', async () =
   await vi.advanceTimersByTimeAsync(400);
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(replies).toEqual([true]);
+});
+
+it.each(['set', 'clear'])('#1475 an unanswered child %s stays bounded after the root answers', async mode => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), mirrorBreakpointsToChild: true
+  }) });
+  await s.launch();
+  vi.useFakeTimers({ toFake: ['hrtime', 'setTimeout', 'clearTimeout'] });
+  const { manager, child, target } = await s.target();
+  const mirror = manager as unknown as ChildSessionManager;
+  const changed = vi.fn();
+  mirror.on('childEvent', changed);
+  const pending = (target as unknown as { pendingRequests: Map<number, unknown> }).pendingRequests;
+  const before = vi.getTimerCount();
+  const first = child.hold('setBreakpoints');
+  const answer = s.proxy.sendDapRequest('setBreakpoints', {
+    source: { path: resolve('slow.js') }, breakpoints: [{ line: 42 }], __mcpForceFreshEcho: mode === 'clear'
+  });
+  let held = await first;
+  if (mode === 'clear') {
+    const clear = child.hold('setBreakpoints');
+    child.send(response(held, { breakpoints: [] }));
+    held = await clear;
+  }
+  // The root captured real timers before the child was connected.
+  expect(await answer).toMatchObject({ success: true });
+  expect(pending.size).toBe(1);
+  expect.soft(vi.getTimerCount() - before).toBe(1);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect.soft(pending.size).toBe(0);
+  const decoded = s.decoded('setBreakpoints', target);
+  child.send(response(held, { breakpoints: mode === 'clear' ? [] : [{ id: 817, verified: true, line: 42 }] }));
+  await decoded;
+  await target.sendRequest('threads');
+  expect(child.requests.filter(r => r.command === 'setBreakpoints').map(r => r.arguments.breakpoints.length))
+    .toEqual(mode === 'clear' ? [1, 0] : [1]);
+  expect(changed).not.toHaveBeenCalled();
 });
