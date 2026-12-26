@@ -1155,9 +1155,8 @@ it('M5 wait rebinds across proxy replacement', async () => {
   expect(today(await answer)).toMatchObject({ locals: { who: 'B' }, frames: [expect.objectContaining({ name: 'B' })] });
 });
 
-// Required: unchanged. Begin inside the stepper's afterLeaving window,
-// after the CDP write. Drive the actual queue from the target socket.
-it('M4 TODAY: stepper cancellation discards the held stop and resume', async () => {
+// Begin just after the CDP resume write and drive the queue from the target socket.
+it('M4 stepper teardown discards the held stop and resume', async () => {
   await s.open();
   policy({ supportsReverseStartDebugging: true });
   await s.launch();
@@ -1165,10 +1164,11 @@ it('M4 TODAY: stepper cancellation discards the held stop and resume', async () 
   const delivered: string[] = [];
   const stepper = new JsStepper({
     target: { sendRequest: async () => { throw Error('No engine requests during cancellation'); } },
-    deliver: e => delivered.push(e.event)
+    deliver: e => {
+      delivered.push(e.event);
+      (manager as unknown as { forwardChildEvent(evt: unknown): void }).forwardChildEvent(e);
+    }
   });
-  // Harness-dependent mid-step state. PR 3 must revisit chain/finish when
-  // the stepper publishes through the ordered path.
   const chain = { leaving: true, stoppedSeen: 0, kept: 0, afterLeaving: [], commands: [] };
   Object.assign(stepper, { chain });
   Object.assign(manager, { stepper });
@@ -1176,9 +1176,9 @@ it('M4 TODAY: stepper cancellation discards the held stop and resume', async () 
     const barrier = once(s.proxy, 'output');
     child.send(stopped('breakpoint', 2), event('continued', { threadId: 2 }), event('output', { output: 'done' }));
     await barrier;
-    expect(chain.afterLeaving).toHaveLength(2);
+    expect(delivered).toEqual([]);
     stepper.detachCdp();
-    await (stepper as unknown as { finish(chain: object, reason: string): Promise<void> }).finish(chain, 'cancelled');
+    stepper.detachCdp(); // repeated teardown cannot release the batch again
     expect({ events: s.events, delivered, held: chain.afterLeaving }).toMatchSnapshot();
     expect(today(await s.call('get_stack_trace'))).toMatchSnapshot();
   } finally {
@@ -3215,6 +3215,158 @@ it('TODAY: handles issued at stop A go to the adapter unchanged at stop B (this 
   expect(request.arguments.frameId).toBe(frameId);
   s.dap.send(response(request, { result: 'B', variablesReference: 0 }));
   expect(JSON.parse(await answer)).toEqual({ success: true, result: 'B', variablesReference: 0 });
+});
+
+it.each(['tracker', 'tool'])('#1528 a superseded step delivers continued and stopped once when its acknowledgement is late (%s)', async mode => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: new Set(['stepIn'])
+  }) });
+  await s.launch();
+  if (mode === 'tracker') {
+    const move = s.dap.hold('continue');
+    const moving = s.call('continue_execution');
+    s.dap.send(response(await move, { allThreadsContinued: true }));
+    await moving;
+    expect(s.manager.getSession(s.id)?.state).toBe('running');
+  }
+  const { manager } = await s.target();
+  const sent = gate(), ack = gate();
+  const frame = {
+    functionName: 'main', functionLocation: { scriptId: '1', lineNumber: 0, columnNumber: 0 },
+    location: { scriptId: '1', lineNumber: 10, columnNumber: 0 }
+  };
+  const resume = { seq: 1, type: 'event', event: 'continued', body: { threadId: 1, allThreadsContinued: true } };
+  const landing = { seq: 2, type: 'event', event: 'stopped', body: { threadId: 1, reason: 'breakpoint' } };
+  const cdp = Object.assign(new EventEmitter(), {
+    isConnected: () => true,
+    async send<T>(method: string): Promise<T> {
+      if (method === 'Debugger.stepInto') {
+        cdp.emit('cdp-event', 'Debugger.resumed', {});
+        if (!stepper.withholds(resume)) deliver(resume);
+        cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame] });
+        if (!stepper.withholds(landing)) deliver(landing);
+        sent.release();
+        await ack.wait;
+      }
+      return {} as T;
+    }
+  });
+  const deliver = vi.fn((evt) => (manager as unknown as { forwardChildEvent(evt: unknown): void }).forwardChildEvent(evt));
+  const stepper = new JsStepper({
+    target: { sendRequest: async () => ({ body: { stackFrames: [{ name: 'main' }] } }) as never }, deliver
+  });
+  Object.assign(manager, { stepper });
+  stepper.attachCdp(cdp);
+  stepper.setEnabled(true);
+  cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame] });
+  const result = mode === 'tool' ? s.call('step_into') : s.proxy.sendDapRequest('stepIn', { threadId: 1 }, { timeoutMs: 100 }).catch(error => error);
+  await sent.wait;
+  await stepper.beforeRequest('continue');
+  if (mode === 'tracker') {
+    expect(await result).toMatchObject({ kind: 'tracker' });
+    ack.release();
+  } else {
+    ack.release();
+    const answer = JSON.parse(await result);
+    expect(answer).toMatchObject({ success: true, pending: true });
+    expect(answer).not.toHaveProperty('location');
+  }
+  expect(stepper.describe().paused).toBe(true);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(deliver.mock.calls.map(([evt]) => evt)).toEqual([resume, landing]);
+  expect(s.events.slice(-2)).toEqual(['continued', 'breakpoint/1']);
+  expect(s.manager.getSession(s.id)?.lastStepProvenance).toBeUndefined();
+  expect(s.manager.getSession(s.id)?.state).toBe('paused');
+});
+
+it.each(['step_into', 'step_out'])('#1528 %s ends with the program while walk pauses are held', async tool => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: new Set(['stepIn', 'stepOut'])
+  }) });
+  await s.launch();
+  const { manager } = await s.target();
+  const frame = { functionName: 'main', location: { scriptId: '1', lineNumber: 0 } };
+  const forward = (evt: unknown) => (manager as unknown as { forwardChildEvent(e: unknown): void }).forwardChildEvent(evt);
+  const commands: string[] = [];
+  const cdp = Object.assign(new EventEmitter(), {
+    isConnected: () => true,
+    async send<T>(method: string): Promise<T> {
+      commands.push(method);
+      cdp.emit('cdp-event', 'Debugger.resumed', {});
+      stepper.withholds({ seq: 1, type: 'event', event: 'continued', body: { threadId: 1 } });
+      if (method === 'Debugger.resume' || commands.length === 4) {
+        const end = { seq: 3, type: 'event', event: 'terminated', body: {} };
+        if (!stepper.withholds(end)) forward(end);
+      } else {
+        cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame] });
+        stepper.withholds({ seq: 2, type: 'event', event: 'stopped', body: { threadId: 1, reason: 'pause' } });
+      }
+      return {} as T;
+    }
+  });
+  const deliver = vi.fn(forward);
+  const stepper = new JsStepper({
+    target: { sendRequest: async () => ({ body: { stackFrames: [{
+      name: 'processTicksAndRejections', presentationHint: commands.length ? 'deemphasize' : 'normal'
+    }] } }) as never }, deliver
+  });
+  Object.assign(manager, { stepper });
+  stepper.attachCdp(cdp);
+  stepper.setEnabled(true);
+  cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [frame] });
+  const answer = JSON.parse(await s.call(tool));
+  expect(commands).toEqual(tool === 'step_into' ? Array(4).fill('Debugger.stepInto') : ['Debugger.stepOut', 'Debugger.resume']);
+  expect(deliver.mock.calls.map(([e]) => (e as {event: string}).event)).not.toContain('stopped');
+  expect(answer).toMatchObject({ success: true, state: 'stopped' });
+  expect(answer.message).toMatch(/ended|completion/);
+});
+
+it.each(['origin', 'ack', 'walking'])('#1528 supersession during %s clears only the interrupted step', async phase => {
+  await s.open();
+  policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
+    ...MockAdapterPolicy.getDapClientBehavior(), childRoutedCommands: new Set(['stepIn'])
+  }) });
+  await s.launch();
+  const { manager } = await s.target();
+  const entered = gate(), release = gate();
+  const cdp = Object.assign(new EventEmitter(), {
+    isConnected: () => true,
+    async send<T>(): Promise<T> {
+      entered.release();
+      if (phase === 'ack') await release.wait;
+      return {} as T;
+    }
+  });
+  const stepper = new JsStepper({
+    target: { sendRequest: async () => {
+      if (phase === 'origin') { entered.release(); await release.wait; }
+      return { body: { stackFrames: [{ name: 'main' }] } } as never;
+    } },
+    deliver: e => (manager as unknown as { forwardChildEvent(evt: unknown): void }).forwardChildEvent(e)
+  });
+  Object.assign(manager, { stepper });
+  stepper.attachCdp(cdp);
+  stepper.setEnabled(true);
+  cdp.emit('cdp-event', 'Debugger.paused', { reason: 'step', callFrames: [{ location: { scriptId: '1', lineNumber: 1 } }] });
+  const result = s.call('step_into');
+  await entered.wait;
+  const execution = (s.manager as unknown as { execution: { resumedCurrentStop(): boolean } }).execution;
+  const resumed = vi.spyOn(execution, 'resumedCurrentStop');
+  if (phase === 'walking') {
+    await vi.waitFor(() => expect(resumed).toHaveBeenCalled());
+    resumed.mockClear();
+  }
+  const session = s.manager.getSession(s.id)!;
+  expect(session.inFlightStep).toBeDefined();
+  await stepper.beforeRequest('continue');
+  release.release();
+  const answer = JSON.parse(await result);
+  expect(answer).toMatchObject({ success: true, pending: true });
+  expect(answer.message).toMatch(/superseded.*current state/i);
+  expect(session.inFlightStep).toBeUndefined();
+  expect(resumed).not.toHaveBeenCalled();
 });
 
 it.each(['silent', 'late', 'blocked'] as const)('#1475 one continue outcome with %s adapter', async mode => {

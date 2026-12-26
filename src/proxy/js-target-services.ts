@@ -28,8 +28,9 @@ export interface JsTargetServicesOptions {
   bridge: boolean;
   /** A request on the target's own DAP connection. */
   sendRequest: (command: string, args?: unknown, timeoutMs?: number) => Promise<unknown>;
-  /** The one `stopped` the stepper reports for a step it served. */
+  /** Step results and original target events returned on interruption. */
   deliverStep: (event: DebugProtocol.Event) => void;
+  flushEvents?: () => Promise<void>;
   /** Test seam: the bridge itself. */
   bridgeFactory?: () => CdpFunctionBreakpointBridge;
   /** Test seam: the CDP socket the default bridge opens, which the stepper shares. */
@@ -52,7 +53,8 @@ export class JsTargetServices {
           target: {
             sendRequest: (command, args, timeoutMs) => options.sendRequest(command, args, timeoutMs) as Promise<never>
           },
-          deliver: options.deliverStep
+          deliver: options.deliverStep,
+          flushEvents: options.flushEvents
         })
       : null;
     // One CDP socket per target: the bridge opens it, the stepper listens on it too.

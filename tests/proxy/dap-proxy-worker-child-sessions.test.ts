@@ -620,8 +620,10 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
     });
 
     it("any other request for the child passes its stepper first: a continue ends a step in flight, an evaluate does not", async () => {
-      await pausedFork({ rootSteps: true });
+      const socket = await pausedFork({ rootSteps: true });
       await stepTheFork('step-3');
+      socket.onmessage?.({ data: JSON.stringify({ method: 'Debugger.resumed', params: {} }) });
+      socket.paused();
 
       await worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'eval-3', dapCommand: 'evaluate', dapArgs: { expression: 'x' } });
       childClient.emit('stopped', { reason: 'pause', threadId: 1 });
@@ -633,7 +635,10 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
       childClient.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] });
       // The step was given up before the continue went out: this stop is the program's own.
       expect(childClient.sendRequest).toHaveBeenCalledWith('continue', { threadId: 1 }, undefined, expect.any(Function), trackedExpiry);
-      expect(childStops()).toEqual([{ reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }]);
+      expect(childStops()).toEqual([
+        { reason: 'pause', threadId: 1 },
+        { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }
+      ]);
       expect(responseTo('continue-3')).toMatchObject({ success: true, sessionId: 'child-1' });
     });
   });

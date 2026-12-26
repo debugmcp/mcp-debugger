@@ -3179,16 +3179,23 @@ describe('MinimalDapClient', () => {
       expect(cdp.sent).toContain('Debugger.stepOver');
       expect(target.requests.map((request) => request.command)).not.toContain('next');
 
-      // While the step is in flight its pauses are the stepper's...
+      // V8 is still at this pause when the competing request arrives.
+      cdp.emit('cdp-event', 'Debugger.resumed', {});
+      cdp.paused();
       target.push({ type: 'event', event: 'stopped', body: { reason: 'pause', threadId: 1 } });
       await client.flushChildEvents();
       expect(stops).toEqual([]);
 
-      // ...and a continue gives the step up before it goes out: the next stop is the program's own.
-      await client.sendRequest('continue', { threadId: 1 });
+      // The worker captures the last stop number at write time.
+      const atWrite: unknown[] = [];
+      await client.sendRequest('continue', { threadId: 1 }, undefined, () => atWrite.push(...stops));
+      expect(atWrite).toEqual([{ reason: 'pause', threadId: 1 }]);
       expect(target.requests.at(-1)).toMatchObject({ command: 'continue', arguments: { threadId: 1 } });
       target.push({ type: 'event', event: 'stopped', body: { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] } });
-      await vi.waitFor(() => expect(stops).toEqual([{ reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }]));
+      await vi.waitFor(() => expect(stops).toEqual([
+        { reason: 'pause', threadId: 1 },
+        { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }
+      ]));
     });
   });
 
