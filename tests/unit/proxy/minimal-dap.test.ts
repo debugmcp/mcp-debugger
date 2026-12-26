@@ -3184,11 +3184,16 @@ describe('MinimalDapClient', () => {
       await client.flushChildEvents();
       expect(stops).toEqual([]);
 
-      // ...and a continue gives the step up before it goes out: the next stop is the program's own.
-      await client.sendRequest('continue', { threadId: 1 });
+      // The worker captures the last stop number at write time.
+      const atWrite: unknown[] = [];
+      await client.sendRequest('continue', { threadId: 1 }, undefined, () => atWrite.push(...stops));
+      expect(atWrite).toEqual([{ reason: 'pause', threadId: 1 }]);
       expect(target.requests.at(-1)).toMatchObject({ command: 'continue', arguments: { threadId: 1 } });
       target.push({ type: 'event', event: 'stopped', body: { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] } });
-      await vi.waitFor(() => expect(stops).toEqual([{ reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }]));
+      await vi.waitFor(() => expect(stops).toEqual([
+        { reason: 'pause', threadId: 1 },
+        { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }
+      ]));
     });
   });
 

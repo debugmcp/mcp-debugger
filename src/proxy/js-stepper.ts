@@ -73,7 +73,8 @@
  *   sends one `stopped` per pause it keeps, out of order with the
  *   `continued` of the next resume. The last one is forwarded: as reason
  *   `step` on a landing (it arrives as `pause`, or `step`), unchanged on a
- *   real stop.
+ *   real stop. An interrupted walk instead returns every withheld event
+ *   unchanged, in arrival order, before yielding the target (#1528).
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { createLogger } from '../utils/logger.js';
@@ -96,6 +97,8 @@ export interface StepperTarget {
 export interface StepperCdp {
   send<T = unknown>(method: string, params?: object, timeoutMs?: number): Promise<T>;
   isConnected(): boolean;
+  on(event: 'closed', listener: () => void): unknown;
+  off(event: 'closed', listener: () => void): unknown;
   on(event: 'cdp-event', listener: (method: string, params: unknown) => void): unknown;
   off(event: 'cdp-event', listener: (method: string, params: unknown) => void): unknown;
 }
@@ -128,6 +131,8 @@ export interface JsStepperOptions {
   target: StepperTarget;
   /** Hands an event to whoever forwards this target's events. */
   deliver: (event: DebugProtocol.Event) => void;
+  /** Wait for released events to reach the worker before the next write. */
+  flushEvents?: () => Promise<void>;
   tunables?: Partial<JsStepperTunables>;
   /** Test seam. */
   sleep?: (ms: number) => Promise<void>;
@@ -146,7 +151,7 @@ const STEP_OF_COMMAND: Record<string, StepKind> = { stepIn: 'in', next: 'over', 
 const CDP_COMMAND: Record<StepKind, string> = { in: 'Debugger.stepInto', over: 'Debugger.stepOver', out: 'Debugger.stepOut' };
 
 /** Requests that resume or end the target: a chain still in flight must give it up first. */
-const CHAIN_ENDING_REQUESTS = new Set(['continue', 'disconnect', 'terminate', 'restart', 'goto', 'reverseContinue', 'restartFrame']);
+const CHAIN_ENDING_REQUESTS = new Set(['continue', 'disconnect', 'terminate', 'restart', 'goto', 'stepBack', 'reverseContinue', 'restartFrame']);
 
 /** The reasons of a pause that is the step's own, when it hits no breakpoint; any other reason is a real stop. */
 const STEP_REASONS = new Set(['step', 'ambiguous']);
@@ -231,22 +236,16 @@ interface Chain {
   pauseRequested: boolean;
   /** That pause was taken on no breakpoint of js-debug's: it is reported as the pause it is. */
   pauseTaken: boolean;
-  /** Whether this chain's uncollected `stopped` events have already been moved to `this.owed`. */
-  owedAccounted: boolean;
+  /** Original DAP events until the walk commits or gives them back. */
+  events: DebugProtocol.Event[];
   /**
    * The chain ended by resuming the program (the stack it started on is
    * gone) and the resume is out: a `stopped` beyond the chain's kept pauses
    * is the program's next stop, never the chain's.
    */
   leaving: boolean;
-  /**
-   * Those next stops, and any `continued` after the first of them (never the
-   * chain's own: its resume's `continued` comes before the program's next
-   * pause), held in order until the chain's own record is out, then
-   * delivered as they are. Dropped if the chain is given up meanwhile: the
-   * request that gave it up is the caller's, and V8 has moved on (review 10).
-   */
-  afterLeaving: DebugProtocol.Event[];
+  /** Index of the first event after the walk, forwarded even on success. */
+  afterLeaving?: number;
   startedAt: number;
 }
 
@@ -288,10 +287,12 @@ function markOf(frame: DebugProtocol.StackFrame): string | undefined {
 export class JsStepper {
   private readonly target: StepperTarget;
   private readonly deliver: (event: DebugProtocol.Event) => void;
+  private readonly flushEvents?: JsStepperOptions['flushEvents'];
   private readonly tunables: JsStepperTunables;
   private readonly sleep: (ms: number) => Promise<void>;
 
   private cdp: StepperCdp | null = null;
+  private readonly onClosed = (): void => this.detachCdp();
   private readonly onCdpEvent = (method: string, params: unknown): void => this.handleCdpEvent(method, params);
 
   /** Whether this session steps through skipped code (the effective `smartStep`). */
@@ -316,6 +317,7 @@ export class JsStepper {
   constructor(options: JsStepperOptions) {
     this.target = options.target;
     this.deliver = options.deliver;
+    this.flushEvents = options.flushEvents;
     this.tunables = { ...DEFAULT_JS_STEPPER_TUNABLES, ...(options.tunables ?? {}) };
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
@@ -334,28 +336,24 @@ export class JsStepper {
   attachCdp(cdp: StepperCdp): void {
     this.detachCdp();
     this.cdp = cdp;
+    cdp.on('closed', this.onClosed);
     cdp.on('cdp-event', this.onCdpEvent);
   }
 
   /** The socket is gone (the target ended): a chain in flight is given up. */
   detachCdp(): void {
+    this.cdp?.off('closed', this.onClosed);
     this.cdp?.off('cdp-event', this.onCdpEvent);
     this.cdp = null;
     this.current = null;
     this.owed = 0;
     this.skippedScripts.clear();
-    const chain = this.chain;
-    if (chain) {
-      this.chain = null;
-      chain.owedAccounted = true;
-      chain.cancelled = 'the CDP connection closed';
-      chain.wake?.();
-    }
+    this.abandonChain('the CDP connection closed');
   }
 
   /** Whether this request is one the stepper serves now. */
   handles(command: string, args?: unknown): boolean {
-    if (!this.enabled || !(command in STEP_OF_COMMAND)) {
+    if (!this.enabled || !Object.hasOwn(STEP_OF_COMMAND, command)) {
       return false;
     }
     // A step into a named target is js-debug's own feature.
@@ -375,7 +373,7 @@ export class JsStepper {
     if (!kind || !origin || !this.cdp) {
       throw new Error(`The JavaScript stepper cannot serve '${command}' now`);
     }
-    await this.abandonChain('another step was requested');
+    const released = this.abandonChain('another step was requested');
 
     const top = origin.callFrames[0];
     const chain: Chain = {
@@ -396,9 +394,8 @@ export class JsStepper {
       capped: false,
       pauseRequested: false,
       pauseTaken: false,
-      owedAccounted: false,
+      events: [],
       leaving: false,
-      afterLeaving: [],
       startedAt: Date.now()
     };
     this.chain = chain;
@@ -407,15 +404,23 @@ export class JsStepper {
     try {
       // js-debug's mark on the frame the step starts from: a module of Node's
       // own it skips is then not asked about again at a landing.
+      if (released && this.flushEvents) {
+        await this.flushEvents();
+        if (chain.cancelled) throw new Error(chain.cancelled);
+      }
       await this.isSkipped(chain, origin);
+      if (chain.cancelled) throw new Error(chain.cancelled);
       onWrite?.();
       await this.sendStep(chain, CDP_COMMAND[kind]);
     } catch (err) {
-      this.chain = null;
+      if (this.chain === chain) this.abandonChain(errorText(err));
       throw err;
     }
-    void this.run(chain);
-    return { type: 'response', seq: 0, request_seq: -1, command, success: true, body: {} } as DebugProtocol.Response;
+    if (!chain.cancelled) void this.run(chain);
+    return {
+      type: 'response', seq: 0, request_seq: -1, command, success: true,
+      body: chain.cancelled ? { proxyStepSuperseded: true } : {}
+    };
   }
 
   /**
@@ -423,8 +428,8 @@ export class JsStepper {
    * the target ends a chain still in flight first.
    */
   async beforeRequest(command: string): Promise<void> {
-    if (CHAIN_ENDING_REQUESTS.has(command)) {
-      await this.abandonChain(`a '${command}' request`);
+    if (CHAIN_ENDING_REQUESTS.has(command) || Object.hasOwn(STEP_OF_COMMAND, command)) {
+      if (this.abandonChain(`a '${command}' request`)) await this.flushEvents?.();
     } else if (command === 'pause' && this.chain) {
       // An explicit pause wins over a step in flight: wherever V8 stops next
       // is the caller's pause, in skipped code too. V8 reports a pause taken
@@ -440,7 +445,14 @@ export class JsStepper {
    * keeps it: the caller must not forward it.
    */
   withholds(event: DebugProtocol.Event): boolean {
+    if (event.event === 'exited' || event.event === 'terminated') {
+      this.detachCdp();
+      return false;
+    }
     const chain = this.chain;
+    if (chain && (event.event === 'continued' || event.event === 'stopped')) {
+      chain.events.push(event);
+    }
     if (event.event === 'stopped') {
       if (chain?.leaving && chain.stoppedSeen >= chain.kept) {
         // js-debug reports pauses in order, so once every kept pause of the
@@ -449,7 +461,7 @@ export class JsStepper {
         // answer to the resume was still on its way: review 9, M1). It goes
         // out as itself, after the chain's record that it resumed.
         logger.debug(`[JsStepper] DAP stopped after the step resumed the program (reason=${(event.body as { reason?: string } | undefined)?.reason}): held until the step's record is out`);
-        chain.afterLeaving.push(event);
+        chain.afterLeaving ??= chain.events.length - 1;
         return true;
       }
       if (chain) {
@@ -473,11 +485,6 @@ export class JsStepper {
         }
       }
       return false;
-    }
-    if (event.event === 'continued' && chain?.leaving && chain.afterLeaving.length > 0) {
-      // A resume of a stop held above, not the chain's: it goes out after that stop.
-      chain.afterLeaving.push(event);
-      return true;
     }
     // One `continued` per resume: a chain's are its own business. The caller
     // was told the program resumed when the step was answered.
@@ -518,11 +525,9 @@ export class JsStepper {
     try {
       for (;;) {
         const pause = await this.nextPause(chain);
-        if (!pause) {
-          await this.finish(chain, 'cancelled');
-          return;
-        }
+        if (!pause || chain.cancelled) return;
         const verdict = await this.judge(chain, pause);
+        if (chain.cancelled) return;
         if (verdict.kind === 'wait') {
           continue;
         }
@@ -532,11 +537,6 @@ export class JsStepper {
             // stop here and say so rather than run on.
             chain.capped = true;
             await this.finish(chain, 'landing', 'the command cap, still in skipped code');
-            return;
-          }
-          if (chain.cancelled) {
-            // Given up while the landing was being judged: nothing more is sent.
-            await this.finish(chain, 'cancelled');
             return;
           }
           if (chain.pauseRequested) {
@@ -554,13 +554,6 @@ export class JsStepper {
           await this.sendStep(chain, verdict.command);
           continue;
         }
-        if (verdict.kind === 'left-stack' && chain.cancelled) {
-          // Given up while what the stack returns to was being asked: the
-          // request that gave it up is the caller's, and the chain neither
-          // resumes the program nor records anything (review 8).
-          await this.finish(chain, 'cancelled');
-          return;
-        }
         if (verdict.kind === 'left-stack' && chain.pauseRequested) {
           // The stack is gone, but the caller asked for a pause while that
           // was being found out: V8 is paused, and the stop is theirs.
@@ -573,12 +566,10 @@ export class JsStepper {
       }
     } catch (err) {
       logger.warn(`[JsStepper] chain failed: ${errorText(err)}`);
-      // If V8 is paused, the caller must hear of the stop it can see: where
-      // the step is now, as the step it is.
-      const paused = this.current !== null && !chain.cancelled;
-      await this.finish(chain, paused ? 'landing' : 'error', paused ? 'where it was when the chain failed' : undefined).catch(
-        (failure) => logger.warn(`[JsStepper] could not end a failed chain: ${errorText(failure)}`)
-      );
+      if (this.chain === chain) {
+        if (chain.walkRecorded) this.recordWalkEnded(chain, 'failed');
+        this.abandonChain(errorText(err));
+      }
     }
   }
 
@@ -788,6 +779,7 @@ export class JsStepper {
       return true;
     }
     const marks = await this.marks(chain, 1);
+    if (chain.cancelled) return false;
     if (typeof marks === 'string') {
       logger.warn(`[JsStepper] no verdict for a landing (${marks}); treating it as program code`);
       return false;
@@ -831,9 +823,7 @@ export class JsStepper {
     }
   }
 
-  private async finish(chain: Chain, ended: 'landing' | 'real-stop' | 'left-stack' | 'cancelled' | 'error', why?: string): Promise<void> {
-    let ender = ended;
-    let by = why;
+  private async finish(chain: Chain, ender: 'landing' | 'real-stop' | 'left-stack', by?: string): Promise<void> {
     // Where the step is, for what its answer may say about it.
     const landed = this.current;
     const backInOriginFrame = landed !== null && landed.callFrames.length === chain.originDepth &&
@@ -848,12 +838,9 @@ export class JsStepper {
       } catch (err) {
         logger.warn(`[JsStepper] resume after leaving the stack failed: ${errorText(err)}`);
         if (!chain.cancelled && this.current !== null && this.current === landed) {
-          // V8 is still paused where the chain left it: the caller hears of
-          // the stop it can see. (Paused anywhere else, V8 took the resume
-          // and the answer was lost: the stop it is in now is the program's
-          // next, held above or still to come, review 10.)
-          ender = 'landing';
-          by = 'where it was: V8 refused the resume';
+          // No evidence the resume took effect. Return the actual pause.
+          this.abandonChain(errorText(err));
+          return;
         }
       }
     }
@@ -865,79 +852,63 @@ export class JsStepper {
         await Promise.race([this.waitForInbox(chain), this.sleep(5)]);
       }
     }
-    if (this.chain === chain) {
-      this.chain = null;
-      this.accountOwed(chain);
-    }
-    if (ender === 'left-stack' && !chain.cancelled) {
+    if (this.chain !== chain) return;
+    this.chain = null;
+    this.accountOwed(chain);
+    if (ender === 'left-stack') {
       // The program runs on and the step will not land: no stop to report.
       // The record goes to the parent process, whose pending answer may then
       // say the step left its frame (I3). A chain given up while its resume
       // was being answered records nothing: the request that gave it up is
       // the caller's (as in review 8's case, before the resume).
       this.deliver({ seq: 0, type: 'event', event: PROXY_STEP_LEFT_STACK_EVENT, body: { threadId: chain.threadId ?? 0 } });
-    } else if (ender === 'error' && chain.walkRecorded) {
-      // The chain failed with V8 running: nothing walks any more.
-      this.recordWalkEnded(chain, 'failed');
     }
     const count = (name: string): number => chain.commands.filter((c) => c === name).length;
     logger.info(
-      `[JsStepper] step ${chain.kind} ended: ${ender}${by ? ` (${by})` : ''}${chain.cancelled ? ` [${chain.cancelled}]` : ''}; ` +
+      `[JsStepper] step ${chain.kind} ended: ${ender}${by ? ` (${by})` : ''}; ` +
       `${count(CDP_COMMAND.in)} in, ${count(CDP_COMMAND.over)} over, ${count(CDP_COMMAND.out)} out; ` +
       `${chain.kept} pauses kept, ${chain.stoppedSeen} stopped seen; ${Date.now() - chain.startedAt} ms`
     );
-    if (!chain.cancelled) {
-      if (ender === 'landing') {
-        const body = { ...((chain.lastStopped?.body ?? {}) as Record<string, unknown>) };
-        delete body.hitBreakpointIds;
-        delete body.text;
-        this.deliver({
-          seq: 0,
-          type: 'event',
-          event: 'stopped',
-          body: {
-            allThreadsStopped: false,
-            ...body,
-            threadId: (body.threadId as number | undefined) ?? chain.threadId ?? 0,
-            reason: 'step',
-            description: 'Paused',
-            ...this.landingNote(chain, backInOriginFrame)
-          }
-        });
-      } else if (ender === 'real-stop' && chain.pauseTaken) {
-        // The pause the caller asked for. js-debug may report it under another
-        // reason, or may not have reported it yet: it leaves as the pause it is.
-        const body = { ...((chain.lastStopped?.body ?? {}) as Record<string, unknown>) };
-        delete body.hitBreakpointIds;
-        delete body.text;
-        this.deliver({
-          seq: 0,
-          type: 'event',
-          event: 'stopped',
-          body: {
-            allThreadsStopped: false,
-            ...body,
-            threadId: (body.threadId as number | undefined) ?? chain.threadId ?? 0,
-            reason: 'pause',
-            description: 'Paused'
-          }
-        });
-      } else if (ender === 'real-stop' && chain.lastStopped) {
-        this.deliver(chain.lastStopped);
-      }
+    if (ender === 'landing') {
+      const body = { ...((chain.lastStopped?.body ?? {}) as Record<string, unknown>) };
+      delete body.hitBreakpointIds;
+      delete body.text;
+      this.deliver({
+        seq: 0,
+        type: 'event',
+        event: 'stopped',
+        body: {
+          allThreadsStopped: false,
+          ...body,
+          threadId: (body.threadId as number | undefined) ?? chain.threadId ?? 0,
+          reason: 'step',
+          description: 'Paused',
+          ...this.landingNote(chain, backInOriginFrame)
+        }
+      });
+    } else if (ender === 'real-stop' && chain.pauseTaken) {
+      // The pause the caller asked for. js-debug may report it under another
+      // reason, or may not have reported it yet: it leaves as the pause it is.
+      const body = { ...((chain.lastStopped?.body ?? {}) as Record<string, unknown>) };
+      delete body.hitBreakpointIds;
+      delete body.text;
+      this.deliver({
+        seq: 0,
+        type: 'event',
+        event: 'stopped',
+        body: {
+          allThreadsStopped: false,
+          ...body,
+          threadId: (body.threadId as number | undefined) ?? chain.threadId ?? 0,
+          reason: 'pause',
+          description: 'Paused'
+        }
+      });
+    } else if (ender === 'real-stop' && chain.lastStopped) {
+      this.deliver(chain.lastStopped);
     }
-    // The program's own next stops, reached after the chain's resume: never
-    // lost, and after the chain's record; stale, and dropped, once the chain
-    // was given up (a continue or a new step has moved V8 on).
-    const after = chain.afterLeaving.splice(0);
-    if (chain.cancelled) {
-      if (after.length > 0) {
-        logger.debug(`[JsStepper] ${after.length} event(s) after the step's resume dropped: the step was given up (${chain.cancelled})`);
-      }
-    } else {
-      for (const next of after) {
-        this.deliver(next);
-      }
+    if (chain.afterLeaving !== undefined) {
+      for (const next of chain.events.slice(chain.afterLeaving)) this.deliver(next);
     }
   }
 
@@ -969,10 +940,6 @@ export class JsStepper {
 
   /** Move any uncollected `stopped` events of `chain` into `this.owed`, at most once. */
   private accountOwed(chain: Chain): void {
-    if (chain.owedAccounted) {
-      return;
-    }
-    chain.owedAccounted = true;
     if (Date.now() > this.owedUntil) {
       this.owed = 0;
     }
@@ -983,18 +950,19 @@ export class JsStepper {
     }
   }
 
-  private async abandonChain(why: string): Promise<void> {
+  /** Only a completed walk may collapse its events or claim late stops.
+   * Detach synchronously, before a replacement write or a terminal event.
+   * A late answer from this walk can no longer release the same batch. */
+  private abandonChain(why: string): boolean {
     const chain = this.chain;
-    if (!chain) {
-      return;
-    }
-    chain.cancelled = why;
+    if (!chain) return false;
+    this.chain = null;
+    chain.cancelled = why || 'step interrupted';
     chain.wake?.();
-    // The run loop ends the chain; the caller goes on without waiting for it.
-    if (this.chain === chain) {
-      this.chain = null;
-      this.accountOwed(chain);
-    }
+    const events = chain.events.splice(0);
+    logger.debug(`[JsStepper] step ${chain.kind} interrupted (${why}), releasing ${events.length} events`);
+    for (const event of events) this.deliver(event);
+    return events.length > 0;
   }
 
   /** What the top frame of `pause` returns to; js-debug is asked once per pause. Never throws. */

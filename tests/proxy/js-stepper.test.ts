@@ -336,6 +336,122 @@ describe('JsStepper (issue #1130)', () => {
     stepper.setEnabled(true);
   });
 
+  describe('interrupted steps (#1528)', () => {
+    const resume = { seq: 1, type: 'event', event: 'continued', body: { threadId: 1 } };
+    const stop = { seq: 2, type: 'event', event: 'stopped', body: { threadId: 1, reason: 'breakpoint', hitBreakpointIds: [8] } };
+    beforeEach(() => {
+      engine.pauseAt({ frames: frames(app('main', 10)) });
+      engine.onDap = event => {
+        if (!stepper.withholds(event)) delivered.push(event);
+      };
+    });
+
+    it.each(['detach', 'closed', 'replace', 'exited', 'terminated', 'stepIn', 'next', 'stepOut', 'reject'])(
+      'returns the original events before anything after %s, even before the first reply', async end => {
+        wrapSend(async () => {
+          engine.onDap(resume);
+          engine.onDap(stop);
+          if (end === 'reject') throw Error('lost reply');
+          if (end === 'detach') stepper.detachCdp();
+          else if (end === 'closed') engine.emit('closed');
+          else if (end === 'replace') stepper.attachCdp(new Engine());
+          else if (end === 'exited' || end === 'terminated') engine.onDap({ seq: 3, type: 'event', event: end });
+          else await stepper.beforeRequest(end); // delegated step, e.g. a named target
+          engine.onDap({ ...resume, seq: 4 });
+        });
+        const result = stepper.request('next');
+        if (end === 'reject') await expect(result).rejects.toThrow('lost reply');
+        else await result;
+        stepper.detachCdp();
+        expect(delivered).toEqual([resume, stop,
+          ...(end === 'exited' || end === 'terminated' ? [{ seq: 3, type: 'event', event: end }] : []),
+          ...(end === 'reject' ? [] : [{ ...resume, seq: 4 }])]);
+      }
+    );
+
+    it('does not send a cancelled step after inspecting its origin', async () => {
+      const inspect = engine.stackTrace.bind(engine);
+      vi.spyOn(engine, 'stackTrace').mockImplementationOnce(levels => {
+        engine.onDap(stop);
+        void stepper.beforeRequest('continue');
+        return inspect(levels);
+      });
+      const write = vi.fn();
+      await expect(stepper.request('next', {}, write)).rejects.toThrow(/continue/);
+      expect(delivered).toEqual([stop]);
+      expect(write).not.toHaveBeenCalled();
+      expect(commands()).toEqual([]);
+    });
+
+    it('only the last request issued in the same turn can write', async () => {
+      wrapSend(async method => { engine.calls.push({ method, params: {} }); });
+      const first = stepper.request('next');
+      engine.onDap(stop);
+      const second = stepper.request('stepOut');
+      await expect(first).rejects.toThrow(/another step/);
+      await second;
+      expect(commands()).toEqual(['Debugger.stepOut']);
+      await stepper.beforeRequest('continue');
+      expect(delivered).toEqual([stop]);
+    });
+
+    it('a write observer failure releases events received during preparation', async () => {
+      await expect(stepper.request('next', {}, () => {
+        engine.onDap(resume);
+        engine.onDap(stop);
+        throw Error('write failed');
+      })).rejects.toThrow('write failed');
+      expect(delivered).toEqual([resume, stop]);
+      expect(commands()).toEqual([]);
+    });
+
+    it('a late rejection cannot detach the replacement step', async () => {
+      wrapSend(async method => {
+        if (method === 'Debugger.stepOver') {
+          engine.onDap(stop);
+          await stepper.request('stepIn');
+          throw Error('old reply');
+        }
+        engine.onDap(resume);
+      });
+      await expect(stepper.request('next')).rejects.toThrow('old reply');
+      expect(stepper.describe().chain).toBe(true);
+      await stepper.beforeRequest('continue');
+      expect(delivered).toEqual([stop, resume]);
+    });
+
+    it('cancellation while catching up releases the breakpoint unchanged', async () => {
+      wrapSend(async method => {
+        if (method === 'Runtime.getIsolateId') await stepper.beforeRequest('continue');
+        else {
+          engine.onDap(resume);
+          engine.pauseAt({ frames: frames(app('main', 11)), reason: 'other' });
+          engine.onDap(stop);
+        }
+      });
+      await stepper.request('next');
+      await settled();
+      expect(delivered).toEqual([resume, stop]);
+    });
+
+    it('a failed later command cannot relabel a new breakpoint as a step', async () => {
+      wrapSend(async method => {
+        if (method === 'Debugger.stepOver') {
+          engine.pauseAt({ frames: frames(node('log', 1), app('main', 10)) });
+          engine.onDap({ ...stop, body: { reason: 'pause' } });
+        } else {
+          engine.onDap(resume);
+          engine.pauseAt({ frames: frames(app('main', 11)), reason: 'other' });
+          engine.onDap(stop);
+          throw Error('lost reply');
+        }
+      });
+      await stepper.request('next');
+      await settled();
+      expect(delivered).toEqual([{ ...stop, body: { reason: 'pause' } }, resume, stop]);
+    });
+  });
+
   describe('which requests it serves', () => {
     it('serves the three steps of a session that steps through skipped code, while V8 is paused', () => {
       engine.pauseAt({ frames: frames(app('main', 10)) });
@@ -814,7 +930,7 @@ describe('JsStepper (issue #1130)', () => {
         expect(kinds()).toEqual([PROXY_STEP_LEFT_STACK_EVENT, 'stopped:breakpoint', 'continued']);
       });
 
-      it('drops what it holds, and records nothing, once the step is given up while the resume is answered', async () => {
+      it('returns what it holds without a left-stack record, once the step is given up while the resume is answered', async () => {
         let deliveredAtGiveUp = -1;
         wrapSend(async (method, params, send) => {
           const answer = await send(method, params);
@@ -830,10 +946,10 @@ describe('JsStepper (issue #1130)', () => {
         await stepper.request('next', { threadId: 1 });
         await settled();
         expect(deliveredAtGiveUp).toBe(0);
-        expect(kinds()).toEqual([]);
+        expect(kinds()).toEqual(['continued', 'continued', 'stopped:pause', 'stopped:breakpoint']);
       });
 
-      it('drops a held stop that a continue moved V8 on from: the parent ends knowing the program runs', async () => {
+      it('returns a held stop before a continue: the parent ends knowing the program runs', async () => {
         wrapSend(async (method, params, send) => {
           const answer = await send(method, params);
           if (method === 'Debugger.resume') {
@@ -848,10 +964,10 @@ describe('JsStepper (issue #1130)', () => {
         await stepper.request('next', { threadId: 1 });
         await settled();
         expect(stepper.describe().paused).toBe(false);
-        expect(kinds()).toEqual(['continued']);
+        expect(kinds()).toEqual(['continued', 'continued', 'stopped:pause', 'stopped:breakpoint', 'continued']);
       });
 
-      it('drops a held stop that a new step moved V8 on from: the new step\'s landing is the last stop', async () => {
+      it('returns a held stop before a new step: the new step\'s landing is the last stop', async () => {
         let resumes = 0;
         let second: Promise<unknown> | null = null;
         wrapSend(async (method, params, send) => {
@@ -869,7 +985,7 @@ describe('JsStepper (issue #1130)', () => {
         await second;
         await settled();
         await tick(20);
-        expect(kinds().filter((k) => k.startsWith('stopped'))).toEqual(['stopped:step']);
+        expect(kinds().filter((k) => k.startsWith('stopped'))).toEqual(['stopped:pause', 'stopped:breakpoint', 'stopped:step']);
       });
     });
   });
@@ -1067,12 +1183,13 @@ describe('JsStepper (issue #1130)', () => {
       await stepOutAndRun();
       await stepper.beforeRequest('continue');
       expect(stepper.describe()).toMatchObject({ chain: false });
-      expect(delivered).toEqual([]);
+      expect(delivered.map(e => e.event)).toEqual(['continued']);
     });
 
-    it.each(['disconnect', 'terminate', 'restart', 'goto', 'restartFrame'])('a %s request ends it too', async (command) => {
+    it.each(['disconnect', 'terminate', 'restart', 'goto', 'restartFrame', 'reverseContinue', 'stepBack'])('a %s request ends it too', async (command) => {
       await stepOutAndRun();
       await stepper.beforeRequest(command);
+      expect(delivered.map(e => e.event)).toEqual(['continued']);
       expect(stepper.describe()).toMatchObject({ chain: false });
     });
 
@@ -1122,18 +1239,24 @@ describe('JsStepper (issue #1130)', () => {
 
   describe('when V8 or js-debug does not answer as asked', () => {
     it('reports a stop when the chain fails while V8 is paused: the caller is never left without one', async () => {
+      engine.onDap = event => {
+        if (!stepper.withholds(event)) delivered.push(event);
+      };
       engine.pauseAt({ frames: frames(app('listener', 40), node('emit', 7), app('main', 10)) });
       engine.script = [{ frames: frames(node('emit', 8), app('main', 10)) }];
       // The step-out the chain sends from Node's code is refused: V8 stays paused there.
       engine.failOnce = 'Debugger.stepOut';
       await stepper.request('next', { threadId: 1 });
       await settled();
-      expect(delivered).toHaveLength(1);
-      expect(stopped()).toMatchObject({ reason: 'step' });
+      expect(delivered.map(e => e.event)).toEqual(['continued', 'stopped']);
+      expect(stopped()).toMatchObject({ reason: 'pause' });
       expect(stepper.describe()).toMatchObject({ chain: false });
     });
 
     it('withdraws the walk\'s record when the chain fails with V8 running: nothing walks any more (review 9, S12)', async () => {
+      engine.onDap = event => {
+        if (!stepper.withholds(event)) delivered.push(event);
+      };
       engine.pauseAt({ frames: frames(app('main', 10)) });
       engine.script = [
         { frames: frames(node('require', 1), app('main', 10)) },
@@ -1152,8 +1275,8 @@ describe('JsStepper (issue #1130)', () => {
       });
       await stepper.request('stepIn', { threadId: 1 });
       await settled();
-      expect(stops()).toEqual([]);
-      expect(records()).toEqual([PROXY_STEP_WALK_STARTED_EVENT, PROXY_STEP_WALK_ENDED_EVENT]);
+      expect(stops()).toHaveLength(2);
+      expect(records()).toEqual([PROXY_STEP_WALK_STARTED_EVENT, PROXY_STEP_WALK_ENDED_EVENT, 'continued', 'continued']);
       expect(delivered[1].body).toEqual({ threadId: 1, why: 'failed' });
     });
 
@@ -1338,7 +1461,7 @@ describe('JsStepper (issue #1130)', () => {
       await stepper.request('next', { threadId: 1 });
       await settled();
       expect(commands()).toEqual(['Debugger.stepOut', 'Debugger.stepOver']);
-      expect(delivered).toHaveLength(1);
+      expect(delivered.map(e => e.event)).toEqual(['continued', 'stopped']);
       expect(stopped()).toMatchObject({ reason: 'step' });
     });
 
@@ -1411,7 +1534,7 @@ describe('JsStepper (issue #1130)', () => {
       await tick(20);
       expect(commands()).toEqual(['Debugger.stepInto']);
       expect(stepper.describe()).toMatchObject({ chain: false });
-      expect(delivered).toEqual([]);
+      expect(delivered.map(e => e.event)).toEqual(['continued', 'stopped']);
     });
 
     it('sends no step-out once the step is given up while js-debug is asked what the stack returns to', async () => {
@@ -1440,14 +1563,14 @@ describe('JsStepper (issue #1130)', () => {
       engine.script = [{ frames: frames(node('emit', 8), app('main', 10)) }, { frames: frames(app('main', 11)) }];
       gated = true;
       await stepper.request('next', { threadId: 1 });
-      await vi.waitFor(() => expect(asked).toBe(true), { timeout: 1000, interval: 2 });
+      await vi.waitFor(() => expect(asked && seen.some(e => e.event === 'stopped')).toBe(true));
       // js-debug has not said what is below the landing yet, and the caller continues.
       await stepper.beforeRequest('continue');
       release();
       await tick(20);
       expect(commands()).toEqual(['Debugger.stepOver']);
       expect(stepper.describe()).toMatchObject({ chain: false });
-      expect(delivered).toEqual([]);
+      expect(delivered.map(e => e.event)).toEqual(['continued', 'stopped']);
     });
 
     it('neither resumes nor records a left stack once the step is given up while js-debug is asked what the stack returns to (review 8)', async () => {
@@ -1477,14 +1600,14 @@ describe('JsStepper (issue #1130)', () => {
       engine.script = [{ frames: frames(node('listOnTimeout', 8)) }, 'runs'];
       gated = true;
       await stepper.request('next', { threadId: 1 });
-      await vi.waitFor(() => expect(asked).toBe(true), { timeout: 1000, interval: 2 });
+      await vi.waitFor(() => expect(asked && seen.some(e => e.event === 'stopped')).toBe(true));
       // js-debug has not said what is below the landing yet, and the caller continues.
       await stepper.beforeRequest('continue');
       release();
       await tick(20);
-      // The continue is the caller's to send: the given-up chain sends nothing, and reports nothing.
+      // Only the original DAP events go out.
       expect(commands()).toEqual(['Debugger.stepOver']);
-      expect(delivered).toEqual([]);
+      expect(delivered.map(e => e.event)).toEqual(['continued', 'stopped']);
     });
 
     it('serves no step while the program runs', async () => {
@@ -1584,13 +1707,16 @@ describe('JsStepper (issue #1130)', () => {
     });
 
     it('reports where it is when V8 refuses the resume of a stack that is gone', async () => {
+      engine.onDap = event => {
+        if (!stepper.withholds(event)) delivered.push(event);
+      };
       engine.pauseAt({ frames: frames(app('handler', 20), node('emit', 7), node('parserOnIncoming', 3)) });
       engine.script = [{ frames: frames(node('emit', 8), node('parserOnIncoming', 3)) }];
       engine.failOnce = 'Debugger.resume';
       await stepper.request('stepOut', { threadId: 1 });
       await settled();
-      expect(delivered).toHaveLength(1);
-      expect(stopped()).toMatchObject({ reason: 'step' });
+      expect(delivered.map(e => e.event)).toEqual(['continued', 'stopped']);
+      expect(stopped()).toMatchObject({ reason: 'pause' });
     });
 
     it('owes a late report only as a pause or a step, and only for a while', async () => {
@@ -1678,7 +1804,7 @@ describe('JsStepper (issue #1130)', () => {
   });
 
   describe('review defect regressions', () => {
-    it('withholds lagging stopped events immediately when a chain is abandoned mid-verdict, without double-counting owed', async () => {
+    it('a cancelled verdict cannot suppress a real late pause', async () => {
       let gated = false;
       let release: () => void = () => undefined;
       const lateStopped: DebugProtocol.Event[] = [];
@@ -1715,12 +1841,11 @@ describe('JsStepper (issue #1130)', () => {
 
       // Abandon while stackTrace is still pending: kept=1, stoppedSeen=0.
       await stepper.beforeRequest('continue');
-      expect(stepper.describe()).toMatchObject({ chain: false, owed: 1 });
-      // Lagging stopped from the abandoned chain arrives BEFORE finish() exits: must be withheld.
-      expect(stepper.withholds(lateStopped[0])).toBe(true);
+      expect(stepper.describe()).toMatchObject({ chain: false, owed: 0 });
+      expect(stepper.withholds(lateStopped[0])).toBe(false);
       expect(stepper.describe().owed).toBe(0);
 
-      // Now let the abandoned chain's finish() exit: it must not re-add the already-accounted owed stop.
+      // Returning from the outstanding inspection must not suppress a later pause.
       gated = false;
       release();
       await tick(20);
@@ -1789,7 +1914,7 @@ describe('JsStepper (issue #1130)', () => {
       // Cancel while finish() is waiting for js-debug's stopped.
       await stepper.beforeRequest('continue');
       await tick(30);
-      expect(stops()).toEqual([]);
+      expect(delivered.map(e => e.event)).toEqual(['continued']);
       expect(stepper.describe()).toMatchObject({ chain: false });
     });
 

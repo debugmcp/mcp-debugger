@@ -1566,9 +1566,12 @@ exports[`M4 Dart entry superseded forwards all-thread resume and clears replay 2
 }
 `;
 
-exports[`M4 TODAY: stepper cancellation discards the held stop and resume 1`] = `
+exports[`M4 stepper cancellation releases the held stop and resume 1`] = `
 {
-  "delivered": [],
+  "delivered": [
+    "stopped",
+    "continued",
+  ],
   "events": [
     "entry/1",
     "output",
@@ -1577,7 +1580,7 @@ exports[`M4 TODAY: stepper cancellation discards the held stop and resume 1`] = 
 }
 `;
 
-exports[`M4 TODAY: stepper cancellation discards the held stop and resume 2`] = `
+exports[`M4 stepper cancellation releases the held stop and resume 2`] = `
 {
   "frames": [
     {

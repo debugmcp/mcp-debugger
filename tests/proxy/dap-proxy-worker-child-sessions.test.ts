@@ -631,7 +631,10 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
       childClient.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] });
       // The step was given up before the continue went out: this stop is the program's own.
       expect(childClient.sendRequest).toHaveBeenCalledWith('continue', { threadId: 1 }, undefined, expect.any(Function));
-      expect(childStops()).toEqual([{ reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }]);
+      expect(childStops()).toEqual([
+        { reason: 'pause', threadId: 1 },
+        { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }
+      ]);
       expect(responseTo('continue-3')).toMatchObject({ success: true, sessionId: 'child-1' });
     });
   });

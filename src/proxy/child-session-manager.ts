@@ -225,6 +225,7 @@ export class ChildSessionManager extends EventEmitter {
         return child.sendRequest(command, args, timeoutMs);
       },
       deliverStep: (evt) => this.forwardChildEvent(evt),
+      flushEvents: () => this.flushEvents(),
       ...(options.cdpBridgeFactory ? { bridgeFactory: options.cdpBridgeFactory } : {}),
       ...(options.cdpClientFactory ? { cdpClientFactory: options.cdpClientFactory } : {})
     });
@@ -1009,7 +1010,10 @@ export class ChildSessionManager extends EventEmitter {
     // its own child view. Observe the end before the bridge queues it.
     let ended = false;
     const lost = () => {
-      if (!ended && this.activeChild === child) this.emit('targetLost', child);
+      if (!ended && this.activeChild === child) {
+        this.stepper?.detachCdp();
+        this.emit('targetLost', child);
+      }
     };
     child.on('transportLost', lost);
     // A fork is reported on the program target's connection, i.e. on this

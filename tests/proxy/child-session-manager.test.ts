@@ -1952,22 +1952,53 @@ describe('ChildSessionManager', () => {
       expect(forwarded).toEqual([resumed, breakpointStop]);
     });
 
+    it.each(['exited', 'terminated', 'transportLost', 'close'])('returns the program target events before %s', async end => {
+      const { mgr, child, forwarded } = await steppingTarget();
+      await mgr.stepRequest('next', STEP);
+      const resume = dapEvent('continued', { threadId: 1 });
+      const stop = dapEvent('stopped', { reason: 'breakpoint', threadId: 1 });
+      child.emit('event', resume);
+      child.emit('event', stop);
+      const terminal = end === 'exited' || end === 'terminated';
+      if (terminal) child.emit('event', dapEvent(end, {}));
+      else child.emit(end);
+      await mgr.flushEvents();
+      expect(forwarded).toEqual([resume, stop, ...(terminal ? [dapEvent(end, {})] : [])]);
+    });
+
+    it('drains released events through the bridge before a replacement step writes', async () => {
+      const { mgr, child, forwarded } = await steppingTarget();
+      await mgr.stepRequest('next', STEP);
+      const batch = [
+        dapEvent('continued', { threadId: 1 }),
+        dapEvent('stopped', { reason: 'breakpoint', threadId: 1 }),
+        dapEvent('continued', { threadId: 1 }),
+        dapEvent('stopped', { reason: 'exception', threadId: 1 })
+      ];
+      for (const evt of batch) child.emit('event', evt);
+      let atWrite: DebugProtocol.Event[] = [];
+      await mgr.stepRequest('stepIn', STEP, () => { atWrite = [...forwarded]; });
+      expect(atWrite).toEqual(batch);
+    });
+
     it('a request that resumes the target ends a step in flight; any other request leaves it', async () => {
       const { mgr, child, forwarded } = await steppingTarget();
       await mgr.stepRequest('next', STEP);
 
       await mgr.beforeChildRequest('threads');
+      const resume = dapEvent('continued', { threadId: 1 });
+      child.emit('event', resume);
       child.emit('event', dapEvent('stopped', { reason: 'pause', threadId: 1 }));
       await mgr.flushEvents();
       // Still the step's: withheld.
       expect(forwarded).toEqual([]);
 
       await mgr.beforeChildRequest('continue');
+      expect(forwarded).toEqual([resume, dapEvent('stopped', { reason: 'pause', threadId: 1 })]);
       const breakpointStop = dapEvent('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] });
       child.emit('event', breakpointStop);
       await mgr.flushEvents();
-      // The step was given up: the stop is the program's own.
-      expect(forwarded).toEqual([breakpointStop]);
+      expect(forwarded).toEqual([resume, dapEvent('stopped', { reason: 'pause', threadId: 1 }), breakpointStop]);
     });
 
     it("hands the stepper's own report to the function-breakpoint bridge like any stop of the target", async () => {

@@ -743,8 +743,17 @@ export class ExecutionController {
       proxyManager
         .sendDapRequest(options.command, { threadId: options.threadId },
           { stepOwner: options.stepOwner })
-        .then(() => {
+        .then(response => {
           if (session.proxyManager !== proxyManager || isTerminalSessionState(session.state)) return;
+          // The proxy released the target's raw events before this reply.
+          // They describe the session, but cannot certify this step's landing.
+          if (response?.body?.proxyStepSuperseded === true) {
+            if (session.inFlightStep === inFlightRecord) session.inFlightStep = undefined;
+            settle({ success: true, state: session.state, data: {
+              pending: true, message: 'Step interrupted before a landing was confirmed.'
+            } });
+            return;
+          }
           if (this.resumedCurrentStop(session, proxyManager)) {
             if (!settled) session.inFlightStep = inFlightRecord;
             markRunning();
