@@ -47,31 +47,99 @@ function rig(h: Harness, position: DebugProtocol.StackFrame): Rig {
 describe('cobol shim logpoints', () => {
   let h: Harness | undefined;
 
-  it.each([{ logMessage: 'inside' }, { condition: 'LK-A = 99' }])('finishes next across CALL after %j', async bp => {
-    h = await startShim({ manifests: [callsManifest(ROOT)], engineSetup: e => installMemory(e, callsMemory()) });
-    await bringUp(h);
+  /**
+   * The engine as CodeLLDB 1.12.3 answers inside a CALL (measured, review of #1526): no
+   * `totalFrames`; the CALLed program's body frame (`CALLSUB_`) over its C entry wrapper
+   * (`CALLSUB`), and the caller suspended in the CALL at its generated-C line, not at the
+   * COBOL statement. A breakpoint hit cuts the `next` or `stepOut` in flight short, and the
+   * thread plan is gone: the shim must carry the step on itself.
+   */
+  function codelldbCallEngine(h: Harness, start: DebugProtocol.StackFrame[]) {
     const main = path.join(ROOT, 'calls', 'main.cob');
     const sub = path.join(ROOT, 'calls', 'sub.cob');
-    const caller = frame(2, 'CALLMAIN_', main, 13);
-    const r = rig(h, caller);
-    let stack = [caller];
-    h.engine.on('stackTrace', () => ({ stackFrames: stack.map(f => ({ ...f })), totalFrames: stack.length }));
+    const mainC = path.join(ROOT, 'build', 'main.c');
+    const subC = path.join(ROOT, 'build', 'sub.c');
+    const state = { stack: start, commands: [] as string[] };
+    const stop = (reason: string, hitBreakpointIds?: number[]) =>
+      setImmediate(() => h.engine.emit('stopped', { reason, threadId: 1, ...(hitBreakpointIds ? { hitBreakpointIds } : {}) }));
+    h.engine.on('stackTrace', (args: DebugProtocol.StackTraceArguments) => ({
+      stackFrames: state.stack.slice(0, args.levels || state.stack.length).map(f => ({ ...f, source: f.source ? { ...f.source } : undefined }))
+    }));
     h.engine.on('next', () => {
-      stack = [frame(1, 'CALLSUB_', sub, 15), caller];
-      setImmediate(() => h!.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] }));
+      state.commands.push('next');
+      const top = state.stack[0];
+      if (top.name === 'CALLMAIN_' && top.line === 13 && top.source?.path === main) {
+        // LLDB's next over the CALL is cut short by the breakpoint on line 15 of the callee.
+        state.stack = [frame(1, 'CALLSUB_', sub, 15), frame(4, 'CALLSUB', subC, 30), frame(2, 'CALLMAIN_', mainC, 150), frame(3, 'main', mainC, 40)];
+        stop('breakpoint', [1]);
+      } else if (top.name === 'CALLSUB') {
+        state.stack = state.stack.slice(1);
+        stop('step');
+      } else {
+        state.stack = [frame(2, 'CALLMAIN_', main, 14), frame(3, 'main', mainC, 40)];
+        stop('step');
+      }
       return {};
     });
     h.engine.on('stepOut', () => {
-      r.commands.push('stepOut');
-      stack = [frame(2, 'CALLMAIN_', main, 14)];
-      setImmediate(() => h!.engine.emit('stopped', { reason: 'step', threadId: 1 }));
+      state.commands.push('stepOut');
+      const top = state.stack[0];
+      if (top.name === 'CALLSUB_' && top.line === 14) {
+        // A stepOut from line 14 is cut short by the breakpoint on line 15 of the same frame.
+        state.stack = [frame(1, 'CALLSUB_', sub, 15), ...state.stack.slice(1)];
+        stop('breakpoint', [1]);
+      } else {
+        state.stack = state.stack.slice(1);
+        stop('step');
+      }
       return {};
     });
-    await h.client.request('setBreakpoints', { source: { path: sub }, breakpoints: [{ line: 15, ...bp }] });
+    return { state, main, sub, mainC, subC };
+  }
+
+  it.each([{ logMessage: 'inside' }, { condition: 'LK-A = 99' }])('carries a next across a CALL on past %j in the callee, as CodeLLDB frames it', async bp => {
+    h = await startShim({ manifests: [callsManifest(ROOT)], engineSetup: e => installMemory(e, callsMemory()) });
+    await bringUp(h);
+    const r = rig(h, frame(2, 'CALLMAIN_', path.join(ROOT, 'calls', 'main.cob'), 13));
+    const engine = codelldbCallEngine(h, [frame(2, 'CALLMAIN_', path.join(ROOT, 'calls', 'main.cob'), 13), frame(3, 'main', path.join(ROOT, 'build', 'main.c'), 40)]);
+    await h.client.request('setBreakpoints', { source: { path: engine.sub }, breakpoints: [{ line: 15, ...bp }] });
     await h.client.request('next', { threadId: 1 });
+    const stopped = (await h.client.nextEvent('stopped')).body as DebugProtocol.StoppedEvent['body'];
+    expect(stopped).toMatchObject({ reason: 'step' });
+    expect(stopped.hitBreakpointIds).toBeUndefined();
+    // Out of the body frame and its C wrapper, then the walk's next to the caller's next statement.
+    expect(engine.state.commands).toEqual(['next', 'stepOut', 'stepOut', 'next']);
+    expect(engine.state.stack[0]).toMatchObject({ name: 'CALLMAIN_', line: 14 });
+    expect(r.commands).toEqual([]);
+    if ('logMessage' in bp) {
+      expect(h.client.events('output').filter(e => (e.body as DebugProtocol.OutputEvent['body']).output.includes('inside'))).toHaveLength(1);
+    }
+  });
+
+  it('stops a next across a CALL at a TRUE condition in the callee, as a breakpoint', async () => {
+    h = await startShim({ manifests: [callsManifest(ROOT)], engineSetup: e => installMemory(e, callsMemory()) });
+    await bringUp(h);
+    rig(h, frame(2, 'CALLMAIN_', path.join(ROOT, 'calls', 'main.cob'), 13));
+    const engine = codelldbCallEngine(h, [frame(2, 'CALLMAIN_', path.join(ROOT, 'calls', 'main.cob'), 13), frame(3, 'main', path.join(ROOT, 'build', 'main.c'), 40)]);
+    await h.client.request('setBreakpoints', { source: { path: engine.sub }, breakpoints: [{ line: 15, condition: 'LK-A = 1000' }] });
+    await h.client.request('next', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'breakpoint' });
+    expect(engine.state.commands).toEqual(['next']);
+  });
+
+  it.each([{ logMessage: 'inside' }, { condition: 'LK-A = 99' }])('sends stepOut again when %j cuts it short in its own frame', async bp => {
+    h = await startShim({ manifests: [callsManifest(ROOT)], engineSetup: e => installMemory(e, callsMemory()) });
+    await bringUp(h);
+    const sub = path.join(ROOT, 'calls', 'sub.cob');
+    const mainC = path.join(ROOT, 'build', 'main.c');
+    rig(h, frame(1, 'CALLSUB_', sub, 14));
+    const engine = codelldbCallEngine(h, [frame(1, 'CALLSUB_', sub, 14), frame(4, 'CALLSUB', path.join(ROOT, 'build', 'sub.c'), 30), frame(2, 'CALLMAIN_', mainC, 150), frame(3, 'main', mainC, 40)]);
+    await h.client.request('setBreakpoints', { source: { path: sub }, breakpoints: [{ line: 15, ...bp }] });
+    await h.client.request('stepOut', { threadId: 1 });
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'step' });
-    expect(r.commands).toEqual(['stepOut']);
-    expect(stack[0].line).toBe(14);
+    // Cut short on line 15, sent again, then the walk out of the wrapper to the caller's statement.
+    expect(engine.state.commands).toEqual(['stepOut', 'stepOut', 'next', 'next']);
+    expect(engine.state.stack[0]).toMatchObject({ name: 'CALLMAIN_', line: 14 });
   });
 
   it('does not apply the native conflict note to a local condition', async () => {

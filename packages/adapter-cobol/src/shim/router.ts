@@ -101,12 +101,17 @@ interface PerformPlan {
   performLine?: { path: string; line: number };
 }
 
+/** An engine command the step loop sent, and the function it was sent from (the top frame's name). */
+interface IssuedStep {
+  command: string;
+  frame?: string;
+}
+
 interface StepLoop {
   threadId: number;
   /** The client's request: `stepIn` continues with `stepIn` (into a CALLed program), the rest with `next`. */
   command: string;
   /** Where the step started; a landing on the very same statement is not a completed step. */
-  originDepth?: number;
   origin?: { path?: string; line: number; name: string };
   queued: StepSignal[];
   waiter?: (signal: StepSignal) => void;
@@ -734,7 +739,7 @@ export class Router {
   }
 
   /** Internal `stackTrace`, annotated and cached; the raw frames are returned for callers that need the engine's view. */
-  private async fetchStack(threadId: number, levels: number, depth?: { total?: number }): Promise<DebugProtocol.StackFrame[] | undefined> {
+  private async fetchStack(threadId: number, levels: number): Promise<DebugProtocol.StackFrame[] | undefined> {
     if (this.inactive) return undefined;
     const generation = this.state.generation;
     try {
@@ -744,7 +749,6 @@ export class Router {
       if (!response.success || !body || !Array.isArray(body.stackFrames)) {
         return undefined;
       }
-      if (depth) depth.total = body.totalFrames;
       const raw = body.stackFrames.map((frame) => ({ ...frame, source: frame.source ? { ...frame.source } : undefined }));
       annotateStackFrames(this.state, body.stackFrames, threadId, 0);
       if (levels >= WALK_UP_STACK_LEVELS) {
@@ -1003,9 +1007,7 @@ export class Router {
   }
 
   private async startStepLoop(loop: StepLoop, request: DebugProtocol.Request): Promise<void> {
-    const depth: { total?: number } = {};
-    const origin = (await this.fetchStack(loop.threadId, 1, depth))?.[0];
-    loop.originDepth = depth.total;
+    const origin = (await this.fetchStack(loop.threadId, 1))?.[0];
     if (this.inactive) { this.stepLoop = undefined; return; }
     if (origin) {
       loop.origin = { path: origin.source?.path, line: origin.line, name: origin.name };
@@ -1436,13 +1438,69 @@ export class Router {
   }
 
   /**
+   * A consumed hit (a logpoint, a false condition) is a breakpoint LLDB stopped at, and LLDB
+   * drops the thread plan of the command it interrupted. The step goes on as that command:
+   * - a `continue` (a performed range run to its armed return) is sent again;
+   * - a `next` or `stepOut` cut short in a frame the command did not start in (a CALLed
+   *   program, its C entry wrapper) unwinds with `stepOut` until the issuing frame is back
+   *   on top, then the `stepOut` is sent again or the `next` walk judges the landing as usual;
+   * - a `stepOut` cut short in its own frame is sent again;
+   * - a `next` cut short in its own frame landed where the next would have, and `stepIn`
+   *   enters frames by design: both are judged as usual.
+   * Frames are told apart by function name: CodeLLDB reports no `totalFrames`, and a caller
+   * suspended in a CALL shows its generated-C line, not the COBOL statement (measured on
+   * 1.12.3), so neither depth counts nor source positions identify it. A RECURSIVE program
+   * CALLing itself is not told apart. Returns the command to send, or undefined.
+   */
+  private resumeAfterConsumedHit(
+    consumed: boolean,
+    issued: IssuedStep,
+    unwind: IssuedStep[],
+    frames: readonly DebugProtocol.StackFrame[]
+  ): 'continue' | 'stepOut' | undefined {
+    const top = frames[0];
+    const below = (name: string | undefined): boolean => name !== undefined && frames.slice(1).some(frame => frame.name === name);
+    if (consumed) {
+      if (issued.command === 'continue') {
+        return 'continue';
+      }
+      if ((issued.command !== 'next' && issued.command !== 'stepOut') || !top) {
+        return undefined;
+      }
+      if (top.name !== issued.frame && below(issued.frame)) {
+        unwind.push(issued);
+        return 'stepOut';
+      }
+      // Its own frame (or a shallower one, after a return): judged as a landing, except a
+      // stepOut, which has not left its frame yet.
+      return issued.command === 'stepOut' && top.name === issued.frame ? 'stepOut' : undefined;
+    }
+    const target = unwind[unwind.length - 1];
+    if (!target || !top) {
+      return undefined;
+    }
+    if (top.name !== target.frame && below(target.frame)) {
+      return 'stepOut';
+    }
+    // Back in the issuing frame (or past it, which no stepOut should do): resume or judge.
+    unwind.pop();
+    return target.command === 'stepOut' && top.name === target.frame ? 'stepOut' : undefined;
+  }
+
+  /**
    * The judging loop. Two counters bound it: `walk`, engine stops since the last COBOL
    * landing (a runaway generated-C walk), reset at every landing; and the plan's `cycles`,
    * performed-range returns waited for (one per loop iteration). A logpoint service counts
    * towards neither.
    */
   private async runStepLoop(loop: StepLoop, responded: Promise<DebugProtocol.Response>): Promise<void> {
-    let returningFromCall = false;
+    // The engine command in flight and the frame it was issued from: first the client's own
+    // (or the stepOut plan's), then each one the loop sends.
+    let issued: IssuedStep = {
+      command: loop.plan?.kind === 'out' ? (loop.plan.escapeWatch ? 'next' : 'continue') : loop.command,
+      frame: loop.origin?.name
+    };
+    const unwind: IssuedStep[] = [];
     const active = new Map<number, SentEntry>();
     const surface = async (event: DebugProtocol.Event, slot: OutputSlot, body: StoppedBody): Promise<void> => {
       if (this.inactive) { slot.resolve(null); return; }
@@ -1521,25 +1579,21 @@ export class Router {
             return;
           }
         }
-        // An internal breakpoint cancels LLDB's next. While the original
-        // activation is below us, unwind the callee (including C wrappers).
+        // A hit the shim consumed (a logpoint, a false condition) cut the engine command short
+        // where the hit was: the step goes on as the command it was (see `resumeAfterConsumedHit`).
         const consumed = before.length > 0 && (!hits.length || logpointOnly);
-        const checkCaller: boolean = loop.command === 'next' && (consumed || returningFromCall);
-        const depth: { total?: number } = {};
-        const raw = await this.fetchStack(loop.threadId, checkCaller ? WALK_UP_STACK_LEVELS : 4, depth);
-        returningFromCall = checkCaller && (depth.total !== undefined && loop.originDepth !== undefined
-          ? depth.total > loop.originDepth
-          : !!raw?.slice(1).some(frame => frame.name === loop.origin?.name && frame.source?.path === loop.origin?.path));
+        const raw = await this.fetchStack(loop.threadId, consumed || unwind.length > 0 ? WALK_UP_STACK_LEVELS : 4);
         if (this.inactive) { slot.resolve(null); return; }
         const top = raw?.[0];
+        const resumed = this.resumeAfterConsumedHit(consumed, issued, unwind, raw ?? []);
         let continuation: 'next' | 'stepIn' | 'stepOut' | 'continue' = loop.command === 'stepIn' ? 'stepIn' : 'next';
-        if (returningFromCall) {
+        if (resumed) {
           if (++walk >= MAX_STEP_ITERATIONS) {
             body.description = STEP_BOUND_DESCRIPTION;
             await surface(event, slot, body);
             return;
           }
-          continuation = 'stepOut';
+          continuation = resumed;
           body.reason = 'step';
           delete body.hitBreakpointIds;
         } else if (returnHit && plan) {
@@ -1623,6 +1677,7 @@ export class Router {
         // skips libcob (no debug info) by itself. `stepOut` continues with `next`.
         let next: DebugProtocol.Response;
         if (this.inactive) { slot.resolve(null); return; }
+        issued = { command: continuation, frame: top?.name };
         try {
           next = await this.engine.request(continuation, { threadId: loop.threadId });
         } catch (error) {
