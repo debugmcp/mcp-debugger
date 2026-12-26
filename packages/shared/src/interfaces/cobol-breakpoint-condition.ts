@@ -29,11 +29,16 @@ export function parseCobolBreakpointCondition(source: string, native = false): C
     const match = pattern.exec(input);
     if (!match) return undefined;
     offset = pattern.lastIndex;
-    return match[0].trimStart();
+    return match[0];
   }
+  // Check a fixed-width word boundary at each space, never the whole remaining
+  // whitespace run. Keep qualification and subscript syntax for the evaluate parser.
+  const boundary = /[<>=]|\s(?=(?:AND|OR)\s)/ig;
   function reference(): Reference | undefined {
-    // Delimit the operand only. The evaluate parser owns every part of a data reference.
-    const source = take(/\s*[^<>=]*?(?=[<>=]|\s+(?:AND|OR)\s+|$)/iy)?.trim();
+    boundary.lastIndex = offset;
+    const end = boundary.exec(input)?.index ?? input.length;
+    const source = input.slice(offset, end).trim();
+    offset = end;
     if (!source) return undefined;
     const parsed = parseCobolExpression(source);
     if (!parsed || parsed.fn || parsed.prefix) return undefined;
@@ -47,12 +52,14 @@ export function parseCobolBreakpointCondition(source: string, native = false): C
 
   const groups: CobolComparison[][] = [[]];
   for (;;) {
-    const negate = !!take(/\s*NOT(?=\s)/iy);
+    take(/\s+/y);
+    const negate = !!take(/NOT\s+/iy);
     const left = reference();
-    const operator = take(/\s*(?:<>|<=|>=|==|=|<|>)/y);
+    const operator = take(/<>|<=|>=|==|=|<|>/y);
     if (!left || !operator) return invalid();
-    const decimal = take(/\s*[+-]?\d+(?:\.\d+)?(?=\s+(?:AND|OR)\s+|$)/iy);
-    const quoted = decimal ? undefined : take(/\s*(?:'(?:''|[^'])*'|"(?:""|[^"])*")/y);
+    take(/\s+/y);
+    const decimal = take(/[+-]?\d+(?:\.\d+)?(?=\s+(?:AND|OR)\s|$)/iy);
+    const quoted = decimal ? undefined : take(/'(?:''|[^'])*'|"(?:""|[^"])*"/y);
     let right: CobolComparison['right'];
     if (decimal) {
       right = { mantissa: BigInt(decimal.replace('.', '')), scale: decimal.split('.')[1]?.length ?? 0 };

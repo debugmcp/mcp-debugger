@@ -180,17 +180,18 @@ describe('cobol shim logpoints', () => {
   const alias = [origin, ...callers].map(f => ({ ...f, id: f.id + 20 }));
 
   it.each([
-    ['origin last with its caller cut off', callers.slice(0, 1), [...padding(62), origin, callers[0]]],
-    ['visible alias with the origin hidden', callers, [...alias, ...padding(60), origin, ...callers]],
-    ['origin just outside the read', callers, [...padding(63), origin, ...callers]],
-    ['two visible activations with identical callers', callers, [...alias, origin, ...callers]],
-    ['only the third caller differs', callers, [origin, ...callers.slice(0, 2), frame(13, 'OTHER', undefined, 1)]]
-  ] as const)('interrupts next safely: %s', async (_, below, stack) => {
+    ['stack unavailable after the hit', [], [], 'unknown'],
+    ['origin last with its caller cut off', callers.slice(0, 1), [callee, ...padding(62), origin, callers[0]], 'unique activation'],
+    ['visible alias with the origin hidden', callers, [callee, ...alias, ...padding(60), origin, ...callers], 'unique activation'],
+    ['origin just outside the read', callers, [callee, ...padding(63), origin, ...callers], 'not within the first 64'],
+    ['two visible activations with identical callers', callers, [callee, ...alias, origin, ...callers], 'occurs 2 times'],
+    ['only the third caller differs', callers, [callee, origin, ...callers.slice(0, 2), frame(13, 'OTHER', undefined, 1)], 'different callers']
+  ] as const)('interrupts next safely: %s', async (_, below, stack, why) => {
     h = await startShim({ manifests: [callsManifest(ROOT)] });
     await bringUp(h);
     rig(h, origin);
     const engine = scriptedEngine(h, [origin, ...below], [
-      { stack: [callee, ...stack], hit: 1 },
+      { stack: [...stack], hit: 1 },
       // Make an erroneous resume observable without waiting for a timeout.
       { stack: [frame(2, 'CALLMAIN_', MAIN, 14), ...below] }
     ]);
@@ -199,6 +200,7 @@ describe('cobol shim logpoints', () => {
     const stopped = await h.client.nextEvent('stopped');
     expect(engine.commands).toEqual(['next']);
     expect(stopped.body).toMatchObject({ reason: 'breakpoint', description: expect.stringMatching(/Step interrupted.*could not be resumed/) });
+    expect(stopped.body).toMatchObject({ description: expect.stringContaining(why) });
   });
 
   it('judges the caller if recovery returns past the original frame on a complete read', async () => {
@@ -339,6 +341,43 @@ describe('cobol shim logpoints', () => {
     expect(answers[1].message).toContain('condition not applied');
   });
 
+  it('requires a unique program for a line in a shared source', async () => {
+    const manifest = helloManifest(ROOT);
+    const other = helloManifest(ROOT).programs[0];
+    manifest.programs[0].procedure.statements.push({ sourceFileId: 1, line: 37, verb: 'MOVE' });
+    other.programId = 'OTHER';
+    other.cFunction = 'OTHER_';
+    other.cEntry = 'OTHER';
+    other.procedure.paragraphs = other.procedure.paragraphs.slice(0, 1);
+    manifest.programs.push(other);
+    h = await startShim({ manifests: [manifest] });
+    await bringUp(h);
+    const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const reply = await h.client.request('setBreakpoints', { source: { path: HELLO_COB },
+      breakpoints: [32, 37].map(line => ({ line, condition: 'WS-IDX > 1' })) });
+    expect(reply.body).toMatchObject({ breakpoints: [
+      { verified: false, message: expect.stringContaining('unique program') }, { verified: true }
+    ] });
+    expect(r.sends[0].breakpoints).toEqual([{ line: 37 }]);
+    const missing = await h.client.request('setBreakpoints', { source: { path: SUB },
+      breakpoints: [{ line: 15, condition: 'WS-IDX > 1' }] });
+    expect(missing.body).toMatchObject({ breakpoints: [
+      { verified: false, message: expect.stringContaining('no symbol manifest for ' + SUB) }
+    ] });
+  });
+
+  it.each(['WS-NAME', 'WS-AMOUNT'])('rejects a non-scalar or non-numeric subscript %s', async index => {
+    h = await startShim({ manifests: [helloManifest(ROOT)] });
+    await bringUp(h);
+    const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const reply = await h.client.request('setBreakpoints', { source: { path: HELLO_COB },
+      breakpoints: [{ line: 32, condition: `WS-AMOUNT(${index}) > 0` }] });
+    expect(reply.body).toMatchObject({ breakpoints: [
+      { verified: false, message: expect.stringContaining(index + ' must be a scalar number') }
+    ] });
+    expect(r.sends.flatMap(s => s.breakpoints ?? [])).toEqual([]);
+  });
+
   it('withholds invalid manifest operands individually', async () => {
     const manifest = helloManifest(ROOT);
     const item = manifest.programs[0].items.find(i => i.name === 'WS-SCALED')!;
@@ -443,11 +482,79 @@ describe('cobol shim logpoints', () => {
       { line: 33, condition: 'WS-IDX <> 2 AND WS-AMOUNT(WS-IDX + 8) > 0 OR WS-SCALED > 0' },
       { line: 34, condition: "WS-STATUS = 'A' OR WS-AMOUNT(WS-IDX + 8) > 0 AND WS-IDX > 3" },
       { line: 35, condition: "WS-NAME > 'ALICE''S'" },
-      { line: 36, condition: 'WS-NAME == "ALICE"' }
+      { line: 36, condition: 'WS-NAME == "ALICE" AND WS-NAME > "ALI"' }
     ] });
     h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1, 2, 3, 4, 5, 999] });
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [1, 3, 5, 999] });
     expect(r.commands).toEqual([]);
+  });
+
+  it.each([false, true])('lets a pause take over during condition evaluation (stepping=%s)', async stepping => {
+    h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: e => installMemory(e, helloMemory()) });
+    await bringUp(h);
+    const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, condition: 'WS-IDX > 5' }] });
+    h.engine.on('next', () => ({}));
+    h.engine.on('pause', () => ({}));
+    if (stepping) await h.client.request('next', { threadId: 1 });
+    const read = h.engine.handler('readMemory')!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    h.engine.on('readMemory', async (args, request) => {
+      await gate;
+      return read(args, request);
+    });
+    const reading = h.engine.waitForRequest('readMemory');
+    const hit = { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] };
+    h.engine.emit('stopped', hit);
+    await reading;
+    // Client responses are queued behind the stop being evaluated.
+    const sent = h.engine.waitForRequest('pause');
+    const paused = h.client.request('pause', { threadId: 1 });
+    await sent;
+    release();
+    expect((await paused).success).toBe(true);
+    h.engine.emit('stopped', hit);
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'pause' });
+    expect(r.commands).toEqual([]);
+    expect(h.engine.received('next')).toHaveLength(stepping ? 1 : 0);
+  });
+
+  it.each([
+    ['missing frame', [], 'WS-IDX > 5', /no COBOL frame available/],
+    ['missing bytes', [frame(1, 'HELLO_', HELLO_COB, 32)], 'WS-IDX > 5', /WS-IDX.*unavailable/],
+    ['different runtime type', [origin], 'WS-IDX > 5', /cannot compare text with a number/],
+    ['missing runtime name', [origin], 'WS-COUNT > 5', /WS-COUNT.*not a data item of program CALLMAIN/]
+  ] as const)('surfaces a diagnostic instead of recovering a step on %s', async (_, stack, condition, reason) => {
+    const calls = callsManifest(ROOT);
+    // The hit is in a different program whose identically named item is text.
+    const text = calls.programs[0].items.find(item => item.name === 'WS-ARG-NAME')!;
+    text.name = 'WS-IDX';
+    text.qualifiedName = 'WS-IDX OF WS-ARG-REC';
+    h = await startShim({ manifests: [helloManifest(ROOT), calls], engineSetup: e => installMemory(e, callsMemory()) });
+    await bringUp(h);
+    const hello = frame(1, 'HELLO_', HELLO_COB, 32);
+    const r = rig(h, hello);
+    const engine = scriptedEngine(h, [hello], [{ stack: [...stack], hit: 1 }]);
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, condition }] });
+    await h.client.request('next', { threadId: 1 });
+    const stopped = await h.client.nextEvent('stopped');
+    expect(stopped.body).toMatchObject({ reason: 'breakpoint', description: expect.stringMatching(reason) });
+    expect(engine.commands).toEqual(['next']);
+    expect(r.commands).toEqual([]);
+  });
+
+  it('reports a timeout while resuming a false hit', async () => {
+    h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: e => installMemory(e, helloMemory()),
+      timing: { engineRequestTimeoutMs: 500 } });
+    await bringUp(h);
+    rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    h.engine.on('continue', () => new Promise(() => undefined));
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, condition: 'WS-IDX > 2' }] });
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({
+      description: expect.stringContaining("did not answer 'continue'")
+    });
   });
 
   it('explains a failed auto-resume instead of presenting a false hit', async () => {

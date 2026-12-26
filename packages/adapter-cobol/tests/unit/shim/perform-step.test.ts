@@ -12,8 +12,8 @@ import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolManifest } from '../../../src/manifest/schema.js';
 import { DEPTH_EXPRESSION } from '../../../src/shim/perform-frames.js';
-import type { FakeEngine } from './fake-engine.js';
-import { helloManifest } from './fixtures.js';
+import { installMemory, type FakeEngine } from './fake-engine.js';
+import { helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, tick, type Harness } from './harness.js';
 
 const ROOT = path.resolve('/work/cobol/examples');
@@ -195,11 +195,14 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
   });
 
-  it('retries continue after a logpoint interrupts the run to a PERFORM return', async () => {
+  it.each([{ logMessage: 'inside' }, { condition: 'WS-IDX > 5' }])('retries continue after %j interrupts the run to a PERFORM return', async bp => {
     let rig!: Rig;
-    h = await startShim({ manifests: [helloWithStatements()], engineSetup: e => { rig = rigEngine(e, frame(1, 'HELLO_', HELLO_COB, 37), 1); } });
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: e => {
+      rig = rigEngine(e, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+      installMemory(e, helloMemory(), e.handler('evaluate'));
+    } });
     await bringUp(h);
-    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 39, logMessage: 'inside' }] });
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 39, ...bp }] });
     rig.continueStops.push(
       { frame: frame(1, 'HELLO_', HELLO_COB, 39), stopped: { reason: 'breakpoint', hitBreakpointIds: [1] } },
       { frame: frame(1, 'HELLO_', HELLO_C, 140), stopped: returnHit() }
