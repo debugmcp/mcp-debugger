@@ -1471,7 +1471,8 @@ export class Router {
    * depth counts nor source positions identify it. When that does not identify one frame (the
    * name more than once in the stack: a RECURSIVE program, one PROGRAM-ID in two modules, a
    * repeated runtime symbol; a frame of that name over different callers; no such frame in a
-   * stack the 64-frame read truncated), the step is not resumed: `lost`, and the stop is shown.
+   * truncated stack, or a possible alias hiding the original below the read limit), the
+   * step is not resumed: `lost`, and the stop is shown.
    */
   private recoverStep(consumed: boolean, issued: IssuedStep, owed: IssuedStep[], frames: readonly DebugProtocol.StackFrame[]): StepRecovery {
     if (consumed) {
@@ -1520,13 +1521,15 @@ export class Router {
     if (named.length === 0) {
       return truncated ? `the frame it was sent from (${name}) is not within the first ${WALK_UP_STACK_LEVELS} frames` : 'gone';
     }
+    // Even a unique visible match with all three callers can be an alias:
+    // CodeLLDB gives no totalFrames to rule out another activation below the read.
+    if (truncated) {
+      return `the first ${WALK_UP_STACK_LEVELS} frames cannot establish a unique activation of ${name}`;
+    }
     const at = named[0];
     const recorded = target.below ?? [];
     const now = namesBelow(frames, at);
-    // Fewer names below than recorded only when the 64-frame read cut them off.
-    const cutByRead = truncated && at + 1 + recorded.length > frames.length;
-    const comparable = Math.min(recorded.length, now.length);
-    if (recorded.slice(0, comparable).some((n, k) => n !== now[k]) || (!cutByRead && now.length !== recorded.length)) {
+    if (now.length !== recorded.length || recorded.some((n, k) => n !== now[k])) {
       return `the only frame named ${name} has different callers from the one the step was sent from`;
     }
     return at;

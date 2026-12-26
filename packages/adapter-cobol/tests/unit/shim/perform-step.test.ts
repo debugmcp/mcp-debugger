@@ -195,6 +195,21 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
   });
 
+  it('retries continue after a logpoint interrupts the run to a PERFORM return', async () => {
+    let rig!: Rig;
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: e => { rig = rigEngine(e, frame(1, 'HELLO_', HELLO_COB, 37), 1); } });
+    await bringUp(h);
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 39, logMessage: 'inside' }] });
+    rig.continueStops.push(
+      { frame: frame(1, 'HELLO_', HELLO_COB, 39), stopped: { reason: 'breakpoint', hitBreakpointIds: [1] } },
+      { frame: frame(1, 'HELLO_', HELLO_C, 140), stopped: returnHit() }
+    );
+    rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_COB, 33), depth: 0 });
+    await h.client.request('stepOut', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'step' });
+    expect(rig.commands).toEqual(['continue', 'continue', 'next']);
+  });
+
   it('stepOut inside a performed paragraph runs to its armed return and walks to the next statement at a shallower depth', async () => {
     let rig!: Rig;
     h = await startShim({ manifests: [helloWithStatements()], engineSetup: (engine) => { rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1); } });

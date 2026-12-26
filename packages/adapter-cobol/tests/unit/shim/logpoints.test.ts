@@ -8,6 +8,7 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
+import { MAX_STEP_ITERATIONS } from '../../../src/shim/router.js';
 import { installMemory } from './fake-engine.js';
 import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
@@ -171,6 +172,95 @@ describe('cobol shim logpoints', () => {
   const SUB_C = path.join(ROOT, 'build', 'sub.c');
   const logged = (h: Harness, text: string) =>
     h.client.events('output').filter(e => (e.body as DebugProtocol.OutputEvent['body']).output.includes(text)).length;
+
+  const origin = frame(2, 'CALLMAIN_', MAIN, 13);
+  const callee = frame(1, 'CALLSUB_', SUB, 15);
+  const callers = ['C', 'R0', 'R1'].map((name, i) => frame(10 + i, name, undefined, 1));
+  const padding = (count: number) => Array.from({ length: count }, (_, i) => frame(100 + i, 'runtime_' + i, undefined, 1));
+  const alias = [origin, ...callers].map(f => ({ ...f, id: f.id + 20 }));
+
+  it.each([
+    ['origin last with its caller cut off', callers.slice(0, 1), [...padding(62), origin, callers[0]]],
+    ['visible alias with the origin hidden', callers, [...alias, ...padding(60), origin, ...callers]],
+    ['origin just outside the read', callers, [...padding(63), origin, ...callers]],
+    ['two visible activations with identical callers', callers, [...alias, origin, ...callers]],
+    ['only the third caller differs', callers, [origin, ...callers.slice(0, 2), frame(13, 'OTHER', undefined, 1)]]
+  ] as const)('interrupts next safely: %s', async (_, below, stack) => {
+    h = await startShim({ manifests: [callsManifest(ROOT)] });
+    await bringUp(h);
+    rig(h, origin);
+    const engine = scriptedEngine(h, [origin, ...below], [
+      { stack: [callee, ...stack], hit: 1 },
+      // Make an erroneous resume observable without waiting for a timeout.
+      { stack: [frame(2, 'CALLMAIN_', MAIN, 14), ...below] }
+    ]);
+    await h.client.request('setBreakpoints', { source: { path: SUB }, breakpoints: [{ line: 15, logMessage: 'cut' }] });
+    await h.client.request('next', { threadId: 1 });
+    const stopped = await h.client.nextEvent('stopped');
+    expect(engine.commands).toEqual(['next']);
+    expect(stopped.body).toMatchObject({ reason: 'breakpoint', description: expect.stringMatching(/Step interrupted.*could not be resumed/) });
+  });
+
+  it('judges the caller if recovery returns past the original frame on a complete read', async () => {
+    h = await startShim({ manifests: [callsManifest(ROOT)] });
+    await bringUp(h);
+    rig(h, origin);
+    const caller = frame(3, 'main', MAIN_C, 40);
+    const engine = scriptedEngine(h, [origin, caller], [
+      { stack: [callee, origin, caller], hit: 1 },
+      { stack: [caller] }
+    ]);
+    await h.client.request('setBreakpoints', { source: { path: SUB }, breakpoints: [{ line: 15, logMessage: 'cut' }] });
+    await h.client.request('next', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'step' });
+    expect(engine.commands).toEqual(['next', 'stepOut']);
+  });
+
+  it('checks the callers of a later next issued from generated C', async () => {
+    h = await startShim({ manifests: [callsManifest(ROOT)] });
+    await bringUp(h);
+    rig(h, origin);
+    const engine = scriptedEngine(h, [origin], [
+      { stack: [frame(2, 'CALLMAIN_', MAIN_C, 150), ...callers] },
+      { stack: [callee, origin], hit: 1 },
+      { stack: [frame(2, 'CALLMAIN_', MAIN, 14)] }
+    ]);
+    await h.client.request('setBreakpoints', { source: { path: SUB }, breakpoints: [{ line: 15, logMessage: 'cut' }] });
+    await h.client.request('next', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'breakpoint', description: expect.stringContaining('different callers') });
+    expect(engine.commands).toEqual(['next', 'next']);
+  });
+
+  it('bounds repeated recovery sends while the origin remains below the top', async () => {
+    h = await startShim({ manifests: [callsManifest(ROOT)] });
+    await bringUp(h);
+    rig(h, origin);
+    const engine = scriptedEngine(h, [origin], [
+      ...Array.from({ length: MAX_STEP_ITERATIONS }, (_, i) => ({ stack: [callee, origin], hit: i === 0 ? 1 : undefined })),
+      { stack: [frame(2, 'CALLMAIN_', MAIN, 14)] }
+    ]);
+    await h.client.request('setBreakpoints', { source: { path: SUB }, breakpoints: [{ line: 15, logMessage: 'cut' }] });
+    await h.client.request('next', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped', 15000)).body).toMatchObject({
+      reason: 'breakpoint', description: expect.stringContaining('recovery reached')
+    });
+    expect(engine.commands).toHaveLength(MAX_STEP_ITERATIONS);
+  }, 20000);
+
+  it('keeps only the original next owed when recovery hits a different activation of the callee', async () => {
+    h = await startShim({ manifests: [callsManifest(ROOT)] });
+    await bringUp(h);
+    rig(h, origin);
+    const engine = scriptedEngine(h, [origin, ...callers], [
+      { stack: [callee, origin, ...callers], hit: 1 },
+      { stack: [callee, frame(7, 'wrapper', SUB_C, 30), origin, ...callers], hit: 1 },
+      { stack: [frame(2, 'CALLMAIN_', MAIN, 14), ...callers] }
+    ]);
+    await h.client.request('setBreakpoints', { source: { path: SUB }, breakpoints: [{ line: 15, logMessage: 'cut' }] });
+    await h.client.request('next', { threadId: 1 });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'step' });
+    expect(engine.commands).toEqual(['next', 'stepOut', 'stepOut']);
+  });
 
   it.each([
     [{ logMessage: 'in-callee' }, { logMessage: 'at-return' }],
