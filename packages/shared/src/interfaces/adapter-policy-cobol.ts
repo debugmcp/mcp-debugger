@@ -14,6 +14,7 @@
  * language-less payload can never be mistaken for rust/cpp.
  */
 import { CODELLDB_LOGPOINT_PORT_VERSION } from '../utils/codelldb-logpoint.js';
+import { trimEcmaScript } from '../utils/engine-text.js';
 import { parseCobolBreakpointCondition } from './cobol-breakpoint-condition.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
@@ -220,7 +221,7 @@ function validateCondition(condition: string, checker?: LogMessageChecker, gate?
     // Before launch the explicit engine mode is not known. Preserve the LLDB
     // overflow guard's deferred verdict and defer generated buffer expressions.
     if (!gate?.runConfig && verdict?.status === 'unchecked' && gate?.backendVersion === CODELLDB_LOGPOINT_PORT_VERSION) return verdict;
-    if (!gate?.runConfig && /^[a-z_]\w*\s*\[/i.test(condition.trim())) {
+    if (!gate?.runConfig && /^[A-Za-z_][A-Za-z0-9_]*[ \t]*\[/.test(trimEcmaScript(condition))) {
       return { status: 'unchecked', note: 'Use /nat or expressions: native. This condition will be withheld in default COBOL mode.' } as const;
     }
     const reason = verdict?.status === 'refused' ? parsed.reason + ' ' + verdict.reason : parsed.reason;

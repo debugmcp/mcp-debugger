@@ -186,13 +186,26 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
   }, 600_000);
 
   it('the policies\' wire guards: never throw, bounded time', () => {
-    const gate = { backendVersion: '1.12.3', runConfig: { _adapterSettings: { consoleMode: 'evaluate' } } };
+    // Each guard runs twice: for an engine host whose nesting limit was measured (a refusal is a
+    // stored reason) and for one with none (a deep text is sent with a bounded "Not checked" note).
+    for (const engineHost of [{ platform: 'win32', arch: 'x64' }, undefined]) {
+    const gate = { backendVersion: '1.12.3', runConfig: { _adapterSettings: { consoleMode: 'evaluate' } }, engineHost };
+    const noted = (outcome: unknown): string | undefined => {
+      if (outcome !== null && typeof outcome === 'object') {
+        const note = (outcome as { unchecked: string }).unchecked;
+        expect(engineHost, 'a measured host never leaves a text unchecked').toBeUndefined();
+        expect(note).toMatch(/^Not checked: /);
+        expect(note.length).toBeLessThan(REASON_BOUND);
+        return undefined;
+      }
+      return outcome as string | undefined;
+    };
     for (const text of texts) {
       for (const policy of [CppAdapterPolicy, RustAdapterPolicy, CobolAdapterPolicy]) {
         for (const context of ['variables', 'repl']) {
-          const reason = timed(`${policy.name} evaluate ${label(text)}`, () =>
+          const reason = noted(timed(`${policy.name} evaluate ${label(text)}`, () =>
             policy.logpoints.withholdExpressionFromWire!({ command: 'evaluate', args: { expression: text, context } }, gate)
-          );
+          ));
           if (reason !== undefined) {
             expect(reason).toMatch(/^Refused \(not sent to CodeLLDB 1\.12\.3\): evaluate expression /);
           }
@@ -200,9 +213,9 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
         timed(`${policy.name} dataBreakpointInfo ${label(text)}`, () =>
           policy.logpoints.withholdExpressionFromWire!({ command: 'dataBreakpointInfo', args: { name: text } }, gate)
         );
-        const withheld = timed(`${policy.name} breakpoint ${label(text)}`, () =>
+        const withheld = noted(timed(`${policy.name} breakpoint ${label(text)}`, () =>
           policy.logpoints.withholdFromWire!({ logMessage: `v={${text}}`, condition: text }, gate)
-        );
+        ));
         if (withheld !== undefined) {
           // A COBOL condition the shim cannot read is withheld with the shim's reason (#1534).
           expect(withheld).toMatch(policy === CobolAdapterPolicy
@@ -211,6 +224,7 @@ describe('the CodeLLDB 1.12.3 guard is total (issue #1487 follow-up)', () => {
           expect(withheld.length, label(text)).toBeLessThan(REASON_BOUND);
         }
       }
+    }
     }
   }, 600_000);
 

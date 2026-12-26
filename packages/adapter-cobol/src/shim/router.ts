@@ -29,6 +29,7 @@ import { VariablesHandler } from './handlers/variables.js';
 import type { ShimLogger } from './logger.js';
 import { conditionEvaluator, matchingRoles, validateOperands } from './breakpoint-condition.js';
 import type { FunctionBreakpointRecord, SentEntry } from './breakpoint-table.js';
+import { withEngineCondition } from './breakpoint-table.js';
 import { normalisePath } from './manifest-registry.js';
 import { hexAddress, MemoryReader } from './memory-reader.js';
 import { readPerformDepth, readPerformThrough, readReturnAddress } from './perform-frames.js';
@@ -615,7 +616,7 @@ export class Router {
           this.logger.info(`function breakpoint ${bp.name} -> ${resolved.description} at ${resolved.path}:${resolved.line}`);
         } else if (resolved.reason === 'not-cobol') {
           layout.push({ kind: 'engine', index: engineNames.length });
-          engineNames.push(bp);
+          engineNames.push(withEngineCondition(bp));
         } else {
           layout.push({ kind: 'failed', message: resolved.message });
           this.logger.warn(`function breakpoint ${bp.name}: ${resolved.message}`);
@@ -671,7 +672,7 @@ export class Router {
     const args = this.argsOf<DebugProtocol.SetBreakpointsArguments>(request);
     if (!this.validConditions(request, args.breakpoints ?? [], !!args.source?.path)) return;
     if (!args.source?.path) {
-      this.forward(request);
+      this.forward({ ...request, arguments: { ...args, breakpoints: (args.breakpoints ?? []).map(withEngineCondition) } });
       return;
     }
     const requested = args.breakpoints ?? [];

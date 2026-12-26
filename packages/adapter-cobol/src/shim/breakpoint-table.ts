@@ -28,6 +28,27 @@ import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { normalisePath } from './manifest-registry.js';
 
+/**
+ * The one place that decides what a condition the shim forwards to CodeLLDB
+ * looks like: trimmed with ECMAScript's trim (the trim the COBOL policy models
+ * with `shimTrimsCondition`, issue #1487), and absent when nothing is left.
+ * Every forwarding path goes through it: a line's native condition, a C-symbol
+ * function breakpoint's, and a pathless `setBreakpoints`.
+ */
+export function engineConditionText(condition: string | undefined): string | undefined {
+  if (condition === undefined) return undefined;
+  const trimmed = trimEcmaScript(condition);
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** A forwarded breakpoint with its condition as the engine must see it. */
+export function withEngineCondition<T extends { condition?: string }>(bp: T): T {
+  if (bp.condition === undefined) return bp;
+  const { condition, ...rest } = bp;
+  const text = engineConditionText(condition);
+  return (text === undefined ? rest : { ...rest, condition: text }) as T;
+}
+
 export const FUNCTION_BP_ID_BASE = 1_000_000;
 
 export interface FunctionBreakpointRecord {
@@ -64,8 +85,7 @@ function targetFor(condition: string | undefined, target: BreakpointTarget, nati
   if (condition === undefined) return target;
   const parsed = parseCobolBreakpointCondition(condition, native);
   if (parsed.kind === 'invalid') throw new Error(parsed.reason);
-  // The trim CodeLLDB's guard models (`shimTrimsCondition`), spelled out once (issue #1487).
-  if (parsed.kind === 'native') target.native = trimEcmaScript(condition);
+  if (parsed.kind === 'native') target.native = engineConditionText(condition);
   else target.groups = parsed.groups;
   return target;
 }
@@ -280,8 +300,8 @@ export class BreakpointTable {
 
   addFunctionBreakpoint(name: string, sourcePath: string, line: number, description: string, condition?: string): FunctionBreakpointRecord {
     const record: FunctionBreakpointRecord = { id: this.nextFunctionId++, name, path: canonicalPath(sourcePath), line, description };
-    if (condition !== undefined && trimEcmaScript(condition).length > 0) {
-      record.condition = trimEcmaScript(condition);
+    if (engineConditionText(condition) !== undefined) {
+      record.condition = engineConditionText(condition);
     }
     this.functions.set(record.id, record);
     this.fileFor(sourcePath);

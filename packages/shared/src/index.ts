@@ -203,6 +203,7 @@ export type {
   LogpointPolicy,
   LogpointGateContext,
   EngineExpressionRequest,
+  EngineWireUnchecked,
   ChildSessionStrategy,
   AdapterSpecificState,
   CommandHandling,
@@ -391,6 +392,8 @@ export {
   validateCodeLldbCondition,
   resolveCodeLldbEvaluateDispatch,
   codelldbEvaluatePreparerInput,
+  codelldbFormattedParserInput,
+  codelldbConditionParserInput,
   checkCodeLldbPreparedExpression,
   checkCodeLldbEvaluate,
   type CodeLldbConsoleMode,
@@ -426,6 +429,16 @@ export {
   runGuard,
   type GuardOutcome
 } from './utils/guard-failure.js';
+export {
+  CODELLDB_NESTING_LIMITS,
+  checkCodeLldbNesting,
+  codelldbNestingDepth,
+  codelldbNestingHostKey,
+  type CodeLldbEngineHost,
+  type CodeLldbNestingLimit,
+  type CodeLldbNestingParser,
+  type CodeLldbNestingVerdict
+} from './utils/codelldb-nesting.js';
 export {
   splitCobolLogMessage,
   cobolLogMessageFields,

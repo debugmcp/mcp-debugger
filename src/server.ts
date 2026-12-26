@@ -67,6 +67,7 @@ import {
   LanguageMetadata
 } from './server/language-discovery.js';
 import type { ToolContext, SetBreakpointRequest } from './server/tool-context.js';
+import { describeEngineHost } from './utils/engine-host.js';
 
 export { coerceToolArguments } from './server/tool-arguments.js';
 export type { SetBreakpointRequest };
@@ -229,7 +230,8 @@ export class DebugMcpServer implements ToolContext {
       const guarded = runGuard(() =>
         policy.logpoints!.validate!(logMessage, condition, undefined, {
           backendVersion,
-          runConfig: liveGate?.runConfig
+          runConfig: liveGate?.runConfig,
+          engineHost: describeEngineHost()
         })
       );
       const verdict = guarded.ok ? guarded.value : ({ status: 'unchecked', note: guarded.note } as const);
@@ -303,7 +305,8 @@ export class DebugMcpServer implements ToolContext {
     const guarded = runGuard(() =>
       policy.logpoints!.validateCondition!(condition, undefined, {
         backendVersion,
-        runConfig: liveGate?.runConfig
+        runConfig: liveGate?.runConfig,
+        engineHost: describeEngineHost()
       })
     );
     const verdict = guarded.ok ? guarded.value : ({ status: 'unchecked', note: guarded.note } as const);

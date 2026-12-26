@@ -35,10 +35,12 @@ import {
   ENGINE_GUARD_REFUSED_FIELD,
   ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD,
   ENGINE_GUARD_UNCHECKED_FIELD,
+  UNCHECKED_NOTE_LIMIT,
   clipUtf16,
   runGuard,
   type AdapterPolicy,
   type EngineExpressionRequest,
+  type EngineWireUnchecked,
   type LogpointGateContext
 } from '@debugmcp/shared';
 import type { IDapClient, RequestExpiry } from './dap-proxy-interfaces.js';
@@ -85,10 +87,13 @@ export class EngineWireFunnel {
    * to keep the engine up; an error of its own must not do what the engine's
    * abort would.
    */
-  private decide(what: string, decision: () => string | undefined): { reason?: string; unchecked?: string } {
+  private decide(what: string, decision: () => string | EngineWireUnchecked | undefined): { reason?: string; unchecked?: string } {
     const outcome = runGuard(decision);
     if (outcome.ok) {
-      return outcome.value === undefined ? {} : { reason: outcome.value };
+      const value = outcome.value;
+      if (value === undefined) return {};
+      // A guard that could not decide (an engine host whose limit was not measured, issue #1487): sent, with its note.
+      return typeof value === 'string' ? { reason: value } : { unchecked: clipUtf16(value.unchecked, UNCHECKED_NOTE_LIMIT) };
     }
     if (!this.guardFailureLogged) {
       this.guardFailureLogged = true;
@@ -113,7 +118,7 @@ export class EngineWireFunnel {
 
   private currentGate(): LogpointGateContext {
     const gate = this.getGate();
-    return { backendVersion: gate.backendVersion, runConfig: gate.runConfig };
+    return { backendVersion: gate.backendVersion, runConfig: gate.runConfig, engineHost: gate.engineHost };
   }
 
   /** The gate read once per request, on first use, inside the guard's `decide` (so a gate that throws fails open too). */

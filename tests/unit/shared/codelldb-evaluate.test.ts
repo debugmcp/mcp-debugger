@@ -192,7 +192,7 @@ describe('policy.logpoints.withholdExpressionFromWire on the CodeLLDB policies (
       const reason = policy.logpoints.withholdExpressionFromWire!(
         { command: 'evaluate', args: { expression: 'result.4294967296', frameId: 1000, context: 'variables' } },
         pinned
-      );
+      ) as string | undefined;
       expect(reason).toBeDefined();
       expect(reason!.startsWith(`${REFUSED_EXPRESSION_PREFIX}CodeLLDB ${CODELLDB_LOGPOINT_PORT_VERSION}): `)).toBe(true);
       expect(reason).toContain("tuple index '4294967296' exceeds u32::MAX (4294967295)");

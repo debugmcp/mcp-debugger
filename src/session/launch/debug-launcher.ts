@@ -64,6 +64,7 @@ import { describeLaunchTarget, describeSpawnCommand } from './spawn-command.js';
 import { classifyTestRunner, TEST_RUNNER_KEY } from './test-runner-gate.js';
 import type { InFlightGuard } from '../in-flight-guard.js';
 import { adapterVerifiedABreakpoint, debuggerOffWhy } from '../debugger-off.js';
+import { describeEngineHost } from '../../utils/engine-host.js';
 
 /**
  * A launch flag the way the adapter will see it. The proxy launcher merges
@@ -326,7 +327,8 @@ export class DebugLauncher {
       const dryWithheldWarning = !decision.debuggerOff
         ? buildDryRunWithheldBreakpointWarning(session, policy, {
             backendVersion,
-            runConfig: (outcome.plan.launchConfig ?? {}) as Record<string, unknown>
+            runConfig: (outcome.plan.launchConfig ?? {}) as Record<string, unknown>,
+            engineHost: describeEngineHost()
           })
         : undefined;
       const finalWarning = joinWarnings(warning, dryWithheldWarning);

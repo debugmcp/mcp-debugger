@@ -1844,7 +1844,8 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
     return {
       backendVersion: checker.backendVersion,
-      runConfig: checker.runConfig ?? checker.launchConfig
+      runConfig: checker.runConfig ?? checker.launchConfig,
+      engineHost: checker.engineHost
     };
   }
 

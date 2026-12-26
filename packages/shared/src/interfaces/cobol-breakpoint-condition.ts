@@ -1,5 +1,5 @@
 import { isCobolWhitespace, isDecimalDigit, parseCobolExpression, type CobolDataRef } from '../utils/cobol-expression.js';
-import { clipUtf16 } from '../utils/engine-text.js';
+import { clipUtf16, trimEcmaScript } from '../utils/engine-text.js';
 
 /** The most UTF-16 units of the condition a refusal quotes. */
 const QUOTE_LIMIT = 120;
@@ -26,7 +26,8 @@ const FIGURATIVE = new Set([
 const OPERATORS = ['<>', '<=', '>=', '==', '=', '<', '>'];
 
 export function parseCobolBreakpointCondition(source: string, native = false): CobolBreakpointCondition {
-  const input = source.trim();
+  // ECMAScript's trim, spelled out (`engine-text.ts`): the shim forwards a native condition trimmed the same way.
+  const input = trimEcmaScript(source);
   let offset = 0;
   let detail = '';
   const invalid = (): CobolBreakpointCondition => ({

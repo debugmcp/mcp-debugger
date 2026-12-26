@@ -38,11 +38,18 @@ const PINNED = { backendVersion: '1.12.3', runConfig: {} };
 
 describe('the guard\'s sources use no host-runtime definition (structural)', () => {
   /** The guard's files, and for lldb-policy-shared.ts only its guard section. */
-  const GUARD_SOURCES: Array<{ file: string; from?: string }> = [
+  const GUARD_SOURCES: Array<{ file: string; from?: string; allow?: string[] }> = [
     { file: 'packages/shared/src/utils/codelldb-logpoint.ts' },
     { file: 'packages/shared/src/utils/cobol-logpoint.ts' },
     { file: 'src/proxy/engine-wire-funnel.ts' },
-    { file: 'packages/shared/src/interfaces/lldb-policy-shared.ts', from: 'export function validateLldbLogpoint(' }
+    { file: 'packages/shared/src/interfaces/lldb-policy-shared.ts', from: 'export function validateLldbLogpoint(' },
+    // Gemini review, Minor 3: the COBOL condition parser the shim and the policy share, and the
+    // COBOL policy's guard section; and the nesting counter (Major 1).
+    // `BigInt` reads a run of ASCII digits (`isDecimalDigit`, 48..57) into a literal's mantissa: a
+    // grammar ECMAScript fixes for those characters, with no table of the host's behind it.
+    { file: 'packages/shared/src/interfaces/cobol-breakpoint-condition.ts', allow: ['a host number parser'] },
+    { file: 'packages/shared/src/interfaces/adapter-policy-cobol.ts', from: 'function validateCondition(' },
+    { file: 'packages/shared/src/utils/codelldb-nesting.ts' }
   ];
   /**
    * Each a definition Node supplies from its own Unicode or locale tables.
@@ -76,13 +83,14 @@ describe('the guard\'s sources use no host-runtime definition (structural)', () 
       text = text.slice(at);
     }
     // Comments may name what the code avoids.
-    return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    // Import specifiers are paths, not regular expressions.
+    return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/^import .*$/gm, '');
   }
 
-  for (const { file, from } of GUARD_SOURCES) {
+  for (const { file, from, allow = [] } of GUARD_SOURCES) {
     it(`${file}${from ? ' (guard section)' : ''}`, () => {
       const text = code(file, from);
-      for (const { what, pattern } of HOST_DEPENDENT) {
+      for (const { what, pattern } of HOST_DEPENDENT.filter((entry) => !allow.includes(entry.what))) {
         const line = text.split('\n').find((l) => pattern.test(l));
         expect(line, `${file} uses ${what}; use packages/shared/src/utils/engine-text.ts`).toBeUndefined();
       }
@@ -196,6 +204,19 @@ describe('decisions that depended on the host runtime (Major 1, Major 2)', () =>
     // Native mode: `\u0085/se` is the /se prefix once the engine has trimmed.
     expect(evaluateCodeLldbCondition('\u0085/se count.4294967296', 'native').status).toBe('refused');
   });
+
+  it('pins shimTrimsCondition itself, apart from any COBOL fallback refusal (Gemini review, M10)', () => {
+    // The shim strips U+FEFF (ECMAScript trim); then the engine sees a Simple tuple index past u32::MAX.
+    expect(evaluateCodeLldbCondition('\uFEFFx.4294967296 == 1', { defaultType: 'simple', shimTrimsCondition: true }).status).toBe('refused');
+    // Without the shim, Rust's trim keeps U+FEFF: a Simple syntax error, which survives.
+    expect(evaluateCodeLldbCondition('\uFEFFx.4294967296 == 1', { defaultType: 'simple' }).status).toBe('runs');
+    // U+0085 is the other way round: the shim keeps it and the engine strips it, so both refuse.
+    expect(evaluateCodeLldbCondition('\u0085x.4294967296 == 1', { defaultType: 'simple', shimTrimsCondition: true }).status).toBe('refused');
+    expect(evaluateCodeLldbCondition('\u0085x.4294967296 == 1', { defaultType: 'simple' }).status).toBe('refused');
+    // An explicit /se after a BOM is the /se prefix only once the shim has trimmed.
+    expect(evaluateCodeLldbCondition('\uFEFF/se x.4294967296', { defaultType: 'native', shimTrimsCondition: true }).status).toBe('refused');
+    expect(evaluateCodeLldbCondition('\uFEFF/se x.4294967296', { defaultType: 'native' }).status).toBe('runs');
+  });
 });
 
 describe('mutation survivors of the review (M3, M20, M21)', () => {
@@ -254,9 +275,9 @@ describe('clipped reasons cut on a code-point boundary (review pass 2, Minor 3)'
         ? (evaluateCodeLldbCondition(`${lead}x.4294967296 == "${emoji}"`, 'simple') as { failure: { reason: string } }).failure.reason
         : undefined]);
       reasons.push([`wire evaluate pad ${pad}`, CppAdapterPolicy.logpoints.withholdExpressionFromWire!(
-        { command: 'evaluate', args: { expression: `${lead}x.4294967296 + "${emoji}"`, context: 'variables' } }, PINNED)]);
-      reasons.push([`wire breakpoint pad ${pad}`, CppAdapterPolicy.logpoints.withholdFromWire!({ condition: `${lead}x.4294967296 == "${emoji}"` }, PINNED)]);
-      reasons.push([`cobol logpoint pad ${pad}`, CobolAdapterPolicy.logpoints.withholdFromWire!({ logMessage: `v={${lead}x.4294967296 + "${emoji}"}` }, PINNED)]);
+        { command: 'evaluate', args: { expression: `${lead}x.4294967296 + "${emoji}"`, context: 'variables' } }, PINNED) as string | undefined]);
+      reasons.push([`wire breakpoint pad ${pad}`, CppAdapterPolicy.logpoints.withholdFromWire!({ condition: `${lead}x.4294967296 == "${emoji}"` }, PINNED) as string | undefined]);
+      reasons.push([`cobol logpoint pad ${pad}`, CobolAdapterPolicy.logpoints.withholdFromWire!({ logMessage: `v={${lead}x.4294967296 + "${emoji}"}` }, PINNED) as string | undefined]);
     }
     for (const [label, reason] of reasons) {
       expect(reason, label).toBeDefined();

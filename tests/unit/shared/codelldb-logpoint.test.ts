@@ -520,7 +520,7 @@ describe('Session expression mode (`expressions` on C++ vs Rust, M1)', () => {
     const withheldLog = CppAdapterPolicy.logpoints.withholdFromWire!(
       { logMessage: 'r={result:?}' },
       { backendVersion: pinnedVersion, runConfig: {} }
-    );
+    ) as string | undefined;
     expect(withheldLog).toBeDefined();
     expect(withheldLog!.startsWith(WITHHELD_BREAKPOINT_PREFIX)).toBe(true);
     expect(isWithheldBreakpointMessage(withheldLog)).toBe(true);

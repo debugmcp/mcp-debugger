@@ -62,6 +62,7 @@
  */
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { resolveCommand, type ILogger, type LogMessageChecker, type LogMessageCheckerReply, type LogMessageCheckerSpec } from '@debugmcp/shared';
+import { describeEngineHost } from '../utils/engine-host.js';
 
 /** Where a run's checkers run: the executable, environment and working directory of its adapter. */
 export interface CheckerRuntime {
@@ -489,6 +490,7 @@ export class LogMessageCheckers {
       ...(run.binding.launchConfig ? { launchConfig: run.binding.launchConfig } : {}),
       ...(run.binding.runConfig ? { runConfig: run.binding.runConfig } : {}),
       ...(run.binding.backendVersion !== undefined ? { backendVersion: run.binding.backendVersion } : {}),
+      engineHost: describeEngineHost(),
       ...(child ? { child } : {}),
       ask: (spec, request) => {
         budget ??= this.budgetFor(run, spec);

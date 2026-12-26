@@ -6,7 +6,7 @@
  * the engine as function breakpoints.
  */
 import { describe, expect, it, afterEach } from 'vitest';
-import { CobolAdapterPolicy } from '@debugmcp/shared';
+import { CobolAdapterPolicy, trimEcmaScript } from '@debugmcp/shared';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolManifest } from '../../../src/manifest/schema.js';
@@ -202,6 +202,33 @@ describe('cobol shim function breakpoints', () => {
     expect(bps[2].message).toBe('HELLO (program entry) -> hello.cob:32');
     expect(bps[3]).toEqual({ id: 501, verified: false });
     expect(h.engine.received('setFunctionBreakpoints')[0].arguments).toEqual({ breakpoints: [{ name: 'HELLO_' }, { name: 'nowhere' }] });
+  });
+
+  it('forwards a C-symbol and a pathless condition trimmed, as the COBOL policy models it (Gemini review, Minor 2)', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], engineSetup: (engine) => {
+      codelldbBreakpoints(engine);
+      engine.on('setBreakpoints', (args: DebugProtocol.SetBreakpointsArguments) => ({
+        breakpoints: (args.breakpoints ?? []).map((bp, i) => ({ id: 700 + i, line: bp.line, verified: true }))
+      }));
+    } });
+    await bringUp(h);
+    await h.client.request('setFunctionBreakpoints', {
+      breakpoints: [{ name: 'HELLO_', condition: '\uFEFF /nat x == 1 \u00A0' }, { name: 'nowhere' }]
+    });
+    expect(h.engine.received('setFunctionBreakpoints')[0].arguments).toEqual({
+      breakpoints: [{ name: 'HELLO_', condition: '/nat x == 1' }, { name: 'nowhere' }]
+    });
+    await h.client.request('setBreakpoints', { source: { name: 'nopath.c' }, breakpoints: [{ line: 3, condition: '\uFEFF/nat x == 1' }] });
+    const pathless = h.engine.received('setBreakpoints').at(-1)!.arguments as DebugProtocol.SetBreakpointsArguments;
+    expect(pathless.breakpoints).toEqual([{ line: 3, condition: '/nat x == 1' }]);
+  });
+
+  it('the shim and the COBOL policy read a forwarded condition through the same trim', async () => {
+    const { engineConditionText } = await import('../../../src/shim/breakpoint-table.js');
+    for (const raw of ['\uFEFF/nat x == 1', '\u0085/nat x == 1', ' /py x ', '\u00A0\u3000', 'x']) {
+      expect(engineConditionText(raw)).toBe(trimEcmaScript(raw) || undefined);
+    }
+    expect(CobolAdapterPolicy.logpoints.withholdFromWire!({ condition: '\uFEFF/nat x == 1' }, { backendVersion: '1.12.3', runConfig: {} })).toBeUndefined();
   });
 
   it('a later setBreakpoints for the file keeps the function line in the union and answers only the client entries', async () => {

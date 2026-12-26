@@ -168,6 +168,10 @@ describe('EngineWireFunnel — structural single-route proof across src/', () =>
     const releaseSlice = childConnSource.slice(releaseStart, releaseEnd > releaseStart ? releaseEnd : undefined);
     expect(releaseSlice).not.toContain('setBreakpoints');
     expect(releaseSlice).not.toContain('setFunctionBreakpoints');
+    // ...nor anything that carries an expression (Gemini review, Minor 3).
+    for (const command of ['evaluate', 'dataBreakpointInfo', 'setInstructionBreakpoints', 'setDataBreakpoints', 'setExceptionBreakpoints']) {
+      expect(releaseSlice).not.toContain(`'${command}'`);
+    }
   });
 
   it('accounts for every engine breakpoint write inside packages/adapter-cobol/src/shim/ (P3-1)', () => {
@@ -279,6 +283,15 @@ describe('EngineWireFunnel — structural single-route proof across src/', () =>
       const code = stripComments(fs.readFileSync(file, 'utf8'));
       expect(code, rel(file)).not.toMatch(/['"](?:dataBreakpointInfo|setExpression|_adapterSettings)['"]/);
       expect(code, rel(file)).not.toMatch(/\bhitCondition\b/);
+      // Gemini review, Minor 3: CodeLLDB 1.12.3 prepares the `condition` of an instruction or data
+      // breakpoint and of a `setExceptionBreakpoints` filter option with the same `unsigned` (proven live
+      // to abort at `expressions/mod.rs:30:46`), and no funnel judges those. Nothing in src/ writes them:
+      // the mirror only soft-succeeds the first two (checked below), and no exception request carries
+      // `filterOptions`.
+      expect(code, rel(file)).not.toMatch(/\bfilterOptions\b/);
+      if (rel(file) !== 'src/proxy/dap-mirror-server.ts') {
+        expect(code, rel(file)).not.toMatch(/['"](?:setInstructionBreakpoints|setDataBreakpoints)['"]/);
+      }
     }
 
     // 3. The mirror (expose_session) forwards an IDE's `evaluate`, with any context, and nothing else
@@ -287,7 +300,10 @@ describe('EngineWireFunnel — structural single-route proof across src/', () =>
     const forwarded = /const FORWARDED_REQUESTS = new Set\(\[([\s\S]*?)\]\)/.exec(mirrorSource)?.[1] ?? '';
     const forwardedCommands = [...forwarded.matchAll(/'([^']+)'/g)].map((m) => m[1]);
     expect(forwardedCommands).toContain('evaluate');
-    for (const command of ['dataBreakpointInfo', 'setExpression', 'setVariable', '_adapterSettings', 'completions']) {
+    for (const command of [
+      'dataBreakpointInfo', 'setExpression', 'setVariable', '_adapterSettings', 'completions',
+      'setInstructionBreakpoints', 'setDataBreakpoints', 'setExceptionBreakpoints', 'setBreakpoints', 'setFunctionBreakpoints'
+    ]) {
       expect(forwardedCommands).not.toContain(command);
     }
     const workerSource = fs.readFileSync(path.join(SRC_ROOT, 'proxy', 'dap-proxy-worker.ts'), 'utf8');
@@ -1119,6 +1135,89 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
     expect(((failure as DapResponseError).response.body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toMatch(
       /^Not checked \(the check failed: expression guard bug\); sent as written\.$/
     );
+  });
+
+  it('a guard that cannot decide (an engine host whose nesting limit was not measured) sends with its note (Major 1)', async () => {
+    const deep = '/nat ' + '('.repeat(120) + '1' + ')'.repeat(120);
+    const notes: string[] = [];
+    const written: unknown[] = [];
+    const rawSend = async (command: string, args: unknown): Promise<DebugProtocol.Response> => {
+      written.push(args);
+      return { type: 'response', seq: 1, request_seq: 1, success: true, command, body: { result: '1', variablesReference: 0 } };
+    };
+    const unmeasured = new EngineWireFunnel(CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {}, engineHost: { platform: 'darwin', arch: 'arm64', stackLimitBytes: null } }));
+    const answered = await unmeasured.send('evaluate', { expression: deep, context: 'variables' }, rawSend, { onUnchecked: (note) => notes.push(note) });
+    expect(written).toHaveLength(1);
+    expect(notes).toEqual([expect.stringMatching(/^Not checked: evaluate expression nests 120 levels deep/)]);
+    expect((answered.body as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toBe(notes[0]);
+    // The measured host refuses the same request without writing it.
+    const windows = new EngineWireFunnel(CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {}, engineHost: { platform: 'win32', arch: 'x64' } }));
+    const refusal = await windows.send('evaluate', { expression: deep, context: 'variables' }, rawSend).then(() => undefined, (error: unknown) => error);
+    expect(isEngineGuardRefusal(refusal)).toBe(true);
+    expect((refusal as Error).message).toMatch(/overflows its stack at this nesting depth on win32-x64/);
+    expect(written).toHaveLength(1);
+    // A setBreakpoints entry the host leaves unchecked goes out with the typed note.
+    const set = (await unmeasured.send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 3, condition: deep }] }, async (command) => ({
+      type: 'response', seq: 1, request_seq: 1, success: true, command, body: { breakpoints: [{ id: 1, verified: true }] }
+    }))) as DebugProtocol.SetBreakpointsResponse;
+    expect((set.body.breakpoints[0] as unknown as Record<string, unknown>)[ENGINE_GUARD_UNCHECKED_FIELD]).toMatch(/^Not checked: condition nests 120 levels deep/);
+  });
+
+  it('the dry run lists only refusals: a "Not checked" nesting answer is sent, never reported as withheld (Major 1)', () => {
+    const deep = '/nat ' + '('.repeat(120) + '1' + ')'.repeat(120);
+    const session = {
+      breakpoints: new Map([['b1', { id: 'b1', file: '/w/a.cpp', line: 3, condition: deep, verified: false }]]),
+      functionBreakpoints: new Map([['f1', { id: 'f1', functionName: 'main', condition: deep, verified: false }]])
+    } as unknown as Parameters<typeof buildDryRunWithheldBreakpointWarning>[0];
+    expect(buildDryRunWithheldBreakpointWarning(session, CppAdapterPolicy, { backendVersion: '1.12.3', runConfig: {}, engineHost: { platform: 'darwin', arch: 'arm64', stackLimitBytes: null } })).toBeUndefined();
+    const windows = buildDryRunWithheldBreakpointWarning(session, CppAdapterPolicy, { backendVersion: '1.12.3', runConfig: {}, engineHost: { platform: 'win32', arch: 'x64' } });
+    expect(windows).toMatch(/^2 breakpoint\(s\) would be withheld/);
+    expect(windows).not.toContain('[object Object]');
+  });
+
+  it('hooks.onUnchecked: called with the note before the request is written (Gemini review, M18)', async () => {
+    const funnel = new EngineWireFunnel(throwingPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }), { logGuardFailure: () => undefined });
+    const order: string[] = [];
+    const notes: string[] = [];
+    const rawSend = async (command: string): Promise<DebugProtocol.Response> => {
+      order.push('write');
+      return { type: 'response', seq: 1, request_seq: 1, success: true, command, body: { result: '1', variablesReference: 0 } };
+    };
+    await funnel.send('evaluate', { expression: 'x', context: 'variables' }, rawSend, {
+      onUnchecked: (note) => { order.push('note'); notes.push(note); }
+    });
+    expect(order).toEqual(['note', 'write']);
+    expect(notes).toEqual([expect.stringMatching(/^Not checked \(the check failed: (RangeError: )?expression guard bug\); sent as written\.$/)]);
+  });
+
+  it('hooks.onUnchecked: already called when the adapter then dies without answering (Gemini review, M18)', async () => {
+    const funnel = new EngineWireFunnel(throwingPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }), { logGuardFailure: () => undefined });
+    const notes: string[] = [];
+    let noteBeforeLoss = false;
+    const rawSend = async (): Promise<DebugProtocol.Response> => {
+      noteBeforeLoss = notes.length === 1;
+      throw new Error('Debug adapter connection closed unexpectedly');
+    };
+    const failure = await funnel
+      .send('dataBreakpointInfo', { name: 'x' }, rawSend, { onUnchecked: (note) => notes.push(note) })
+      .then(() => undefined, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('Debug adapter connection closed unexpectedly');
+    expect(noteBeforeLoss).toBe(true);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/^Not checked \(the check failed: /);
+  });
+
+  it('hooks.onUnchecked: not called for a request the guard decided (Gemini review, M18)', async () => {
+    const funnel = new EngineWireFunnel(CppAdapterPolicy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
+    const notes: string[] = [];
+    await funnel.send('evaluate', { expression: 'x', context: 'variables' }, async (command) => ({
+      type: 'response', seq: 1, request_seq: 1, success: true, command, body: { result: '1', variablesReference: 0 }
+    }), { onUnchecked: (note) => notes.push(note) });
+    await funnel.send('evaluate', { expression: 'x.4294967296', context: 'variables' }, async () => { throw new Error('never written'); }, {
+      onUnchecked: (note) => notes.push(note)
+    }).catch(() => undefined);
+    expect(notes).toEqual([]);
   });
 
   it('a breakpoint write the engine refuses as a whole keeps the notes of the entries sent unchecked (review pass 3)', async () => {

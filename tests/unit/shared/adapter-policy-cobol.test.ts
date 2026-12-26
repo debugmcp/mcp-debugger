@@ -348,7 +348,7 @@ describe('the CodeLLDB 1.12.3 guard follows where a COBOL condition goes (#1534 
   it('withholds a condition the shim cannot read, with the shim\'s reason, bounded', () => {
     const reason = withhold('x.4294967296 == 1');
     expect(reason).toMatch(/^Withheld \(not sent to (CodeLLDB 1\.12\.3|COBOL shim)\): /);
-    const long = withhold('x.' + '9'.repeat(100_000) + ' == 1')!;
+    const long = withhold('x.' + '9'.repeat(100_000) + ' == 1') as string;
     expect(long).toBeDefined();
     expect(long.length).toBeLessThan(1_000);
   });

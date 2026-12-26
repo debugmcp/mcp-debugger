@@ -46,6 +46,7 @@ import {
   resolveCommand,
   validateCodeLldbCondition,
   validateCodeLldbLogpoint,
+  type CodeLldbEngineHost,
   type CodeLldbExpressionType
 } from '@debugmcp/shared';
 import {
@@ -599,6 +600,49 @@ export const CPP_EVALUATE_EXTRA_CORPUS: readonly EvaluateCorpusEntry[] = [
 ];
 
 /** COBOL rows through the bundled shim (pause at hello.cob:48): what the shim does not serve itself it forwards. */
+/**
+ * Nesting-depth rows (issue #1487, Gemini adversarial review, Major 1), on the
+ * C++ fixture's `evaluate`. For each shape the test finds, with the guard, the
+ * first depth Windows x64's weighted limit refuses; the shape is sent one
+ * level short of it and must survive anywhere (Linux nests far deeper), and,
+ * on Windows, is sent at a measured aborting depth to prove the engine still
+ * overflows there. (A depth between the limit and the abort survives, so a
+ * refusal at the limit is a guard-only fact.)
+ */
+interface NestingCorpusEntry {
+  label: string;
+  expression: (depth: number) => string;
+  /** A depth that aborted the engine in every measured run on Windows x64. */
+  aborting?: number;
+}
+
+const NESTING_CORPUS: readonly NestingCorpusEntry[] = [
+  { label: 'native parentheses', expression: (n) => '/nat ' + '('.repeat(n) + '1' + ')'.repeat(n), aborting: 120 },
+  { label: 'native brackets', expression: (n) => '/nat ' + 'a['.repeat(n) + '0' + ']'.repeat(n), aborting: 170 },
+  { label: 'native calls', expression: (n) => '/nat ' + 'f('.repeat(n) + '1' + ')'.repeat(n), aborting: 160 },
+  { label: 'native casts', expression: (n) => '/nat ' + '(int)'.repeat(n) + '1', aborting: 130 },
+  { label: 'native logical not', expression: (n) => '/nat ' + '!'.repeat(n) + '1', aborting: 240 },
+  { label: 'native unary minus', expression: (n) => '/nat ' + '- '.repeat(n) + '1', aborting: 300 },
+  { label: 'native complement', expression: (n) => '/nat ' + '~'.repeat(n) + '1', aborting: 300 },
+  { label: 'native pre-increment', expression: (n) => '/nat ' + '++'.repeat(n) + 'count', aborting: 300 },
+  { label: 'native sizeof', expression: (n) => '/nat ' + 'sizeof '.repeat(n) + 'count', aborting: 110 },
+  { label: 'native statement expressions', expression: (n) => '/nat ' + '({'.repeat(n) + '1;' + '})'.repeat(n), aborting: 90 },
+  { label: 'native assignment chain', expression: (n) => '/nat ' + 'count = '.repeat(n) + '1', aborting: 320 },
+  { label: 'native flat sum', expression: (n) => '/nat ' + '1+'.repeat(n) + '1', aborting: 4000 },
+  { label: 'native flat comma', expression: (n) => '/nat ' + '1,'.repeat(n) + '1', aborting: 3000 },
+  { label: 'native cast-minus pairs', expression: (n) => '/nat ' + '(int)-'.repeat(n) + '1', aborting: 80 },
+  { label: 'native parenthesis-bracket pairs', expression: (n) => '/nat ' + '(a['.repeat(n) + '0' + '])'.repeat(n), aborting: 70 },
+  { label: 'native cast-bracket pairs', expression: (n) => '/nat ' + '(int)a['.repeat(n) + '0' + ']'.repeat(n), aborting: 70 },
+  { label: 'native nested sums', expression: (n) => '/nat ' + '(1+'.repeat(n) + '1' + ')'.repeat(n), aborting: 105 },
+  { label: 'Simple parentheses', expression: (n) => '('.repeat(n) + '1' + ')'.repeat(n), aborting: 900 },
+  { label: 'Simple unclosed parentheses', expression: (n) => '('.repeat(n) + '1' },
+  { label: 'Simple brackets', expression: (n) => 'a['.repeat(n) + '0' + ']'.repeat(n), aborting: 1050 },
+  { label: 'Simple unclosed brackets', expression: (n) => 'a['.repeat(n) + '0' },
+  { label: 'Simple template arguments', expression: (n) => 'a<'.repeat(n) + 'b' + '>'.repeat(n), aborting: 450 },
+  { label: 'Simple unclosed template arguments', expression: (n) => 'a<'.repeat(n) + 'b' },
+  { label: 'Simple parenthesis-bracket pairs', expression: (n) => '(a['.repeat(n) + '0' + '])'.repeat(n), aborting: 520 }
+];
+
 export const COBOL_EVALUATE_CORPUS: readonly EvaluateCorpusEntry[] = [
   { label: 'COBOL shim forwards a tuple index > u32::MAX', expression: 'x.4294967296', context: 'variables', expectedGuard: 'refuses' },
   { label: 'COBOL shim forwards a COBOL-looking name with a tuple index', expression: 'WS-TOTAL.4294967296', context: 'variables', expectedGuard: 'refuses' },
@@ -887,6 +931,22 @@ export function evaluateEvaluateProbeAbort(
     return { aborted: false, reason: `expected the expressions/mod.rs:30 ParseIntError panic on stderr, got ${JSON.stringify(outcome.stderrText)}` };
   }
   return { aborted: true };
+}
+
+/** Windows' `STATUS_STACK_OVERFLOW`, the exit status of an engine whose main thread overflowed its stack. */
+const WINDOWS_STACK_OVERFLOW_EXIT_CODE = 0xc00000fd;
+
+/**
+ * A nesting row's live abort (issue #1487, Major 1): the request was written,
+ * never answered, and the engine ended on its own with a stack overflow.
+ */
+export function assertEvaluateOverflowedStack(outcome: RawProbeOutcome, label: string): void {
+  expect(outcome.reachedPause, `${label}: the session never paused before the evaluate`).toBe(true);
+  expect(outcome.evaluateWritten, `${label}: the request was never written`).toBe(true);
+  expect(outcome.evaluateAnswered, `${label}: answered instead of aborting (the limit is too low!)`).toBe(false);
+  expect(outcome.killedByHarness, `${label}: the adapter hung instead of aborting`).toBe(false);
+  expect(outcome.adapterExitCode, `${label}: exit status`).toBe(WINDOWS_STACK_OVERFLOW_EXIT_CODE);
+  expect(outcome.stderrText, `${label}: stderr`).toMatch(/thread 'main' \(\d+\) has overflowed its stack/);
 }
 
 /**
@@ -2320,6 +2380,48 @@ describe('CodeLLDB 1.12.3 differential logpoint & condition corpus guarantee (is
     }
     await runEvaluateCorpusOnTarget(cobolTarget, CobolAdapterPolicy, COBOL_EVALUATE_CORPUS);
   }, 300_000);
+
+  it('matches live vendored CodeLLDB 1.12.3 on every nesting-depth row (C++ fixture, issue #1487 Major 1)', async (ctx) => {
+    if (!codelldbPath || !cppTarget) {
+      ctx.skip(codelldbSkipReason ?? cppSkipReason ?? 'C++ or CodeLLDB unavailable');
+      return;
+    }
+    const windows: CodeLldbEngineHost = { platform: 'win32', arch: 'x64' };
+    const gate = { backendVersion: '1.12.3', runConfig: {}, engineHost: windows };
+    const refused = (expression: string) =>
+      typeof CppAdapterPolicy.logpoints.withholdExpressionFromWire!({ command: 'evaluate', args: { expression, context: 'variables' } }, gate) === 'string';
+    for (const entry of NESTING_CORPUS) {
+      // The first depth the guard refuses: refusal grows with depth, so a binary search finds it.
+      let low = 1;
+      let high = 20_000;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (refused(entry.expression(mid))) high = mid;
+        else low = mid + 1;
+      }
+      const limit = low;
+      expect(refused(entry.expression(limit - 1)), `${entry.label} at ${limit - 1}: sent`).toBe(false);
+      expect(refused(entry.expression(limit)), `${entry.label} at ${limit}: refused`).toBe(true);
+      if (entry.aborting !== undefined) {
+        expect(limit, `${entry.label}: the limit is below the measured abort`).toBeLessThan(entry.aborting);
+      }
+      const below = entry.expression(limit - 1);
+      const sent = await runRawCodeLldbProbe(codelldbPath, cppTarget, {
+        mode: 'evaluate',
+        evaluate: { command: 'evaluate', text: below, context: 'variables', withFrameId: true, followUp: '/se count' }
+      });
+      console.log(`[codelldb-logpoint-corpus.test.ts][cpp-nesting] ${entry.label}: limit ${limit} | sent ${limit - 1} | answered=${sent.evaluateAnswered} follow-up=${sent.followUpSucceeded} exit=${sent.exitCode}`);
+      assertSentEvaluateSurvived(sent, `nesting: ${entry.label} at ${limit - 1}`);
+      if (process.platform === 'win32' && entry.aborting !== undefined) {
+        const outcome = await runRawCodeLldbProbe(codelldbPath, cppTarget, {
+          mode: 'evaluate',
+          evaluate: { command: 'evaluate', text: entry.expression(entry.aborting), context: 'variables', withFrameId: true, followUp: '/se count' }
+        });
+        console.log(`[codelldb-logpoint-corpus.test.ts][cpp-nesting] ${entry.label} at ${entry.aborting} | refused | code=${outcome.adapterExitCode} stderr=${JSON.stringify(outcome.stderrSummary)}`);
+        assertEvaluateOverflowedStack(outcome, `nesting: ${entry.label} at ${entry.aborting}`);
+      }
+    }
+  }, 900_000);
 
   it('matches live COBOL shim + vendored CodeLLDB 1.12.3 on every COBOL condition, function-bp, expressions, and logpoint row (P3-1)', async (ctx) => {
     if (!codelldbPath || !cobolTarget) {
