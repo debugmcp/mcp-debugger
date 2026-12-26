@@ -1750,7 +1750,7 @@ exports[`ordinary attach 1`] = `"{"success":true,"state":"paused","message":"Att
 
 exports[`ordinary child closure leaves root usable 1`] = `"{"success":true,"state":"paused","message":"Paused (breakpoint) at app.mock:11","sessionId":"session-1","lastStop":{"reason":"breakpoint","threadId":1,"timestamp":0},"snapshot":{"frames":[{"name":"A","file":"app.mock","line":11}],"locals":{"who":"A","origin":"stop 1 ref 111"}},"location":{"file":"app.mock","line":11,"column":1}}"`;
 
-exports[`ordinary child closure leaves root usable 2`] = `"{"success":true,"message":"Closed debug session: session-1","processEnded":true}"`;
+exports[`ordinary child closure leaves root usable 2`] = `"{"success":true,"message":"Closed debug session: session-1"}"`;
 
 exports[`ordinary child closure leaves root usable 3`] = `"{"success":true,"stackFrames":[{"id":110,"name":"A","file":"app.mock","line":11,"column":1}],"count":1,"threadId":1,"includeInternals":false,"stopReason":"entry","lastStop":{"reason":"entry","threadId":1,"timestamp":0}}"`;
 

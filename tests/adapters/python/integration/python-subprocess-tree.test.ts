@@ -169,9 +169,10 @@ describe('Python child processes as child sessions (the session tree, issue #108
 
       // Closing the child leaves the parent paused and its worker alive.
       const closedChild = await call('close_debug_session', { sessionId: childId });
-      expect(closedChild.success, JSON.stringify(closedChild)).toBe(true);
-      expect(closedChild.processEnded, JSON.stringify(closedChild)).toBe(true);
-      expect(closedChild.childrenClosed).toBeUndefined();
+      expect(closedChild).toEqual({
+        success: true,
+        message: `Closed debug session: ${childId}. The server requested termination. The debug adapter answered the request. The program's exit was not observed.`
+      });
       const listing = await call('list_debug_sessions', {});
       expect((listing.sessions as Array<{ id: string }>).some((s) => s.id === childId)).toBe(false);
       const rootRow = (listing.sessions as Array<{ id: string; state: string }>).find((s) => s.id === rootId);
@@ -338,8 +339,10 @@ describe('Python child processes as child sessions (the session tree, issue #108
       expect(second.sessionId).toBe(childId);
 
       const closedChild = await call('close_debug_session', { sessionId: childId });
-      expect(closedChild.success, JSON.stringify(closedChild)).toBe(true);
-      expect(closedChild.processEnded, JSON.stringify(closedChild)).toBe(true);
+      expect(closedChild).toEqual({
+        success: true,
+        message: `Closed debug session: ${childId}. The server requested termination. The debug adapter answered the request. The program's exit was not observed.`
+      });
 
       const ended = await call('wait_for_stop', { sessionId: rootId, timeout: 30000 });
       expect(ended.state, JSON.stringify(ended)).toBe('stopped');

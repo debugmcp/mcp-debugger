@@ -243,6 +243,11 @@ interface RawExit {
   interrupted: boolean;
 }
 
+export interface WorkerStopResult {
+  kill?: 'accepted' | 'rejected' | 'threw';
+  exitObserved: boolean;
+}
+
 export interface IProxyManager extends EventEmitter {
   rawExit?: RawExit;
   endingRecord?: import('../session/endings/evidence.js').EndingEvidence;
@@ -251,7 +256,7 @@ export interface IProxyManager extends EventEmitter {
   /** Shared with this run's end record so a late exit can supply detail. */
   loss?: { note: string };
   start(config: ProxyConfig): Promise<void>;
-  stop(): Promise<void>;
+  stop(): Promise<void | WorkerStopResult | import('./connection-end.js').ChildCloseResult>;
   sendDapRequest<T extends DebugProtocol.Response>(
     command: string,
     args?: unknown,
@@ -465,7 +470,7 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
   startStatus?: import('./ending-latch.js').StartStatus;
   loss?: { note: string };
   private workerLoss?: { note: string };
-  private stopPromise?: Promise<void>;
+  private stopPromise?: Promise<WorkerStopResult>;
   private stopSettled = false;
   /** See getAdapterStderrTail (issue #897). Distinct from stderrBuffer, the worker's own stderr. */
   private adapterStderrTail: readonly string[] = [];
@@ -675,12 +680,12 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     });
   }
 
-  stop(): Promise<void> {
+  stop(): Promise<WorkerStopResult> {
     if (this.endingRecord) this.endingRecord.stopRequested ??= true;
     if (this.stopPromise) return this.stopPromise;
     // Publish before fanWorkerExit can synchronously re-enter stop().
-    let resolve!: (stop: Promise<void>) => void;
-    this.stopPromise = new Promise<void>(done => { resolve = done; });
+    let resolve!: (stop: Promise<WorkerStopResult>) => void;
+    this.stopPromise = new Promise<WorkerStopResult>(done => { resolve = done; });
     resolve(this.stopWorker().finally(() => {
       this.stopSettled = true;
       this.childViews.clear();
@@ -688,14 +693,16 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     return this.stopPromise;
   }
 
-  private async stopWorker(): Promise<void> {
+  private async stopWorker(): Promise<WorkerStopResult> {
     // The session tree (issue #1081): a child view still attached when the
     // worker goes down deliberately learns of it as an expected exit.
+    const result: WorkerStopResult = { exitObserved: false };
     this.fanWorkerExit(null, undefined, true);
     if (!this.proxyProcess) {
       // No proxy process, but still dispose adapter to release instance slot
       this.cleanup();
-      return;
+      result.exitObserved = this.rawExit?.kind === 'worker-exit';
+      return result;
     }
 
     this.logger.info(`[ProxyManager] Stopping proxy for session ${this.sessionId}`);
@@ -714,7 +721,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     if (!process) {
       this.isStopped = true;
       this.cleanup();
-      return;
+      result.exitObserved = this.rawExit?.kind === 'worker-exit';
+      return result;
     }
 
     // From here until settlement, accept only evidence and output.
@@ -742,8 +750,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     // Wait for graceful exit or force kill after timeout
     return new Promise((resolve) => {
       const onExit = () => {
+        result.exitObserved = true;
         clearTimeout(timeout);
-        resolve();
+        resolve(result);
       };
 
       const timeout = setTimeout(() => {
@@ -751,29 +760,39 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
           `[ProxyManager] Timeout waiting for proxy exit. Force killing pid ${this.lastProxyPid ?? 'unknown'}.`
         );
         if (!hasExited()) {
+          let message: string | undefined;
           try {
             const accepted = process.kill('SIGKILL');
-            // A false return can race a normal exit between the check and the signal.
-            if (accepted || (!process.hasExited && !hasExited())) {
-              ending?.recordAct({ kind: 'kill', outcome: accepted ? 'accepted' : 'rejected' });
+            if (!accepted && 'killError' in process && typeof process.killError === 'string') message = process.killError;
+            // The process wrapper refuses to signal a PID whose exit is
+            // still held for the IPC drain. No signal was attempted then.
+            if (accepted || message || (!process.hasExited && !hasExited())) {
+              result.kill = accepted ? 'accepted' : message ? 'threw' : 'rejected';
             }
           } catch (error) {
-            ending?.recordAct({ kind: 'kill', outcome: 'threw', message: String(error) });
+            result.kill = 'threw';
+            message = String(error);
           }
+          if (result.kill) ending?.recordAct({ kind: 'kill', outcome: result.kill, ...(message && { message }) });
+        }
+        result.exitObserved ||= hasExited() || !!process.hasExited;
+        if (result.exitObserved && ending && !ending.details.some(d => d.kind === 'worker-exit') && ending.first?.kind !== 'worker-exit') {
+          ending.observe({ kind: 'worker-exit', expected: true });
         }
         // Detach the once-listener: it never fired, and leaving it would
         // accumulate a dead handler on the process object (issue #420).
         process.removeListener('exit', onExit);
-        resolve();
+        resolve(result);
       }, this.stopTimeoutMs);
 
       process.once('exit', onExit);
 
       // If already exited, resolve immediately
       if (hasExited()) {
+        result.exitObserved = true;
         clearTimeout(timeout);
         process.removeListener('exit', onExit);
-        resolve();
+        resolve(result);
       }
     });
   }
@@ -1734,6 +1753,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
     }
 
     if (message.type === 'status' && message.sessionId === rootId) {
+      if (message.status === 'terminated' && Array.isArray(message.data)) {
+        for (const act of message.data) {
+          if (act?.kind === 'terminate' || act?.kind === 'tree-shutdown') this.endingRecord?.recordAct(act);
+        }
+      }
       if ('disconnect' in message && message.disconnect) this.endingRecord?.recordAct(message.disconnect);
       if (message.status === 'pre_detach_resume' && message.outcome) {
         this.endingRecord?.recordAct({ kind: 'resume', outcome: message.outcome, motion: message.motion, motionAnswered: message.motionAnswered,

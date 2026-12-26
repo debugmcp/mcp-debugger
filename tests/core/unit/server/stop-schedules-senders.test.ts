@@ -91,7 +91,7 @@ const senders: [file: string, lines: number[], command: string][] = [
   ['proxy/child-session-manager', [834], 'attachArgs.command'],
   ['proxy/child-session-manager', [974, 982], 'pause'],
   ['proxy/child-connections', [686, 706], 'command'],
-  ['proxy/child-connections', [429, 629], 'disconnect'],
+  ['proxy/child-connections', [436], 'disconnect'],
   ['proxy/throwaway-release', [86], 'configurationDone'],
   ['proxy/throwaway-release', [95], 'attach'],
   ['proxy/throwaway-release', [101], 'disconnect'],

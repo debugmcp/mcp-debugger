@@ -287,7 +287,7 @@ Two measured effects the answers name:
 - `detach_from_process` on an attach root with children cascades as a detach: every child is
   detached first, deepest first (`disconnect(terminateDebuggee: false)` on its connection: a
   debugpy child resumes and runs undebugged, Python spike row 3; a js-debug child keeps running,
-  JavaScript spike row 3), then the parent. The child rows go `stopped` with `released: true`. The
+  JavaScript spike row 3), then the parent. The child rows go `stopped`, with `released: true` only on acknowledgement. The
   children's connections live in the parent's worker, so they cannot outlive the detach; the
   parent-side order with several children is the one step here the spikes did not measure, and the
   M1 suite does.
@@ -596,11 +596,11 @@ One row per measured fact; the "answer" column is what this design adds on top o
 |---|---|---|---|
 | child exits while the parent is paused | child `terminated`; the parent, once continued, sees the exit and ends normally (row 1) | same (row 1) | the child row goes `stopped`; the parent's wait still reports the paused parent (rule 1), with the ended child in `children`; after the parent resumes, the child's end alone does not complete that wait (rule 4) |
 | parent exits with a child live | the parent's `exited` is held until the child ends (inherited stdout pipe, #993); the child stays debuggable (row 2) | the program's exit kills unreported children within 300 ms (row 2) and ends an adopted, paused child at the same moment — its `terminated` arrives with the parent's exit, no exit code (measured in M2) | Python: the parent row stays `running` and its wait reports the child; the child row carries `parentSessionId` of a parent that is gone when it finally ends. js-debug: the child row goes `stopped` with no exit code and the root ends with its own; every adopted child stays listed and follows its own terminal events |
-| explicit `close_debug_session` on a child of a launched tree | `disconnect(terminateDebuggee: true)`: the child ends, exit 0 reported to the parent (row 4) | `disconnect` with either flag leaves the child running (row 3) | its descendants closed deepest-first, then the child; `processEnded: true` / `released: true`; ancestors, siblings and the shared worker stay open |
-| explicit `close_debug_session` on a child of an attached tree (issue #1343) | `disconnect(terminateDebuggee: false)`: the child resumes and runs undebugged (row 3) | same (row 3) | its descendants released deepest-first, then the child; `released: true`; ancestors, siblings and the shared worker stay open |
+| explicit `close_debug_session` on a child of a launched tree | `disconnect(terminateDebuggee: true)`: the child ends, exit 0 reported to the parent (row 4) | `disconnect` with either flag leaves the child running (row 3) | close descendants deepest-first, then the child. Return `processEnded: true` only on an observed exit and `released: true` only on an acknowledged detach. Ancestors, siblings and the shared worker stay open |
+| explicit `close_debug_session` on a child of an attached tree (issue #1343) | `disconnect(terminateDebuggee: false)`: the child resumes and runs undebugged (row 3) | same (row 3) | request detach deepest-first, then on the child. Return `released: true` on acknowledgement. Ancestors, siblings and the shared worker stay open |
 | `close_debug_session` on a launch root | `disconnect(terminateDebuggee: true)` on the root ends the tree (row 6) | only the root's `disconnect` ends the tree, and it never answers (row 6); `terminate` or `disconnect` on a program or child session leave the processes alive (rows 4–5) | children closed deepest-first, then the root; the worker's timeout-then-tree-kill stays the backstop |
-| close or idle expiry of an attach root | `disconnect(terminateDebuggee: false)` releases each child (row 3) | each child keeps running (row 3) | detach descendants deepest-first, then the root; preserve external targets and remove the tree's rows; `released: true`; no target-killing escalation |
-| `detach_from_process` on an attach root with children | each child's `disconnect(terminateDebuggee: false)` resumes it undebugged (row 3) | each child keeps running (row 3) | children detached deepest-first (`released: true`), then the parent; the parent-side order with several children is measured by the M1 suite |
+| close or idle expiry of an attach root | `disconnect(terminateDebuggee: false)` releases each child (row 3) | each child keeps running (row 3) | request detach deepest-first and remove the rows. Each idle result describes its own connection. No target-killing escalation |
+| `detach_from_process` on an attach root with children | each child's `disconnect(terminateDebuggee: false)` resumes it undebugged (row 3) | each child keeps running (row 3) | request detach deepest-first, then on the parent. `childrenReleased` counts acknowledged child detaches |
 | `restart_debugging` on a parent | the relaunch ends the previous run's processes (row 6) | same (row 6) | the previous run's children are closed and removed; `childrenClosed: n` |
 | grandchildren | reported on the child's connection, adopted there, `terminated` cascades bottom-up (row 7) | same (row 7) | `parentSessionId` = the child; the cap counts the whole tree |
 | the HTTP client's MCP session ends (stale, stream lost, `DELETE /mcp`) | — | — | that client's SDK Server facade closes; its debug sessions, trees included, live on in the one core until they are closed, their program ends, or the server exits — or, where the operator set it, until the idle policy closes them (`MCP_DEBUG_SESSION_IDLE_MS`, off by default; #1025 step 2) |
@@ -746,8 +746,13 @@ Taken by the author of this document, marked so they can be overturned:
 - The ordering rule for several settles before one wait (parent first, then adoption order).
 - Ended children stay listed until closed, and leave with their parent.
 - Closing any session closes its subtree, including when that session is itself a child.
-- A close/reap cascade uses the initiating root operation's ownership policy: an attach root
-  releases every descendant; explicit detach retains stopped rows, while close removes them.
+- A close of an attached tree requests a detach on each live child connection. After a borrowed
+  child reports that debugging ended, cleanup closes its socket without sending a disconnect.
+  A plain detach retains stopped rows. Close removes them. Each child counts as released only
+  on its own acknowledged detach. A refusal or missing answer appears in the warning and the
+  child's idle record. A child close reports `processEnded` only on an observed child exit.
+- In a launched tree, the root's terminating disconnect and the request to shut down the adapter
+  process tree do not establish whether any child survived.
 - The answer field names: `sessionId`, `children`, `outputOn`, `processEnded`, `released`,
   `childrenReleased`.
 - The launch-shaped tools refuse a child id by name rather than operating on its parent, and so

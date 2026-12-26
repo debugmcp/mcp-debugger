@@ -8,7 +8,7 @@ export interface DisconnectAct {
   outcome: 'sent' | 'answered' | 'refused' | 'no-answer' | 'not-sent' | 'unknown' | 'synthetic' | 'socket' | 'tracker';
   by?: 'response' | 'terminated' | 'exited';
   written?: boolean;
-  connection?: 'root' | 'target';
+  connection?: 'root' | 'target' | 'child';
   seq?: number;
   beforeWrite?: string;
   terminated?: boolean;

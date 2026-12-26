@@ -2,7 +2,7 @@
  * Core session management functionality including lifecycle, state management,
  * and event handling.
  */
-import { idleLogOutcome, childReleaseNote, adapterExitNote, diagnosticNote, endingFor, type EndingFields } from './endings/composer.js';
+import { idleLogOutcome, withChildWarnings, adapterExitNote, diagnosticNote, endingFor, type EndingFields } from './endings/composer.js';
 import { bindStop, observeStep } from './inspection/bound-stop-reader.js';
 import { resumeScope, stopOrder } from '../proxy/stop-order.js';
 import { EventEmitter } from 'events';
@@ -383,10 +383,8 @@ export type DetachResultData = DebugResultData & Pick<TreeAnswerFields, 'childre
 };
 
 /**
- * What a close did (the session tree, issue #1081): the rows it removed,
- * descendants first; how many of those were descendants; and, for a child,
- * whether its process was ended or released — for an attach root, that its
- * target and its descendants' were released to run on.
+ * Rows removed by this close and the observations on each connection.
+ * The top-level fate fields describe only the named session.
  */
 export interface CloseSessionOutcome {
   endingAnswer?: EndingFields;
@@ -395,15 +393,12 @@ export interface CloseSessionOutcome {
   closedSessionIds: string[];
   /** Closed ids whose targets were released, captured as each session was closed. */
   releasedSessionIds?: string[];
+  childAnswers?: Map<string, EndingFields & { stopFailed?: string }>;
   /** Descendants closed with the named session, when any. */
   childrenClosed?: number;
-  /** Reported root exit, or the existing child close policy pending a per-child account. */
+  /** An observed program exit on the named connection. */
   processEnded?: true;
-  /**
-   * The named session borrowed a program whose adapter
-   * acknowledged the detach (issue #1148), a child of an attached tree
-   * (issue #1343), or a child under `closeChild: 'release'`.
-   */
+  /** The named connection acknowledged its detach. */
   released?: true;
   /**
    * The named session borrowed its program and nothing acknowledged the
@@ -819,7 +814,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       // for it: never launched, or already over. Read now, at the decision —
       // the close removes the rows, and a child that ends during the cascade
       // was running when the policy decided. A child an earlier detach
-      // released is not one of them: its row is stopped, its process runs on.
+      // released can still have a recorded detach on its stopped row.
       // (The attach root that detach left behind is: nothing is attached to
       // it any more, so it reads "closed" beside its children's "released".)
       const tree = [root, ...this.descendantsDeepestFirst(root.id)];
@@ -827,7 +822,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         tree
           .filter((session) =>
             (session.state === SessionState.CREATED || isTerminalSessionState(session.state)) &&
-            session.programEndExplanation?.data?.released !== true)
+            (!session.parentSessionId || !session.ending?.acts.some(a => a.kind === 'detach')))
           .map((session) => session.id)
       );
       // Marked before the first await (issue #1127): from here the tree is
@@ -868,6 +863,9 @@ export abstract class SessionManagerCore extends EventEmitter {
     // An attach root's close releases its targets; a launch root's ends its
     // program; a session with nothing running had nothing done to it.
     const outcomeOf = (sessionId: string): IdleExpiryRecord['outcome'] => {
+      const child = report.childAnswers?.get(sessionId);
+      if (child?.released) return 'released';
+      if (child?.warning) return 'unconfirmed';
       if (withoutProgram.has(sessionId)) {
         return 'closed';
       }
@@ -876,10 +874,11 @@ export abstract class SessionManagerCore extends EventEmitter {
       if (sessionId === root.id && report.releaseUnconfirmed !== undefined) {
         return 'unconfirmed';
       }
-      return report.released || report.releasedSessionIds?.includes(sessionId) ? 'released' : 'ended';
+      return sessionId === root.id && report.released ? 'released' : 'ended';
     };
     for (const sessionId of report.closedSessionIds) {
       const outcome = outcomeOf(sessionId);
+      const child = report.childAnswers?.get(sessionId);
       this.recordIdleExpiry({
         sessionId,
         rootId: root.id,
@@ -889,7 +888,9 @@ export abstract class SessionManagerCore extends EventEmitter {
         windowMs,
         outcome,
         // The connection is said to be closed only when the stop succeeded (issue #1325).
-        ...(outcome === 'unconfirmed' && report.stopFailed !== undefined ? { stopFailed: report.stopFailed } : {})
+        ...(child?.warning ? { reason: child.warning } : {}),
+        ...(child?.stopFailed ? { stopFailed: child.stopFailed } : {}),
+        ...(sessionId === root.id && outcome === 'unconfirmed' && report.stopFailed !== undefined ? { stopFailed: report.stopFailed } : {})
       });
     }
     const others = report.closedSessionIds.length - 1;
@@ -1254,13 +1255,8 @@ export abstract class SessionManagerCore extends EventEmitter {
   }
 
   /**
-   * Close a session and its subtree, and say what the close did (issue
-   * #1081): the descendants it took with it, deepest first; for a child,
-   * whether its process was ended (a launched tree's child, by the policy's
-   * `closeChild` pin: debugpy terminates it) or released (a child of an
-   * attached tree, whatever its adapter, issue #1343, or one whose adapter
-   * can only release it); for an attach root, that every descendant was
-   * detached with its target kept running, as the root's own target is.
+   * Close descendants deepest first. Ownership and adapter policy decide
+   * what to request. Only evidence from the connection decides its answer.
    *
    * `releaseBeforeStop` (close_debug_session, issue #1325): an attach root's
    * target is released with the request and bound detach_from_process uses
@@ -1291,43 +1287,33 @@ export abstract class SessionManagerCore extends EventEmitter {
     // is a process this server did not start either.
     const record = session.ending;
     const preserveTargets = !options.terminateDebuggee && borrowsProgram(session);
-    record?.requestStop(preserveTargets ? 'release' : 'terminate');
+    const childEnd = session.parentSessionId
+      ? preserveTargets ? 'release' : this.childCloseSemantics(session)
+      : undefined;
+    record?.requestStop(childEnd ?? (preserveTargets ? 'release' : 'terminate'));
     const closedSessionIds: string[] = [];
     const releasedSessionIds: string[] = [];
+    const childAnswers = new Map<string, EndingFields & { stopFailed?: string }>();
     const finishClose = this.beginSubtreeClose(sessionId);
     try {
       for (const descendant of this.descendantsDeepestFirst(sessionId)) {
         const releaseChild = this.shouldReleaseDescendant(descendant, preserveTargets);
-        // Capture each outcome at its own close, not before the cascade: a
-        // later child can end naturally while an earlier close is awaited.
-        const released = releaseChild || descendant.programEndExplanation?.data?.released === true;
-        if (await this.closeSingleSession(descendant.id, { releaseChild })) {
+        const result = await this.closeSingleSessionReporting(descendant.id, { releaseChild });
+        if (result.closed) {
           closedSessionIds.push(descendant.id);
-          if (released) {
-            releasedSessionIds.push(descendant.id);
-          }
+          const answer = endingFor(descendant.ending, { tool: 'close', borrowed: preserveTargets, stopFailed: result.stopFailed });
+          childAnswers.set(descendant.id, { ...answer, stopFailed: result.stopFailed });
+          if (answer.released) releasedSessionIds.push(descendant.id);
         }
       }
       const childrenClosed = closedSessionIds.length;
-      // Read the named session's outcome after its descendants close, but
-      // before a terminating disconnect can clear its connection. A retained
-      // released child still runs on when only its row is being removed.
-      // A child of an attached tree is released whatever its adapter can do
-      // to it (issue #1343); a launched tree's child gets its adapter's
-      // close semantics. `released` is a child's: a root's outcome is read
-      // from its release below.
-      const childEnd = session.parentSessionId && session.proxyManager
-        ? preserveTargets ? 'release' : this.childCloseSemantics(session)
-        : undefined;
-      const alreadyReleased = session.parentSessionId && session.programEndExplanation?.data?.released === true;
-      const released = childEnd === 'release' || alreadyReleased;
       // An explicit terminating detach ends every child before the root's
       // disconnect can tear down their shared adapter/worker connection.
       if (options.terminateDebuggee && !session.proxyManager && !session.parentSessionId) {
         session.ending?.recordAct({ kind: 'terminate-disconnect', outcome: 'not-sent', written: false,
           message: 'no proxy for this run' });
       }
-      if (options.terminateDebuggee && session.proxyManager) {
+      if (options.terminateDebuggee && session.proxyManager && !session.parentSessionId) {
         try {
           await session.proxyManager.sendDapRequest('disconnect', { terminateDebuggee: true });
         } catch (disconnectError) {
@@ -1362,22 +1348,16 @@ export abstract class SessionManagerCore extends EventEmitter {
       const { closed } = result;
       const failedKill = record?.acts.find(a => a.kind === 'kill' && a.outcome !== 'accepted');
       const stopFailed = result.stopFailed ?? (failedKill ? 'the server could not stop the server helper process' : undefined);
-      // A child's fate is its adapter's close semantics only when its stop
-      // succeeded (issue #1325): a stop that failed may have forwarded
-      // nothing, and the answer carries that failure alone.
       const fate: BorrowedProgramFate = session.parentSessionId
-        ? stopFailed === undefined
-          ? { released: released === true, processEnded: childEnd === 'terminate' }
-          : { released: false, processEnded: false }
+        ? { released: false, processEnded: false }
         : this.fateOfClose(release, borrowedRoot);
-      const endingAnswer = !session.parentSessionId && record && (record.first || record.acts.length)
+      const own: EndingFields | undefined = record && (record.first || record.acts.length)
         ? endingFor(record, {
             tool: options.terminateDebuggee ? 'detach' : 'close', terminate: options.terminateDebuggee,
-            separateTerminate: !options.terminateDebuggee && !preserveTargets &&
-              session.adapterCapabilities?.supportsTerminateRequest === true &&
-              this.sessionStore.selectPolicy(session.language).terminateBeforeDisconnect === true,
-            borrowed: preserveTargets, fallback: fate, stopFailed, diagnosis: session.lastProxyError ?? session.programEndExplanation?.note
+            tree: childrenClosed > 0, borrowed: preserveTargets, fallback: fate, stopFailed,
+            diagnosis: session.lastProxyError ?? session.programEndExplanation?.note
           }) : undefined;
+      const endingAnswer = withChildWarnings(own, childAnswers);
       if (endingAnswer) {
         fate.released = !!endingAnswer.released;
         fate.processEnded = !!endingAnswer.processEnded;
@@ -1393,6 +1373,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         closed,
         ...(endingAnswer ? { endingAnswer } : {}),
         closedSessionIds,
+        ...(childAnswers.size > 0 && { childAnswers }),
         ...(releasedSessionIds.length > 0 ? { releasedSessionIds } : {}),
         ...(childrenClosed > 0 ? { childrenClosed } : {}),
         ...(closed && fate.processEnded ? { processEnded: true as const } : {}),
@@ -1408,21 +1389,17 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
   }
 
-  /**
-   * The detach cascade (issue #1081): release every descendant of an attach
-   * root, deepest first, ahead of the root's own detach — each child's
-   * connection is closed with `terminateDebuggee: false`, so the process
-   * runs on undebugged, and its row stays, `stopped`, with a program end
-   * that says it was released. Returns how many were released.
-   */
-  protected async releaseDescendants(session: ManagedSession): Promise<number> {
+  /** Retain the stopped rows and count only acknowledged releases. */
+  protected async releaseDescendants(session: ManagedSession, answers?: Map<string, EndingFields>): Promise<number> {
     let released = 0;
     for (const descendant of this.descendantsDeepestFirst(session.id)) {
-      if (isTerminalSessionState(descendant.state) && !descendant.proxyManager) {
+      if (descendant.pendingProxyStop) await descendant.pendingProxyStop;
+      if (isTerminalSessionState(descendant.state) && !descendant.proxyManager && !descendant.deferredWorkerStop) {
         continue;
       }
       clearPauseIntent(descendant);
-      const proxy = descendant.proxyManager;
+      const proxy = descendant.proxyManager ?? descendant.deferredWorkerStop;
+      descendant.deferredWorkerStop = undefined;
       if (proxy) {
         try {
           await this.stopView(descendant, proxy, true);
@@ -1433,11 +1410,13 @@ export abstract class SessionManagerCore extends EventEmitter {
           descendant.proxyManager = undefined;
         }
       }
-      descendant.programEndExplanation = childReleaseNote();
+      const answer = endingFor(descendant.ending, { tool: 'detach', borrowed: true });
+      answers?.set(descendant.id, answer);
+      if (answer.released) released++;
+      if (isTerminalSessionState(descendant.state)) continue;
       this._updateSessionState(descendant, SessionState.STOPPED, { site: 'releaseDescendants', event: 'release' });
       this.sessionStore.update(descendant.id, { sessionLifecycle: SessionLifecycleState.TERMINATED });
       this.stateShadow.lifecycle(descendant, SessionLifecycleState.TERMINATED, 'releaseDescendants');
-      released += 1;
     }
     return released;
   }
@@ -1531,26 +1510,23 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
     }
 
-    // A root that ended while its children lived kept its worker for them
-    // (issue #1081): an explicit close of the root stops it now.
+    // An error reap can leave a still-open borrowed child for explicit
+    // close. Join the reap before checking for that deferred view.
+    if (session.pendingProxyStop) {
+      await session.pendingProxyStop;
+      session.pendingProxyStop = undefined;
+    }
+
     if (session.deferredWorkerStop) {
       const deferred = session.deferredWorkerStop;
       session.deferredWorkerStop = undefined;
       try {
-        await this.stopView(session, deferred);
+        await this.stopView(session, deferred, options.releaseChild ?? (!!session.parentSessionId && borrowsProgram(session)));
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error);
         stopFailed ??= message;
         this.logger.error(`[SessionManager] Error stopping the deferred worker of session ${sessionId}:`, message);
       }
-    }
-
-    // A terminal event handler may have cleared proxyManager and left its
-    // stop() in flight; await it so close cannot outrun the teardown and
-    // report success while the worker is still dying (issue #502).
-    if (session.pendingProxyStop) {
-      await session.pendingProxyStop;
-      session.pendingProxyStop = undefined;
     }
 
     // The run's logpoint checkers end before the close answers (issue #1334).
@@ -1941,6 +1917,7 @@ export abstract class SessionManagerCore extends EventEmitter {
     }
 
     let child: ManagedSession | undefined;
+    let view: ReturnType<typeof parentProxy.createChildView> | undefined;
     try {
       const info = this.sessionStore.createSession({
         language: parent.language,
@@ -1976,7 +1953,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         child.functionBreakpoints.set(copy.id, copy);
       }
 
-      const view = parentProxy.createChildView(child.id);
+      view = parentProxy.createChildView(child.id);
       child.proxyManager = view;
       this.setupProxyEventHandlers(child, view, { stopOnEntry: false });
       this._updateSessionState(child, SessionState.RUNNING, { site: 'adoptReportedChild', event: 'adopt' });
@@ -2027,7 +2004,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         `[SessionManager] Adopting child ${reported.name} of session ${parent.id} failed: ${message}`
       );
       const closing = this.isSubtreeClosing(parent) || (child ? this.isSubtreeClosing(child) : false);
-      const releasePromise = release(`adoption failed: ${message}`, closing ? undefined : 'adoption-failed');
+      const releasePromise = view?.closeRequested ? undefined : release(`adoption failed: ${message}`, closing ? undefined : 'adoption-failed');
       if (child && this.sessionStore.get(child.id) === child && !this.isSubtreeClosing(child)) {
         // Use the normal subtree teardown: a grandchild may already have
         // been reported, and removing the last child must reap a root whose
@@ -3504,7 +3481,23 @@ export abstract class SessionManagerCore extends EventEmitter {
       cleanup(true);
     }
     try {
-      await (releaseChild && isChildProxyView(proxy) ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
+      if (!isChildProxyView(proxy)) {
+        await proxy.stop();
+        return;
+      }
+      const reap = natural && borrowsProgram(session);
+      const result = await (reap ? proxy.stop({ reap: true, terminateDebuggee: false })
+        : releaseChild ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
+      if (reap && !result?.closed && proxy.isRunning()) session.deferredWorkerStop = proxy;
+      if (!natural && !result?.disconnect && !session.ending?.first && !session.ending?.acts.length) {
+        session.ending?.recordAct({ kind: releaseChild ? 'detach' : 'terminate-disconnect', connection: 'child', outcome: 'unknown' });
+      }
+    } catch (error) {
+      if (session.parentSessionId && !natural) {
+        (session.ending ??= new EndingEvidence()).recordAct({ kind: releaseChild ? 'detach' : 'terminate-disconnect',
+          connection: 'child', outcome: 'unknown', message: error instanceof Error ? error.message : String(error) });
+      }
+      throw error;
     } finally {
       cleanup(false);
     }
