@@ -318,6 +318,8 @@ export const ErrorMessages = {
     `The exception was raised in '${raised}', which has already unwound: its variables are readable.` +
     (live ? ` Execution is paused in '${live.name}' (${live.where}); a step continues from there.` : ''),
 
+  proxyStepSuperseded: 'Another request superseded the step before a landing was confirmed. Check the current state of the session with list_debug_sessions. Use get_stack_trace if paused or wait_for_stop if running.',
+
   /**
    * Informational message for step operations still executing after the grace window (issues #849, #1178).
    * Occurs when: A step operation (stepOver, stepInto, stepOut) doesn't receive a 'stopped' event

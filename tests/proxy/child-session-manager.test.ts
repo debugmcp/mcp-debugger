@@ -1952,7 +1952,7 @@ describe('ChildSessionManager', () => {
       expect(forwarded).toEqual([resumed, breakpointStop]);
     });
 
-    it.each(['exited', 'terminated', 'transportLost', 'close'])('returns the program target events before %s', async end => {
+    it.each(['exited', 'terminated', 'transportLost', 'close'])('discards private target events at %s', async end => {
       const { mgr, child, forwarded } = await steppingTarget();
       await mgr.stepRequest('next', STEP);
       const resume = dapEvent('continued', { threadId: 1 });
@@ -1963,11 +1963,12 @@ describe('ChildSessionManager', () => {
       if (terminal) child.emit('event', dapEvent(end, {}));
       else child.emit(end);
       await mgr.flushEvents();
-      expect(forwarded).toEqual([resume, stop, ...(terminal ? [dapEvent(end, {})] : [])]);
+      expect(forwarded).toEqual(terminal ? [dapEvent(end, {})] : []);
+      expect(mgr.stepRequest('next', STEP)).toBeNull();
     });
 
     it('drains released events through the bridge before a replacement step writes', async () => {
-      const { mgr, child, forwarded } = await steppingTarget();
+      const { mgr, child, forwarded, cdp } = await steppingTarget();
       await mgr.stepRequest('next', STEP);
       const batch = [
         dapEvent('continued', { threadId: 1 }),
@@ -1975,17 +1976,23 @@ describe('ChildSessionManager', () => {
         dapEvent('continued', { threadId: 1 }),
         dapEvent('stopped', { reason: 'exception', threadId: 1 })
       ];
-      for (const evt of batch) child.emit('event', evt);
+      for (const evt of batch) {
+        if (evt.event === 'continued') cdp.resumed();
+        else cdp.paused({ reason: 'other', line: 2 });
+        child.emit('event', evt);
+      }
       let atWrite: DebugProtocol.Event[] = [];
       await mgr.stepRequest('stepIn', STEP, () => { atWrite = [...forwarded]; });
-      expect(atWrite).toEqual(batch);
+      expect(atWrite).toEqual([expect.objectContaining({ event: 'proxyStepWalkEnded' }), batch[3]]);
     });
 
     it('a request that resumes the target ends a step in flight; any other request leaves it', async () => {
-      const { mgr, child, forwarded } = await steppingTarget();
+      const { mgr, child, forwarded, cdp } = await steppingTarget();
       await mgr.stepRequest('next', STEP);
 
       await mgr.beforeChildRequest('threads');
+      cdp.resumed();
+      cdp.paused({ reason: 'step', line: 2 });
       const resume = dapEvent('continued', { threadId: 1 });
       child.emit('event', resume);
       child.emit('event', dapEvent('stopped', { reason: 'pause', threadId: 1 }));
@@ -1994,11 +2001,11 @@ describe('ChildSessionManager', () => {
       expect(forwarded).toEqual([]);
 
       await mgr.beforeChildRequest('continue');
-      expect(forwarded).toEqual([resume, dapEvent('stopped', { reason: 'pause', threadId: 1 })]);
+      expect(forwarded).toEqual([expect.objectContaining({ event: 'proxyStepWalkEnded' }), dapEvent('stopped', { reason: 'pause', threadId: 1 })]);
       const breakpointStop = dapEvent('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] });
       child.emit('event', breakpointStop);
       await mgr.flushEvents();
-      expect(forwarded).toEqual([resume, dapEvent('stopped', { reason: 'pause', threadId: 1 }), breakpointStop]);
+      expect(forwarded).toEqual([expect.objectContaining({ event: 'proxyStepWalkEnded' }), dapEvent('stopped', { reason: 'pause', threadId: 1 }), breakpointStop]);
     });
 
     it("hands the stepper's own report to the function-breakpoint bridge like any stop of the target", async () => {

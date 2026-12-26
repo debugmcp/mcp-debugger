@@ -454,7 +454,8 @@ export const PROXY_STEP_WALK_STARTED_EVENT = 'proxyStepWalkStarted';
 // going: it reached its step limit and the step is stepping out (`why: 'limit'`,
 // sent just before the step-out), or js-debug resumed a pause of its own during
 // the walk, after which whether V8 still carries the step is not known
-// (`why: 'resumed'`). Body: `{ threadId, why }`.
+// (`why: 'resumed'`). An acknowledged step superseded by another request
+// uses `why: 'superseded'` before reporting the target state. Body: `{ threadId, why }`.
 export const PROXY_STEP_WALK_ENDED_EVENT = 'proxyStepWalkEnded';
 
 /**

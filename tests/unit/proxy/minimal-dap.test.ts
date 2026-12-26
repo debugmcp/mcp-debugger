@@ -3179,7 +3179,9 @@ describe('MinimalDapClient', () => {
       expect(cdp.sent).toContain('Debugger.stepOver');
       expect(target.requests.map((request) => request.command)).not.toContain('next');
 
-      // While the step is in flight its pauses are the stepper's...
+      // V8 is still at this pause when the competing request arrives.
+      cdp.emit('cdp-event', 'Debugger.resumed', {});
+      cdp.paused();
       target.push({ type: 'event', event: 'stopped', body: { reason: 'pause', threadId: 1 } });
       await client.flushChildEvents();
       expect(stops).toEqual([]);

@@ -73,8 +73,8 @@
  *   sends one `stopped` per pause it keeps, out of order with the
  *   `continued` of the next resume. The last one is forwarded: as reason
  *   `step` on a landing (it arrives as `pause`, or `step`), unchanged on a
- *   real stop. An interrupted walk instead returns every withheld event
- *   unchanged, in arrival order, before yielding the target (#1528).
+ *   real stop. An interrupted walk reports only the current pause. Pauses
+ *   V8 has left stay private, including at target shutdown (#1528).
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { createLogger } from '../utils/logger.js';
@@ -236,16 +236,22 @@ interface Chain {
   pauseRequested: boolean;
   /** That pause was taken on no breakpoint of js-debug's: it is reported as the pause it is. */
   pauseTaken: boolean;
-  /** Original DAP events until the walk commits or gives them back. */
-  events: DebugProtocol.Event[];
+  /** A successful first reply already told the caller that execution resumed. */
+  acknowledged: boolean;
+  continued?: DebugProtocol.Event;
+  /** Latest DAP stop with no subsequent DAP resume. */
+  currentStop?: DebugProtocol.Event;
+  /** The last pause counted in kept, distinguished by CDP object identity. */
+  lastKept?: CdpPaused;
+  superseded?: boolean;
   /**
    * The chain ended by resuming the program (the stack it started on is
    * gone) and the resume is out: a `stopped` beyond the chain's kept pauses
    * is the program's next stop, never the chain's.
    */
   leaving: boolean;
-  /** Index of the first event after the walk, forwarded even on success. */
-  afterLeaving?: number;
+  /** Program events following the final resume, in order for normal completion. */
+  afterLeaving: DebugProtocol.Event[];
   startedAt: number;
 }
 
@@ -302,6 +308,8 @@ export class JsStepper {
   private chain: Chain | null = null;
   /** `stopped` events of a finished chain still on their way; dropped when they arrive, until the deadline. */
   private owed = 0;
+  /** An interrupted walk can still be reporting private pauses during its replacement. */
+  private abandonedOwed = false;
   private owedUntil = 0;
   /**
    * Scripts of Node's own that js-debug marked "Skipped by skipFiles", not
@@ -373,7 +381,8 @@ export class JsStepper {
     if (!kind || !origin || !this.cdp) {
       throw new Error(`The JavaScript stepper cannot serve '${command}' now`);
     }
-    const released = this.abandonChain('another step was requested');
+    if (!this.abandonedOwed) this.owed = 0;
+    const released = this.abandonChain('another step was requested', true);
 
     const top = origin.callFrames[0];
     const chain: Chain = {
@@ -394,33 +403,38 @@ export class JsStepper {
       capped: false,
       pauseRequested: false,
       pauseTaken: false,
-      events: [],
+      acknowledged: false,
+      afterLeaving: [],
       leaving: false,
       startedAt: Date.now()
     };
     this.chain = chain;
-    this.owed = 0;
 
+    const response = (): DebugProtocol.Response => ({
+      type: 'response', seq: 0, request_seq: -1, command, success: true,
+      body: chain.superseded ? { proxyStepSuperseded: true } : {}
+    });
     try {
       // js-debug's mark on the frame the step starts from: a module of Node's
       // own it skips is then not asked about again at a landing.
       if (released && this.flushEvents) {
         await this.flushEvents();
-        if (chain.cancelled) throw new Error(chain.cancelled);
+        if (chain.cancelled) return response();
       }
       await this.isSkipped(chain, origin);
-      if (chain.cancelled) throw new Error(chain.cancelled);
+      if (chain.cancelled) return response();
       onWrite?.();
       await this.sendStep(chain, CDP_COMMAND[kind]);
     } catch (err) {
+      if (chain.superseded) return response();
       if (this.chain === chain) this.abandonChain(errorText(err));
       throw err;
     }
-    if (!chain.cancelled) void this.run(chain);
-    return {
-      type: 'response', seq: 0, request_seq: -1, command, success: true,
-      body: chain.cancelled ? { proxyStepSuperseded: true } : {}
-    };
+    if (!chain.cancelled) {
+      chain.acknowledged = true;
+      void this.run(chain);
+    }
+    return response();
   }
 
   /**
@@ -429,7 +443,7 @@ export class JsStepper {
    */
   async beforeRequest(command: string): Promise<void> {
     if (CHAIN_ENDING_REQUESTS.has(command) || Object.hasOwn(STEP_OF_COMMAND, command)) {
-      if (this.abandonChain(`a '${command}' request`)) await this.flushEvents?.();
+      if (this.abandonChain(`a '${command}' request`, true)) await this.flushEvents?.();
     } else if (command === 'pause' && this.chain) {
       // An explicit pause wins over a step in flight: wherever V8 stops next
       // is the caller's pause, in skipped code too. V8 reports a pause taken
@@ -450,10 +464,20 @@ export class JsStepper {
       return false;
     }
     const chain = this.chain;
-    if (chain && (event.event === 'continued' || event.event === 'stopped')) {
-      chain.events.push(event);
+    if (event.event === 'continued' && chain) {
+      chain.continued ??= event;
+      chain.currentStop = undefined;
+      if (chain.afterLeaving.length) chain.afterLeaving.push(event);
+      return true;
     }
     if (event.event === 'stopped') {
+      // A previous walk can still owe a report when a replacement starts.
+      if (Date.now() > this.owedUntil) this.owed = 0;
+      if (this.owed > 0 && this.looksOwed(event)) {
+        this.owed--;
+        return true;
+      }
+      if (chain) chain.currentStop = event;
       if (chain?.leaving && chain.stoppedSeen >= chain.kept) {
         // js-debug reports pauses in order, so once every kept pause of the
         // chain is reported, a `stopped` after its resume is the program's
@@ -461,7 +485,7 @@ export class JsStepper {
         // answer to the resume was still on its way: review 9, M1). It goes
         // out as itself, after the chain's record that it resumed.
         logger.debug(`[JsStepper] DAP stopped after the step resumed the program (reason=${(event.body as { reason?: string } | undefined)?.reason}): held until the step's record is out`);
-        chain.afterLeaving ??= chain.events.length - 1;
+        chain.afterLeaving.push(event);
         return true;
       }
       if (chain) {
@@ -475,20 +499,8 @@ export class JsStepper {
         chain.wake?.();
         return true;
       }
-      if (this.owed > 0) {
-        if (Date.now() > this.owedUntil) {
-          this.owed = 0;
-        } else if (this.looksOwed(event)) {
-          // A late report of one of the finished step's own pauses.
-          this.owed--;
-          return true;
-        }
-      }
-      return false;
     }
-    // One `continued` per resume: a chain's are its own business. The caller
-    // was told the program resumed when the step was answered.
-    return event.event === 'continued' && chain !== null;
+    return false;
   }
 
   /** For the log and the tests. */
@@ -628,10 +640,12 @@ export class JsStepper {
       if (decided !== 'kept') {
         return { kind: 'wait' };
       }
+      chain.lastKept = pause;
       chain.kept++;
       chain.pauseTaken = chain.pauseRequested && !foreignHit;
       return { kind: 'real-stop' };
     }
+    chain.lastKept = pause;
     chain.kept++;
 
     const skipped = await this.isSkipped(chain, pause);
@@ -762,7 +776,7 @@ export class JsStepper {
   }
 
   /** The walk is no longer known to be going: the record of it is withdrawn. */
-  private recordWalkEnded(chain: Chain, why: 'limit' | 'resumed' | 'failed'): void {
+  private recordWalkEnded(chain: Chain, why: 'limit' | 'resumed' | 'failed' | 'superseded'): void {
     chain.walkRecorded = false;
     this.deliver({ seq: 0, type: 'event', event: PROXY_STEP_WALK_ENDED_EVENT, body: { threadId: chain.threadId ?? 0, why } });
   }
@@ -907,9 +921,7 @@ export class JsStepper {
     } else if (ender === 'real-stop' && chain.lastStopped) {
       this.deliver(chain.lastStopped);
     }
-    if (chain.afterLeaving !== undefined) {
-      for (const next of chain.events.slice(chain.afterLeaving)) this.deliver(next);
-    }
+    for (const next of chain.afterLeaving) this.deliver(next);
   }
 
   /**
@@ -939,30 +951,41 @@ export class JsStepper {
   }
 
   /** Move any uncollected `stopped` events of `chain` into `this.owed`, at most once. */
-  private accountOwed(chain: Chain): void {
+  private accountOwed(chain: Chain, kept = chain.kept): void {
     if (Date.now() > this.owedUntil) {
       this.owed = 0;
     }
-    const missing = Math.max(0, chain.kept - chain.stoppedSeen);
+    const missing = Math.max(0, kept - chain.stoppedSeen);
     if (missing > 0) {
+      this.abandonedOwed = !!chain.cancelled;
       this.owed += missing;
       this.owedUntil = Date.now() + this.tunables.settleCeilingMs;
     }
   }
 
-  /** Only a completed walk may collapse its events or claim late stops.
-   * Detach synchronously, before a replacement write or a terminal event.
-   * A late answer from this walk can no longer release the same batch. */
-  private abandonChain(why: string): boolean {
+  /** Detach before invoking callbacks. A competing write must see the current
+   * stop, never a replay of the intermediate pauses V8 already resumed. */
+  private abandonChain(why: string, superseded = false): boolean {
     const chain = this.chain;
     if (!chain) return false;
     this.chain = null;
     chain.cancelled = why || 'step interrupted';
+    chain.superseded = superseded;
     chain.wake?.();
-    const events = chain.events.splice(0);
-    logger.debug(`[JsStepper] step ${chain.kind} interrupted (${why}), releasing ${events.length} events`);
-    for (const event of events) this.deliver(event);
-    return events.length > 0;
+    const after = chain.afterLeaving.length > 0;
+    chain.afterLeaving.length = 0;
+    if (!this.cdp) return false;
+
+    // Reports are ordered. Exclude the current pause from the debt so its
+    // late report can still pass through unchanged if we have not seen it.
+    const left = chain.kept - (chain.lastKept === this.current ? 1 : 0);
+    this.accountOwed(chain, left);
+    const stop = this.current && (after || chain.stoppedSeen > left) ? chain.currentStop : undefined;
+    const resume = chain.acknowledged ? undefined : chain.continued;
+    if (chain.acknowledged && superseded) this.recordWalkEnded(chain, 'superseded');
+    if (resume) this.deliver(resume);
+    if (stop) this.deliver(stop);
+    return !!(resume || stop || (chain.acknowledged && superseded));
   }
 
   /** What the top frame of `pause` returns to; js-debug is asked once per pause. Never throws. */

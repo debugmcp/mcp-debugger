@@ -60,6 +60,7 @@ import { ErrorMessages } from '../../utils/error-messages.js';
 import {
   PROXY_STEP_LEFT_STACK_EVENT,
   PROXY_STEP_RECORD_EVENTS,
+  PROXY_STEP_WALK_ENDED_EVENT,
   PROXY_STEP_WALK_STARTED_EVENT
 } from '../../proxy/dap-proxy-interfaces.js';
 import type { InFlightStep, ManagedSession } from '../session-store.js';
@@ -479,11 +480,6 @@ export class ExecutionController {
     // answer says what the latest one means. Only records that arrive while
     // this step waits.
     let latestRecord: StepperRecord | undefined;
-    const onDapEvent = (event: string, body: unknown): void => {
-      if (PROXY_STEP_RECORD_EVENTS.includes(event)) {
-        latestRecord = { event, body };
-      }
-    };
 
     return new Promise((resolve) => {
       let settled = false;
@@ -513,6 +509,21 @@ export class ExecutionController {
         settled = true;
         cleanup();
         resolve(result);
+      };
+
+      const superseded = () => {
+        if (session.inFlightStep === inFlightRecord) session.inFlightStep = undefined;
+        settle({ success: true, state: session.state, data: {
+          pending: true, message: ErrorMessages.proxyStepSuperseded
+        } });
+      };
+      const onDapEvent = (event: string, body: unknown): void => {
+        if (event === PROXY_STEP_WALK_ENDED_EVENT && (body as { why?: string })?.why === 'superseded') {
+          // A replacement step can already be listening for its own reply.
+          if (answered) superseded();
+        } else if (PROXY_STEP_RECORD_EVENTS.includes(event)) {
+          latestRecord = { event, body };
+        }
       };
 
       let directReader: BoundStopReader | undefined;
@@ -747,13 +758,7 @@ export class ExecutionController {
           if (session.proxyManager !== proxyManager || isTerminalSessionState(session.state)) return;
           // The proxy released the target's raw events before this reply.
           // They describe the session, but cannot certify this step's landing.
-          if (response?.body?.proxyStepSuperseded === true) {
-            if (session.inFlightStep === inFlightRecord) session.inFlightStep = undefined;
-            settle({ success: true, state: session.state, data: {
-              pending: true, message: 'Step interrupted before a landing was confirmed.'
-            } });
-            return;
-          }
+          if (response?.body?.proxyStepSuperseded === true) return superseded();
           if (this.resumedCurrentStop(session, proxyManager)) {
             if (!settled) session.inFlightStep = inFlightRecord;
             markRunning();
