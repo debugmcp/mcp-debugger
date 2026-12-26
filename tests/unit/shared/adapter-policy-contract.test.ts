@@ -30,6 +30,7 @@ import {
   type GeneratedFileCandidate,
   type GeneratedFileContext,
   type LocalVariableExtraction,
+  type LogpointPolicy,
   type StackFrame,
   type UnboundBreakpointContext,
   type Variable
@@ -496,6 +497,15 @@ describe('AdapterPolicy contract — dispatch', () => {
   it('falls back to DefaultAdapterPolicy for an unknown language', () => {
     expect(getPolicyForLanguage('klingon')).toBe(DefaultAdapterPolicy);
     expect(getPolicyForLanguage('klingon').logpoints).toBeUndefined();
+  });
+
+  it('keeps message hooks, not condition guards, off an engine without logpoints (checked by typecheck:tests)', () => {
+    // @ts-expect-error -- it has no log message to check (#1472)
+    const checksMessages: LogpointPolicy = { supported: false, validate: () => undefined };
+    // @ts-expect-error -- it has no log message to translate (#1472)
+    const translatesMessages: LogpointPolicy = { supported: false, toWire: (bp) => ({ line: bp.line }) };
+    const guardsConditions: LogpointPolicy = { supported: false, validateCondition: () => undefined, withholdFromWire: () => undefined };
+    for (const policy of [checksMessages, translatesMessages, guardsConditions]) expect(policy.supported).toBe(false);
   });
 });
 

@@ -559,7 +559,11 @@ export interface LogMessageChecker {
   readonly child?: { readonly targetId: string; readonly configuration: Readonly<Record<string, unknown>> };
 }
 
-type LogpointPolicy = ({ supported: false } | {
+/**
+ * What a policy declares about logpoints. An engine without them cannot translate or check a log
+ * message, but it can still guard plain conditions (`validateCondition`, `withholdFromWire`).
+ */
+export type LogpointPolicy = ({ supported: false; toWire?: undefined; validate?: undefined } | {
   supported: true;
   grammar: 'javascript' | 'debugpy' | 'delve' | 'codelldb' | 'cobol' | 'dart' | 'mock';
   /** Output category after applying the DAP default. */

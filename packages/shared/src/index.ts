@@ -200,6 +200,7 @@ export type {
   LogMessageChecker,
   LogMessageCheckerSpec,
   LogMessageCheckerReply,
+  LogpointPolicy,
   LogpointGateContext,
   ChildSessionStrategy,
   AdapterSpecificState,
