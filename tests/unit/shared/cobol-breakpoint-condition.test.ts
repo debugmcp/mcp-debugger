@@ -9,8 +9,13 @@ describe('COBOL breakpoint operands', () => {
     ['spaces before an invalid operand', 'X=' + ' '.repeat(49_997) + '!', 'invalid', false],
     ['name without operator', 'X'.repeat(50_000), 'invalid', true],
     ['alternating quotes', 'X=' + `'"`.repeat(24_999), 'invalid', false],
-  ] as const)('bounds both parsers on 50,000 characters of %s', (_, input, kind, isReference) => {
-    expect(input).toHaveLength(50_000);
+    ['zeros', '0'.repeat(50_000), 'invalid', false],
+    ['digits followed by a letter', '9'.repeat(50_000) + 'A', 'invalid', true],
+    ['decimal zeros', 'X=' + '0'.repeat(50_000), 'cobol', false],
+    ['digit-leading right operand', 'X=' + '9'.repeat(50_000) + 'A', 'cobol', false],
+    ['spaces before AND', 'X=1.2' + ' '.repeat(50_000) + 'AND Y=0', 'cobol', false],
+  ] as const)('bounds both parsers on long runs of %s', (_, input, kind, isReference) => {
+    expect(input.length).toBeGreaterThanOrEqual(50_000);
     const start = performance.now();
     const condition = parseCobolBreakpointCondition(input);
     const middle = performance.now();
@@ -28,6 +33,27 @@ describe('COBOL breakpoint operands', () => {
     '"ok"AND X = 2', "'ok' junk", '1AND X=2'
   ])('refuses %s as a comparison operand', operand => {
     expect(parseCobolBreakpointCondition(`A = ${operand}`).kind).toBe('invalid');
+  });
+
+  it('distinguishes digit-leading names from decimals across whitespace and connectors', () => {
+    expect(parseCobolBreakpointCondition('X=123-ABC\u00a0aNd\tY=-012.30')).toMatchObject({
+      kind: 'cobol', groups: [[{ right: { source: '123-ABC' } }, { right: { mantissa: -1230n, scale: 2 } }]]
+    });
+  });
+
+  it('preserves the diagnostic for a dangling connective after a figurative constant', () => {
+    expect(parseCobolBreakpointCondition('X=SPACE AND')).toEqual({
+      kind: 'invalid',
+      reason: 'Unsupported COBOL breakpoint condition "X=SPACE AND". Compare a data name with a literal or another name, or use /nat for C (e.g. /nat b_19[0] > 15).'
+    });
+  });
+
+  it('requires literal spaces after a lowercase engine prefix', () => {
+    for (const prefix of ['/nat', '/py']) {
+      expect(parseCobolBreakpointCondition(prefix + '   x').kind).toBe('native');
+      expect(parseCobolBreakpointCondition(prefix + ' \tx').kind).toBe('invalid');
+      expect(parseCobolBreakpointCondition(prefix.toUpperCase() + ' x').kind).toBe('invalid');
+    }
   });
 
   it('defers generated symbols until the expression mode is known and accepts explicit native syntax', () => {

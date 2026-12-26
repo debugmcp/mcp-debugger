@@ -42,33 +42,53 @@ type Token =
   | { kind: 'punct'; text: Punct };
 
 const PREFIXES: readonly ShimPrefix[] = ['/hex', '/raw', '/addr', '/len'];
-const WORD = /^[A-Z0-9_]+(?:-[A-Z0-9_]+)*/;
+
+// ECMAScript whitespace and line terminators, as consumed by String.trim().
+export function isCobolWhitespace(code: number): boolean {
+  return (code >= 9 && code <= 13) || code === 32 || code === 0xa0 || code === 0x1680
+    || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029
+    || code === 0x202f || code === 0x205f || code === 0x3000 || code === 0xfeff;
+}
+
+export function isDecimalDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isWordChar(code: number): boolean {
+  return (code >= 65 && code <= 90) || isDecimalDigit(code) || code === 95;
+}
 
 function tokenize(text: string): Token[] | undefined {
   const tokens: Token[] = [];
-  let rest = text;
-  while (rest.length > 0) {
-    const trimmed = rest.replace(/^\s+/, '');
-    if (trimmed.length === 0) {
-      break;
-    }
-    const word = WORD.exec(trimmed);
-    if (word) {
-      const w = word[0];
-      if (/^\d+$/.test(w)) {
-        tokens.push({ kind: 'int', value: Number(w) });
-      } else if (/[A-Z]/.test(w)) {
-        tokens.push({ kind: 'ident', text: w });
-      } else {
-        return undefined; // digits and hyphens only: neither a number nor a name
-      }
-      rest = trimmed.slice(w.length);
+  let pos = 0;
+  while (pos < text.length) {
+    if (isCobolWhitespace(text.charCodeAt(pos))) {
+      pos++;
       continue;
     }
-    const ch = trimmed[0];
+    if (isWordChar(text.charCodeAt(pos))) {
+      const start = pos;
+      let digitsOnly = true;
+      let hasLetter = false;
+      do {
+        const code = text.charCodeAt(pos++);
+        if (!isDecimalDigit(code)) digitsOnly = false;
+        if (code >= 65 && code <= 90) hasLetter = true;
+        // A hyphen belongs to the word only between two word characters.
+        if (text[pos] === '-' && isWordChar(text.charCodeAt(pos + 1))) {
+          digitsOnly = false;
+          pos++;
+        }
+      } while (isWordChar(text.charCodeAt(pos)));
+      const word = text.slice(start, pos);
+      if (digitsOnly) tokens.push({ kind: 'int', value: Number(word) });
+      else if (hasLetter) tokens.push({ kind: 'ident', text: word });
+      else return undefined;
+      continue;
+    }
+    const ch = text[pos++];
     if (ch === '(' || ch === ')' || ch === ',' || ch === ':' || ch === '+' || ch === '-') {
       tokens.push({ kind: 'punct', text: ch as Punct });
-      rest = trimmed.slice(1);
       continue;
     }
     return undefined;
@@ -263,7 +283,7 @@ export function parseCobolExpression(text: string): CobolExpression | undefined 
   let prefix: ShimPrefix | undefined;
   const lower = source.toLowerCase();
   for (const candidate of PREFIXES) {
-    if (lower.startsWith(candidate) && /\s/.test(source.charAt(candidate.length))) {
+    if (lower.startsWith(candidate) && isCobolWhitespace(source.charCodeAt(candidate.length))) {
       prefix = candidate;
       source = source.slice(candidate.length).trim();
       break;
