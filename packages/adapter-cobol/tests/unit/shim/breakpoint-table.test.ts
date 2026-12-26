@@ -25,24 +25,24 @@ describe('BreakpointTable', () => {
 
   it('keeps a condition every breakpoint on the line asked for, and drops disagreeing ones with a message', () => {
     const table = new BreakpointTable();
-    let send = table.setUserBreakpoints({ path: FILE }, [{ line: 32, condition: 'WS-IDX > 2' }, { line: 32, condition: 'WS-IDX > 2' }]);
-    expect(lines(send)).toEqual([[32, 'WS-IDX > 2']]);
+    let send = table.setUserBreakpoints({ path: FILE }, [{ line: 32, condition: '/nat idx > 2' }, { line: 32, condition: '/nat idx > 2' }]);
+    expect(lines(send)).toEqual([[32, '/nat idx > 2']]);
     let view = table.recordResponse(send.key, [{ id: 1, line: 32, verified: true }]);
     expect(view.map((bp) => bp.message)).toEqual([undefined, undefined]);
 
-    send = table.setUserBreakpoints({ path: FILE }, [{ line: 32, condition: 'WS-IDX > 2' }, { line: 32 }]);
+    send = table.setUserBreakpoints({ path: FILE }, [{ line: 32, condition: '/nat idx > 2' }, { line: 32 }]);
     expect(lines(send)).toEqual([[32, undefined]]);
     view = table.recordResponse(send.key, [{ id: 1, line: 32, verified: true }]);
     expect(view[0].message).toBe('condition not applied: line 32 is shared by breakpoints with different conditions');
     expect(view[1].message).toBeUndefined();
 
     // A function breakpoint's own condition travels, and never leaks onto a line breakpoint.
-    table.addFunctionBreakpoint('1000-INIT', FILE, 37, '1000-INIT (paragraph of HELLO)', 'WS-IDX = 1');
+    table.addFunctionBreakpoint('1000-INIT', FILE, 37, '1000-INIT (paragraph of HELLO)', '/nat idx == 1');
     send = table.setUserBreakpoints({ path: FILE }, [{ line: 32 }]);
-    expect(lines(send)).toEqual([[32, undefined], [37, 'WS-IDX = 1']]);
-    table.addFunctionBreakpoint('2000-COMPUTE', FILE, 32, '2000-COMPUTE (paragraph of HELLO)', 'WS-IDX = 5');
+    expect(lines(send)).toEqual([[32, undefined], [37, '/nat idx == 1']]);
+    table.addFunctionBreakpoint('2000-COMPUTE', FILE, 32, '2000-COMPUTE (paragraph of HELLO)', '/nat idx == 5');
     send = table.engineSendFor(send.key);
-    expect(lines(send)).toEqual([[32, undefined], [37, 'WS-IDX = 1']]);
+    expect(lines(send)).toEqual([[32, undefined], [37, '/nat idx == 1']]);
     view = table.recordResponse(send.key, [{ id: 1, line: 32, verified: true }, { id: 3, line: 37, verified: true }]);
     expect(view[0].message).toBeUndefined();
     const conflicting = table.functionBreakpoints().find((r) => r.name === '2000-COMPUTE')!;

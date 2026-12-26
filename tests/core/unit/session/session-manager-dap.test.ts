@@ -6261,6 +6261,18 @@ describe('SessionManager - DAP Operations', () => {
       expect(normalizeStopReason.mock.calls.at(-1)![2]).toMatchObject({ sessionMode: 'launch', stopOnEntry: false });
     });
 
+    it('reports a condition read failure inside the launch hold', async () => {
+      const session = await sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      const description = 'COBOL breakpoint condition failed: WS-NUM: invalid digit';
+      const proxy = dependencies.mockProxyManager;
+      const emit = proxy.emit.bind(proxy);
+      vi.spyOn(proxy, 'emit').mockImplementation((event, ...args) => event === 'stopped'
+        ? emit(event, 1, 'breakpoint', { reason: 'breakpoint', threadId: 1, description })
+        : emit(event, ...args));
+      const result = await sessionManager.startDebugging(session.id, 'test.py', undefined, { stopOnEntry: true } as never);
+      expect(result.data).toMatchObject({ reason: 'breakpoint', message: expect.stringContaining(description) });
+    });
+
     it('warns at launch about unbound function breakpoints on eager adapters (#308)', async () => {
       const session = await sessionManager.createSession({
         language: DebugLanguage.MOCK,
@@ -6275,6 +6287,9 @@ describe('SessionManager - DAP Operations', () => {
       // re-sync leaves the fn bp unverified — the eager-policy warning fires.
       const warning = (result.data as { warning?: string } | undefined)?.warning;
       expect(warning).toMatch(/not bound at launch/);
+      expect(warning).toContain('will bind only if code defining it is loaded later');
+      expect(warning).toMatch(/if it never binds, check the symbol name/i);
+      expect(warning).not.toContain('will not stop there');
       expect(warning).toContain("'main'");
     });
 

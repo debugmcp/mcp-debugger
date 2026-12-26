@@ -10,7 +10,7 @@
  * long as the line stays in the list (measured), so adding or removing the shim's
  * lines never renumbers the client's; sending one line twice is what it does not
  * tolerate (two ids, or one id for both, measured), hence one entry per line. Two
- * breakpoints on one line with different conditions therefore cannot both be
+ * breakpoints on one line with conflicting native conditions therefore cannot both be
  * honoured: the line is sent unconditional and each affected entry says so in
  * its message. A file is always sent under the first spelling of its path the
  * shim saw (normalised), because the engine keys its own per-file table on the
@@ -23,6 +23,7 @@
  * and a `breakpoint` event for the line is mirrored under each function id.
  * Lines only the shim asked for never reach the client under the engine's id.
  */
+import { parseCobolBreakpointCondition, type CobolComparison } from '@debugmcp/shared';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { normalisePath } from './manifest-registry.js';
@@ -52,6 +53,22 @@ export interface FunctionBreakpointRecord {
   internal?: boolean;
 }
 
+interface BreakpointTarget {
+  fnId?: number;
+  logMessage?: string;
+  groups?: CobolComparison[][];
+  native?: string;
+}
+
+function targetFor(condition: string | undefined, target: BreakpointTarget, native: boolean): BreakpointTarget {
+  if (condition === undefined) return target;
+  const parsed = parseCobolBreakpointCondition(condition, native);
+  if (parsed.kind === 'invalid') throw new Error(parsed.reason);
+  if (parsed.kind === 'native') target.native = condition.trim();
+  else target.groups = parsed.groups;
+  return target;
+}
+
 /** One position of the list last sent to the engine for a file. */
 export interface SentEntry {
   line: number;
@@ -68,6 +85,8 @@ export interface SentEntry {
   condition?: string;
   /** Some breakpoints on this line wanted a condition the line was not sent with. */
   conditionDropped: boolean;
+  /** Local conditions are evaluated independently, even on a shared engine line. */
+  targets?: BreakpointTarget[];
   /** A client entry's `hitCondition` was not sent: the line carries more than that one breakpoint. */
   hitConditionDropped: boolean;
 }
@@ -91,6 +110,7 @@ export interface EngineSend {
 }
 
 export class BreakpointTable {
+  nativeExpressions = false;
   private readonly files = new Map<string, FileState>();
   private readonly functions = new Map<number, FunctionBreakpointRecord>();
   private nextFunctionId = FUNCTION_BP_ID_BASE;
@@ -131,12 +151,6 @@ export class BreakpointTable {
     // one there (two entries on one line get one id or a duplicated one from CodeLLDB).
     const sent: SentEntry[] = [];
     const byLine = new Map<number, SentEntry>();
-    const wanted = new Map<number, string[]>();
-    const want = (line: number, condition: string | undefined): void => {
-      const list = wanted.get(line) ?? [];
-      list.push((condition ?? '').trim());
-      wanted.set(line, list);
-    };
     file.user.forEach((bp, i) => {
       let entry = byLine.get(bp.line);
       if (!entry) {
@@ -145,7 +159,6 @@ export class BreakpointTable {
         sent.push(entry);
       }
       entry.userIndices.push(i);
-      want(bp.line, bp.condition);
       if (typeof bp.logMessage === 'string' && bp.logMessage.length > 0) {
         entry.logMessages.push(bp.logMessage);
       } else {
@@ -163,19 +176,17 @@ export class BreakpointTable {
         sent.push(entry);
       }
       entry.fnIds.push(record.id);
-      want(record.line, record.condition);
     }
-    // The line's condition: the one every breakpoint on it asked for, else none — a
-    // condition never leaks onto a breakpoint that did not ask for it, and a line with
-    // disagreeing conditions pauses unconditionally, which each entry's message says.
+    // Only a native condition common to every target can go to the engine.
     for (const entry of sent) {
-      const conditions = wanted.get(entry.line) ?? [];
-      const distinct = [...new Set(conditions)];
-      if (distinct.length === 1 && distinct[0].length > 0) {
-        entry.condition = distinct[0];
-      } else if (conditions.some((c) => c.length > 0)) {
-        entry.conditionDropped = true;
-      }
+      const targets = [
+        ...entry.userIndices.map(i => targetFor(file.user[i].condition, { logMessage: file.user[i].logMessage }, this.nativeExpressions)),
+        ...entry.fnIds.map(fnId => targetFor(this.functions.get(fnId)?.condition, { fnId }, this.nativeExpressions))
+      ];
+      if (targets.some(t => t.groups)) entry.targets = targets;
+      const native = new Set(targets.map(t => t.native));
+      if (native.size === 1) entry.condition = targets[0].native;
+      else entry.conditionDropped = true;
     }
     file.sent = sent;
     // The client's entries in its order, then the shim's; a logMessage never reaches the
@@ -216,7 +227,7 @@ export class BreakpointTable {
       for (const index of entry.userIndices) {
         clientView[index] = { ...answer };
         const notes: string[] = [];
-        if (entry.conditionDropped && (file.user[index].condition ?? '').trim().length > 0) {
+        if (entry.conditionDropped && file.user[index].condition && parseCobolBreakpointCondition(file.user[index].condition!, this.nativeExpressions).kind === 'native') {
           notes.push(`condition not applied: line ${entry.line} is shared by breakpoints with different conditions`);
         }
         if (entry.hitConditionDropped && file.user[index].hitCondition) {
@@ -237,7 +248,7 @@ export class BreakpointTable {
           record.message = answer.message;
           record.engineId = answer.id;
           if (record.internal && !entry.user && entry.fnIds.every(id => this.functions.get(id)?.internal) && answer.id !== undefined) this.hiddenEngineIds.add(answer.id);
-          record.note = entry.conditionDropped && record.condition
+          record.note = entry.conditionDropped && record.condition && parseCobolBreakpointCondition(record.condition, this.nativeExpressions).kind === 'native'
             ? `condition not applied: line ${entry.line} is shared by breakpoints with different conditions`
             : undefined;
           if (typeof answer.line === 'number') {
@@ -317,10 +328,10 @@ export class BreakpointTable {
    * asked for is reported under its function ids alone (its engine id means nothing to
    * the client). Unknown ids pass through.
    */
-  translateHitIds(ids: readonly number[]): number[] {
+  translateHitIds(ids: readonly number[], active?: ReadonlyMap<number, SentEntry>): number[] {
     const out: number[] = [];
     for (const id of ids) {
-      const roles = this.rolesOf(id);
+      const roles = active?.get(id) ?? this.rolesOf(id);
       if (!roles) {
         if (!this.hiddenEngineIds.has(id)) out.push(id);
         continue;
@@ -334,21 +345,21 @@ export class BreakpointTable {
   }
 
   /** Every logpoint message on the lines these engine ids name — a line that also pauses included. */
-  logMessagesOf(ids: readonly number[]): string[] {
+  logMessagesOf(ids: readonly number[], active?: ReadonlyMap<number, SentEntry>): string[] {
     const out: string[] = [];
     for (const id of ids) {
-      out.push(...(this.rolesOf(id)?.logMessages ?? []));
+      out.push(...((active?.get(id) ?? this.rolesOf(id))?.logMessages ?? []));
     }
     return out;
   }
 
   /** True when every id names a line the client asked only to log at: nothing there pauses. */
-  isLogpointOnlyHit(ids: readonly number[]): boolean {
+  isLogpointOnlyHit(ids: readonly number[], active?: ReadonlyMap<number, SentEntry>): boolean {
     if (ids.length === 0) {
       return false;
     }
     return ids.every((id) => {
-      const roles = this.rolesOf(id);
+      const roles = active?.get(id) ?? this.rolesOf(id);
       return roles !== undefined && roles.user && roles.logpoint && roles.fnIds.length === 0;
     });
   }

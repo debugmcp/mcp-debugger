@@ -111,7 +111,7 @@ describe('formatHumanReport', () => {
           id: 'yama-ptrace-scope',
           label: 'yama ptrace_scope',
           status: 'warn',
-          detail: 'ptrace_scope=1 (attach limited to child processes)',
+          detail: 'ptrace_scope=1 (attach limited to child processes unless the server has CAP_SYS_PTRACE)',
           fixHint: 'sudo sysctl kernel.yama.ptrace_scope=0'
         }
       ]

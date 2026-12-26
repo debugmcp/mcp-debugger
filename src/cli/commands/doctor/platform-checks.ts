@@ -17,6 +17,17 @@ export interface PlatformCheckResult {
 }
 
 const YAMA_SYSCTL_FILE = '/proc/sys/kernel/yama/ptrace_scope';
+
+async function hasEffectiveSysPtrace(fileSystem: IFileSystem): Promise<boolean> {
+  try {
+    const status = await fileSystem.readFile('/proc/self/status', 'utf8');
+    const mask = /^CapEff:[ \t]*([\da-f]+)[ \t]*$/im.exec(status)?.[1];
+    return mask !== undefined && (BigInt(`0x${mask}`) & (1n << 19n)) !== 0n;
+  } catch {
+    return false;
+  }
+}
+
 const YAMA_FIX_HINT =
   'sudo sysctl kernel.yama.ptrace_scope=0 (host) or --cap-add=SYS_PTRACE (containers); see docs/cpp/README.md';
 
@@ -47,10 +58,13 @@ export async function checkYamaPtraceScope(
     case 0:
       return { ...base, status: 'ok', detail: 'ptrace_scope=0 (attach unrestricted)' };
     case 1:
+      if (await hasEffectiveSysPtrace(fileSystem)) {
+        return { ...base, status: 'ok', detail: 'ptrace_scope=1 (server has CAP_SYS_PTRACE)' };
+      }
       return {
         ...base,
         status: 'warn',
-        detail: 'ptrace_scope=1 (attach limited to child processes)',
+        detail: 'ptrace_scope=1 (attach limited to child processes unless the server has CAP_SYS_PTRACE)',
         fixHint: YAMA_FIX_HINT
       };
     case 2:

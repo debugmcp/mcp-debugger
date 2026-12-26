@@ -399,7 +399,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.COBOL]: {
     policyName: 'cobol',
     supportsFunctionBreakpoints: true,
-    logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'native', check: 'condition-guard' }, // #759 shim interpolates logMessage; #1358 conditions reach CodeLLDB
+    logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'native', check: 'condition-guard' }, // #759 shim interpolates logMessage; #1358 native conditions reach CodeLLDB
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: true,
     describeUnboundBreakpoint: true,
@@ -693,7 +693,7 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
       ).toBeUndefined();
       expect(
         actual?.withholdFromWire?.({ condition: 'x.4294967296 == 1' }, { backendVersion: '1.13.0', runConfig: {} })
-      ).toBeUndefined();
+      ).toContain('Unsupported COBOL breakpoint condition');
     } else {
       expect(actual?.withholdFromWire).toBeUndefined();
       expect(actual?.validate?.(bp.logMessage)).toEqual(check === 'compile' ? { status: 'runs' } : undefined);

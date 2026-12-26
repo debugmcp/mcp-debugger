@@ -213,7 +213,7 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
 
     // 3c. `setBreakpoints` to the engine goes solely through `BreakpointTable` (`onSetBreakpoints` +
     //     `resendFile`), whose internal `<entry>` stop carries no condition (`addFunctionBreakpoint('<entry>', location.path, location.line, 'COBOL entry')`),
-    //     and `BreakpointTable` strips `logMessage` while never rewriting `condition` text beyond `.trim()`.
+    //     and `BreakpointTable` retains COBOL conditions and log messages locally, forwarding only native conditions.
     const setBpRequests = [...routerSource.matchAll(/engine\.request\(\s*'setBreakpoints'/g)];
     expect(setBpRequests).toHaveLength(1);
     expect(routerSource).toContain(
@@ -222,7 +222,7 @@ describe('BreakpointWireFunnel — structural single-route proof across src/', (
 
     const tableSource = fs.readFileSync(path.join(COBOL_SHIM_ROOT, 'breakpoint-table.ts'), 'utf8');
     // `BreakpointTable.engineSendFor` builds `{ line: entry.line }`, never copying `logMessage` to the engine,
-    // and copies `entry.condition` verbatim without COBOL data-name rewriting.
+    // and copies only the shared native `entry.condition`.
     const engineSendSliceStart = tableSource.indexOf(
       'const breakpoints: DebugProtocol.SourceBreakpoint[] = sent.map'
     );
