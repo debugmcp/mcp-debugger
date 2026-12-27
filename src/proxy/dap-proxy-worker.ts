@@ -258,6 +258,8 @@ export class DapProxyWorker {
   // scheduler that orders the whole tree's ends (issue #1541): a root end
   // also waits for the end work its child connections had accepted before it.
   private readonly treeEnds = new TreeEndScheduler();
+  /** The root session id the tree's end order is keyed by; see `rootLaneKey`. */
+  private treeRootId?: string;
   /** True once an exited/terminated DAP event was forwarded to the parent (issue #258). */
   private terminalDapEventForwarded: boolean = false;
   /** True once any terminal signal has been queued (exit, terminated, closure): the program is over (#746). */
@@ -666,6 +668,10 @@ export class DapProxyWorker {
    * Start adapter and establish connection
    */
   private async startAdapterAndConnect(payload: ProxyInitPayload): Promise<void> {
+    // The tree's root id, fixed once (issue #1541): the one value the child
+    // connections name as their root and the root's lane in the end order is
+    // keyed by. Set before anything here can produce a terminal signal.
+    this.treeRootId = payload.sessionId;
     // Get adapter spawn config from policy
     const spawnConfig = this.adapterPolicy.getAdapterSpawnConfig?.({
       executablePath: payload.executablePath,
@@ -827,7 +833,7 @@ export class DapProxyWorker {
             stepsThroughSkippedCode: () => this.dapClient?.stepsThroughSkippedCode?.()
           }
         });
-        this.childConnections.attach(this.dapClient, payload.sessionId);
+        this.childConnections.attach(this.dapClient, this.treeRootId);
       }
 
       // Set up event handlers
@@ -3686,9 +3692,15 @@ export class DapProxyWorker {
     });
   }
 
-  /** The root's lane in the tree's end order: the session id the child connections name as their root. */
+  /**
+   * The root's lane in the tree's end order: the same `treeRootId` the child
+   * connections were given as their root. Only `startAdapterAndConnect` sets
+   * it, before it registers any producer of a terminal signal, and it attaches
+   * the child connections; so the two cannot differ, whatever later commands
+   * do to `currentSessionId`. No child connection exists before it is set.
+   */
   private rootLaneKey(): string {
-    return this.currentInitPayload?.sessionId ?? this.currentSessionId ?? 'root';
+    return this.treeRootId ?? 'root';
   }
 
   /**

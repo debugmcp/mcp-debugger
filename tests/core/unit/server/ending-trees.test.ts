@@ -442,6 +442,10 @@ it('a child whose end the worker read before the root\'s is stopped in the store
   release();
   await vi.waitFor(() => expect(stoppedAt).toContain('root'));
   expect(stoppedAt.slice(0, 2)).toEqual(['child', 'root']);
+  // The contract the agent reads: the root's end answer lists the child stopped.
+  expect(JSON.parse(await s.call('wait_for_stop', { sessionId: s.id }))).toMatchObject({
+    success: true, state: 'stopped', children: [{ sessionId: 'session-1', state: 'stopped', parentSessionId: 'session-0' }]
+  });
 });
 
 it("a sibling's end is not held behind a stalled one, so its row frees the child-session cap for the next report (issue #1541)", async () => {
@@ -454,7 +458,7 @@ it("a sibling's end is not held behind a stalled one, so its row frees the child
   const [secondId] = await adoptedSecond;
 
   // The first child's end is held (a stalled descendant); the second ends at once.
-  holdBehindADescendantOf(firstId);
+  const releaseFirst = holdBehindADescendantOf(firstId);
   first.send(event('terminated'));
   second.send(event('terminated'));
   await vi.waitFor(() => expect(s.manager.getSession(secondId)?.state).toBe('stopped'));
@@ -466,4 +470,9 @@ it("a sibling's end is not held behind a stalled one, so its row frees the child
   const [thirdId] = await adoptedThird;
   expect(s.manager.getSession(thirdId)?.parentSessionId).toBe(s.id);
   expect(JSON.parse(await s.call('list_debug_sessions')).sessions.filter((row: { parentSessionId?: string }) => row.parentSessionId)).toHaveLength(3);
+
+  // The held end still lands once its descendant's work is done, and nothing stays queued.
+  releaseFirst();
+  await vi.waitFor(() => expect(s.manager.getSession(firstId)?.state).toBe('stopped'));
+  await vi.waitFor(() => expect(treeEnds().pendingCount()).toBe(0));
 });

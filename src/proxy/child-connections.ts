@@ -471,32 +471,37 @@ export class ChildConnections extends EventEmitter {
     // answer.
     connection.cut();
     this.ends.exempt(sessionId);
-    connection.cancelAdoption?.('child session closed during adoption');
-    this.closeServices(connection);
     let disconnect: ChildCloseResult['disconnect'];
-    if (terminate !== undefined) {
-      try {
-        const result = await this.options.adoption?.connectionManager.disconnect(client, terminate);
-        const failure = result?.answered ? undefined : result?.failure ?? result?.error;
-        disconnect = disconnectResult(client, terminate, true, result?.response, failure, true).disconnect;
-      } catch (error) {
-        connection.disconnectFailed = true;
-        this.options.logger.warn(`[ChildConnections] Disconnecting child session ${sessionId} failed: ${String(error)}`);
-        if (connection.releasingReport) this.options.logger.error(`[ChildConnections] Failed to release child: ${String(error)}`);
-        disconnect = disconnectResult(client, terminate, true, undefined, error, true).disconnect;
-      }
-    }
-    // Everything this connection accepted, events that came during the
-    // disconnect included, leaves before the close answers.
-    await this.ends.idle(sessionId);
+    // Whatever throws on the way, the connection leaves the map and its lane
+    // is let go: a lane left exempted would exempt the next work on that key.
     try {
-      client.shutdown('child session closed');
-    } catch {
-      // best effort
+      connection.cancelAdoption?.('child session closed during adoption');
+      this.closeServices(connection);
+      if (terminate !== undefined) {
+        try {
+          const result = await this.options.adoption?.connectionManager.disconnect(client, terminate);
+          const failure = result?.answered ? undefined : result?.failure ?? result?.error;
+          disconnect = disconnectResult(client, terminate, true, result?.response, failure, true).disconnect;
+        } catch (error) {
+          connection.disconnectFailed = true;
+          this.options.logger.warn(`[ChildConnections] Disconnecting child session ${sessionId} failed: ${String(error)}`);
+          if (connection.releasingReport) this.options.logger.error(`[ChildConnections] Failed to release child: ${String(error)}`);
+          disconnect = disconnectResult(client, terminate, true, undefined, error, true).disconnect;
+        }
+      }
+      // Everything this connection accepted, events that came during the
+      // disconnect included, leaves before the close answers.
+      await this.ends.idle(sessionId);
+    } finally {
+      try {
+        client.shutdown('child session closed');
+      } catch {
+        // best effort
+      }
+      if (this.clients.get(sessionId) === connection) this.clients.delete(sessionId);
+      this.ends.forget(sessionId);
+      this.emitEmptyIfSo();
     }
-    if (this.clients.get(sessionId) === connection) this.clients.delete(sessionId);
-    this.ends.forget(sessionId);
-    this.emitEmptyIfSo();
     return { closed: true, disconnect, ...client.ending?.wire() };
   }
 
@@ -842,6 +847,11 @@ export class ChildConnections extends EventEmitter {
     // its first end on, everything it sends keeps its place behind that end,
     // in the tree's end order (issue #1541): its own lane, nobody else's.
     const inOrder = (send: () => void): void => {
+      // Before the first end the lane is empty and an `immediate` follow-up
+      // would run in this turn anyway, so the order is the same either way
+      // (mutation j1). This branch keeps a live session's sends out of the
+      // scheduler on purpose: a send that throws surfaces as it always did,
+      // not as "held behind its end", which it is not.
       if (!connection.terminatedSeen) {
         send();
         return;
@@ -867,8 +877,11 @@ export class ChildConnections extends EventEmitter {
     // the connection's one CDP round trip (issue #1212: the bridge's output
     // bypasses it, so the last logpoint lines reach the parent first) and for
     // the end work of this session's descendants accepted before it (issue
-    // #1541). A terminal event read while the batch is open joins it; one
-    // read after it was released gets a batch of its own.
+    // #1541). An `exited` read while the batch is open joins it (hoisted, as
+    // before); a further `terminated` gets a batch of its own, so it keeps its
+    // place after whatever of the session was read before it (the parent
+    // applies only the first). An event read after the batch was released
+    // gets a batch of its own too.
     const release = (batch: TerminalBatch): void => {
       batch.released = true;
       const exit = batch.exit;
@@ -882,9 +895,8 @@ export class ChildConnections extends EventEmitter {
         connection.services?.stepper?.detachCdp();
         connection.terminatedSeen = true;
         const open = connection.batch && !connection.batch.released ? connection.batch : undefined;
-        if (open) {
-          if (event === 'exited') open.exit ??= { body };
-          else open.terminated.push(body);
+        if (open && event === 'exited') {
+          open.exit ??= { body };
           return;
         }
         const batch: TerminalBatch = {
@@ -892,7 +904,8 @@ export class ChildConnections extends EventEmitter {
           ...(event === 'exited' ? { exit: { body } } : {}),
           terminated: event === 'terminated' ? [body] : []
         };
-        connection.batch = batch;
+        // The first open batch is the one a later `exited` joins.
+        if (!open) connection.batch = batch;
         const services = connection.services;
         const settle = !connection.settleAsked && services?.bridge && !connection.closed ? services : undefined;
         if (settle) connection.settleAsked = true;

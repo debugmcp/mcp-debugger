@@ -15,8 +15,10 @@
  * released. "Accepted" is the moment its slot is enqueued here, which is when
  * the worker's handler for the adapter's message runs (for the program
  * target of a js-debug launch, when its event leaves that target's chain).
- * "Released" means the slot's sends were attempted; a send that throws is
- * reported and does not stop the slots after it. What is outside the rule:
+ * "Released" means the slot's release ran; a release that throws is reported
+ * and does not stop the slots after it (a child connection's batch also
+ * attempts each of its sends on its own; the root's terminal task is one
+ * unit). What is outside the rule:
  *
  * - work accepted after the session's end was accepted (a fork's end first
  *   read during the root's own drain), which is not waited for;
@@ -89,6 +91,9 @@ export class TreeEndScheduler {
       }
     }
     const ownTail = lane.pending > 0 ? lane.tail : undefined;
+    // The exemption this slot answers to: the lane's at acceptance. `forget`
+    // gives a lane with work still pending a fresh one for what comes later.
+    const exemption = lane.exemption;
 
     // Publication: from here on, anything enqueued (even from inside the
     // readiness or the release) sees this slot.
@@ -144,7 +149,7 @@ export class TreeEndScheduler {
         // up what the release reads (issue #746).
         await null;
         if (ownTail) await ownTail;
-        if (descendants.length > 0) await Promise.race([Promise.all(descendants), lane.exemption]);
+        if (descendants.length > 0) await Promise.race([Promise.all(descendants), exemption]);
         if (readiness) await readiness;
         await slot.release();
       } catch (error) {
@@ -159,7 +164,7 @@ export class TreeEndScheduler {
   /**
    * The session is being closed explicitly: its work, outstanding and later,
    * stops waiting for its descendants (their own work is not touched). Its
-   * own order is kept. Undone by `forget`.
+   * own order is kept. `forget` ends the exemption for work accepted after it.
    */
   exempt(key: string): void {
     const lane = this.laneOf(key);
@@ -175,11 +180,21 @@ export class TreeEndScheduler {
     }
   }
 
-  /** The session is gone: drop its lane once its work is retired. */
+  /**
+   * The session is gone: drop its lane, or, while work accepted on it is
+   * still pending, keep the lane (its own order holds for what comes later)
+   * and end its exemption: work accepted from now on waits for its
+   * descendants again, the work already pending keeps the exemption it had.
+   */
   forget(key: string): void {
     const lane = this.lanes.get(key);
-    if (lane && lane.pending === 0) this.lanes.delete(key);
-    else if (lane) lane.exempted = false;
+    if (!lane) return;
+    if (lane.pending === 0) {
+      this.lanes.delete(key);
+      return;
+    }
+    lane.exempted = false;
+    lane.exemption = new Promise<void>((resolve) => { lane.exempt = resolve; });
   }
 
   /** Bookkeeping, for tests and diagnostics. */

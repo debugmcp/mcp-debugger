@@ -769,6 +769,22 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
         expect((worker as any).dapDisconnectSent).toBe(true);
       }
 
+      it("orders the root's end behind the fork's even after a later command moved the worker's current session id", async () => {
+        const handlers = await rootWithFork();
+        // A command that carries no session id (handleCommand stamps
+        // `currentSessionId = command.sessionId || null` for anything but a
+        // `dap` command): the tree's root id must not follow it.
+        await worker.handleCommand({ cmd: 'unknown-in-this-test', sessionId: '' } as never);
+        expect((worker as any).currentSessionId).toBeNull();
+        childClient.emit('terminated', {});
+        handlers.onTerminated({ restart: false });
+        await vi.advanceTimersByTimeAsync(3000);
+        // The root's own stamp follows `currentSessionId` (unchanged here); the order is what is asserted.
+        expect(timeline).toHaveLength(2);
+        expect(timeline[0]).toMatch(/^child-1:terminated@/);
+        expect(timeline[1]).toMatch(/:terminated@/);
+      });
+
       it("a healthy fork's end read first does not hold the root's", async () => {
         vi.stubGlobal('WebSocket', FakeCdpSocket);
         const handlers = await rootWithFork();

@@ -1801,6 +1801,7 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
     let stuck: Set<string>;
     let onSend: ((message: Record<string, unknown>) => void) | undefined;
     let seq: number;
+    let manager: { disconnect: ReturnType<typeof vi.fn> };
 
     const label = (id: string) => `child:${id.slice(0, 8)}`;
     const ends_ = () =>
@@ -1839,6 +1840,7 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
         sendConfigurationDone: vi.fn(async () => { resolveAttach(); }),
         disconnect: vi.fn(async () => ({ answered: true }))
       };
+      manager = connectionManager;
       connections = new ChildConnections({
         messageSender: {
           send: (message: unknown) => {
@@ -1898,15 +1900,11 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
       });
     }
 
-    const turn = async () => {
-      for (let i = 0; i < 20; i++) await Promise.resolve();
-    };
-
     afterEach(() => {
       vi.useRealTimers();
     });
 
-    it("a grandchild's stalled end read before its parent's leaves first; a sibling is not held, and nor is the parent's root", async () => {
+    it("a grandchild's stalled end read before its parent's leaves first and the parent's after it; a sibling is not held, and the root waits for both", async () => {
       tree();
       const a = await child('childA01');
       const g = await child('childG01', a, { stuck: true });
@@ -2049,6 +2047,9 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
       ['a reap', { terminateDebuggee: false, reap: true }]
     ] as const)("%s of a parent whose end waits for its grandchild sends that end before it answers, and leaves the grandchild's wait alone", async (_case, options) => {
       tree();
+      // An answered disconnect without a turn to spare: what the close sent
+      // by then is what its own join made it send, not what time allowed.
+      manager.disconnect.mockImplementation(() => ({ answered: true }));
       const a = await child('childA01');
       const g = await child('childG01', a, { stuck: true });
       g.emit('terminated', {});
@@ -2057,16 +2058,14 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
       // Held: the parent's end waits for its grandchild's.
       expect(ends_()).toEqual([]);
 
-      let answered = false;
-      let answeredWhenSent: boolean | undefined;
-      const closing = connections.close('childA01', options).then((result) => { answered = true; return result; });
-      onSend = (m) => {
-        if (m.sessionId === 'childA01' && m.event === 'terminated') answeredWhenSent = answered;
-      };
+      // The connection's socket is shut after the close has joined its sends
+      // and before it answers: what had left by then is fixed there.
+      let sentWhenShut: string[] | undefined;
+      a.shutdown.mockImplementation(() => { sentWhenShut = ends_(); });
+      const closing = connections.close('childA01', options);
       await vi.advanceTimersByTimeAsync(10);
       await closing;
-      expect(answeredWhenSent).toBe(false);
-      expect(ends_()).toEqual(['childA01:terminated']);
+      expect(sentWhenShut).toEqual(['childA01:terminated']);
       expect(connections.has('childA01')).toBe(false);
 
       // The grandchild was not cut: its end still waits for its own settle.
@@ -2076,6 +2075,31 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
       expect(ends_()).toEqual(['childA01:terminated', 'childG01:terminated']);
       expect(ends.pendingCount()).toBe(0);
       expect(ends.laneCount()).toBe(0);
+    });
+
+    it('a close whose service teardown throws still removes the connection and leaves no lane behind', async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      a.emit('terminated', {});
+      const connection = (connections as unknown as { clients: Map<string, { services?: { detach(): void } }> }).clients.get('childA01')!;
+      connection.services!.detach = () => { throw new Error('socket already gone'); };
+      await expect(connections.close('childA01', { terminateDebuggee: false })).rejects.toThrow('socket already gone');
+      expect(connections.has('childA01')).toBe(false);
+      expect(connections.liveCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ends.pendingCount()).toBe(0);
+      expect(ends.laneCount()).toBe(0);
+    });
+
+    it("a second terminated read after other events of the session, while its first end is held, keeps the session's read order", async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      a.emit('terminated', { restart: false });
+      a.emit('output', { category: 'stdout', output: 'between\n' });
+      a.emit('terminated', { restart: false });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childA01:terminated', 'childA01:output', 'childA01:terminated']);
+      expect(ends.pendingCount()).toBe(0);
     });
 
     it("closeAll (graceful shutdown) sends every child's accepted end before it returns and leaves no bookkeeping", async () => {

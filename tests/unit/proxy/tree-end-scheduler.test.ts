@@ -157,6 +157,57 @@ describe('TreeEndScheduler', () => {
     expect(ends.laneCount()).toBe(0);
   });
 
+  it("forget with work still pending undoes the exemption: a later end on that lane waits for its descendants again", async () => {
+    const ends = new TreeEndScheduler();
+    const log: string[] = [];
+    const first = deferred();
+    ends.enqueue({ key: 'p', ancestors: ['root'], work: 'end', ready: () => first.promise, release: () => { log.push('p:first'); } });
+    ends.exempt('p');
+    ends.forget('p');
+    const grandchild = deferred();
+    ends.enqueue({ key: 'g', ancestors: ['p', 'root'], work: 'end', ready: () => grandchild.promise, release: () => { log.push('g'); } });
+    ends.enqueue({ key: 'p', ancestors: ['root'], work: 'end', release: () => { log.push('p:second'); } });
+    first.resolve();
+    await flush();
+    expect(log).toEqual(['p:first']);
+    grandchild.resolve();
+    await flush();
+    expect(log).toEqual(['p:first', 'g', 'p:second']);
+    expect(ends.pendingCount()).toBe(0);
+    expect(ends.laneCount()).toBe(0);
+  });
+
+  it('idle also waits for work accepted on the lane while it was waiting', async () => {
+    const ends = new TreeEndScheduler();
+    const first = deferred();
+    const second = deferred();
+    ends.enqueue({ key: 'c', ancestors: ['root'], work: 'end', ready: () => first.promise, release: () => undefined });
+    let idle = false;
+    void ends.idle('c').then(() => { idle = true; });
+    ends.enqueue({ key: 'c', ancestors: ['root'], work: 'follow', ready: () => second.promise, release: () => undefined });
+    first.resolve();
+    await flush();
+    expect(idle).toBe(false);
+    second.resolve();
+    await flush();
+    expect(idle).toBe(true);
+  });
+
+  it('a readiness producer that throws synchronously still releases its slot, and the slot retires', async () => {
+    const ends = new TreeEndScheduler();
+    const log: string[] = [];
+    const errors: unknown[] = [];
+    ends.enqueue({
+      key: 'c', ancestors: ['root'], work: 'end',
+      ready: () => { throw new Error('no socket'); },
+      release: () => { log.push('c'); }, onError: (e) => { errors.push(e); }
+    });
+    await flush();
+    expect(log).toEqual(['c']);
+    expect(errors).toEqual([expect.objectContaining({ message: 'no socket' })]);
+    expect(ends.pendingCount()).toBe(0);
+  });
+
   it('starts a readiness at enqueue, not when the slot reaches the head of its lane', () => {
     const ends = new TreeEndScheduler();
     const blocker = deferred();

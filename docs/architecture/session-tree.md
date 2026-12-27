@@ -478,10 +478,16 @@ One scheduler in the worker (`src/proxy/tree-end-scheduler.ts`) now orders that 
 **Before a session's first orderly end batch is released, every end batch its descendants had accepted before it has been released.**
 
 - **A batch.** A child's batch is its `terminated` together with an `exited` hoisted ahead of it. The root's is one terminal signal: its `exited`, its `terminated`, its orderly socket close, or its orderly `adapter_exited`.
-- **Released** means the batch's sends were attempted. A send that throws is logged, and the sends after it still go.
+- **Released** means the slot's release ran.
+  - For a child's batch, each send is attempted on its own: one that throws is logged, and the batch's other sends still go.
+  - The root's terminal task is one unit, as it was before. A send that throws inside it ends that task, and the root's later slots still run.
 - **Accepted** means the moment the worker's handler for the adapter's message runs. For the program target of a js-debug launch, that is when its event leaves that target's event chain.
 - **The lineage** of each connection is fixed when its report is registered: the root's, a child's, and a throwaway release's. It is never looked up afterwards, so a session whose connection is gone still orders its descendants' ancestors.
-- **Its own lane.** A session's work keeps its order. Before its first end, its events go out as they come: a live session is never held behind a descendant. From its first end on, its later sends (output, an error report, its closed status) follow that end.
+- **Its own lane.** A session's terminal work keeps its order. For a child connection:
+  - Before its first end, its events go out as they come: a live session is never held behind a descendant.
+  - From its first end on, its later events (output, an error report, its closed status) follow that end.
+  - The CDP bridge's output (a fork's logpoint lines) bypasses the lane by design, because it is what the end waits for.
+  - The root's output and error reports are not in the scheduler at all: its output must arrive during its own drain.
 - **Siblings, and a root's end, never hold a child's end.**
 
 Outside the guarantee:
