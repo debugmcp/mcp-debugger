@@ -119,9 +119,13 @@ export interface ToolContext {
   getVariablesDetailed(sessionId: string, variablesReference: number, names?: string[]): Promise<{
     variables: Variable[];
     truncation?: VariableTruncationSummary;
+    /** The adapter refused the read (issue #1295): not an empty scope. */
+    adapterError?: string;
   }>;
   getStackTrace(sessionId: string, includeInternals?: boolean, threadId?: number): Promise<StackTraceResult>;
   getScopes(sessionId: string, frameId: number): Promise<DebugProtocol.Scope[]>;
+  /** Scopes plus the adapter's refusal, when it answered one (issue #1295): not a frame without scopes. */
+  getScopesDetailed(sessionId: string, frameId: number): Promise<{ scopes: DebugProtocol.Scope[]; adapterError?: string }>;
   getLocalVariables(sessionId: string, includeSpecial?: boolean, names?: string[]): Promise<LocalVariablesResult>;
   continueExecution(sessionId: string): Promise<DebugResult>;
   stepOver(sessionId: string): Promise<DebugResult<StepResultData>>;

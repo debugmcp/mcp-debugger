@@ -17,6 +17,7 @@ import {
   extractionFromScope
 } from '@debugmcp/shared';
 import { SessionManagerCore } from './session-manager-core.js';
+import { DapResponseError } from '../proxy/dap-response-error.js';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import {
   applyVariableCaps,
@@ -181,6 +182,12 @@ export abstract class SessionManagerData extends SessionManagerCore {
     truncation?: VariableTruncationSummary;
     /** Internal observation status: a failed read is not an empty scope. */
     readFailed?: true;
+    /**
+     * The adapter's own refusal of the read, when it answered one: a
+     * variablesReference from an earlier stop is refused by the Java bridge
+     * (issue #1295), and that is not an empty scope either.
+     */
+    adapterError?: string;
   }> {
     const session = this._getSessionById(sessionId);
     this.logger.info(`[SM getVariables ${sessionId}] Entered. variablesReference: ${variablesReference}, Current state: ${session.state}`);
@@ -242,7 +249,9 @@ export abstract class SessionManagerData extends SessionManagerCore {
       return { variables: [], readFailed: true };
     } catch (error) {
       this.logger.error(`[SM getVariables ${sessionId}] Error getting variables:`, error);
-      return { variables: [], readFailed: true };
+      return error instanceof DapResponseError
+        ? { variables: [], readFailed: true, adapterError: error.message }
+        : { variables: [], readFailed: true };
     }
   }
 
@@ -278,10 +287,22 @@ export abstract class SessionManagerData extends SessionManagerCore {
   }
 
   async getScopes(sessionId: string, frameId: number): Promise<DebugProtocol.Scope[]> {
+    return (await this.getScopesDetailed(sessionId, frameId)).scopes;
+  }
+
+  /**
+   * Scopes plus the adapter's own refusal, when it answered one: a frame id
+   * from an earlier stop is refused by the Java bridge (issue #1295), and
+   * that is not a frame without scopes. An adapter's successful empty answer
+   * stays `{ scopes: [] }`.
+   */
+  async getScopesDetailed(sessionId: string, frameId: number): Promise<{ scopes: DebugProtocol.Scope[]; adapterError?: string }> {
     const session = this._getSessionById(sessionId);
-    if (session.state !== SessionState.PAUSED || !session.proxyManager?.isRunning()) return [];
-    return this.inspect(sessionId, false, async reader =>
-      (await this.readScopes(sessionId, frameId, 'public', reader)).scopes);
+    if (session.state !== SessionState.PAUSED || !session.proxyManager?.isRunning()) return { scopes: [] };
+    return this.inspect(sessionId, false, async reader => {
+      const { scopes, adapterError } = await this.readScopes(sessionId, frameId, 'public', reader);
+      return adapterError !== undefined ? { scopes, adapterError } : { scopes };
+    });
   }
 
   /** Internal frame-walk probe: an unsupported/frameless candidate is expected. */
@@ -297,7 +318,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
     frameId: number,
     purpose: 'public' | 'probe',
     reader: BoundStopReader
-  ): Promise<{ scopes: DebugProtocol.Scope[]; readFailed?: true }> {
+  ): Promise<{ scopes: DebugProtocol.Scope[]; readFailed?: true; adapterError?: string }> {
     const session = this._getSessionById(sessionId);
     const prefix = purpose === 'public' ? 'getScopes' : 'scopeProbe';
     this.logger.info(`[SM ${prefix} ${sessionId}] Entered. frameId: ${frameId}, Current state: ${session.state}`);
@@ -317,10 +338,8 @@ export abstract class SessionManagerData extends SessionManagerCore {
       this.logger.info(`[SM ${prefix} ${sessionId}] Sending DAP 'scopes' for frameId ${frameId}.`);
       const response = await reader.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId });
       this.logger.info(`[SM ${prefix} ${sessionId}] DAP 'scopes' response received. Body:`, response?.body);
-      if (response?.success === false) {
-        throw new Error(response.message || `DAP 'scopes' request failed`);
-      }
-      
+      // A refusal never reaches this line: the bound reader throws it as a
+      // DapResponseError (bound-stop-reader.ts), handled below.
       if (response && response.body && response.body.scopes) {
         this.logger.info(`[SM getScopes ${sessionId}] Parsed scopes:`, response.body.scopes.map(s => ({name: s.name, ref: s.variablesReference, expensive: s.expensive })));
         return { scopes: response.body.scopes };
@@ -336,7 +355,9 @@ export abstract class SessionManagerData extends SessionManagerCore {
           `[SM scopeProbe ${sessionId}] Frame ${frameId} did not provide scopes: ${error instanceof Error ? error.message : String(error)}`
         );
       }
-      return { scopes: [], readFailed: true };
+      return error instanceof DapResponseError
+        ? { scopes: [], readFailed: true, adapterError: error.message }
+        : { scopes: [], readFailed: true };
     }
   }
 
@@ -372,7 +393,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
 
   // A numeric DAP handle has no generation. Never replay one against a
   // replacement stop. Locals can instead repeat the entire walk.
-  private async inspect<T extends DebugProtocol.Scope[] | { variables: Variable[]; frame?: FrameSummary | null }>(
+  private async inspect<T extends DebugProtocol.Scope[] | { scopes: DebugProtocol.Scope[]; adapterError?: string } | { variables: Variable[]; frame?: FrameSummary | null }>(
     sessionId: string, locals: boolean, read: (reader: BoundStopReader) => Promise<T>
   ): Promise<T> {
     const session = this._getSessionById(sessionId);
@@ -388,7 +409,10 @@ export abstract class SessionManagerData extends SessionManagerCore {
         if (reader.current()) {
           // Preserve a stable empty/error answer (including adapter refusals).
           // A skipped read can never publish a frame or partial values.
-          if (Array.isArray(answer) ? !answer.length : !answer.frame && !answer.variables.length) return answer;
+          const empty = Array.isArray(answer) ? !answer.length
+            : 'scopes' in answer ? !answer.scopes.length
+              : !answer.frame && !answer.variables.length;
+          if (empty) return answer;
           break;
         }
       } catch (error) {

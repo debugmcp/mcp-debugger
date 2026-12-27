@@ -59,7 +59,12 @@ export const getVariablesTool: ToolHandler = async (ctx, args) => {
   enforceExplicitNames(ctx.environment, 'get_variables', args.names);
 
   try {
-    const { variables, truncation } = await ctx.getVariablesDetailed(sessionId, scope, args.names);
+    const { variables, truncation, adapterError } = await ctx.getVariablesDetailed(sessionId, scope, args.names);
+    // The adapter refused the read: a reference from an earlier stop, or a
+    // frame that could not be read, is not an empty scope (issue #1295).
+    if (adapterError !== undefined) {
+      return failureResult(adapterError, { variablesReference: scope });
+    }
 
     // Log variable inspection (truncate large values)
     const truncatedVars = variables.map(v => ({
@@ -233,7 +238,12 @@ export const getScopesTool: ToolHandler = async (ctx, args) => {
   const frameId = args.frameId!;
 
   try {
-    const scopes = await ctx.getScopes(sessionId, frameId);
+    const { scopes, adapterError } = await ctx.getScopesDetailed(sessionId, frameId);
+    // The adapter refused the read: a frame id from an earlier stop is not a
+    // frame without scopes (issue #1295). A successful empty answer stays one.
+    if (adapterError !== undefined) {
+      return failureResult(adapterError, { frameId });
+    }
     return jsonResult({ success: true, scopes });
   } catch (error) {
     if (error instanceof InspectionChanged) {

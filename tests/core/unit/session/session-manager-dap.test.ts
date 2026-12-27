@@ -25,7 +25,7 @@ import {
 import { threadStacksHandler } from '../../../test-utils/mocks/thread-stacks.js';
 import { ErrorMessages } from '../../../../src/utils/error-messages.js';
 import { ProxyNotRunningError } from '../../../../src/errors/debug-errors.js';
-import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
+import { DapRequestFailure, DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import {
   PROXY_STEP_LEFT_STACK_EVENT,
   PROXY_STEP_WALK_ENDED_EVENT,
@@ -4238,6 +4238,91 @@ describe('SessionManager - DAP Operations', () => {
         args: { frameId: 1 },
         options: { boundRead: expect.anything() }
       });
+    });
+
+    it('keeps the adapter\'s refusal of a variables read, apart from an empty scope (issue #1295)', async () => {
+      const session = await sessionManager.createSession({
+        language: DebugLanguage.MOCK,
+        executablePath: 'python'
+      });
+      await sessionManager.startDebugging(session.id, 'test.py');
+      await vi.runAllTimersAsync();
+      dependencies.mockProxyManager.simulateStopped(1, 'entry');
+
+      const refusal = 'variablesReference 3 belongs to an earlier stop: its thread has run since. Read the stack and scopes again.';
+      dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string) =>
+        command === 'variables'
+          ? { success: false, command, message: refusal, body: { error: { id: 1, format: refusal } } }
+          : { success: true });
+
+      const result = await sessionManager.getVariablesDetailed(session.id, 3);
+
+      expect(result).toEqual({ variables: [], readFailed: true, adapterError: refusal });
+    });
+
+    it('keeps the adapter\'s refusal of a scopes read, and an empty answer stays an empty answer (issue #1295)', async () => {
+      const session = await sessionManager.createSession({
+        language: DebugLanguage.MOCK,
+        executablePath: 'python'
+      });
+      await sessionManager.startDebugging(session.id, 'test.py');
+      await vi.runAllTimersAsync();
+      dependencies.mockProxyManager.simulateStopped(1, 'entry');
+
+      const refusal = 'frameId 1 belongs to an earlier stop: its thread has run since. Read the stack and scopes again.';
+      dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string, args: { frameId?: number }) =>
+        command === 'scopes' && args?.frameId === 1
+          ? { success: false, command, message: refusal, body: { error: { id: 1, format: refusal } } }
+          : command === 'scopes'
+            ? { success: true, command, body: { scopes: [] } }
+            : { success: true });
+
+      expect(await sessionManager.getScopesDetailed(session.id, 1)).toEqual({ scopes: [], adapterError: refusal });
+      expect(await sessionManager.getScopesDetailed(session.id, 2)).toEqual({ scopes: [] });
+      expect(await sessionManager.getScopes(session.id, 1)).toEqual([]);
+    });
+
+    async function pausedMockSession(): Promise<string> {
+      const session = await sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      await sessionManager.startDebugging(session.id, 'test.py');
+      await vi.runAllTimersAsync();
+      dependencies.mockProxyManager.simulateStopped(1, 'entry');
+      return session.id;
+    }
+
+    it('answers a successful empty variables read as an empty scope, beside a refusal (issue #1295)', async () => {
+      const id = await pausedMockSession();
+      const refusal = 'Unknown variablesReference 9';
+      dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string, args: { variablesReference?: number }) =>
+        command === 'variables' && args?.variablesReference === 9
+          ? { success: false, command, message: refusal }
+          : { success: true, command, body: { variables: [] } });
+
+      expect(await sessionManager.getVariablesDetailed(id, 3)).toEqual({ variables: [] });
+      expect(await sessionManager.getVariablesDetailed(id, 9)).toEqual({ variables: [], readFailed: true, adapterError: refusal });
+    });
+
+    it('takes a refusal whose text is only in body.error.format, as js-debug sends it (issue #1295)', async () => {
+      const id = await pausedMockSession();
+      const format = 'Unable to find scope for reference 7';
+      dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string) =>
+        ({ success: false, command, body: { error: { id: 2003, format } } }));
+
+      expect(await sessionManager.getVariablesDetailed(id, 7)).toEqual({ variables: [], readFailed: true, adapterError: format });
+      expect(await sessionManager.getScopesDetailed(id, 7)).toEqual({ scopes: [], adapterError: format });
+    });
+
+    it('does not report a timeout or another local failure as the adapter refusing the read (issue #1295)', async () => {
+      const id = await pausedMockSession();
+      for (const failure of [new Error("Request 'variables' timed out after 30s"), new DapRequestFailure('socket', 'socket closed')]) {
+        dependencies.mockProxyManager.sendDapRequest = vi.fn().mockRejectedValue(failure);
+        const variables = await sessionManager.getVariablesDetailed(id, 3);
+        expect(variables).toEqual({ variables: [], readFailed: true });
+        expect(variables).not.toHaveProperty('adapterError');
+        const scopes = await sessionManager.getScopesDetailed(id, 1);
+        expect(scopes).toEqual({ scopes: [] });
+        expect(scopes).not.toHaveProperty('adapterError');
+      }
     });
 
     it('should return empty arrays when not paused', async () => {

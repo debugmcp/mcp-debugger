@@ -703,6 +703,8 @@ export class DebugMcpServer implements ToolContext {
   public async getVariablesDetailed(sessionId: string, variablesReference: number, names?: string[]): Promise<{
     variables: Variable[];
     truncation?: VariableTruncationSummary;
+    /** The adapter refused the read (issue #1295): not an empty scope. */
+    adapterError?: string;
   }> {
     this.validateSession(sessionId);
     return this.sessionManager.getVariablesDetailed(sessionId, variablesReference, names);
@@ -770,6 +772,14 @@ export class DebugMcpServer implements ToolContext {
   public async getScopes(sessionId: string, frameId: number): Promise<DebugProtocol.Scope[]> {
     this.validateSession(sessionId);
     return this.sessionManager.getScopes(sessionId, frameId);
+  }
+
+  public async getScopesDetailed(sessionId: string, frameId: number): Promise<{
+    scopes: DebugProtocol.Scope[];
+    adapterError?: string;
+  }> {
+    this.validateSession(sessionId);
+    return this.sessionManager.getScopesDetailed(sessionId, frameId);
   }
 
   public async getLocalVariables(sessionId: string, includeSpecial: boolean = false, names?: string[]): Promise<LocalVariablesResult> {

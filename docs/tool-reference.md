@@ -1399,6 +1399,7 @@ Gets variable scopes for a specific stack frame.
 **Important:**
 - The `variablesReference` is what you pass to `get_variables` as the `scope` parameter
 - This is NOT the same as the frame ID!
+- A `frameId` the debug adapter refuses — one from an earlier stop, or one it never issued — answers `{ "success": false, "error": "<the adapter's text>", "frameId": <id> }`, with no `scopes` field. A frame the adapter reads as having no scopes still answers `success: true` with `scopes: []` (issue #1295).
 
 ---
 
@@ -1440,6 +1441,8 @@ Gets variables within a scope.
 - `variablesReference`: 0 for primitive types, >0 for complex objects that can be expanded
 - `expandable`: Whether the variable has child properties
 - Values are always returned as strings
+
+**Refused references (issue #1295):** a `scope` the debug adapter refuses — one from an earlier stop, one it never issued, or one it can no longer read (on Java, an object that was garbage-collected) — answers `{ "success": false, "error": "<the adapter's text>", "variablesReference": <scope> }`, with no `variables` or `count` field. An empty scope the adapter did read still answers `success: true` with `variables: []`.
 
 **Size guards (issues #356/#359):** responses are capped so an enormous scope (e.g. a JS internal frame reaching `process`/`global`) can't exceed an MCP client's per-result size limit. Per variable, values longer than 1024 chars are cut and flagged `truncated: true`; per call, at most 300 variables (256KB total) are returned. When anything was cut, the response carries a top-level `truncation` object — `{ omittedCount, valueTruncatedCount, notice }` — and the `names` filter is the escape hatch to fetch specific variables in full. Limits are env-overridable: `DEBUG_MCP_MAX_VARIABLE_VALUE_CHARS`, `DEBUG_MCP_MAX_VARIABLES`, `DEBUG_MCP_MAX_VARIABLES_TOTAL_CHARS`.
 
@@ -2197,7 +2200,7 @@ Session-lifecycle failures (unknown/terminated session, proxy not running) are a
 1. **Session not found**: Occurs when a session terminates unexpectedly or was closed. A session the idle policy closed (`MCP_DEBUG_SESSION_IDLE_MS`, see `create_debug_session`) says so instead: `{ "success": false, "error": "Session … was closed by the idle policy at … The server ended debugging for this session. Create a new session to continue.", "closedBy": "idle-policy" }`. The sentence about the program is one of four: "The server ended debugging for this session." (the policy ended debugging), "The adapter confirmed the detach for this session." (the debug adapter acknowledged the detach), "The debug adapter did not confirm that it released the process it was attached to, so whether that process is still running is not known; the connection to the adapter was closed, and if the adapter belonged to the target (it was listening before the session attached), the target's debug port may have closed with it." (it did not; issues #1148, #1325), or "This session had no running program by then." (the session never launched, or its program was already over). An id created by another MCP client of the same process is found like any other; one outside the caller's scope (a future authenticated `http` mode; today every caller shares one scope) does not exist for that caller — every tool answers it exactly as it answers an id nobody holds (issue #1025)
 2. **Invalid language**: Language must be one of the supported languages (discovered dynamically from installed adapters)
 3. **File not found**: When setting breakpoints in non-existent files
-4. **Invalid scope**: When passing wrong variablesReference to get_variables
+4. **Invalid scope**: A `variablesReference` (or `frameId`) the adapter refuses answers `success: false` with the adapter's own text — see [get_variables](#get_variables)
 
 `start_debugging` reports `success: false` when the proxy or adapter enters an `error` state during readiness and includes available proxy-log diagnostics. A program that exits cleanly before the debugger pauses is still a successful result with `state: "stopped"`.
 
