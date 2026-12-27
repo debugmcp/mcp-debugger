@@ -1,19 +1,53 @@
-// Linux arm64 probe. Both clients start at the beginning of the same recording.
-import { spawn } from 'node:child_process';
+// Linux arm64 probe. All three clients start at the beginning of the same recording.
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const [, , program, trace] = process.argv;
-const rows = new Map(['initialize', 'capabilities', 'launch', 'failure stop', 'stack', 'locals',
-  'counter', 'write watchpoint', 'reverseContinue', 'reverse stop', 'stepBack', 'step stop']
-  .map(key => [key, { DAP: '-', MCP: '-' }]));
+const source = fileURLToPath(new URL('./race.c', import.meta.url));
+const rows = ['GDB reference', 'DAP reverse', 'Abort unwind', 'MCP stacks']
+  .map(question => ({ question, result: 'FAIL', detail: 'no evidence' }));
+function measure(index, ok, detail) {
+  Object.assign(rows[index], { result: ok ? 'PASS' : 'FAIL', detail });
+}
 const host = '127.0.0.1';
 const json = JSON.stringify;
 let side;
 function report(step, result, detail = '') {
   console.log(side, step, result, typeof detail === 'string' ? detail : json(detail));
-  if (rows.has(step)) rows.get(step)[side] = result;
+}
+
+function reference() {
+  const phases = [
+    ['abort', 'continue'],
+    ['break', 'break race.c:13', 'reverse-continue'],
+    ['watch', 'delete breakpoints', 'watch -l counter', 'reverse-continue'],
+    ['step', 'reverse-step']
+  ];
+  const commands = ['set pagination off', 'set confirm off', ...phases.flatMap(([name, ...actions]) =>
+    ['echo >>> ' + name + '\\n', ...actions, 'printf "counter=%ld pc=%p\\n", counter, $pc', 'bt'])];
+  const args = ['replay', trace, '--', '-batch', ...commands.flatMap(c => ['-ex', c])];
+  console.log('GDB rr', json(args));
+  const run = spawnSync('timeout', ['-k', '5', '180', 'rr', ...args], {
+    encoding: 'utf8', env: { ...process.env, DEBUGINFOD_URLS: '' }
+  });
+  console.log(run.stdout, run.stderr, run.error ?? '', 'GDB exit', run.status);
+  const observations = phases.map(([name]) => {
+    const block = run.stdout?.split('>>> ' + name + '\n')[1]?.split('>>> ')[0] ?? '';
+    const [, counter, pc] = /counter=(-?\d+) pc=(0x[\da-f]+)/i.exec(block) ?? [];
+    const line = /^#0\s+.*race\.c:(\d+)/m.exec(block)?.[1];
+    return { name, block, counter, pc, line };
+  });
+  const [abort, bp, watch, step] = observations;
+  const hit = bp.line === '13' && /Breakpoint \d+,/i.test(bp.block);
+  const write = /watchpoint \d+:.*counter/i.test(watch.block) && /Old value =/.test(watch.block);
+  const ok = /SIGABRT/.test(abort.block) && hit && write && step.line && step.pc !== watch.pc
+    && observations.every(o => o.pc && /^#0/m.test(o.block));
+  measure(0, ok, observations.map(o =>
+    o.name + ' counter=' + (o.counter ?? '?') + ' @' + (o.line ? 'race.c:' + o.line : o.pc ?? '?')
+  ).join(', ') + ' breakpoint hit=' + hit + ' watch hit=' + write + ' exit=' + run.status);
 }
 
 function bounded(promise, label) {
@@ -32,6 +66,7 @@ function inbox(input, output, dap) {
   let wake;
   let closed;
   const messages = [];
+  const outputs = [];
   function end(error) {
     closed = error;
     wake?.();
@@ -50,7 +85,8 @@ function inbox(input, output, dap) {
         const msg = JSON.parse(buffer.toString('utf8', start, start + size));
         buffer = buffer.subarray(start + size + (dap ? 0 : 1));
         if (msg.event || msg.method) console.log(side, 'event', json(msg));
-        messages.push(msg);
+        if (msg.event === 'output') outputs.push(msg.body);
+        else messages.push(msg);
         wake?.();
       }
     } catch (error) {
@@ -85,7 +121,7 @@ function inbox(input, output, dap) {
     const body = dap ? raw.body : raw.result;
     const ok = (dap ? raw.success : !raw.error) && validate(body);
     const detail = command === 'tools/list' && ok ? body.tools.map(t => t.name) : raw;
-    report(label, ok ? 'PASS' : 'FAIL', detail);
+    report(label, ok ? 'ACK' : 'FAIL', detail);
     return ok ? body ?? {} : null;
   }
   // CodeLLDB can report one stop twice (seen at entry under an rr replay): a resume must not read the
@@ -93,11 +129,11 @@ function inbox(input, output, dap) {
   function dropStops() {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].event === 'stopped') messages.splice(i, 1);
   }
-  return { take, send, request, dropStops };
+  return { take, send, request, dropStops, outputs };
 }
 
 async function direct(socket, remote) {
-  const { request, send, take, dropStops } = inbox(socket, socket, true);
+  const { request, send, take, dropStops, outputs } = inbox(socket, socket, true);
   const caps = await request('initialize', {
     adapterID: 'lldb', clientID: 'rr-probe', pathFormat: 'path',
     linesStartAt1: true, columnsStartAt1: true, supportsVariableType: true
@@ -106,7 +142,6 @@ async function direct(socket, remote) {
   const flags = ['supportsStepBack', 'supportsDataBreakpoints']
     .map(k => k + '=' + (caps[k] ?? 'absent')).join(' ');
   report('capabilities', 'PASS', flags);
-  rows.get('capabilities').DAP = flags;
   const launch = send('launch', {
     ...remote, targetCreateCommands: ['target create "' + program + '"'],
     stopOnEntry: true, terminal: 'console'
@@ -125,67 +160,155 @@ async function direct(socket, remote) {
     if (!reply.success) return;
   }
 
+  // Serialize console commands and allow output delivered just after the response.
+  // Keep the raw events above too, including any outside this capture window.
+  async function repl(expression, frameId) {
+    const start = outputs.length;
+    const body = await request('evaluate', { context: 'repl', frameId, expression },
+      undefined, 'REPL ' + expression);
+    await delay(250);
+    const events = outputs.slice(start);
+    const text = [body?.result, events.filter(e => e.category !== 'telemetry')
+      .map(e => e.output).join('')].filter(Boolean).join('\n').trim();
+    const ok = body && text && !/\berror:|\bfailed\b/i.test(text);
+    report('REPL text ' + expression, ok ? 'TEXT' : 'FAIL', { frameId, result: body?.result, events, text });
+    return ok ? text : '';
+  }
+
   let threadId;
   async function stop(label) {
     const event = await take(label, m => ['stopped', 'terminated', 'exited'].includes(m.event));
-    if (event.event !== 'stopped') {
-      report(label, 'FAIL', event);
-      throw new Error('replay ended');
+    if (event.event !== 'stopped') throw new Error('replay ended ' + json(event));
+    const named = event.body.threadId;
+    const threads = (await request('threads', {}, b => b?.threads?.length, label + ' threads'))?.threads ?? [];
+    threadId = named ?? threads[0]?.id;
+    const stacks = new Map();
+    for (const id of new Set([threadId, ...threads.map(t => t.id)])) {
+      if (id == null) continue;
+      const stack = await request('stackTrace', { threadId: id, levels: 20 }, b => b?.stackFrames?.length,
+        label + ' stack tid=' + id);
+      stacks.set(id, stack?.stackFrames ?? []);
     }
-    threadId = event.body.threadId ?? (await request('threads'))?.threads[0]?.id;
-    const stack = await request('stackTrace', { threadId, levels: 20 }, b => b?.stackFrames?.length,
-      label === 'failure stop' ? 'stack' : label + ' stack');
-    const frames = stack?.stackFrames ?? [];
+    const frames = stacks.get(threadId) ?? [];
     const top = frames[0];
-    const location = top && (top.source?.path ?? top.source?.name ?? top.name) + ':' + top.line;
-    const abort = /SIGABRT|abort|signal 6/i.test(json([event.body, frames.map(f => f.name)]));
-    // A reverse step counts only when it lands in the program's own source: the first run answered the
-    // reverse requests and stopped again on the same signal with the same counter, which proves nothing.
-    const backwards = label === 'reverse stop' || label === 'step stop';
-    const bad = (label === 'failure stop' && !abort) || (backwards && !/race\.c/.test(location ?? ''));
-    report(label, bad ? 'FAIL' : 'PASS', { stop: event, location, top });
-    if (rows.has(label)) rows.get(label).DAP += ' ' + event.body.reason + ' ' + (location ?? 'no frame');
-    return { frames, abort };
+    const file = top?.source?.path ?? top?.source?.name;
+    const location = top ? (file ?? top.name) + ':' + top.line : 'no frame';
+    const abort = /SIGABRT|\babort\b|signal 6/i.test(json([event.body, frames.map(f => f.name)]));
+    const counter = await request('evaluate', { frameId: top?.id, context: 'watch', expression: 'counter' },
+      b => /^-?\d+$/.test(b?.result?.trim()), label + ' counter');
+    const value = counter ? Number(counter.result) : null;
+    const reason = [event.body.reason, event.body.description, event.body.text].filter(Boolean).join(' ');
+    const pc = top?.instructionPointerReference;
+    const detail = reason + ' tid=' + (named ?? '?') + ' @' + location +
+      (pc ? ' pc=' + pc : '') + ' counter=' + (value ?? '?');
+    report(label, 'OBSERVED', detail);
+    return { named, threads, stacks, frames, abort, detail, value, location, pc,
+      inSource: named != null && /(?:^|[\\/])race\.c$/.test(file ?? '') && top.line > 0 };
   }
-  const entry = await stop('entry');
-  dropStops();
-  if (!entry.abort && !await request('continue', { threadId })) return;
-  if (entry.abort) {
-    report('failure stop', 'PASS', 'already at abort on entry');
-    rows.get('stack').DAP = entry.frames.length ? 'PASS' : 'FAIL';
+  let current = await stop('entry');
+  if (!current.abort) {
+    dropStops();
+    if (!await request('continue', { threadId })) return;
+    current = await stop('failure stop');
   }
-  const { frames } = entry.abort ? entry : await stop('failure stop');
-  const frameId = (frames.find(f => f.source?.name === 'race.c' || f.name === 'main') ?? frames[0])?.id;
+  report('abort', current.abort ? 'PASS' : 'FAIL', current.detail);
+  const { frames, stacks, threads, named } = current;
+  const frameId = frames[0]?.id;
+  const mainIds = [...stacks].filter(([, fs]) => fs.some(f => /\bmain\b/.test(f.name))).map(([id]) => id);
+  const other = named == null ? 'unknown' : mainIds.some(id => id !== named) ? 'yes'
+    : mainIds.includes(named) || (threads.length === 1 && threads[0].id === named) ? 'no' : 'unknown';
+  const unwind = 'stop tid=' + (named ?? '?') + ' frames by tid=' +
+    [...stacks].map(([id, fs]) => id + '=' + fs.length).join(',') +
+    ' main tids=' + (mainIds.join(',') || 'unseen') + ' main on different tid=' + other;
+  report('unwind', 'OBSERVED', unwind);
+  measure(2, false, unwind);
+  const listing = await repl('thread list', frameId);
+  const indexes = new Map([...listing.matchAll(/thread #(\d+):\s*tid = (0x[\da-f]+|\d+)/gi)]
+    .map(([, index, tid]) => [Number(tid), index]));
+  let diagnostics = 0;
+  for (const [id, fs] of stacks) {
+    const selectedFrame = fs[0]?.id;
+    // LLDB thread select takes an index, which may differ from the DAP id.
+    const selection = id === threadId || (indexes.has(id) && await repl('thread select ' + indexes.get(id)));
+    console.log('DAP diagnostics tid=' + id, 'index=' + (indexes.get(id) ?? '?'), 'frame=' + selectedFrame);
+    const images = await repl('image list', selectedFrame);
+    const bt = await repl('thread backtrace all', selectedFrame);
+    const registers = await repl('register read pc sp fp lr', selectedFrame);
+    if (selection && fs.length && /\[\s*\d+\]/.test(images) && /frame #0/.test(bt) &&
+        ['pc', 'sp', 'fp', 'lr'].every(r => new RegExp('\\b' + r + '\\s*=').test(registers))) diagnostics++;
+  }
+  if (indexes.has(threadId) && stacks.size > 1) await repl('thread select ' + indexes.get(threadId));
+  measure(2, current.abort && other !== 'unknown' && threads.length && diagnostics === stacks.size,
+    unwind + ' diagnostics=' + diagnostics + '/' + stacks.size);
+
   const scopes = (await request('scopes', { frameId }))?.scopes ?? [];
   const locals = scopes.find(s => /local/i.test(s.name));
-  if (locals) await request('variables', { variablesReference: locals.variablesReference }, undefined, 'locals');
+  if (locals) await request('variables', { variablesReference: locals.variablesReference }, b => b?.variables?.length, 'locals');
   else report('locals', 'FAIL', scopes);
-  const counter = (id, label = 'counter') => request('evaluate',
-    { frameId: id, context: 'watch', expression: 'counter' }, undefined, label);
-  await counter(frameId);
   const scope = scopes.find(s => /static/i.test(s.name)) ?? scopes.find(s => /global/i.test(s.name));
   const info = await request('dataBreakpointInfo', {
     name: 'counter', frameId, variablesReference: scope?.variablesReference ?? 0
   }, b => b?.dataId);
-  let watch = info && await request('setDataBreakpoints', {
+  const watch = info && await request('setDataBreakpoints', {
     breakpoints: [{ dataId: info.dataId, accessType: 'write' }]
   }, b => b?.breakpoints?.[0]?.verified);
-  if (!watch) {
-    watch = await request('evaluate', { context: 'repl', frameId, expression: 'watchpoint set variable counter' },
-      b => !/error:|failed/i.test(b?.result), 'REPL watchpoint');
+  if (!watch) await repl('watchpoint set variable counter', frameId);
+  const watches = await repl('watchpoint list', frameId);
+  report('write watchpoint', watch || /Watchpoint \d+:.*type = w/i.test(watches) ? 'PASS' : 'FAIL', watches);
+  if (watch) await request('setDataBreakpoints', { breakpoints: [] });
+  await repl('watchpoint delete --force', frameId);
+  await repl('breakpoint set --file race.c --line 13', frameId);
+  await repl('breakpoint list', frameId);
+  const set = await request('setBreakpoints', {
+    source: { path: source, name: 'race.c' }, breakpoints: [{ line: 13 }]
+  }, b => b?.breakpoints?.[0]?.verified);
+  const list = await repl('breakpoint list', frameId);
+  const resolved = list.split('\n').some(line => /race\.c:13\b/.test(line) && /\bresolved\b/.test(line));
+  const bp = 'DAP verified=' + Boolean(set) + ' LLDB resolved=' + resolved;
+  report('breakpoint ' + source + ':13', resolved ? 'PASS' : 'FAIL', bp);
+
+  const attempts = [];
+  const aborted = current.abort;
+  let proved = false;
+  function summarize() {
+    measure(1, proved, bp + ', ' + attempts.join(', '));
   }
-  report('write watchpoint', watch ? 'PASS' : 'FAIL');
-  await request('evaluate', { context: 'repl', frameId, expression: 'watchpoint list' }, undefined, 'REPL watchpoint list');
-  await request('evaluate', { context: 'repl', frameId, expression: 'watchpoint delete' }, undefined, 'REPL watchpoint delete');
-  await request('evaluate', { context: 'repl', frameId, expression: 'breakpoint set --file race.c --line 13' },
-    b => /Breakpoint \d+/.test(b?.result ?? ''), 'REPL breakpoint race.c:13');
-  dropStops();
-  if (await request('reverseContinue', { threadId })) {
-    const back = await stop('reverse stop');
-    if (back.frames.length) await counter(back.frames[0].id, 'counter after reverse');
+  summarize();
+  async function reverse(command, label) {
+    dropStops();
+    if (!await request(command, { threadId })) {
+      attempts.push(label + ' rejected');
+      summarize();
+      return false;
+    }
+    attempts.push(label + ' no stop');
+    summarize();
+    const previous = current;
+    current = await stop(label);
+    const changed = current.named !== previous.named || current.location !== previous.location ||
+      (current.pc && previous.pc && current.pc !== previous.pc);
+    const lower = current.value != null && current.value < 20000 &&
+      (previous.value == null || current.value < previous.value);
+    const moved = aborted && ((current.inSource && changed) || lower);
+    report(label + ' reverse evidence', moved ? 'PASS' : 'FAIL', current.detail);
+    attempts[attempts.length - 1] = label + (moved ? ' proved ' : ' unproved ') + current.detail;
+    proved ||= moved;
+    summarize();
+    return moved;
   }
-  dropStops();
-  if (await request('stepBack', { threadId })) await stop('step stop');
+  try {
+    for (let i = 1; i <= 3; i++) {
+      if (await reverse('reverseContinue', 'reverseContinue#' + i)) break;
+    }
+    await reverse('stepBack', 'stepBack');
+  } finally {
+    // Raw packets bypass LLDB's execution state. Do this last and never score cached frames.
+    try {
+      await repl('process plugin packet send bc');
+    } finally {
+      await repl('thread backtrace all');
+    }
+  }
   await request('disconnect', { terminateDebuggee: false });
 }
 
@@ -241,13 +364,21 @@ async function server(child, remote) {
   const stack = await call('get_stack_trace', { includeInternals: true }, 'stack', b => b.stackFrames?.length);
   const abort = isAbort([paused?.lastStop, stack]);
   report('failure stop', abort ? 'PASS' : 'FAIL', paused ?? 'no confirmed pause');
-  rows.get('failure stop').MCP += ' ' + (paused?.lastStop?.reason ?? stack?.stopReason?.reason ?? 'reason unreported');
+  const listed = await call('list_threads', {}, 'abort threads', b => b.threads?.length);
+  const depths = [];
+  for (const { id } of listed?.threads ?? []) {
+    const trace = await call('get_stack_trace', { threadId: id, includeInternals: true },
+      'abort stack tid=' + id, b => b.stackFrames?.length && (b.threadId == null || b.threadId === id));
+    depths.push([id, trace?.stackFrames ?? []]);
+  }
+  measure(3, abort && depths.length && depths.every(([, fs]) => fs.length),
+    'abort=' + abort + ' threads=' + (listed?.threads.length ?? '?') + ' ' +
+    depths.map(([id, fs]) => 'tid=' + id + ' frames=' + fs.length + ' top=' + (fs[0]?.name ?? '?')).join(', '));
   await call('get_local_variables', {}, 'locals');
   const main = stack?.stackFrames.find(f => f.file?.endsWith('race.c') || f.name === 'main');
   await call('evaluate_expression', { expression: 'counter', frameId: main?.id, timeout: 25000 }, 'counter');
   const visible = json([created, launched, paused, stack]).match(/supports(?:StepBack|DataBreakpoints)":(?:true|false)/g);
   report('capabilities', visible ? 'PASS' : 'unreported', visible ?? 'no DAP flags in successful session answers');
-  if (visible) rows.get('capabilities').MCP = visible.join(' ');
   // v1.12.3 MANUAL.md#reverse-debugging documents DAP, no reverse LLDB
   // console command. Only invoke reverse operations advertised by this server.
   for (const [name, label, next] of [
@@ -326,8 +457,9 @@ async function run(mode, port) {
   }
 }
 
+reference();
 await run('DAP', 50505);
 await run('MCP', 50507);
-console.log('step | direct DAP | through the server');
-for (const [key, row] of rows) console.log([key, row.DAP, row.MCP].join(' | '));
+console.log('question | result | measurements');
+for (const row of rows) console.log([row.question, row.result, row.detail].join(' | '));
 
