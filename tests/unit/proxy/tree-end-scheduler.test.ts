@@ -133,6 +133,37 @@ describe('TreeEndScheduler', () => {
     expect(log).toEqual(['child', 'root']);
   });
 
+  it('an immediate slot whose release is asynchronous starts in the same turn and stays pending until it settles, rejected or not', async () => {
+    const ends = new TreeEndScheduler();
+    const log: string[] = [];
+    const errors: unknown[] = [];
+    const sending = deferred();
+    const failing = deferred();
+    ends.enqueue({
+      key: 'c', ancestors: ['root'], work: 'end', immediate: true,
+      release: () => { log.push('c:start'); return sending.promise.then(() => { log.push('c:sent'); }); }
+    });
+    ends.enqueue({
+      key: 'd', ancestors: ['root'], work: 'end', immediate: true,
+      release: () => { log.push('d:start'); return failing.promise; }, onError: (e) => { errors.push(e); }
+    });
+    // Both started at once; the root's end and the child's own follow-up wait for the sends.
+    ends.enqueue({ key: 'c', ancestors: ['root'], work: 'follow', immediate: true, release: () => { log.push('c:follow'); } });
+    ends.enqueue({ key: 'root', ancestors: [], work: 'end', release: () => { log.push('root'); } });
+    expect(log).toEqual(['c:start', 'd:start']);
+    await flush();
+    expect(log).toEqual(['c:start', 'd:start']);
+    expect(ends.pendingCount()).toBe(4);
+    sending.resolve();
+    await flush();
+    expect(log).toEqual(['c:start', 'd:start', 'c:sent', 'c:follow']);
+    failing.reject(new Error('the send failed'));
+    await flush();
+    expect(log).toEqual(['c:start', 'd:start', 'c:sent', 'c:follow', 'root']);
+    expect(errors).toHaveLength(1);
+    expect(ends.pendingCount()).toBe(0);
+  });
+
   it("exempting a lane (an explicit close) lets its outstanding work stop waiting for descendants, keeps the lane's own order, and leaves the descendant alone", async () => {
     const ends = new TreeEndScheduler();
     const log: string[] = [];
