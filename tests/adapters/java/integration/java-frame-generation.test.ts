@@ -132,6 +132,46 @@ const SOURCES: Record<string, string[]> = {
     '    }',
     '}'
   ],
+  InvokeCond: [
+    'public class InvokeCond {',
+    '    static int helper(int k) {',
+    '        int t = k + 1;',
+    '        return t; // BP2',
+    '    }',
+    '    public static void main(String[] args) {',
+    '        int n = 28;',
+    '        System.out.println(n); // BP',
+    '    }',
+    '}'
+  ],
+  PassOther: [
+    'public class PassOther {',
+    '    static volatile boolean go = false;',
+    '    static volatile boolean aDone = false;',
+    '    static boolean release() { go = true; return true; }',
+    '    static int hold(String who) {',
+    '        int mark = who.length(); // BP',
+    '        return mark;',
+    '    }',
+    '    static int pass(int i) {',
+    '        int x = i * 3;',
+    '        return x; // BP2',
+    '    }',
+    '    public static void main(String[] args) throws Exception {',
+    '        Thread a = new Thread(() -> {',
+    '            try {',
+    '                while (!go) { Thread.sleep(1); }',
+    '                Thread.sleep(100);',
+    '                for (int i = 0; i < 20; i++) { pass(i); Thread.sleep(2); }',
+    '            } catch (InterruptedException e) { return; }',
+    '            aDone = true;',
+    '        }, "A");',
+    '        a.start();',
+    '        hold("held");',
+    '        a.join();',
+    '    }',
+    '}'
+  ],
   RedefActive: [
     'public class RedefActive {',
     '    public static void main(String[] args) throws Exception {',
@@ -519,6 +559,52 @@ describe('Java frames and references across a method call and a resume (#1547, #
         .toMatchObject({ success: true, body: { result: '"alpha"' } });
     }, TEST_TIMEOUT_MS);
   }
+
+  it('an evaluation whose call passes a false-condition breakpoint on the same thread leaves the stop\'s ids readable', async () => {
+    // The call runs on the stopped thread and reaches helper's breakpoint,
+    // whose condition is false: the bridge resumes that set while the
+    // evaluation is still in its call, and the stop must keep its ids.
+    const stop = await attachAndStop('InvokeCond', {
+      InvokeCond: [{ line: lineOf('InvokeCond', 'BP') }, { line: lineOf('InvokeCond', 'BP2'), condition: 't == 999' }]
+    });
+    const frame = await topFrame(stop.body.threadId!);
+    const ref = await localsRef(frame.id);
+    expect(await names(ref)).toEqual(expect.arrayContaining(['n']));
+
+    expect(await client.request('evaluate', { expression: 'helper(1) + n', frameId: frame.id }))
+      .toMatchObject({ success: true, body: { result: '30' } });
+
+    const after = await client.request('variables', { variablesReference: ref });
+    expect.soft(after, JSON.stringify(after)).toMatchObject({ success: true });
+    expect.soft(await client.request('evaluate', { expression: 'n', frameId: frame.id }))
+      .toMatchObject({ success: true, body: { result: '28' } });
+    expect.soft(await client.request('scopes', { frameId: frame.id })).toMatchObject({ success: true });
+  }, TEST_TIMEOUT_MS);
+
+  it('a false-condition thread-policy breakpoint on another thread leaves a held thread\'s ids readable', async () => {
+    // main is held by its own thread-policy stop (suspend count 1); thread A
+    // passes a thread-policy breakpoint whose condition is false 20 times.
+    // That set suspends A only, so resuming it must not retire main's ids.
+    const stop = await attachAndStop('PassOther', {
+      PassOther: [
+        { line: lineOf('PassOther', 'BP'), suspendPolicy: 'thread' },
+        { line: lineOf('PassOther', 'BP2'), suspendPolicy: 'thread', condition: 'x == -1' }
+      ]
+    });
+    const frame = await topFrame(stop.body.threadId!);
+    const ref = await localsRef(frame.id);
+    expect(await names(ref)).toEqual(expect.arrayContaining(['who']));
+
+    // The ids exist before A starts passing its breakpoint.
+    expect(await client.request('evaluate', { expression: 'release()', frameId: frame.id }))
+      .toMatchObject({ success: true, body: { result: 'true' } });
+    await expect.poll(async () => ((await client.request('evaluate', { expression: 'aDone', frameId: frame.id })) as DebugProtocol.EvaluateResponse).body?.result,
+      { timeout: 10_000, interval: 200 }).toBe('true');
+
+    expect(await names(ref)).toEqual(expect.arrayContaining(['who']));
+    expect(await client.request('evaluate', { expression: 'who', frameId: frame.id }))
+      .toMatchObject({ success: true, body: { result: '"held"' } });
+  }, TEST_TIMEOUT_MS);
 
   it('after the method on the stopped stack is redefined, its earlier ids say so; a redefinition is not a resume', async () => {
     const stop = await attachAndStop('RedefActive', { RedefActive: [{ line: lineOf('RedefActive', 'BP') }] });

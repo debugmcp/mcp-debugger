@@ -94,9 +94,11 @@ public class JdiDapServer {
     // atomic with respect to each other: a thread is never resumed between a
     // mint's read of its generation and the entries that carry it.
     private final Object refLock = new Object();
-    // Threads inside a method call of ours (an evaluation or a condition). A
-    // set that arrives during the call suspends such a thread once; resuming
-    // that set lets the call go on, not the thread leave its stop.
+    // Threads inside an evaluation's method call (request thread). A set that
+    // arrives during the call suspends such a thread once; resuming that set
+    // lets the call go on, not the thread leave its stop. Only handleEvaluate
+    // adds and removes entries, and it never nests on one thread (one request
+    // thread), so a set is enough.
     private final Set<Long> invoking = ConcurrentHashMap.newKeySet();
 
     // --- Breakpoint IDs ---
@@ -2140,13 +2142,13 @@ public class JdiDapServer {
                     throw new IllegalStateException("the thread is no longer suspended", e);
                 }
             });
-            Value result;
-            invoking.add(thread.uniqueID());
-            try {
-                result = evaluator.evaluate();
-            } finally {
-                invoking.remove(thread.uniqueID());
-            }
+            // No `invoking` entry here: this runs on the event thread, the only
+            // thread that resumes a set the bridge does not stop on, so no
+            // such resume can happen during this call. An entry would only
+            // overwrite the one an evaluation on the same thread holds while
+            // its call passes this breakpoint (the evaluation's entry must
+            // survive this condition, whose set is resumed right after).
+            Value result = evaluator.evaluate();
             return isTruthy(result);
         } catch (Exception e) {
             log("Condition evaluation error: " + e.getMessage());
@@ -2258,16 +2260,16 @@ public class JdiDapServer {
 
     /**
      * Drop entries of stops that have ended. Ids are never reused, so a dropped
-     * id is still known as stale. A thread's own generation is kept only while
-     * the thread holds ids: once its entries are dropped, the next ids it gets
-     * are minted after this point and the entry has nothing left to tell apart,
-     * so a session that only continues single threads does not grow the map.
+     * id is still known as stale. threadGeneration is never pruned here: an
+     * entry may only go where allThreadsGeneration has just taken a newer value
+     * (allThreadsResumed), so generationOf(T) never goes back and an id minted
+     * from an older generation stays refused. The map holds one entry per
+     * thread resumed on its own since the last all-thread resume.
      */
     private void forgetStale() {
         frameIdMap.values().removeIf(f -> generationOf(f.threadId) != f.generation);
         scopeRefMap.values().removeIf(f -> generationOf(f.threadId) != f.generation);
         varRefMap.values().removeIf(o -> generationOf(o.threadId) != o.generation);
-        threadGeneration.keySet().retainAll(threadsHoldingIds().keySet());
     }
 
     /** Every thread that holds a frame id or a reference, by uniqueID. */
@@ -2378,6 +2380,19 @@ public class JdiDapServer {
      * included. The frame must still be the one the id was given for.
      */
     private StackFrame readFrame(FrameRef ref, String what) throws StaleReferenceException, IncompatibleThreadStateException {
+        // Under refLock, so this read cannot fall between the two halves of a
+        // resume the event thread is making (resumeEventSet holds the lock
+        // across set.resume()). JDI sends the resume before it drops each
+        // thread's cached frames (VMState.thawCommand), and frameCount() reads
+        // that cache unlocked: a call on this thread that passed a breakpoint
+        // whose set is being resumed can return, and its next frame read see
+        // the frames cached while the call was stopped inside the method.
+        synchronized (refLock) {
+            return readFrameLocked(ref, what);
+        }
+    }
+
+    private StackFrame readFrameLocked(FrameRef ref, String what) throws StaleReferenceException, IncompatibleThreadStateException {
         if (generationOf(ref.threadId) != ref.generation) {
             throw new StaleReferenceException(staleMessage(what));
         }
@@ -2394,7 +2409,7 @@ public class JdiDapServer {
             if (now.method().isObsolete()) {
                 throw new StaleReferenceException(what + " names a frame whose method was redefined (hot reload) while it was"
                     + " stopped: the frame still runs the old code, and JDI cannot read that code's locals."
-                    + " Step or continue past it; the frames below it still read.");
+                    + " Step or continue past it; other frames whose methods were not redefined still read.");
             }
             throw new StaleReferenceException(what + " no longer matches its thread's stack (the frame is now at "
                 + now + "). Read the stack again.");
