@@ -139,7 +139,11 @@ async function direct(socket, remote) {
     const top = frames[0];
     const location = top && (top.source?.path ?? top.source?.name ?? top.name) + ':' + top.line;
     const abort = /SIGABRT|abort|signal 6/i.test(json([event.body, frames.map(f => f.name)]));
-    report(label, label === 'failure stop' && !abort ? 'FAIL' : 'PASS', { stop: event, location, top });
+    // A reverse step counts only when it lands in the program's own source: the first run answered the
+    // reverse requests and stopped again on the same signal with the same counter, which proves nothing.
+    const backwards = label === 'reverse stop' || label === 'step stop';
+    const bad = (label === 'failure stop' && !abort) || (backwards && !/race\.c/.test(location ?? ''));
+    report(label, bad ? 'FAIL' : 'PASS', { stop: event, location, top });
     if (rows.has(label)) rows.get(label).DAP += ' ' + event.body.reason + ' ' + (location ?? 'no frame');
     return { frames, abort };
   }
@@ -171,6 +175,10 @@ async function direct(socket, remote) {
       b => !/error:|failed/i.test(b?.result), 'REPL watchpoint');
   }
   report('write watchpoint', watch ? 'PASS' : 'FAIL');
+  await request('evaluate', { context: 'repl', frameId, expression: 'watchpoint list' }, undefined, 'REPL watchpoint list');
+  await request('evaluate', { context: 'repl', frameId, expression: 'watchpoint delete' }, undefined, 'REPL watchpoint delete');
+  await request('evaluate', { context: 'repl', frameId, expression: 'breakpoint set --file race.c --line 13' },
+    b => /Breakpoint \d+/.test(b?.result ?? ''), 'REPL breakpoint race.c:13');
   dropStops();
   if (await request('reverseContinue', { threadId })) {
     const back = await stop('reverse stop');
