@@ -61,11 +61,13 @@ public class JdiDapServer {
     /** An expandable value, owned by the stop of the thread it was read on. */
     private static final class ObjectRef {
         final ObjectReference object;
+        final ThreadReference thread;
         final long threadId;
         final long generation;
-        ObjectRef(ObjectReference object, long threadId, long generation) {
+        ObjectRef(ObjectReference object, ThreadReference thread, long generation) {
             this.object = object;
-            this.threadId = threadId;
+            this.thread = thread;
+            this.threadId = thread.uniqueID();
             this.generation = generation;
         }
     }
@@ -85,6 +87,17 @@ public class JdiDapServer {
     private final AtomicLong resumeSeq = new AtomicLong();
     private volatile long allThreadsGeneration = 0;
     private final ConcurrentHashMap<Long, Long> threadGeneration = new ConcurrentHashMap<>();
+    // Ids are minted on the request thread (collectFrames) and retired on the
+    // request thread (continue, step, configurationDone, dispose) or on the
+    // event thread (a set the bridge does not stop on). refLock makes a mint
+    // (generation read, frames read, entries stored) and a retire-then-resume
+    // atomic with respect to each other: a thread is never resumed between a
+    // mint's read of its generation and the entries that carry it.
+    private final Object refLock = new Object();
+    // Threads inside a method call of ours (an evaluation or a condition). A
+    // set that arrives during the call suspends such a thread once; resuming
+    // that set lets the call go on, not the thread leave its stop.
+    private final Set<Long> invoking = ConcurrentHashMap.newKeySet();
 
     // --- Breakpoint IDs ---
     private final AtomicInteger nextBreakpointId = new AtomicInteger(1);
@@ -1160,7 +1173,7 @@ public class JdiDapServer {
             } else {
                 // stopOnEntry=false: resume the VM so breakpoints can fire
                 try {
-                    vm.resume();
+                    resumeAllThreads();
                 } catch (Exception e) {
                     log("Error resuming VM after configurationDone: " + e.getMessage());
                 }
@@ -1243,8 +1256,15 @@ public class JdiDapServer {
      *  frames so handleStackTrace can retry against a reportable thread. */
     private void collectFrames(ThreadReference thread, List<Map<String, Object>> frames)
             throws IncompatibleThreadStateException {
-        List<StackFrame> jdiFrames = thread.frames();
+        synchronized (refLock) {
+            collectFramesLocked(thread, frames);
+        }
+    }
+
+    private void collectFramesLocked(ThreadReference thread, List<Map<String, Object>> frames)
+            throws IncompatibleThreadStateException {
         long generation = generationOf(thread.uniqueID());
+        List<StackFrame> jdiFrames = thread.frames();
 
         for (int i = 0; i < jdiFrames.size(); i++) {
             StackFrame sf = jdiFrames.get(i);
@@ -1277,6 +1297,10 @@ public class JdiDapServer {
     private void handleScopes(int reqSeq, Map<String, Object> args) {
         int frameId = intVal(args, "frameId");
         List<Map<String, Object>> scopes = new ArrayList<>();
+        if (vm == null) {
+            sendErrorResponse(reqSeq, "scopes", "No active debug session");
+            return;
+        }
 
         FrameRef frame;
         try {
@@ -1303,8 +1327,12 @@ public class JdiDapServer {
     private void handleVariables(int reqSeq, Map<String, Object> args) {
         int varRef = intVal(args, "variablesReference");
         List<Map<String, Object>> variables = new ArrayList<>();
+        if (vm == null) {
+            sendErrorResponse(reqSeq, "variables", "No active debug session");
+            return;
+        }
 
-        if (vm != null) {
+        {
             try {
                 FrameRef scope = scopeRefMap.get(varRef);
                 if (scope != null) {
@@ -1313,7 +1341,7 @@ public class JdiDapServer {
                 } else {
                     ObjectRef obj = varRefMap.get(varRef);
                     if (obj == null) {
-                        throw new StaleReferenceException(varRef < nextVarRef.get()
+                        throw new StaleReferenceException(varRef > 0 && varRef < nextVarRef.get()
                             ? staleMessage("variablesReference " + varRef)
                             : "Unknown variablesReference " + varRef);
                     }
@@ -1328,6 +1356,10 @@ public class JdiDapServer {
                 }
             } catch (StaleReferenceException e) {
                 sendErrorResponse(reqSeq, "variables", e.getMessage());
+                return;
+            } catch (ObjectCollectedException e) {
+                sendErrorResponse(reqSeq, "variables", "variablesReference " + varRef
+                    + " names an object the program no longer holds: it was garbage-collected.");
                 return;
             } catch (Exception e) {
                 // An unreadable frame is an error, never an empty scope (issue #1295)
@@ -1348,13 +1380,13 @@ public class JdiDapServer {
             Map<LocalVariable, Value> values = sf.getValues(locals);
             for (LocalVariable lv : locals) {
                 Value val = values.get(lv);
-                vars.add(makeVariable(lv.name(), lv.typeName(), val, owner.threadId, owner.generation));
+                vars.add(makeVariable(lv.name(), lv.typeName(), val, owner.thread, owner.generation));
             }
 
             // Add 'this' if available (null in a static method)
             ObjectReference thisObj = sf.thisObject();
             if (thisObj != null) {
-                vars.add(makeVariable("this", thisObj.referenceType().name(), thisObj, owner.threadId, owner.generation));
+                vars.add(makeVariable("this", thisObj.referenceType().name(), thisObj, owner.thread, owner.generation));
             }
         } catch (AbsentInformationException e) {
             Map<String, Object> v = new HashMap<>();
@@ -1369,50 +1401,44 @@ public class JdiDapServer {
         return vars;
     }
 
+    // Neither getArrayElements nor getObjectFields catches: an object that was
+    // collected, or a VM that went away, fails the read (issue #1295).
     private List<Map<String, Object>> getArrayElements(ArrayReference arr, ObjectRef owner) {
         List<Map<String, Object>> vars = new ArrayList<>();
-        try {
-            int length = arr.length();
-            for (int i = 0; i < length; i++) {
-                Value val = arr.getValue(i);
-                String valStr = val == null ? "null" : val.toString();
-                String typeName = val == null ? "null" : val.type().name();
-                Map<String, Object> v = new HashMap<>();
-                v.put("name", "[" + i + "]");
-                v.put("value", valStr);
-                v.put("type", typeName);
-                if (val instanceof ObjectReference && !(val instanceof StringReference)) {
-                    int ref = nextVarRef.getAndIncrement();
-                    varRefMap.put(ref, new ObjectRef((ObjectReference) val, owner.threadId, owner.generation));
-                    v.put("variablesReference", ref);
-                } else {
-                    v.put("variablesReference", 0);
-                }
-                vars.add(v);
+        int length = arr.length();
+        for (int i = 0; i < length; i++) {
+            Value val = arr.getValue(i);
+            String valStr = val == null ? "null" : val.toString();
+            String typeName = val == null ? "null" : val.type().name();
+            Map<String, Object> v = new HashMap<>();
+            v.put("name", "[" + i + "]");
+            v.put("value", valStr);
+            v.put("type", typeName);
+            if (val instanceof ObjectReference && !(val instanceof StringReference)) {
+                int ref = nextVarRef.getAndIncrement();
+                varRefMap.put(ref, new ObjectRef((ObjectReference) val, owner.thread, owner.generation));
+                v.put("variablesReference", ref);
+            } else {
+                v.put("variablesReference", 0);
             }
-        } catch (Exception e) {
-            // Ignore errors accessing array elements
+            vars.add(v);
         }
         return vars;
     }
 
     private List<Map<String, Object>> getObjectFields(ObjectReference objRef, ObjectRef owner) {
         List<Map<String, Object>> vars = new ArrayList<>();
-        try {
-            ReferenceType type = objRef.referenceType();
-            for (Field field : type.allFields()) {
-                if (field.isStatic()) continue; // skip static fields by default
-                Value val = objRef.getValue(field);
-                vars.add(makeVariable(field.name(), field.typeName(), val, owner.threadId, owner.generation));
-            }
-        } catch (Exception e) {
-            log("Error getting object fields: " + e.getMessage());
+        ReferenceType type = objRef.referenceType();
+        for (Field field : type.allFields()) {
+            if (field.isStatic()) continue; // skip static fields by default
+            Value val = objRef.getValue(field);
+            vars.add(makeVariable(field.name(), field.typeName(), val, owner.thread, owner.generation));
         }
         return vars;
     }
 
     /** A DAP variable; an expandable value gets a reference owned by the given thread's stop. */
-    private Map<String, Object> makeVariable(String name, String typeName, Value val, long threadId, long generation) {
+    private Map<String, Object> makeVariable(String name, String typeName, Value val, ThreadReference thread, long generation) {
         Map<String, Object> v = new HashMap<>();
         v.put("name", name);
         v.put("type", typeName);
@@ -1429,14 +1455,14 @@ public class JdiDapServer {
         } else if (val instanceof ArrayReference) {
             ArrayReference arr = (ArrayReference) val;
             int ref = nextVarRef.getAndIncrement();
-            varRefMap.put(ref, new ObjectRef(arr, threadId, generation));
+            varRefMap.put(ref, new ObjectRef(arr, thread, generation));
             v.put("value", typeName + "[" + arr.length() + "]");
             v.put("variablesReference", ref);
             v.put("indexedVariables", arr.length());
         } else if (val instanceof ObjectReference) {
             ObjectReference obj = (ObjectReference) val;
             int ref = nextVarRef.getAndIncrement();
-            varRefMap.put(ref, new ObjectRef(obj, threadId, generation));
+            varRefMap.put(ref, new ObjectRef(obj, thread, generation));
             // Try toString for a preview
             String preview = obj.referenceType().name() + "@" + obj.uniqueID();
             v.put("value", preview);
@@ -1462,15 +1488,13 @@ public class JdiDapServer {
                 // Only a single thread was suspended — resume just that thread
                 for (ThreadReference t : vm.allThreads()) {
                     if (t.uniqueID() == threadId) {
-                        threadResumed(threadId);
-                        t.resume();
+                        resumeOneThread(t);
                         break;
                     }
                 }
                 allContinued = false;
             } else {
-                allThreadsResumed();
-                vm.resume();
+                resumeAllThreads();
                 allContinued = true;
             }
         } catch (VMDisconnectedException e) {
@@ -1558,8 +1582,7 @@ public class JdiDapServer {
             stepReq.addCountFilter(1);
             stepReq.setSuspendPolicy(EventRequest.SUSPEND_ALL);
             stepReq.enable();
-            allThreadsResumed();
-            vm.resume();
+            resumeAllThreads();
         } catch (Exception e) {
             sendErrorResponse(reqSeq, cmdName, "Step error: " + e.getMessage());
             return;
@@ -1610,10 +1633,16 @@ public class JdiDapServer {
                     throw new IllegalStateException(e.getMessage(), e);
                 }
             });
-            Value result = evaluator.evaluate();
+            Value result;
+            invoking.add(frame.threadId);
+            try {
+                result = evaluator.evaluate();
+            } finally {
+                invoking.remove(frame.threadId);
+            }
 
             String typeName = result != null ? result.type().name() : "null";
-            Map<String, Object> varInfo = makeVariable(expression, typeName, result, frame.threadId, frame.generation);
+            Map<String, Object> varInfo = makeVariable(expression, typeName, result, frame.thread, frame.generation);
             Map<String, Object> body = new HashMap<>();
             body.put("result", str(varInfo, "value"));
             body.put("type", str(varInfo, "type"));
@@ -2008,7 +2037,7 @@ public class JdiDapServer {
                         sendEvent("stopped", stoppedBody);
                     }
                     if (resume) {
-                        eventSet.resume();
+                        resumeEventSet(eventSet);
                     }
                 }
             } catch (VMDisconnectedException e) {
@@ -2111,7 +2140,13 @@ public class JdiDapServer {
                     throw new IllegalStateException("the thread is no longer suspended", e);
                 }
             });
-            Value result = evaluator.evaluate();
+            Value result;
+            invoking.add(thread.uniqueID());
+            try {
+                result = evaluator.evaluate();
+            } finally {
+                invoking.remove(thread.uniqueID());
+            }
             return isTruthy(result);
         } catch (Exception e) {
             log("Condition evaluation error: " + e.getMessage());
@@ -2221,15 +2256,106 @@ public class JdiDapServer {
         forgetStale();
     }
 
-    /** Drop entries of stops that have ended. Ids are never reused, so a dropped id is still known as stale. */
+    /**
+     * Drop entries of stops that have ended. Ids are never reused, so a dropped
+     * id is still known as stale. A thread's own generation is kept only while
+     * the thread holds ids: once its entries are dropped, the next ids it gets
+     * are minted after this point and the entry has nothing left to tell apart,
+     * so a session that only continues single threads does not grow the map.
+     */
     private void forgetStale() {
         frameIdMap.values().removeIf(f -> generationOf(f.threadId) != f.generation);
         scopeRefMap.values().removeIf(f -> generationOf(f.threadId) != f.generation);
         varRefMap.values().removeIf(o -> generationOf(o.threadId) != o.generation);
+        threadGeneration.keySet().retainAll(threadsHoldingIds().keySet());
     }
 
+    /** Every thread that holds a frame id or a reference, by uniqueID. */
+    private Map<Long, ThreadReference> threadsHoldingIds() {
+        Map<Long, ThreadReference> holders = new HashMap<>();
+        for (FrameRef f : frameIdMap.values()) holders.put(f.threadId, f.thread);
+        for (FrameRef f : scopeRefMap.values()) holders.put(f.threadId, f.thread);
+        for (ObjectRef o : varRefMap.values()) holders.put(o.threadId, o.thread);
+        return holders;
+    }
+
+    /**
+     * Every thread is resumed: every id ends with its stop. The only place,
+     * with the three below, that lets a target thread run.
+     */
+    private void resumeAllThreads() {
+        synchronized (refLock) {
+            allThreadsResumed();
+            vm.resume();
+        }
+    }
+
+    /** One thread is resumed: its ids end with its stop; other threads keep theirs. */
+    private void resumeOneThread(ThreadReference thread) {
+        synchronized (refLock) {
+            threadResumed(thread.uniqueID());
+            thread.resume();
+        }
+    }
+
+    /**
+     * Resume a set the bridge does not stop on: a class prepare, a breakpoint
+     * whose condition is false. A thread ends its stop only if this resume lets
+     * it run: it holds ids, it is not inside a method call of ours (the set froze
+     * the call, resuming the set lets the call go on), and it is suspended once.
+     * A thread held by a real stop is at 2 under a SUSPEND_ALL set and stays
+     * held after it (1 -> 2 -> 1), so it keeps its ids.
+     */
+    private void resumeEventSet(EventSet set) {
+        synchronized (refLock) {
+            int policy = set.suspendPolicy();
+            if (policy != EventRequest.SUSPEND_NONE) {
+                Map<Long, ThreadReference> holders = threadsHoldingIds();
+                if (policy == EventRequest.SUSPEND_EVENT_THREAD) {
+                    holders.keySet().retainAll(eventThreads(set));
+                }
+                for (Map.Entry<Long, ThreadReference> holder : holders.entrySet()) {
+                    if (invoking.contains(holder.getKey())) continue;
+                    if (resumedBySet(holder.getValue())) threadResumed(holder.getKey());
+                }
+            }
+            set.resume();
+        }
+    }
+
+    private static boolean resumedBySet(ThreadReference thread) {
+        try {
+            return thread.suspendCount() == 1;
+        } catch (ObjectCollectedException e) {
+            return true; // the thread is gone: its ids are over too
+        }
+    }
+
+    private static Set<Long> eventThreads(EventSet set) {
+        Set<Long> ids = new HashSet<>();
+        for (Event event : set) {
+            ThreadReference thread = null;
+            if (event instanceof LocatableEvent) thread = ((LocatableEvent) event).thread();
+            else if (event instanceof ClassPrepareEvent) thread = ((ClassPrepareEvent) event).thread();
+            else if (event instanceof ThreadStartEvent) thread = ((ThreadStartEvent) event).thread();
+            else if (event instanceof ThreadDeathEvent) thread = ((ThreadDeathEvent) event).thread();
+            if (thread != null) ids.add(thread.uniqueID());
+        }
+        return ids;
+    }
+
+    /** The VM goes away: every id ends, then the connection is closed (every thread the bridge held runs). */
+    private void disposeVm() {
+        synchronized (refLock) {
+            allThreadsResumed();
+            vm.dispose();
+        }
+    }
+
+    /** A frame id's stop is over: its stack must be read again. */
     private static String staleMessage(String what) {
-        return what + " belongs to an earlier stop: its thread has run since. Read the stack and scopes again.";
+        return what + " belongs to an earlier stop: its thread has run since. "
+            + (what.startsWith("frameId") ? "Read the stack again." : "Read the stack and scopes again.");
     }
 
     /** The frame a DAP frameId names, if it belongs to its thread's current stop. */
@@ -2259,9 +2385,19 @@ public class JdiDapServer {
             throw new StaleReferenceException(what + " no longer matches its thread's stack. Read the stack again.");
         }
         StackFrame sf = ref.thread.frame(ref.index);
-        if (!sf.location().equals(ref.location)) {
+        Location now = sf.location();
+        if (!now.equals(ref.location)) {
+            // A redefinition is not a resume: the generation stays. A frame whose
+            // method was redefined while it was stopped runs the old code, as an
+            // obsolete method that JDI keeps no variable table for, so its locals
+            // cannot be read under any id (issue #1547).
+            if (now.method().isObsolete()) {
+                throw new StaleReferenceException(what + " names a frame whose method was redefined (hot reload) while it was"
+                    + " stopped: the frame still runs the old code, and JDI cannot read that code's locals."
+                    + " Step or continue past it; the frames below it still read.");
+            }
             throw new StaleReferenceException(what + " no longer matches its thread's stack (the frame is now at "
-                + sf.location() + "). Read the stack again.");
+                + now + "). Read the stack again.");
         }
         return sf;
     }
@@ -2425,7 +2561,7 @@ public class JdiDapServer {
         lastException = null;
         if (vm != null) {
             try {
-                vm.dispose();
+                disposeVm();
             } catch (Exception e) { /* ignore */ }
             vm = null;
         }

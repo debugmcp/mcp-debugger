@@ -338,10 +338,8 @@ export abstract class SessionManagerData extends SessionManagerCore {
       this.logger.info(`[SM ${prefix} ${sessionId}] Sending DAP 'scopes' for frameId ${frameId}.`);
       const response = await reader.sendDapRequest<DebugProtocol.ScopesResponse>('scopes', { frameId });
       this.logger.info(`[SM ${prefix} ${sessionId}] DAP 'scopes' response received. Body:`, response?.body);
-      if (response?.success === false) {
-        throw new DapResponseError(response);
-      }
-      
+      // A refusal never reaches this line: the bound reader throws it as a
+      // DapResponseError (bound-stop-reader.ts), handled below.
       if (response && response.body && response.body.scopes) {
         this.logger.info(`[SM getScopes ${sessionId}] Parsed scopes:`, response.body.scopes.map(s => ({name: s.name, ref: s.variablesReference, expensive: s.expensive })));
         return { scopes: response.body.scopes };

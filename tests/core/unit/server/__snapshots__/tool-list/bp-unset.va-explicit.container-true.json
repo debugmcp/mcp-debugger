@@ -555,7 +555,7 @@
       },
       {
         "name": "get_variables",
-        "description": "Get variables (scope is variablesReference: number). Use a current reference. If the stop changes during the read, returns empty variables with state and note. Responses are size-guarded: oversized values are cut (truncated:true) and very large scopes return a capped list with a truncation notice — pass names:[...] to fetch specific variables in full. When redaction is on (the default; starting the server with DEBUG_MCP_NO_REDACT=1 or true turns it off, and a change takes a restart), credential-shaped values (API keys, tokens, private keys) and the values of sensitive names (password, api_key, ...) are shown as <redacted:rule-id>: only the display is masked, the program's state is unchanged, and the answer's redaction field says what was masked.",
+        "description": "Get variables (scope is variablesReference: number). Use a current reference. If the stop changes during the read, returns empty variables with state and note. A reference the adapter refuses (from an earlier stop, unknown, or no longer readable) answers success:false with the adapter's text as error. Responses are size-guarded: oversized values are cut (truncated:true) and very large scopes return a capped list with a truncation notice — pass names:[...] to fetch specific variables in full. When redaction is on (the default; starting the server with DEBUG_MCP_NO_REDACT=1 or true turns it off, and a change takes a restart), credential-shaped values (API keys, tokens, private keys) and the values of sensitive names (password, api_key, ...) are shown as <redacted:rule-id>: only the display is masked, the program's state is unchanged, and the answer's redaction field says what was masked.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -633,7 +633,7 @@
       },
       {
         "name": "get_scopes",
-        "description": "Get scopes for a stack frame. Use a current frameId. If the stop changes during the read, returns empty scopes with state and note.",
+        "description": "Get scopes for a stack frame. Use a current frameId. If the stop changes during the read, returns empty scopes with state and note. A frameId the adapter refuses (from an earlier stop, or unknown) answers success:false with the adapter's text as error.",
         "inputSchema": {
           "type": "object",
           "properties": {
