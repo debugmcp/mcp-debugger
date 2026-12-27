@@ -26,7 +26,10 @@ import {
   toWireSourceBreakpoint,
   type AdapterPolicy,
   type DebugLanguage,
-  type UnboundBreakpointContext
+  type UnboundBreakpointContext,
+  uncheckedNoteField,
+  uncheckedNoteOf,
+  ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD
 } from '@debugmcp/shared';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { consumeChildMirrorUnanswered, consumeChildSourced } from '../../utils/child-origin-events.js';
@@ -39,6 +42,7 @@ import { getCurrentPauseIntent } from '../execution/pause-intent.js';
 import { buildFunctionBreakpointLaunchWarning, fileLabel } from './launch-warnings.js';
 import { applyLogMessageVerdict, RUN_CHANGED_VERDICT, verdictFor } from './logpoint-checks.js';
 import {
+  adapterWordsOf,
   applyBoundLocation,
   keepHitProven,
   normalizeBreakpointAnswer,
@@ -235,8 +239,8 @@ export class BreakpointController {
     const sync = await this.syncBreakpointsForFile(session, bp.file);
     const warning =
       sync.warning ??
-      (!newBreakpoint.verified && newBreakpoint.message !== undefined
-        ? this.unboundBreakpointHint(session, 'unverified', newBreakpoint.message, sync.located?.has(bpId)) || undefined
+      (!newBreakpoint.verified && adapterWordsOf(newBreakpoint) !== undefined
+        ? this.unboundBreakpointHint(session, 'unverified', adapterWordsOf(newBreakpoint)!, sync.located?.has(bpId)) || undefined
         : undefined);
     // A refused re-send has marked the new record (messageOrigin 'refusal');
     // the handler reads that to say the adapter's words once.
@@ -392,7 +396,7 @@ export class BreakpointController {
             // keys like js-debug's "breakpoint.provisionalBreakpoint" must
             // never sit in the store, a provisional note must not survive
             // verification, and it displaces a stamped refusal (#754).
-            setAdapterMessage(allBpsForFile[i], bpInfo.message, allBpsForFile[i].verified);
+            setAdapterMessage(allBpsForFile[i], bpInfo.message, allBpsForFile[i].verified, { unchecked: uncheckedNoteOf(bpInfo) });
           }
           // Enhance "no symbols" message for .NET with PDB format guidance
           // eslint-disable-next-line structure/language-branch -- netcoredbg's "no symbols" gets the Portable PDB hint; dotnet's describeUnboundBreakpoint could carry it
@@ -643,7 +647,10 @@ export class BreakpointController {
     const message = getErrorMessage(error);
     const refused = error instanceof DapResponseError;
     if (refused) {
-      this.stampRefusal(records, message, childAuthoritative);
+      // The funnel's notes for entries it sent unchecked, aligned with the request (issue #1487).
+      const entries = (error.response.body as Record<string, unknown> | undefined)?.[ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD];
+      const notes = Array.isArray(entries) ? entries.map(uncheckedNoteField) : [];
+      this.stampRefusal(records, message, childAuthoritative, notes);
     }
     return {
       synced: false,
@@ -667,9 +674,10 @@ export class BreakpointController {
   private stampRefusal(
     records: Array<Breakpoint | FunctionBreakpoint>,
     message: string,
-    childAuthoritative: boolean
+    childAuthoritative: boolean,
+    notes: ReadonlyArray<string | undefined> = []
   ): void {
-    for (const record of records) {
+    for (const [index, record] of records.entries()) {
       if (record.verified === true) {
         continue;
       }
@@ -678,7 +686,7 @@ export class BreakpointController {
         record.boundFile = undefined;
         record.boundLine = undefined;
       }
-      stampRefusalMessage(record, message);
+      stampRefusalMessage(record, message, notes[index]);
     }
   }
 
@@ -796,8 +804,9 @@ export class BreakpointController {
     const sync = await this.syncFunctionBreakpoints(session);
     // A refused re-send has marked the new record (messageOrigin 'refusal');
     // the handler reads that to say the adapter's words once.
-    const warning = sync.warning ?? (!newBreakpoint.verified && newBreakpoint.message
-      ? this.unboundBreakpointHint(session, 'unverified', newBreakpoint.message, sync.located?.has(newBreakpoint.id), true) || undefined
+    const words = adapterWordsOf(newBreakpoint);
+    const warning = sync.warning ?? (!newBreakpoint.verified && words
+      ? this.unboundBreakpointHint(session, 'unverified', words, sync.located?.has(newBreakpoint.id), true) || undefined
       : undefined);
     return { breakpoint: newBreakpoint, warning };
   }
@@ -962,7 +971,7 @@ export class BreakpointController {
           record.verifiedBy = record.verified ? 'adapter' : undefined;
           record.adapterId =
             typeof bpInfo.id === 'number' ? bpInfo.id : record.verified ? record.adapterId : undefined;
-          setAdapterMessage(record, bpInfo.message, record.verified);
+          setAdapterMessage(record, bpInfo.message, record.verified, { unchecked: uncheckedNoteOf(bpInfo) });
           if (record.verified) {
             if (typeof bpInfo.line === 'number') {
               record.boundLine = bpInfo.line;

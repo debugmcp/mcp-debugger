@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { Breakpoint, FunctionBreakpoint } from '@debugmcp/shared';
-import { applyHitBreakpointIds, recordTreeVerifiedBreakpoint, soleHolderOf } from '../../../../../src/session/breakpoints/hit-verification.js';
+import { applyHitBreakpointIds, recordTreeVerifiedBreakpoint, resetBinding, setAdapterMessage, soleHolderOf, stampRefusalMessage } from '../../../../../src/session/breakpoints/hit-verification.js';
 
 const line = (id: string, lineNumber: number, adapterId: number | undefined, verified: boolean): Breakpoint =>
   ({ id, file: '/w/app.js', line: lineNumber, verified, ...(adapterId !== undefined ? { adapterId } : {}) }) as Breakpoint;
@@ -70,5 +70,46 @@ describe('recordTreeVerifiedBreakpoint (I5, issue #1150)', () => {
     recordTreeVerifiedBreakpoint({ run }, line('verified', 8, 2, true));
     expect(run.treeVerifiedBreakpointIds?.has('verified')).toBe(true);
     expect(run.treeVerifiedBreakpointIds?.has('unverified')).toBe(false);
+  });
+});
+
+describe('the engine-wire funnel\'s "Not checked" note on a record (issue #1487, review pass 3)', () => {
+  const note = 'Not checked (the check failed: guard bug); sent as written.';
+  const fresh = (): Breakpoint => ({ id: 'bp', file: '/a.cpp', line: 3, verified: false } as Breakpoint);
+
+  it('P17: resetBinding clears the note with every other binding fact', () => {
+    const record = fresh();
+    setAdapterMessage(record, 'pending', false, { unchecked: note });
+    expect(record.message).toBe(`pending ${note}`);
+    resetBinding(record);
+    expect(record.uncheckedNote).toBeUndefined();
+    expect(record.message).toBeUndefined();
+  });
+
+  it('an answer sets it, events keep it, the next answer without one clears it; nothing is parsed from words', () => {
+    const record = fresh();
+    setAdapterMessage(record, undefined, false, { unchecked: note });
+    expect(record.message).toBe(note);
+    setAdapterMessage(record, 'Resolved locations: 1', true);
+    expect(record.message).toBe(`Resolved locations: 1 ${note}`);
+    setAdapterMessage(record, undefined, true);
+    expect(record.message).toBe(note);
+    // An event's words that contain the note's text set nothing.
+    const other = fresh();
+    setAdapterMessage(other, `x ${note}`, true);
+    expect(other.uncheckedNote).toBeUndefined();
+    setAdapterMessage(record, undefined, true, { unchecked: undefined });
+    expect(record.uncheckedNote).toBeUndefined();
+    expect(record.message).toBeUndefined();
+  });
+
+  it('P19: a refusal of a checked write clears a stale note; one of an unchecked write keeps its own', () => {
+    const record = fresh();
+    setAdapterMessage(record, undefined, false, { unchecked: note });
+    stampRefusalMessage(record, 'refused');
+    expect(record.uncheckedNote).toBeUndefined();
+    expect(record.message).toBe('refused');
+    stampRefusalMessage(record, 'refused', note);
+    expect(record.message).toBe(`refused ${note}`);
   });
 });

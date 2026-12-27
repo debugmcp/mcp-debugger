@@ -1,4 +1,8 @@
 import { isCobolWhitespace, isDecimalDigit, parseCobolExpression, type CobolDataRef } from '../utils/cobol-expression.js';
+import { clipUtf16, trimEcmaScript } from '../utils/engine-text.js';
+
+/** The most UTF-16 units of the condition a refusal quotes. */
+const QUOTE_LIMIT = 120;
 
 type Reference = { source: string; ref: CobolDataRef };
 
@@ -22,12 +26,14 @@ const FIGURATIVE = new Set([
 const OPERATORS = ['<>', '<=', '>=', '==', '=', '<', '>'];
 
 export function parseCobolBreakpointCondition(source: string, native = false): CobolBreakpointCondition {
-  const input = source.trim();
+  // ECMAScript's trim, spelled out (`engine-text.ts`): the shim forwards a native condition trimmed the same way.
+  const input = trimEcmaScript(source);
   let offset = 0;
   let detail = '';
   const invalid = (): CobolBreakpointCondition => ({
     kind: 'invalid',
-    reason: 'Unsupported COBOL breakpoint condition "' + source + '". ' + detail + 'Compare a data name with a literal or another name, or use /nat for C (e.g. /nat b_19[0] > 15).'
+    // The condition is quoted bounded: the reason becomes a stored breakpoint message (issue #1487).
+    reason: 'Unsupported COBOL breakpoint condition "' + (source.length > QUOTE_LIMIT ? clipUtf16(source, QUOTE_LIMIT) + '…' : source) + '". ' + detail + 'Compare a data name with a literal or another name, or use /nat for C (e.g. /nat b_19[0] > 15).'
   });
   // Engine prefixes require literal spaces before the first non-whitespace character.
   if (input.startsWith('/nat ') || input.startsWith('/py ')) {

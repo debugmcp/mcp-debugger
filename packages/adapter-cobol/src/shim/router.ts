@@ -14,8 +14,9 @@
  *     handshake.
  */
 import path from 'node:path';
-import { normalizeLldbBreakpoint, parseCobolBreakpointCondition, WITHHELD_BREAKPOINT_PREFIX } from '@debugmcp/shared';
+import { clipUtf16, normalizeLldbBreakpoint, parseCobolBreakpointCondition, WITHHELD_BREAKPOINT_PREFIX } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
+import { splitCobolLogMessage } from '@debugmcp/shared';
 import type { CobolSection } from '../manifest/schema.js';
 import { COBOL_PRIVATE_KEY, type CobolShimSessionOptions } from '../shim-protocol.js';
 import type { ClientConnection, ClientInbound, OutputSlot } from './client-connection.js';
@@ -28,6 +29,7 @@ import { VariablesHandler } from './handlers/variables.js';
 import type { ShimLogger } from './logger.js';
 import { conditionEvaluator, matchingRoles, validateOperands } from './breakpoint-condition.js';
 import type { FunctionBreakpointRecord, SentEntry } from './breakpoint-table.js';
+import { withEngineCondition } from './breakpoint-table.js';
 import { normalisePath } from './manifest-registry.js';
 import { hexAddress, MemoryReader } from './memory-reader.js';
 import { readPerformDepth, readPerformThrough, readReturnAddress } from './perform-frames.js';
@@ -37,6 +39,11 @@ import { resolveProcedureName } from './procedure-names.js';
 import { readRuntimeMessage } from './runtime-message.js';
 import { errorMessage, errorResponse, okResponse } from './protocol.js';
 import { engineFrameId, type CachedFrame, type SessionState } from './session-state.js';
+
+/** A condition quoted in a refusal, bounded: the refusal becomes a stored breakpoint message (issue #1487). */
+function quotedCondition(condition: string): string {
+  return condition.length > 120 ? clipUtf16(condition, 120) + '…' : condition;
+}
 
 export const COBOL_RUNTIME_ERROR_FILTER = 'cobol_runtime_error';
 export const RUNTIME_ERROR_FUNCTION = 'cob_runtime_error';
@@ -543,7 +550,7 @@ export class Router {
     if (parsed.kind !== 'cobol') return undefined;
     this.state.ensureManifests();
     const registry = this.state.registry;
-    const prefix = WITHHELD_BREAKPOINT_PREFIX + 'CodeLLDB): COBOL condition "' + condition + '". ';
+    const prefix = WITHHELD_BREAKPOINT_PREFIX + 'CodeLLDB): COBOL condition "' + quotedCondition(condition) + '". ';
     if (!registry.programCount) return prefix + 'missing symbol manifest. Provide sources or manifestDirs, or use /nat.';
     if (procedure && !procedure.ok) {
       return prefix + (procedure.reason === 'not-cobol' ? 'C symbols require /nat or /py' : procedure.message);
@@ -569,7 +576,7 @@ export class Router {
       if (condition === undefined) continue;
       const parsed = parseCobolBreakpointCondition(condition, this.state.breakpoints.nativeExpressions);
       if (parsed.kind === 'invalid' || (!hasPath && parsed.kind === 'cobol')) {
-        this.client.send(errorResponse(request, parsed.kind === 'invalid' ? parsed.reason : 'COBOL condition requires a source path: ' + condition));
+        this.client.send(errorResponse(request, parsed.kind === 'invalid' ? parsed.reason : 'COBOL condition requires a source path: ' + quotedCondition(condition)));
         return false;
       }
     }
@@ -609,7 +616,7 @@ export class Router {
           this.logger.info(`function breakpoint ${bp.name} -> ${resolved.description} at ${resolved.path}:${resolved.line}`);
         } else if (resolved.reason === 'not-cobol') {
           layout.push({ kind: 'engine', index: engineNames.length });
-          engineNames.push(bp);
+          engineNames.push(withEngineCondition(bp));
         } else {
           layout.push({ kind: 'failed', message: resolved.message });
           this.logger.warn(`function breakpoint ${bp.name}: ${resolved.message}`);
@@ -665,7 +672,7 @@ export class Router {
     const args = this.argsOf<DebugProtocol.SetBreakpointsArguments>(request);
     if (!this.validConditions(request, args.breakpoints ?? [], !!args.source?.path)) return;
     if (!args.source?.path) {
-      this.forward(request);
+      this.forward({ ...request, arguments: { ...args, breakpoints: (args.breakpoints ?? []).map(withEngineCondition) } });
       return;
     }
     const requested = args.breakpoints ?? [];
@@ -1316,15 +1323,10 @@ export class Router {
   }
 
   private async interpolateLogMessage(message: string, top: DebugProtocol.StackFrame | undefined): Promise<string> {
-    const parts = message.split(/(\{[^{}]*\})/);
+    // The one COBOL logpoint grammar, shared with the COBOL policy's engine guard (issue #1487).
     let out = '';
-    for (const part of parts) {
-      if (!(part.startsWith('{') && part.endsWith('}') && part.length > 2)) {
-        out += part;
-        continue;
-      }
-      const expression = part.slice(1, -1).trim();
-      out += await this.evaluateForLog(expression, top);
+    for (const part of splitCobolLogMessage(message)) {
+      out += part.kind === 'text' ? part.text : await this.evaluateForLog(part.expression, top);
     }
     return out;
   }

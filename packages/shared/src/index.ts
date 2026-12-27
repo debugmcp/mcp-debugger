@@ -202,6 +202,8 @@ export type {
   LogMessageCheckerReply,
   LogpointPolicy,
   LogpointGateContext,
+  EngineExpressionRequest,
+  EngineWireUnchecked,
   ChildSessionStrategy,
   AdapterSpecificState,
   CommandHandling,
@@ -262,6 +264,11 @@ export {
   validateLldbCondition,
   validateLldbLogpoint,
   withholdLldbBreakpointFromWire,
+  withholdLldbExpressionFromWire,
+  withholdCobolBreakpointFromWire,
+  validateCobolBreakpoint,
+  REFUSED_EXPRESSION_PREFIX,
+  formatLldbRefusedExpressionReason,
   type LldbPolicyGuardOptions
 } from './interfaces/lldb-policy-shared.js';
 export * from './utils/cobol-expression.js';
@@ -383,6 +390,13 @@ export {
   validateCodeLldbLogpoint,
   evaluateCodeLldbCondition,
   validateCodeLldbCondition,
+  resolveCodeLldbEvaluateDispatch,
+  codelldbEvaluatePreparerInput,
+  checkCodeLldbPreparedExpression,
+  checkCodeLldbEvaluate,
+  type CodeLldbConsoleMode,
+  type CodeLldbEvaluateDispatch,
+  type CodeLldbEvaluateFailure,
   type CodeLldbCheckOptions,
   type CodeLldbConditionDecision,
   type CodeLldbConditionFailure,
@@ -391,6 +405,34 @@ export {
   type CodeLldbLogpointDecision,
   type CodeLldbLogpointFailure
 } from './utils/codelldb-logpoint.js';
+export {
+  clipUtf16,
+  isRustAlphabetic,
+  isRustWhitespace,
+  isEcmaScriptTrimmed,
+  trimRust,
+  trimEcmaScript
+} from './utils/engine-text.js';
+export { CODELLDB_UNICODE_VERSION } from './utils/codelldb-unicode-16.js';
+export {
+  ENGINE_EXPRESSION_COMMANDS,
+  ENGINE_GUARD_REFUSED_FIELD,
+  ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD,
+  ENGINE_GUARD_UNCHECKED_FIELD,
+  UNCHECKED_NOTE_LIMIT,
+  isEngineGuardRefusal,
+  uncheckedNoteField,
+  uncheckedNoteOf,
+  guardFailureNote,
+  runGuard,
+  type GuardOutcome
+} from './utils/guard-failure.js';
+export { CODELLDB_DEEP_NESTING, codelldbDeepNestingNote, codelldbNestingDepth } from './utils/codelldb-nesting.js';
+export {
+  splitCobolLogMessage,
+  cobolLogMessageFields,
+  type CobolLogMessagePart
+} from './utils/cobol-logpoint.js';
 // Argv marker constants shared by spawn-time tagging and the startup orphan
 // reapers (issues #343, #431).
 export {

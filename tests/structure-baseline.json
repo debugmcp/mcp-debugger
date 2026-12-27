@@ -1,6 +1,6 @@
 {
   "policyMembers": {
-    "count": 112,
+    "count": 113,
     "items": [
       "annotateOutputEvent",
       "buildChildStartArgs",
@@ -83,6 +83,7 @@
       "logpoints.toWire",
       "logpoints.validate",
       "logpoints.validateCondition",
+      "logpoints.withholdExpressionFromWire",
       "logpoints.withholdFromWire",
       "matchesAdapter",
       "name",
@@ -147,6 +148,10 @@
       {
         "item": "logpoints.validateCondition",
         "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "logpoints.withholdExpressionFromWire",
+        "reason": "An evaluate or dataBreakpointInfo expression is a different input from a breakpoint entry: withholdFromWire judges one breakpoint, and the engine-wire funnel needs the same pinned-engine refusal for the expression requests that abort CodeLLDB 1.12.3 (issue #1487)"
       },
       {
         "item": "logpoints.withholdFromWire",

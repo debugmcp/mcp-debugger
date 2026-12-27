@@ -270,7 +270,7 @@ function isVerifiedInTree(
 
 /**
  * Whether a stored breakpoint or function breakpoint was withheld by the
- * DAP-write funnel (`BreakpointWireFunnel`, issue #1358) rather than sent to
+ * DAP-write funnel (`EngineWireFunnel`, issue #1358) rather than sent to
  * the adapter.
  */
 export function isWithheldBreakpoint(bp: { verified: boolean; message?: string }): boolean {
@@ -319,15 +319,16 @@ export function buildDryRunWithheldBreakpointWarning(
     return undefined;
   }
   const parts: string[] = [];
+  // Only a refusal (a string) is withheld; a "Not checked" answer is sent (issue #1487).
   for (const bp of session.breakpoints.values()) {
     const reason = withhold(bp, gate);
-    if (reason !== undefined) {
+    if (typeof reason === 'string') {
       parts.push(`${fileLabel(bp.file)}:${bp.line} (${reason})`);
     }
   }
   for (const fbp of session.functionBreakpoints?.values() ?? []) {
     const reason = withhold({ condition: fbp.condition }, gate);
-    if (reason !== undefined) {
+    if (typeof reason === 'string') {
       parts.push(`function '${fbp.functionName}' (${reason})`);
     }
   }

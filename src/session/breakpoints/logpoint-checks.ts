@@ -5,11 +5,12 @@
  * verdict and, for a checked repair only, the wire. Language-free: nothing
  * here reads a message.
  */
-import type {
-  AdapterPolicy,
-  Breakpoint,
-  LogMessageChecker,
-  LogMessageVerdict
+import {
+  guardFailureNote,
+  type AdapterPolicy,
+  type Breakpoint,
+  type LogMessageChecker,
+  type LogMessageVerdict
 } from '@debugmcp/shared';
 
 /** A record's check as the answers list it. */
@@ -66,8 +67,8 @@ export async function verdictFor(
   try {
     return await policy.logpoints.validate(logMessage, condition, checker);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    return { status: 'unchecked', note: `Not checked (the check failed: ${reason}); sent as written.` };
+    // The one fail-open rule (`guardFailureNote`), shared with the funnel and `set_breakpoint`.
+    return { status: 'unchecked', note: guardFailureNote(error) };
   }
 }
 

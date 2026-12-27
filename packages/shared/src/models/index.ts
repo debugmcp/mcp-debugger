@@ -304,6 +304,13 @@ export interface Breakpoint {
    * adapter's own words about the breakpoint. Never sent to the adapter.
    */
   messageOrigin?: 'curated' | 'refusal';
+  /**
+   * The engine-wire funnel's "Not checked (the check failed: …); sent as
+   * written." for the last write of this breakpoint (issue #1487): the
+   * server's fact, kept in `message` beside the adapter's own words until the
+   * next answer to a write of it, whatever later breakpoint events say.
+   */
+  uncheckedNote?: string;
   /** Breakpoint id assigned by the debug adapter (from setBreakpoints responses / breakpoint events) */
   adapterId?: number;
   /**
@@ -355,6 +362,8 @@ export interface FunctionBreakpoint {
   message?: string;
   /** See Breakpoint.messageOrigin (issue #754) */
   messageOrigin?: 'curated' | 'refusal';
+  /** See Breakpoint.uncheckedNote (issue #1487) */
+  uncheckedNote?: string;
   /** Breakpoint id assigned by the debug adapter */
   adapterId?: number;
   /** Source file the adapter bound the function to (from the DAP response) */

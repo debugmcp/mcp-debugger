@@ -7,7 +7,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { CppAdapterPolicy, DebugLanguage, JsDebugAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
+import { CppAdapterPolicy, DebugLanguage, ENGINE_GUARD_REFUSED_FIELD, JsDebugAdapterPolicy, SessionState, type AdapterPolicy } from '@debugmcp/shared';
+import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import { createMockDependencies } from './session-manager-test-utils.js';
 
 function makeManager(launchArgs: { stopOnEntry: boolean } = { stopOnEntry: true }) {
@@ -411,5 +412,101 @@ describe('SessionManager.evaluateExpression default-frame resolution', () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain('Unable to determine current frame');
     expect(result.error).toContain('stack machine jammed');
+  });
+
+  it('answers an expression the engine-wire funnel refused with its reason as written, and stays paused (issue #1487)', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createRunningSession(sessionManager, dependencies);
+    // The worker's answer for a request the funnel never wrote: a failed response carrying the refusal.
+    const refusal =
+      'Refused (not sent to CodeLLDB 1.12.3): evaluate expression "frame.4294967296": tuple index \'4294967296\' exceeds ' +
+      'u32::MAX (4294967295) and aborts CodeLLDB 1.12.3 when evaluated; use a tuple field index <= 4294967295 ' +
+      '(for example frame.0). Nothing was sent to the debugger; the session is unchanged.';
+    dependencies.mockProxyManager.setDapRequestHandler(async (command: string, args?: unknown) => {
+      if (command === 'stackTrace') {
+        return { body: { stackFrames: [{ id: 99, name: 'top', line: 1, column: 1 }] } };
+      }
+      if (command === 'evaluate') {
+        if ((args as { expression: string }).expression === 'frame.4294967296') {
+          throw new DapResponseError({
+            type: 'response', seq: -1, request_seq: 0, success: false, command, message: refusal,
+            body: { [ENGINE_GUARD_REFUSED_FIELD]: true }
+          });
+        }
+        return { body: { result: '7', type: 'int', variablesReference: 0 } };
+      }
+      return { success: true };
+    });
+
+    const refused = await sessionManager.evaluateExpression(session.id, 'frame.4294967296');
+    expect(refused.success).toBe(false);
+    // Not relabelled "Invalid frame context: ..." although the caller's expression names a frame.
+    expect(refused.error).toBe(refusal);
+    expect(sessionManager.getSession(session.id)!.state).toBe(SessionState.PAUSED);
+
+    const next = await sessionManager.evaluateExpression(session.id, 'frame.0');
+    expect(next).toMatchObject({ success: true, result: '7' });
+    expect(sessionManager.getSession(session.id)!.state).toBe(SessionState.PAUSED);
+  });
+
+  it('says when the funnel sent the expression unchecked because its guard failed (issue #1487 follow-up)', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createRunningSession(sessionManager, dependencies);
+    dependencies.mockProxyManager.setDapRequestHandler(async (command: string) => {
+      if (command === 'stackTrace') {
+        return { body: { stackFrames: [{ id: 99, name: 'top', line: 1, column: 1 }] } };
+      }
+      if (command === 'evaluate') {
+        return { body: { result: '7', variablesReference: 0, __mcpDebuggerUnchecked: 'Not checked (the check failed: boom); sent as written.' } };
+      }
+      return { success: true };
+    });
+    const result = await sessionManager.evaluateExpression(session.id, 'x');
+    expect(result).toMatchObject({ success: true, result: '7', unchecked: 'Not checked (the check failed: boom); sent as written.' });
+  });
+
+  it('says the expression was sent unchecked on an error answer too (issue #1487 follow-up)', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createRunningSession(sessionManager, dependencies);
+    dependencies.mockProxyManager.setDapRequestHandler(async (command: string) => {
+      if (command === 'stackTrace') {
+        return { body: { stackFrames: [{ id: 99, name: 'top', line: 1, column: 1 }] } };
+      }
+      if (command === 'evaluate') {
+        throw new DapResponseError({
+          type: 'response', seq: 1, request_seq: 1, success: false, command, message: 'Syntax error: x',
+          body: { __mcpDebuggerUnchecked: 'Not checked (the check failed: boom); sent as written.' }
+        });
+      }
+      return { success: true };
+    });
+    const result = await sessionManager.evaluateExpression(session.id, 'x');
+    expect(result).toMatchObject({ success: false, error: 'Syntax error: x', unchecked: 'Not checked (the check failed: boom); sent as written.' });
+  });
+
+  it('recognises the funnel\'s refusal by its typed marker, whatever the words (review pass 3)', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createRunningSession(sessionManager, dependencies);
+    dependencies.mockProxyManager.setDapRequestHandler(async (command: string, args?: unknown) => {
+      if (command === 'stackTrace') {
+        return { body: { stackFrames: [{ id: 99, name: 'top', line: 1, column: 1 }] } };
+      }
+      if (command === 'evaluate') {
+        const reworded = (args as { expression: string }).expression === 'marked';
+        throw new DapResponseError({
+          type: 'response', seq: -1, request_seq: 0, success: false, command,
+          // Reworded, and naming a frame: still the refusal, passed on as written, with no frame claimed.
+          message: reworded ? 'The guard declined this frame expression.' : 'Refused (not sent to CodeLLDB 1.12.3): words only, frame',
+          ...(reworded ? { body: { [ENGINE_GUARD_REFUSED_FIELD]: true } } : {})
+        });
+      }
+      return { success: true };
+    });
+    const marked = await sessionManager.evaluateExpression(session.id, 'marked');
+    expect(marked).toEqual({ success: false, error: 'The guard declined this frame expression.' });
+    // The prefix alone, without the marker, is an ordinary adapter error.
+    const unmarked = await sessionManager.evaluateExpression(session.id, 'unmarked');
+    expect(unmarked.error).toMatch(/^Invalid frame context: Refused/);
+    expect(unmarked.frame).toBeDefined();
   });
 });

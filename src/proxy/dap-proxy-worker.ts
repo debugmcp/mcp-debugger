@@ -34,7 +34,9 @@ import {
   CHILD_CLOSE_COMMAND,
   type ChildAdoptArgs,
   type ChildCloseArgs,
-  type ChildReleaseArgs
+  type ChildReleaseArgs,
+  DAP_REQUEST_NOTE,
+  type DapRequestNoteMessage
 } from './dap-proxy-interfaces.js';
 import type { IDapMirrorServer, MirrorEndpoint } from './dap-mirror-server.js';
 import { CallbackRequestTracker } from './dap-proxy-request-tracker.js';
@@ -71,7 +73,9 @@ import {
   resolveExceptionFilters,
   sanitizePayloadForLogging,
   deadline,
-  DeadlineExpired
+  DeadlineExpired,
+  ENGINE_EXPRESSION_COMMANDS,
+  uncheckedNoteOf
 } from '@debugmcp/shared';
 
 export type DapProxyWorkerHooks = {
@@ -1836,7 +1840,8 @@ export class DapProxyWorker {
               verified: resultBps[i]?.verified === true,
               ...(typeof resultBps[i]?.id === 'number' ? { adapterId: resultBps[i].id } : {}),
               ...(typeof resultBps[i]?.line === 'number' ? { boundLine: resultBps[i].line } : {}),
-              ...(resultBps[i]?.message !== undefined ? { message: resultBps[i].message } : {})
+              ...(resultBps[i]?.message !== undefined ? { message: resultBps[i].message } : {}),
+              ...(uncheckedNoteOf(resultBps[i]) !== undefined ? { uncheckedNote: uncheckedNoteOf(resultBps[i]) } : {})
             });
           });
         }
@@ -2087,7 +2092,8 @@ export class DapProxyWorker {
           ...(results[i]?.source?.path ? { source: results[i].source.path } : {}),
           // The adapter's own words about the entry (issue #754), as the
           // line-breakpoint echo carries them.
-          ...(results[i]?.message !== undefined ? { message: results[i].message } : {})
+          ...(results[i]?.message !== undefined ? { message: results[i].message } : {}),
+          ...(uncheckedNoteOf(results[i]) !== undefined ? { uncheckedNote: uncheckedNoteOf(results[i]) } : {})
         }))
       });
     } catch (err) {
@@ -2193,7 +2199,7 @@ export class DapProxyWorker {
       }
       const response = stepped
         ? await stepped
-        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, onWrite, expiry);
+        : await childClient.sendRequest(payload.dapCommand, payload.dapArgs, payload.timeoutMs, onWrite, expiry, ...this.uncheckedHook(payload));
       if (expiry.expired()) return;
       this.sendDapResponse(payload.requestId, true, response, undefined, payload.sessionId);
     } catch (error) {
@@ -3112,11 +3118,32 @@ export class DapProxyWorker {
     this.logger?.info(`[Worker] restart: the entry breakpoint ${this.entryBreakpointAdapterId} at ${this.entryBreakpoint.file}:${this.entryBreakpoint.line} will report the re-run's entry stop`);
   }
 
+  /**
+   * For a request whose expression the engine-wire funnel judges: tell the
+   * parent at once when the guard fails and the request goes out unchecked, so
+   * the note reaches the answer even if the adapter is lost first (issue #1487).
+   */
+  private uncheckedObserver(payload: WorkerCommand): ((note: string) => void) | undefined {
+    if (!ENGINE_EXPRESSION_COMMANDS.has(payload.dapCommand)) return undefined;
+    return (note) => {
+      const message: DapRequestNoteMessage = {
+        type: DAP_REQUEST_NOTE, sessionId: payload.sessionId, requestId: payload.requestId, unchecked: note
+      };
+      this.dependencies.messageSender.send(message);
+    };
+  }
+
+  /** `sendRequest`'s trailing hook, only for the requests the funnel judges: no trailing `undefined` elsewhere. */
+  private uncheckedHook(payload: WorkerCommand): [] | [onUnchecked: (note: string) => void] {
+    const onUnchecked = this.uncheckedObserver(payload);
+    return onUnchecked ? [onUnchecked] : [];
+  }
+
   private sendTrackedRequest(client: IDapClient, payload: WorkerCommand, args: unknown) {
     const onWrite = this.writeObserver(payload);
     const { expiry } = payload;
     if (expiry?.expired()) throw expiry.signal.reason;
-    return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, onWrite, expiry);
+    return client.sendRequest(payload.dapCommand, args, payload.timeoutMs, onWrite, expiry, ...this.uncheckedHook(payload));
   }
 
   private noteResumeCommand(command: string, args: unknown, response: unknown, writtenAfter?: number, originAllStopped?: boolean): void {

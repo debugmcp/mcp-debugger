@@ -8,7 +8,7 @@
  * them, and verifies Python's attach-only debugpy file-missing hint.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DebugLanguage, SessionState, type UnboundBreakpointContext } from '@debugmcp/shared';
+import { DebugLanguage, ENGINE_GUARD_UNCHECKED_FIELD, SessionState, type UnboundBreakpointContext } from '@debugmcp/shared';
 import { DebugMcpServer } from '../../../../../src/server.js';
 import { registerToolHandlers } from '../../../../../src/server/tool-dispatch.js';
 import type { ToolResult } from '../../../../../src/server/tool-result.js';
@@ -132,6 +132,20 @@ describe('Unbound breakpoint answers (#357, #1320, #1514)', () => {
     expect(res.message).toBe('Resolved locations: 0');
     expect(res.warning).toContain('has not found a location');
     expect(res.warning).not.toContain('memory');
+  });
+
+  it('explains a CodeLLDB zero sent unchecked by the engine-wire funnel: the note is the server\'s, not the engine\'s words (#1487 x #1525)', async () => {
+    const sessionId = await createPausedSession(DebugLanguage.CPP, false);
+    const note = 'Not checked (the check failed: guard bug); sent as written.';
+    sendDapRequest.mockResolvedValueOnce({
+      body: { breakpoints: [{ verified: true, message: 'Resolved locations: 0', [ENGINE_GUARD_UNCHECKED_FIELD]: note }] }
+    });
+    const res = parseToolJson(await callTool({
+      method: 'tools/call', params: { name: 'set_breakpoint', arguments: { sessionId, file: '/work/app.cpp', line: 15 } }
+    }));
+    expect(res.verified).toBe(false);
+    expect(res.message).toBe(`Resolved locations: 0 ${note}`);
+    expect(res.warning).toContain('no address in the running process yet');
   });
 
   it.each([
