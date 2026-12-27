@@ -377,14 +377,9 @@ jobs:
     if: contains(fromJSON(needs.select.outputs.jobs), 'replay-node-same-job')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
-    env:
-      SKIP_ADAPTER_VENDOR: 'true'
-      TEST_FILE: tests/adapters/javascript/integration/javascript-subprocess-attach.test.ts
-      TEST_PROJECT: integration
-      TEST_FILTER: 'a fork started after the attach stops on the breakpoint set before it, keeps its own output, and the root ends when the target does'
     steps:
-      - name: Reserve time for upload and summary
-        run: echo "REPLAY_DEADLINE=$(($(date +%s) + 810))" >> "$GITHUB_ENV"
+      - name: Reserve time for the matrix summary
+        run: echo "REPLAY_DEADLINE=$(($(date +%s) + 845))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -403,29 +398,10 @@ jobs:
           sudo apt-get install -y -qq gdb ./rr.deb >/dev/null
           sudo sysctl -w kernel.perf_event_paranoid=1
           rr --version
-      - name: Record and replay Node and npx
-        id: small
-        run: bash .github/rr-probe/replay-node.sh small
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-        if: steps.small.outputs.tree == 'yes'
-      - name: Build server and vendor adapter-javascript
-        if: steps.small.outputs.tree == 'yes'
-        timeout-minutes: 5
-        run: |
-          pnpm install --frozen-lockfile 2>&1 | cut -c1-160
-          SKIP_ADAPTER_VENDOR=false pnpm --filter @debugmcp/adapter-javascript run build:adapter
-          pnpm build 2>&1 | cut -c1-160
-      - name: Compare original and packed Vitest trees
-        if: steps.small.outputs.tree == 'yes'
-        id: tree
-        run: bash .github/rr-probe/replay-node.sh tree
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: steps.tree.outputs.trace != ''
-        with:
-          name: rr-node-min
-          path: ${{ steps.tree.outputs.trace }}
-          retention-days: 3
-          if-no-files-found: error
+      - name: Replay controls and Node variants with rr 5.10.0
+        run: bash .github/rr-probe/node-matrix.sh release
+      - name: Build upstream rr and repeat two Node cases
+        run: bash .github/rr-probe/node-matrix.sh upstream
       - name: Same-job replay results
         if: always()
-        run: bash .github/rr-probe/replay-node.sh summary
+        run: bash .github/rr-probe/node-matrix.sh summary
