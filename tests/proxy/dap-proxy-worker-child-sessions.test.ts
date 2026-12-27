@@ -475,6 +475,26 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
     expect(responseTo('failed-adopt')).toMatchObject({ success: false, sessionId: 'child-1', error: 'child exited during attach' });
   });
 
+  it("under debugpy, a child's end and closed status read after the root's end leave in the same turn, ahead of the root's deferred end (issue #1541)", async () => {
+    await connectUnder(PythonAdapterPolicy);
+    (worker as any).state = ProxyState.CONNECTED;
+    const handlers = connectionStub.setupEventHandlers.mock.calls[0][1] as { onTerminated: (body: unknown) => void };
+    await adoptChild();
+    send.mockClear();
+    const ends = () => send.mock.calls
+      .map(([m]) => m)
+      .filter((m) => (m.type === 'dapEvent' && (m as DapEventMessage).event === 'terminated') || (m.type === 'status' && (m as StatusMessage).status === 'dap_connection_closed'))
+      .map((m) => `${m.sessionId}:${m.type === 'dapEvent' ? 'terminated' : 'closed'}`);
+
+    handlers.onTerminated({});
+    childClient.emit('terminated', {});
+    childClient.emit('close');
+    // In the same turn: nothing is held for an adapter without a CDP socket per target.
+    expect(ends()).toEqual(['child-1:terminated', 'child-1:closed']);
+    await vi.waitFor(() => expect(ends()).toEqual(['child-1:terminated', 'child-1:closed', 'py-root:terminated']));
+    await vi.waitFor(() => expect((worker as any).treeEnds.pendingCount()).toBe(0));
+  });
+
   /**
    * The proxy's own stepper for a js-debug child (issue #1130), through the
    * worker's real ChildConnections and the real stepper. The worker has no
@@ -642,6 +662,249 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
         { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [4] }
       ]);
       expect(responseTo('continue-3')).toMatchObject({ success: true, sessionId: 'child-1' });
+    });
+
+    /**
+     * The tree's ends leave the worker in the order it read them (issue
+     * #1541). A fork's `terminated` read before the root's must reach the
+     * parent process first: the server answers a wait on the root the moment
+     * the root's end lands, and lists the fork from what it has been told.
+     * The fork's CDP attach is stuck on `Debugger.enable` (the state four
+     * recorded failures were in), so its end waits out its settle bound.
+     */
+    describe("the order of the tree's ends (issue #1541)", () => {
+      class StalledEnableSocket extends FakeCdpSocket {
+        override send(data: string): void {
+          const { method } = JSON.parse(data) as { method: string };
+          if (method === 'Debugger.enable') {
+            this.sent.push(method); // on the wire, never answered
+            return;
+          }
+          super.send(data);
+        }
+      }
+
+      beforeEach(() => {
+        vi.stubGlobal('WebSocket', StalledEnableSocket);
+      });
+
+      const terminalEvents = (): Array<[string, string]> =>
+        send.mock.calls
+          .map(([m]) => m)
+          .filter((m): m is DapEventMessage => m.type === 'dapEvent' && (m.event === 'terminated' || m.event === 'exited'))
+          .map((m): [string, string] => [m.sessionId, m.event]);
+
+      it("sends a fork's end read before the root's ahead of the root's, even while the fork's CDP attach is stuck", async () => {
+        // Before anything arms a timer: the stalled `Debugger.enable` arms its
+        // CDP call timeout (5 s), which must be a fake one afterEach clears.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        await connectUnder(JsDebugAdapterPolicy);
+        (worker as any).state = ProxyState.CONNECTED;
+        // A js-debug root with its program target in-session: the root's end
+        // drains that target's event chain first (issue #366).
+        rootClient.flushChildEvents = () => Promise.resolve();
+        const handlers = connectionStub.setupEventHandlers.mock.calls[0][1] as { onTerminated: (body: unknown) => void };
+        rootClient.emit('child-report', {
+          request: { seq: 9, type: 'request', command: 'startDebugging', arguments: { request: 'launch', configuration: forkConfiguration } },
+          report: { targetId: 'fork-1', name: 'child.js [7]', configuration: forkConfiguration }
+        });
+        const reportId = statuses('child_reported')[0].reportId as string;
+        const adopting = worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'adopt-fork', dapCommand: CHILD_ADOPT_COMMAND, dapArgs: { reportId } });
+        await new Promise((resolve) => setImmediate(resolve));
+        childClient.emit('initialized');
+        await adopting;
+        await vi.waitFor(() => expect(FakeCdpSocket.opened[0]?.sent).toContain('Debugger.enable'));
+
+        // The adapter reports the fork's end, then the root's: read in that order.
+        childClient.emit('terminated', {});
+        handlers.onTerminated({ restart: false });
+        await vi.advanceTimersByTimeAsync(3000);
+
+        expect(terminalEvents()).toEqual([
+          ['child-1', 'terminated'],
+          ['py-root', 'terminated']
+        ]);
+      });
+
+      type RootHandlers = { onTerminated: (body: unknown) => void; onExited: (body: unknown) => void; onClose: () => void };
+
+      /** What left for the tree's ends, with the fake clock's offset from the moment the ends begin. */
+      let timeline: string[];
+      let t0: number;
+      function recordTimeline(): void {
+        timeline = [];
+        t0 = Date.now();
+        send.mockImplementation((m: SentMessage) => {
+          const what = m.type === 'dapEvent' ? (m as DapEventMessage).event : m.type === 'status' ? (m as StatusMessage).status : m.type === 'dapResponse' ? `answer:${(m as DapResponseMessage).requestId}` : m.type;
+          if (['terminated', 'exited', 'dap_connection_closed', 'adapter_exited'].includes(what) || what.startsWith('answer:close')) {
+            timeline.push(`${m.sessionId}:${what}@+${Date.now() - t0}`);
+          }
+        });
+      }
+
+      /** A js-debug root (its in-session target's chain drained at its end) with a fork adopted as `child-1`. */
+      async function rootWithFork(): Promise<RootHandlers> {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        await connectUnder(JsDebugAdapterPolicy);
+        (worker as any).state = ProxyState.CONNECTED;
+        rootClient.flushChildEvents = () => Promise.resolve();
+        const handlers = connectionStub.setupEventHandlers.mock.calls[0][1] as RootHandlers;
+        rootClient.emit('child-report', {
+          request: { seq: 9, type: 'request', command: 'startDebugging', arguments: { request: 'launch', configuration: forkConfiguration } },
+          report: { targetId: 'fork-1', name: 'child.js [7]', configuration: forkConfiguration }
+        });
+        const reportId = statuses('child_reported')[0].reportId as string;
+        const adopting = worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'adopt-fork', dapCommand: CHILD_ADOPT_COMMAND, dapArgs: { reportId } });
+        await new Promise((resolve) => setImmediate(resolve));
+        childClient.emit('initialized');
+        await adopting;
+        await vi.waitFor(() => expect(FakeCdpSocket.opened[0]?.sent).toContain('Debugger.enable'));
+        recordTimeline();
+        return handlers;
+      }
+
+      /** The worker's own disconnect of the root: what makes the root's close and its adapter's exit orderly. */
+      async function disconnectRoot(): Promise<void> {
+        await worker.handleCommand({ cmd: 'dap', sessionId: 'py-root', requestId: 'disconnect-root', dapCommand: 'disconnect', dapArgs: { terminateDebuggee: true } });
+        expect((worker as any).dapDisconnectSent).toBe(true);
+      }
+
+      it("orders the root's end behind the fork's even after a later command moved the worker's current session id", async () => {
+        const handlers = await rootWithFork();
+        // A command that carries no session id (handleCommand stamps
+        // `currentSessionId = command.sessionId || null` for anything but a
+        // `dap` command): the tree's root id must not follow it.
+        await worker.handleCommand({ cmd: 'unknown-in-this-test', sessionId: '' } as never);
+        expect((worker as any).currentSessionId).toBeNull();
+        childClient.emit('terminated', {});
+        handlers.onTerminated({ restart: false });
+        await vi.advanceTimersByTimeAsync(3000);
+        // The root's own stamp follows `currentSessionId` (unchanged here); the order is what is asserted.
+        expect(timeline).toHaveLength(2);
+        expect(timeline[0]).toMatch(/^child-1:terminated@/);
+        expect(timeline[1]).toMatch(/:terminated@/);
+      });
+
+      it("a healthy fork's end read first does not hold the root's", async () => {
+        vi.stubGlobal('WebSocket', FakeCdpSocket);
+        const handlers = await rootWithFork();
+        childClient.emit('terminated', {});
+        handlers.onTerminated({ restart: false });
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(timeline).toEqual(['child-1:terminated@+0', 'py-root:terminated@+150']);
+      });
+
+      it("the fork's end read first precedes a root `exited`", async () => {
+        const handlers = await rootWithFork();
+        childClient.emit('terminated', {});
+        handlers.onExited({ exitCode: 0 });
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(timeline).toEqual(['child-1:terminated@+500', 'py-root:exited@+650']);
+      });
+
+      it("after the worker's own disconnect, the fork's end read first precedes the root's orderly socket close", async () => {
+        const handlers = await rootWithFork();
+        childClient.emit('terminated', {});
+        await disconnectRoot();
+        handlers.onClose();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(timeline).toEqual(['child-1:terminated@+500', 'py-root:dap_connection_closed@+650']);
+        expect(statuses('dap_connection_closed').filter((m) => m.sessionId === 'py-root')).toEqual([expect.objectContaining({ expected: true })]);
+      });
+
+      it("after the worker's own disconnect, the fork's end read first precedes the orderly adapter_exited the parent fans out to every child", async () => {
+        await rootWithFork();
+        childClient.emit('terminated', {});
+        await disconnectRoot();
+        const { process: adapter } = (await processStub.spawn.mock.results[0].value) as { process: EventEmitter };
+        adapter.emit('exit', 0, null);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(timeline).toEqual(['child-1:terminated@+500', 'py-root:adapter_exited@+500']);
+        expect(statuses('adapter_exited')).toEqual([expect.objectContaining({ expected: true })]);
+      });
+
+      it("a live fork does not hold the root's end", async () => {
+        const handlers = await rootWithFork();
+        handlers.onTerminated({ restart: false });
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(timeline).toEqual(['py-root:terminated@+150']);
+        expect(processStub.shutdown).not.toHaveBeenCalled();
+      });
+
+      it("a healthy fork whose end is read after the root's does not wait for the root", async () => {
+        vi.stubGlobal('WebSocket', FakeCdpSocket);
+        const handlers = await rootWithFork();
+        handlers.onTerminated({ restart: false });
+        childClient.emit('terminated', {});
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(timeline).toEqual(['child-1:terminated@+0', 'py-root:terminated@+150']);
+      });
+
+      it("boundary: a stalled fork whose end is first read after the root's is not waited for", async () => {
+        const handlers = await rootWithFork();
+        handlers.onTerminated({ restart: false });
+        childClient.emit('terminated', {});
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(timeline).toEqual(['py-root:terminated@+150', 'child-1:terminated@+500']);
+      });
+
+      it("an explicit childClose sends the fork's held end before it answers, without waiting out the settle", async () => {
+        await rootWithFork();
+        childClient.emit('terminated', {});
+        await vi.advanceTimersByTimeAsync(10);
+        const closing = worker.handleCommand({ cmd: 'dap', sessionId: 'child-1', requestId: 'close-fork', dapCommand: CHILD_CLOSE_COMMAND, dapArgs: { terminateDebuggee: false } });
+        await vi.advanceTimersByTimeAsync(10);
+        await closing;
+        expect(timeline).toEqual(['child-1:terminated@+10', 'child-1:answer:close-fork@+10']);
+        expect((worker as any).treeEnds.pendingCount()).toBe(0);
+      });
+
+      it("a terminate sends a root end waiting behind a stalled fork, after the fork's, and before the worker's terminated status", async () => {
+        const handlers = await rootWithFork();
+        childClient.emit('terminated', {});
+        handlers.onTerminated({ restart: false });
+        const terminating = worker.handleTerminate();
+        await vi.advanceTimersByTimeAsync(3000);
+        await terminating;
+        const order = send.mock.calls
+          .map(([m]) => m)
+          .filter((m) => (m.type === 'dapEvent' && (m as DapEventMessage).event === 'terminated') || (m.type === 'status' && (m as StatusMessage).status === 'terminated'))
+          .map((m) => `${m.sessionId}:${m.type}`);
+        expect(order).toEqual(['child-1:dapEvent', 'py-root:dapEvent', 'py-root:status']);
+        expect((worker as any).treeEnds.pendingCount()).toBe(0);
+      });
+
+      it('boundary: a terminate does not wait for root end work still draining; what the worker process exit leaves queued is not delivered', async () => {
+        const handlers = await rootWithFork();
+        rootClient.flushChildEvents = () => new Promise<void>(() => undefined);
+        handlers.onTerminated({ restart: false });
+        const terminating = worker.handleTerminate();
+        await vi.advanceTimersByTimeAsync(1000);
+        await terminating;
+        const ended = () => send.mock.calls
+          .map(([m]) => m)
+          .filter((m) => (m.type === 'dapEvent' && (m as DapEventMessage).event === 'terminated') || (m.type === 'status' && (m as StatusMessage).status === 'terminated'))
+          .map((m) => `${m.sessionId}:${m.type}`);
+        // R7 is out while the root's own drain still holds its end: a runner
+        // that exits now drops it (documented as outside the guarantee).
+        expect(ended()).toEqual(['py-root:status']);
+        expect((worker as any).treeEnds.pendingCount()).toBe(1);
+      });
+
+      it("a graceful terminate sends the fork's held end before the worker's terminated status and leaves no bookkeeping", async () => {
+        await rootWithFork();
+        childClient.emit('terminated', {});
+        const terminating = worker.handleTerminate();
+        await vi.advanceTimersByTimeAsync(3000);
+        await terminating;
+        const order = send.mock.calls
+          .map(([m]) => m)
+          .filter((m) => (m.type === 'dapEvent' && (m as DapEventMessage).event === 'terminated') || (m.type === 'status' && (m as StatusMessage).status === 'terminated'))
+          .map((m) => `${m.sessionId}:${m.type}`);
+        expect(order).toEqual(['child-1:dapEvent', 'py-root:status']);
+        expect((worker as any).treeEnds.pendingCount()).toBe(0);
+        expect((worker as any).treeEnds.laneCount()).toBe(0);
+      });
     });
   });
 });

@@ -13,6 +13,7 @@ import type { IDapClientFactory, StatusMessage } from '../../src/proxy/dap-proxy
 import { createMockDapClient } from '../test-utils/mocks/dap-client.js';
 import { JS_LOGPOINT_BINDING, JsDebugAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { ErrorMessages } from '../../src/utils/error-messages.js';
+import { TreeEndScheduler } from '../../src/proxy/tree-end-scheduler.js';
 
 const configuration = { type: 'python', name: 'Subprocess 37012', subProcessId: 37012, connect: { host: '127.0.0.1', port: 5678 } };
 const report = { targetId: '37012', name: 'Subprocess 37012', configuration };
@@ -1785,6 +1786,341 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
     await new Promise((resolve) => setImmediate(resolve));
 
     expect(cdpClients).toHaveLength(0);
+  });
+
+  /**
+   * The order of a tree's ends (issue #1541), through ChildConnections and
+   * the worker's shared scheduler. Several connections, each its own client;
+   * a session listed in `stuck` never answers `requestCDPProxy`, so its CDP
+   * attach is still in flight when it ends and its settle waits its bound.
+   * The root's end is a slot on the same scheduler, as the worker enqueues it.
+   */
+  describe("the order of a tree's ends (issue #1541)", () => {
+    let ends: TreeEndScheduler;
+    let clients: Map<string, ReturnType<typeof createMockDapClient>>;
+    let stuck: Set<string>;
+    let onSend: ((message: Record<string, unknown>) => void) | undefined;
+    let seq: number;
+    let manager: { disconnect: ReturnType<typeof vi.fn> };
+
+    const label = (id: string) => `child:${id.slice(0, 8)}`;
+    const ends_ = () =>
+      sent
+        .filter((m) => (m.type === 'dapEvent' && (m.event === 'terminated' || m.event === 'exited' || m.event === 'stopped' || m.event === 'output')) || m.type === 'error')
+        .map((m) => `${m.sessionId as string}:${m.type === 'error' ? 'error' : (m.event as string)}`);
+
+    function tree(): void {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      logger.warn.mockClear();
+      sent.length = 0;
+      cdpClients = [];
+      seq = 100;
+      onSend = undefined;
+      stuck = new Set();
+      clients = new Map();
+      ends = new TreeEndScheduler();
+      root = createMockDapClient();
+      const clientFor = (traceLabel: string) => {
+        const client = createMockDapClient();
+        client.sendRequest.mockImplementation(async (command: string) => {
+          if (command === 'requestCDPProxy') {
+            return stuck.has(traceLabel) ? new Promise(() => undefined) : { body: cdpAddress };
+          }
+          return { body: {} };
+        });
+        clients.set(traceLabel, client);
+        return client;
+      };
+      let resolveAttach: () => void = () => undefined;
+      const connectionManager = {
+        initializeSession: vi.fn(async () => ({ supportsConfigurationDoneRequest: true })),
+        sendAttachRequest: vi.fn(() => new Promise<void>((resolve) => { resolveAttach = resolve; })),
+        setExceptionBreakpoints: vi.fn(async () => ({ body: {} })),
+        setBreakpoints: vi.fn(async () => ({ body: { breakpoints: [] } })),
+        sendConfigurationDone: vi.fn(async () => { resolveAttach(); }),
+        disconnect: vi.fn(async () => ({ answered: true }))
+      };
+      manager = connectionManager;
+      connections = new ChildConnections({
+        messageSender: {
+          send: (message: unknown) => {
+            sent.push(message as Record<string, unknown>);
+            onSend?.(message as Record<string, unknown>);
+          }
+        },
+        logger,
+        endScheduler: ends,
+        cdpClientFactory: () => {
+          const cdp = new FakeCdpClient();
+          cdpClients.push(cdp);
+          return cdp as unknown as CdpProxyClient;
+        },
+        adoption: {
+          dapClientFactory: { create: vi.fn((_h: string, _p: number, _policy: unknown, options?: { traceLabel?: string }) => clientFor(options?.traceLabel ?? 'unlabelled')) } as unknown as IDapClientFactory,
+          connectionManager: connectionManager as unknown as ChildAdoptionDeps['connectionManager'],
+          policy: JsDebugAdapterPolicy,
+          host: '127.0.0.1',
+          port: 9229,
+          adapterId: 'pwa-node',
+          breakOnExceptions: 'none',
+          stepsThroughSkippedCode: () => true
+        }
+      });
+      connections.attach(root, 'js-root');
+    }
+
+    /** The adapter reports a process on `on` (the root by default); the parent process adopts it as `id`. */
+    function report(on: ReturnType<typeof createMockDapClient>, targetId: string): string {
+      const configuration = { ...jsConfiguration, __pendingTargetId: targetId };
+      on.emit('child-report', {
+        request: { seq: seq++, type: 'request', command: 'startDebugging', arguments: { request: 'launch', configuration } },
+        report: { targetId, name: targetId, configuration }
+      });
+      return sent.filter((m) => m.status === 'child_reported').at(-1)!.reportId as string;
+    }
+
+    async function adopt(id: string, reportId: string): Promise<ReturnType<typeof createMockDapClient>> {
+      const adopting = connections.adopt(id, { reportId, breakpoints: [] });
+      await new Promise((resolve) => setImmediate(resolve));
+      clients.get(label(id))!.emit('initialized');
+      await adopting;
+      return clients.get(label(id))!;
+    }
+
+    async function child(id: string, on = root, options: { stuck?: boolean } = {}): Promise<ReturnType<typeof createMockDapClient>> {
+      if (options.stuck) stuck.add(label(id));
+      return adopt(id, report(on, `target-${id}`));
+    }
+
+    /** The root's end, as the worker enqueues it on the shared scheduler. */
+    function rootEnds(): void {
+      ends.enqueue({
+        key: 'js-root', ancestors: [], work: 'end',
+        release: () => { sent.push({ type: 'dapEvent', sessionId: 'js-root', event: 'terminated' }); }
+      });
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("a grandchild's stalled end read before its parent's leaves first and the parent's after it; a sibling is not held, and the root waits for both", async () => {
+      tree();
+      const a = await child('childA01');
+      const g = await child('childG01', a, { stuck: true });
+      const b = await child('childB01');
+      g.emit('terminated', {});
+      a.emit('terminated', {});
+      b.emit('terminated', {});
+      rootEnds();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ends_()).toEqual(['childB01:terminated']);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childB01:terminated', 'childG01:terminated', 'childA01:terminated', 'js-root:terminated']);
+      expect(ends.pendingCount()).toBe(0);
+    });
+
+    it("a live ancestor's events are not held behind its grandchild's stalled end", async () => {
+      tree();
+      const a = await child('childA01');
+      const g = await child('childG01', a, { stuck: true });
+      g.emit('terminated', {});
+      a.emit('stopped', { reason: 'breakpoint', threadId: 1 });
+      a.emit('output', { category: 'stdout', output: 'still alive\n' });
+      // In the same turn: the parent has not ended, nothing of it waits.
+      expect(ends_()).toEqual(['childA01:stopped', 'childA01:output']);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childA01:stopped', 'childA01:output', 'childG01:terminated']);
+    });
+
+    it('a session whose intermediate ancestor is gone still holds the ancestors that survive (lineage through a throwaway release)', async () => {
+      tree();
+      const a = await child('childA01');
+      const p = await child('childP01', a);
+      // P reports a process, then its socket goes before the report is answered.
+      const heldOnP = report(p, 'target-throwaway');
+      p.emit('close');
+      expect(connections.has('childP01')).toBe(false);
+      // The report is released by a throwaway connection, on which the adapter
+      // reports one more process: a child of P, and so of A and the root.
+      expect(connections.release(heldOnP, 'over the cap')).toBe(true);
+      const throwaway = [...clients.entries()].find(([name]) => name.startsWith('release:'))![1];
+      stuck.add(label('childQ01'));
+      await adopt('childQ01', report(throwaway, 'target-childQ01'));
+
+      clients.get(label('childQ01'))!.emit('terminated', {});
+      a.emit('terminated', {});
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ends_()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childQ01:terminated', 'childA01:terminated']);
+    });
+
+    it('two stalled forks ending together leave together at the settle bound, and the root right after them', async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      const b = await child('childB01', root, { stuck: true });
+      a.emit('terminated', {});
+      b.emit('terminated', {});
+      rootEnds();
+      await vi.advanceTimersByTimeAsync(499);
+      expect(ends_()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ends_()).toEqual(['childA01:terminated', 'childB01:terminated', 'js-root:terminated']);
+    });
+
+    it("a fork's error read after its end waits for that end", async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      a.emit('terminated', {});
+      a.emit('error', new Error('read ECONNRESET'));
+      expect(ends_()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childA01:terminated', 'childA01:error']);
+    });
+
+    it('a batch whose hoisted exited fails to send still tries its terminated, once', async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      a.emit('terminated', {});
+      a.emit('exited', { exitCode: 0 });
+      let exitedTries = 0;
+      onSend = (m) => {
+        if (m.event === 'exited') {
+          exitedTries++;
+          throw new Error('channel closed');
+        }
+      };
+      await vi.advanceTimersByTimeAsync(500);
+      expect(exitedTries).toBe(1);
+      expect(ends_()).toEqual(['childA01:exited', 'childA01:terminated']);
+      expect(sent.filter((m) => m.event === 'terminated')).toHaveLength(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('a message held behind its end failed to send: channel closed'));
+      expect(ends.pendingCount()).toBe(0);
+    });
+
+    it('an exited sent on its own is not sent again, and a terminated read after it gets a batch of its own, sent once', async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      a.emit('exited', { exitCode: 3 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childA01:exited']);
+      a.emit('terminated', {});
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ends_()).toEqual(['childA01:exited', 'childA01:terminated']);
+      expect(ends.pendingCount()).toBe(0);
+    });
+
+    it('under debugpy (no CDP socket), a child whose descendant still has end work pending holds its end and closed status behind it', async () => {
+      tree();
+      const policy = (connections as unknown as { options: { adoption: ChildAdoptionDeps } }).options.adoption;
+      policy.policy = PythonAdapterPolicy;
+      const a = await child('childA01');
+      let release!: () => void;
+      ends.enqueue({ key: 'stalled', ancestors: ['childA01', 'js-root'], work: 'end', ready: () => new Promise<void>((r) => { release = r; }), release: () => undefined });
+      a.emit('terminated', {});
+      a.emit('close');
+      expect(ends_()).toEqual([]);
+      expect(sent.filter((m) => m.status === 'dap_connection_closed')).toEqual([]);
+      release();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ends_()).toEqual(['childA01:terminated']);
+      expect(sent.filter((m) => m.status === 'dap_connection_closed')).toEqual([expect.objectContaining({ sessionId: 'childA01', expected: true })]);
+      expect(cdpClients).toHaveLength(0);
+    });
+
+    it('a send that re-enters with more of the same session leaves it behind the batch being sent', async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      a.emit('terminated', {});
+      a.emit('exited', { exitCode: 0 });
+      onSend = (m) => {
+        if (m.event === 'exited') a.emit('output', { category: 'stdout', output: 'late\n' });
+      };
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childA01:exited', 'childA01:terminated', 'childA01:output']);
+    });
+
+    it.each([
+      ['a close', { terminateDebuggee: false }],
+      ['a reap', { terminateDebuggee: false, reap: true }]
+    ] as const)("%s of a parent whose end waits for its grandchild sends that end before it answers, and leaves the grandchild's wait alone", async (_case, options) => {
+      tree();
+      // An answered disconnect without a turn to spare: what the close sent
+      // by then is what its own join made it send, not what time allowed.
+      manager.disconnect.mockImplementation(() => ({ answered: true }));
+      const a = await child('childA01');
+      const g = await child('childG01', a, { stuck: true });
+      g.emit('terminated', {});
+      a.emit('terminated', {});
+      await vi.advanceTimersByTimeAsync(10);
+      // Held: the parent's end waits for its grandchild's.
+      expect(ends_()).toEqual([]);
+
+      // The connection's socket is shut after the close has joined its sends
+      // and before it answers: what had left by then is fixed there.
+      let sentWhenShut: string[] | undefined;
+      a.shutdown.mockImplementation(() => { sentWhenShut = ends_(); });
+      const closing = connections.close('childA01', options);
+      await vi.advanceTimersByTimeAsync(10);
+      await closing;
+      expect(sentWhenShut).toEqual(['childA01:terminated']);
+      expect(connections.has('childA01')).toBe(false);
+
+      // The grandchild was not cut: its end still waits for its own settle.
+      await vi.advanceTimersByTimeAsync(479);
+      expect(ends_()).toEqual(['childA01:terminated']);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ends_()).toEqual(['childA01:terminated', 'childG01:terminated']);
+      expect(ends.pendingCount()).toBe(0);
+      expect(ends.laneCount()).toBe(0);
+    });
+
+    it('a close whose service teardown throws still removes the connection and leaves no lane behind', async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      a.emit('terminated', {});
+      const connection = (connections as unknown as { clients: Map<string, { services?: { detach(): void } }> }).clients.get('childA01')!;
+      connection.services!.detach = () => { throw new Error('socket already gone'); };
+      await expect(connections.close('childA01', { terminateDebuggee: false })).rejects.toThrow('socket already gone');
+      expect(connections.has('childA01')).toBe(false);
+      expect(connections.liveCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ends.pendingCount()).toBe(0);
+      expect(ends.laneCount()).toBe(0);
+    });
+
+    it("a second terminated read after other events of the session, while its first end is held, keeps the session's read order", async () => {
+      tree();
+      const a = await child('childA01', root, { stuck: true });
+      a.emit('terminated', { restart: false });
+      a.emit('output', { category: 'stdout', output: 'between\n' });
+      a.emit('terminated', { restart: false });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childA01:terminated', 'childA01:output', 'childA01:terminated']);
+      expect(ends.pendingCount()).toBe(0);
+    });
+
+    it("closeAll (graceful shutdown) sends every child's accepted end before it returns and leaves no bookkeeping", async () => {
+      tree();
+      const a = await child('childA01');
+      const g = await child('childG01', a, { stuck: true });
+      g.emit('terminated', {});
+      a.emit('terminated', {});
+      await vi.advanceTimersByTimeAsync(10);
+      expect(ends_()).toEqual([]);
+
+      await connections.closeAll('worker shutdown');
+
+      // In the order closeAll closes them (adoption order): each close is the
+      // explicit-close exception, so the parent's end does not wait for its
+      // grandchild's once its own close has begun.
+      expect(ends_()).toEqual(['childA01:terminated', 'childG01:terminated']);
+      expect(connections.liveCount()).toBe(0);
+      expect(ends.pendingCount()).toBe(0);
+      expect(ends.laneCount()).toBe(0);
+    });
   });
 });
 

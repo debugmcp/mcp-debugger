@@ -465,6 +465,40 @@ The tree-specific responsibilities in the core are:
   including newly adopted descendants, and applies the four-rule priority above after each change;
 - connection-scoped terminal cleanup, the cascade on close, and the per-tree cap.
 
+### The order of a tree's ends
+
+One worker reads every connection of the tree, and each connection's end can be held before it is sent:
+- the root's for its output drain (issue [#366](https://github.com/debugmcp/mcp-debugger/issues/366));
+- a js-debug fork's for one round trip on its CDP socket, so its last logpoint lines arrive before its end (issue [#1212](https://github.com/debugmcp/mcp-debugger/issues/1212)).
+
+The server answers a tree's `wait_for_stop` the moment the root's end lands, and it lists each child from what it has been told. A fork whose end the worker had read first, but held longer, was therefore listed `running` (issue [#1541](https://github.com/debugmcp/mcp-debugger/issues/1541)).
+
+One scheduler in the worker (`src/proxy/tree-end-scheduler.ts`) now orders that terminal work for the whole tree. The root's terminal signals and every child connection's end go through it. What it guarantees, and nothing more:
+
+**Before a session's first orderly end batch is released, every end batch its descendants had accepted before it has been released.**
+
+- **A batch.** A child's batch is its `terminated` together with an `exited` hoisted ahead of it. The root's is one terminal signal: its `exited`, its `terminated`, its orderly socket close, or its orderly `adapter_exited`.
+- **Released** means the slot's release ran.
+  - For a child's batch, each send is attempted on its own: one that throws is logged, and the batch's other sends still go.
+  - The root's terminal task is one unit, as it was before. A send that throws inside it ends that task, and the root's later slots still run.
+- **Accepted** means the moment the worker's handler for the adapter's message runs. For the program target of a js-debug launch, that is when its event leaves that target's event chain.
+- **The lineage** of each connection is fixed when its report is registered: the root's, a child's, and a throwaway release's. It is never looked up afterwards, so a session whose connection is gone still orders its descendants' ancestors.
+- **Its own lane.** A session's terminal work keeps its order. For a child connection:
+  - Before its first end, its events go out as they come: a live session is never held behind a descendant.
+  - From its first end on, its later events (output, an error report, its closed status) follow that end.
+  - The CDP bridge's output (a fork's logpoint lines) bypasses the lane by design, because it is what the end waits for.
+  - The root's output and error reports are not in the scheduler at all: its output must arrive during its own drain.
+- **Siblings, and a root's end, never hold a child's end.**
+
+Outside the guarantee:
+- **A descendant's end first accepted after the session's own** (for example during the root's own drain). It is not waited for: a healthy one still lands first, a stalled one lands after.
+- **Losses**, which are reported as they come: the worker's `reportLoss` (an adapter or socket lost while the session ran), and a child socket that closes or is lost before any end.
+- **The worker's own error reports** and its shutdown status.
+- **An explicit close of a child** (`close_debug_session`, a detach, the reap, the worker's `closeAll`). The close cuts that connection's CDP wait, and its remaining sends stop waiting for its descendants; a grandchild's own wait is not cut. Its sends leave before the close answers, and the parent then records the row from the close.
+- **What the parent does with an `adapter_exited`.** It fans the status out to every child view, so it can end a child row whose own end the worker accepted later.
+- **Work still queued when the worker process exits.**
+- **Writes the server makes after it has started tearing a view down.** The wire order is guaranteed; those row writes are a separate matter.
+
 ### What a child reads, and where
 
 A child is a session of its own, and what is read about it is read where it is true.
