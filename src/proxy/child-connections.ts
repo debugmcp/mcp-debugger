@@ -37,6 +37,7 @@ import { createChildSafePolicy } from './child-safe-policy.js';
 import type { CdpProxyClient } from './cdp-proxy-client.js';
 import { JsTargetServices } from './js-target-services.js';
 import { releaseByThrowawayAttach } from './throwaway-release.js';
+import { TreeEndScheduler } from './tree-end-scheduler.js';
 import type {
   BreakpointSyncResult,
   ChildAdoptArgs,
@@ -86,6 +87,11 @@ export interface ChildConnectionsOptions {
   adoption?: ChildAdoptionDeps;
   /** DI seam for tests: the CDP socket of a child's target (issues #1130, #1212). */
   cdpClientFactory?: () => CdpProxyClient;
+  /**
+   * The worker's order of the tree's ends (issue #1541), shared with the
+   * root's terminal signals. Absent (tests of this class alone): one of its own.
+   */
+  endScheduler?: TreeEndScheduler;
 }
 
 /** The worker's answer to CHILD_ADOPT_COMMAND. */
@@ -100,6 +106,12 @@ interface HeldReport {
   client: IDapClient;
   /** The session id of the connection the report arrived on. */
   connectionSessionId: string;
+  /**
+   * The reported process's ancestors, nearest first: the reporting session,
+   * then that session's own (issue #1541). Carried from the registration the
+   * report arrived on, never looked up: the reporting connection may be gone.
+   */
+  ancestors: readonly string[];
   timer: NodeJS.Timeout;
 }
 
@@ -123,13 +135,27 @@ interface ChildConnection {
    * an adapter that has neither (debugpy).
    */
   services?: JsTargetServices;
+  /** This session's ancestors, nearest first (issue #1541). */
+  ancestors: readonly string[];
   /**
-   * Set once the adapter reported the child's end while its CDP socket may
-   * still hold its last logpoint lines: what the connection sends from then
-   * on (the `terminated`, the closed status) leaves after them, in order.
+   * The terminal batch not yet released (issue #1541): the `terminated` and
+   * hoisted `exited` the adapter reported while the connection's CDP socket
+   * may still hold its last logpoint lines. A terminal event that comes while
+   * it is open joins it; one after it is released gets a batch of its own.
    */
-  ending?: Promise<void>;
+  batch?: TerminalBatch;
+  /** The one eager CDP settle of this connection's end has been asked for. */
+  settleAsked?: boolean;
   settling?: boolean;
+  /** Ends the connection's CDP wait at once: an explicit close (issue #1541). */
+  cut: () => void;
+  cutSignal: Promise<void>;
+}
+
+interface TerminalBatch {
+  released: boolean;
+  exit?: { body: unknown };
+  terminated: unknown[];
 }
 
 /** Forwarded as-is under the child's session id; terminal signals have their own handling. */
@@ -152,10 +178,13 @@ export class ChildConnections extends EventEmitter {
   private closing = false;
   /** The policy the connections opened here run (child-safe for an in-session adopter, issue #1082). */
   private connectionPolicy?: AdapterPolicy;
+  /** The order of the tree's ends, shared with the root's terminal signals (issue #1541). */
+  private readonly ends: TreeEndScheduler;
 
   constructor(private readonly options: ChildConnectionsOptions) {
     super();
     this.releaseTimeoutMs = options.releaseTimeoutMs ?? CHILD_REPORT_RELEASE_TIMEOUT_MS;
+    this.ends = options.endScheduler ?? new TreeEndScheduler();
   }
 
   /**
@@ -167,9 +196,12 @@ export class ChildConnections extends EventEmitter {
    * forks are reported on its own connection) names that connection as
    * `client`: the answer goes there.
    */
-  attach(client: IDapClient, connectionSessionId: string): void {
+  attach(client: IDapClient, connectionSessionId: string, ancestors: readonly string[] = []): void {
+    // The lineage of what is reported here is fixed now, at registration
+    // (issue #1541): the session this connection serves, then its ancestors.
+    const lineage = Object.freeze([connectionSessionId, ...ancestors]);
     client.on('child-report', ({ request, report, client: origin }: { request: DebugProtocol.Request; report: ChildReport; client?: IDapClient }) => {
-      this.hold(origin ?? client, connectionSessionId, request, report);
+      this.hold(origin ?? client, connectionSessionId, lineage, request, report);
     });
   }
 
@@ -300,13 +332,18 @@ export class ChildConnections extends EventEmitter {
         cancelAdoption = (reason) => reject(new Error(reason));
       });
       const wait = <T>(operation: Promise<T>): Promise<T> => Promise.race([operation, cancelled]);
-      connection = { end: new ConnectionEnd(), stopSeq: 0, sessionId: childSessionId, client, terminatedSeen: false, closed: false, cancelAdoption };
+      let cut!: () => void;
+      const cutSignal = new Promise<void>((resolve) => { cut = resolve; });
+      connection = {
+        end: new ConnectionEnd(), stopSeq: 0, sessionId: childSessionId, client, terminatedSeen: false, closed: false, cancelAdoption,
+        ancestors: held.ancestors, cut, cutSignal
+      };
       // Own the socket before connect yields: close/closeAll must also reach
       // pending handshakes, and a root ending must wait for them.
       this.clients.set(childSessionId, connection);
       this.wireChildEvents(connection);
       // A grandchild is reported on this connection: it is this child's.
-      this.attach(client, childSessionId);
+      this.attach(client, childSessionId, held.ancestors);
       logger.info(`[ChildConnections] Adopting child ${held.report.targetId} (${held.report.name}) as session ${childSessionId}`);
       await wait(client.connect());
 
@@ -428,6 +465,12 @@ export class ChildConnections extends EventEmitter {
       this.options.logger.warn(`[ChildConnections] Child session ${sessionId}: abandoning outstanding CDP settle on explicit close`);
     }
     connection.closed = true;
+    // The close's delivery boundary (issue #1541): this connection's CDP wait
+    // ends now, and its outstanding sends stop waiting for its descendants
+    // (whose own waits are left alone). They are joined below, before the
+    // answer.
+    connection.cut();
+    this.ends.exempt(sessionId);
     connection.cancelAdoption?.('child session closed during adoption');
     this.closeServices(connection);
     let disconnect: ChildCloseResult['disconnect'];
@@ -443,12 +486,16 @@ export class ChildConnections extends EventEmitter {
         disconnect = disconnectResult(client, terminate, true, undefined, error, true).disconnect;
       }
     }
+    // Everything this connection accepted, events that came during the
+    // disconnect included, leaves before the close answers.
+    await this.ends.idle(sessionId);
     try {
       client.shutdown('child session closed');
     } catch {
       // best effort
     }
     if (this.clients.get(sessionId) === connection) this.clients.delete(sessionId);
+    this.ends.forget(sessionId);
     this.emitEmptyIfSo();
     return { closed: true, disconnect, ...client.ending?.wire() };
   }
@@ -467,7 +514,13 @@ export class ChildConnections extends EventEmitter {
 
   // ----- internals -----
 
-  private hold(client: IDapClient, connectionSessionId: string, request: DebugProtocol.Request, report: ChildReport): void {
+  private hold(
+    client: IDapClient,
+    connectionSessionId: string,
+    ancestors: readonly string[],
+    request: DebugProtocol.Request,
+    report: ChildReport
+  ): void {
     const throwaway = this.lever() === 'throwaway-attach';
     if (this.closing && !throwaway) {
       client.respondToReverseRequest?.(request, {}, false, 'worker shutdown');
@@ -478,7 +531,7 @@ export class ChildConnections extends EventEmitter {
       this.release(reportId, `no answer from the server within ${this.releaseTimeoutMs} ms`);
     }, this.releaseTimeoutMs);
     timer.unref?.();
-    this.held.set(reportId, { request, report, client, connectionSessionId, timer });
+    this.held.set(reportId, { request, report, client, connectionSessionId, ancestors, timer });
     if (throwaway) {
       // The answer decides nothing for this adapter (a pending target is
       // resolved only by a connection attaching with its id), so answer
@@ -700,8 +753,8 @@ export class ChildConnections extends EventEmitter {
     services.stepper?.setEnabled(
       deps.stepsThroughSkippedCode?.() ?? (deps.launchConfig as { smartStep?: unknown } | undefined)?.smartStep === true
     );
-    // Sent as they arrive, never behind `ending`: these lines are what a
-    // child's end waits for.
+    // Sent as they arrive, never behind the connection's end batch: these
+    // lines are what a child's end waits for.
     services.bridge?.on('outputEvent', (event: DebugProtocol.Event) => {
       this.sendEvent(sessionId, 'output', event.body);
     });
@@ -743,7 +796,9 @@ export class ChildConnections extends EventEmitter {
     const label = held.report.targetId.slice(0, 8);
     const attachArguments = contract.buildChildAttachArguments(held.report, deps.launchConfig as Readonly<Record<string, unknown>> | undefined);
     const client = deps.dapClientFactory.create(deps.host, deps.port, this.policyForConnections(deps), { traceLabel: `release:${label}` });
-    this.attach(client, held.connectionSessionId);
+    // What is reported here is the released report's sibling, stamped with
+    // the same reporting session and lineage (issue #1541).
+    this.attach(client, held.connectionSessionId, held.ancestors.slice(1));
     const released = await releaseByThrowawayAttach({
       client,
       policy: deps.policy,
@@ -771,10 +826,9 @@ export class ChildConnections extends EventEmitter {
 
   private wireChildEvents(connection: ChildConnection): void {
     const { client, sessionId } = connection;
-    // In arrival order, and after a held end once there is one (see `ending`).
-    // A link that throws must not take the links after it along: the last
-    // one removes the connection, and a root's worker waits for that.
-    const held = (send: () => void) => (): void => {
+    // A send that throws must not take the sends after it along: the last one
+    // removes the connection, and a root's worker waits for that.
+    const attempt = (send: () => void): void => {
       try {
         send();
       } catch (error) {
@@ -783,12 +837,19 @@ export class ChildConnections extends EventEmitter {
         );
       }
     };
+    // Before the connection's first end its events go out as they come: a
+    // live session waits for nothing, a descendant's held end included. From
+    // its first end on, everything it sends keeps its place behind that end,
+    // in the tree's end order (issue #1541): its own lane, nobody else's.
     const inOrder = (send: () => void): void => {
-      if (connection.ending) {
-        connection.ending = connection.ending.then(held(send));
-      } else {
+      if (!connection.terminatedSeen) {
         send();
+        return;
       }
+      this.ends.enqueue({
+        key: sessionId, ancestors: connection.ancestors, work: 'follow', immediate: true,
+        release: () => attempt(send)
+      });
     };
     for (const event of FORWARDED_CHILD_EVENTS) {
       client.on(event, (body: unknown) => {
@@ -801,30 +862,61 @@ export class ChildConnections extends EventEmitter {
         inOrder(() => this.sendEvent(sessionId, event, body, connection));
       });
     }
-    // Both terminal events share the first bounded CDP round trip. The
-    // bridge's output bypasses this chain, so it reaches the parent first.
-    let pendingExit: { body: unknown } | undefined;
-    const flushExit = () => {
-      if (!pendingExit) return;
-      const { body } = pendingExit;
-      pendingExit = undefined;
-      this.sendEvent(sessionId, 'exited', body, connection);
+    // The connection's end is one batch: the `terminated` and an `exited`
+    // hoisted ahead of it, each send owned by the batch alone. It waits for
+    // the connection's one CDP round trip (issue #1212: the bridge's output
+    // bypasses it, so the last logpoint lines reach the parent first) and for
+    // the end work of this session's descendants accepted before it (issue
+    // #1541). A terminal event read while the batch is open joins it; one
+    // read after it was released gets a batch of its own.
+    const release = (batch: TerminalBatch): void => {
+      batch.released = true;
+      const exit = batch.exit;
+      if (exit) attempt(() => this.sendEvent(sessionId, 'exited', exit.body, connection));
+      for (const body of batch.terminated) {
+        attempt(() => this.sendEvent(sessionId, 'terminated', body, connection));
+      }
     };
     for (const event of ['terminated', 'exited'] as const) {
       client.on(event, (body: unknown) => {
         connection.services?.stepper?.detachCdp();
         connection.terminatedSeen = true;
-        if (event === 'exited') pendingExit ??= { body };
-        const services = connection.services;
-        if (!connection.ending && services?.bridge && !connection.closed) {
-          connection.settling = true;
-          connection.ending = services.settle().catch(() => undefined).then(() => {
-            connection.settling = false;
-          });
+        const open = connection.batch && !connection.batch.released ? connection.batch : undefined;
+        if (open) {
+          if (event === 'exited') open.exit ??= { body };
+          else open.terminated.push(body);
+          return;
         }
-        inOrder(() => {
-          flushExit();
-          if (event === 'terminated') this.sendEvent(sessionId, event, body, connection);
+        const batch: TerminalBatch = {
+          released: false,
+          ...(event === 'exited' ? { exit: { body } } : {}),
+          terminated: event === 'terminated' ? [body] : []
+        };
+        connection.batch = batch;
+        const services = connection.services;
+        const settle = !connection.settleAsked && services?.bridge && !connection.closed ? services : undefined;
+        if (settle) connection.settleAsked = true;
+        this.ends.enqueue({
+          key: sessionId,
+          ancestors: connection.ancestors,
+          work: 'end',
+          immediate: true,
+          ...(settle
+            ? {
+                ready: () => {
+                  connection.settling = true;
+                  return Promise.race([settle.settle(), connection.cutSignal]).finally(() => {
+                    connection.settling = false;
+                  });
+                }
+              }
+            : {}),
+          release: () => release(batch),
+          onError: (error) => {
+            this.options.logger.warn(
+              `[ChildConnections] Child session ${sessionId}: its end failed to send: ${error instanceof Error ? error.message : String(error)}`
+            );
+          }
         });
       });
     }
@@ -839,10 +931,13 @@ export class ChildConnections extends EventEmitter {
         sessionId,
         message: error instanceof Error ? error.message : String(error)
       };
-      this.options.messageSender.send(message);
+      // After the connection's end, behind it (issue #1541): an error report
+      // that overtook the held end would end the session before its last lines.
+      inOrder(() => this.options.messageSender.send(message));
     });
     // Behind a held end too: closing takes the CDP socket with it, and the
-    // connection counts as live until its end has been reported.
+    // connection counts as live until its end has been reported. A socket
+    // that closes before any end is a loss and is reported as it comes.
     client.on('close', () => inOrder(() => this.onConnectionClosed(connection)));
   }
 

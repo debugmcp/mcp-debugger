@@ -42,6 +42,7 @@ import type { IDapMirrorServer, MirrorEndpoint } from './dap-mirror-server.js';
 import { CallbackRequestTracker } from './dap-proxy-request-tracker.js';
 import { EndingLatch, type DecodeEvidence, type ExitSource } from './ending-latch.js';
 import { ChildConnections } from './child-connections.js';
+import { TreeEndScheduler } from './tree-end-scheduler.js';
 import { GenericAdapterManager, AdapterStdioSource, AdapterStdioLineInfo } from './dap-proxy-adapter-manager.js';
 import { dapTracePathFor, proxyLogPathFor } from './session-log-layout.js';
 import {
@@ -253,8 +254,10 @@ export class DapProxyWorker {
   // process exit) all await the stdio drain barrier; without a queue their
   // continuations resume in an order set by await counts, not arrival — a
   // codeless dap_connection_closed outrunning terminated makes the parent
-  // end the session as an error (issue #258).
-  private terminalSignalQueue: Promise<void> = Promise.resolve();
+  // end the session as an error (issue #258). The root's lane of the one
+  // scheduler that orders the whole tree's ends (issue #1541): a root end
+  // also waits for the end work its child connections had accepted before it.
+  private readonly treeEnds = new TreeEndScheduler();
   /** True once an exited/terminated DAP event was forwarded to the parent (issue #258). */
   private terminalDapEventForwarded: boolean = false;
   /** True once any terminal signal has been queued (exit, terminated, closure): the program is over (#746). */
@@ -806,6 +809,7 @@ export class DapProxyWorker {
         this.childConnections = new ChildConnections({
           messageSender: this.dependencies.messageSender,
           logger: this.logger!,
+          endScheduler: this.treeEnds,
           adoption: {
             dapClientFactory: this.dependencies.dapClientFactory,
             connectionManager: this.connectionManager!,
@@ -3650,7 +3654,10 @@ export class DapProxyWorker {
    * swallows rejections so one failed slot cannot block the next. Under an
    * honoured noDebug every slot first settles the launch it may share a
    * socket read with (#746), so the parent hears configured before any
-   * exit, whichever terminal path carries it.
+   * exit, whichever terminal path carries it. The queue is the root's lane
+   * of the tree's end order (issue #1541, `tree-end-scheduler.ts`): a slot
+   * also waits for the end work of the child connections accepted before
+   * it, so a child whose end was read first is not reported after the root.
    */
   private enqueueTerminalSignal(label: string, task: () => Promise<void>): Promise<void> {
     // Recorded synchronously: a debugger-off launch completing after this
@@ -3663,14 +3670,25 @@ export class DapProxyWorker {
     // pre-detach resume (#763) should see a pause after the program ends.
     this.lastStop = null;
     this.firstTerminalSignalAt ??= Date.now();
-    const tail = this.terminalSignalQueue
-      .then(() => this.settleDebuggerOffLaunch())
-      .then(task)
-      .catch((err) => {
+    // The task runs whole, in a later turn, after the root's earlier signals
+    // and after the end work of the children accepted before this one.
+    return this.treeEnds.enqueue({
+      key: this.rootLaneKey(),
+      ancestors: [],
+      work: 'end',
+      release: async () => {
+        await this.settleDebuggerOffLaunch();
+        await task();
+      },
+      onError: (err) => {
         this.logger?.error(`[Worker] Terminal signal '${label}' failed:`, err);
-      });
-    this.terminalSignalQueue = tail;
-    return tail;
+      }
+    });
+  }
+
+  /** The root's lane in the tree's end order: the session id the child connections name as their root. */
+  private rootLaneKey(): string {
+    return this.currentInitPayload?.sessionId ?? this.currentSessionId ?? 'root';
   }
 
   /**

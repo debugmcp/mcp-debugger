@@ -407,3 +407,63 @@ it('a child disconnect reply past the cleanup budget cannot confirm a release be
     clock.mockRestore();
   }
 });
+
+/**
+ * The order of a tree's ends through the real worker, IPC and session layer
+ * (issue #1541). The scripted adapter has no CDP socket, so a child's held
+ * end is made the way any held end is: a slot of one of its descendants that
+ * the worker's shared scheduler still has pending.
+ */
+type Ends = { enqueue(slot: { key: string; ancestors: readonly string[]; work: 'end'; ready: () => Promise<void>; release: () => void }): Promise<void>; pendingCount(): number };
+const treeEnds = () => (s.worker as unknown as { treeEnds: Ends }).treeEnds;
+function holdBehindADescendantOf(sessionId: string): () => void {
+  let resolve!: () => void;
+  const held = new Promise<void>((r) => { resolve = r; });
+  treeEnds().enqueue({ key: 'stalled-descendant', ancestors: [sessionId, s.id], work: 'end', ready: () => held, release: () => undefined });
+  return resolve;
+}
+
+it('a child whose end the worker read before the root\'s is stopped in the store when the root\'s end is applied, even while that end was held (issue #1541)', async () => {
+  const { child, id } = await tree();
+  const stoppedAt: string[] = [];
+  const core = s.manager as unknown as { _updateSessionState(session: { id: string }, state: string, ...rest: unknown[]): void };
+  const update = core._updateSessionState.bind(s.manager);
+  vi.spyOn(core, '_updateSessionState').mockImplementation((session, state, ...rest) => {
+    if (state === 'stopped') stoppedAt.push(session.id === s.id ? 'root' : session.id === id ? 'child' : session.id);
+    return update(session, state, ...rest);
+  });
+  const release = holdBehindADescendantOf(id);
+  child.send(event('terminated'));
+  await vi.waitFor(() => expect(treeEnds().pendingCount()).toBe(2));
+  s.dap.send(event('terminated'));
+  await vi.waitFor(() => expect(treeEnds().pendingCount()).toBe(3));
+  expect(stoppedAt).toEqual([]);
+
+  release();
+  await vi.waitFor(() => expect(stoppedAt).toContain('root'));
+  expect(stoppedAt.slice(0, 2)).toEqual(['child', 'root']);
+});
+
+it("a sibling's end is not held behind a stalled one, so its row frees the child-session cap for the next report (issue #1541)", async () => {
+  const environment = (s.manager as unknown as { environment: { get(key: string): string | undefined } }).environment;
+  const get = environment.get.bind(environment);
+  vi.spyOn(environment, 'get').mockImplementation((key: string) => (key === 'DEBUG_MCP_MAX_CHILD_SESSIONS' ? '2' : get(key)));
+  const { child: first, id: firstId } = await tree();
+  const adoptedSecond = once(s.manager, 'child-session-adopted');
+  const second = s.dap.reportChild();
+  const [secondId] = await adoptedSecond;
+
+  // The first child's end is held (a stalled descendant); the second ends at once.
+  holdBehindADescendantOf(firstId);
+  first.send(event('terminated'));
+  second.send(event('terminated'));
+  await vi.waitFor(() => expect(s.manager.getSession(secondId)?.state).toBe('stopped'));
+  expect(s.manager.getSession(firstId)?.state).not.toBe('stopped');
+
+  // One live child under a cap of two: the next report is adopted, not released.
+  const adoptedThird = once(s.manager, 'child-session-adopted');
+  s.dap.reportChild();
+  const [thirdId] = await adoptedThird;
+  expect(s.manager.getSession(thirdId)?.parentSessionId).toBe(s.id);
+  expect(JSON.parse(await s.call('list_debug_sessions')).sessions.filter((row: { parentSessionId?: string }) => row.parentSessionId)).toHaveLength(3);
+});
