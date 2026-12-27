@@ -377,9 +377,14 @@ jobs:
     if: contains(fromJSON(needs.select.outputs.jobs), 'replay-node-same-job')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    env:
+      SKIP_ADAPTER_VENDOR: 'true'
+      TEST_FILE: tests/adapters/javascript/integration/javascript-subprocess-attach.test.ts
+      TEST_PROJECT: integration
+      TEST_FILTER: 'a fork started after the attach stops on the breakpoint set before it, keeps its own output, and the root ends when the target does'
     steps:
       - name: Reserve time for the matrix summary
-        run: echo "REPLAY_DEADLINE=$(($(date +%s) + 845))" >> "$GITHUB_ENV"
+        run: echo "REPLAY_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -398,10 +403,23 @@ jobs:
           sudo apt-get install -y -qq gdb ./rr.deb >/dev/null
           sudo sysctl -w kernel.perf_event_paranoid=1
           rr --version
-      - name: Replay controls and Node variants with rr 5.10.0
-        run: bash .github/rr-probe/node-matrix.sh release
-      - name: Build upstream rr and repeat two Node cases
-        run: bash .github/rr-probe/node-matrix.sh upstream
+      - name: Measure four Node replay rates with rr 5.10.0
+        id: rates
+        run: python3 .github/rr-probe/node-rates.py release
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        if: steps.rates.outputs.tree == 'yes'
+      - name: Build server and vendor adapter-javascript
+        if: steps.rates.outputs.tree == 'yes'
+        timeout-minutes: 5
+        run: |
+          pnpm install --frozen-lockfile 2>&1 | cut -c1-160
+          SKIP_ADAPTER_VENDOR=false pnpm --filter @debugmcp/adapter-javascript run build:adapter
+          pnpm build 2>&1 | cut -c1-160
+      - name: Record and replay plain and chaos Vitest trees without syscall buffering
+        if: steps.rates.outputs.tree == 'yes'
+        run: python3 .github/rr-probe/node-rates.py tree
+      - name: Repeat default Node on upstream rr if under eight minutes
+        run: python3 .github/rr-probe/node-rates.py upstream
       - name: Same-job replay results
         if: always()
-        run: bash .github/rr-probe/node-matrix.sh summary
+        run: python3 .github/rr-probe/node-rates.py summary
