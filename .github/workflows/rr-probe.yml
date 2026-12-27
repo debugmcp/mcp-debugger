@@ -302,5 +302,6 @@ jobs:
           sudo sysctl -w kernel.perf_event_paranoid=1
           rr --version
           rr record /bin/true
-      - name: Replay one lost update via CodeLLDB and MCP
+          gdb --version
+      - name: Replay one lost update via GDB, CodeLLDB and MCP
         run: bash .github/rr-probe/replay-dap.sh
