@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  RUN_JOBS: '["replay-dap"]'
+  RUN_JOBS: '["replay-js-fork"]'
   CHAOS_LIMIT: '40'
   PLAIN_LIMIT: '10'
 
@@ -305,3 +305,69 @@ jobs:
           gdb --version
       - name: Replay one lost update via GDB, CodeLLDB and MCP
         run: bash .github/rr-probe/replay-dap.sh
+
+  replay-js-fork:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'replay-js-fork')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Reserve time for the final table before the job deadline
+        run: echo "REPLAY_DEADLINE=$(($(date +%s) + 570))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install the recording version of rr
+        run: |
+          cd "$RUNNER_TEMP"
+          base=https://github.com/rr-debugger/rr/releases/download/5.10.0
+          curl -fsSL --retry 3 "$base/rr-5.10.0-Linux-aarch64.deb" -o rr.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gdb ./rr.deb >/dev/null
+          sudo sysctl -w kernel.perf_event_paranoid=1
+          lscpu | head -20
+          rr --version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rr-js-fork-chaos-2
+          run-id: '52051207947'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/shard2
+      - id: shard2
+        run: bash .github/rr-probe/replay-fork.sh 2
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.shard2.outputs.retry == 'yes'
+        with:
+          name: rr-js-fork-chaos-4
+          run-id: '52051207947'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/shard4
+      - id: shard4
+        if: steps.shard2.outputs.retry == 'yes'
+        run: bash .github/rr-probe/replay-fork.sh 4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.shard4.outputs.retry == 'yes'
+        with:
+          name: rr-js-fork-chaos-7
+          run-id: '52051207947'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/shard7
+      - id: shard7
+        if: steps.shard4.outputs.retry == 'yes'
+        run: bash .github/rr-probe/replay-fork.sh 7
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.shard7.outputs.retry == 'yes'
+        with:
+          name: rr-js-fork-chaos-8
+          run-id: '52051207947'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/shard8
+      - id: shard8
+        if: steps.shard7.outputs.retry == 'yes'
+        run: bash .github/rr-probe/replay-fork.sh 8
+      - name: Replay measurements
+        if: always()
+        run: bash .github/rr-probe/replay-fork.sh summary
