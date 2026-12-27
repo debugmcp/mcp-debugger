@@ -88,11 +88,16 @@ function inbox(input, output, dap) {
     report(label, ok ? 'PASS' : 'FAIL', detail);
     return ok ? body ?? {} : null;
   }
-  return { take, send, request };
+  // CodeLLDB can report one stop twice (seen at entry under an rr replay): a resume must not read the
+  // duplicate as its own stop, so stops already queued are dropped before each resume.
+  function dropStops() {
+    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].event === 'stopped') messages.splice(i, 1);
+  }
+  return { take, send, request, dropStops };
 }
 
 async function direct(socket, remote) {
-  const { request, send, take } = inbox(socket, socket, true);
+  const { request, send, take, dropStops } = inbox(socket, socket, true);
   const caps = await request('initialize', {
     adapterID: 'lldb', clientID: 'rr-probe', pathFormat: 'path',
     linesStartAt1: true, columnsStartAt1: true, supportsVariableType: true
@@ -139,6 +144,7 @@ async function direct(socket, remote) {
     return { frames, abort };
   }
   const entry = await stop('entry');
+  dropStops();
   if (!entry.abort && !await request('continue', { threadId })) return;
   if (entry.abort) {
     report('failure stop', 'PASS', 'already at abort on entry');
@@ -165,10 +171,12 @@ async function direct(socket, remote) {
       b => !/error:|failed/i.test(b?.result), 'REPL watchpoint');
   }
   report('write watchpoint', watch ? 'PASS' : 'FAIL');
+  dropStops();
   if (await request('reverseContinue', { threadId })) {
     const back = await stop('reverse stop');
     if (back.frames.length) await counter(back.frames[0].id, 'counter after reverse');
   }
+  dropStops();
   if (await request('stepBack', { threadId })) await stop('step stop');
   await request('disconnect', { terminateDebuggee: false });
 }

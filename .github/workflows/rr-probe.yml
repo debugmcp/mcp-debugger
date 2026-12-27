@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  RUN_JOBS: '["flake-js-fork","replay-dap"]'
+  RUN_JOBS: '["replay-dap"]'
   CHAOS_LIMIT: '40'
   PLAIN_LIMIT: '10'
 
