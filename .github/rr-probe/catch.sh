@@ -4,21 +4,21 @@ set -u -o pipefail
 mode=${1:-}
 case "$mode" in
   baseline) limit=1; budget=180; scope=native ;;
-  chaos) limit=40; budget=2400; scope=tree ;;
-  plain) limit=10; budget=600; scope=tree ;;
+  chaos) limit=${CHAOS_LIMIT:-40}; budget=2400; scope=tree ;;
+  plain) limit=${PLAIN_LIMIT:-10}; budget=600; scope=tree ;;
   *) echo "Expected baseline, chaos or plain"; exit 2 ;;
 esac
 
-work=$(mktemp -d "${RUNNER_TEMP:?}/rr-$mode.XXXXXX") || exit 2
-trace=$work/trace
+work=$(mktemp -d "${RUNNER_TEMP:?}/rr-${ARTIFACT_LABEL:?}-$mode.XXXXXX") || exit 2
+bundle=$work/failure
+mkdir "$bundle" || exit 2
+trace=$bundle/trace
 log=$work/run.log
 report=$work/results.json
 flags=()
 if [[ $mode == chaos ]]; then flags+=(--chaos); fi
 debugger=${NETCOREDBG_PATH:-}
 if [[ -n $debugger ]]; then
-  test_file=tests/e2e/mcp-server-smoke-dotnet-attach.test.ts
-  project=e2e
   # Bake paths into the wrapper so it also works through a filtered proxy env.
   {
     echo '#!/usr/bin/env bash'
@@ -28,18 +28,17 @@ if [[ -n $debugger ]]; then
     printf 'fi\nexec %q "$@"\n' "$debugger"
   } > "$work/netcoredbg" || exit 2
   chmod +x "$work/netcoredbg" || exit 2
-else
-  test_file=tests/core/unit/session/log-message-checkers.test.ts
-  project=unit
 fi
-echo "$mode $test_file"
+test_file=${TEST_FILE:?}
+project=${TEST_PROJECT:?}
+echo "$mode $ARTIFACT_LABEL $test_file filter=${TEST_FILTER:-all}"
 vitest=(npx vitest run "$test_file" --project "$project" --reporter=default --reporter=json --outputFile="$report")
+if [[ -n ${TEST_FILTER:-} ]]; then vitest+=(-t "$TEST_FILTER"); fi
 # Avoid recording Actions environment variables and credentials.
-clean=(env -i "HOME=$HOME" "PATH=$PATH" CI=true NO_COLOR=1 DOTNET_CLI_TELEMETRY_OPTOUT=1)
+clean=(env -i "HOME=$HOME" "PATH=$PATH" "XDG_STATE_HOME=$work/state" CI=true NO_COLOR=1 DOTNET_CLI_TELEMETRY_OPTOUT=1)
 if [[ -n ${DOTNET_ROOT:-} ]]; then clean+=("DOTNET_ROOT=$DOTNET_ROOT"); fi
 
 inspect_failure() {
-  local pid bytes
   du -sb "$trace" || return
   timeout -k 5 30 rr ps "$trace" > "$work/ps" || echo "rr ps incomplete"
   cut -c1-160 "$work/ps"
@@ -47,6 +46,12 @@ inspect_failure() {
   timeout -k 5 90 rr dump "$trace" |
     awk '/global_time:/ {n++} END {print "rr dump events=" n+0, "lines=" NR}' ||
     echo "rr dump incomplete"
+  if [[ -n $debugger ]]; then inspect_dotnet; fi
+  pack_failure
+}
+
+inspect_dotnet() {
+  local pid
   # Match the executable, not the Node bridge whose argv also contains its path.
   pid=$(awk '$1 ~ /^[0-9]+$/ && /netcoredbg[[:space:]]+--interpreter=vscode/ && !/bridge/ {print $1; exit}' "$work/ps")
   if [[ -z $pid ]]; then
@@ -71,17 +76,26 @@ GDB
   else
     echo "No netcoredbg PID found"
   fi
+}
+
+pack_failure() {
+  local bytes dir
   if ! timeout -k 5 120 rr pack "$trace"; then
     echo "Packing failed, skipping upload"
-    return
+    return 1
   fi
   bytes=$(du -sb "$trace" | cut -f1) || return
   echo "$mode packed bytes=$bytes"
-  if (( bytes < 500000000 )); then
-    echo "trace=$trace" >> "${GITHUB_OUTPUT:?}"
-  else
-    echo "Skipping upload at or above 500 MB"
-  fi
+  cp "$log" "$report" "$bundle/" || return 1
+  for dir in "$work/state/mcp-debugger" logs/tests; do
+    if [[ -d $dir ]]; then
+      mkdir -p "$bundle/${dir##*/}" || return 1
+      (cd "$dir" && find . -type f -newer "$work/started" -exec cp --parents -t "$bundle/${dir##*/}" {} +) || return 1
+    fi
+  done
+  # Actions ZIP uploads discard Unix permissions and follow symlinks.
+  tar -C "$bundle" -cf "$work/failure.tar" . || return 1
+  echo "trace=$work/failure.tar" >> "${GITHUB_OUTPUT:?}"
 }
 
 deadline=$((SECONDS + budget))
@@ -90,6 +104,7 @@ for ((run=1; run<=limit; run++)); do
   (( remaining > 5 )) || break
   seconds=$((remaining - 5))
   (( seconds <= 180 )) || seconds=180
+  touch "$work/started" || exit 2
   rm -f -- "$report" || exit 2
   cmd=("${clean[@]}")
   case "$scope" in
@@ -105,7 +120,10 @@ for ((run=1; run<=limit; run++)); do
   if [[ -s $report ]]; then
     if jq -e '.numFailedTests > 0' "$report" >/dev/null; then
       result=FAIL
-    elif (( rc == 0 )) && jq -e '.success and .numPassedTests > 0 and .numPassedTests == .numTotalTests' "$report" >/dev/null; then
+    elif (( rc == 0 )) && jq -e --arg filter "${TEST_FILTER:-}" '
+      .success and .numPassedTests > 0 and
+      (if $filter == "" then .numPassedTests == .numTotalTests else true end)
+    ' "$report" >/dev/null; then
       result=PASS
     elif jq -e '.numPendingTests > 0' "$report" >/dev/null; then
       result=SKIP
@@ -123,7 +141,11 @@ for ((run=1; run<=limit; run++)); do
     if [[ $result == PASS ]]; then
       echo "ready=yes" >> "${GITHUB_OUTPUT:?}" || exit 2
     else
-      echo "No passing baseline, skipping recordings"
+      reason=$(jq -r '[.testResults[] | (.message, .assertionResults[]?.failureMessages[]?) | select(. != null and . != "")][0] // empty' "$report" 2>/dev/null | head -1)
+      if [[ -z $reason ]]; then
+        reason=$(grep -iE 'error|failed|skip|unsupported|not found|cannot' "$log" | head -1)
+      fi
+      echo "$ARTIFACT_LABEL baseline $result on Linux $(uname -m), skipping recordings: ${reason:-no passing test (exit $rc)}" | cut -c1-500
     fi
     exit 0
   fi
@@ -138,7 +160,7 @@ for ((run=1; run<=limit; run++)); do
     else
       echo "Other test failure"
     fi
-    inspect_failure
+    inspect_failure || exit 1
     exit 0
   fi
   rm -rf -- "$trace" || exit 2

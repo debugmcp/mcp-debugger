@@ -9,8 +9,24 @@ on:
 permissions:
   contents: read
 
+env:
+  RUN_JOBS: '["flake-js-fork","replay-dap"]'
+  CHAOS_LIMIT: '40'
+  PLAIN_LIMIT: '10'
+
 jobs:
+  # Job-level if cannot read env directly.
+  select:
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      jobs: ${{ steps.choose.outputs.jobs }}
+    steps:
+      - id: choose
+        run: echo "jobs=$RUN_JOBS" >> "$GITHUB_OUTPUT"
+
   probe:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'probe')
     name: rr on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
@@ -61,6 +77,8 @@ jobs:
         continue-on-error: true
 
   flake-dotnet:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'flake-dotnet')
     name: flake-dotnet shard ${{ matrix.shard }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 95
@@ -72,6 +90,9 @@ jobs:
       run:
         shell: bash
     env:
+      TEST_FILE: tests/e2e/mcp-server-smoke-dotnet-attach.test.ts
+      TEST_PROJECT: e2e
+      ARTIFACT_LABEL: dotnet
       SKIP_ADAPTER_VENDOR: 'true'
       NETCOREDBG_VERSION: '3.2.0-1092'
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
@@ -96,6 +117,8 @@ jobs:
           asset=$(jq -r '.assets[].name | select(test("^netcoredbg-linux-(arm64|aarch64)[.]tar[.]gz$"))' release.json)
           if [[ -z "$asset" ]]; then
             echo "No Linux arm64 asset for $NETCOREDBG_VERSION. Using #1483."
+            echo "TEST_FILE=tests/core/unit/session/log-message-checkers.test.ts" >> "$GITHUB_ENV"
+            echo "TEST_PROJECT=unit" >> "$GITHUB_ENV"
             echo "target=checker" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -148,7 +171,7 @@ jobs:
         if: always() && steps.chaos.outputs.trace != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rr-chaos-${{ matrix.shard }}
+          name: rr-${{ env.ARTIFACT_LABEL }}-chaos-${{ matrix.shard }}
           path: ${{ steps.chaos.outputs.trace }}
           retention-days: 3
           include-hidden-files: true
@@ -161,8 +184,123 @@ jobs:
         if: always() && steps.plain.outputs.trace != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: rr-plain-${{ matrix.shard }}
+          name: rr-${{ env.ARTIFACT_LABEL }}-plain-${{ matrix.shard }}
           path: ${{ steps.plain.outputs.trace }}
           retention-days: 3
           include-hidden-files: true
           if-no-files-found: error
+
+  flake-js-fork:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'flake-js-fork')
+    name: flake-js-fork shard ${{ matrix.shard }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 95
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    defaults:
+      run:
+        shell: bash
+    env:
+      SKIP_ADAPTER_VENDOR: 'true'
+      TEST_FILE: tests/adapters/javascript/integration/javascript-subprocess-attach.test.ts
+      TEST_PROJECT: integration
+      TEST_FILTER: 'a fork started after the attach stops on the breakpoint set before it, keeps its own output, and the root ends when the target does'
+      ARTIFACT_LABEL: js-fork
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.x'
+          cache: pnpm
+      - name: Build server and vendor adapter-javascript
+        run: |
+          pnpm install --frozen-lockfile 2>&1 | cut -c1-160
+          SKIP_ADAPTER_VENDOR=false pnpm --filter @debugmcp/adapter-javascript run build:adapter
+          pnpm build 2>&1 | cut -c1-160
+      - name: Install rr 5.10.0 and check counters
+        run: |
+          set -u
+          lscpu | grep -Ei 'architecture|model name|hypervisor' || true
+          cd "$RUNNER_TEMP"
+          base=https://github.com/rr-debugger/rr/releases/download/5.10.0
+          curl -fsSL --retry 3 "$base/rr-5.10.0-Linux-aarch64.deb" -o rr.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gdb ./rr.deb >/dev/null
+          sudo sysctl -w kernel.perf_event_paranoid=1
+          rr --version
+          rr record /bin/true
+      - name: Time unrecorded baseline
+        id: baseline
+        run: bash .github/rr-probe/catch.sh baseline
+      - name: Catch with chaos (40 attempts or 40 minutes)
+        if: steps.baseline.outputs.ready == 'yes'
+        id: chaos
+        run: bash .github/rr-probe/catch.sh chaos
+      - name: Upload packed chaos failure
+        if: always() && steps.chaos.outputs.trace != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rr-${{ env.ARTIFACT_LABEL }}-chaos-${{ matrix.shard }}
+          path: ${{ steps.chaos.outputs.trace }}
+          retention-days: 3
+          include-hidden-files: true
+          if-no-files-found: error
+      - name: Compare without chaos (10 attempts or 10 minutes)
+        if: "!cancelled() && steps.baseline.outputs.ready == 'yes'"
+        id: plain
+        run: bash .github/rr-probe/catch.sh plain
+      - name: Upload packed comparison failure
+        if: always() && steps.plain.outputs.trace != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rr-${{ env.ARTIFACT_LABEL }}-plain-${{ matrix.shard }}
+          path: ${{ steps.plain.outputs.trace }}
+          retention-days: 3
+          include-hidden-files: true
+          if-no-files-found: error
+
+  replay-dap:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.jobs), 'replay-dap')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      SKIP_ADAPTER_VENDOR: 'true'
+      CODELLDB_PLATFORMS: linux-arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.x'
+          cache: pnpm
+      - name: Build server and vendor codelldb-common
+        run: |
+          pnpm install --frozen-lockfile 2>&1 | cut -c1-160
+          SKIP_ADAPTER_VENDOR=false pnpm --filter @debugmcp/codelldb-common run build:adapter
+          pnpm build 2>&1 | cut -c1-160
+      - name: Install rr 5.10.0 and check counters
+        run: |
+          set -u
+          lscpu | grep -Ei 'architecture|model name|hypervisor' || true
+          cd "$RUNNER_TEMP"
+          base=https://github.com/rr-debugger/rr/releases/download/5.10.0
+          curl -fsSL --retry 3 "$base/rr-5.10.0-Linux-aarch64.deb" -o rr.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gdb ./rr.deb >/dev/null
+          sudo sysctl -w kernel.perf_event_paranoid=1
+          rr --version
+          rr record /bin/true
+      - name: Replay one lost update via CodeLLDB and MCP
+        run: bash .github/rr-probe/replay-dap.sh
