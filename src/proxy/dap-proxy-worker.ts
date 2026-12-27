@@ -3682,10 +3682,9 @@ export class DapProxyWorker {
       key: this.rootLaneKey(),
       ancestors: [],
       work: 'end',
-      release: async () => {
-        await this.settleDebuggerOffLaunch();
-        await task();
-      },
+      // Two steps of one chain: the same `.then(settle).then(task)` schedule
+      // the root queue always had (issue #1541 keeps it, to the microtask).
+      release: [() => this.settleDebuggerOffLaunch(), task],
       onError: (err) => {
         this.logger?.error(`[Worker] Terminal signal '${label}' failed:`, err);
       }

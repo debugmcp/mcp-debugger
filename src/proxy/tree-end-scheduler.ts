@@ -45,6 +45,7 @@
  */
 
 export type TreeEndWork = 'end' | 'follow';
+export type TreeEndStep = () => void | Promise<void>;
 
 export interface TreeEndSlot {
   /** The session the work belongs to: its lane. */
@@ -55,8 +56,13 @@ export interface TreeEndSlot {
   work: TreeEndWork;
   /** Asked for right after publication (an eager wait, e.g. a fork's CDP settle); awaited before the release. */
   ready?: () => Promise<void> | void;
-  /** The sends. Runs once, after everything ahead of the slot and its readiness. */
-  release: () => void | Promise<void>;
+  /**
+   * The sends. Runs once, after everything ahead of the slot and its
+   * readiness. Several steps run as a promise chain (`.then(step)` each), so a
+   * caller can keep the exact microtask schedule of a chain it replaces; a
+   * step that throws ends the chain.
+   */
+  release: TreeEndStep | readonly TreeEndStep[];
   /** A synchronous release may run in this turn when nothing is ahead of it and it has no readiness. */
   immediate?: boolean;
   /** Best effort: a failure of the readiness or the release. A throwing diagnostic is swallowed. */
@@ -91,6 +97,7 @@ export class TreeEndScheduler {
       }
     }
     const ownTail = lane.pending > 0 ? lane.tail : undefined;
+    const steps: readonly TreeEndStep[] = typeof slot.release === 'function' ? [slot.release] : slot.release;
     // The exemption this slot answers to: the lane's at acceptance. `forget`
     // gives a lane with work still pending a fresh one for what comes later.
     const exemption = lane.exemption;
@@ -121,9 +128,9 @@ export class TreeEndScheduler {
       complete();
     };
 
-    if (slot.immediate && !slot.ready && !ownTail && descendants.length === 0) {
+    if (slot.immediate && !slot.ready && !ownTail && descendants.length === 0 && steps.length === 1) {
       try {
-        const result = slot.release();
+        const result = steps[0]();
         if (result && typeof (result as Promise<void>).then === 'function') {
           (result as Promise<void>).then(retire, (error: unknown) => { report(error); retire(); });
           return done;
@@ -143,22 +150,22 @@ export class TreeEndScheduler {
         report(error);
       }
     }
-    void (async () => {
-      try {
-        // Never in the turn that accepted it: a caller may still be setting
-        // up what the release reads (issue #746).
-        await null;
-        if (ownTail) await ownTail;
-        if (descendants.length > 0) await Promise.race([Promise.all(descendants), exemption]);
-        if (readiness) await readiness;
-        await slot.release();
-      } catch (error) {
-        report(error);
-      } finally {
-        retire();
-      }
-    })();
-    return done;
+    // A promise chain, not an async function: with nothing ahead of it but
+    // the lane's own earlier work, a slot starts each step in the same
+    // microtask as `queue.then(step).then(step)` (the worker's root queue
+    // before issue #1541, whose timing the ending schedules observe). It never
+    // runs in the turn that accepted it (issue #746).
+    let gate: Promise<unknown> = ownTail ?? Promise.resolve();
+    const waits: Promise<unknown>[] = [];
+    if (descendants.length > 0) waits.push(Promise.race([Promise.all(descendants), exemption]));
+    if (readiness) waits.push(readiness);
+    if (waits.length > 0) gate = Promise.all([gate, ...waits]);
+    let chain: Promise<unknown> = gate;
+    for (const step of steps) chain = chain.then(step);
+    const tail: Promise<void> = chain.then(() => undefined, report);
+    lane.tail = tail;
+    tail.then(retire, retire);
+    return tail;
   }
 
   /**

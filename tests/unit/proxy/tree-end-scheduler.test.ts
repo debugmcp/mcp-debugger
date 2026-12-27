@@ -7,9 +7,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { TreeEndScheduler } from '../../../src/proxy/tree-end-scheduler.js';
 
-const flush = async (): Promise<void> => {
-  for (let i = 0; i < 10; i++) await Promise.resolve();
-};
+/** Every microtask the scheduler has queued so far has run (a whole turn, not a counted number of hops). */
+const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 function deferred(): { promise: Promise<void>; resolve: () => void; reject: (e: unknown) => void } {
   let resolve!: () => void;
@@ -206,6 +205,51 @@ describe('TreeEndScheduler', () => {
     expect(log).toEqual(['c']);
     expect(errors).toEqual([expect.objectContaining({ message: 'no socket' })]);
     expect(ends.pendingCount()).toBe(0);
+  });
+
+  /**
+   * The worker's root queue before #1541, verbatim in shape:
+   * `tail = queue.then(() => settleDebuggerOffLaunch()).then(task).catch(log); queue = tail`.
+   * A root lane with no pending descendant work must start each step in the
+   * same microtask as that chain did, the first signal's and the next one's:
+   * the ending schedules (E10, E42, the Delve disconnect) observe it.
+   */
+  it("schedules a root lane with no descendant work in exactly the microtasks the worker's old root queue did", async () => {
+    const run = async (enqueue: (steps: [() => Promise<void>, () => Promise<void>]) => void): Promise<string[]> => {
+      const marks: string[] = [];
+      let tick = 0;
+      let ticking = true;
+      const clock = (): void => {
+        tick++;
+        if (ticking && tick < 200) queueMicrotask(clock);
+      };
+      const signal = (label: string): [() => Promise<void>, () => Promise<void>] => [
+        async () => { marks.push(`${label}:settle@${tick}`); },
+        async () => {
+          marks.push(`${label}:task@${tick}`);
+          await Promise.resolve();
+          await new Promise<void>((resolve) => queueMicrotask(resolve));
+          marks.push(`${label}:task-end@${tick}`);
+        }
+      ];
+      queueMicrotask(clock);
+      enqueue(signal('first'));
+      enqueue(signal('second'));
+      await new Promise((resolve) => setImmediate(resolve));
+      ticking = false;
+      return marks;
+    };
+
+    let queue: Promise<void> = Promise.resolve();
+    const before = await run(([settle, task]) => {
+      const tail = queue.then(() => settle()).then(task).catch(() => undefined);
+      queue = tail;
+    });
+    const ends = new TreeEndScheduler();
+    const after = await run((release) => {
+      ends.enqueue({ key: 'root', ancestors: [], work: 'end', release });
+    });
+    expect(after).toEqual(before);
   });
 
   it('starts a readiness at enqueue, not when the slot reaches the head of its lane', () => {
