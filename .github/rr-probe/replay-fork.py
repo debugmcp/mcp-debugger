@@ -10,6 +10,7 @@ state = Path(os.environ["PROBE_STATE"])
 flag = os.environ["PROBE_FLAG"]
 root = os.environ["ROOT_SESSION"]
 report = (state / "report").open("w", buffering=1)
+(state / "imported").touch()
 names = ("write", "writev", "sendmsg", "read", "recvmsg", "readv")
 hits = 0
 missed = 0
@@ -259,7 +260,8 @@ def forward():
     log("exit stop when", number, threads)
     log(mode, "total entry/return hits", hits, "skipped buffers", missed)
     status = "" if stack else "FAIL no write stack, "
-    save(3, f"{status}{flag} {mode} exit stop @{number}, {len(gdb.selected_inferior().threads())} threads")
+    if not (state / "3").exists() or ((state / "3").read_text().startswith("FAIL") and stack):
+        save(3, f"{status}{flag} {mode} exit stop @{number}, {len(gdb.selected_inferior().threads())} threads")
     order = [m[0] for m in matches]
     missing = [f"{op} {role} terminated" for op in ("READ", "WRITE") for role in ("root", "fork")
                if not any(item.startswith(f"{op} {role} terminated ") for item in order)]
