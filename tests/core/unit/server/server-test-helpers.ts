@@ -117,6 +117,12 @@ export function createMockSessionManager(mockAdapterRegistry: IAdapterRegistry) 
   ): ReturnType<SessionManager['getVariablesDetailed']> {
     return { variables: (await manager.getVariables(...args)) ?? [] };
   }
+  /** Late-bound like delegateToGetVariables: tests stub `getScopes` and the tool reads the detailed variant (issue #1295). */
+  async function delegateToGetScopes(
+    ...args: Parameters<SessionManager['getScopesDetailed']>
+  ): ReturnType<SessionManager['getScopesDetailed']> {
+    return { scopes: (await manager.getScopes(...args)) ?? [] };
+  }
   // The owner-key seam's defaults (issue #1025, step 2): the anonymous
   // single-tenant view — visibility follows existence, the listing is the
   // whole list. Hoisted declarations with explicit return types, like
@@ -193,6 +199,8 @@ export function createMockSessionManager(mockAdapterRegistry: IAdapterRegistry) 
       allFramesInternal: false
     }),
     getScopes: vi.fn(),
+    // Delegates to getScopes for the same reason as getVariablesDetailed.
+    getScopesDetailed: vi.fn<SessionManager['getScopesDetailed']>(delegateToGetScopes),
     evaluateExpression: vi.fn(),
     getSessionPolicy: vi.fn().mockReturnValue({}),
     activeRunGate: vi.fn<SessionManager['activeRunGate']>(() => undefined),

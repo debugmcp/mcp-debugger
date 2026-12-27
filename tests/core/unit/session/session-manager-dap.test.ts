@@ -4240,6 +4240,48 @@ describe('SessionManager - DAP Operations', () => {
       });
     });
 
+    it('keeps the adapter\'s refusal of a variables read, apart from an empty scope (issue #1295)', async () => {
+      const session = await sessionManager.createSession({
+        language: DebugLanguage.MOCK,
+        executablePath: 'python'
+      });
+      await sessionManager.startDebugging(session.id, 'test.py');
+      await vi.runAllTimersAsync();
+      dependencies.mockProxyManager.simulateStopped(1, 'entry');
+
+      const refusal = 'variablesReference 3 belongs to an earlier stop: its thread has run since. Read the stack and scopes again.';
+      dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string) =>
+        command === 'variables'
+          ? { success: false, command, message: refusal, body: { error: { id: 1, format: refusal } } }
+          : { success: true });
+
+      const result = await sessionManager.getVariablesDetailed(session.id, 3);
+
+      expect(result).toEqual({ variables: [], readFailed: true, adapterError: refusal });
+    });
+
+    it('keeps the adapter\'s refusal of a scopes read, and an empty answer stays an empty answer (issue #1295)', async () => {
+      const session = await sessionManager.createSession({
+        language: DebugLanguage.MOCK,
+        executablePath: 'python'
+      });
+      await sessionManager.startDebugging(session.id, 'test.py');
+      await vi.runAllTimersAsync();
+      dependencies.mockProxyManager.simulateStopped(1, 'entry');
+
+      const refusal = 'frameId 1 belongs to an earlier stop: its thread has run since. Read the stack and scopes again.';
+      dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string, args: { frameId?: number }) =>
+        command === 'scopes' && args?.frameId === 1
+          ? { success: false, command, message: refusal, body: { error: { id: 1, format: refusal } } }
+          : command === 'scopes'
+            ? { success: true, command, body: { scopes: [] } }
+            : { success: true });
+
+      expect(await sessionManager.getScopesDetailed(session.id, 1)).toEqual({ scopes: [], adapterError: refusal });
+      expect(await sessionManager.getScopesDetailed(session.id, 2)).toEqual({ scopes: [] });
+      expect(await sessionManager.getScopes(session.id, 1)).toEqual([]);
+    });
+
     it('should return empty arrays when not paused', async () => {
       const session = await sessionManager.createSession({ 
         language: DebugLanguage.MOCK,

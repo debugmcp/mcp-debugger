@@ -164,10 +164,12 @@ get_local_variables { "sessionId": "..." }
 # Get call stack
 get_stack_trace { "sessionId": "..." }
 
-# Evaluate an expression (frameId is optional; defaults to top frame)
+# Evaluate an expression (frameId is optional; defaults to top frame; pass an id from get_stack_trace)
 # The evaluator supports field access, method calls, arithmetic, and string concatenation
-evaluate_expression { "sessionId": "...", "expression": "x + y", "frameId": 0 }
+evaluate_expression { "sessionId": "...", "expression": "x + y" }
 ```
+
+**Frame ids and variable references belong to one stop.** A `frameId` from `get_stack_trace` and a `variablesReference` from `get_scopes` or `get_variables` name a frame of a thread while that thread stays where it stopped. Every read takes the frame from the thread again, so a method call in an expression does not spoil the locals read after it: `tenant.length() + score` evaluates, and the `Locals` scope reads the same before and after an evaluation (issue #1547). Once the thread runs again (`continue_execution` or a step), its ids are retired and never handed out again: a `get_scopes`, `get_variables` or `evaluate_expression` given one answers an error that says it belongs to an earlier stop, never an empty list (issue #1295). Read the stack and scopes again. A `continue_execution` that resumes only one thread (a `suspendPolicy: "thread"` stop) retires that thread's ids only.
 
 ### 6. Close the Session
 

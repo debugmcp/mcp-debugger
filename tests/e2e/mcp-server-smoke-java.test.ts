@@ -43,11 +43,11 @@ async function waitForPausedState(
   sessionId: string,
   maxAttempts = 20,
   intervalMs = 500
-): Promise<{ stackFrames?: Array<{ file?: string; name?: string; line?: number }> } | null> {
+): Promise<{ stackFrames?: Array<{ id?: number; file?: string; name?: string; line?: number }> } | null> {
   for (let i = 0; i < maxAttempts; i++) {
     const result = await callToolSafely(client, 'get_stack_trace', { sessionId });
     if (result.stackFrames && (result.stackFrames as any[]).length > 0) {
-      return result as { stackFrames: Array<{ file?: string; name?: string; line?: number }> };
+      return result as { stackFrames: Array<{ id?: number; file?: string; name?: string; line?: number }> };
     }
     await new Promise(r => setTimeout(r, intervalMs));
   }
@@ -305,10 +305,32 @@ describe('MCP Server Java Debugging Smoke Test @requires-java', () => {
     expect(localsByName.get('a')).toBe('10');
     expect(localsByName.get('b')).toBe('20');
 
+    // A Locals reference of this stop, kept across the step below (issue #1295)
+    const scopesBefore = await callToolSafely(mcpClient!, 'get_scopes', { sessionId, frameId: topFrame.id });
+    const localsBefore = (scopesBefore.scopes as Array<{ name: string; variablesReference: number }>)
+      .find(scope => scope.name === 'Locals');
+    expect(localsBefore).toBeDefined();
+
     // 6. Step over
     console.log('[Java Smoke Test] Stepping over...');
     const stepResult = await callToolSafely(mcpClient!, 'step_over', { sessionId });
     expect(stepResult.success).toBe(true);
+    // The paused step answer carries its stop snapshot, locals read from the
+    // frame the bridge reads again for every read (issues #982, #1547).
+    expect(stepResult.state).toBe('paused');
+    const snapshot = stepResult.snapshot as { frames: Array<{ line: number }>; locals?: Record<string, string> } | undefined;
+    expect(snapshot, 'paused step answer carries a snapshot').toBeDefined();
+    expect(snapshot!.frames[0].line).toBe(11);
+    expect(snapshot!.locals).toMatchObject({ a: '10', b: '20', result: '30' });
+
+    // The reference from before the step is refused, not answered empty (issue #1295).
+    const stale = await callToolSafely(mcpClient!, 'get_variables', { sessionId, scope: localsBefore!.variablesReference });
+    expect(stale.success).toBe(false);
+    expect(String(stale.error)).toMatch(/earlier stop/);
+    // So is the frame id from before the step (issue #1295).
+    const staleScopes = await callToolSafely(mcpClient!, 'get_scopes', { sessionId, frameId: topFrame.id });
+    expect(staleScopes.success).toBe(false);
+    expect(String(staleScopes.error)).toMatch(/earlier stop/);
 
     // Wait briefly for step to complete
     await new Promise(resolve => setTimeout(resolve, 1000));

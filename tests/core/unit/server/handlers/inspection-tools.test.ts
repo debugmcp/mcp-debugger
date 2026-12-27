@@ -346,6 +346,44 @@ describe('inspection tool handlers', () => {
 
   });
 
+  describe('get_variables', () => {
+    it('answers the adapter\'s refusal as a failure, never as an empty scope (issue #1295)', async () => {
+      const refusal = 'variablesReference 3 belongs to an earlier stop: its thread has run since. Read the stack and scopes again.';
+      ctx.getVariablesDetailed = vi.fn().mockResolvedValue({ variables: [], readFailed: true, adapterError: refusal });
+
+      const result = await getVariablesTool(ctx, { sessionId: 'test-session', scope: 3 }, 'get_variables');
+
+      expect(JSON.parse(result.content[0].text)).toEqual({ success: false, error: refusal, variablesReference: 3 });
+    });
+
+    it('still answers an empty scope the adapter read as empty', async () => {
+      ctx.getVariablesDetailed = vi.fn().mockResolvedValue({ variables: [] });
+
+      const result = await getVariablesTool(ctx, { sessionId: 'test-session', scope: 3 }, 'get_variables');
+
+      expect(JSON.parse(result.content[0].text)).toMatchObject({ success: true, variables: [], count: 0, variablesReference: 3 });
+    });
+  });
+
+  describe('get_scopes', () => {
+    it('answers the adapter\'s refusal as a failure, never as no scopes (issue #1295)', async () => {
+      const refusal = 'frameId 1 belongs to an earlier stop: its thread has run since. Read the stack and scopes again.';
+      ctx.getScopesDetailed = vi.fn().mockResolvedValue({ scopes: [], adapterError: refusal });
+
+      const result = await getScopesTool(ctx, { sessionId: 'test-session', frameId: 1 }, 'get_scopes');
+
+      expect(JSON.parse(result.content[0].text)).toEqual({ success: false, error: refusal, frameId: 1 });
+    });
+
+    it('still answers no scopes when the adapter answered none', async () => {
+      ctx.getScopesDetailed = vi.fn().mockResolvedValue({ scopes: [] });
+
+      const result = await getScopesTool(ctx, { sessionId: 'test-session', frameId: 1 }, 'get_scopes');
+
+      expect(JSON.parse(result.content[0].text)).toEqual({ success: true, scopes: [] });
+    });
+  });
+
   describe('handleGetLocalVariables', () => {
     beforeEach(() => {
       ctx.sessionManager.getSession.mockReturnValue({
@@ -782,7 +820,7 @@ describe('inspection tool handlers', () => {
       const terminated = () => { throw new SessionTerminatedError('test-session'); };
       ctx.validateSession = vi.fn().mockImplementation(terminated);
       ctx.getStackTrace = vi.fn().mockImplementation(async () => terminated());
-      ctx.getScopes = vi.fn().mockImplementation(async () => terminated());
+      ctx.getScopesDetailed = vi.fn().mockImplementation(async () => terminated());
       ctx.getVariablesDetailed = vi.fn().mockImplementation(async () => terminated());
       ctx.getLocalVariables = vi.fn().mockImplementation(async () => terminated());
     }
