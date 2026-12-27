@@ -22,7 +22,6 @@ function report(step, result, detail = '') {
 
 let gdbComparison = 'no GDB observations';
 let gdbMoved = false;
-let gdbInitialized = false;
 function reference(combined = false) {
   const phases = combined ? [
     ['abort', 'continue'],
@@ -74,10 +73,10 @@ function reference(combined = false) {
   ).join(', ') + ' breakpoint hit=' + hit + ' watch hit=' + write + ' exit=' + run.status);
 }
 
-function bounded(promise, label) {
+function bounded(promise, label, seconds = 30) {
   let timer;
   const expiry = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(label + ' timed out after 30s')), 30000);
+    timer = setTimeout(() => reject(new Error(label + ' timed out after ' + seconds + 's')), seconds * 1000);
   });
   return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
 }
@@ -125,7 +124,7 @@ function inbox(input, output, dap, transcript = false) {
     }
   });
 
-  async function take(label, matches) {
+  async function take(label, matches, seconds) {
     const read = async () => {
       for (;;) {
         const index = messages.findIndex(matches);
@@ -134,7 +133,7 @@ function inbox(input, output, dap, transcript = false) {
         await new Promise(resolve => { wake = resolve; });
       }
     };
-    return bounded(read(), label).catch(error => {
+    return bounded(read(), label, seconds).catch(error => {
       report(label, 'FAIL', error.message);
       throw error;
     }).finally(() => { wake = undefined; });
@@ -162,14 +161,14 @@ function inbox(input, output, dap, transcript = false) {
   function dropStops() {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].event === 'stopped') messages.splice(i, 1);
   }
-  const hasStop = () => messages.some(m => m.event === 'stopped');
-  return { take, send, request, dropStops, outputs, hasStop };
+  const pendingStop = () => messages.some(m => ['stopped', 'terminated', 'exited'].includes(m.event));
+  return { take, send, request, dropStops, outputs, pendingStop };
 }
 
 async function direct(input, output, remote, mode) {
   const gdb = mode === 'GDB DAP';
   const ordinary = mode === 'DAP main';
-  const { request, send, take, dropStops, outputs, hasStop } = inbox(input, output, true, gdb);
+  const { request, send, take, dropStops, outputs, pendingStop } = inbox(input, output, true, gdb);
   const caps = await request('initialize', {
     adapterID: gdb ? 'gdb' : 'lldb', clientID: 'rr-probe', pathFormat: 'path',
     linesStartAt1: true, columnsStartAt1: true, supportsVariableType: true
@@ -179,16 +178,10 @@ async function direct(input, output, remote, mode) {
     .map(k => k + '=' + (caps[k] ?? 'absent')).join(' ');
   report('capabilities', 'PASS', flags);
   let setup;
-  let configured;
   if (gdb) {
-    gdbInitialized = true;
-    setup = flags;
+    setup = remote.form + ' ' + flags;
     measure(6, false, setup);
-    const method = await request('attach', {}) ? 'attach' :
-      await request('launch', { stopOnEntry: true }) ? 'launch' : 'both rejected';
-    configured = await request('configurationDone');
-    setup += ' ' + method + ' configured=' + Boolean(configured);
-    measure(6, false, setup);
+    await take('initialized', m => m.event === 'initialized');
   } else {
     const launch = send('launch', {
       ...remote, targetCreateCommands: ['target create "' + program + '"'],
@@ -225,11 +218,38 @@ async function direct(input, output, remote, mode) {
   }
 
   let threadId;
-  async function stop(label) {
-    const event = await take(label, m => ['stopped', 'terminated', 'exited'].includes(m.event));
+  let resumeSeq;
+  async function resume(command) {
+    dropStops();
+    if (gdb && command !== 'continue') {
+      const expression = command === 'stepBack' ? 'reverse-step' : 'reverse-continue';
+      return request('evaluate', { context: 'repl', expression }, undefined, expression);
+    }
+    if (!ordinary) return request(command, { threadId });
+    const id = send(command, { threadId });
+    const reply = await take(command, m => m.request_seq === id);
+    report(command, reply.success ? 'ACK' : 'FAIL', reply);
+    if (!Number.isInteger(reply.seq)) throw new Error('missing resume response seq');
+    resumeSeq = reply.seq;
+    return reply.success;
+  }
+  async function nextStop(label) {
+    const event = await take(label, m => ['terminated', 'exited'].includes(m.event) ||
+      (m.event === 'stopped' && (resumeSeq == null || m.seq > resumeSeq)), gdb ? 60 : 30);
     if (event.event !== 'stopped') throw new Error('replay ended ' + json(event));
-    const named = event.body.threadId;
-    const threads = (await request('threads', {}, b => b?.threads?.length, label + ' threads'))?.threads ?? [];
+    return event;
+  }
+  async function stop(label) {
+    const event = await nextStop(label);
+    if (ordinary && label === 'after joins' && event.body.reason !== 'breakpoint') {
+      throw new Error('expected breakpoint after joins, got ' + json(event));
+    }
+    return inspect(label, event.body);
+  }
+  async function inspect(label, body, initialThreads) {
+    const named = body.threadId;
+    const threads = initialThreads ?? (await request('threads', {}, b => b?.threads?.length, label + ' threads'))?.threads ?? [];
+    if (gdb && !threads.length) throw new Error(label + ' no stopped threads');
     threadId = named ?? threads[0]?.id;
     const stacks = new Map();
     for (const id of new Set([threadId, ...threads.map(t => t.id)])) {
@@ -242,12 +262,12 @@ async function direct(input, output, remote, mode) {
     const top = frames[0];
     const file = top?.source?.path ?? top?.source?.name;
     const location = top ? (file ?? top.name) + ':' + top.line : 'no frame';
-    const abort = /SIGABRT|\babort\b|signal 6/i.test(json([event.body, frames.map(f => f.name)]));
+    const abort = /SIGABRT|\babort\b|signal 6/i.test(json([body, frames.map(f => f.name)]));
     const main = frames.find(f => /\bmain\b/.test(f.name) && /race\.c$/.test(f.source?.path ?? f.source?.name));
     const counter = await request('evaluate', { frameId: gdb && main ? main.id : top?.id, context: 'watch', expression: 'counter' },
       b => /^-?\d+$/.test(b?.result?.trim()), label + ' counter');
     const value = counter ? Number(counter.result) : null;
-    const reason = [event.body.reason, event.body.description, event.body.text].filter(Boolean).join(' ');
+    const reason = [body.reason, body.description, body.text].filter(Boolean).join(' ');
     const pc = top?.instructionPointerReference;
     const detail = reason + ' tid=' + (named ?? '?') + ' @' + location +
       (pc ? ' pc=' + pc : '') + ' counter=' + (value ?? '?');
@@ -272,22 +292,41 @@ async function direct(input, output, remote, mode) {
   }
   let current;
   if (gdb) {
-    // An already connected inferior need not produce a new entry event.
-    const initial = await request('threads');
-    threadId = initial?.threads?.[0]?.id ?? 1;
-    if (hasStop()) current = await stop('GDB initial stop');
+    const { form, target } = remote;
+    // The rr-launched debugger can report its initial stop before initialize returns.
+    dropStops();
+    if (form === 'launch' && !await request('launch', {})) throw new Error('launch rejected');
+    if (form === 'attach' && !await request('attach', { target })) throw new Error('attach rejected');
+    if (form === 'extended' && !await request('evaluate', {
+      context: 'repl', expression: 'target extended-remote ' + target
+    })) throw new Error('extended-remote rejected');
+    const initialBreak = await breakpoint(24);
+    if (form === 'launch') dropStops();
+    const configured = await request('configurationDone');
+    setup += ' line24=' + Boolean(initialBreak) + ' configured=' + Boolean(configured);
+    measure(6, false, setup);
+    // No launch means configurationDone may leave the existing stop unchanged.
+    const initial = form === 'connected' && await request('threads', {}, b => b?.threads?.length);
+    if (initial && !pendingStop()) {
+      threadId = initial.threads[0].id;
+    } else {
+      const event = await nextStop('GDB configured stop');
+      current = await inspect('GDB configured stop', event.body, initial?.threads);
+    }
+  } else if (ordinary) {
+    threadId = (await nextStop('entry')).body.threadId;
+    const entryBreak = await breakpoint(24);
+    setup = 'line24 verified=' + Boolean(entryBreak);
+    measure(5, false, setup + ' entry tid=' + threadId);
   } else {
     current = await stop('entry');
-    if (ordinary) {
-      const entryBreak = await breakpoint(24);
-      setup = 'line24 verified=' + Boolean(entryBreak);
-      measure(5, false, setup + ' entry ' + current.detail);
-    }
   }
-  if (!current?.abort) {
-    dropStops();
-    if (!await request('continue', { threadId })) return;
-    current = await stop(ordinary ? 'after joins' : 'failure stop');
+  function afterJoins(s) {
+    return s?.inSource && s.main === s.frames[0] && s.main?.line === 24 && !s.abort;
+  }
+  if (!current?.abort && !(gdb && afterJoins(current))) {
+    if (!await resume('continue')) return;
+    current = await stop(ordinary || gdb ? 'after joins' : 'failure stop');
   }
   const origin = current;
   const attempts = [];
@@ -296,27 +335,29 @@ async function direct(input, output, remote, mode) {
   let bp;
   if (ordinary || gdb) {
     const row = ordinary ? 5 : 6;
-    const atMain = ordinary ? origin.inSource && origin.main === origin.frames[0] && origin.main.line === 24 &&
-      !origin.abort : origin.abort && origin.main?.line === 26;
+    const atMain = afterJoins(origin) || (gdb && origin.abort && origin.main?.line === 26);
     bp = (setup ?? '') + ' start ' + origin.detail + ' depth=' + origin.frames.length +
       ' main=' + (origin.main?.line ?? '?');
     measure(row, false, bp);
-    if (ordinary && !atMain) return;
+    if (!atMain && !(gdb && origin.abort)) return;
+    if (gdb) remote.reached = true;
     const set = await breakpoint(13);
     bp += ' line13=' + Boolean(set);
     if (gdb) {
-      const watch = await dataBreakpoint(origin.main?.id ?? origin.frames[0]?.id);
-      bp += ' write=' + Boolean(watch);
-      ready = Boolean(watch && configured);
+      // Installing a watchpoint does not resume the inferior or generate a new stop.
+      const watch = await request('evaluate', { context: 'repl', expression: 'watch -l counter' },
+        b => !/error:|cannot |not defined/i.test(b?.result ?? ''), 'watch -l counter');
+      bp += ' watch ACK=' + Boolean(watch);
+      ready = Boolean(watch);
     } else {
       ready = true;
     }
     ready &&= Boolean(atMain && origin.threads.length && origin.value != null && set);
     summarize();
     for (let i = 1; i <= (ordinary ? 1 : 3); i++) {
-      if (await reverse('reverseContinue', 'reverseContinue#' + i)) break;
+      if (await reverse('reverseContinue', (gdb ? 'reverse-continue#' : 'reverseContinue#') + i)) break;
     }
-    await reverse('stepBack', 'stepBack');
+    await reverse('stepBack', gdb ? 'reverse-step' : 'stepBack');
     await request('disconnect', { terminateDebuggee: false });
     return;
   }
@@ -384,8 +425,7 @@ async function direct(input, output, remote, mode) {
   }
   summarize();
   async function reverse(command, label) {
-    dropStops();
-    if (!await request(command, { threadId })) {
+    if (!await resume(command)) {
       attempts.push({ text: label + ' rejected' });
       summarize();
       return false;
@@ -397,10 +437,11 @@ async function direct(input, output, remote, mode) {
     const changed = current.named !== previous.named || current.location !== previous.location ||
       (current.pc && previous.pc && current.pc !== previous.pc);
     const lower = current.value != null && previous.value != null && current.value < previous.value;
-    const moved = Boolean((ordinary || origin.abort) && ((current.inSource && changed) || lower));
+    const moved = Boolean((ordinary || gdb || origin.abort) && ((current.inSource && changed) || lower));
     report(label + ' reverse evidence', moved ? 'PASS' : 'FAIL', current.detail);
     attempts[attempts.length - 1] = {
-      text: label + (moved ? ' proved ' : ' unproved ') + current.detail,
+      text: label + (moved ? ' proved ' : ' unproved ') + current.detail +
+        (gdb ? ' depth=' + current.frames.length : ''),
       moved, step: command === 'stepBack',
       complete: current.reason && current.threads.length && current.frames.length && current.value != null
     };
@@ -505,7 +546,7 @@ async function server(child, remote) {
   await call('close_debug_session');
 }
 
-async function run(mode, port, args) {
+async function run(mode, port, session) {
   side = mode;
   const children = [];
   let socket;
@@ -534,13 +575,23 @@ async function run(mode, port, args) {
   }
   try {
     if (mode === 'GDB DAP') {
-      console.log(mode, 'rr', json(args));
-      const child = start('rr', args, ['pipe', 'pipe', 'inherit']);
+      measure(6, false, session.form + ' starting');
       timer = setTimeout(() => {
-        report('deadline', 'FAIL', '180s');
-        killGroup(child);
-      }, 180000);
-      await direct(child.stdout, child.stdin, undefined, mode);
+        report('deadline', 'FAIL', '120s');
+        children.forEach(killGroup);
+      }, 120000);
+      if (port) {
+        session.target = host + ':' + port;
+        const replay = ['replay', '-h', host, '-s', String(port), '-k', trace];
+        console.log(mode, session.form, 'rr', json(replay));
+        start('rr', replay);
+        await listening(port);
+      }
+      const command = port ? 'gdb' : 'rr';
+      const args = port ? ['-nx', '-q', '-i', 'dap', program] : ['replay', trace, '--', '-i', 'dap'];
+      console.log(mode, session.form, command, json(args));
+      const child = start(command, args, ['pipe', 'pipe', 'inherit']);
+      await direct(child.stdout, child.stdin, session, mode);
       return;
     }
     start('rr', ['replay', '-h', host, '-s', String(port), '-k', trace]);
@@ -594,15 +645,14 @@ reference(true);
 await run('DAP', 50505);
 await run('DAP main', 50509);
 await run('MCP', 50507);
-for (const args of [
-  ['replay', trace, '--', '-i', 'dap'],
-  ['replay', trace, '--', '--interpreter=dap'],
-  ['replay', '--debugger-option=--interpreter=dap', trace],
-  ['replay', '--interpreter=dap', trace]
-]) {
-  await run('GDB DAP', undefined, args);
-  if (gdbInitialized) break;
+const starts = [];
+for (const [form, port] of [['connected'], ['launch'], ['attach', 50511], ['extended', 50512]]) {
+  const session = { form };
+  await run('GDB DAP', port, session);
+  starts.push(rows[6].detail);
+  if (session.reached) break;
 }
+rows[6].detail = starts.join(' / ');
 console.log('question | result | measurements');
 for (const row of rows) console.log([row.question, row.result, row.detail].join(' | '));
 
