@@ -1921,6 +1921,17 @@ describe("ChildConnections: an adopted child's proxy stepper (issue #1130)", () 
       expect(ends.pendingCount()).toBe(0);
     });
 
+    it('hoists exited into the first open batch even after another terminated', async () => {
+      tree();
+      const a = await child('childA01');
+      a.emit('terminated', {});
+      a.emit('output', { category: 'stdout', output: 'between ends\n' });
+      a.emit('terminated', {});
+      a.emit('exited', { exitCode: 0 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ends_()).toEqual(['childA01:exited', 'childA01:terminated', 'childA01:output', 'childA01:terminated']);
+    });
+
     it("a live ancestor's events are not held behind its grandchild's stalled end", async () => {
       tree();
       const a = await child('childA01');
