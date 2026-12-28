@@ -1,5 +1,5 @@
 /**
- * An in-process stand-in for CodeLLDB: a DAP server on a TCP port with a
+ * An in-process stand-in for CodeLLDB: a DAP peer connecting back with a
  * scripted handler per command, events the test emits on demand, and reverse
  * requests it can send. Nothing here knows about COBOL.
  */
@@ -25,8 +25,8 @@ export class FakeEngine {
   private readonly pendingReverse = new Map<number, (response: DebugProtocol.Response) => void>();
   private readonly requestWaiters: Array<{ command: string; resolve: (request: DebugProtocol.Request) => void }> = [];
   private readonly connectWaiters: Array<(error?: Error) => void> = [];
-  private listenError?: Error;
-  private server?: net.Server;
+  private connectError?: Error;
+
   private socket?: net.Socket;
   private seq = 0;
   /** Pauses inbound processing (tests that need a request to sit unanswered). */
@@ -46,25 +46,28 @@ export class FakeEngine {
     return this.socket !== undefined && !this.socket.destroyed;
   }
 
-  listen(port: number): Promise<void> {
+  connect(port: number, token: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      const server = net.createServer((socket) => this.accept(socket));
-      server.once('error', reject);
-      server.listen(port, '127.0.0.1', () => resolve());
-      this.server = server;
+      const socket = net.connect(port, '127.0.0.1', () => {
+        socket.off('error', reject);
+        socket.write(`Auth-Token: ${token}\r\n`);
+        this.accept(socket);
+        resolve();
+      });
+      socket.once('error', reject);
     });
   }
 
-  failListen(error: Error): void {
-    this.listenError = error;
+  failConnect(error: Error): void {
+    this.connectError = error;
     for (const waiter of this.connectWaiters.splice(0)) {
       waiter(error);
     }
   }
 
   waitForConnection(timeoutMs = 5000): Promise<void> {
-    if (this.listenError) {
-      return Promise.reject(this.listenError);
+    if (this.connectError) {
+      return Promise.reject(this.connectError);
     }
     if (this.connected) {
       return Promise.resolve();
@@ -83,7 +86,7 @@ export class FakeEngine {
         if (index >= 0) {
           this.connectWaiters.splice(index, 1);
         }
-        reject(new Error(`engine never accepted the shim connection within ${timeoutMs} ms`));
+        reject(new Error(`engine never connected to the shim within ${timeoutMs} ms`));
       }, timeoutMs);
       this.connectWaiters.push(waiter);
     });
@@ -139,8 +142,6 @@ export class FakeEngine {
       socket.end();
       setTimeout(() => socket.destroy(), 50).unref();
     }
-    this.server?.close();
-    this.server = undefined;
   }
 
   private accept(socket: net.Socket): void {

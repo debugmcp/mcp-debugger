@@ -533,11 +533,13 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
     for (let i = 0; i < limit && wanted.size > 0; i++) {
       await expect.poll(() => client.frames.slice(consumed).some(isStopped), { timeout: 15_000 }).toBe(true);
       const stop = client.frames.slice(consumed).find(isStopped) as DebugProtocol.StoppedEvent;
+      // Consume this stop only: a frame that came while stackTrace was
+      // answered is read by the next round, not skipped.
+      consumed = client.frames.indexOf(stop) + 1;
       const stack = await client.request('stackTrace', { threadId: stop.body.threadId }) as DebugProtocol.StackTraceResponse;
       const top = stack.body.stackFrames[0];
       seen.push(`${top.name}@${top.line}`);
       wanted.delete(top.line);
-      consumed = client.frames.length;
       expect(await client.request('continue', { threadId: stop.body.threadId })).toMatchObject({ success: true });
     }
     return seen;
