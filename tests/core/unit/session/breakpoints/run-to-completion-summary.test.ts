@@ -6,6 +6,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { buildRunToCompletionSummary } from '../../../../../src/session/breakpoints/launch-warnings.js';
+import { runFactsOf } from '../../../../../src/session/run-facts.js';
 import { EndingEvidence } from '../../../../../src/session/endings/evidence.js';
 import { OutputRingBuffer } from '../../../../../src/session/output-buffer.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
@@ -32,7 +33,8 @@ type BuilderSession = {
 function build(session: BuilderSession) {
   return buildRunToCompletionSummary(
     session as unknown as Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation'> &
-      Partial<Pick<ManagedSession, 'run' | 'outputBuffer'>>
+      Partial<Pick<ManagedSession, 'run' | 'outputBuffer'>>,
+    runFactsOf({ id: 'test', run: session.run ?? {} }, () => undefined)
   );
 }
 

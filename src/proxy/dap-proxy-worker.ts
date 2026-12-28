@@ -869,12 +869,23 @@ export class DapProxyWorker {
         // entry stop the bridge binds at.
         await this.sendInitialFunctionBreakpoints();
         this.state = ProxyState.CONNECTED;
-        this.sendStatus('adapter_connected');
+        const expectsProgramTarget = this.adapterPolicy.childSessionStrategy === 'launchWithPendingTarget';
+        this.sendStatus('adapter_connected', expectsProgramTarget ? { expectsProgramTarget: true } : {});
         // Queueing policies never reach handleInitializedEvent, which is where
         // every other adapter reports adapter_configured_and_launched — so a
         // js-debug launch had no readiness signal but a stop, a terminal
-        // event, or the 30 s ceiling (issue #704). The child's adoption is the
-        // moment the debuggee is released and answering: report it then.
+        // event, or the 30 s ceiling (issue #704). Record target connection as
+        // soon as a target connects (issue #1464), and report launch readiness
+        // once adoption completes.
+        let targetConnectedReported = false;
+        const reportProgramTargetConnected = () => {
+          if (targetConnectedReported || this.state !== ProxyState.CONNECTED) {
+            return;
+          }
+          targetConnectedReported = true;
+          this.sendStatusSafely('program_target_connected');
+        };
+        this.dapClient.on('target-connected', reportProgramTargetConnected);
         this.dapClient.on('child-adopted', () => {
           if (this.state !== ProxyState.CONNECTED) {
             return;
@@ -2192,6 +2203,7 @@ export class DapProxyWorker {
     );
     if (expiry.expired()) return;
     try {
+      childClient.assertTransportOpen?.();
       // Function breakpoints of an adapter that has no request for them are
       // answered here: sent, they would never be answered (issue #1219).
       const unarmed = this.childConnections?.unarmedFunctionBreakpoints(payload.sessionId, payload.dapCommand, payload.dapArgs);

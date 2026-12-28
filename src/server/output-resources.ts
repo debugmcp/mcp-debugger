@@ -13,7 +13,7 @@ import { Server, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import type { IFileSystem } from '@debugmcp/shared';
 import { WireMcpError } from '../errors/debug-errors.js';
 import type { SessionManager } from '../session/session-manager.js';
-import { runFactsOf } from '../session/run-facts.js';
+import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE, runFactsOf } from '../session/run-facts.js';
 import { readProxyLogTail } from '../session/launch/proxy-failure-diagnostics.js';
 import { outputOnNote } from './handlers/output-tools.js';
 import { ownerKeyOf } from './owner-key.js';
@@ -144,14 +144,20 @@ export function registerResourceHandlers(
     // resource, then its own lines: its logpoints and notices (issue #1212).
     const outputOn = sessionManager.outputOnFor(session.id);
     const ownOutput = session.outputBuffer?.renderText() ?? '';
+    const noTargetPrefix = endedWithoutProgramTarget(
+      session.state,
+      runFactsOf(session, (id) => sessionManager.getSession(id))
+    )
+      ? `${NO_PROGRAM_TARGET_CONNECTED_MESSAGE}\n`
+      : '';
     return {
       contents: [{
         uri,
         mimeType: 'text/plain',
         // Empty until the first launch creates the buffer
         text: outputOn
-          ? `${outputOnNote(outputOn)}\nThe launch session's output: ${outputResourceUri(outputOn)}\n${ownOutput}`
-          : ownOutput
+          ? `${outputOnNote(outputOn)}\nThe launch session's output: ${outputResourceUri(outputOn)}\n${noTargetPrefix}${ownOutput}`
+          : `${noTargetPrefix}${ownOutput}`
       }]
     };
   });

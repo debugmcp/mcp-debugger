@@ -257,7 +257,7 @@ describe('the transition table shadow, through the session manager', () => {
       });
       let added = await delta(shadowOf(sessionManager), () => sessionManager.stepOver(id));
       expect(session.state).toBe(SessionState.PAUSED);
-      expect(added['legal|executeStep.refused|resume-refused|running|paused']).toBe(1);
+      expect(added['legal|revertToPaused|resume-refused|running|paused']).toBe(1);
 
       // The same refusal with the stop record gone: today's code assigns PAUSED
       // directly (the gate's invariant would refuse it); the shadow notes it.
@@ -419,8 +419,8 @@ describe('the transition table shadow, through the session manager', () => {
         if (s.state === SessionState.PAUSED) s.lastStop = { reason: 'exception', threadId: 2, timestamp: 2 };
       });
       const added = await delta(shadowOf(sessionManager), () =>
-        gate(SessionState.PAUSED, { site: 'executeStep.refused', event: 'resume-refused', facts: { since: token } }));
-      expect(added).toEqual({ 'legal|executeStep.refused|resume-refused|running|paused': 1 });
+        gate(SessionState.PAUSED, { site: 'revertToPaused', event: 'resume-refused', facts: { since: token } }));
+      expect(added).toEqual({ 'legal|revertToPaused|resume-refused|running|paused': 1 });
     });
   });
 

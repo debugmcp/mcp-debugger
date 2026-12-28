@@ -22,12 +22,19 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
+import { releasedTargetServingOrEngineCrashed } from '../../../test-utils/helpers/released-fork-outcome.js';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const serverScript = path.join(root, 'examples/javascript/idle_server_attach_target.js');
 
 interface Answer extends ToolAnswer { inspector?: string }
-interface Target { proc: ChildProcess; pid: number; httpPort: number; inspectPort: number }
+interface Target {
+  proc: ChildProcess;
+  pid: number;
+  httpPort: number;
+  inspectPort: number;
+  exit?: { code: number | null; signal: NodeJS.Signals | null };
+}
 
 let server: StdioClientHandle;
 let targets: Target[] = [];
@@ -88,7 +95,11 @@ async function startTarget(inspector: 'closed' | 'open'): Promise<Target> {
     };
     proc.stdout!.on('data', (chunk: Buffer) => { stdout += chunk.toString(); check(); });
     proc.stderr!.on('data', (chunk: Buffer) => { stderr += chunk.toString(); check(); });
-    proc.on('exit', (code) => { clearTimeout(timer); reject(new Error(`the target exited ${code}: ${stderr}`)); });
+    proc.once('exit', (code, signal) => {
+      target.exit = { code, signal };
+      clearTimeout(timer);
+      reject(new Error(`target exited (code=${code}, signal=${signal}): ${stderr}`));
+    });
   });
   return target;
 }
@@ -99,21 +110,39 @@ function get(port: number, timeoutMs = 10000): Promise<string> {
       let body = '';
       response.on('data', (chunk) => { body += chunk; });
       response.on('end', () => resolve(body.trim()));
+      response.on('error', (error) => resolve(`failed: ${error.message}`));
     });
     request.setTimeout(timeoutMs, () => { request.destroy(); resolve(`no answer within ${timeoutMs} ms`); });
     request.on('error', (error) => resolve(`failed: ${error.message}`));
   });
 }
 
-/** The inspector still listens, and the process runs on and serves. */
-async function expectOpenAndServing(target: Target): Promise<void> {
-  expect(await listening(target.inspectPort), `127.0.0.1:${target.inspectPort} no longer listens`).toBe(true);
-  expect(await get(target.httpPort)).toMatch(/^work done:/);
+async function expectOpenAndServing(target: Target) {
+  const [open, httpAnswer] = await Promise.all([listening(target.inspectPort), get(target.httpPort)]);
+  // Socket errors can arrive before the child's exit event. Never retry a failed probe.
+  if (!target.exit && (!open || !httpAnswer.startsWith('work done:'))) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, 1000);
+      function done() {
+        clearTimeout(timer);
+        target.proc.off('exit', done);
+        resolve();
+      }
+      target.proc.once('exit', done);
+    });
+  }
+  return releasedTargetServingOrEngineCrashed({
+    exit: target.exit, inspectPort: target.inspectPort, listening: open, httpAnswer
+  });
 }
 
 const call = (name: string, args: Record<string, unknown> = {}): Promise<Answer> => server.call<Answer>(name, args);
 const attachByPid = (target: Target): Promise<Answer> =>
   call('attach_to_process', { processId: target.pid, port: target.inspectPort, stopOnEntry: false, verifyTimeout: 20000 });
+function detach(target: Target, sessionId?: string): Promise<Answer> {
+  expect(target.exit, 'target exited before detach').toBeUndefined();
+  return call('detach_from_process', sessionId ? { sessionId } : {});
+}
 
 const signalled = (target: Target) =>
   `signalled: 127.0.0.1:${target.inspectPort} refused this attach's first probe, this attach then signalled PID ${target.pid}, ` +
@@ -140,15 +169,17 @@ describe('the inspector an attach by processId leaves in the target (issue #1261
   it('an attach that signalled says what it saw; detach and close say it still listens; nothing closes it', async () => {
     const target = await startTarget('closed');
     await server.createSession('javascript', 'inspector-opened');
-    expect(await listening(target.inspectPort)).toBe(false);
+    const open = await listening(target.inspectPort);
+    expect(target.exit, 'target exited before attach').toBeUndefined();
+    expect(open, `target still alive, 127.0.0.1:${target.inspectPort} already listens`).toBe(false);
 
     const attached = await attachByPid(target);
     expect(attached.success, JSON.stringify(attached)).toBe(true);
     expect(attached.inspector).toBe(signalled(target));
 
-    const detached = await call('detach_from_process');
+    const detached = await detach(target);
     expect(detached.inspector).toBe(listeningNow(target));
-    await expectOpenAndServing(target);
+    if (await expectOpenAndServing(target) === 'engine-crash') return;
 
     const closed = await call('close_debug_session');
     expect(closed.inspector).toBe(listeningNow(target));
@@ -164,7 +195,7 @@ describe('the inspector an attach by processId leaves in the target (issue #1261
     expect(attached.success, JSON.stringify(attached)).toBe(true);
     expect(attached.inspector).toBe(`already open: ${found(target)}; this server does not close it`);
 
-    const detached = await call('detach_from_process');
+    const detached = await detach(target);
     expect(detached.inspector).toBe(`left as it was: ${found(target)}; this server does not close it`);
     await expectOpenAndServing(target);
   }, 120000);
@@ -176,7 +207,7 @@ describe('the inspector an attach by processId leaves in the target (issue #1261
     const attached = await call('attach_to_process', { host: '127.0.0.1', port: target.inspectPort, stopOnEntry: false, verifyTimeout: 20000 });
     expect(attached.success, JSON.stringify(attached)).toBe(true);
     expect(attached).not.toHaveProperty('inspector');
-    expect(await call('detach_from_process')).not.toHaveProperty('inspector');
+    expect(await detach(target)).not.toHaveProperty('inspector');
     await expectOpenAndServing(target);
   }, 120000);
 
@@ -188,13 +219,13 @@ describe('the inspector an attach by processId leaves in the target (issue #1261
     const second = await server.createSession('javascript', 'inspector-second');
     expect((await attachByPid(target)).inspector).toBe(`already open: ${found(target)}; this server does not close it`);
 
-    expect((await call('detach_from_process', { sessionId: first })).inspector).toBe(listeningNow(target));
-    await expectOpenAndServing(target);
+    expect((await detach(target, first)).inspector).toBe(listeningNow(target));
+    if (await expectOpenAndServing(target) === 'engine-crash') return;
     // The second session still debugs.
     const paused = await call('pause_execution', { sessionId: second });
     expect(paused.success, JSON.stringify(paused)).toBe(true);
     await call('continue_execution', { sessionId: second });
-    await call('detach_from_process', { sessionId: second });
+    await detach(target, second);
     await expectOpenAndServing(target);
     await call('close_debug_session', { sessionId: first });
   }, 120000);

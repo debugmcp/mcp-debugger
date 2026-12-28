@@ -417,7 +417,7 @@ export const EVENT_OF_SITE = {
   // execution-controller.ts
   'step.failed': ['resume-failed', 'answer-failed'],
   'executeStep.sent': ['resume'],
-  'executeStep.refused': ['resume-refused'],
+  'revertToPaused': ['resume-refused'],
   'executeStep.refused-unrecorded': ['resume-refused'], // (note) the direct assignment
   'executeStep.classified': ['resume-failed', 'resume-unanswered', 'stop-shown'],
   'continue.sent': ['resume', 'resume-unseen'],

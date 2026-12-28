@@ -151,6 +151,39 @@ describe('ProxyManager Message Handling', () => {
       });
     });
 
+    it('emits expects-program-target before initialized only when adapter_connected sets expectsProgramTarget (issue #1464)', () => {
+      const order: string[] = [];
+      proxyManager.on('expects-program-target', () => order.push('expects-program-target'));
+      proxyManager.on('initialized', () => order.push('initialized'));
+
+      // Plain adapter_connected (no flag) does not emit expects-program-target
+      proxyManager.simulateMessage({ type: 'status', sessionId: 'test-session', status: 'adapter_connected' });
+      expect(order).toEqual(['initialized']);
+
+      // Reset initialized latch to verify ordering when flag is true
+      (proxyManager as any).isInitialized = false;
+      order.length = 0;
+      proxyManager.simulateMessage({
+        type: 'status',
+        sessionId: 'test-session',
+        status: 'adapter_connected',
+        expectsProgramTarget: true
+      });
+      expect(order).toEqual(['expects-program-target', 'initialized']);
+
+      // program_target_connected relays as program-target-connected once
+      let targetConnectedCount = 0;
+      proxyManager.on('program-target-connected', () => {
+        targetConnectedCount += 1;
+      });
+      proxyManager.simulateMessage({
+        type: 'status',
+        sessionId: 'test-session',
+        status: 'program_target_connected'
+      });
+      expect(targetConnectedCount).toBe(1);
+    });
+
     it('emits breakpoints-synced exactly once per status message (issue #439)', () => {
       // Same single-emission rule as adapter_capabilities: the imperative
       // handler is the only emitter of status-derived events.

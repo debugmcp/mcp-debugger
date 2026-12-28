@@ -54,7 +54,7 @@ export interface TreeEndSlot {
   ancestors: readonly string[];
   /** `end`: an orderly terminal batch, which waits for its descendants' earlier work. `follow`: its own lane only. */
   work: TreeEndWork;
-  /** Asked for right after publication (an eager wait, e.g. a fork's CDP settle); awaited before the release. */
+  /** Starts eagerly after publication, may enqueue on this lane and is awaited before release. */
   ready?: () => Promise<void> | void;
   /**
    * The sends. Runs once, after everything ahead of the slot and its
@@ -102,8 +102,7 @@ export class TreeEndScheduler {
     // gives a lane with work still pending a fresh one for what comes later.
     const exemption = lane.exemption;
 
-    // Publication: from here on, anything enqueued (even from inside the
-    // readiness or the release) sees this slot.
+    // Publish first so same-lane work enqueued from readiness or release waits for this slot.
     let complete!: () => void;
     const done = new Promise<void>((resolve) => { complete = resolve; });
     const entry: Entry = { key: slot.key, ancestors: slot.ancestors, done };
@@ -163,7 +162,8 @@ export class TreeEndScheduler {
     let chain: Promise<unknown> = gate;
     for (const step of steps) chain = chain.then(step);
     const tail: Promise<void> = chain.then(() => undefined, report);
-    lane.tail = tail;
+    // Readiness may already have published a newer tail on this lane.
+    if (lane.tail === done) lane.tail = tail;
     tail.then(retire, retire);
     return tail;
   }
@@ -195,7 +195,8 @@ export class TreeEndScheduler {
    */
   forget(key: string): void {
     const lane = this.lanes.get(key);
-    if (!lane) return;
+    // Pending slots still need this promise if exempt is called later.
+    if (!lane?.exempted) return;
     if (lane.pending === 0) {
       this.lanes.delete(key);
       return;
