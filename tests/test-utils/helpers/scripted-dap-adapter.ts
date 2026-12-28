@@ -28,6 +28,9 @@ export class ScriptedDapAdapter {
   private stop = 0;
   reuseReference = false;
   fixedOrigin?: string;
+  refuseDisconnectBeforeConfigurationDone = false;
+  private configured = false;
+  onConnection?: (peer: ScriptedDapAdapter) => void;
 
   frame(thread = 1) {
     return stack(this.name, this.stop, thread);
@@ -51,8 +54,17 @@ export class ScriptedDapAdapter {
   private server = createServer(socket => {
     const peer = !this.socket || !this.child ? this : !this.child.socket ? this.child : new ScriptedDapAdapter();
     this.connections.push(peer);
+    this.onConnection?.(peer);
     peer.accept(socket);
   });
+
+  drop() {
+    this.socket?.destroy();
+  }
+
+  stopListening() {
+    if (this.server.listening) this.server.close();
+  }
 
   get eof() { return once(this.socket, 'end').catch(() => this.order.push('reset')); }
   readonly order: string[] = [];
@@ -81,6 +93,7 @@ export class ScriptedDapAdapter {
   async close() {
     for (const peer of this.connections) peer.socket.destroy();
     this.socket?.destroy();
+    if (!this.server.listening) return;
     await new Promise<void>(resolve => this.server.close(() => resolve()));
   }
 
@@ -107,7 +120,13 @@ export class ScriptedDapAdapter {
       case 'attach':
         return this.send(response(r), event('initialized', {}));
       case 'configurationDone':
+        this.configured = true;
         return this.send(response(r), ...(this.initial ? [stopped(this.initial)] : []));
+      case 'disconnect':
+        if (this.refuseDisconnectBeforeConfigurationDone && !this.configured) {
+          return this.send(response(r, {}, 'Unknown request: disconnect'));
+        }
+        return this.send(response(r));
       case 'threads': return this.send(response(r, threads));
       case 'stackTrace': return this.send(response(r, this.frame(r.arguments.threadId)));
       case 'scopes': {
