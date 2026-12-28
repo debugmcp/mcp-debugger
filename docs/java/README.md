@@ -139,6 +139,8 @@ Use `start_debugging` for launch mode or `attach_to_process` for attach mode (se
 
 ### 4. Control Execution
 
+Call `pause_execution` without a `threadId` to suspend the whole JVM. The bridge picks a thread with stack frames to show where execution stopped. Pass a specific `threadId` to suspend only that thread.
+
 When paused at a breakpoint:
 
 ```text
