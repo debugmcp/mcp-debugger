@@ -156,23 +156,34 @@ export function collectProxyFailureDiagnostics(
 export async function readProxyLogTail(
   fileSystem: Pick<IFileSystem, 'readTail'>,
   proxyLogPath: string | undefined,
-  tailLineCount: number = PROXY_LOG_TAIL_LINES
+  tailLineCount: number = PROXY_LOG_TAIL_LINES,
+  maxBytes?: number
 ): Promise<string | undefined> {
   if (!proxyLogPath) {
     return undefined;
   }
+  let tail: string;
+  const readLimit = maxBytes ?? PROXY_LOG_TAIL_MAX_BYTES;
   try {
-    const logContent = await fileSystem.readTail(proxyLogPath, PROXY_LOG_TAIL_MAX_BYTES);
-    return sanitizeStderrTail(logContent, {
+    const logContent = await fileSystem.readTail(proxyLogPath, readLimit);
+    tail = sanitizeStderrTail(logContent, {
       maxLines: tailLineCount,
-      maxChars: PROXY_LOG_TAIL_MAX_BYTES
+      maxChars: readLimit
     });
   } catch (logReadError) {
     if ((logReadError as NodeJS.ErrnoException)?.code === 'ENOENT') {
       return undefined;
     }
-    return `<<Failed to read proxy log: ${getErrorMessage(logReadError)}>>`;
+    tail = `<<Failed to read proxy log: ${getErrorMessage(logReadError)}>>`;
+    if (maxBytes !== undefined) tail = tail.split(/\r?\n/).slice(-tailLineCount).join('\n');
   }
+  // Inline answers also cap the sanitized text, including the sanitizer's
+  // line-count notice. Skip any partial UTF-8 character at the cut.
+  if (maxBytes === undefined || Buffer.byteLength(tail) <= maxBytes) return tail;
+  const bytes = Buffer.from(tail);
+  let start = bytes.length - maxBytes;
+  while ((bytes[start] & 0xc0) === 0x80) start++;
+  return bytes.toString('utf8', start);
 }
 
 /**
