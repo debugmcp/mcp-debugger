@@ -282,6 +282,7 @@ describe('Server Output Resources Tests', () => {
         mimeType: 'text/plain'
       });
       const text = textOf(result.contents[0]);
+      expect(text.split('\n')).toHaveLength(80);
       expect(text).toContain('line 100');
       expect(text).toContain('[REDACTED');
       expect(text).not.toContain('super-secret-value');
