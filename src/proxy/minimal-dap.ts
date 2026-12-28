@@ -125,6 +125,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
   get programEnding() { return this.activeChild?.ending ?? this.ending; }
   disconnectEnding?: EndingLatch;
   private activeChild: MinimalDapClient | null = null;
+  private targetConnectedEmitted = false;
 
   // The adapter does not echo our start intent in reverse requests (#124).
   // Keep it typed and separate from both sets of adapter arguments (#730).
@@ -386,6 +387,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
             }
             // Policy handled the request
             if (result.createChildSession && this.childSessionManager && result.childConfig) {
+              // The adapter's reverse startDebugging request is the moment a program
+              // target connected to it (issue #1464); emit once before adoption runs.
+              this.emitTargetConnected(result.childConfig.pendingId);
               // Create child session through the manager
               logger.info(`[MinimalDapClient] Creating child session via ChildSessionManager`);
               try {
@@ -444,6 +448,12 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
    * debugpy child runs; a rejected js-debug child parks too, so it is only
    * acked and said so.
    */
+  private emitTargetConnected(pendingId: string): void {
+    if (this.targetConnectedEmitted) return;
+    this.targetConnectedEmitted = true;
+    this.emit('target-connected', pendingId);
+  }
+
   private relayChildReport(request: DebugProtocol.Request, report: ChildReport, origin: IDapClient): void {
     if (this.listenerCount('child-report') > 0) {
       this.emit('child-report', { request, report, client: origin });

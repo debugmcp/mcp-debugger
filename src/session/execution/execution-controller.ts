@@ -1454,9 +1454,10 @@ export class ExecutionController {
       // ends inside its hold (issues #701, #1033); it already joins the
       // adapter's reading of the end (issue #877). A program resumed past a
       // stop keeps the plain message: its breakpoints were not all missed.
-      const ending = endingFor(target.ending, { tool: 'wait', borrowed: target.run.attachMode }, target.exitCode);
-      const ranPast = target.lastStop || target.run.attachMode || target.ending?.first && target.ending.first.kind !== 'terminated' && !target.ending.firstExit
-        ? undefined : buildRunToCompletionSummary(target);
+      const targetRun = this.runOf(target);
+      const ending = endingFor(target.ending, { tool: 'wait', borrowed: targetRun.attached }, target.exitCode);
+      const ranPast = target.lastStop || targetRun.attached || target.ending?.first && target.ending.first.kind !== 'terminated' && !target.ending.firstExit
+        ? undefined : buildRunToCompletionSummary(target, targetRun);
       const outputTail = ranPast ? ranPast.data.outputTail : exitOutputTail(target);
       return {
         success: true,

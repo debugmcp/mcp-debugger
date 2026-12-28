@@ -6,6 +6,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { buildUnboundBreakpointExitWarning } from '../../../../src/session/breakpoints/launch-warnings.js';
+import { runFactsOf } from '../../../../src/session/run-facts.js';
 
 type BuilderSession = {
   breakpoints: Map<string, { id?: string; file: string; line: number; verified: boolean; message?: string }>;
@@ -20,7 +21,8 @@ type BuilderSession = {
 function build(session: BuilderSession): string | undefined {
   // The builder is a free function over the breakpoint store and tree/run fields.
   return buildUnboundBreakpointExitWarning(
-    session as unknown as Parameters<typeof buildUnboundBreakpointExitWarning>[0]
+    session as unknown as Parameters<typeof buildUnboundBreakpointExitWarning>[0],
+    runFactsOf({ id: 'test', run: session.run ?? {} }, () => undefined)
   );
 }
 
