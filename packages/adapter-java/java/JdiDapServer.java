@@ -142,6 +142,78 @@ public class JdiDapServer {
     private int passedWithoutHold = 0;    // thread-policy hits let run during a stop of every thread
     private final Map<Long, ThreadReference> pausedThreads = new LinkedHashMap<>();
 
+    // --- Method calls (issue #1546) ---
+    // Invariant: no method of the target is invoked on the JDI event thread
+    // or on the DAP request thread. `callWorker` makes every call, one at a
+    // time. Whoever asks (a condition, on the event thread; an evaluate, on
+    // the request thread) waits for it at most until a deadline measured from
+    // when the event or the request was received (`CONDITION_BOUND_MS`,
+    // `EVALUATE_BOUND_MS`), and never under holdLock. A condition or an
+    // expression that only reads (fields, locals, arithmetic) is evaluated
+    // where it is asked, with no call (ExprEvaluator.allowCalls false).
+    // A call starts only on a thread suspended exactly once: the call resumes
+    // its thread once, so a second suspension would hold it for good. JDWP
+    // refuses a thread that is not suspended by an event of its own. Either
+    // refusal, or a call already out (`outstanding`), declines the call, and
+    // the answer says why. A call that outlives its bound keeps the worker
+    // until it returns: the JVM cannot cancel it. JDWP gives the thread its
+    // suspension back when the call returns and ignores a resume made during
+    // the call (measured), so if the stop the call borrowed its thread from
+    // was continued meanwhile (`Call.released`), the worker gives the thread
+    // one resume when the call returns. Bounded: one worker, one call record.
+    private static final long CONDITION_BOUND_MS = Long.getLong("jdibridge.conditionBoundMs", 3_000L);
+    private static final long EVALUATE_BOUND_MS = Long.getLong("jdibridge.evaluateBoundMs", 10_000L);
+    private final ExecutorService callWorker = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "jdi-call-worker");
+        t.setDaemon(true);
+        return t;
+    });
+    private Call outstanding;   // the call out now, or null (holdLock)
+    private int callsMade = 0;  // calls the worker has started (a --debug probe reads it)
+    // What holds the suspension a call borrows its thread from, besides a
+    // ThreadStop record: a stop of every thread, or the set whose condition
+    // the call evaluates.
+    private static final Object OWNER_ALL = new Object();
+    private static final Object OWNER_CONDITION = new Object();
+
+    private static final class Call {
+        final ThreadReference thread;
+        final long threadId;
+        final String what;
+        final long startedNanos = System.nanoTime();
+        Object owner;      // what holds the suspension the call borrowed (holdLock)
+        boolean timedOut;  // its asker stopped waiting (holdLock)
+        boolean returned;  // the call is over (holdLock)
+        boolean released;  // its owner released the suspension while the call was out (holdLock)
+
+        Call(ThreadReference thread, String what, Object owner) {
+            this.thread = thread;
+            this.threadId = thread.uniqueID();
+            this.what = what;
+            this.owner = owner;
+        }
+
+        long elapsedMs() {
+            return (System.nanoTime() - startedNanos) / 1_000_000L;
+        }
+    }
+
+    /** A call the bridge does not make, with why. */
+    static final class CallRefused extends RuntimeException {
+        CallRefused(String why) { super(why); }
+    }
+
+    /** A call that did not return within its bound. */
+    static final class CallTimedOut extends RuntimeException {
+        final Call call;
+        CallTimedOut(Call call, String state) { super(state); this.call = call; }
+    }
+
+    /** An evaluation that needs a method call, raised where calls are not made. */
+    static final class CallNeeded extends RuntimeException {
+        CallNeeded() { super("a method call is needed", null, false, false); }
+    }
+
     // --- Breakpoint IDs ---
     private final AtomicInteger nextBreakpointId = new AtomicInteger(1);
 
@@ -1488,6 +1560,8 @@ public class JdiDapServer {
             body.put("held", heldStop != null ? heldStop.threadId : 0);
             body.put("kept", pendingStop != null ? pendingStop.threadId : 0);
             body.put("paused", new ArrayList<>(pausedThreads.keySet()));
+            body.put("calls", callsMade);
+            body.put("call", outstanding != null ? outstanding.threadId : 0);
         }
         body.put("threads", threads);
         sendResponse(reqSeq, "jdiSuspensionState", true, body);
@@ -2131,7 +2205,10 @@ public class JdiDapServer {
                     if (stillSet == null) keptLetRun = "the VM disconnected";
                     else if (!stillSet) keptLetRun = "its breakpoint was removed before it could be reported";
                 }
-                if (keptLetRun != null) owed.threads.add(kept.thread);
+                if (keptLetRun != null) {
+                    owed.threads.add(kept.thread);
+                    releaseCallOwner(kept);
+                }
             }
             boolean nothingOwed = owed.threads.isEmpty() && owed.all == 0 && kept == null;
             releaseOwed(owed.threads, owed.all);
@@ -2160,8 +2237,103 @@ public class JdiDapServer {
         int passedWithoutHold;
     }
 
+    /** The suspension a call borrowed its thread from is released (holdLock held). */
+    private void releaseCallOwner(Object owner) {
+        if (outstanding != null && outstanding.owner == owner) outstanding.released = true;
+    }
+
+    /** What holds a reported stop's thread, for a call on it (holdLock held). */
+    private Object stopOwner(ThreadReference thread) {
+        if (heldStop != null && heldStop.thread.equals(thread)) return heldStop;
+        if (pendingStop != null && pendingStop.thread.equals(thread)) return pendingStop;
+        if (owedAll > 0) return OWNER_ALL;
+        return null;
+    }
+
+    /**
+     * Make the calls `task` makes on the worker, for at most until
+     * `deadlineNanos`. Called on the event thread or the request thread,
+     * never under holdLock. Throws CallRefused when the call is not made,
+     * CallTimedOut when it did not return in time.
+     */
+    private Value callOnWorker(ThreadReference thread, String what, Object owner, long deadlineNanos,
+                               Callable<Value> task) {
+        final Call call;
+        synchronized (holdLock) {
+            if (outstanding != null) {
+                throw new CallRefused("an earlier method call (" + outstanding.what + " on thread "
+                    + outstanding.threadId + ") has not returned after " + outstanding.elapsedMs()
+                    + " ms, and the debugger makes one call at a time");
+            }
+            int count = suspendCount(thread);
+            if (count != 1) {
+                throw new CallRefused("thread " + thread.uniqueID() + (count == 0 ? " is not suspended"
+                    : " is suspended " + count + " times (a pause or another stop holds it as well),"
+                        + " so a method call on it would not run until those are released"));
+            }
+            call = new Call(thread, what, owner != null ? owner : stopOwner(thread));
+            outstanding = call;
+            callsMade++;
+        }
+        Future<Value> result = callWorker.submit(() -> {
+            invoking.add(call.threadId);
+            try {
+                return task.call();
+            } finally {
+                invoking.remove(call.threadId);
+                callReturned(call);
+            }
+        });
+        try {
+            long wait = Math.max(0L, deadlineNanos - System.nanoTime());
+            try {
+                return result.get(wait, TimeUnit.NANOSECONDS);
+            } catch (TimeoutException e) {
+                synchronized (holdLock) {
+                    if (!call.returned) call.timedOut = true;
+                }
+                if (!call.timedOut) return result.get();
+                int count = suspendCount(thread);
+                throw new CallTimedOut(call, "thread " + call.threadId + (count == 0
+                    ? " is still running the call"
+                    : " was suspended during the call (by a stop or a pause), so it cannot finish until that is released"));
+            }
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            throw new RuntimeException(cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new CallRefused("the bridge was interrupted while waiting for the call");
+        }
+    }
+
+    /** The worker's call is over: a late one gives its thread back or lets it run on. */
+    private void callReturned(Call call) {
+        synchronized (holdLock) {
+            call.returned = true;
+            if (outstanding == call) outstanding = null;
+            if (!call.timedOut) return;
+            String text = "The method call for " + call.what + " on thread " + call.threadId + " returned after "
+                + call.elapsedMs() + " ms; ";
+            if (call.released) {
+                try {
+                    resumeOneThread(call.thread);
+                } catch (VMDisconnectedException | ObjectCollectedException | IllegalThreadStateException e) {
+                    log("Release of thread " + call.threadId + " after its call failed: " + e);
+                }
+                text += "its stop had been continued, so it runs on.";
+            } else {
+                text += "its result was discarded, and the thread is back at its stop.";
+            }
+            sendOutputEvent("console", text + "\n");
+        }
+    }
+
     /** Clear the records a continue or step ends (holdLock held); the kept stop is the caller's. */
     private OwedRelease takeOwed() {
+        if (heldStop != null) releaseCallOwner(heldStop);
+        if (owedAll > 0) releaseCallOwner(OWNER_ALL);
         OwedRelease owed = new OwedRelease();
         owed.threads.addAll(pausedThreads.values());
         if (heldStop != null) owed.threads.add(heldStop.thread);
@@ -2372,7 +2544,10 @@ public class JdiDapServer {
             ThreadStop held = heldStop;
             ThreadStop kept = pendingStop;
             OwedRelease owed = takeOwed();
-            if (kept != null) owed.threads.add(kept.thread);
+            if (kept != null) {
+                owed.threads.add(kept.thread);
+                releaseCallOwner(kept);
+            }
             boolean nothingOwed = owed.threads.isEmpty() && owed.all == 0;
             releaseOwed(owed.threads, owed.all);
             if (nothingOwed) recoverUnrecordedSuspension();
@@ -2399,6 +2574,7 @@ public class JdiDapServer {
     }
 
     private void handleEvaluate(int reqSeq, Map<String, Object> args) {
+        long received = System.nanoTime();
         String expression = str(args, "expression");
         Integer frameIdObj = intValOrNull(args, "frameId");
 
@@ -2423,19 +2599,32 @@ public class JdiDapServer {
             // in the expression resumes the thread for the call, and JDI
             // invalidates the frames it handed out before (issue #1547).
             final String what = "frameId " + frameIdObj;
-            ExprEvaluator evaluator = new ExprEvaluator(expression, vm, frame.thread, () -> {
+            java.util.function.Supplier<StackFrame> frameSource = () -> {
                 try {
                     return readFrame(frame, what);
                 } catch (StaleReferenceException | IncompatibleThreadStateException e) {
                     throw new IllegalStateException(e.getMessage(), e);
                 }
-            });
+            };
             Value result;
-            invoking.add(frame.threadId);
             try {
-                result = evaluator.evaluate();
-            } finally {
-                invoking.remove(frame.threadId);
+                // A read needs no call: evaluated here.
+                result = new ExprEvaluator(expression, vm, frame.thread, frameSource, false).evaluate();
+            } catch (CallNeeded needed) {
+                try {
+                    result = callOnWorker(frame.thread, expression, null, received + EVALUATE_BOUND_MS * 1_000_000L,
+                        () -> new ExprEvaluator(expression, vm, frame.thread, frameSource, true).evaluate());
+                } catch (CallRefused refused) {
+                    sendErrorResponse(reqSeq, "evaluate", "Not evaluated: " + refused.getMessage()
+                        + ". The stop is unchanged; an expression that only reads (no method call) still evaluates.");
+                    return;
+                } catch (CallTimedOut late) {
+                    sendErrorResponse(reqSeq, "evaluate", "Not evaluated: the method call did not return within "
+                        + EVALUATE_BOUND_MS + " ms; " + late.getMessage() + ". The JVM cannot cancel the call: when it"
+                        + " returns, its result is discarded and the thread goes back to its stop, or runs on if that"
+                        + " stop was continued meanwhile. Until then no other method call can be made.");
+                    return;
+                }
             }
 
             String typeName = result != null ? result.type().name() : "null";
@@ -2722,6 +2911,8 @@ public class JdiDapServer {
                 EventQueue queue = vm.eventQueue();
                 while (running && vm != null) {
                     EventSet eventSet = queue.remove(); // blocks
+                    long received = System.nanoTime(); // a condition's call is bounded from here
+                    Call conditionCall = null; // a condition's call that outlived its bound
                     boolean resume = true;
 
                     boolean stopped = false; // true once a stopping event (breakpoint/step/exception) is seen
@@ -2745,12 +2936,19 @@ public class JdiDapServer {
 
                             // Check conditional breakpoint
                             String condition = bpr != null ? (String) bpr.getProperty("condition") : null;
+                            String notEvaluated = null;
                             if (condition != null && !condition.isEmpty()) {
-                                // Evaluate condition
-                                boolean condResult = evaluateCondition(bpe.thread(), condition);
-                                if (!condResult) {
+                                ConditionOutcome outcome = evaluateCondition(bpe.thread(), condition,
+                                    received + CONDITION_BOUND_MS * 1_000_000L);
+                                if (!outcome.truth) {
                                     // Condition false, resume
                                     continue;
+                                }
+                                if (outcome.notEvaluated != null) {
+                                    // Not evaluated: the program stops rather than pass it.
+                                    notEvaluated = "Condition " + condition + " was not evaluated: " + outcome.notEvaluated
+                                        + ". Stopped here instead of passing the breakpoint.";
+                                    if (outcome.call != null) conditionCall = outcome.call;
                                 }
                             }
 
@@ -2765,6 +2963,7 @@ public class JdiDapServer {
                                 stoppedBody.put("threadId", bpe.thread().uniqueID());
                                 stoppedAt = bpe;
                             }
+                            if (notEvaluated != null) stoppedBody.put("description", notEvaluated);
                             resume = false;
                             stopped = true;
 
@@ -2849,13 +3048,14 @@ public class JdiDapServer {
                     if (stoppedBody != null && threadSet && stoppedAt != null) {
                         stoppedBody.put("allThreadsStopped", false);
                         // Reported, kept for later, or let run (#1549).
-                        if (!holdThreadStop(stoppedAt, stoppedBody)) resume = true;
+                        if (!holdThreadStop(stoppedAt, stoppedBody, conditionCall)) resume = true;
                     } else if (stoppedBody != null) {
                         boolean allStopped = eventSet.suspendPolicy() == EventRequest.SUSPEND_ALL;
                         stoppedBody.put("allThreadsStopped", allStopped);
                         synchronized (holdLock) {
                             // Reported and kept suspended: owed until a continue or step.
                             if (allStopped) owedAll++;
+                            conditionCallNowOwnedBy(conditionCall, allStopped ? OWNER_ALL : null);
                             sendEvent("stopped", stoppedBody);
                         }
                     }
@@ -2987,7 +3187,7 @@ public class JdiDapServer {
      * reported and held. During a hold, one hit is kept to report after the
      * held stop is continued; a further one is counted and let run (false).
      */
-    private boolean holdThreadStop(BreakpointEvent event, Map<String, Object> body) {
+    private boolean holdThreadStop(BreakpointEvent event, Map<String, Object> body, Call call) {
         synchronized (holdLock) {
             ThreadStop stop = new ThreadStop(event, body);
             ThreadStop held = heldStop;
@@ -2997,6 +3197,7 @@ public class JdiDapServer {
                 // condition was evaluated, not a hit of another breakpoint.
                 held.arrivals++;
                 announceArrivals(held);
+                conditionCallNowOwnedBy(call, null);
                 return false;
             }
             if (owedAll == 0 && (held == null || held.thread.equals(stop.thread))) {
@@ -3004,20 +3205,24 @@ public class JdiDapServer {
                 // method call of an evaluation reached a breakpoint): reported.
                 if (held != null) sayHoldEnded(held);
                 heldStop = stop;
+                conditionCallNowOwnedBy(call, stop);
                 sendEvent("stopped", body);
                 return true;
             }
             // Another stop is current: a held one, or a stop of every thread.
             if (pendingStop == null) {
-                body.put("description", held != null
+                Object prior = body.get("description");
+                body.put("description", (prior != null ? prior + " " : "") + (held != null
                     ? "Breakpoint hit while thread " + held.threadId
                         + " was held at another breakpoint; reported after that stop was continued."
-                    : "Breakpoint hit as a stop of every thread began; reported after that stop was continued.");
+                    : "Breakpoint hit as a stop of every thread began; reported after that stop was continued."));
                 pendingStop = stop;
+                conditionCallNowOwnedBy(call, stop);
                 return true;
             }
             if (held != null) held.passed++;
             else passedWithoutHold++;
+            conditionCallNowOwnedBy(call, null);
             return false;
         }
     }
@@ -3051,14 +3256,26 @@ public class JdiDapServer {
         }
     }
 
-    private boolean evaluateCondition(ThreadReference thread, String condition) {
+    /** A condition's outcome: true, false, or not evaluated (with why, and the call still out, if any). */
+    private static final class ConditionOutcome {
+        final boolean truth;
+        final String notEvaluated;
+        final Call call;
+        ConditionOutcome(boolean truth, String notEvaluated, Call call) {
+            this.truth = truth;
+            this.notEvaluated = notEvaluated;
+            this.call = call;
+        }
+    }
+
+    private ConditionOutcome evaluateCondition(ThreadReference thread, String condition, long deadlineNanos) {
         try {
-            if (thread.frameCount() == 0) return true;
+            if (thread.frameCount() == 0) return new ConditionOutcome(true, null, null);
             // The top frame is read from the thread for every access: a method
             // call in the condition resumes the thread, and JDI invalidates
             // the frames it handed out before (issue #1547).
             final Location at = thread.frame(0).location();
-            ExprEvaluator evaluator = new ExprEvaluator(condition, vm, thread, () -> {
+            java.util.function.Supplier<StackFrame> frameSource = () -> {
                 try {
                     StackFrame top = thread.frame(0);
                     if (!top.location().equals(at)) {
@@ -3068,19 +3285,33 @@ public class JdiDapServer {
                 } catch (IncompatibleThreadStateException e) {
                     throw new IllegalStateException("the thread is no longer suspended", e);
                 }
-            });
-            // No `invoking` entry here: this runs on the event thread, the only
-            // thread that resumes a set the bridge does not stop on, so no
-            // such resume can happen during this call. An entry would only
-            // overwrite the one an evaluation on the same thread holds while
-            // its call passes this breakpoint (the evaluation's entry must
-            // survive this condition, whose set is resumed right after).
-            Value result = evaluator.evaluate();
-            return isTruthy(result);
+            };
+            try {
+                // A condition that only reads is evaluated here, on the event thread.
+                return new ConditionOutcome(isTruthy(new ExprEvaluator(condition, vm, thread, frameSource, false).evaluate()), null, null);
+            } catch (CallNeeded needed) {
+                try {
+                    Value value = callOnWorker(thread, "the condition " + condition, OWNER_CONDITION, deadlineNanos,
+                        () -> new ExprEvaluator(condition, vm, thread, frameSource, true).evaluate());
+                    return new ConditionOutcome(isTruthy(value), null, null);
+                } catch (CallRefused refused) {
+                    return new ConditionOutcome(true, refused.getMessage(), null);
+                } catch (CallTimedOut late) {
+                    return new ConditionOutcome(true, "its method call did not return within " + CONDITION_BOUND_MS
+                        + " ms (" + late.getMessage() + ")", late.call);
+                }
+            }
         } catch (Exception e) {
             log("Condition evaluation error: " + e.getMessage());
-            return true; // default: break on error
+            return new ConditionOutcome(true, null, null); // default: break on error
         }
+    }
+
+    /** What now holds the suspension a condition's late call borrowed (holdLock held). */
+    private void conditionCallNowOwnedBy(Call call, Object owner) {
+        if (call == null) return;
+        if (owner == null) call.released = true;
+        else call.owner = owner;
     }
 
     private boolean isTruthy(Value val) {
@@ -3720,18 +3951,39 @@ public class JdiDapServer {
          * StackFrame taken before it (issue #1547). Never cache its result.
          */
         private final java.util.function.Supplier<StackFrame> frameSource;
+        /**
+         * Whether this evaluation may call a method of the target. False on
+         * the event thread and the request thread: a call there raises
+         * CallNeeded, and the asker hands the evaluation to the call worker
+         * (issue #1546). Reads never need it.
+         */
+        private final boolean allowCalls;
 
-        ExprEvaluator(String expression, VirtualMachine vm, ThreadReference thread, java.util.function.Supplier<StackFrame> frameSource) {
+        ExprEvaluator(String expression, VirtualMachine vm, ThreadReference thread,
+                      java.util.function.Supplier<StackFrame> frameSource, boolean allowCalls) {
             this.source = expression;
             this.vm = vm;
             this.thread = thread;
             this.frameSource = frameSource;
+            this.allowCalls = allowCalls;
             this.tokens = tokenize(expression);
             this.current = 0;
         }
 
         private StackFrame frame() {
             return frameSource.get();
+        }
+
+        /** Every method call of an evaluation passes here first. */
+        private void mayCall() {
+            if (!allowCalls) throw new CallNeeded();
+        }
+
+        /** JDWP's refusal of a thread an event did not suspend, in words. */
+        private CallRefused notAtOwnEvent() {
+            return new CallRefused("thread " + thread.uniqueID() + " was not stopped by an event of its own"
+                + " (a pause, or another thread's stop of every thread, holds it), and the JVM makes method"
+                + " calls only on such a thread");
         }
 
         /** Evaluate the expression and return a JDI Value (null for Java null). */
@@ -4246,11 +4498,14 @@ public class JdiDapServer {
             // If multiple matches, try best-effort type matching
             Method method = matching.size() == 1 ? matching.get(0) : bestMatch(matching, args);
 
+            mayCall();
             try {
                 return obj.invokeMethod(thread, method, args, ObjectReference.INVOKE_SINGLE_THREADED);
             } catch (InvocationException ie) {
                 ObjectReference ex = ie.exception();
                 throw error("Method '" + methodName + "' threw " + ex.referenceType().name());
+            } catch (IncompatibleThreadStateException e) {
+                throw notAtOwnEvent();
             } catch (Exception e) {
                 throw error("Error invoking '" + methodName + "': " + e.getMessage());
             }
@@ -4276,6 +4531,7 @@ public class JdiDapServer {
                     + " accepting " + args.size() + " argument(s)");
             }
             Method method = matching.size() == 1 ? matching.get(0) : bestMatch(matching, args);
+            mayCall();
             try {
                 if (type instanceof ClassType) {
                     return ((ClassType) type).invokeMethod(thread, method, args, ObjectReference.INVOKE_SINGLE_THREADED);
@@ -4283,6 +4539,8 @@ public class JdiDapServer {
                 throw error("Cannot invoke static method on non-class type: " + type.name());
             } catch (InvocationException ie) {
                 throw error("Static method '" + methodName + "' threw " + ie.exception().referenceType().name());
+            } catch (IncompatibleThreadStateException e) {
+                throw notAtOwnEvent();
             } catch (Exception e) {
                 throw error("Error invoking static '" + methodName + "': " + e.getMessage());
             }
@@ -4516,11 +4774,18 @@ public class JdiDapServer {
                 case "java.lang.Byte": method = "byteValue"; break;
                 default: return v;
             }
+            // A read of the box's own field, not a call of its accessor: no
+            // method runs, so a condition on a boxed value needs no call.
+            Field value = obj.referenceType().fieldByName("value");
+            if (value != null) return obj.getValue(value);
             List<Method> methods = obj.referenceType().methodsByName(method);
             if (methods.isEmpty()) return v;
+            mayCall();
             try {
                 return obj.invokeMethod(thread, methods.get(0),
                     Collections.emptyList(), ObjectReference.INVOKE_SINGLE_THREADED);
+            } catch (IncompatibleThreadStateException e) {
+                throw notAtOwnEvent();
             } catch (Exception e) {
                 return v;
             }
@@ -4572,6 +4837,7 @@ public class JdiDapServer {
             if (v instanceof PrimitiveValue) return v.toString();
             if (v instanceof ObjectReference) {
                 ObjectReference obj = (ObjectReference) v;
+                mayCall();
                 try {
                     List<Method> methods = obj.referenceType().methodsByName("toString");
                     for (Method m : methods) {
@@ -4583,6 +4849,8 @@ public class JdiDapServer {
                             }
                         }
                     }
+                } catch (IncompatibleThreadStateException e) {
+                    throw notAtOwnEvent();
                 } catch (Exception e) { /* fallback */ }
                 return obj.referenceType().name() + "@" + obj.uniqueID();
             }
