@@ -965,7 +965,6 @@ export const ErrorMessages = {
    */
   attachModeNotSupported: (language: string) =>
     `Attach mode is not implemented for '${language}'. ` +
-    `Use start_debugging to launch the program instead. ` +
     `See list_supported_languages for per-mode availability.`,
 
   /**

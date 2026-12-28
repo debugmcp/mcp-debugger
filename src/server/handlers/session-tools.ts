@@ -114,24 +114,48 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
     // policy closed the new session underneath its attach (issue #1127).
     const releaseIdleHold = ctx.sessionManager.holdForCall(sessionInfo.id);
     try {
-      const attachResult = await ctx.sessionManager.attachToProcess(sessionInfo.id, attachRequest);
+      let attachResult;
+      try {
+        attachResult = await ctx.sessionManager.attachToProcess(sessionInfo.id, attachRequest);
+      } catch (error) {
+        ctx.logger.error('session:attach-failed', { sessionId: sessionInfo.id, error, timestamp: Date.now() });
+        attachResult = { success: false as const, data: undefined, error: error instanceof Error ? error.message : String(error) };
+      }
 
-      // Forward the attach payload the same way attach_to_process
-      // does: structured failure diagnostics (initProgress /
-      // proxyLogPath, issue #551) and the dropped-adapterConfig
-      // warning (issue #450) must reach this entry point too.
+      // The attach claim has settled. Keep the idle hold through rollback and
+      // use the normal close so an overlapping ending is joined (#1325).
       const attachData = attachResult.data;
+      if (!attachResult.success) {
+        const id = sessionInfo.id;
+        if (ctx.sessionManager.getSession(id)) {
+          try {
+            await ctx.closeDebugSession(id);
+          } catch (error) {
+            ctx.logger.error('session:rollback-failed', { sessionId: id, error });
+          }
+        }
+        const remaining = ctx.sessionManager.getSession(id);
+        const payload = {
+          success: false,
+          message: (attachResult.error || 'Attach failed') + (remaining
+            ? ` Session ${id} still exists in state ${remaining.state}. Use close_debug_session to close it.`
+            : ' No session remains.'),
+          ...(remaining ? { sessionId: id, state: remaining.state } : {}),
+          ...(attachData ? { data: attachData } : {})
+        };
+        await hoistAttachFootprint(payload, attachData?.attachFootprint, 'attach');
+        return jsonResult(payload);
+      }
+
       const warning = successWarning(attachResult);
       const responsePayload: Record<string, unknown> = {
-        success: attachResult.success,
+        success: true,
         sessionId: sessionInfo.id,
         state: attachResult.state,
-        message: attachResult.success
-          ? `Created and attached ${sessionInfo.language} debug session: ${sessionInfo.name}` +
-            // The top-level message is what an agent reads; a pause that has
-            // not landed yet must be named here too, not only in data (#654).
-            (attachData?.pending ? `; ${ErrorMessages.attachPausePending}` : '')
-          : `Created session but attach failed: ${attachResult.error || 'Unknown error'}`,
+        message: `Created and attached ${sessionInfo.language} debug session: ${sessionInfo.name}` +
+          // The top-level message is what an agent reads; a pause that has
+          // not landed yet must be named here too, not only in data (#654).
+          (attachData?.pending ? `; ${ErrorMessages.attachPausePending}` : ''),
         ...(attachData?.pending ? { pending: true } : {}),
         ...(attachData ? { data: attachData } : {}),
         ...(warning ? { warning } : {})
@@ -142,19 +166,6 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
       // And what the attach left in the target (issue #1261).
       await hoistAttachFootprint(responsePayload, attachData?.attachFootprint, 'attach');
       return jsonResult(responsePayload);
-    } catch (error) {
-      ctx.logger.error('session:attach-failed', {
-        sessionId: sessionInfo.id,
-        error: error instanceof Error ? error.message : String(error),
-        timestamp: Date.now()
-      });
-
-      return jsonResult({
-        success: false,
-        sessionId: sessionInfo.id,
-        state: 'error',
-        message: `Created session but failed to attach: ${error instanceof Error ? error.message : String(error)}`
-      });
     } finally {
       releaseIdleHold();
     }

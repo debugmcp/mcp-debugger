@@ -476,7 +476,7 @@ describe('hot_reload and attach stopOnEntry tests', () => {
 
       const payload = JSON.parse(result.content[0].text);
       expect(payload.success).toBe(false);
-      expect(payload.sessionId).toBe('inline-attach-session');
+      expect(payload).not.toHaveProperty('sessionId');
       expect(payload.message).toContain('initialize stalled');
       expect(payload.data).toEqual(diagnosticData);
       expect(payload.warning).toBeUndefined();
