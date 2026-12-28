@@ -56,6 +56,7 @@ export interface ToolArguments {
   // get_output parameters
   since?: number;
   limit?: number;
+  tail?: number;
 }
 
 /**
@@ -70,7 +71,7 @@ export const TOOL_ARG_EXPECTED_TYPES: Record<string, 'number' | 'boolean' | 'obj
   // numbers
   line: 'number', linesContext: 'number', scope: 'number',
   frameId: 'number', port: 'number', timeout: 'number', threadId: 'number',
-  verifyTimeout: 'number', since: 'number', limit: 'number',
+  verifyTimeout: 'number', since: 'number', limit: 'number', tail: 'number',
   sinceTimestamp: 'number', nearLine: 'number',
   // booleans
   includeInternals: 'boolean', includeSpecial: 'boolean',

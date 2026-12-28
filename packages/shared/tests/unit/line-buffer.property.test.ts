@@ -8,7 +8,7 @@
  * at once — and the memory bound on the held partial line.
  */
 import { describe, it, expect } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { LineBuffer } from '../../src/utils/line-buffer.js';
 
 /** Reference model: what splitting the whole input at once would produce. */
