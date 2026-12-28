@@ -24,7 +24,6 @@ import { hasPausingBreakpoint, type LaunchArming } from '../launch/launch-arming
 import {
   endedWithoutProgramTarget,
   NO_PROGRAM_TARGET_CONNECTED_MESSAGE,
-  runFactsOf,
   type RunFacts
 } from '../run-facts.js';
 import type { ManagedSession } from '../session-store.js';
@@ -361,13 +360,12 @@ export function buildDryRunWithheldBreakpointWarning(
 export function buildUnboundBreakpointExitWarning(
   session: Pick<ManagedSession, 'breakpoints'> &
     Partial<Pick<ManagedSession, 'run' | 'releasedChildReports' | 'unconfirmedChildReleases'>>,
-  runFacts?: RunFacts
+  runFacts: RunFacts
 ): string | undefined {
-  const run = runFacts ?? runFactsOf({ id: '', run: session.run ?? {} }, () => undefined);
   // A launch whose program never connected to the adapter has one known cause
   // reported by the run-to-completion summary (issue #1464); withhold the
   // path/line symptom warning so it cannot contradict or duplicate it.
-  if (endedWithoutProgramTarget(SessionState.STOPPED, run)) {
+  if (endedWithoutProgramTarget(SessionState.STOPPED, runFacts)) {
     return undefined;
   }
   const unbound = Array.from(session.breakpoints.values()).filter(
@@ -396,7 +394,7 @@ export function buildUnboundBreakpointExitWarning(
       : logpointCount === 0
         ? 'without stopping there'
         : 'without stopping or logging there';
-  const optedOut = run.childDebuggingOptedOut;
+  const optedOut = runFacts.childDebuggingOptedOut;
   const released = session.releasedChildReports ?? 0;
   const unconfirmed = session.unconfirmedChildReleases ?? 0;
   if (optedOut !== undefined || released > 0 || unconfirmed > 0) {
@@ -549,13 +547,12 @@ export interface RunToCompletionSummary {
  */
 export function buildRunToCompletionSummary(
   session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation' | 'ending'> &
-    Partial<Pick<ManagedSession, 'id' | 'parentSessionId' | 'logDir' | 'run' | 'outputBuffer' | 'language'>>,
-  runFacts?: RunFacts
+    Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>,
+  runFacts: RunFacts
 ): RunToCompletionSummary {
-  const run = runFacts ?? runFactsOf({ id: session.id ?? '', parentSessionId: session.parentSessionId, logDir: session.logDir, run: session.run ?? {} }, () => undefined);
-  const { message, ...fields } = endingFor(session.ending, { tool: 'summary', borrowed: run.attached }, session.exitCode);
+  const { message, ...fields } = endingFor(session.ending, { tool: 'summary', borrowed: runFacts.attached }, session.exitCode);
   const tail = session.ending?.first?.kind === 'adapter-exit' ? programOutputTail(session) : exitOutputTail(session);
-  const base = summarizeProgramEnd(session, tail, message.replace(/\.$/, ''), run);
+  const base = summarizeProgramEnd(session, tail, message.replace(/\.$/, ''), runFacts);
   Object.assign(base.data, fields);
   if (session.ending?.first && !fields.processEnded && session.ending.first.kind !== 'terminated') {
     return { summary: message, data: base.data };

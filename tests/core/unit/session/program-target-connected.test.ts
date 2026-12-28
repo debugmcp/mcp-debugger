@@ -70,6 +70,9 @@ describe('runFactsOf programTargetConnected projection (issue #1464)', () => {
 });
 
 describe('buildRunToCompletionSummary & buildUnboundBreakpointExitWarning when no program target connected (issue #1464)', () => {
+  const facts = (session: { id?: string; logDir?: string; run?: Record<string, unknown> }) =>
+    runFactsOf({ id: session.id ?? 'root-1', logDir: session.logDir, run: (session.run ?? {}) as never }, () => undefined);
+
   it('explains that no program target connected, withholds unhitBreakpoints, and withholds the unbound exit warning', () => {
     const logDir = path.join('/logs', 'root-1', 'run-1');
     const session = {
@@ -85,7 +88,7 @@ describe('buildRunToCompletionSummary & buildUnboundBreakpointExitWarning when n
       run: { attachMode: false, expectsProgramTarget: true }
     };
 
-    const summary = buildRunToCompletionSummary(session as never);
+    const summary = buildRunToCompletionSummary(session as never, facts(session));
     expect(summary.summary).toMatch(NO_TARGET_PATTERN);
     expect(summary.summary).not.toMatch(/undebugged/i);
     expect(summary.summary).toContain('The program ran to completion (exit code 0).');
@@ -93,52 +96,63 @@ describe('buildRunToCompletionSummary & buildUnboundBreakpointExitWarning when n
     expect(summary.data).not.toHaveProperty('unhitBreakpoints');
     expect(summary.data.exitCode).toBe(0);
 
-    const warning = buildUnboundBreakpointExitWarning(session as never);
+    const warning = buildUnboundBreakpointExitWarning(session as never, facts(session));
     expect(warning).toBeUndefined();
+
+    // Without a logDir (no proxyLogPath), omit the log pointer instead of printing undefined
+    const noLogSession = { ...session, logDir: undefined };
+    const noLogSummary = buildRunToCompletionSummary(noLogSession as never, facts(noLogSession));
+    expect(noLogSummary.summary).toMatch(NO_TARGET_PATTERN);
+    expect(noLogSummary.summary).not.toContain("The adapter's log for this run:");
   });
 
   it('does not add the no-target sentence when the target connected, for attach, or for noDebug', () => {
+    const connectedRun = { attachMode: false, expectsProgramTarget: true, programTargetConnected: true };
     const connected = buildRunToCompletionSummary({
       exitCode: 0,
       breakpoints: new Map([['bp-1', { id: 'bp-1', file: '/work/app.js', line: 2, verified: true }]]),
       functionBreakpoints: new Map(),
-      run: { attachMode: false, expectsProgramTarget: true, programTargetConnected: true }
-    } as never);
+      run: connectedRun
+    } as never, facts({ run: connectedRun }));
     expect(connected.summary).not.toMatch(/no program target/i);
     expect(connected.data.unhitBreakpoints).toHaveLength(1);
 
+    const noDebugRun = { attachMode: false, expectsProgramTarget: true, launchDebuggerOff: true };
     const noDebug = buildRunToCompletionSummary({
       exitCode: 0,
       breakpoints: new Map(),
       functionBreakpoints: new Map(),
-      run: { attachMode: false, expectsProgramTarget: true, launchDebuggerOff: true }
-    } as never);
+      run: noDebugRun
+    } as never, facts({ run: noDebugRun }));
     expect(noDebug.summary).not.toMatch(/no program target/i);
 
+    const attachedRun = { attachMode: true, expectsProgramTarget: true };
     const attached = buildRunToCompletionSummary({
       exitCode: 0,
       breakpoints: new Map(),
       functionBreakpoints: new Map(),
-      run: { attachMode: true, expectsProgramTarget: true }
-    } as never);
+      run: attachedRun
+    } as never, facts({ run: attachedRun }));
     expect(attached.summary).not.toMatch(/no program target/i);
 
+    const launchShapedAttachRun = { attachMode: false, programOwnership: 'borrowed', expectsProgramTarget: true };
     const launchShapedAttach = buildRunToCompletionSummary({
       exitCode: 0,
       breakpoints: new Map(),
       functionBreakpoints: new Map(),
-      run: { attachMode: false, programOwnership: 'borrowed', expectsProgramTarget: true }
-    } as never);
+      run: launchShapedAttachRun
+    } as never, facts({ run: launchShapedAttachRun }));
     expect(launchShapedAttach.summary).not.toMatch(/no program target/i);
   });
 
   it('rewords the unbound-at-exit warning for logpoints when a target DID connect instead of saying "without stopping there"', () => {
+    const connectedRun = { attachMode: false, expectsProgramTarget: true, programTargetConnected: true };
     const logpointOnly = buildUnboundBreakpointExitWarning({
       breakpoints: new Map([
         ['lp-1', { id: 'lp-1', file: '/work/app.js', line: 3, verified: false, logMessage: 'y={y}' }]
       ]),
-      run: { attachMode: false, expectsProgramTarget: true, programTargetConnected: true }
-    } as never);
+      run: connectedRun
+    } as never, facts({ run: connectedRun }));
     expect(logpointOnly).toBeDefined();
     expect(logpointOnly).toContain('1 logpoint(s) never bound');
     expect(logpointOnly).not.toContain('without stopping there');
@@ -148,8 +162,8 @@ describe('buildRunToCompletionSummary & buildUnboundBreakpointExitWarning when n
         ['bp-1', { id: 'bp-1', file: '/work/app.js', line: 2, verified: false }],
         ['lp-1', { id: 'lp-1', file: '/work/app.js', line: 3, verified: false, logMessage: 'y={y}' }]
       ]),
-      run: { attachMode: false, expectsProgramTarget: true, programTargetConnected: true }
-    } as never);
+      run: connectedRun
+    } as never, facts({ run: connectedRun }));
     expect(mixed).toBeDefined();
     expect(mixed).toContain('without stopping or logging there');
     expect(mixed).not.toContain('without stopping there');
@@ -170,6 +184,12 @@ describe('SessionStore.getAll() programEnd.note when no program target connected
 
     const listed = store.getAll().find((s) => s.id === created.id)!;
     expect(listed.programEnd?.note).toMatch(NO_TARGET_PATTERN);
+
+    // Also projects programEnd when ending evidence is absent on a STOPPED no-target row
+    managed.ending = undefined;
+    const withoutEnding = store.getAll().find((s) => s.id === created.id)!;
+    expect(withoutEnding.programEnd?.note).toMatch(NO_TARGET_PATTERN);
+    managed.ending = ending;
 
     // Once connected, no note is projected
     managed.run.programTargetConnected = true;

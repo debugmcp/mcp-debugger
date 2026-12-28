@@ -358,7 +358,6 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
               this.sendResponse(req, body, success ?? true, errorMessage);
             },
             createChildSession: async (config: ChildSessionConfig) => {
-              this.emitTargetConnected(config.pendingId);
               if (this.childSessionManager) {
                 await this.childSessionManager.createChildSession(config);
                 // Update active child reference from manager

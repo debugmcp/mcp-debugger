@@ -804,7 +804,7 @@ export class DebugLauncher {
         ? this.breakpoints.functionBreakpointLaunchWarning(finalSession)
         : undefined;
 
-      const finalRunFacts = runFactsOf(finalSession, (id) => this.ctx.getSession(id));
+      const finalRunFacts = runFactsOf(finalSession, this.ctx.getSession);
 
       // Ran-to-completion with breakpoints that never bound (issue #467):
       // state "stopped" where the caller expected "paused" is only
@@ -1216,7 +1216,7 @@ export class DebugLauncher {
     const { landing, snapshot, pausedChild, childMessage, rootReason } = await this.describeLaunchStop(finalSession, readiness === 'running');
     const finalState = finalSession.state;
     const runToCompletion = finalState === SessionState.STOPPED
-      ? buildRunToCompletionSummary(finalSession, runFactsOf(finalSession, (id) => this.ctx.getSession(id)))
+      ? buildRunToCompletionSummary(finalSession, runFactsOf(finalSession, this.ctx.getSession))
       : undefined;
     let stillRunning = childMessage;
     if (!stillRunning && readiness === 'running' && finalState === SessionState.RUNNING) {

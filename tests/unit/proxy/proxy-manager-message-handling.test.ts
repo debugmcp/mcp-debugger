@@ -170,6 +170,18 @@ describe('ProxyManager Message Handling', () => {
         expectsProgramTarget: true
       });
       expect(order).toEqual(['expects-program-target', 'initialized']);
+
+      // program_target_connected relays as program-target-connected once
+      let targetConnectedCount = 0;
+      proxyManager.on('program-target-connected', () => {
+        targetConnectedCount += 1;
+      });
+      proxyManager.simulateMessage({
+        type: 'status',
+        sessionId: 'test-session',
+        status: 'program_target_connected'
+      });
+      expect(targetConnectedCount).toBe(1);
     });
 
     it('emits breakpoints-synced exactly once per status message (issue #439)', () => {

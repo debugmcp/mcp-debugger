@@ -272,6 +272,22 @@ describe('Server surfaces when a launch ends without a program target connecting
         params: { uri: 'debug://sessions/sess-1/output' }
       });
       expect((connectedRes.contents[0] as { text: string }).text).toBe('app ran: 3\n');
+
+      // Child session resource walks parentSessionId via getSession to inspect the shared run
+      const childSession = {
+        ...makeEndedSession({ programTargetConnected: true }),
+        id: 'child-1',
+        parentSessionId: 'sess-1'
+      };
+      mockSm.getSession.mockImplementation((id: string) => (id === 'child-1' ? childSession : session));
+      mockSm.outputOnFor.mockReturnValue('sess-1');
+      const childRes = await readResourceHandler({
+        method: 'resources/read',
+        params: { uri: 'debug://sessions/child-1/output' }
+      });
+      const childText = (childRes.contents[0] as { text: string }).text;
+      expect(childText).toContain('debug://sessions/sess-1/output');
+      expect(childText).not.toMatch(/no program target/i);
     });
   });
 });
