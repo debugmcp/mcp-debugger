@@ -113,7 +113,7 @@ describe('cobol shim logpoints', () => {
     expect(engine.state.stack[0]).toMatchObject({ name: 'CALLMAIN_', line: 14 });
     expect(r.commands).toEqual([]);
     if ('logMessage' in bp) {
-      expect(h.client.events('output').filter(e => (e.body as DebugProtocol.OutputEvent['body']).output.includes('inside'))).toHaveLength(1);
+      await expectLoggedOnce(h, 'inside');
     }
   });
 
@@ -172,6 +172,13 @@ describe('cobol shim logpoints', () => {
   const SUB_C = path.join(ROOT, 'build', 'sub.c');
   const logged = (h: Harness, text: string) =>
     h.client.events('output').filter(e => (e.body as DebugProtocol.OutputEvent['body']).output.includes(text)).length;
+
+  async function expectLoggedOnce(h: Harness, ...messages: string[]) {
+    await waitFor(() => messages.every(text => logged(h, text) > 0));
+    for (const text of messages) {
+      expect(logged(h, text)).toBe(1);
+    }
+  }
 
   const origin = frame(2, 'CALLMAIN_', MAIN, 13);
   const callee = frame(1, 'CALLSUB_', SUB, 15);
@@ -288,8 +295,7 @@ describe('cobol shim logpoints', () => {
     expect(engine.commands).toEqual(['stepOut', 'stepOut', 'stepOut', 'stepOut']);
     expect(engine.stack[0]).toMatchObject({ name: 'main' });
     if ('logMessage' in callee) {
-      expect(logged(h, 'in-callee')).toBe(1);
-      expect(logged(h, 'at-return')).toBe(1);
+      await expectLoggedOnce(h, 'in-callee', 'at-return');
     }
   });
 
@@ -308,8 +314,7 @@ describe('cobol shim logpoints', () => {
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'step' });
     expect(engine.commands).toEqual(['next', 'stepOut', 'stepOut']);
     expect(engine.stack[0]).toMatchObject({ name: 'CALLMAIN_', line: 14 });
-    expect(logged(h, 'in-callee')).toBe(1);
-    expect(logged(h, 'at-return')).toBe(1);
+    await expectLoggedOnce(h, 'in-callee', 'at-return');
   });
 
   it.each([
@@ -464,7 +469,9 @@ describe('cobol shim logpoints', () => {
     ] });
     const hit = (ids: number[]) => h!.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: ids });
     hit([1]);
-    await waitFor(() => r.commands.length > 0 || h!.client.events('stopped').length > 0);
+    // The engine can receive continue before the client reads the logpoint output.
+    await waitFor(() => (r.commands.length > 0 && h!.client.events('output').length > 0)
+      || h!.client.events('stopped').length > 0);
     expect(r.commands).toEqual(['continue']);
     expect(h.client.events('output').map(e => e.body)).toEqual([{ category: 'console', output: 'plain\n' }]);
     expect(h.client.events('stopped')).toHaveLength(0);
@@ -620,7 +627,9 @@ describe('cobol shim logpoints', () => {
     h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, allThreadsStopped: true, hitBreakpointIds: [1] });
     const output = await h.client.nextEvent('output');
     expect(output.body).toEqual({ category: 'console', output: 'scaled=-123.45 id=42 status=true raw=2\n' });
-    await tick(50);
+    await waitFor(() => r.commands.length > 0 || h!.client.events('stopped').length > 0);
+    // Drain the engine's continued event before checking that the shim suppressed it.
+    await h.client.request('threads');
     expect(h.client.events('stopped')).toHaveLength(0);
     expect(h.client.events('continued')).toHaveLength(0);
     expect(r.commands).toEqual(['continue']);
@@ -689,6 +698,7 @@ describe('cobol shim logpoints', () => {
     const stopped = await h.client.nextEvent('stopped');
     expect(stopped.body).toMatchObject({ reason: 'step' });
     expect(stopped.body).not.toHaveProperty('hitBreakpointIds');
+    await waitFor(() => h!.client.events('output').length > 0);
     expect(h.client.events('output').map((e) => (e.body as DebugProtocol.OutputEvent['body']).output)).toEqual(['passing 33\n']);
     expect(commands).toEqual(['next', 'next']);
     const frames = ((await h.client.request('stackTrace', { threadId: 1 })).body as DebugProtocol.StackTraceResponse['body']).stackFrames;
