@@ -356,6 +356,11 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     // A launched target is the bridge's child; the bridge's disconnect ends it.
     if (mode === 'launch' && client && !client.isClosed) {
       await client.request('disconnect', { terminateDebuggee: true }, 5_000).catch(() => undefined);
+      // The bridge answers before it ends its target: let it finish, so the
+      // target does not outlive a bridge killed right after the answer.
+      if (bridge && bridge.exitCode === null) {
+        await Promise.race([once(bridge, 'exit'), new Promise(resolve => setTimeout(resolve, 5_000))]);
+      }
     }
     client?.close();
     const results = await Promise.allSettled([stopChild(bridge), stopChild(jvm)]);
