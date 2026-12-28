@@ -65,7 +65,7 @@ interface Stop extends ToolAnswer {
     snapshot?: { locals?: Record<string, string> };
   };
 }
-interface Closed extends ToolAnswer { childrenClosed?: number; processEnded?: boolean; released?: boolean }
+interface Closed extends ToolAnswer { childrenClosed?: number; processEnded?: boolean; exitCode?: number; released?: boolean }
 interface Output extends ToolAnswer {
   entries: Array<{ output: string; category?: string }>;
   outputOn?: string;
@@ -336,7 +336,16 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     const closed = await call<Closed>('close_debug_session', { sessionId: rootId });
     expect(closed.success, JSON.stringify(closed)).toBe(true);
     expect(closed.childrenClosed, JSON.stringify(closed)).toBe(1);
-    expect(closed.processEnded).toBeUndefined();
+    // Closing the parent terminates it, so the server may observe no exit
+    // before teardown completes, or it may observe parent.js exit on its own
+    // (for example, propagating a released fork's exit before kill arrives,
+    // issue #1543).
+    if (closed.processEnded === undefined) {
+      expect(closed.exitCode, JSON.stringify(closed)).toBeUndefined();
+    } else {
+      expect(closed.processEnded, JSON.stringify(closed)).toBe(true);
+      expect(typeof closed.exitCode, JSON.stringify(closed)).toBe('number');
+    }
     server.sessionId = undefined;
     expect(await rows()).toEqual([]);
   }, 120_000);

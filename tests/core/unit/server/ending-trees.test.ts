@@ -91,7 +91,7 @@ it.each([true, false])('A2 cancel during attach, throwaway=%s', async js => {
     if (js) expect(frames(s.dap.connections[2])).toEqual([false]);
   });
   expect(s.dap.connections).toHaveLength(js ? 3 : 2);
-  expect(frames(child)).toEqual([false]);
+  expect(frames(child)).toEqual(js ? [] : [false]);
   expect(frames()).toEqual([]);
   expect(JSON.parse(answer)).toEqual({ success: true, released: true, message: 'Closed debug session: session-1. ' + confirmed });
 });

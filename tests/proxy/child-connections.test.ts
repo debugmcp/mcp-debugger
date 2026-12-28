@@ -13,6 +13,7 @@ import type { IDapClientFactory, StatusMessage } from '../../src/proxy/dap-proxy
 import { createMockDapClient } from '../test-utils/mocks/dap-client.js';
 import { JS_LOGPOINT_BINDING, JsDebugAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { ErrorMessages } from '../../src/utils/error-messages.js';
+import { DapResponseError } from '../../src/proxy/dap-response-error.js';
 import { TreeEndScheduler } from '../../src/proxy/tree-end-scheduler.js';
 
 const configuration = { type: 'python', name: 'Subprocess 37012', subProcessId: 37012, connect: { host: '127.0.0.1', port: 5678 } };
@@ -1037,6 +1038,57 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
       expect(childClient.shutdown).toHaveBeenCalledWith('child session closed');
       expect(releaseClient.connect).not.toHaveBeenCalled();
       expect(connectionManager.disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('close() before configurationDone releases via throwaway instead of sending disconnect on the unbound adoption socket (issue #1543)', async () => {
+      // Before configurationDone, js-debug has not bound the target or
+      // registered a disconnect handler on the adoption socket.
+      connectionManager.disconnect.mockResolvedValue({
+        answered: false,
+        failure: new DapResponseError({
+          seq: 2,
+          type: 'response',
+          request_seq: 2,
+          command: 'disconnect',
+          success: false,
+          message: 'Unknown request: disconnect'
+        })
+      });
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const adopting = connections.adopt('child-1', { reportId: reported()[0].reportId as string, breakpoints: [] });
+      const failed = expect(adopting).rejects.toThrow('child session closed during adoption');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const closing = connections.close('child-1', { terminateDebuggee: false });
+      await throwawayRan(releaseClient);
+      await failed;
+      const result = await closing;
+
+      expect(connectionManager.disconnect).not.toHaveBeenCalled();
+      expect(dapClientFactory.create).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        closed: true,
+        disconnect: { kind: 'detach', connection: 'child', written: true, outcome: 'answered', by: 'response' }
+      });
+      await vi.waitFor(() => expect(connections.liveCount()).toBe(0));
+    });
+
+    it('close() before configurationDone reports no-answer when the throwaway release fails (issue #1543)', async () => {
+      releaseClient.connect.mockRejectedValueOnce(new Error('adapter gone'));
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const adopting = connections.adopt('child-1', { reportId: reported()[0].reportId as string, breakpoints: [] });
+      const failed = expect(adopting).rejects.toThrow('child session closed during adoption');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const result = await connections.close('child-1', { terminateDebuggee: false });
+      await failed;
+
+      expect(connectionManager.disconnect).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        closed: true,
+        disconnect: { kind: 'detach', connection: 'child', written: true, outcome: 'no-answer' }
+      });
+      await vi.waitFor(() => expect(connections.liveCount()).toBe(0));
     });
 
     it('contains an unexpected disconnect rejection in letGoOnItsConnection and still settles releases', async () => {

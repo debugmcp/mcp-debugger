@@ -128,6 +128,8 @@ interface ChildConnection {
   closed: boolean;
   /** Cancel a handshake that is still opening this connection. */
   cancelAdoption?: (reason: string) => void;
+  /** Release an unbound throwaway-lever target before configurationDone (issue #1543). */
+  releaseUnbound?: () => Promise<ChildReleaseOutcome>;
   /**
    * The child's own CDP socket and what the proxy runs on it: its stepper
    * (issue #1130) and the channel its logpoints are delivered on (issue
@@ -316,6 +318,7 @@ export class ChildConnections extends EventEmitter {
     // to this connection; a failure after that is cleaned up differently.
     // "Sent", not "bound": the adapter binds the target a little later.
     let configurationDoneSent = false;
+    let unboundRelease: Promise<ChildReleaseOutcome> | undefined;
     try {
       const childPolicy = this.policyForConnections(deps);
       const rawClient = deps.dapClientFactory.create(deps.host, deps.port, childPolicy, { traceLabel: label });
@@ -336,6 +339,9 @@ export class ChildConnections extends EventEmitter {
       const cutSignal = new Promise<void>((resolve) => { cut = resolve; });
       connection = {
         end: new ConnectionEnd(), stopSeq: 0, sessionId: childSessionId, client, terminatedSeen: false, closed: false, cancelAdoption,
+        ...(this.lever() === 'throwaway-attach'
+          ? { releaseUnbound: () => (unboundRelease ??= this.giveUp(held, 'child session closed during adoption')) }
+          : {}),
         ancestors: held.ancestors, cut, cutSignal
       };
       // Own the socket before connect yields: close/closeAll must also reach
@@ -392,6 +398,7 @@ export class ChildConnections extends EventEmitter {
         throw failedBeforeConfigurationDone.error;
       }
       configurationDoneSent = true;
+      connection.releaseUnbound = undefined;
       await step(deps.connectionManager.sendConfigurationDone(client));
       // Here and not after the attach (issue #1212): the adapter answers
       // `requestCDPProxy` from this moment on, and lets the child run about
@@ -427,7 +434,7 @@ export class ChildConnections extends EventEmitter {
       } else {
         // The reverse reply belongs to held.client even during close.
         // A throwaway release is evidence about the report only.
-        const release = this.giveUp(held, `adoption failed: ${message}`);
+        const release = unboundRelease ?? this.giveUp(held, `adoption failed: ${message}`);
         this.recordReleaseOutcome(args.reportId, closing ? release.then(() => 'closed' as const) : release);
         if (connection && !closing) {
           const failed = connection;
@@ -475,9 +482,27 @@ export class ChildConnections extends EventEmitter {
     // Whatever throws on the way, the connection leaves the map and its lane
     // is let go: a lane left exempted would exempt the next work on that key.
     try {
+      const releaseUnbound = connection.releaseUnbound;
+      connection.releaseUnbound = undefined;
       connection.cancelAdoption?.('child session closed during adoption');
       this.closeServices(connection);
-      if (terminate !== undefined) {
+      if (terminate === false && releaseUnbound) {
+        const releasing = releaseUnbound();
+        try {
+          client.shutdown('child session closed during adoption');
+        } catch {
+          // best effort
+        }
+        const outcome = await releasing;
+        disconnect = {
+          kind: 'detach',
+          connection: 'child',
+          written: true,
+          ...(outcome === 'confirmed'
+            ? { outcome: 'answered', by: 'response' }
+            : { outcome: 'no-answer', message: 'releasing the pending child target was not confirmed' })
+        };
+      } else if (terminate !== undefined) {
         try {
           const result = await this.options.adoption?.connectionManager.disconnect(client, terminate);
           const failure = result?.answered ? undefined : result?.failure ?? result?.error;
