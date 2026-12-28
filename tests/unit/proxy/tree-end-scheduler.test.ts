@@ -77,6 +77,50 @@ describe('TreeEndScheduler', () => {
     });
   });
 
+  it('keeps work enqueued by readiness ahead of later work and waits for all three releases at idle', async () => {
+    const ends = new TreeEndScheduler();
+    const log: string[] = [];
+    const second = deferred();
+    const third = deferred();
+    const slot = { key: 'c', ancestors: [], work: 'end' as const };
+    ends.enqueue({
+      ...slot,
+      ready: () => {
+        ends.enqueue({ ...slot, ready: () => second.promise, release: () => { log.push('second'); } });
+      },
+      release: () => { log.push('first'); }
+    });
+    ends.enqueue({ ...slot, release: () => { log.push('third'); return third.promise; } });
+    await flush();
+    expect(log).toEqual(['first']);
+
+    const idle = ends.idle('c').then(() => { log.push('idle'); });
+    second.resolve();
+    await flush();
+    expect(log).toEqual(['first', 'second', 'third']);
+    third.resolve();
+    await idle;
+    expect(log).toEqual(['first', 'second', 'third', 'idle']);
+  });
+
+  it('forget before exempt still lets a pending end stop waiting for its descendant', async () => {
+    const ends = new TreeEndScheduler();
+    const log: string[] = [];
+    const child = deferred();
+    ends.enqueue({ key: 'c', ancestors: ['p'], work: 'end', ready: () => child.promise, release: () => { log.push('c'); } });
+    ends.enqueue({ key: 'p', ancestors: [], work: 'end', release: () => { log.push('p'); } });
+    ends.forget('p');
+    await flush();
+    expect(log).toEqual([]);
+    ends.exempt('p');
+    await flush();
+    expect(log).toEqual(['p']);
+    child.resolve();
+    await flush();
+    expect(log).toEqual(['p', 'c']);
+    ends.forget('p');
+  });
+
   it('a readiness that rejects still releases, a following slot still runs, and nothing stays pending', async () => {
     const ends = new TreeEndScheduler();
     const log: string[] = [];
@@ -187,22 +231,23 @@ describe('TreeEndScheduler', () => {
     expect(ends.laneCount()).toBe(0);
   });
 
-  it("forget with work still pending undoes the exemption: a later end on that lane waits for its descendants again", async () => {
+  it('keeps an earlier end exempt after forget while a later end waits for the same descendant', async () => {
     const ends = new TreeEndScheduler();
     const log: string[] = [];
     const first = deferred();
     ends.enqueue({ key: 'p', ancestors: ['root'], work: 'end', ready: () => first.promise, release: () => { log.push('p:first'); } });
-    ends.exempt('p');
-    ends.forget('p');
     const grandchild = deferred();
     ends.enqueue({ key: 'g', ancestors: ['p', 'root'], work: 'end', ready: () => grandchild.promise, release: () => { log.push('g'); } });
+    ends.enqueue({ key: 'p', ancestors: ['root'], work: 'end', release: () => { log.push('p:queued'); } });
+    ends.exempt('p');
+    ends.forget('p');
     ends.enqueue({ key: 'p', ancestors: ['root'], work: 'end', release: () => { log.push('p:second'); } });
     first.resolve();
     await flush();
-    expect(log).toEqual(['p:first']);
+    expect(log).toEqual(['p:first', 'p:queued']);
     grandchild.resolve();
     await flush();
-    expect(log).toEqual(['p:first', 'g', 'p:second']);
+    expect(log).toEqual(['p:first', 'p:queued', 'g', 'p:second']);
     expect(ends.pendingCount()).toBe(0);
     expect(ends.laneCount()).toBe(0);
   });
