@@ -44,7 +44,7 @@
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^10.17.0",
     "fs-extra": "^11.4.1",
-    "tar": "^8.1.9",
+    "tar": "^8.2.1",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12",
     "yauzl": "^3.4.0"
