@@ -96,3 +96,105 @@ describe('JDI bridge resume sites (#1547)', () => {
     }
   });
 });
+
+/**
+ * The record of a stop that survived a continue while its thread's call was
+ * out (`callStop`, issue #1546) holds one thread, the last call's. Two
+ * claimants would let one record overwrite the other, and the overwritten
+ * thread stays suspended with nothing reported (the S2b review's B1). The
+ * slot has one writer, which takes the call and writes its own thread; that
+ * writer runs only for the call that is out; and no call starts while the
+ * slot holds another thread (rule A).
+ */
+describe('JDI bridge callStop has one claimant (#1546, rule A)', () => {
+  const text = code(fs.readFileSync(SOURCE, 'utf8'));
+  const within = (at: number, name: string): boolean => {
+    const [start, end] = bodyOf(text, name);
+    return at >= start && at < end;
+  };
+  const callsOf = (name: string): number[] =>
+    [...text.matchAll(new RegExp(`\\b${name}\\s*\\(`, 'g'))].map(match => match.index!)
+      .filter(at => !/private\s+[\w<>\[\], ]+\s+$/.test(text.slice(Math.max(0, at - 80), at)));
+
+  it('creates a callStop record only in claimCallStop, for the call\'s own thread', () => {
+    const creations = [...text.matchAll(/\bnew\s+CallStop\s*\(/g)].map(match => match.index!);
+    expect(creations.map(at => `line ${lineAt(text, at)}`)).toHaveLength(1);
+    expect(within(creations[0], 'claimCallStop'), 'new CallStop outside claimCallStop').toBe(true);
+    const [start, end] = bodyOf(text, 'claimCallStop');
+    expect(text.slice(start, end)).toMatch(/callStop\s*=\s*new\s+CallStop\s*\(\s*call\.thread\s*,/);
+  });
+
+  it('assigns callStop only there, and to null only at the release site and when the session ends', () => {
+    const unexpected: string[] = [];
+    for (const match of text.matchAll(/\bcallStop\s*=(?!=)\s*([^;]*);/g)) {
+      const at = match.index!;
+      const value = match[1].trim();
+      const ok = (within(at, 'claimCallStop') && /^new\s+CallStop\s*\(/.test(value))
+        || (value === 'null' && (within(at, 'takeOwed') || within(at, 'forgetHolds')));
+      if (!ok) unexpected.push(`line ${lineAt(text, at)}: ${match[0]}`);
+    }
+    expect(unexpected, 'callStop assigned outside its writer, its release site and forgetHolds').toEqual([]);
+  });
+
+  it('writes the slot only for the call that is out', () => {
+    const claims = callsOf('claimCallStop');
+    expect(claims.filter(at => !within(at, 'moveToCallStop') && !within(at, 'recordTimedOutCondition'))
+      .map(at => `line ${lineAt(text, at)}`), 'claimCallStop called elsewhere').toEqual([]);
+    // moveToCallStop is given the outstanding call: by name, or as takeOwed's `call`.
+    const [takeStart, takeEnd] = bodyOf(text, 'takeOwed');
+    expect(text.slice(takeStart, takeEnd)).toMatch(/Call\s+call\s*=\s*outstanding\s*;/);
+    const moves = callsOf('moveToCallStop');
+    expect(moves.length).toBeGreaterThan(0);
+    for (const at of moves) {
+      const argument = /^moveToCallStop\s*\(\s*(\w+)/.exec(text.slice(at))![1];
+      const ok = argument === 'outstanding' || (argument === 'call' && at >= takeStart && at < takeEnd);
+      expect(ok, `line ${lineAt(text, at)}: moveToCallStop(${argument}, …)`).toBe(true);
+    }
+    // recordTimedOutCondition runs only where its call is checked to be the one out, under the same lock.
+    const records = callsOf('recordTimedOutCondition');
+    expect(records).toHaveLength(1);
+    const before = text.slice(Math.max(0, records[0] - 400), records[0]);
+    expect(before, 'recordTimedOutCondition outside the outstanding check').toMatch(
+      /synchronized\s*\(\s*holdLock\s*\)\s*\{\s*if\s*\(\s*outstanding\s*==\s*conditionCall\s*\)\s*\{[^{}]*$/);
+  });
+
+  it('starts no call while the slot holds another thread (rule A), in the section that marks the call out', () => {
+    const [start, end] = bodyOf(text, 'startCall');
+    const body = text.slice(start, end);
+    const lock = body.search(/synchronized\s*\(\s*holdLock\s*\)/);
+    const guard = body.search(/if\s*\(\s*callStop\s*!=\s*null\s*&&\s*!\s*callStop\.thread\.equals\s*\(\s*thread\s*\)\s*\)\s*\{\s*[^}]*throw\s+new\s+CallRefused/);
+    const out = body.search(/outstanding\s*=\s*call\s*;/);
+    expect(lock, 'startCall takes holdLock').toBeGreaterThanOrEqual(0);
+    expect(guard, 'rule A guard in startCall').toBeGreaterThan(lock);
+    expect(out, 'the guard comes before the call is marked out').toBeGreaterThan(guard);
+    // Every `outstanding =` other than null is this one.
+    const sets = [...text.matchAll(/\boutstanding\s*=(?!=)\s*([^;]*);/g)]
+      .filter(match => match[1].trim() !== 'null').map(match => match.index!);
+    expect(sets.filter(at => !within(at, 'startCall')).map(at => `line ${lineAt(text, at)}`)).toEqual([]);
+  });
+});
+
+/**
+ * An evaluate is answered exactly once (rule C): its request is recorded
+ * where its call is marked out, so the session's end always finds it; and
+ * the bound marks it answered only right before it answers.
+ */
+describe('JDI bridge evaluate answers (#1546, rule C)', () => {
+  const text = code(fs.readFileSync(SOURCE, 'utf8'));
+
+  it('records the evaluate request only in startCall', () => {
+    const [start, end] = bodyOf(text, 'startCall');
+    const writes = [...text.matchAll(/\.\s*evaluateSeq\s*=(?!=)/g)].map(match => match.index!);
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.filter(at => at < start || at >= end).map(at => `line ${lineAt(text, at)}`)).toEqual([]);
+  });
+
+  it('sends the bound\'s answer right after marking it answered, with nothing that can throw between', () => {
+    const [start, end] = bodyOf(text, 'evaluateBoundPassed');
+    const body = text.slice(start, end);
+    const between = /call\.answered\s*=\s*true\s*;([\s\S]*?)sendErrorResponse\s*\(/.exec(body);
+    expect(between, 'evaluateBoundPassed marks and answers').not.toBeNull();
+    expect(between![1].trim()).toMatch(/^(call\.boundPassed\s*=\s*true\s*;)?$/);
+    expect(body.match(/call\.answered\s*=\s*true/g)).toHaveLength(1);
+  });
+});

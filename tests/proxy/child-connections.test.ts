@@ -312,6 +312,24 @@ describe('ChildConnections: adopting a reported child', () => {
     await expect(connections.close('child-1', { terminateDebuggee: true })).resolves.toEqual({ closed: false });
   });
 
+  it('a reentrant close joins the pending detach and preserves its failure', async () => {
+    await adopted();
+    let joined: ReturnType<ChildConnections['close']> | undefined;
+    connectionManager.disconnect.mockImplementationOnce(() => {
+      joined = connections.close('child-1', { terminateDebuggee: true });
+      throw new Error('socket unavailable');
+    });
+    const closing = connections.close('child-1', { terminateDebuggee: false });
+    expect(connections.clientOf('child-1')).toBeUndefined();
+    expect(await closing).toMatchObject({
+      closed: true, disconnect: {
+        connection: 'child', kind: 'detach', written: false, outcome: 'not-sent', message: 'socket unavailable'
+      }
+    });
+    expect(joined).toBe(closing);
+    expect(connectionManager.disconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('closeAll disconnects every child connection without terminating them', async () => {
     await adopted('child-1');
     const second = createMockDapClient();

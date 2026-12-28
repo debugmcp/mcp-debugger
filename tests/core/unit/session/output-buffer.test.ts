@@ -5,6 +5,41 @@ import { describe, it, expect } from 'vitest';
 import { OutputRingBuffer, OUTPUT_BUFFER_CAP, MAX_OUTPUT_ENTRY_CHARS } from '../../../../src/session/output-buffer.js';
 
 describe('OutputRingBuffer', () => {
+  it('tails by sequence after eviction and preserves the retained range', () => {
+    const buffer = new OutputRingBuffer(3);
+    for (const line of ['a', 'b', 'c', 'd', 'e']) buffer.push('stdout', line);
+    expect(buffer.readTail(2)).toMatchObject({
+      entries: [{ seq: 4 }, { seq: 5 }], oldestSeq: 3, newestSeq: 5, nextSince: 5, dropped: 2, hasMore: false
+    });
+    expect(buffer.readTail(10).entries.map(e => e.seq)).toEqual([3, 4, 5]);
+  });
+
+  it('bounds direct reads and truncates tail counts before locating the start', () => {
+    const buffer = new OutputRingBuffer();
+    expect(buffer.read(-5, 10).nextSince).toBe(0);
+    expect(buffer.read(NaN, 10).nextSince).toBe(0);
+    expect(buffer.readTail(10).nextSince).toBe(0);
+    for (const line of ['a', 'b', 'c']) buffer.push('stdout', line);
+    for (const count of [1.5, 0, -5]) {
+      expect(buffer.readTail(count)).toMatchObject({ entries: [{ seq: 3 }], nextSince: 3, hasMore: false });
+    }
+    expect(buffer.read(0, 0)).toMatchObject({ entries: [{ seq: 1 }], nextSince: 1, hasMore: true });
+  });
+
+  it('reports the retained range independently of the page and recovers an oversized cursor', () => {
+    const buffer = new OutputRingBuffer(3);
+    for (const line of ['a', 'b', 'c', 'd']) buffer.push('stdout', line);
+    const past = buffer.read(1000, 1);
+    buffer.push('stdout', 'next');
+    expect(buffer.read(past.nextSince, 1).entries.map(e => e.seq)).toEqual([5]);
+    expect(past).toEqual({ entries: [], nextSince: 4, oldestSeq: 2, newestSeq: 4, dropped: 1, hasMore: false });
+    expect(buffer.read(0, 1)).toMatchObject({ oldestSeq: 3, newestSeq: 5, nextSince: 3, hasMore: true });
+  });
+
+  it('resumes at zero before the first entry', () => {
+    expect(new OutputRingBuffer().read(9, 1)).toEqual({ entries: [], nextSince: 0, dropped: 0, hasMore: false });
+  });
+
   it('assigns monotonic seq starting at 1 and preserves order', () => {
     const buffer = new OutputRingBuffer();
     buffer.push('stdout', 'one\n', 1000);
