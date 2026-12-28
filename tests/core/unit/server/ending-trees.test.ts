@@ -1,5 +1,6 @@
 import { buildToolDefinitions } from '../../../../src/server/tool-schemas.js';
 import { ChildProcess } from 'node:child_process';
+import { ChildProxyView } from '../../../../src/proxy/child-proxy-view.js';
 import type { ChildConnections } from '../../../../src/proxy/child-connections.js';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
 import { event, response } from '../../../test-utils/helpers/scripted-dap-adapter.js';
@@ -552,5 +553,85 @@ it('unbound throwaway slower than the childClose backstop returns stop-failed wa
     if (heldThrowawayAttach) {
       heldThrowawayAttach.peer.send(response(heldThrowawayAttach.req), event('initialized', {}));
     }
+  }
+});
+
+it('a tree close accounts for descendants deepest first', async () => {
+  const { child, id } = await tree();
+  const adopted = once(s.manager, 'child-session-adopted');
+  child.reportChild();
+  const [grandchild] = await adopted;
+  const report = await s.manager.closeSessionReporting(s.id);
+  expect(report.closedSessionIds).toEqual([grandchild, id, s.id]);
+  expect(report.childrenClosed).toBe(2);
+});
+
+it('a borrowed child exiting during idle detach keeps its own outcome', async () => {
+  const { child, id } = await tree();
+  const close = vi.spyOn(s.manager, 'closeSessionReporting');
+  const held = child.hold('disconnect');
+  const sweep = s.manager.sweepIdle(1000, { now: Date.now() + 60000 });
+  child.send(event('exited', { exitCode: 7 }), response(await held));
+  await sweep;
+  const report = await close.mock.results[0].value;
+  expect(report.releasedSessionIds).toEqual([s.id]);
+  expect(report.childAnswers?.get(id)).toMatchObject({
+    processEnded: true, exitCode: 7, message: 'The program exited with code 7.'
+  });
+  expect(frames(child)).toEqual([false]);
+  expect(s.manager.idleExpiryOf(id, undefined)?.outcome).toBe('ended');
+  expect(s.manager.idleExpiryOf(s.id, undefined)?.outcome).toBe('released');
+});
+
+async function beforeAdoption(borrowed: boolean, js = false) {
+  await root(borrowed, js);
+  const original = ChildProxyView.prototype.adopt;
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const adopt = vi.spyOn(ChildProxyView.prototype, 'adopt').mockImplementationOnce(async function (this: ChildProxyView, ...args) {
+    await gate;
+    return original.apply(this, args);
+  });
+  const child = s.dap.reportChild();
+  await vi.waitFor(() => expect(adopt).toHaveBeenCalledOnce());
+  const member = s.manager.getAllSessions().find(row => row.id !== s.id)!;
+  return { child, id: member.id, ending: s.manager.getSession(member.id)!.ending!, resume };
+}
+
+it.each([false, true])('Python child close before adoption, borrowed=%s', async borrowed => {
+  const { child, id, ending, resume } = await beforeAdoption(borrowed);
+  try {
+    const answer = JSON.parse(await s.call('close_debug_session', { sessionId: id }));
+    const warning = borrowed ? 'Release not confirmed: no detach was sent.'
+      : 'Termination not confirmed: no termination request was sent.';
+    expect(child.requests).toEqual([]);
+    expect(ending.acts).toEqual([{ kind: borrowed ? 'detach' : 'terminate-disconnect',
+      connection: 'child', outcome: 'unknown', written: false }]);
+    expect(answer).toEqual({ success: true, warning, message: 'Closed debug session: session-1. ' + warning });
+  } finally {
+    resume();
+  }
+  await vi.waitFor(() => expect(s.dap.replies.map(r => r.success)).toEqual([false]));
+  expect(child.requests).toEqual([]);
+});
+
+it('a successful child close without disconnect evidence leaves the write unknown', async () => {
+  const { id, member, ending } = await tree();
+  vi.spyOn(member.proxyManager!, 'stop').mockResolvedValueOnce({ closed: true });
+  await s.call('close_debug_session', { sessionId: id });
+  expect(ending.acts).toStrictEqual([{ kind: 'detach', connection: 'child', outcome: 'unknown' }]);
+});
+
+it('a borrowed js-debug child close reports what the view sent before adoption', async () => {
+  // In production js-debug waits only on microtasks here, so an outside close
+  // cannot land in this window. After resume, adoption's failure path releases the held report.
+  const { id, ending, resume } = await beforeAdoption(true, true);
+  try {
+    const answer = JSON.parse(await s.call('close_debug_session', { sessionId: id }));
+    const warning = 'Release not confirmed: no detach was sent.';
+    expect(answer).toEqual({ success: true, warning, message: 'Closed debug session: session-1. ' + warning });
+    expect(ending.acts).toEqual([{ kind: 'detach', connection: 'child', written: false, outcome: 'unknown' }]);
+  } finally {
+    resume();
   }
 });
