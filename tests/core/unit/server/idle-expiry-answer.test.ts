@@ -11,7 +11,7 @@
  * Real dispatch over the real SessionManager and store (mock proxy).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DebugLanguage } from '@debugmcp/shared';
+import { DebugLanguage, SessionState } from '@debugmcp/shared';
 import { DebugMcpServer } from '../../../../src/server.js';
 import { registerToolHandlers } from '../../../../src/server/tool-dispatch.js';
 import { createProductionDependencies, type Dependencies } from '../../../../src/container/dependencies.js';
@@ -297,14 +297,182 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         expect(await core.sessionManager.sweepIdle(WINDOW)).toEqual([id]);
       });
 
-      it('lets go of the session when the attach throws', async () => {
+      it.each([
+        [{ adapterConfig: 42 }, /adapterConfig/],
+        [{ breakOnExceptions: 'sometimes' }, /breakOnExceptions/],
+        [{ language: 'missing' }, /unsupported|not supported/i]
+      ] as const)('leaves no session on invalid input %j', async (args, reason) => {
+        build();
+        const create = vi.spyOn(core, 'createDebugSession').mockRejectedValue(new Error('unexpected creation'));
+        await expect(answer('create_debug_session', { language: 'mock', port: 5678, ...args })).rejects.toThrow(reason);
+        expect(create).not.toHaveBeenCalled();
+        expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [] });
+      });
+
+      it.each(['none', 'spawn', 'direct-connect'] as const)('handles an unavailable toolchain with %s attach', async attach => {
+        build();
+        vi.mocked(dependencies.adapterRegistry.getFactory).mockResolvedValue({
+          createAdapter: vi.fn(),
+          getMetadata: () => ({
+            language: 'mock', displayName: 'Mock', version: '1', author: 'test', description: 'test',
+            modes: { launch: true, attach }
+          }),
+          validate: async () => ({ valid: false, errors: ['no toolchain'], warnings: [] })
+        });
+        if (attach === 'direct-connect') {
+          vi.spyOn(core.sessionManager, 'attachToProcess').mockRejectedValue(new Error('connection refused'));
+          await expectRemoved({ port: 5678 }, /connection refused/);
+        } else {
+          const create = vi.spyOn(core, 'createDebugSession').mockRejectedValue(new Error('unexpected creation'));
+          const result = await answer('create_debug_session', { language: 'mock', port: 5678 });
+          expect(result).toMatchObject({ success: false, error: expect.stringContaining('no toolchain') });
+          expect(create).not.toHaveBeenCalled();
+          expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [] });
+        }
+      });
+
+      it('removes the session after a proxy initialization timeout', async () => {
+        build();
+        vi.spyOn(dependencies.mockProxyManager, 'start').mockRejectedValueOnce(new Error('initialization timed out'));
+        await expectRemoved({ port: 5678 }, /initialization timed out/);
+      });
+
+      async function expectRemoved(args: Record<string, unknown>, reason: RegExp) {
+        const manager = core.sessionManager;
+        const hold = manager.holdForCall.bind(manager);
+        const release = vi.fn();
+        vi.spyOn(manager, 'holdForCall').mockImplementation(id => {
+          const done = hold(id);
+          return () => { release(); done(); };
+        });
+        const close = vi.spyOn(manager, 'closeDebugSession');
+        const result = await answer('create_debug_session', { language: 'mock', ...args });
+        expect(result.success).toBe(false);
+        expect(result.message).toMatch(reason);
+        expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [], count: 0 });
+        expect(result).not.toHaveProperty('sessionId');
+        expect(result).not.toHaveProperty('state');
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
+        return result;
+      }
+
+      it.each([
+        ['disabled mode', 'none', [], { processId: 42 }, /Attach mode is not implemented/],
+        ['PID', 'spawn', ['port'], { processId: 42 }, /processId.*port/],
+        ['port', 'spawn', ['processId'], { port: 5678 }, /port.*processId/],
+        ['remote PID', 'spawn', ['processId'], { processId: 42, host: 'remote' }, /not loopback/],
+        ['remote host', 'spawn', ['adapterConfig'], { host: 'remote', adapterConfig: { deviceId: 'dev' } }, /by host/],
+        ['URI alone', 'spawn', ['port'], { adapterConfig: { vmServiceUri: 'ws://localhost' } }, /needs.*port/],
+        ['invalid verification window', 'spawn', ['port'], { port: 5678, verifyTimeout: -1 }, /verifyTimeout/]
+      ] as const)('removes a session refused by the controller for %s', async (_, attach, forms, args, reason) => {
+        build();
+        vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue({
+          language: 'mock', displayName: 'Mock', version: '1', author: 'test', description: 'test',
+          modes: { launch: true, attach, attachBy: [...forms] }
+        });
+        const result = await expectRemoved(args, reason);
+        if (attach === 'none') {
+          expect(result.message).toContain('Use start_debugging to launch the program instead.');
+          expect(result.message).toMatch(/availability\. No session remains: a retry is a new create_debug_session call\.$/);
+        }
+      });
+
+      it.each([
+        ['child session', 'created'],
+        ['operation in flight', 'created'],
+        ['adapter preparation failed', 'error'],
+        ['handshake rejected', 'error'],
+        ['target ended', 'stopped'],
+        ['verification timed out', 'error']
+      ] as const)('removes the new session on a returned failure (%s)', async (error, state) => {
+        build();
+        vi.spyOn(core.sessionManager, 'attachToProcess').mockResolvedValue({ success: false, state: state as SessionState, error });
+        await expectRemoved({ port: 5678 }, new RegExp(error));
+      });
+
+      it('holds the session through rollback while the idle sweep runs', async () => {
+        build();
+        const entered = deferred<void>();
+        const gate = deferred<void>();
+        const close = core.closeDebugSession.bind(core);
+        vi.spyOn(core, 'closeDebugSession').mockImplementation(async id => {
+          entered.resolve();
+          await gate.promise;
+          return close(id);
+        });
+        const { gate: attach, call } = await createWithItsAttachInFlight();
+        attach.reject(new Error('connection lost'));
+        await entered.promise;
+        vi.setSystemTime(Date.now() + WINDOW + 1);
+        const swept = await core.sessionManager.sweepIdle(WINDOW);
+        gate.resolve();
+        await call;
+        expect(swept).toEqual([]);
+        expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [] });
+      });
+
+      it('keeps the live proxy resource if rollback fails', async () => {
+        build();
+        const data = { proxyLogPath: 'proxy.log', proxyLogResource: 'debug://sessions/s/proxy-log' };
+        const read = vi.fn().mockResolvedValue('log line');
+        dependencies.fileSystem.readTail = read;
+        vi.spyOn(core.sessionManager, 'attachToProcess').mockResolvedValue({
+          success: false, state: SessionState.ERROR, error: 'initialize stalled', data
+        });
+        const close = vi.spyOn(core, 'closeDebugSession').mockRejectedValueOnce(new Error('close failed'));
+        const result = await answer('create_debug_session', { language: 'mock', port: 5678 });
+        expect(result.data).toEqual(data);
+        expect(read).toHaveBeenCalledBefore(close);
+        expect(result.message).toContain('initialize stalled. Session ');
+      });
+
+      it('reports the failed attach footprint even after rollback', async () => {
+        build();
+        const attachFootprint = { field: 'inspector', atAttach: 'signalled', atEnd: vi.fn(async () => 'closed') };
+        vi.spyOn(core.sessionManager, 'attachToProcess').mockResolvedValue({
+          success: false, state: SessionState.ERROR, error: 'initialize stalled', data: { attachFootprint }
+        });
+        const result = await answer('create_debug_session', { language: 'mock', port: 5678 });
+        expect(result.inspector).toBe('signalled');
+        expect(result).not.toHaveProperty('data');
+        expect(attachFootprint.atEnd).not.toHaveBeenCalled();
+        expect(result.message).toBe('initialize stalled. No session remains: a retry is a new create_debug_session call.');
+      });
+
+      it('reports the actual session if closing fails', async () => {
+        build();
+        vi.spyOn(core.sessionManager, 'attachToProcess').mockRejectedValue(new Error('no connection'));
+        vi.spyOn(core.sessionManager, 'closeDebugSession').mockRejectedValueOnce(new Error('close failed'));
+        const result = await answer('create_debug_session', { language: 'mock', port: 5678 });
+        expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [{ id: result.sessionId, state: 'created' }] });
+        for (const [event, message] of [['attach-failed', 'no connection'], ['rollback-failed', 'close failed']]) {
+          expect(core.logger.error).toHaveBeenCalledWith('session:' + event, expect.objectContaining({
+            error: { message, stack: expect.stringContaining(message) }
+          }));
+        }
+        expect(result).toMatchObject({ success: false, state: 'created', message: expect.stringMatching(/no connection.*close_debug_session/) });
+      });
+
+      it('does not close again when another call already removed the session', async () => {
+        build();
+        const close = vi.spyOn(core.sessionManager, 'closeDebugSession');
+        const { id, gate, call } = await createWithItsAttachInFlight();
+        await core.closeDebugSession(id);
+        gate.reject(new Error('already closed'));
+        const result = await call;
+        expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [] });
+        expect(result).not.toHaveProperty('sessionId');
+        expect(close).toHaveBeenCalledTimes(1);
+      });
+
+      it('removes the session when the attach throws', async () => {
         build();
         const { id, gate, call } = await createWithItsAttachInFlight();
         gate.reject(new Error('nothing is listening'));
-        expect(await call).toMatchObject({ success: false, sessionId: id });
-        vi.setSystemTime(Date.now() + WINDOW + 60_000);
-
-        expect(await core.sessionManager.sweepIdle(WINDOW)).toEqual([id]);
+        expect(await call).toMatchObject({ success: false, message: expect.stringContaining('nothing is listening') });
+        expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [] });
+        expect(core.sessionManager.getSession(id)).toBeUndefined();
       });
     });
 
