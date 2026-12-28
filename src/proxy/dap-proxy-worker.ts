@@ -2192,6 +2192,7 @@ export class DapProxyWorker {
     );
     if (expiry.expired()) return;
     try {
+      childClient.assertTransportOpen?.();
       // Function breakpoints of an adapter that has no request for them are
       // answered here: sent, they would never be answered (issue #1219).
       const unarmed = this.childConnections?.unarmedFunctionBreakpoints(payload.sessionId, payload.dapCommand, payload.dapArgs);
