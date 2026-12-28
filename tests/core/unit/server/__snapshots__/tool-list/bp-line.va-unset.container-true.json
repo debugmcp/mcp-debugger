@@ -712,7 +712,8 @@
             },
             "tail": {
               "type": "number",
-              "description": "Return the newest N entries in order (max: 1000). Overrides since and limit"
+              "minimum": 1,
+              "description": "Return the newest N entries in order (1 to 1000). Overrides since and limit"
             }
           },
           "required": [

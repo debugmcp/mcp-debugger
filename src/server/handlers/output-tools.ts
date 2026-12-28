@@ -1,8 +1,9 @@
 /**
  * Debuggee output tool: get_output.
  */
+import { isSessionTerminated, isTerminalSessionState } from '@debugmcp/shared';
 import type { WithSessionId } from '../tool-validation.js';
-import { OutputRingBuffer } from '../../session/output-buffer.js';
+import { OUTPUT_BUFFER_CAP, OutputRingBuffer } from '../../session/output-buffer.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { failureResult, jsonResult, type ToolResult } from '../tool-result.js';
 import { redactionSummary, runFactsFor } from './shared.js';
@@ -16,19 +17,34 @@ export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Pr
   if (!session) {
     return failureResult(`Session not found: ${args.sessionId}`);
   }
-  if (args.tail !== undefined && !Number.isFinite(args.tail)) {
-    return failureResult('tail must be a finite number');
+  for (const name of ['since', 'limit', 'tail'] as const) {
+    if (args[name] != null && !Number.isFinite(args[name])) {
+      return failureResult(`${name} must be a finite number`);
+    }
+  }
+  if (args.tail != null && args.tail < 1) {
+    return failureResult('tail must be at least 1');
   }
   const since = Math.max(0, args.since ?? 0);
-  const limit = Math.min(Math.max(1, Math.trunc(args.tail ?? args.limit ?? 100)), 1000);
   const buffer = session.outputBuffer ?? new OutputRingBuffer(); // never launched
-  const read = args.tail === undefined ? buffer.read(since, limit) : buffer.readTail(limit);
+  const read = args.tail == null
+    ? buffer.read(since, Math.min(args.limit ?? 100, OUTPUT_BUFFER_CAP))
+    : buffer.readTail(args.tail);
   let cursorNote: string | undefined;
-  if (args.tail !== undefined) {
-    if (args.since !== undefined) cursorNote = 'since is ignored when tail is given.';
-  } else if (since > (read.newestSeq ?? 0)) {
-    const end = read.newestSeq === undefined ? 'the end of the empty buffer' : `the newest entry (seq ${read.newestSeq})`;
-    cursorNote = `since=${since} is past ${end} — use since=${read.nextSince} for new output or tail=N for the latest N entries.`;
+  if (args.tail != null) {
+    if (args.since != null) cursorNote = 'since is ignored when tail is given.';
+  } else if (since > read.nextSince) {
+    const ended = isTerminalSessionState(session.state) || isSessionTerminated(session);
+    if (read.newestSeq === undefined) {
+      const advice = ended ? 'The run has ended with no captured output.'
+        : session.outputBuffer ? 'Use since=0 to poll.' : 'Use since=0 after launch.';
+      cursorNote = `since=${since} is past the empty buffer. ${advice}`;
+    } else {
+      const advice = ended
+        ? 'The run has ended, so use since=0 for all retained entries or tail=N for the latest N.'
+        : `Use since=${read.nextSince} for new output, since=0 for all retained entries or tail=N for the latest N.`;
+      cursorNote = `since=${since} is past the newest entry (seq ${read.newestSeq}). ${advice}`;
+    }
   }
   const redaction = redactionSummary(read.entries);
   // A child whose adapter delivers the tree's stdout and stderr on the
@@ -47,7 +63,12 @@ export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Pr
   return jsonResult({
     success: true,
     sessionId: args.sessionId,
-    ...read,
+    entries: read.entries,
+    oldestSeq: read.oldestSeq,
+    newestSeq: read.newestSeq,
+    nextSince: read.nextSince,
+    hasMore: read.hasMore,
+    dropped: read.dropped,
     ...(redaction ? { redaction } : {}),
     ...(outputOn ? { outputOn } : {}),
     ...(note ? { note } : {}),

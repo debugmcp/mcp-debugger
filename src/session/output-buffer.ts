@@ -68,16 +68,18 @@ export class OutputRingBuffer {
   }
 
   readTail(count: number): OutputReadResult {
-    return this.read(Math.max(0, this.nextSeq - 1 - count), count);
+    const size = Math.min(OUTPUT_BUFFER_CAP, Math.max(1, Math.trunc(count) || 1));
+    return this.read(this.nextSeq - 1 - size, size);
   }
 
   read(since: number, limit: number): OutputReadResult {
-    const matched = this.entries.filter(e => e.seq > since);
-    const page = matched.slice(0, limit).map(({ categoryOmitted: _omitted, ...entry }) => entry);
+    const cursor = Math.max(0, since || 0);
+    const matched = this.entries.filter(e => e.seq > cursor);
+    const page = matched.slice(0, Math.max(1, limit || 1)).map(({ categoryOmitted: _omitted, ...entry }) => entry);
     return {
       entries: page,
       ...(this.entries.length ? { oldestSeq: this.entries[0].seq, newestSeq: this.nextSeq - 1 } : {}),
-      nextSince: page.length > 0 ? page[page.length - 1].seq : Math.min(since, this.nextSeq - 1),
+      nextSince: page.length > 0 ? page[page.length - 1].seq : Math.min(cursor, this.nextSeq - 1),
       hasMore: matched.length > page.length,
       dropped: this.droppedCount
     };

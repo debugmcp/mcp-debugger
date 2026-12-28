@@ -1760,7 +1760,9 @@ Gets the debuggee's output (stdout/stderr/console) captured for a session. Outpu
 - `sessionId` (string, required): The ID of the debug session.
 - `since` (number, optional): Sequence cursor — only entries with `seq` greater than this are returned. Pass `nextSince` from the previous response to fetch only new output. Default: `0` (start of the buffer).
 - `limit` (number, optional): Maximum entries to return (default: 100, max: 1000).
-- `tail` (number, optional) returns the latest N entries in arrival order (1–1000). It overrides `since` and `limit`. Omit `tail` on the next call and pass `since: nextSince` to continue.
+- `tail` (number, optional): Return the latest N entries in arrival order (1 to 1000). Values below 1 are rejected. Counts are rounded down and capped at 1000. This overrides `since` and `limit`. Omit `tail` on the next call and pass `since: nextSince` to continue.
+
+All three numeric arguments must be finite when supplied, even if `tail` overrides them. Both `null` and `"null"` mean omitted.
 
 **Response:**
 ```json
