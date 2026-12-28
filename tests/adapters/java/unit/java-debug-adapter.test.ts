@@ -325,7 +325,7 @@ describe('JavaDebugAdapter', () => {
         expect(result.args).toContain('JdiDapServer');
       } catch (error) {
         // JDI bridge not compiled â€” verify the error message
-        expect((error as Error).message).toMatch(/JDI bridge not compiled/);
+        expect((error as Error).message).toMatch(/Failed to compile the Java JDI bridge/);
       }
     });
 
@@ -339,7 +339,7 @@ describe('JavaDebugAdapter', () => {
         scriptPath: '/app/Main.java',
         scriptArgs: [],
         launchConfig: {}
-      })).toThrow(/JDI bridge not compiled|Valid TCP port/);
+      })).toThrow(/Failed to compile the Java JDI bridge|Valid TCP port/);
     });
 
     it('passes --owner-pid from MCP_DEBUGGER_MAIN_PID when set', () => {
@@ -360,7 +360,7 @@ describe('JavaDebugAdapter', () => {
         expect(result.args[idx + 1]).toBe('424242');
       } catch (error) {
         // JDI bridge not compiled in this environment â€” covered by other tests
-        expect((error as Error).message).toMatch(/JDI bridge not compiled/);
+        expect((error as Error).message).toMatch(/Failed to compile the Java JDI bridge/);
       }
     });
 
@@ -381,7 +381,7 @@ describe('JavaDebugAdapter', () => {
         expect(idx).toBeGreaterThanOrEqual(0);
         expect(result.args[idx + 1]).toBe(String(process.ppid));
       } catch (error) {
-        expect((error as Error).message).toMatch(/JDI bridge not compiled/);
+        expect((error as Error).message).toMatch(/Failed to compile the Java JDI bridge/);
       }
     });
   });
