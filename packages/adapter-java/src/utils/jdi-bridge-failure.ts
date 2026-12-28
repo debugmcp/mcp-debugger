@@ -31,45 +31,59 @@ const MAX_ERRORS = 15;
 const MAX_CHARS = 2000;
 const MAX_DETAILS = 3;
 
-function selectDiagnostics(raw: string | undefined): string | undefined {
-  const trimmed = raw?.trim();
-  if (!trimmed) return undefined;
-  const rawLines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+interface DiagnosticBlock {
+  headline: string;
+  details: string[];
+}
+
+function parseDiagnosticBlocks(raw: string): DiagnosticBlock[] {
+  const rawLines = raw.split(/\r?\n/);
   const safeLines = sanitizeStderr(rawLines);
+  const blocks: DiagnosticBlock[] = [];
+  let current: DiagnosticBlock | undefined;
+  for (const [i, line] of rawLines.entries()) {
+    const indented = /^\s/.test(line);
+    if (!indented && ERROR_LINE.test(line)) {
+      current = { headline: safeLines[i]!, details: [] };
+      blocks.push(current);
+    } else if (current && line.trim() === '^') {
+      // Discard everything through the caret, including the echoed source (possibly blank).
+      current.details = [];
+    } else if (current && indented && line.trim() && current.details.length < MAX_DETAILS) {
+      // Some errors have no source or caret. If output is truncated before the
+      // caret, an indented source line can therefore appear as a detail.
+      current.details.push(safeLines[i]!);
+    }
+  }
+  return blocks;
+}
+
+function selectDiagnostics(raw: string | undefined): string | undefined {
+  if (!raw?.trim()) return undefined;
+  const blocks = parseDiagnosticBlocks(raw);
+  if (!blocks.length) return sanitizeStderrTail(raw.trim(), { maxLines: 15, maxChars: MAX_CHARS }) || undefined;
   const seen = new Set<string>();
   let out = '';
   let shown = 0;
   let full = false;
-  for (let i = 0; i < rawLines.length; i++) {
-    if (!ERROR_LINE.test(rawLines[i]!)) continue;
-    const safe = safeLines[i]!;
-    const key = ERROR_LINE.exec(safe)?.[1]?.trim() ?? safe;
+  for (const { headline, details } of blocks) {
+    const key = ERROR_LINE.exec(headline)?.[1]?.trim() ?? headline;
     if (seen.has(key)) continue;
     seen.add(key);
     // Keep counting distinct errors even when no more headlines fit.
     if (full || shown === MAX_ERRORS) continue;
-    if (shown && out.length + 1 + safe.length > MAX_CHARS) {
+    if (shown && out.length + 1 + headline.length > MAX_CHARS) {
       full = true;
       continue;
     }
     if (shown) out += '\n';
-    out += safe;
+    out += [headline, ...details].join('\n');
     shown++;
-
-    // javac echoes the source immediately before its caret, even for indented code.
-    let next = i + 1;
-    if (rawLines[next + 1]?.trim() === '^') next += 2;
-    for (let j = next; j < next + MAX_DETAILS && j < rawLines.length; j++) {
-      const line = rawLines[j]!;
-      if (!/^\s/.test(line) || line.trim() === '^' || ERROR_LINE.test(line)) break;
-      out += '\n' + safeLines[j];
-    }
     if (out.length > MAX_CHARS) {
-      out = out.slice(0, MAX_CHARS) + '…';
+      out = out.slice(0, MAX_CHARS).trimEnd() + '…';
       full = true;
     }
   }
-  if (!shown) return sanitizeStderrTail(trimmed, { maxLines: 15, maxChars: MAX_CHARS }) || undefined;
   return seen.size > shown ? `${out} (first ${shown} of ${seen.size} distinct errors)` : out;
 }
 

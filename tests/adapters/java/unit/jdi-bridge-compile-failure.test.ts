@@ -186,6 +186,72 @@ function captureBuildAdapterError(adapter: JavaDebugAdapter): string {
   throw new Error('Expected buildAdapterCommand to throw');
 }
 
+describe('javac diagnostic blocks (#1564)', () => {
+  function render(...lines: string[]): string {
+    return formatJdiBridgeFailure({ kind: 'javac_failed', diagnostics: lines.join('\n') });
+  }
+
+  it('does not promote echoed source containing : error: to a headline', () => {
+    const message = render(
+      'Bridge.java:10: error: cannot find symbol',
+      '    log("JDI: error: " + missingSym);',
+      '                         ^',
+      '  symbol:   variable missingSym',
+      '  location: class Bridge'
+    );
+    expect(message).not.toContain('log("JDI');
+    expect(message).toContain('  symbol:   variable missingSym\n  location: class Bridge');
+  });
+
+  const missing = 'Bridge.java:5: error: cannot find symbol';
+  const detail = '  symbol:   class Missing';
+  const location = '  location: class Bridge';
+
+  it('keeps a blank-source explanation with the second error', () => {
+    const first = 'error: file not found: Extra.java';
+    expect(render(first, missing, '', '^', detail, location))
+      .toContain([first, missing, detail, location].join('\n'));
+  });
+
+  it('keeps the explanation after a standalone blank source line', () => {
+    expect(render(missing, '', '^', detail, location)).toContain([missing, detail, location].join('\n'));
+  });
+
+  it('counts an indented : error: line toward the detail limit only', () => {
+    const explanation = '  reason: error: unresolved type';
+    const message = render(missing, explanation, detail, location, '  fourth detail');
+    expect(message).toContain([missing, explanation, detail, location].join('\n'));
+    expect(message).not.toContain('fourth detail');
+  });
+
+  it('skips an indented caret and keeps the explanation after it', () => {
+    const message = render(missing, '    ^', detail);
+    expect(message).not.toContain('^');
+    expect(message).toContain(detail);
+  });
+
+  it('stops at the first headline that does not fit even if a later one fits', () => {
+    const message = render('error: first'.padEnd(1900, 'x'), 'error: second'.padEnd(200, 'y'), 'error: third'.padEnd(50, 'z'));
+    expect(message).toContain('(first 1 of 3 distinct errors)');
+    expect(message).not.toMatch(/error: (second|third)/);
+  });
+
+  it('labels character truncation even with fewer than fifteen errors', () => {
+    const errors = Array.from({ length: 5 }, (_, i) => ('error: problem ' + i).padEnd(950, 'x'));
+    expect(render(...errors)).toContain('(first 2 of 5 distinct errors)');
+  });
+
+  it('keeps the beginning of an oversized first headline', () => {
+    const headline = 'JdiDapServer.java:1: error: ' + 'x'.repeat(5000);
+    expect(render(headline)).toContain(headline.slice(0, 2000) + '…');
+  });
+
+  it('keeps the ellipsis on the headline when only a newline fits', () => {
+    const headline = missing.padEnd(1999, 'x');
+    expect(render(headline, detail)).toContain(headline + '…');
+  });
+});
+
 describe('JDI bridge first-use compile failures (issue #1540)', () => {
   let adapter: JavaDebugAdapter;
 

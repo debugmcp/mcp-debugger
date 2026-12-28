@@ -133,7 +133,7 @@ export function describeUncompiledJdiBridge(): string {
   const sourceDir = resolveJdiBridgeSourceDir();
   if (!sourceDir) return formatJdiBridgeUncompiledStatus({ kind: 'source_missing', searchedDirs: candidateSourceDirs() });
   const javac = findJavac();
-  if (!javac) return formatJdiBridgeUncompiledStatus({ kind: 'no_javac', javaHome: process.env.JAVA_HOME });
+  if (!javac) return formatJdiBridgeUncompiledStatus({ kind: 'no_javac', javaHome: process.env.JAVA_HOME || undefined });
   return formatJdiBridgeUncompiledStatus({ kind: 'javac_found', outDir: path.join(sourceDir, 'out'), sourceFile: path.join(sourceDir, 'JdiDapServer.java'), javacPath: javac });
 }
 
