@@ -748,21 +748,35 @@ describe('CdpFunctionBreakpointBridge', () => {
       expect(outputs[0].body).toEqual({ category: 'console', output: 'n=3 done\n' });
     });
 
+    const first = '32e00cfa-1e34-4c86-a740-763bb099afcb';
+    const second = '92349b50-1119-481c-95a1-270a10a958a7';
+    it.each([
+      'x' + first, '\0' + first.toUpperCase(), '\0' + first.replace('-4', '-5'),
+      '\0' + first.replace('-a', '-7'), '\0' + first + 'x', '\0\n', '\0' + first.slice(1)
+    ])('keeps invalid frame %j as text', async prefix => {
+      await attach();
+      const output = vi.fn();
+      bridge.on('outputEvent', output);
+      const payload = prefix + '\0text';
+      cdp.emit('cdp-event', 'Runtime.bindingCalled', { name: JS_LOGPOINT_BINDING, payload });
+      expect(output.mock.calls[0][0].body).toEqual({ category: 'console', output: payload.replaceAll('\0', ' ') + '\n' });
+    });
+
     it('keeps the producing id through queue flush and direct delivery on the same line', async () => {
       const outputs: DebugProtocol.OutputEvent[] = [];
       bridge.on('outputEvent', evt => outputs.push(evt));
       await attach();
       const context: Record<string, unknown> = {};
       const hit = (id: string) => {
-        const bp = JsDebugAdapterPolicy.logpoints.toWire({ id, line: 5, logMessage: 'same' });
+        const bp = JsDebugAdapterPolicy.logpoints.toWire({ id, line: 5, logMessage: 'sa\0me' });
         new Function('globalThis', JS_LOGPOINT_BINDING, bp.condition!)(context, context[JS_LOGPOINT_BINDING]);
       };
-      hit('old');
+      hit(first);
       context[JS_LOGPOINT_BINDING] = (payload: string) => cdp.emit('cdp-event', 'Runtime.bindingCalled', { name: JS_LOGPOINT_BINDING, payload });
       new Function('globalThis', JS_LOGPOINT_BINDING, JS_LOGPOINT_FLUSH)(context, context[JS_LOGPOINT_BINDING]);
-      hit('new');
-      expect(outputs.map(e => e.body)).toEqual(['old', 'new'].map(mcpBreakpointId =>
-        ({ category: 'console', output: 'same\n', data: { mcpBreakpointId } })));
+      hit(second);
+      expect(outputs.map(e => e.body)).toEqual([first, second].map(mcpBreakpointId =>
+        ({ category: 'console', output: 'sa me\n', data: { mcpBreakpointId } })));
     });
 
     it('tolerates a failed addBinding: the attach still completes and function breakpoints still work', async () => {

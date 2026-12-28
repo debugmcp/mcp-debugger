@@ -638,6 +638,21 @@ describe('cobol shim logpoints', () => {
     expect(r.commands).toEqual(['continue']);
   });
 
+  it.each([undefined, 'WS-IDX <= 2'])('keeps both ids on one line with condition %s', async condition => {
+    h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: engine => installMemory(engine, helloMemory()) });
+    await bringUp(h);
+    rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const ids = ['first', 'second'];
+    await h.client.request('setBreakpoints', {
+      source: { path: HELLO_COB },
+      breakpoints: ids.map(id => toWireSourceBreakpoint({ id, line: 32, condition, logMessage: id }, CobolAdapterPolicy))
+    });
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
+    await waitFor(() => h!.client.events('output').length === 2);
+    expect(h.client.events('output').map(e => e.body)).toEqual(ids.map(id =>
+      ({ category: 'console', output: id + '\n', data: { mcpBreakpointId: id } })));
+  });
+
   it('a pausing breakpoint on the same stop logs and pauses, reporting only the pausing id', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: (engine) => installMemory(engine, helloMemory()) });
     await bringUp(h);

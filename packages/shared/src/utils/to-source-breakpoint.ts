@@ -11,6 +11,12 @@ import type { AdapterPolicy } from '../interfaces/adapter-policy.js';
  */
 import { DebugProtocol } from '@vscode/debugprotocol';
 
+/** Exact lowercase UUID v4 spelling issued by BreakpointController. */
+export function isBreakpointId(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 36 &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
 export interface BreakpointFields {
   id?: string;
   line: number;

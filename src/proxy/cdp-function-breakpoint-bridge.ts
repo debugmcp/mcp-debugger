@@ -18,7 +18,7 @@
 import { EventEmitter } from 'events';
 import { fileURLToPath } from 'url';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { JS_LOGPOINT_BINDING, JS_LOGPOINT_CLEAR, JS_LOGPOINT_FLUSH, JS_LOGPOINT_UNBIND } from '@debugmcp/shared';
+import { isBreakpointId, JS_LOGPOINT_BINDING, JS_LOGPOINT_CLEAR, JS_LOGPOINT_FLUSH, JS_LOGPOINT_UNBIND } from '@debugmcp/shared';
 import { CdpCallTimeoutError, CdpProxyClient } from './cdp-proxy-client.js';
 import { createLogger } from '../utils/logger.js';
 
@@ -676,9 +676,10 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
         // One rendered logpoint message; the session's output buffer and
         // the output resource receive it like any adapter output event.
         const payload = String(params.payload ?? '');
-        const end = payload.startsWith('\0') ? payload.indexOf('\0', 1) : -1;
-        const data = end > 1 ? { mcpBreakpointId: payload.slice(1, end) } : undefined;
-        const output = data ? payload.slice(end + 1) : payload;
+        // The program can call the binding. Inspect only the fixed-size header.
+        const id = payload[0] === '\0' && payload[37] === '\0' && payload.slice(1, 37);
+        const data = isBreakpointId(id) ? { mcpBreakpointId: id } : undefined;
+        const output = (data ? payload.slice(38) : payload).replaceAll('\0', ' ');
         this.emit('outputEvent', {
           seq: 0,
           type: 'event',

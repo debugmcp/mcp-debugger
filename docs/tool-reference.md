@@ -1754,7 +1754,7 @@ Gets source code context around a specific line in a file.
 
 ### get_output
 
-Gets the debuggee's output (stdout/stderr/console) captured for a session, with `breakpointId` on entries whose logpoint can be identified. Output is delivered by the debug adapter as DAP `output` events and buffered per launch (issue #218).
+Gets the debuggee's output (stdout/stderr/console) captured for a session. JavaScript and COBOL logpoint lines carry `breakpointId`. Other languages omit it. Output is delivered by the debug adapter as DAP `output` events and buffered per launch (issue #218).
 
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
@@ -1771,7 +1771,7 @@ All three numeric arguments must be finite when supplied, even if `tail` overrid
   "sessionId": "a4d1acc8-84a8-44fe-a13e-28628c5b33c7",
   "entries": [
     { "seq": 1, "category": "stdout", "output": "Factorial of 5: 120\n", "timestamp": 1754140800123 },
-    { "seq": 2, "category": "stderr", "output": "warning: deprecated\n", "timestamp": 1754140800345 }
+    { "seq": 2, "category": "console", "output": "n=5\n", "breakpointId": "32e00cfa-1e34-4c86-a740-763bb099afcb", "timestamp": 1754140800345 }
   ],
   "oldestSeq": 1,
   "newestSeq": 2,
@@ -1782,6 +1782,7 @@ All three numeric arguments must be finite when supplied, even if `tail` overrid
 ```
 
 **Notes:**
+- `breakpointId` matches the ID from `set_breakpoint` and `list_breakpoints`. Buffered lines keep their IDs after removal. Late hits can still name the last 256 logpoints removed in this launch. Python, Go, C/C++, Rust and Dart logpoint lines have no ID.
 - The buffer holds the last 1000 entries per launch; older entries are evicted and counted in `dropped`. Individual entries longer than 8192 characters are cut and flagged `"truncated": true`.
 - Adapter-internal `telemetry` events are filtered out at capture time, as are output events an adapter policy declares to be pure adapter noise — e.g. LLDB's harmless DWARF-parser error spew on MinGW-built rust/cpp binaries (issue #361); suppressed lines remain visible in debug logs. All other categories (`stdout`, `stderr`, `console`, `important`, ...) are kept. Adapters that omit a category default to `console`.
 - Works while the program is running and after it finishes — output stays readable until `close_debug_session`. Re-launching a session starts a fresh buffer (seq restarts at 1). When a JavaScript debug launch ended (`stopped`) without any program target ever connecting to js-debug (issue #1464), `note` carries `No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.` alongside the captured stdout/stderr entries (and `debug://sessions/{sessionId}/output` prepends that line ahead of the transcript).

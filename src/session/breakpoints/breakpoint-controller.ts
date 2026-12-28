@@ -155,6 +155,11 @@ export interface FunctionBreakpointRemoval {
 }
 
 export class BreakpointController {
+  private deleteLineBreakpoint(session: ManagedSession, bp: Breakpoint): void {
+    if (bp.logMessage !== undefined) session.outputBuffer?.rememberRemovedLogpoint(bp.id);
+    session.breakpoints.delete(bp.id);
+  }
+
   /**
    * What is waiting for an armed pause to land, per session (issue #1146):
    * the files whose sets changed, whether the function set did, and the
@@ -1050,7 +1055,7 @@ export class BreakpointController {
       return { removed: undefined };
     }
 
-    session.breakpoints.delete(breakpointId);
+    this.deleteLineBreakpoint(session, breakpoint);
     this.ctx.logger.info('debug:breakpoint', {
       event: 'removed',
       sessionId,
@@ -1154,7 +1159,7 @@ export class BreakpointController {
     }
 
     for (const bp of removed) {
-      session.breakpoints.delete(bp.id);
+      this.deleteLineBreakpoint(session, bp);
       this.ctx.logger.info('debug:breakpoint', {
         event: 'removed',
         sessionId,
@@ -1193,7 +1198,7 @@ export class BreakpointController {
       : [];
 
     for (const bp of toClear) {
-      session.breakpoints.delete(bp.id);
+      this.deleteLineBreakpoint(session, bp);
     }
     for (const bp of fnToClear) {
       session.functionBreakpoints.delete(bp.id);

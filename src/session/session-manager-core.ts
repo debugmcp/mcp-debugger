@@ -23,7 +23,7 @@ import type {
   StackFrame,
   StopTopFrameLine
 } from '@debugmcp/shared';
-import { toInitialBreakpoint, uncheckedNoteField } from '@debugmcp/shared';
+import { isBreakpointId, toInitialBreakpoint, uncheckedNoteField } from '@debugmcp/shared';
 import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS, privateStateNotice, privateStatePath } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
 import { StateShadow, shadowMode } from './machine/shadow.js';
@@ -3347,20 +3347,11 @@ export abstract class SessionManagerCore extends EventEmitter {
       // the get_output tool and the debug:// output resource. The original
       // text is deliberately not retained.
       const { text, redacted } = this.redactForBuffer(body.output);
-      // A queued hit may outlive its breakpoint. Prefer the producer's public id.
-      const logpoints = policy?.logpoints;
-      const producer: unknown = logpoints?.toWire && category === 'console' && body.data?.mcpBreakpointId;
-      const adapterId = (body as { breakpointId?: number }).breakpointId;
-      let breakpointId = typeof producer === 'string' ? producer : undefined;
-      // A program write can share both the location and stdout with a logpoint.
-      const located = category === 'console' && logpoints?.supported && !logpoints.toWire &&
-        logpoints.category === category && !(body.category && policy?.programOutput?.explicitConsoleIsProgram) &&
-        body.source?.path && body.line !== undefined;
-      if (!breakpointId && (adapterId !== undefined || located)) {
-        const matches = [...session.breakpoints.values()].filter(bp => bp.logMessage !== undefined &&
-          (adapterId !== undefined ? bp.adapterId === adapterId : bp.file === body.source?.path && bp.line === body.line));
-        if (matches.length === 1) breakpointId = matches[0].id;
-      }
+      // Neither a binding payload nor an engine's DAP data proves issuance.
+      const producer: unknown = policy?.logpoints?.toWire && category === 'console' && body.data?.mcpBreakpointId;
+      const breakpointId = isBreakpointId(producer) &&
+        (session.breakpoints.get(producer)?.logMessage !== undefined || outputBuffer.wasLogpoint(producer))
+        ? producer : undefined;
       // Push to the closure-captured buffer, NOT session.outputBuffer — see
       // the buffer construction above (issue #358).
       const entry: SessionOutputEntry | undefined = outputBuffer.push(
