@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertParentCloseWithoutOrWithEngineCrashExit,
-  releasedForkRanOrEngineCrashed
+  releasedForkRanOrEngineCrashed,
+  releasedTargetServingOrEngineCrashed
 } from '../../test-utils/helpers/released-fork-outcome.js';
 
 type Observation = Parameters<typeof releasedForkRanOrEngineCrashed>[0];
@@ -91,6 +92,55 @@ for (const platform of ['linux', 'darwin'] as const) {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+describe('releasedTargetServingOrEngineCrashed (issue #1557)', () => {
+  const affected = {
+    nodeVersion: 'v22.24.0', platform: 'win32' as const, inspectPort: 63642,
+    listening: true, httpAnswer: 'work done: 3'
+  };
+  const fixed = { ...affected, nodeVersion: 'v24.19.0' };
+  const dead = { ...affected, listening: false, httpAnswer: 'failed: ECONNREFUSED' };
+
+  it.each([affected, fixed])('requires both services on live Node $nodeVersion', (input) => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(releasedTargetServingOrEngineCrashed(input)).toBe('serving');
+    expect(() => releasedTargetServingOrEngineCrashed({ ...input, listening: false }))
+      .toThrow(/target still alive, 127\.0\.0\.1:63642 no longer listens/);
+    expect(() => releasedTargetServingOrEngineCrashed({ ...input, httpAnswer: 'wrong' }))
+      .toThrow(/target still alive.*HTTP/);
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { platform: 'win32', code: 3221225477, signal: null },
+    { platform: 'win32', code: -1073741819, signal: null },
+    { platform: 'linux', code: null, signal: 'SIGSEGV' }
+  ] as const)('accepts $platform $code $signal only on affected Node', ({ platform, code, signal }) => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const exit = { code, signal };
+    expect(() => releasedTargetServingOrEngineCrashed({ ...fixed, platform, exit }))
+      .toThrow(`target exited (code=${code}, signal=${signal}) on fixed Node`);
+    expect(releasedTargetServingOrEngineCrashed({ ...dead, platform, exit })).toBe('engine-crash');
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('engine crashed on detach'));
+  });
+
+  it.each([
+    { platform: 'win32', code: 0, signal: null },
+    { platform: 'win32', code: 2, signal: null },
+    { platform: 'win32', code: null, signal: 'SIGSEGV' },
+    { platform: 'linux', code: 1, signal: null },
+    { platform: 'linux', code: null, signal: 'SIGTERM' },
+    { platform: 'linux', code: 3221225477, signal: null }
+  ] as const)('rejects $platform $code $signal on either version', ({ platform, code, signal }) => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const input of [dead, fixed]) {
+      expect(() => releasedTargetServingOrEngineCrashed({ ...input, platform, exit: { code, signal } }))
+        .toThrow(`target exited (code=${code}, signal=${signal})`);
+    }
+    expect(warning).not.toHaveBeenCalled();
+  });
+});
 
 describe('releasedForkRanOrEngineCrashed (issue #1119)', () => {
   it.each(cases)('$name', ({ observation: observed, outcome }) => {
