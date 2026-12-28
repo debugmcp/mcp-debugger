@@ -62,3 +62,28 @@ export function releasedForkRanOrEngineCrashed({
   }
   return ran ? 'ran' : 'engine-crash';
 }
+
+/**
+ * Assert a root-close outcome for a parent that forwards its released fork's
+ * exit code (`process.exit(code ?? 1)`): on fixed Node no exit may be observed;
+ * on an affected Node either no exit or the #1119 detach crash exit code alone
+ * (issue #1543).
+ */
+export function assertParentCloseWithoutOrWithEngineCrashExit({
+  processEnded, exitCode, nodeVersion = process.version, platform = process.platform
+}: {
+  processEnded?: boolean;
+  exitCode?: number;
+  nodeVersion?: string;
+  platform?: NodeJS.Platform;
+}): void {
+  const details = JSON.stringify({ processEnded, exitCode, nodeVersion, platform });
+  if (hasInspectorSocketCrashFix(nodeVersion) || processEnded === undefined) {
+    expect(processEnded, details).toBeUndefined();
+    expect(exitCode, details).toBeUndefined();
+    return;
+  }
+  expect(processEnded, details).toBe(true);
+  const expectedCodes = platform === 'win32' ? WINDOWS_CRASH_EXIT_CODES : [1];
+  expect(expectedCodes, details).toContain(exitCode);
+}

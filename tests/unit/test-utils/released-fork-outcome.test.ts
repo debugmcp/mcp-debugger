@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { releasedForkRanOrEngineCrashed } from '../../test-utils/helpers/released-fork-outcome.js';
+import {
+  assertParentCloseWithoutOrWithEngineCrashExit,
+  releasedForkRanOrEngineCrashed
+} from '../../test-utils/helpers/released-fork-outcome.js';
 
 type Observation = Parameters<typeof releasedForkRanOrEngineCrashed>[0];
 interface Case {
@@ -101,6 +104,27 @@ describe('releasedForkRanOrEngineCrashed (issue #1119)', () => {
       if (outcome === 'engine-crash') {
         expect(warning).toHaveBeenCalledWith(expect.stringContaining('native crash status after detach'));
       }
+    }
+  });
+});
+
+describe('assertParentCloseWithoutOrWithEngineCrashExit (issue #1543)', () => {
+  it.each([
+    { name: 'no exit on affected Windows', input: { nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: true },
+    { name: 'no exit on fixed Node', input: { nodeVersion: 'v24.19.0', platform: 'win32' as const }, ok: true },
+    { name: 'signed crash code on affected Windows', input: { processEnded: true, exitCode: -1073741819, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: true },
+    { name: 'unsigned crash code on affected Windows', input: { processEnded: true, exitCode: 3221225477, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: true },
+    { name: 'forwarded signal code 1 on affected Linux', input: { processEnded: true, exitCode: 1, nodeVersion: 'v24.14.1', platform: 'linux' as const }, ok: true },
+    { name: 'crash code rejected on fixed Node', input: { processEnded: true, exitCode: -1073741819, nodeVersion: 'v24.19.0', platform: 'win32' as const }, ok: false },
+    { name: 'exit code 0 rejected on affected Windows', input: { processEnded: true, exitCode: 0, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: false },
+    { name: 'unrelated exit code 2 rejected on affected Windows', input: { processEnded: true, exitCode: 2, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: false },
+    { name: 'Windows crash code rejected on affected Linux', input: { processEnded: true, exitCode: -1073741819, nodeVersion: 'v24.14.1', platform: 'linux' as const }, ok: false },
+    { name: 'exitCode without processEnded rejected', input: { exitCode: -1073741819, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: false }
+  ])('$name', ({ input, ok }) => {
+    if (ok) {
+      expect(() => assertParentCloseWithoutOrWithEngineCrashExit(input)).not.toThrow();
+    } else {
+      expect(() => assertParentCloseWithoutOrWithEngineCrashExit(input)).toThrow();
     }
   });
 });
