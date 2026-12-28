@@ -9,7 +9,7 @@
  * in-order delivery.
  */
 import { describe, it, expect, vi } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { MinimalDapClient } from '../../../src/proxy/minimal-dap.js';
 
 vi.mock('../../../src/utils/logger.js', () => ({
