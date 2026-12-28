@@ -155,6 +155,8 @@ step_out { "sessionId": "..." }
 continue_execution { "sessionId": "..." }
 ```
 
+**A `suspendPolicy: "thread"` breakpoint holds one thread, for one reported stop (issue #1549).** The first thread to reach it stops and is reported; the rest of the program runs. While that stop is held, another thread that reaches the same breakpoint is not stopped: it runs on, its `condition` is not evaluated, and the bridge counts it. The first such arrival is announced in the session output (`get_output`), and when the stop is continued or stepped the output says how many arrivals were observed and let run (a detach and the end of the program say it too, while the output can still be delivered). One hit of a different thread-policy breakpoint during the hold, or during a stop of every thread, is kept, its thread suspended, and reported as the next stop right after the current one is continued; a further hit is let run and counted in the same line. `continue_execution` resumes the program whichever thread it names (the bridge has no single-thread execution): it releases every suspension the debugger made, a held stop, a `pause_execution` of one thread or of every thread, a stop of every thread, except the kept stop, which is reported next. So after a continue no thread is left suspended for a stop the session no longer shows; a step and a detach end the hold the same way. A step lets the kept hit run too, and the output says so. Before, every thread that reached the line stopped and was reported, and `continue_execution` resumed only one of them: in a thread pool, the rest stayed parked until the session detached.
+
 ### 5. Examine Program State
 
 ```text
