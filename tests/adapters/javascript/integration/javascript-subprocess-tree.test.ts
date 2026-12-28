@@ -18,7 +18,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
-import { releasedForkRanOrEngineCrashed } from '../../../test-utils/helpers/released-fork-outcome.js';
+import {
+  assertParentCloseWithoutOrWithEngineCrashExit,
+  releasedForkRanOrEngineCrashed
+} from '../../../test-utils/helpers/released-fork-outcome.js';
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const treeDir = path.join(root, 'tests/fixtures/javascript/subprocess-tree');
@@ -65,7 +68,7 @@ interface Stop extends ToolAnswer {
     snapshot?: { locals?: Record<string, string> };
   };
 }
-interface Closed extends ToolAnswer { childrenClosed?: number; processEnded?: boolean; released?: boolean }
+interface Closed extends ToolAnswer { childrenClosed?: number; processEnded?: boolean; exitCode?: number; released?: boolean; warning?: string }
 interface Output extends ToolAnswer {
   entries: Array<{ output: string; category?: string }>;
   outputOn?: string;
@@ -336,7 +339,11 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     const closed = await call<Closed>('close_debug_session', { sessionId: rootId });
     expect(closed.success, JSON.stringify(closed)).toBe(true);
     expect(closed.childrenClosed, JSON.stringify(closed)).toBe(1);
-    expect(closed.processEnded).toBeUndefined();
+    expect(closed.warning, JSON.stringify(closed)).toBeUndefined();
+    // Closing the parent terminates it: on fixed Node no exit may be observed;
+    // on an affected Node (< 24.19.0, issue #1119) parent.js may propagate the
+    // released fork's detach crash status before kill arrives (issue #1543).
+    assertParentCloseWithoutOrWithEngineCrashExit(closed);
     server.sessionId = undefined;
     expect(await rows()).toEqual([]);
   }, 120_000);

@@ -83,6 +83,7 @@ it('A2 overlapping child closes join even with different intent', async () => {
 it.each([true, false])('A2 cancel during attach, throwaway=%s', async js => {
   await root(true, js);
   const child = s.dap.reportChild();
+  if (js) child.refuseDisconnectBeforeConfigurationDone = true;
   await child.hold('attach');
   const member = s.manager.getAllSessions().find(row => row.id !== s.id)!;
   const answer = await s.call('close_debug_session', { sessionId: member.id });
@@ -91,7 +92,7 @@ it.each([true, false])('A2 cancel during attach, throwaway=%s', async js => {
     if (js) expect(frames(s.dap.connections[2])).toEqual([false]);
   });
   expect(s.dap.connections).toHaveLength(js ? 3 : 2);
-  expect(frames(child)).toEqual([false]);
+  expect(frames(child)).toEqual(js ? [] : [false]);
   expect(frames()).toEqual([]);
   expect(JSON.parse(answer)).toEqual({ success: true, released: true, message: 'Closed debug session: session-1. ' + confirmed });
 });
@@ -475,4 +476,81 @@ it("a sibling's end is not held behind a stalled one, so its row frees the child
   releaseFirst();
   await vi.waitFor(() => expect(s.manager.getSession(firstId)?.state).toBe('stopped'));
   await vi.waitFor(() => expect(treeEnds().pendingCount()).toBe(0));
+});
+
+it('unbound throwaway connect failure records not-sent and says connection unavailable, not no reply (issue #1543)', async () => {
+  await root(true, true);
+  const child = s.dap.reportChild();
+  child.refuseDisconnectBeforeConfigurationDone = true;
+  await child.hold('attach');
+  const member = s.manager.getAllSessions().find(row => row.id !== s.id)!;
+  const ending = s.manager.getSession(member.id)!.ending!;
+  s.dap.stopListening();
+
+  const answer = JSON.parse(await s.call('close_debug_session', { sessionId: member.id }));
+  const warning = 'Release not confirmed: the connection was unavailable.';
+  expect(answer).toEqual({
+    success: true,
+    warning,
+    detail: expect.stringMatching(/ECONNREFUSED|connect/i),
+    message: `Closed debug session: session-1. ${warning}`
+  });
+  expect(answer.released).toBeUndefined();
+  expect(ending.acts).toContainEqual(expect.objectContaining({
+    kind: 'detach', connection: 'child', written: false, outcome: 'not-sent'
+  }));
+});
+
+it('unbound throwaway that attaches but gets no disconnect answer warns no answer, not confirmed (issue #1543)', async () => {
+  await root(true, true);
+  const child = s.dap.reportChild();
+  child.refuseDisconnectBeforeConfigurationDone = true;
+  await child.hold('attach');
+  const member = s.manager.getAllSessions().find(row => row.id !== s.id)!;
+  const ending = s.manager.getSession(member.id)!.ending!;
+  s.dap.onConnection = (peer) => {
+    void peer.hold('disconnect').then(() => peer.drop());
+  };
+
+  const answer = JSON.parse(await s.call('close_debug_session', { sessionId: member.id }));
+  const warning = 'Release not confirmed: no answer (the adapter closed the connection).';
+  expect(answer).toEqual({
+    success: true,
+    connectionClosedBy: 'adapter',
+    warning,
+    message: `Closed debug session: session-1. ${warning}`
+  });
+  expect(answer.released).toBeUndefined();
+  expect(ending.acts).toContainEqual(expect.objectContaining({
+    kind: 'detach', connection: 'child', written: true, outcome: 'no-answer', closedBy: 'adapter'
+  }));
+});
+
+it('unbound throwaway slower than the childClose backstop returns stop-failed warning without claiming released (issue #1543 N-3)', async () => {
+  await root(true, true);
+  const child = s.dap.reportChild();
+  child.refuseDisconnectBeforeConfigurationDone = true;
+  await child.hold('attach');
+  const member = s.manager.getAllSessions().find(row => row.id !== s.id)!;
+  let heldThrowawayAttach!: { peer: typeof child; req: Parameters<typeof response>[0] };
+  s.dap.onConnection = (peer) => {
+    void peer.hold('attach').then((req) => { heldThrowawayAttach = { peer, req }; });
+  };
+  // Shrink the parent backstop margin so effectiveTimeoutMs = 5000 + (-4800) = 200 ms.
+  (s.manager.getSession(s.id)!.proxyManager as unknown as { dapParentMarginMs: number }).dapParentMarginMs = -4800;
+
+  try {
+    const answer = JSON.parse(await s.call('close_debug_session', { sessionId: member.id }));
+    expect(answer).toEqual({
+      success: false,
+      detail: expect.stringContaining("Debug adapter did not respond to 'childClose' request within"),
+      warning: 'Release not confirmed: stopping the child connection failed. Stopping the debugger failed: the session was removed all the same, and whether its connection to the adapter was closed is not known',
+      message: 'Closed debug session: session-1. Release not confirmed: stopping the child connection failed.'
+    });
+    expect(answer.released).toBeUndefined();
+  } finally {
+    if (heldThrowawayAttach) {
+      heldThrowawayAttach.peer.send(response(heldThrowawayAttach.req), event('initialized', {}));
+    }
+  }
 });

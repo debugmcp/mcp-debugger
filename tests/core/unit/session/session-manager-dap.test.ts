@@ -5046,12 +5046,13 @@ describe('SessionManager - DAP Operations', () => {
         withPolicy(true);
         const calls = emptyStack();
 
+        vi.setTimerTickMode('manual');
         const startedAt = Date.now();
         const result = await sessionManager.getStackTraceDetailed(session.id, undefined, false, { ensureStackReady: true });
 
         expect(result.frames).toEqual([]);
         expect(result.note).toBe(IDLE);
-        expect(Date.now() - startedAt).toBeLessThan(1000);
+        expect(Date.now() - startedAt).toBe(0);
         // The read that came back empty; no polling of the same thread.
         expect(calls()).toBe(1);
       });
@@ -5125,12 +5126,13 @@ describe('SessionManager - DAP Operations', () => {
           return { success: true, body: {} };
         });
 
+        vi.setTimerTickMode('manual');
         const startedAt = Date.now();
         const result = await sessionManager.getStackTraceDetailed(session.id, undefined, false, { ensureStackReady: true });
 
         expect(result.frames.map((f) => f.name)).toEqual(['Program.Main']);
         expect(result.threadId).toBe(2);
-        expect(Date.now() - startedAt).toBeLessThan(1000);
+        expect(Date.now() - startedAt).toBe(0);
       });
 
       it('waits as before when frames may still appear, and then says what the policy says', async () => {

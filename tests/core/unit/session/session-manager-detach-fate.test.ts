@@ -862,6 +862,7 @@ describe('SessionManager - the fate of a borrowed program (issue #1148)', () => 
         return { success: true };
       });
 
+      vi.setTimerTickMode('manual');
       const attach = sessionManager.attachToProcess(session.id, { port: 5678, verifyTimeout: 300 });
       await vi.waitFor(() => expect(mock.dapRequestCalls.some((call) => call.command === 'threads')).toBe(true));
       // The target stops while the attach still verifies: the session is paused.
