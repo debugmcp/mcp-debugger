@@ -10,12 +10,7 @@ import { toolchainComponent } from '@debugmcp/shared';
 import { JavaDebugAdapter } from './java-debug-adapter.js';
 import { DebugLanguage } from '@debugmcp/shared';
 import { findJavaWithVersion } from './utils/java-utils.js';
-import {
-  resolveJdiBridgeClassDir,
-  isJdiBridgeStale,
-  describeUncompiledJdiBridge,
-  formatJdiBridgeStaleWarning
-} from './utils/jdi-resolver.js';
+import { resolveJdiBridgeClassDir, isJdiBridgeStale, describeUncompiledJdiBridge, formatJdiBridgeStaleWarning } from './utils/jdi-resolver.js';
 
 /**
  * The details shape validate() emits and describeToolchain() reads — keeping
@@ -86,7 +81,7 @@ export class JavaAdapterFactory implements IAdapterFactory {
     const resolvedBridge = resolveJdiBridgeClassDir();
     let jdiBridgeStale = false;
     if (!resolvedBridge) {
-      warnings.push(describeUncompiledJdiBridge().message);
+      warnings.push(describeUncompiledJdiBridge());
     } else {
       jdiBridgeDir = resolvedBridge;
       jdiBridgeStale = isJdiBridgeStale();

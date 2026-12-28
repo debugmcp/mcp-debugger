@@ -16,13 +16,9 @@ vi.mock('../../../../packages/adapter-java/src/utils/jdi-resolver.js', async (im
     ensureJdiBridge: vi.fn(),
     ensureJdiBridgeCompiled: vi.fn(),
     isJdiBridgeStale: vi.fn(),
-    describeUncompiledJdiBridge: vi.fn(() => ({
-      outDir: '/repo/packages/adapter-java/java/out',
-      message: actual.formatJdiBridgeFailure({
-        kind: 'no_javac',
-        outDir: '/repo/packages/adapter-java/java/out'
-      })
-    }))
+    describeUncompiledJdiBridge: vi.fn(
+      () => 'JDI bridge is not compiled, and no javac was found in JAVA_HOME/bin or on PATH, so a launch cannot compile it.'
+    )
   };
 });
 
@@ -121,10 +117,10 @@ describe('JavaDebugAdapter.buildAdapterCommand bridge resolution (#646)', () => 
       sourceFile: null,
       stale: false,
       recompiled: false,
-      error: 'Failed to compile the Java JDI bridge into /repo/packages/adapter-java/java/out: JdiDapServer.java was not found in the installed package.'
+      error: 'The JDI bridge is not compiled and its source (JdiDapServer.java) was not found in the installed package (looked in /repo/packages/adapter-java/java).'
     });
 
-    expect(() => adapter.buildAdapterCommand(adapterConfig)).toThrow(/Failed to compile the Java JDI bridge.*JdiDapServer\.java/);
+    expect(() => adapter.buildAdapterCommand(adapterConfig)).toThrow(/JdiDapServer\.java.*not found/);
   });
 });
 
@@ -144,6 +140,7 @@ describe('validateEnvironment / validate() staleness warnings (#646)', () => {
     expect(result.errors).toEqual([]);
     const stale = result.warnings.find(w => w.code === 'JDI_BRIDGE_STALE');
     expect(stale?.message).toContain('newer than the compiled class at ' + OUT);
+    expect(stale?.message).toContain('will try to recompile');
     expect(result.warnings.some(w => w.code === 'JDI_BRIDGE_NOT_COMPILED')).toBe(false);
   });
 
@@ -166,6 +163,7 @@ describe('validateEnvironment / validate() staleness warnings (#646)', () => {
 
     expect(result.valid).toBe(true);
     expect(result.warnings.some(w => w.includes('newer than the compiled class at ' + OUT))).toBe(true);
+    expect(result.warnings.some(w => w.includes('will try to recompile'))).toBe(true);
     expect(result.details).toMatchObject({ jdiBridgeDir: OUT, jdiBridgeStale: true });
   });
 
