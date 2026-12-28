@@ -3,14 +3,15 @@
  * keyed by toolName), continue_execution, wait_for_stop, pause_execution,
  * list_threads.
  */
-import { isTerminalSessionState, SessionState } from '@debugmcp/shared';
+import { isTerminalSessionState, NO_DEBUG_TARGET_MARKER, SessionState } from '@debugmcp/shared';
 import { bindStop } from '../../session/inspection/bound-stop-reader.js';
 import { publishRecord, stopPublication, unreadStop } from '../../session/inspection/arrival.js';
-import { SessionNotFoundError } from '../../errors/debug-errors.js';
+import { SessionNotFoundError, SessionTerminatedError } from '../../errors/debug-errors.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import type { DebugResult, StepResultData } from '../../session/session-manager-core.js';
 import { requireSessionId } from '../tool-validation.js';
-import { appendNote, emittableStopInfo, hoistProgramEnd, hoistStopLanding, hoistTreeFields } from './shared.js';
+import { appendNote, emittableStopInfo, formatNoDebugTargetError, hoistProgramEnd, hoistStopLanding, hoistTreeFields, runFactsFor } from './shared.js';
+import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE } from '../../session/run-facts.js';
 import {
   failureResult,
   jsonResult,
@@ -38,7 +39,13 @@ export const stepTool: ToolHandler = async (ctx, args, toolName) => {
     // reason and the state it observed together (issue #638 — the facade used
     // to throw here and only the message string survived).
     if (!stepResult.success) {
-      return failureResult(stepResult.error ?? `Failed to step ${stepType}`, { state: stepResult.state });
+      const error = formatNoDebugTargetError(
+        ctx,
+        args.sessionId,
+        stepResult.error ?? `Failed to step ${stepType}`,
+        stepResult.state
+      );
+      return failureResult(error, { state: stepResult.state });
     }
 
     // Build response with location and line context if available
@@ -91,12 +98,18 @@ export const stepTool: ToolHandler = async (ctx, args, toolName) => {
   } catch (error) {
     // Typed session errors and other expected Errors (like "Failed to step
     // over") both report as {success: false}; only non-Error throws escape.
-    const sessionResult = sessionErrorToResult(error);
+    const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+    const sessionResult = sessionErrorToResult(error, state ? { state } : undefined);
     if (sessionResult) {
       return sessionResult;
     }
     if (error instanceof Error) {
-      return failureResult(error.message);
+      return failureResult(
+        formatNoDebugTargetError(ctx, args.sessionId, error.message, state),
+        state && (isTerminalSessionState(state) || error.message.includes(NO_DEBUG_TARGET_MARKER))
+          ? { state }
+          : undefined
+      );
     }
     throw error;
   }
@@ -108,7 +121,13 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
   try {
     const continueResult = await ctx.continueExecution(args.sessionId);
     if (!continueResult.success) {
-      return failureResult(continueResult.error ?? 'Failed to continue execution', { state: continueResult.state });
+      const error = formatNoDebugTargetError(
+        ctx,
+        args.sessionId,
+        continueResult.error ?? 'Failed to continue execution',
+        continueResult.state
+      );
+      return failureResult(error, { state: continueResult.state });
     }
     const note = continueResult.data?.message;
     const acknowledged = (state: DebugResult['state']) =>
@@ -176,12 +195,24 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
   } catch (error) {
     // Same contract as the step tools: typed session errors and other
     // expected Errors report as {success: false}; non-Errors escape.
-    const sessionResult = sessionErrorToResult(error);
+    const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+    const noProgramTarget =
+      error instanceof SessionTerminatedError &&
+      endedWithoutProgramTarget(state, runFactsFor(ctx, args.sessionId));
+    const sessionResult = sessionErrorToResult(error, {
+      ...(state ? { state } : {}),
+      ...(noProgramTarget ? { message: NO_PROGRAM_TARGET_CONNECTED_MESSAGE } : {})
+    });
     if (sessionResult) {
       return sessionResult;
     }
     if (error instanceof Error) {
-      return failureResult(error.message);
+      return failureResult(
+        formatNoDebugTargetError(ctx, args.sessionId, error.message, state),
+        state && (isTerminalSessionState(state) || error.message.includes(NO_DEBUG_TARGET_MARKER))
+          ? { state }
+          : undefined
+      );
     }
     throw error;
   }
@@ -257,7 +288,11 @@ export async function handlePause(ctx: ToolContext, args: { sessionId: string; t
     ctx.validateSession(args.sessionId);
     const result = await ctx.sessionManager.pause(args.sessionId, args.threadId);
     if (!result.success) {
-      return jsonResult(result);
+      return jsonResult(
+        result.error
+          ? { ...result, error: formatNoDebugTargetError(ctx, args.sessionId, result.error, result.state) }
+          : result
+      );
     }
     // The shape the step tools and wait_for_stop answer with (issue #906):
     // what a caller branches on — pending, the stop reason, where it landed
@@ -281,7 +316,8 @@ export async function handlePause(ctx: ToolContext, args: { sessionId: string; t
     return jsonResult(response);
   } catch (error) {
     ctx.logger.error('Failed to pause execution', { error });
-    return sessionErrorToResult(error) ??
+    const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+    return sessionErrorToResult(error, state ? { state } : undefined) ??
       rethrowAsMcpError(error, 'Failed to pause execution');
   }
 }
@@ -297,8 +333,18 @@ export async function handleListThreads(ctx: ToolContext, args: { sessionId: str
     return jsonResult({ success: true, threads });
   } catch (error) {
     ctx.logger.error('Failed to list threads', { error });
-    return sessionErrorToResult(error) ??
-      rethrowAsMcpError(error, 'Failed to list threads');
+    const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+    const sessionResult = sessionErrorToResult(error, state ? { state } : undefined);
+    if (sessionResult) {
+      return sessionResult;
+    }
+    if (error instanceof Error && error.message.includes(NO_DEBUG_TARGET_MARKER)) {
+      return failureResult(
+        formatNoDebugTargetError(ctx, args.sessionId, error.message, state),
+        state ? { state } : undefined
+      );
+    }
+    return rethrowAsMcpError(error, 'Failed to list threads');
   }
 }
 

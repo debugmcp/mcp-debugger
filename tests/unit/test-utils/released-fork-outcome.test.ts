@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { releasedForkRanOrEngineCrashed } from '../../test-utils/helpers/released-fork-outcome.js';
+import {
+  assertParentCloseWithoutOrWithEngineCrashExit,
+  releasedForkRanOrEngineCrashed,
+  releasedTargetServingOrEngineCrashed
+} from '../../test-utils/helpers/released-fork-outcome.js';
 
 type Observation = Parameters<typeof releasedForkRanOrEngineCrashed>[0];
 interface Case {
@@ -89,6 +93,55 @@ for (const platform of ['linux', 'darwin'] as const) {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe('releasedTargetServingOrEngineCrashed (issue #1557)', () => {
+  const affected = {
+    nodeVersion: 'v22.24.0', platform: 'win32' as const, inspectPort: 63642,
+    listening: true, httpAnswer: 'work done: 3'
+  };
+  const fixed = { ...affected, nodeVersion: 'v24.19.0' };
+  const dead = { ...affected, listening: false, httpAnswer: 'failed: ECONNREFUSED' };
+
+  it.each([affected, fixed])('requires both services on live Node $nodeVersion', (input) => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(releasedTargetServingOrEngineCrashed(input)).toBe('serving');
+    expect(() => releasedTargetServingOrEngineCrashed({ ...input, listening: false }))
+      .toThrow(/target still alive, 127\.0\.0\.1:63642 no longer listens/);
+    expect(() => releasedTargetServingOrEngineCrashed({ ...input, httpAnswer: 'wrong' }))
+      .toThrow(/target still alive.*HTTP/);
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { platform: 'win32', code: 3221225477, signal: null },
+    { platform: 'win32', code: -1073741819, signal: null },
+    { platform: 'linux', code: null, signal: 'SIGSEGV' }
+  ] as const)('accepts $platform $code $signal only on affected Node', ({ platform, code, signal }) => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const exit = { code, signal };
+    expect(() => releasedTargetServingOrEngineCrashed({ ...fixed, platform, exit }))
+      .toThrow(`target exited (code=${code}, signal=${signal}) on fixed Node`);
+    expect(releasedTargetServingOrEngineCrashed({ ...dead, platform, exit })).toBe('engine-crash');
+    expect(warning).toHaveBeenCalledTimes(1);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('engine crashed on detach'));
+  });
+
+  it.each([
+    { platform: 'win32', code: 0, signal: null },
+    { platform: 'win32', code: 2, signal: null },
+    { platform: 'win32', code: null, signal: 'SIGSEGV' },
+    { platform: 'linux', code: 1, signal: null },
+    { platform: 'linux', code: null, signal: 'SIGTERM' },
+    { platform: 'linux', code: 3221225477, signal: null }
+  ] as const)('rejects $platform $code $signal on either version', ({ platform, code, signal }) => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (const input of [dead, fixed]) {
+      expect(() => releasedTargetServingOrEngineCrashed({ ...input, platform, exit: { code, signal } }))
+        .toThrow(`target exited (code=${code}, signal=${signal})`);
+    }
+    expect(warning).not.toHaveBeenCalled();
+  });
+});
+
 describe('releasedForkRanOrEngineCrashed (issue #1119)', () => {
   it.each(cases)('$name', ({ observation: observed, outcome }) => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -101,6 +154,27 @@ describe('releasedForkRanOrEngineCrashed (issue #1119)', () => {
       if (outcome === 'engine-crash') {
         expect(warning).toHaveBeenCalledWith(expect.stringContaining('native crash status after detach'));
       }
+    }
+  });
+});
+
+describe('assertParentCloseWithoutOrWithEngineCrashExit (issue #1543)', () => {
+  it.each([
+    { name: 'no exit on affected Windows', input: { nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: true },
+    { name: 'no exit on fixed Node', input: { nodeVersion: 'v24.19.0', platform: 'win32' as const }, ok: true },
+    { name: 'signed crash code on affected Windows', input: { processEnded: true, exitCode: -1073741819, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: true },
+    { name: 'unsigned crash code on affected Windows', input: { processEnded: true, exitCode: 3221225477, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: true },
+    { name: 'forwarded signal code 1 on affected Linux', input: { processEnded: true, exitCode: 1, nodeVersion: 'v24.14.1', platform: 'linux' as const }, ok: true },
+    { name: 'crash code rejected on fixed Node', input: { processEnded: true, exitCode: -1073741819, nodeVersion: 'v24.19.0', platform: 'win32' as const }, ok: false },
+    { name: 'exit code 0 rejected on affected Windows', input: { processEnded: true, exitCode: 0, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: false },
+    { name: 'unrelated exit code 2 rejected on affected Windows', input: { processEnded: true, exitCode: 2, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: false },
+    { name: 'Windows crash code rejected on affected Linux', input: { processEnded: true, exitCode: -1073741819, nodeVersion: 'v24.14.1', platform: 'linux' as const }, ok: false },
+    { name: 'exitCode without processEnded rejected', input: { exitCode: -1073741819, nodeVersion: 'v24.14.1', platform: 'win32' as const }, ok: false }
+  ])('$name', ({ input, ok }) => {
+    if (ok) {
+      expect(() => assertParentCloseWithoutOrWithEngineCrashExit(input)).not.toThrow();
+    } else {
+      expect(() => assertParentCloseWithoutOrWithEngineCrashExit(input)).toThrow();
     }
   });
 });

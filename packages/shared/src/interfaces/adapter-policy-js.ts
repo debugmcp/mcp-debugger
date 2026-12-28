@@ -1611,11 +1611,22 @@ export const JsDebugAdapterPolicy = {
       stackTraceRequiresChild: true,
 
       // Commands that must not fall back to the parent when no child session
-      // is available: js-debug's root session acks 'pause' as a silent no-op,
-      // so a fallen-through pause "succeeds" but no stop can ever land
-      // (issue #513). 'threads' is deliberately NOT listed — the parent's
-      // empty threads response is load-bearing for the attach verify loop.
-      childRequiredCommands: new Set(['pause']),
+      // is available: js-debug's root session owns no runtime, so falling back
+      // either acks as a silent no-op (e.g. 'pause', issue #513) or rejects as
+      // an unknown launcher request instead of naming the missing target
+      // (issue #1474). 'threads' is deliberately NOT listed — the parent's
+      // empty threads response before adoption is load-bearing for attach verify.
+      childRequiredCommands: new Set([
+        'pause',
+        'continue',
+        'next',
+        'stepIn',
+        'stepOut',
+        'stepBack',
+        'reverseContinue',
+        'goto',
+        'restartFrame'
+      ]),
       
       // Normalize adapter ID for initialize
       normalizeAdapterId: (requestedId: string): string => {

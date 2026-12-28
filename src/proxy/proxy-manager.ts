@@ -120,6 +120,10 @@ export interface ProxyManagerEvents {
 
   // Status events
   'adapter-configured': () => void;
+  /** The adapter expects a separate program target to connect during this run (issue #1464) */
+  'expects-program-target': () => void;
+  /** A separate program target connected to the adapter during this run (issue #1464) */
+  'program-target-connected': () => void;
   /** Adapter initialize response body captured by the worker (issue #243) */
   'adapter-capabilities': (capabilities: DebugProtocol.Capabilities) => void;
   /** Pre-launch setFunctionBreakpoints results from the worker (issue #302) */
@@ -2097,6 +2101,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         this.emit('init-received');
         break;
 
+      case 'program_target_connected':
+        this.logger.info(`[ProxyManager] Program target connected`);
+        this.emit('program-target-connected');
+        break;
+
       case 'adapter_configured_and_launched':
         this.logger.info(`[ProxyManager] Adapter configured and launched`);
         // Some adapters (notably rdbg) emit `stopped` synchronously with
@@ -2124,6 +2133,9 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         break;
       
       case 'adapter_connected':
+        if (message.expectsProgramTarget === true) {
+          this.emit('expects-program-target');
+        }
         // Adapter transport is up; allow client to proceed with DAP handshake.
         this.logger.info(`[ProxyManager] Adapter transport connected. Marking initialized to unblock client handshake.`);
         if (!this.isInitialized) {

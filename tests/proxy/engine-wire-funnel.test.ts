@@ -74,6 +74,7 @@ import {
   buildUnboundBreakpointExitWarning,
   buildWithheldBreakpointLaunchWarning
 } from '../../src/session/breakpoints/launch-warnings.js';
+import { runFactsOf } from '../../src/session/run-facts.js';
 import { describeLaunchArming, hasPausingBreakpoint } from '../../src/session/launch/launch-arming.js';
 import { FakeDebugAdapter } from '../test-utils/fakes/fake-debug-adapter.js';
 import {
@@ -1555,8 +1556,9 @@ describe('Withheld breakpoint reporting and launch-arming helpers', () => {
       })
     ).toBeUndefined();
 
+    const runFacts = runFactsOf({ id: 'test', run: {} }, () => undefined);
     // 3. `buildUnboundBreakpointExitWarning` reports line 999 ONLY — never the withheld line 10:
-    const unboundWarn = buildUnboundBreakpointExitWarning(session);
+    const unboundWarn = buildUnboundBreakpointExitWarning(session, runFacts);
     expect(unboundWarn).toContain('1 breakpoint(s) never bound');
     expect(unboundWarn).toContain('hello_world.cpp:999');
     expect(unboundWarn).not.toContain('hello_world.cpp:10');
@@ -1565,7 +1567,7 @@ describe('Withheld breakpoint reporting and launch-arming helpers', () => {
     expect(buildFunctionBreakpointLaunchWarning(session, CppAdapterPolicy)).toBeUndefined();
 
     // 5. `buildRunToCompletionSummary` excludes withheld entries from `unhitBreakpoints`:
-    const completion = buildRunToCompletionSummary(session);
+    const completion = buildRunToCompletionSummary(session, runFacts);
     expect(completion.data.unhitBreakpoints).toEqual([
       { file: '/workspace/hello_world.cpp', line: 999, verified: false }
     ]);
