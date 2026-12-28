@@ -42,6 +42,7 @@ import { TreeEndScheduler } from './tree-end-scheduler.js';
 import type {
   BreakpointSyncResult,
   ChildAdoptArgs,
+  ChildCloseArgs,
   DapEventMessage,
   ErrorMessage,
   IDapClient,
@@ -453,8 +454,14 @@ export class ChildConnections extends EventEmitter {
     }
   }
 
-  close(sessionId: string, options: { terminateDebuggee: boolean; reap?: boolean }): Promise<ChildCloseResult> {
+  close(sessionId: string, options: ChildCloseArgs): Promise<ChildCloseResult> {
     const connection = this.clients.get(sessionId);
+    if (!connection && options.reportId && !options.terminateDebuggee && this.lever() === 'throwaway-attach') {
+      const held = this.takeHeld(options.reportId);
+      if (!held) return Promise.reject(new Error('The child report is no longer held'));
+      return this.giveUpThrowaway(held, 'child closed before adoption', options.reportId)
+        .then(({ disconnect }) => ({ closed: true, disconnect }));
+    }
     if (!connection) return Promise.resolve({ closed: false });
     if (connection.end.pending) return connection.end.pending;
     if (options.reap && !connection.terminatedSeen) return Promise.resolve({ closed: false });

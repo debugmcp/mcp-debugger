@@ -403,3 +403,11 @@ it.each(['close', 'list', 'wait', 'detach', 'summary'] as const)('cut-off or syn
     expect(fields.warning).toMatch(/^Release not confirmed: .+\.$/);
   }
 });
+
+it('an unwritten child termination with an observed end never implies a reply was due', () => {
+  const record = new EndingEvidence();
+  record.recordAct({ ...term, connection: 'child', written: false, outcome: 'unknown' });
+  const answer = composeEnding(classifyEnding(record), { tool: 'close', fallback: { processEnded: true, released: false } });
+  expect(answer.message).toContain('No termination request was sent.');
+  expect(answer.message).not.toContain('reply');
+});

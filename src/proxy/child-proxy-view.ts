@@ -12,6 +12,7 @@
  * wires a child exactly like a root, with the same handlers.
  */
 import type { ChildCloseResult } from './connection-end.js';
+import { THROWAWAY_RELEASE_TIMEOUT_MS } from './throwaway-release.js';
 import { EventEmitter } from 'events';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { HandshakeProxy, ILogger } from '@debugmcp/shared';
@@ -35,6 +36,8 @@ export interface ChildStopOptions {
 }
 
 export interface IChildProxyView extends IProxyManager {
+  /** A release-only child can be closed before adopt hands its report to the worker. */
+  releaseReportId?: string;
   readonly childSessionId: string;
   /** A submitted childClose owns cleanup of the in-flight adoption. */
   readonly closeRequested?: boolean;
@@ -123,6 +126,7 @@ export function childReportedOf(message: Extract<ProxyStatusMessage, { status: '
 }
 
 export class ChildProxyView extends EventEmitter implements IChildProxyView {
+  releaseReportId?: string;
   endingRecord?: IProxyManager['endingRecord'];
   rawExit?: IProxyManager['rawExit'];
   receiveEnding?: IProxyManager['receiveEnding'];
@@ -190,14 +194,17 @@ export class ChildProxyView extends EventEmitter implements IChildProxyView {
 
   private async closeConnection(options: ChildStopOptions): Promise<ChildCloseResult> {
     const terminateDebuggee = options.terminateDebuggee ?? true;
-    const needsClose = this.connectionOpen || this.adoptionStarted;
+    const reportId = !this.adoptionStarted && !terminateDebuggee && !options.reap ? this.releaseReportId : undefined;
+    const needsClose = this.connectionOpen || this.adoptionStarted || !!reportId;
     this.stopped = true;
     this.connectionOpen = false;
     try {
       if (!needsClose || this.exitEmitted || !this.root.isRunning()) return { closed: false };
       this.closeRequested = true;
       const response = await this.root.sendDapRequestAs<DebugProtocol.Response & { body?: ChildCloseResult }>(
-        this.childSessionId, CHILD_CLOSE_COMMAND, { terminateDebuggee, ...(options.reap && { reap: true }) }, { timeoutMs: 5000 });
+        this.childSessionId, CHILD_CLOSE_COMMAND,
+        { terminateDebuggee, ...(options.reap && { reap: true }), ...(reportId && { reportId }) },
+        { timeoutMs: reportId ? THROWAWAY_RELEASE_TIMEOUT_MS : 5000 });
       const result = response?.body ?? { closed: false };
       if (result.ending) this.receiveEnding?.(result.ending, false);
       if (result.disconnect) this.endingRecord?.recordAct(result.disconnect);
