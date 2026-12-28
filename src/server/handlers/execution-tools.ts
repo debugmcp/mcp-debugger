@@ -6,11 +6,12 @@
 import { isTerminalSessionState, NO_DEBUG_TARGET_MARKER, SessionState } from '@debugmcp/shared';
 import { bindStop } from '../../session/inspection/bound-stop-reader.js';
 import { publishRecord, stopPublication, unreadStop } from '../../session/inspection/arrival.js';
-import { SessionNotFoundError } from '../../errors/debug-errors.js';
+import { SessionNotFoundError, SessionTerminatedError } from '../../errors/debug-errors.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import type { DebugResult, StepResultData } from '../../session/session-manager-core.js';
 import { requireSessionId } from '../tool-validation.js';
-import { appendNote, emittableStopInfo, formatNoDebugTargetError, hoistProgramEnd, hoistStopLanding, hoistTreeFields } from './shared.js';
+import { appendNote, emittableStopInfo, formatNoDebugTargetError, hoistProgramEnd, hoistStopLanding, hoistTreeFields, runFactsFor } from './shared.js';
+import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE } from '../../session/run-facts.js';
 import {
   failureResult,
   jsonResult,
@@ -195,7 +196,13 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
     // Same contract as the step tools: typed session errors and other
     // expected Errors report as {success: false}; non-Errors escape.
     const state = ctx.sessionManager.getSession(args.sessionId)?.state;
-    const sessionResult = sessionErrorToResult(error, state ? { state } : undefined);
+    const noProgramTarget =
+      error instanceof SessionTerminatedError &&
+      endedWithoutProgramTarget(state, runFactsFor(ctx, args.sessionId));
+    const sessionResult = sessionErrorToResult(error, {
+      ...(state ? { state } : {}),
+      ...(noProgramTarget ? { message: NO_PROGRAM_TARGET_CONNECTED_MESSAGE } : {})
+    });
     if (sessionResult) {
       return sessionResult;
     }
