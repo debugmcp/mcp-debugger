@@ -8,12 +8,19 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { AdapterDependencies } from '@debugmcp/shared';
 
-vi.mock('../../../../packages/adapter-java/src/utils/jdi-resolver.js', () => ({
-  resolveJdiBridgeClassDir: vi.fn(),
-  ensureJdiBridge: vi.fn(),
-  ensureJdiBridgeCompiled: vi.fn(),
-  isJdiBridgeStale: vi.fn()
-}));
+vi.mock('../../../../packages/adapter-java/src/utils/jdi-resolver.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../packages/adapter-java/src/utils/jdi-resolver.js')>();
+  return {
+    ...actual,
+    resolveJdiBridgeClassDir: vi.fn(),
+    ensureJdiBridge: vi.fn(),
+    ensureJdiBridgeCompiled: vi.fn(),
+    isJdiBridgeStale: vi.fn(),
+    describeUncompiledJdiBridge: vi.fn(
+      () => 'JDI bridge is not compiled, and no javac was found in JAVA_HOME/bin or on PATH, so a launch cannot compile it.'
+    )
+  };
+});
 
 vi.mock('../../../../packages/adapter-java/src/utils/java-utils.js', () => ({
   findJavaExecutable: vi.fn(async () => '/usr/bin/java'),
@@ -100,13 +107,20 @@ describe('JavaDebugAdapter.buildAdapterCommand bridge resolution (#646)', () => 
     const warning = logger.warn.mock.calls[0][0] as string;
     expect(warning).toContain('newer than the compiled class at ' + OUT);
     expect(warning).toContain('javac not found');
-    expect(warning).toContain('build:adapter');
+    expect(warning).toContain('JDI_BRIDGE_DIR');
+    expect(warning).not.toContain('build:adapter');
   });
 
-  it('throws the usual ENVIRONMENT_INVALID error when nothing usable exists', () => {
-    mockEnsure.mockReturnValue({ dir: null, sourceFile: null, stale: false, recompiled: false });
+  it('throws the usual ENVIRONMENT_INVALID error carrying the compile failure reason when nothing usable exists', () => {
+    mockEnsure.mockReturnValue({
+      dir: null,
+      sourceFile: null,
+      stale: false,
+      recompiled: false,
+      error: 'The JDI bridge is not compiled and its source (JdiDapServer.java) was not found in the installed package (looked in /repo/packages/adapter-java/java).'
+    });
 
-    expect(() => adapter.buildAdapterCommand(adapterConfig)).toThrow(/JDI bridge not compiled/);
+    expect(() => adapter.buildAdapterCommand(adapterConfig)).toThrow(/JdiDapServer\.java.*not found/);
   });
 });
 
@@ -126,6 +140,7 @@ describe('validateEnvironment / validate() staleness warnings (#646)', () => {
     expect(result.errors).toEqual([]);
     const stale = result.warnings.find(w => w.code === 'JDI_BRIDGE_STALE');
     expect(stale?.message).toContain('newer than the compiled class at ' + OUT);
+    expect(stale?.message).toContain('will try to recompile');
     expect(result.warnings.some(w => w.code === 'JDI_BRIDGE_NOT_COMPILED')).toBe(false);
   });
 
@@ -148,6 +163,7 @@ describe('validateEnvironment / validate() staleness warnings (#646)', () => {
 
     expect(result.valid).toBe(true);
     expect(result.warnings.some(w => w.includes('newer than the compiled class at ' + OUT))).toBe(true);
+    expect(result.warnings.some(w => w.includes('will try to recompile'))).toBe(true);
     expect(result.details).toMatchObject({ jdiBridgeDir: OUT, jdiBridgeStale: true });
   });
 
