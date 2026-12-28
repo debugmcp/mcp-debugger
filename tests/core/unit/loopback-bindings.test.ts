@@ -133,8 +133,8 @@ const ALLOWED: AllowedOccurrence[] = [
   },
   {
     "file": "packages/adapter-cobol/src/shim/shim-core.ts",
-    "line": "    probe.listen(0, '127.0.0.1', () => {",
-    "reason": "The COBOL shim's free-port probe for its CodeLLDB: binds 127.0.0.1 and closes at once."
+    "line": "        listener.listen(0, '127.0.0.1');",
+    "reason": "The COBOL shim binds 127.0.0.1 so the CodeLLDB process it spawns can connect back with a one-time token. The shim closes the listener once it accepts the engine."
   },
   {
     "file": "packages/adapter-cobol/src/shim/shim-core.ts",

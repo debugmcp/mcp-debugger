@@ -45,7 +45,7 @@ import { ErrorMessages } from '../../utils/error-messages.js';
 import type { CustomLaunchRequestArguments } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from '../session-store.js';
 import type { ProxyLaunchContext } from '../operations-context.js';
-import { detectChildDebuggingOptOut } from '../run-facts.js';
+import { detectChildDebuggingOptOut, resetProgramTargetTracking } from '../run-facts.js';
 import { callerLaunchInputs, collectLaunchConfigNotices, type CallerLaunchInput, collectAttachTransformNotices } from './launch-config-diagnostics.js';
 
 
@@ -172,6 +172,7 @@ export class ProxyLauncher {
     session.run.treeVerifiedBreakpointIds = undefined;
     session.run.childDebuggingOptedOut = undefined;
     session.run.breakpointStopOccurred = undefined;
+    resetProgramTargetTracking(session.run);
     session.run.inFlightChildReleases = undefined;
     session.run.deliveredStepFilterHints = undefined;
     // A logpoint check belongs to one run (issue #1334): no previous run's

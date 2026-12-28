@@ -6,7 +6,8 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { JsDebugAdapterPolicy } from '@debugmcp/shared';
-import { releaseByThrowawayAttach } from '../../../src/proxy/throwaway-release.js';
+import { releaseByThrowawayAttach, releaseByThrowawayAttachWithOutcome } from '../../../src/proxy/throwaway-release.js';
+import { DapResponseError } from '../../../src/proxy/dap-response-error.js';
 import { createMockDapClient } from '../../test-utils/mocks/dap-client.js';
 
 const logger = { info: vi.fn(), error: vi.fn(), debug: vi.fn(), warn: vi.fn() };
@@ -191,5 +192,85 @@ describe('releaseByThrowawayAttach', () => {
     expect(client.shutdown).toHaveBeenCalledTimes(1);
     expect(client.listenerCount('error')).toBe(0);
     expect(client.listenerCount('close')).toBe(0);
+  });
+
+  describe('releaseByThrowawayAttachWithOutcome (issue #1543)', () => {
+    it('reports attached and disconnect answered on a normal throwaway release', async () => {
+      const client = createMockDapClient();
+      const disconnectReply = { seq: 4, type: 'response', request_seq: 4, command: 'disconnect', success: true, body: {} };
+      client.sendRequest.mockImplementation(async (command: string) => {
+        if (command === 'attach') {
+          setImmediate(() => client.emit('event', { event: 'thread', body: { reason: 'started', threadId: 1 } }));
+        }
+        return command === 'disconnect' ? disconnectReply : { body: {} };
+      });
+
+      const outcome = await releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
+
+      expect(outcome).toEqual({
+        attached: true,
+        released: true,
+        disconnect: { status: 'answered', response: disconnectReply }
+      });
+    });
+
+    it('reports not attached and disconnect not-sent when connect fails', async () => {
+      const client = createMockDapClient();
+      const connectError = new Error('adapter gone');
+      client.connect.mockRejectedValueOnce(connectError);
+
+      const outcome = await releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
+
+      expect(outcome).toEqual({
+        attached: false,
+        released: false,
+        disconnect: { status: 'not-sent', error: connectError }
+      });
+      expect(client.sendRequest).not.toHaveBeenCalled();
+    });
+
+    it('reports attached and disconnect no-answer when the socket closes during disconnect', async () => {
+      const client = createMockDapClient();
+      client.sendRequest.mockImplementation(async (command: string) => {
+        if (command === 'attach') {
+          client.emit('event', { event: 'thread', body: { reason: 'started', threadId: 1 } });
+        } else if (command === 'disconnect') {
+          setImmediate(() => client.emit('close'));
+          return new Promise(() => {});
+        }
+        return { body: {} };
+      });
+
+      const outcome = await releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
+
+      expect(outcome).toMatchObject({
+        attached: true,
+        released: true,
+        disconnect: { status: 'no-answer', error: expect.any(Error) }
+      });
+    });
+
+    it('reports attached and disconnect refused when the adapter refuses disconnect', async () => {
+      const client = createMockDapClient();
+      const refusal = new DapResponseError({
+        seq: 4, type: 'response', request_seq: 4, command: 'disconnect', success: false, message: 'busy'
+      });
+      client.sendRequest.mockImplementation(async (command: string) => {
+        if (command === 'attach') {
+          client.emit('event', { event: 'thread', body: { reason: 'started', threadId: 1 } });
+        } else if (command === 'disconnect') {
+          throw refusal;
+        }
+        return { body: {} };
+      });
+
+      const outcome = await releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
+
+      expect(outcome).toEqual({
+        attached: true,
+        released: true,
+        disconnect: { status: 'refused', error: refusal }
+      });
+    });
   });
 });
