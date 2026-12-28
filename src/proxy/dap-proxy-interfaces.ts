@@ -275,6 +275,8 @@ export interface IDapClient {
   readonly disconnectEnding?: import('./ending-latch.js').EndingLatch;
   readonly ending?: import('./ending-latch.js').EndingLatch;
   connect(): Promise<void>;
+  /** Throw when this client's transport is closed, destroyed, or disconnecting. */
+  assertTransportOpen?(): void;
   sendRequest<T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,
     args?: unknown,
