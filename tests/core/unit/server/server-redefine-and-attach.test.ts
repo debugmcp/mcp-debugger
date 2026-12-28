@@ -449,7 +449,7 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       expect(payload.data).toEqual(diagnosticData);
     });
 
-    it('forwards the same diagnostics from a create_debug_session inline attach', async () => {
+    it('replaces the closed inline session resource with a sanitized log tail', async () => {
       const sessionInfo: DebugSessionInfo = {
         id: 'inline-attach-session',
         name: 'inline',
@@ -459,11 +459,14 @@ describe('hot_reload and attach stopOnEntry tests', () => {
         updatedAt: new Date()
       };
       mockSessionManager.createSession.mockResolvedValue(sessionInfo);
+      const lines = Array.from({ length: 100 }, (_, i) => 'line ' + i);
+      lines[98] = '[Worker] argv: --token=super-secret-value';
+      vi.mocked(mockDependencies.fileSystem.readTail).mockResolvedValue(lines.join('\n'));
       mockSessionManager.attachToProcess.mockResolvedValue({
         success: false,
         state: 'error',
         error: 'Failed to attach: initialize stalled',
-        data: diagnosticData
+        data: { ...diagnosticData, proxyLogResource: 'debug://sessions/inline-attach-session/proxy-log' }
       });
 
       const result = await callToolHandler({
@@ -478,7 +481,11 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       expect(payload.success).toBe(false);
       expect(payload).not.toHaveProperty('sessionId');
       expect(payload.message).toContain('initialize stalled');
-      expect(payload.data).toEqual(diagnosticData);
+      expect(mockDependencies.fileSystem.readTail).toHaveBeenCalledWith(diagnosticData.proxyLogPath, 64 * 1024);
+      expect(payload.data).toEqual({ ...diagnosticData, proxyLogTail: expect.stringContaining('line 99') });
+      expect(payload.data.proxyLogTail).toContain('[REDACTED');
+      expect(payload.data.proxyLogTail).not.toContain('super-secret-value');
+      expect(payload.data.proxyLogTail).not.toContain('line 19');
       expect(payload.warning).toBeUndefined();
     });
 

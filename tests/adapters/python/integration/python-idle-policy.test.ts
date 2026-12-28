@@ -145,8 +145,14 @@ describe('The idle policy against a real launch (issue #1127) @requires-python',
       await target.hangUp();
       hungUp = true;
       const created = await creating;
-      expect(JSON.stringify(created)).not.toContain('idle-policy');
-      expect(created.sessionId).toBe(row!.id);
+      expect(created.success).toBe(false);
+      expect(created).not.toHaveProperty('sessionId');
+      const after = await server.call<ToolAnswer & { sessions: ListedSession[] }>('list_debug_sessions', {});
+      expect(after.sessions).toEqual([]);
+      expect(created.message).not.toMatch(/idle.policy|Proxy exited during initialization/i);
+      expect(created.message).toMatch(/^Failed to attach: .*\. No session remains\. Retry with create_debug_session/);
+      expect(created.message).toContain('never answered the DAP "initialize" request');
+      expect(created).not.toHaveProperty('data.proxyLogResource');
     } finally {
       if (!hungUp) await target.hangUp();
     }

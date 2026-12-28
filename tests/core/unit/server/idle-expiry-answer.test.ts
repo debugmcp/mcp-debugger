@@ -372,7 +372,11 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
           modes: { launch: true, attach, attachBy: [...forms] }
         });
         const result = await expectRemoved(args, reason);
-        if (attach === 'none') expect(result.message).not.toContain('start_debugging');
+        if (attach === 'none') {
+          expect(result.message).toContain('Use start_debugging to launch the program instead.');
+          expect(result.message).toContain('availability. No session remains. Retry with create_debug_session');
+          expect(result.message).toContain('without attach arguments');
+        }
       });
 
       it.each([
@@ -388,12 +392,66 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         await expectRemoved({ port: 5678 }, new RegExp(error));
       });
 
+      it('holds the session through rollback while the idle sweep runs', async () => {
+        build();
+        const entered = deferred<void>();
+        const gate = deferred<void>();
+        const close = core.closeDebugSession.bind(core);
+        vi.spyOn(core, 'closeDebugSession').mockImplementation(async id => {
+          entered.resolve();
+          await gate.promise;
+          return close(id);
+        });
+        const { gate: attach, call } = await createWithItsAttachInFlight();
+        attach.reject(new Error('connection lost'));
+        await entered.promise;
+        vi.setSystemTime(Date.now() + WINDOW + 1);
+        const swept = await core.sessionManager.sweepIdle(WINDOW);
+        gate.resolve();
+        await call;
+        expect(swept).toEqual([]);
+        expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [] });
+      });
+
+      it('keeps the live proxy resource if rollback fails', async () => {
+        build();
+        const data = { proxyLogPath: 'proxy.log', proxyLogResource: 'debug://sessions/s/proxy-log' };
+        const read = vi.fn().mockResolvedValue('log line');
+        dependencies.fileSystem.readTail = read;
+        vi.spyOn(core.sessionManager, 'attachToProcess').mockResolvedValue({
+          success: false, state: SessionState.ERROR, error: 'initialize stalled', data
+        });
+        const close = vi.spyOn(core, 'closeDebugSession').mockRejectedValueOnce(new Error('close failed'));
+        const result = await answer('create_debug_session', { language: 'mock', port: 5678 });
+        expect(result.data).toEqual(data);
+        expect(read).toHaveBeenCalledBefore(close);
+        expect(result.message).toContain('initialize stalled. Session ');
+      });
+
+      it('reports the failed attach footprint even after rollback', async () => {
+        build();
+        const attachFootprint = { field: 'inspector', atAttach: 'signalled', atEnd: vi.fn(async () => 'closed') };
+        vi.spyOn(core.sessionManager, 'attachToProcess').mockResolvedValue({
+          success: false, state: SessionState.ERROR, error: 'initialize stalled', data: { attachFootprint }
+        });
+        const result = await answer('create_debug_session', { language: 'mock', port: 5678 });
+        expect(result.inspector).toBe('signalled');
+        expect(result).not.toHaveProperty('data');
+        expect(attachFootprint.atEnd).not.toHaveBeenCalled();
+        expect(result.message).toContain('initialize stalled. No session remains. Retry with create_debug_session');
+      });
+
       it('reports the actual session if closing fails', async () => {
         build();
         vi.spyOn(core.sessionManager, 'attachToProcess').mockRejectedValue(new Error('no connection'));
         vi.spyOn(core.sessionManager, 'closeDebugSession').mockRejectedValueOnce(new Error('close failed'));
         const result = await answer('create_debug_session', { language: 'mock', port: 5678 });
         expect(await answer('list_debug_sessions', {})).toMatchObject({ sessions: [{ id: result.sessionId, state: 'created' }] });
+        for (const [event, message] of [['attach-failed', 'no connection'], ['rollback-failed', 'close failed']]) {
+          expect(core.logger.error).toHaveBeenCalledWith('session:' + event, expect.objectContaining({
+            error: { message, stack: expect.stringContaining(message) }
+          }));
+        }
         expect(result).toMatchObject({ success: false, state: 'created', message: expect.stringMatching(/no connection.*close_debug_session/) });
       });
 
