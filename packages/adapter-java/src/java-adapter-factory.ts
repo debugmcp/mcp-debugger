@@ -10,7 +10,12 @@ import { toolchainComponent } from '@debugmcp/shared';
 import { JavaDebugAdapter } from './java-debug-adapter.js';
 import { DebugLanguage } from '@debugmcp/shared';
 import { findJavaWithVersion } from './utils/java-utils.js';
-import { resolveJdiBridgeClassDir, isJdiBridgeStale } from './utils/jdi-resolver.js';
+import {
+  resolveJdiBridgeClassDir,
+  isJdiBridgeStale,
+  describeUncompiledJdiBridge,
+  formatJdiBridgeStaleWarning
+} from './utils/jdi-resolver.js';
 
 /**
  * The details shape validate() emits and describeToolchain() reads — keeping
@@ -81,12 +86,12 @@ export class JavaAdapterFactory implements IAdapterFactory {
     const resolvedBridge = resolveJdiBridgeClassDir();
     let jdiBridgeStale = false;
     if (!resolvedBridge) {
-      warnings.push('JDI bridge not compiled. Run: pnpm --filter @debugmcp/adapter-java run build:adapter');
+      warnings.push(describeUncompiledJdiBridge().message);
     } else {
       jdiBridgeDir = resolvedBridge;
       jdiBridgeStale = isJdiBridgeStale();
       if (jdiBridgeStale) {
-        warnings.push(`JDI bridge source is newer than the compiled class at ${resolvedBridge}; the next launch recompiles it (javac required). Or run: pnpm --filter @debugmcp/adapter-java run build:adapter`);
+        warnings.push(formatJdiBridgeStaleWarning({ bridgeDir: resolvedBridge }));
       }
     }
 

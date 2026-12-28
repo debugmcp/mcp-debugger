@@ -277,6 +277,13 @@ The adapter never compiles your code: JDI binds a breakpoint through the `.class
 - Ensure JDK 21+ is installed: `java -version`
 - Set `JAVA_HOME` or ensure `java` is on your PATH
 
+### JDI bridge compilation failure
+When a package build does not ship precompiled `JdiDapServer.class` files, the first Java launch or attach compiles `JdiDapServer.java` into the package's `java/out` directory. If that fails, the error message names the exact cause, the directory it tried to write, and any bounded/redacted `javac` diagnostics (and `mcp-debugger doctor java` reports whether the bridge is compiled, which `javac` and `java/out` directory it would use, and any compile failure already observed in that process):
+- **No `javac` / JRE only or `javac` older than 21**: install JDK 21+ and set `JAVA_HOME` or put JDK 21+ ahead of older JDKs on `PATH`
+- **Output directory is not writable** (for example, a package installed by root and run by an unprivileged user): make the named `java/out` directory writable, or compile `JdiDapServer.java` into a writable directory with `javac --release 21 -d <writable-dir> <path-to-JdiDapServer.java>` and set `JDI_BRIDGE_DIR=<writable-dir>`, or install a published release that ships precompiled bridge classes
+- **Source missing from package**: reinstall `mcp-debugger` (or `@debugmcp/adapter-java`), or point `JDI_BRIDGE_DIR` at a directory containing a precompiled `JdiDapServer.class`
+- **Compile failure or timeout**: check the bounded `javac` diagnostics in the error (ensure a full JDK 21+ with `jdk.jdi` is installed), or precompile into a writable directory and set `JDI_BRIDGE_DIR`
+
 ### Connection timeout (attach mode)
 - Verify the JDWP port is correct and the JVM is listening
 - Check for firewall rules blocking the port
