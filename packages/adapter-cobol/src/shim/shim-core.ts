@@ -11,10 +11,12 @@
  * reads it; on POSIX the adapter also sets `target.input-path`, so the fd is
  * a no-op there.
  *
- * Every process-level effect (spawn, connect, exit, file open) is injectable
+ * Every process-level effect (spawn, listen, exit, file open) is injectable
  * so the whole lifecycle runs under a fake engine in unit tests.
  */
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
 import net from 'node:net';
 import type { CobolShimArgv } from '../shim-protocol.js';
@@ -25,8 +27,6 @@ import { Router, type ForwardMeta } from './router.js';
 import { SessionState } from './session-state.js';
 
 export interface ShimTiming {
-  /** Backoff between connection attempts to the freshly spawned engine. */
-  connectRetryMs: number;
   /** Give up connecting after this long (the engine failed to start). */
   connectTimeoutMs: number;
   /** After the client's disconnect/terminate, or after the client goes away: wait this long for the engine to exit, then kill it. */
@@ -38,7 +38,6 @@ export interface ShimTiming {
 }
 
 export const DEFAULT_TIMING: ShimTiming = {
-  connectRetryMs: 100,
   connectTimeoutMs: 15_000,
   disconnectGraceMs: 2_000,
   engineRequestTimeoutMs: 5_000,
@@ -47,10 +46,8 @@ export const DEFAULT_TIMING: ShimTiming = {
 
 export interface ShimDeps {
   createServer?: (listener: (socket: net.Socket) => void) => net.Server;
-  connect?: (port: number, host: string) => net.Socket;
   spawnFn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
   logger?: ShimLogger;
-  now?: () => number;
   exit?: (code: number) => void;
   /** `fs.openSync(file, 'r')` — the debuggee's stdin. */
   openStdinFile?: (file: string) => number;
@@ -69,24 +66,80 @@ export interface CobolShimHandle {
   cleanup(): void;
 }
 
-function pickEphemeralPort(createServer: NonNullable<ShimDeps['createServer']>): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer(() => undefined);
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      const port = typeof address === 'object' && address ? address.port : 0;
-      probe.close(() => (port > 0 ? resolve(port) : reject(new Error('could not pick an engine port'))));
-    });
+const MAX_BIND_ATTEMPTS = 3;
+
+// Keep the OS-assigned port bound. In --connect mode CodeLLDB sends this
+// header before DAP, so even a different loopback client arriving first
+// cannot receive buffered launch/attach requests.
+async function acceptEngine(
+  createServer: NonNullable<ShimDeps['createServer']>,
+  timeoutMs: number,
+  signal: AbortSignal,
+  launch: (port: number, token: string) => void
+): Promise<net.Socket> {
+  const token = randomBytes(32).toString('hex');
+  const header = Buffer.from(`Auth-Token: ${token}\r\n`);
+  const pending = new Set<net.Socket>();
+  let accept: ((socket: net.Socket) => void) | undefined;
+  const listener = createServer(socket => {
+    if (!accept) {
+      socket.destroy();
+      return;
+    }
+    pending.add(socket);
+    socket.once('close', () => pending.delete(socket));
+    socket.once('error', () => socket.destroy());
+    const authenticate = (): void => {
+      // Read exactly the header, even if split or followed by a DAP frame.
+      const bytes: Buffer | null = socket.read(header.length);
+      if (!bytes) return;
+      socket.off('readable', authenticate);
+      if (!bytes.equals(header) || !accept) {
+        socket.destroy();
+        return;
+      }
+      pending.delete(socket);
+      accept(socket);
+      accept = undefined;
+    };
+    socket.on('readable', authenticate);
   });
+
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        listener.listen(0, '127.0.0.1');
+        await once(listener, 'listening');
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+        if (attempt === MAX_BIND_ATTEMPTS) {
+          throw new Error(`engine listener address already in use after ${attempt} bind attempts: ${error}`);
+        }
+      }
+    }
+    signal.throwIfAborted();
+    const { port } = listener.address() as net.AddressInfo;
+    return await new Promise<net.Socket>((resolve, reject) => {
+      accept = resolve;
+      listener.once('error', reject);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      timer = setTimeout(() => reject(new Error(`engine did not authenticate on port ${port} within ${timeoutMs} ms`)), timeoutMs);
+      launch(port, token);
+    });
+  } finally {
+    accept = undefined;
+    clearTimeout(timer);
+    listener.close();
+    for (const socket of pending) socket.destroy();
+  }
 }
 
 export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): CobolShimHandle {
   const logger = deps.logger ?? createFileLogger(config.logFile);
   const createServer = deps.createServer ?? ((listener) => net.createServer(listener));
-  const connect = deps.connect ?? ((port, host) => net.connect({ port, host }));
   const spawnFn = deps.spawnFn ?? spawn;
-  const now = deps.now ?? Date.now;
   const exit = deps.exit ?? ((code: number) => process.exit(code));
   const openStdinFile = deps.openStdinFile ?? ((file: string) => openSync(file, 'r'));
   const closeFd = deps.closeFd ?? closeSync;
@@ -102,6 +155,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
   let client: ClientConnection | undefined;
   let engine: EngineClient<ForwardMeta> | undefined;
   let router: Router | undefined;
+  const startup = new AbortController();
   let child: ChildProcess | undefined;
   let childExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let shuttingDown = false;
@@ -142,6 +196,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
    * event loop, so the socket is ended and the exit waits for its close (capped).
    */
   const finish = (code: number): void => {
+    startup.abort();
     router?.cancelPendingWork();
     if (graceTimer) {
       clearTimeout(graceTimer);
@@ -241,62 +296,15 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
     finish(2);
   };
 
-  const connectWithRetry = (port: number): Promise<net.Socket> =>
-    new Promise((resolve, reject) => {
-      const deadline = now() + timing.connectTimeoutMs;
-      const attempt = (): void => {
-        if (childExit) {
-          reject(new Error(`engine exited (code ${childExit.code ?? 'null'}, signal ${childExit.signal ?? 'none'}) before accepting a connection on port ${port}`));
-          return;
-        }
-        const retry = (message: string): boolean => {
-          if (now() >= deadline) {
-            reject(new Error(`engine did not accept a connection on port ${port} within ${timing.connectTimeoutMs} ms: ${message}`));
-            return false;
-          }
-          setTimeout(attempt, timing.connectRetryMs);
-          return true;
-        };
-        const socket = connect(port, '127.0.0.1');
-        // A DAP turn is a response then an event in two small writes. With Nagle on,
-        // the second waits for the peer's delayed ACK (~40 ms on Linux) — once per
-        // step-loop iteration. CodeLLDB disables it on its side; so does the shim.
-        socket.setNoDelay(true);
-        const onError = (error: Error): void => {
-          socket.destroy();
-          retry(error.message);
-        };
-        socket.once('error', onError);
-        socket.once('connect', () => {
-          socket.removeListener('error', onError);
-          // Before the engine listens, the OS can hand the selected port to our
-          // outgoing socket. Reject that self-connection and retry instead of
-          // routing DAP traffic back into the shim.
-          if (socket.localPort !== undefined && socket.localPort === socket.remotePort &&
-              socket.localAddress !== undefined && socket.localAddress === socket.remoteAddress) {
-            socket.on('error', () => undefined);
-            socket.resetAndDestroy();
-            if (retry(`connected to itself at 127.0.0.1:${port}`)) {
-              logger.info(`rejected self-connection on port ${port}, retrying`);
-            }
-            return;
-          }
-          resolve(socket);
-        });
-      };
-      attempt();
-    });
-
-  const startEngine = async (): Promise<void> => {
-    const enginePort = await pickEphemeralPort(createServer);
+  const spawnEngine = (enginePort: number, token: string): void => {
     const [command, ...rest] = config.engineCommand;
-    const args = [...rest, '--port', String(enginePort)];
+    const args = [...rest, '--connect', String(enginePort)];
     let stdinFd: number | undefined;
     if (config.stdinFile) {
       stdinFd = openStdinFile(config.stdinFile);
     }
     logger.info(`spawning engine: ${command} ${args.join(' ')}${config.stdinFile ? ` (stdin from ${config.stdinFile})` : ''}`);
-    child = spawnFn(command, args, { stdio: [stdinFd ?? 'ignore', 'inherit', 'inherit'], windowsHide: true });
+    child = spawnFn(command, [...args, '--auth-token', token], { stdio: [stdinFd ?? 'ignore', 'inherit', 'inherit'], windowsHide: true });
     if (stdinFd !== undefined) {
       // The child holds its own copy of the descriptor now.
       closeFd(stdinFd);
@@ -304,6 +312,9 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
     child.on('exit', (code, signal) => {
       childExit = { code, signal };
       logger.info(`engine exited: code ${code ?? 'null'}, signal ${signal ?? 'none'}`);
+      if (!engine && !shuttingDown) {
+        logger.error(`engine exited (code ${code ?? 'null'}, signal ${signal ?? 'none'}) before authenticating on port ${enginePort}`);
+      }
       onEngineGone();
     });
     child.on('error', (error) => {
@@ -311,8 +322,12 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
       childExit = childExit ?? { code: 1, signal: null };
       onEngineGone();
     });
-    const socket = await connectWithRetry(enginePort);
-    logger.info(`connected to engine on port ${enginePort}`);
+  };
+
+  const startEngine = async (): Promise<void> => {
+    const socket = await acceptEngine(createServer, timing.connectTimeoutMs, startup.signal, spawnEngine);
+    socket.setNoDelay(true);
+    logger.info(`connected to engine on port ${socket.localPort}`);
     engine = new EngineClient<ForwardMeta>(
       socket,
       logger,
@@ -327,6 +342,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
       },
       timing.engineRequestTimeoutMs
     );
+    socket.resume();
     if (!client || shuttingDown) {
       // The client left while the engine was starting: nothing to route, the grace
       // timer already running from onClientClosed takes the engine down.
@@ -376,8 +392,8 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
       }
     });
     startEngine().catch((error: unknown) => {
-      logger.error('engine start failed', error);
       if (!shuttingDown) {
+        logger.error('engine start failed', error);
         shuttingDown = true;
         killEngine();
         finish(1);

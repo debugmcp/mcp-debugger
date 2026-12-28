@@ -2,10 +2,12 @@
  * createCobolShim lifecycle: listener, engine spawn and connect, teardown paths.
  * No CodeLLDB — the engine is a FakeEngine behind an injected spawnFn.
  */
-import { describe, expect, it, afterEach, vi, type TestContext } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import net from 'node:net';
+import { once } from 'node:events';
+import { encodeDapMessage } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { bringUp, frame, startShim, tick, waitFor, type Harness, type HarnessOptions } from './harness.js';
+import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
 import { helloManifest } from './fixtures.js';
 
 describe('cobol shim lifecycle', () => {
@@ -16,14 +18,17 @@ describe('cobol shim lifecycle', () => {
     h = undefined;
   });
 
-  it('spawns the engine with --port appended, inherited stdio and windowsHide on the first client', async () => {
+  it('spawns the engine with authenticated --connect, inherited stdio and windowsHide on the first client', async () => {
     h = await startShim();
     expect(h.spawnCalls).toHaveLength(1);
     const [call] = h.spawnCalls;
     expect(call.command).toBe('fake-codelldb');
     expect(call.args.slice(0, 2)).toEqual(['--liblldb', 'liblldb.so']);
-    expect(call.args[2]).toBe('--port');
+    expect(call.args[2]).toBe('--connect');
     expect(Number(call.args[3])).toBeGreaterThan(0);
+    expect(call.args[4]).toBe('--auth-token');
+    expect(call.args[5]).toMatch(/^[a-f0-9]{64}$/);
+    expect(h.logs.join('\n')).not.toContain(call.args[5]);
     expect(call.options.stdio).toEqual(['ignore', 'inherit', 'inherit']);
     expect(call.options.windowsHide).toBe(true);
   });
@@ -46,6 +51,52 @@ describe('cobol shim lifecycle', () => {
     expect(closed).toEqual([42]);
   });
 
+  function contendAtSpawn() {
+    let connections = 0;
+    let refused = false;
+    const stranger = net.createServer(socket => {
+      connections++;
+      socket.on('error', () => undefined);
+      socket.resume();
+    });
+    stranger.on('error', error => {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error;
+      refused = true;
+    });
+    return {
+      onSpawn: (port: number) => stranger.listen(port, '127.0.0.1'),
+      get connections() { return connections; },
+      get refused() { return refused; },
+      close: () => stranger.close()
+    };
+  }
+
+  it('never connects to another listener taking the engine port at spawn', async () => {
+    const stranger = contendAtSpawn();
+    try {
+      h = await startShim({ onSpawn: stranger.onSpawn, delayEngineConnectMs: 100 });
+      h.client.fire('threads', {});
+      await waitFor(() => stranger.connections > 0 || h!.engine.received('threads').length > 0);
+      expect(stranger.connections).toBe(0);
+      expect(h.engine.received('threads')).toHaveLength(1);
+    } finally {
+      stranger.close();
+    }
+  });
+
+  it('survives a competing bind that would make the engine exit without a fresh port', async () => {
+    const stranger = contendAtSpawn();
+    try {
+      h = await startShim({ onSpawn: stranger.onSpawn, delayEngineConnectMs: 20 });
+      await waitFor(() => h!.engine.connected || h!.exitCodes.length > 0);
+      expect(h.engine.connected, h.logs.join('\n')).toBe(true);
+      expect(stranger.refused).toBe(true);
+      expect(h.exitCodes).toEqual([]);
+    } finally {
+      stranger.close();
+    }
+  });
+
   it('refuses a second client', async () => {
     h = await startShim();
     const second = await new Promise<net.Socket>((resolve, reject) => {
@@ -58,108 +109,154 @@ describe('cobol shim lifecycle', () => {
   });
 
   it('buffers client frames until the engine socket is up', async () => {
-    h = await startShim({ delayEngineListenMs: 150, engineSetup: (engine) => engine.on('threads', () => ({ threads: [{ id: 1, name: 'main' }] })) });
+    h = await startShim({ delayEngineConnectMs: 150, engineSetup: (engine) => engine.on('threads', () => ({ threads: [{ id: 1, name: 'main' }] })) });
     const response = await h.client.request('threads', {});
     expect(response.success).toBe(true);
     expect((response.body as { threads: unknown[] }).threads).toHaveLength(1);
     expect(h.engine.received('threads')).toHaveLength(1);
   });
 
-  async function startWithSelfConnection(ctx: TestContext, options: HarnessOptions) {
-    let attempts = 0;
-    let selfSocket: net.Socket | undefined;
-    let firstError: NodeJS.ErrnoException | undefined;
-    type Endpoint = [address: string | undefined, port: number | undefined];
-    let endpoints: { local: Endpoint; remote: Endpoint } | undefined;
-    let releasePort!: () => void;
-    const firstClosed = new Promise<void>((resolve) => { releasePort = resolve; });
-    h = await startShim({
-      ...options,
-      beforeEngineListen: firstClosed,
-      connect: (port, host) => {
-        attempts += 1;
-        if (attempts === 1) {
-          const socket = net.connect({ port, host, localPort: port });
-          selfSocket = socket;
-          vi.spyOn(socket, 'resetAndDestroy');
-          const onError = (error: Error) => { firstError = error; };
-          socket.once('error', onError);
-          socket.once('connect', () => {
-            socket.removeListener('error', onError);
-            endpoints = {
-              local: [socket.localAddress, socket.localPort],
-              remote: [socket.remoteAddress, socket.remotePort]
-            };
-          });
-          socket.once('close', releasePort);
-          return socket;
-        }
-        return net.connect({ port, host });
-      }
-    });
-    await firstClosed;
-    if (firstError && process.platform !== 'linux' && process.platform !== 'win32') {
-      ctx.skip(`${process.platform} refused the self-connection: ${firstError.code ?? firstError.message}`);
+  // Force successive port-zero allocations onto real, occupied loopback ports.
+  async function occupiedPorts(count: number) {
+    const blockers: net.Server[] = [];
+    const ports: number[] = [];
+    const attempts: number[] = [];
+    let first = true;
+    for (let i = 0; i < count; i++) {
+      const blocker = net.createServer(socket => socket.destroy());
+      await new Promise<void>(resolve => blocker.listen(0, '127.0.0.1', resolve));
+      blockers.push(blocker);
+      ports.push((blocker.address() as net.AddressInfo).port);
     }
-    expect(firstError, `first socket errored instead of connecting: ${firstError?.message}`).toBeUndefined();
-    const port = Number(h.spawnCalls[0].args.at(-1));
-    expect(endpoints?.local).toEqual(['127.0.0.1', port]);
-    expect(endpoints?.remote).toEqual(endpoints?.local);
-    expect(selfSocket?.resetAndDestroy).toHaveBeenCalledTimes(1);
-    expect(selfSocket?.destroyed).toBe(true);
-    return { harness: h, port, get attempts() { return attempts; } };
+    return {
+      attempts,
+      createServer(listener: (socket: net.Socket) => void) {
+        const server = net.createServer(listener);
+        if (first) {
+          first = false; // The public shim listener.
+        } else {
+          const listen = server.listen.bind(server);
+          server.listen = ((port: number, host: string) => {
+            attempts.push(port);
+            return listen(ports.shift() ?? port, host);
+          }) as typeof server.listen;
+        }
+        return server;
+      },
+      close: () => blockers.forEach(server => server.close())
+    };
   }
 
-  it('rejects a connection to itself and retries until the engine accepts', async (ctx) => {
-    const { harness, port, attempts } = await startWithSelfConnection(ctx, {
-      engineSetup: (engine) => engine.on('threads', () => ({ threads: [{ id: 1, name: 'main' }] }))
-    });
-    expect(attempts).toBeGreaterThanOrEqual(2);
-    expect(harness.engine.connected).toBe(true);
-    expect(harness.logs).toContain(`[info] rejected self-connection on port ${port}, retrying`);
-    const response = await harness.client.request('threads', {});
-    expect(harness.engine.received('threads')).toHaveLength(1);
-    expect(response.success).toBe(true);
-    expect(response.body).toEqual({ threads: [{ id: 1, name: 'main' }] });
-  });
-
-  it('rejects a self-connection at the deadline without scheduling a retry', async (ctx) => {
-    const connectRetryMs = 137;
-    const timer = vi.spyOn(globalThis, 'setTimeout');
+  it('chooses a fresh port when a second listener takes the next attempt too', async () => {
+    const busy = await occupiedPorts(2);
     try {
-      const run = await startWithSelfConnection(ctx, {
-        delayEngineListenMs: 60_000,
-        timing: { connectTimeoutMs: 0, connectRetryMs }
-      });
-      const { harness, port } = run;
-      await waitFor(() => harness.exitCodes.length > 0, 3000, 'exit');
-      expect(harness.exitCodes).toEqual([1]);
-      expect(run.attempts).toBe(1);
-      expect(timer).not.toHaveBeenCalledWith(expect.any(Function), connectRetryMs);
-      expect(harness.logs).toContainEqual(expect.stringContaining(`connected to itself at 127.0.0.1:${port}`));
-      expect(harness.logs).not.toContainEqual(expect.stringContaining(`rejected self-connection on port ${port}, retrying`));
+      h = await startShim({ createServer: busy.createServer });
+      expect(busy.attempts).toEqual([0, 0, 0]);
+      expect(h.spawnCalls).toHaveLength(1);
+      expect((await h.client.request('threads', {})).success).toBe(true);
+      expect(h.engine.received('threads')).toHaveLength(1);
     } finally {
-      timer.mockRestore();
+      busy.close();
     }
   });
 
-  it('reports the port when the engine exits before accepting a connection', async () => {
-    h = await startShim({ delayEngineListenMs: 60_000 });
-    await waitFor(() => h!.spawnCalls.length > 0, 3000, 'engine spawn');
-    const port = h.spawnCalls[0].args.at(-1);
-    h.child.exitWith(3);
-    // The next connection attempt observes the child exit after shutdown has begun.
-    await waitFor(() => h!.logs.some(line => line.includes('engine start failed')), 3000, 'engine start failure');
-    await waitFor(() => h!.exitCodes.length > 0, 3000, 'exit');
-    expect(h.exitCodes).toEqual([3]);
-    expect(h.logs).toContain(`[error] engine start failed engine exited (code 3, signal none) before accepting a connection on port ${port}`);
+  it('stops after three occupied ports and reports the observed bind error', async () => {
+    const busy = await occupiedPorts(3);
+    try {
+      h = await startShim({ createServer: busy.createServer, delayEngineConnectMs: 20 });
+      await waitFor(() => h!.exitCodes.length > 0);
+      expect(busy.attempts).toEqual([0, 0, 0]);
+      expect(h.spawnCalls).toHaveLength(0);
+      expect(h.exitCodes).toEqual([1]);
+      expect(h.logs.join('\n')).toMatch(/address already in use after 3 bind attempts: .*EADDRINUSE/);
+    } finally {
+      busy.close();
+    }
   });
 
-  it('gives up on an engine that never listens: client ended, exit 1', async () => {
-    h = await startShim({ delayEngineListenMs: 60_000, timing: { connectTimeoutMs: 200, connectRetryMs: 20 } });
+  it('does not retry or diagnose an occupied port on a different listen error', async () => {
+    let calls = 0;
+    let attempts = 0;
+    h = await startShim({
+      delayEngineConnectMs: 60_000,
+      createServer(listener) {
+        const server = net.createServer(listener);
+        if (++calls > 1) {
+          server.listen = () => {
+            attempts++;
+            throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+          };
+        }
+        return server;
+      }
+    });
+    await waitFor(() => h!.exitCodes.length > 0);
+    expect(attempts).toBe(1);
+    expect(h.spawnCalls).toHaveLength(0);
+    expect(h.logs.join('\n')).toContain('permission denied');
+    expect(h.logs.join('\n')).not.toMatch(/already in use|EADDRINUSE/);
+  });
+
+  it('consumes a fragmented token without losing the first DAP frame in the same write', async () => {
+    h = await startShim({ delayEngineConnectMs: 60_000 });
+    await waitFor(() => h!.spawnCalls.length > 0);
+    const args = h.spawnCalls[0].args;
+    const socket = net.connect(Number(args[3]), '127.0.0.1');
+    try {
+      await once(socket, 'connect');
+      socket.write('Auth-Token: ');
+      await tick();
+      expect(h.logs.join('\n')).not.toContain('connected to engine');
+      socket.write(Buffer.concat([
+        Buffer.from(`${args[5]}\r\n`),
+        encodeDapMessage({ seq: 1, type: 'event', event: 'initialized' } as DebugProtocol.Event)
+      ]));
+      await h.client.nextEvent('initialized', 1000);
+    } finally {
+      socket.destroy();
+    }
+  });
+
+  it('rejects an impostor and closes silent peers without sending them buffered requests', async () => {
+    const peers: net.Socket[] = [];
+    const data = vi.fn();
+    try {
+      h = await startShim({ delayEngineConnectMs: 120, onSpawn(port) {
+        for (const header of ['Auth-Token: ' + '0'.repeat(64) + '\r\n', 'Auth-']) {
+          const socket = net.connect(port, '127.0.0.1', () => socket.write(header));
+          socket.on('data', data);
+          socket.on('error', () => undefined);
+          peers.push(socket);
+        }
+      } });
+      h.client.fire('threads', {});
+      await waitFor(() => h!.engine.received('threads').length > 0);
+      await waitFor(() => peers.every(socket => socket.destroyed));
+      expect(peers).toHaveLength(2);
+      expect(data).not.toHaveBeenCalled();
+    } finally {
+      for (const socket of peers) socket.destroy();
+    }
+  });
+
+  it('reports an unrelated engine exit before authentication without retrying', async () => {
+    h = await startShim({ delayEngineConnectMs: 60_000 });
+    await waitFor(() => h!.spawnCalls.length > 0);
+    const port = h.spawnCalls[0].args[3];
+    h.child.exitWith(3);
+    await waitFor(() => h!.exitCodes.length > 0);
+    expect(h.exitCodes).toEqual([3]);
+    expect(h.spawnCalls).toHaveLength(1);
+    expect(h.logs).toContain(`[error] engine exited (code 3, signal none) before authenticating on port ${port}`);
+    expect(h.logs.join('\n')).not.toMatch(/already in use|EADDRINUSE/);
+  });
+
+  it('gives up on an engine that never connects: client ended, exit 1', async () => {
+    h = await startShim({ delayEngineConnectMs: 60_000, timing: { connectTimeoutMs: 200 } });
     await waitFor(() => h!.exitCodes.length > 0, 3000, 'exit');
     expect(h.exitCodes).toEqual([1]);
     expect(h.child.killCalls).toBe(1);
+    expect(h.logs.join('\n')).toMatch(/engine did not authenticate on port \d+ within 200 ms/);
     await waitFor(() => h!.client.closed, 2000, 'client close');
   });
 
@@ -190,7 +287,7 @@ describe('cobol shim lifecycle', () => {
   });
 
   it('client vanishes while the engine is starting: the buffered attach is never replayed, the engine is just taken down', async () => {
-    h = await startShim({ delayEngineListenMs: 120, timing: { disconnectGraceMs: 300 } });
+    h = await startShim({ delayEngineConnectMs: 120, timing: { disconnectGraceMs: 300 } });
     void h.client.request('initialize', { clientID: 'test', adapterID: 'lldb' }, 50).catch(() => undefined);
     void h.client.request('attach', { pid: 4242 }, 50).catch(() => undefined);
     await tick(20);

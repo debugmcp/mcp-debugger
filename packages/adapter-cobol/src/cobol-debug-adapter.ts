@@ -429,7 +429,7 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   /**
    * The adapter process is the shim: `node cobol-shim.js --port <n> [--manifest-dir …] -- <codelldb> [--liblldb …]`.
-   * The shim appends CodeLLDB's own `--port`. Env: the Python/PATH setup CodeLLDB
+   * The shim appends CodeLLDB's `--connect` and `--auth-token`. Env: the Python/PATH setup CodeLLDB
    * needs (as cpp does) plus cobc's bin dir so the debuggee finds libcob on Windows.
    */
   buildAdapterCommand(config: AdapterConfig): AdapterCommand {
