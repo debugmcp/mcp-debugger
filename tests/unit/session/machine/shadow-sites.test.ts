@@ -61,7 +61,7 @@ const EXPECTED: Array<{ file: string; site: string; kind: Kind; events: string[]
   // execution-controller.ts
   { file: 'execution/execution-controller.ts', site: 'step.failed', kind: 'gate', events: ['resume-failed', 'answer-failed'] }, // -> ERROR, before or after the step landed
   { file: 'execution/execution-controller.ts', site: 'executeStep.sent', kind: 'gate', events: ['resume'] }, // PAUSED -> RUNNING, the step request goes out
-  { file: 'execution/execution-controller.ts', site: 'executeStep.refused', kind: 'gate', events: ['resume-refused'] }, // -> PAUSED, the adapter refused, no continued
+  { file: 'execution/execution-controller.ts', site: 'revertToPaused', kind: 'gate', events: ['resume-refused'] }, // -> PAUSED, refused step or dead-target step/continue, no continued
   { file: 'execution/execution-controller.ts', site: 'executeStep.refused-unrecorded', kind: 'direct', events: ['resume-refused'] }, // -> PAUSED by the store's rollback function, no stop recorded
   { file: 'execution/execution-controller.ts', site: 'executeStep.classified', kind: 'gate', events: ['resume-failed', 'resume-unanswered', 'stop-shown'] },
   { file: 'execution/execution-controller.ts', site: 'continue.sent', kind: 'gate', events: ['resume', 'resume-unseen'] }, // PAUSED -> RUNNING, the caller's or the core's own
