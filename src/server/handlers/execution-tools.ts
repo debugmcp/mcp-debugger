@@ -91,7 +91,8 @@ export const stepTool: ToolHandler = async (ctx, args, toolName) => {
   } catch (error) {
     // Typed session errors and other expected Errors (like "Failed to step
     // over") both report as {success: false}; only non-Error throws escape.
-    const sessionResult = sessionErrorToResult(error);
+    const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+    const sessionResult = sessionErrorToResult(error, state ? { state } : undefined);
     if (sessionResult) {
       return sessionResult;
     }
@@ -176,7 +177,8 @@ export const continueExecutionTool: ToolHandler = async (ctx, args) => {
   } catch (error) {
     // Same contract as the step tools: typed session errors and other
     // expected Errors report as {success: false}; non-Errors escape.
-    const sessionResult = sessionErrorToResult(error);
+    const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+    const sessionResult = sessionErrorToResult(error, state ? { state } : undefined);
     if (sessionResult) {
       return sessionResult;
     }
@@ -281,7 +283,8 @@ export async function handlePause(ctx: ToolContext, args: { sessionId: string; t
     return jsonResult(response);
   } catch (error) {
     ctx.logger.error('Failed to pause execution', { error });
-    return sessionErrorToResult(error) ??
+    const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+    return sessionErrorToResult(error, state ? { state } : undefined) ??
       rethrowAsMcpError(error, 'Failed to pause execution');
   }
 }

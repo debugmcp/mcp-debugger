@@ -356,7 +356,11 @@ export class ChildSessionManager extends EventEmitter {
    * into a named target).
    */
   stepRequest(command: string, args?: unknown, onWrite?: () => void): Promise<DebugProtocol.Response> | null {
-    return this.stepper?.handles(command, args) ? this.stepper.request(command, args, onWrite) : null;
+    if (!this.stepper?.handles(command, args)) {
+      return null;
+    }
+    this.activeChild?.assertTransportOpen?.();
+    return this.stepper.request(command, args, onWrite);
   }
 
   /**
@@ -392,8 +396,11 @@ export class ChildSessionManager extends EventEmitter {
     // The child can enumerate a thread before its attach response and
     // configuration replay finish (#762). The parent's empty response keeps
     // attach verification polling within its own deadline until adoption is
-    // complete; do not wait childInitTimeout inside a threads request.
-    if (command === 'threads' && this.getChildTargetState() !== 'active') {
+    // complete; do not wait childInitTimeout inside a threads request. Once an
+    // adopted child has ended, however, route 'threads' so it fails instead of
+    // silently returning an empty list from the launcher (#1474).
+    const targetState = this.getChildTargetState();
+    if (command === 'threads' && (targetState === 'none' || targetState === 'adopting')) {
       return false;
     }
 
@@ -1057,7 +1064,9 @@ export class ChildSessionManager extends EventEmitter {
       this.emit('childClosed');
       this.childSessions.clear();
       this.activeChild = null;
-      this.childEnded = true;
+      if (!this.adoptionInProgress) {
+        this.childEnded = true;
+      }
       logger.info(`[ChildSessionManager:${this.instanceId}] *** ACTIVE CHILD CLEARED *** (child closed) at timestamp ${Date.now()}`);
     });
   }

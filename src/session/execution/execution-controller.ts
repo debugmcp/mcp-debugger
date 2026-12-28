@@ -234,6 +234,10 @@ function unknownState(session: ManagedSession): boolean {
   return session.state === SessionState.UNKNOWN;
 }
 
+function proxyStoppedReason(session: ManagedSession): string | undefined {
+  return isTerminalSessionState(session.state) && session.lastProxyExit ? session.programEndExplanation?.note : undefined;
+}
+
 // A timeout can carry the same write boundary as an acknowledgement.
 // Without one only a stop seen after dispatch can supply new evidence.
 function uncertainStop(session: ManagedSession, error: DapRequestFailure, origin: ManagedSession['lastStop']): boolean {
@@ -289,7 +293,7 @@ export class ExecutionController {
     );
 
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, operation, isTerminalSessionState(session.state) && session.lastProxyExit ? session.programEndExplanation?.note : undefined);
+      throw new ProxyNotRunningError(sessionId, operation, proxyStoppedReason(session));
     }
     if (session.state !== SessionState.PAUSED && !unknownState(session)) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] Not paused. State: ${session.state}`);
@@ -354,7 +358,7 @@ export class ExecutionController {
       throw new SessionTerminatedError(sessionId);
     }
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, operation, isTerminalSessionState(session.state) && session.lastProxyExit ? session.programEndExplanation?.note : undefined);
+      throw new ProxyNotRunningError(sessionId, operation, proxyStoppedReason(session));
     }
     if (session.state !== SessionState.PAUSED && !unknownState(session)) {
       this.ctx.logger.warn(`[SM ${logTag} ${sessionId}] No longer paused after the origin read. State: ${session.state}`);
@@ -883,7 +887,7 @@ export class ExecutionController {
     );
 
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, 'continue');
+      throw new ProxyNotRunningError(sessionId, 'continue', proxyStoppedReason(session));
     }
     if (session.state !== SessionState.PAUSED && !unknownState(session)) {
       this.ctx.logger.warn(
@@ -931,6 +935,7 @@ export class ExecutionController {
       );
       return { success: true, state: session.state, ...(discover && { data: { message: this.discoveryNote(threadId) } }) };
     } catch (error) {
+      const errorMessage = getErrorMessage(error);
       if (session.proxyManager === proxy && !isTerminalSessionState(session.state)) {
         const missing = unanswered(error);
         const uncertain = missing && uncertainStop(session, error, origin);
@@ -946,13 +951,18 @@ export class ExecutionController {
           );
         }
         if (unknownState(session)) {
-          return { success: false, error: ErrorMessages.withUnknownState(getErrorMessage(error)), state: session.state };
+          return { success: false, error: ErrorMessages.withUnknownState(errorMessage), state: session.state };
+        }
+        if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
+          return { success: false, error: errorMessage, state: session.state };
         }
       }
-      const errorMessage = getErrorMessage(error);
       this.ctx.logger.error(
         `[SessionManager continue] Error sending 'continue' to proxy for session ${sessionId}: ${errorMessage}`
       );
+      if (isTerminalSessionState(session.state)) {
+        return { success: false, error: errorMessage, state: session.state };
+      }
       throw error;
     }
   }
@@ -969,7 +979,7 @@ export class ExecutionController {
     );
 
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, 'pause');
+      throw new ProxyNotRunningError(sessionId, 'pause', proxyStoppedReason(session));
     }
 
     if (session.state === SessionState.PAUSED) {
@@ -1047,7 +1057,7 @@ export class ExecutionController {
     }
     const proxyManager = session.proxyManager;
     if (!proxyManager || !proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, 'pause');
+      throw new ProxyNotRunningError(sessionId, 'pause', proxyStoppedReason(session));
     }
 
     const outcome = await this.pauseCoordinator.requestPause({
@@ -1138,6 +1148,13 @@ export class ExecutionController {
     }
 
     if (outcome.ended || sessionEnded()) {
+      if (session.state === SessionState.ERROR && session.programEndExplanation?.note) {
+        return {
+          success: false,
+          error: session.programEndExplanation.note,
+          state: session.state
+        };
+      }
       return {
         success: true,
         state: session.state,
@@ -1186,7 +1203,7 @@ export class ExecutionController {
     }
 
     if (!session.proxyManager || !session.proxyManager.isRunning()) {
-      throw new ProxyNotRunningError(sessionId, 'list threads');
+      throw new ProxyNotRunningError(sessionId, 'list threads', proxyStoppedReason(session));
     }
 
     const response = await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
