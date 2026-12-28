@@ -4,7 +4,8 @@
  */
 import { describe, expect, it, afterEach, vi } from 'vitest';
 import net from 'node:net';
-import { once } from 'node:events';
+import crypto from 'node:crypto';
+import { errorMonitor, once } from 'node:events';
 import { encodeDapMessage } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
@@ -31,6 +32,42 @@ describe('cobol shim lifecycle', () => {
     expect(h.logs.join('\n')).not.toContain(call.args[5]);
     expect(call.options.stdio).toEqual(['ignore', 'inherit', 'inherit']);
     expect(call.options.windowsHide).toBe(true);
+  });
+
+  it('binds the engine listener specifically to IPv4 loopback', async () => {
+    const hosts: string[] = [];
+    h = await startShim({ createServer(listener) {
+      const server = net.createServer(listener);
+      const listen = server.listen.bind(server);
+      server.listen = ((port: number, host: string, callback?: () => void) => {
+        hosts.push(host);
+        // Never pass a mutated host through to the OS.
+        return listen(port, '127.0.0.1', callback);
+      }) as typeof server.listen;
+      return server;
+    } });
+    expect(hosts).toEqual(['127.0.0.1', '127.0.0.1']);
+  });
+
+  it('compares the full authentication header with timingSafeEqual', async () => {
+    const compare = vi.spyOn(crypto, 'timingSafeEqual');
+    try {
+      h = await startShim();
+      const header = Buffer.from(`Auth-Token: ${h.spawnCalls[0].args[5]}\r\n`);
+      expect(compare).toHaveBeenCalledWith(header, header);
+    } finally {
+      compare.mockRestore();
+    }
+  });
+
+  it('refuses new connections to the engine port after authentication', async () => {
+    h = await startShim();
+    const socket = net.connect(Number(h.spawnCalls[0].args[3]), '127.0.0.1');
+    try {
+      await expect(once(socket, 'connect')).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    } finally {
+      socket.destroy();
+    }
   });
 
   it('opens --stdin-file, hands the fd to the engine as stdin and closes its own copy', async () => {
@@ -239,6 +276,67 @@ describe('cobol shim lifecycle', () => {
     }
   });
 
+  it.each(['last hex digit', 'LF ending'])('rejects a header differing only in its %s', async difference => {
+    h = await startShim({ delayEngineConnectMs: 60_000 });
+    await waitFor(() => h!.spawnCalls.length > 0);
+    const args = h.spawnCalls[0].args;
+    const token = args[5];
+    const changed = token.slice(0, -1) + (token.endsWith('0') ? '1' : '0');
+    const peer = net.connect(Number(args[3]), '127.0.0.1');
+    try {
+      await once(peer, 'connect');
+      peer.end(difference === 'LF ending' ? `Auth-Token: ${token}\n` : `Auth-Token: ${changed}\r\n`);
+      await once(peer, 'close');
+      expect(h.logs.join('\n')).not.toContain('connected to engine');
+      expect(h.logs.join('\n')).not.toContain(token);
+      expect(h.logs.join('\n')).not.toContain(changed);
+      if (difference === 'last hex digit') {
+        expect(h.logs.filter(line => line.startsWith('[warn]'))).toEqual([
+          '[warn] closed a connection on the engine port that did not present the token'
+        ]);
+      }
+      await h.engine.connect(Number(args[3]), token);
+      expect((await h.client.request('threads', {})).success).toBe(true);
+    } finally {
+      peer.destroy();
+    }
+  });
+
+  it('handles a pending peer reset after a partial header and accepts the engine', async () => {
+    const unhandled: Error[] = [];
+    let pending: net.Socket | undefined;
+    let servers = 0;
+    h = await startShim({ delayEngineConnectMs: 60_000, createServer(listener) {
+      if (++servers === 1) return net.createServer(listener);
+      return net.createServer(socket => {
+        pending = socket;
+        // Observe errors before dispatch. The suite setup can swallow uncaught exceptions.
+        socket.on(errorMonitor, error => {
+          if (!socket.listenerCount('error')) {
+            unhandled.push(error);
+            socket.once('error', () => undefined);
+          }
+        });
+        listener(socket);
+      });
+    } });
+    await waitFor(() => h!.spawnCalls.length > 0);
+    const args = h.spawnCalls[0].args;
+    const peer = net.connect(Number(args[3]), '127.0.0.1');
+    try {
+      await once(peer, 'connect');
+      peer.write('Auth-');
+      await waitFor(() => pending?.readableLength === 5);
+      peer.resetAndDestroy();
+      await waitFor(() => pending?.destroyed === true);
+      expect(unhandled).toEqual([]);
+      await h.engine.connect(Number(args[3]), args[5]);
+      expect((await h.client.request('threads', {})).success).toBe(true);
+    } finally {
+      peer.destroy();
+    }
+  });
+
   it('reports an unrelated engine exit before authentication without retrying', async () => {
     h = await startShim({ delayEngineConnectMs: 60_000 });
     await waitFor(() => h!.spawnCalls.length > 0);
@@ -248,6 +346,7 @@ describe('cobol shim lifecycle', () => {
     expect(h.exitCodes).toEqual([3]);
     expect(h.spawnCalls).toHaveLength(1);
     expect(h.logs).toContain(`[error] engine exited (code 3, signal none) before authenticating on port ${port}`);
+    expect(h.logs.join('\n')).not.toContain(h.spawnCalls[0].args[5]);
     expect(h.logs.join('\n')).not.toMatch(/already in use|EADDRINUSE/);
   });
 
@@ -257,6 +356,7 @@ describe('cobol shim lifecycle', () => {
     expect(h.exitCodes).toEqual([1]);
     expect(h.child.killCalls).toBe(1);
     expect(h.logs.join('\n')).toMatch(/engine did not authenticate on port \d+ within 200 ms/);
+    expect(h.logs.join('\n')).not.toContain(h.spawnCalls[0].args[5]);
     await waitFor(() => h!.client.closed, 2000, 'client close');
   });
 

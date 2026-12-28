@@ -15,7 +15,7 @@
  * so the whole lifecycle runs under a fake engine in unit tests.
  */
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import crypto from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
 import net from 'node:net';
@@ -69,15 +69,16 @@ export interface CobolShimHandle {
 const MAX_BIND_ATTEMPTS = 3;
 
 // Keep the OS-assigned port bound. In --connect mode CodeLLDB sends this
-// header before DAP, so even a different loopback client arriving first
-// cannot receive buffered launch/attach requests.
+// header before DAP. A different loopback client arriving first cannot receive
+// buffered launch/attach requests unless it read the token from the engine's command line.
 async function acceptEngine(
   createServer: NonNullable<ShimDeps['createServer']>,
+  logger: ShimLogger,
   timeoutMs: number,
   signal: AbortSignal,
   launch: (port: number, token: string) => void
 ): Promise<net.Socket> {
-  const token = randomBytes(32).toString('hex');
+  const token = crypto.randomBytes(32).toString('hex');
   const header = Buffer.from(`Auth-Token: ${token}\r\n`);
   const pending = new Set<net.Socket>();
   let accept: ((socket: net.Socket) => void) | undefined;
@@ -94,7 +95,15 @@ async function acceptEngine(
       const bytes: Buffer | null = socket.read(header.length);
       if (!bytes) return;
       socket.off('readable', authenticate);
-      if (!bytes.equals(header) || !accept) {
+      // EOF can yield a short read. timingSafeEqual requires equal lengths.
+      if (bytes.length !== header.length || !crypto.timingSafeEqual(bytes, header)) {
+        if (bytes.length === header.length) {
+          logger.warn('closed a connection on the engine port that did not present the token');
+        }
+        socket.destroy();
+        return;
+      }
+      if (!accept) {
         socket.destroy();
         return;
       }
@@ -325,7 +334,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
   };
 
   const startEngine = async (): Promise<void> => {
-    const socket = await acceptEngine(createServer, timing.connectTimeoutMs, startup.signal, spawnEngine);
+    const socket = await acceptEngine(createServer, logger, timing.connectTimeoutMs, startup.signal, spawnEngine);
     socket.setNoDelay(true);
     logger.info(`connected to engine on port ${socket.localPort}`);
     engine = new EngineClient<ForwardMeta>(
