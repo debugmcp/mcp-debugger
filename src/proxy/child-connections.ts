@@ -18,6 +18,7 @@
  * here: the adapter lives while any client socket is open.
  */
 import { ConnectionEnd, disconnectResult, type ChildCloseResult } from './connection-end.js';
+import type { DisconnectAct } from '../dap-core/types.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
 import { dapSourcePath } from '../utils/dap-source.js';
@@ -36,7 +37,7 @@ import type { DapConnectionManager } from './dap-proxy-connection-manager.js';
 import { createChildSafePolicy } from './child-safe-policy.js';
 import type { CdpProxyClient } from './cdp-proxy-client.js';
 import { JsTargetServices } from './js-target-services.js';
-import { releaseByThrowawayAttach } from './throwaway-release.js';
+import { releaseByThrowawayAttachWithOutcome } from './throwaway-release.js';
 import { TreeEndScheduler } from './tree-end-scheduler.js';
 import type {
   BreakpointSyncResult,
@@ -128,6 +129,8 @@ interface ChildConnection {
   closed: boolean;
   /** Cancel a handshake that is still opening this connection. */
   cancelAdoption?: (reason: string) => void;
+  /** Release an unbound throwaway-lever target before configurationDone (issue #1543). */
+  releaseUnbound?: () => Promise<{ outcome: ChildReleaseOutcome; disconnect: DisconnectAct }>;
   /**
    * The child's own CDP socket and what the proxy runs on it: its stepper
    * (issue #1130) and the channel its logpoints are delivered on (issue
@@ -316,6 +319,7 @@ export class ChildConnections extends EventEmitter {
     // to this connection; a failure after that is cleaned up differently.
     // "Sent", not "bound": the adapter binds the target a little later.
     let configurationDoneSent = false;
+    let unboundRelease: Promise<{ outcome: ChildReleaseOutcome; disconnect: DisconnectAct }> | undefined;
     try {
       const childPolicy = this.policyForConnections(deps);
       const rawClient = deps.dapClientFactory.create(deps.host, deps.port, childPolicy, { traceLabel: label });
@@ -336,6 +340,9 @@ export class ChildConnections extends EventEmitter {
       const cutSignal = new Promise<void>((resolve) => { cut = resolve; });
       connection = {
         end: new ConnectionEnd(), stopSeq: 0, sessionId: childSessionId, client, terminatedSeen: false, closed: false, cancelAdoption,
+        ...(this.lever() === 'throwaway-attach'
+          ? { releaseUnbound: () => (unboundRelease ??= this.giveUpThrowaway(held, 'child session closed during adoption')) }
+          : {}),
         ancestors: held.ancestors, cut, cutSignal
       };
       // Own the socket before connect yields: close/closeAll must also reach
@@ -392,6 +399,7 @@ export class ChildConnections extends EventEmitter {
         throw failedBeforeConfigurationDone.error;
       }
       configurationDoneSent = true;
+      connection.releaseUnbound = undefined;
       await step(deps.connectionManager.sendConfigurationDone(client));
       // Here and not after the attach (issue #1212): the adapter answers
       // `requestCDPProxy` from this moment on, and lets the child run about
@@ -427,7 +435,9 @@ export class ChildConnections extends EventEmitter {
       } else {
         // The reverse reply belongs to held.client even during close.
         // A throwaway release is evidence about the report only.
-        const release = this.giveUp(held, `adoption failed: ${message}`);
+        const release = unboundRelease
+          ? unboundRelease.then((result) => result.outcome)
+          : this.giveUp(held, `adoption failed: ${message}`);
         this.recordReleaseOutcome(args.reportId, closing ? release.then(() => 'closed' as const) : release);
         if (connection && !closing) {
           const failed = connection;
@@ -475,9 +485,21 @@ export class ChildConnections extends EventEmitter {
     // Whatever throws on the way, the connection leaves the map and its lane
     // is let go: a lane left exempted would exempt the next work on that key.
     try {
+      const releaseUnbound = connection.releaseUnbound;
+      connection.releaseUnbound = undefined;
       connection.cancelAdoption?.('child session closed during adoption');
       this.closeServices(connection);
-      if (terminate !== undefined) {
+      // Only detach closes (`terminate === false`) take the unbound throwaway
+      // path; `terminate === true` stays on the existing path (issue #1543).
+      if (terminate === false && releaseUnbound) {
+        try {
+          client.shutdown('child session closed during adoption');
+        } catch {
+          // best effort
+        }
+        const releasing = releaseUnbound();
+        disconnect = (await releasing).disconnect;
+      } else if (terminate !== undefined) {
         try {
           const result = await this.options.adoption?.connectionManager.disconnect(client, terminate);
           const failure = result?.answered ? undefined : result?.failure ?? result?.error;
@@ -587,35 +609,59 @@ export class ChildConnections extends EventEmitter {
 
   /** Let a taken report's child run undebugged, by the policy's lever: refuse the request, or attach and detach. */
   private giveUp(held: HeldReport, reason: string, reportId?: string): Promise<ChildReleaseOutcome> {
-    let outcomePromise: Promise<ChildReleaseOutcome>;
     if (this.lever() === 'throwaway-attach') {
-      outcomePromise = this.releaseByThrowaway(held, reason)
-        .then((released): ChildReleaseOutcome => (released ? 'confirmed' : 'unconfirmed'))
-        .catch((error: unknown): ChildReleaseOutcome => {
-          this.options.logger.error(`[ChildConnections] Failed to release child ${held.report.targetId}: ${error instanceof Error ? error.message : String(error)}`);
-          return 'unconfirmed';
-        });
-      const releasing = outcomePromise
-        .then(() => undefined)
-        .finally(() => {
-          this.releases.delete(releasing);
-          this.emitEmptyIfSo();
-        });
-      this.releases.add(releasing);
-    } else {
-      try {
-        const responder = held.client.respondToReverseRequest;
-        if (typeof responder !== 'function') {
-          outcomePromise = Promise.resolve('unconfirmed');
-        } else {
-          const sent = responder.call(held.client, held.request, {}, false, reason);
-          outcomePromise = Promise.resolve(sent === false ? 'unconfirmed' : 'confirmed');
-        }
-      } catch {
+      return this.giveUpThrowaway(held, reason, reportId).then((result) => result.outcome);
+    }
+    let outcomePromise: Promise<ChildReleaseOutcome>;
+    try {
+      const responder = held.client.respondToReverseRequest;
+      if (typeof responder !== 'function') {
         outcomePromise = Promise.resolve('unconfirmed');
+      } else {
+        const sent = responder.call(held.client, held.request, {}, false, reason);
+        outcomePromise = Promise.resolve(sent === false ? 'unconfirmed' : 'confirmed');
       }
+    } catch {
+      outcomePromise = Promise.resolve('unconfirmed');
     }
     return reportId !== undefined ? this.recordReleaseOutcome(reportId, outcomePromise) : outcomePromise;
+  }
+
+  private giveUpThrowaway(
+    held: HeldReport,
+    reason: string,
+    reportId?: string
+  ): Promise<{ outcome: ChildReleaseOutcome; disconnect: DisconnectAct }> {
+    const resultPromise = this.releaseByThrowawayWithResult(held, reason)
+      .then(({ released, disconnect }) => ({
+        outcome: (released ? 'confirmed' : 'unconfirmed') as ChildReleaseOutcome,
+        disconnect
+      }))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.options.logger.error(`[ChildConnections] Failed to release child ${held.report.targetId}: ${message}`);
+        return {
+          outcome: 'unconfirmed' as ChildReleaseOutcome,
+          disconnect: {
+            kind: 'detach' as const,
+            connection: 'child' as const,
+            written: false,
+            outcome: 'not-sent' as const,
+            message: message.slice(0, 200)
+          }
+        };
+      });
+    const releasing = resultPromise
+      .then(() => undefined)
+      .finally(() => {
+        this.releases.delete(releasing);
+        this.emitEmptyIfSo();
+      });
+    this.releases.add(releasing);
+    if (reportId !== undefined) {
+      this.recordReleaseOutcome(reportId, resultPromise.then((result) => result.outcome));
+    }
+    return resultPromise;
   }
 
   /**
@@ -791,12 +837,28 @@ export class ChildConnections extends EventEmitter {
    * any other, stamped with the session the released child was reported on.
    */
   private async releaseByThrowaway(held: HeldReport, reason: string): Promise<boolean> {
+    return (await this.releaseByThrowawayWithResult(held, reason)).released;
+  }
+
+  private async releaseByThrowawayWithResult(
+    held: HeldReport,
+    reason: string
+  ): Promise<{ released: boolean; disconnect: DisconnectAct }> {
     const deps = this.options.adoption;
     const contract = deps?.policy.childAdoption;
     const { logger } = this.options;
     if (!deps || !contract) {
       logger.warn(`[ChildConnections] Child ${held.report.targetId} (${held.report.name}) cannot be released: this worker opens no connections; it stays parked`);
-      return false;
+      return {
+        released: false,
+        disconnect: {
+          kind: 'detach',
+          connection: 'child',
+          written: false,
+          outcome: 'not-sent',
+          message: 'this worker opens no connections'
+        }
+      };
     }
     const label = held.report.targetId.slice(0, 8);
     const attachArguments = contract.buildChildAttachArguments(held.report, deps.launchConfig as Readonly<Record<string, unknown>> | undefined);
@@ -804,19 +866,22 @@ export class ChildConnections extends EventEmitter {
     // What is reported here is the released report's sibling, stamped with
     // the same reporting session and lineage (issue #1541).
     this.attach(client, held.connectionSessionId, held.ancestors.slice(1));
-    const released = await releaseByThrowawayAttach({
+    const outcome = await releaseByThrowawayAttachWithOutcome({
       client,
       policy: deps.policy,
       attachArguments,
       label,
       logger
     });
-    if (released) {
+    if (outcome.released) {
       logger.warn(
         `[ChildConnections] Child ${held.report.targetId} (${held.report.name}) released to run UNDEBUGGED (${reason}) — breakpoints will not bind in that process`
       );
     }
-    return released;
+    const response = outcome.disconnect.status === 'answered' ? outcome.disconnect.response : undefined;
+    const failure = outcome.disconnect.status === 'answered' ? undefined : outcome.disconnect.error;
+    const { disconnect } = disconnectResult(client, false, true, response, failure, true);
+    return { released: outcome.released, disconnect };
   }
 
   private takeHeld(reportId: string): HeldReport | undefined {

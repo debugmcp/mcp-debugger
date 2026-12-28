@@ -13,6 +13,8 @@ import type { IDapClientFactory, StatusMessage } from '../../src/proxy/dap-proxy
 import { createMockDapClient } from '../test-utils/mocks/dap-client.js';
 import { JS_LOGPOINT_BINDING, JsDebugAdapterPolicy, PythonAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { ErrorMessages } from '../../src/utils/error-messages.js';
+import { DapResponseError } from '../../src/proxy/dap-response-error.js';
+import { EndingLatch } from '../../src/proxy/ending-latch.js';
 import { TreeEndScheduler } from '../../src/proxy/tree-end-scheduler.js';
 
 const configuration = { type: 'python', name: 'Subprocess 37012', subProcessId: 37012, connect: { host: '127.0.0.1', port: 5678 } };
@@ -1037,6 +1039,171 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
       expect(childClient.shutdown).toHaveBeenCalledWith('child session closed');
       expect(releaseClient.connect).not.toHaveBeenCalled();
       expect(connectionManager.disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    /** Attach a real EndingLatch to a mock release client so disconnectResult sees its physical writes. */
+    function wireReleaseEnding(
+      client: ReturnType<typeof createMockDapClient>,
+      onDisconnect?: () => Promise<DebugProtocol.Response>
+    ): EndingLatch {
+      const ending = new EndingLatch();
+      (client as unknown as { ending: EndingLatch }).ending = ending;
+      client.on('close', () => ending.closing('adapter'));
+      let seq = 0;
+      client.sendRequest.mockImplementation(async (command: string, args?: unknown) => {
+        const requestSeq = ++seq;
+        ending.submitted({ seq: requestSeq, type: 'request', command, arguments: args });
+        if (command === 'disconnect') {
+          if (onDisconnect) return await onDisconnect();
+          const reply: DebugProtocol.Response = { seq: requestSeq, type: 'response', request_seq: requestSeq, command, success: true, body: {} };
+          ending.response(reply);
+          return reply;
+        }
+        return { seq: requestSeq, type: 'response', request_seq: requestSeq, command, success: true, body: {} };
+      });
+      return ending;
+    }
+
+    it('close() before configurationDone releases via throwaway instead of sending disconnect on the unbound adoption socket (issue #1543)', async () => {
+      // Before configurationDone, js-debug has not bound the target or
+      // registered a disconnect handler on the adoption socket.
+      wireReleaseEnding(releaseClient);
+      connectionManager.disconnect.mockResolvedValue({
+        answered: false,
+        failure: new DapResponseError({
+          seq: 2,
+          type: 'response',
+          request_seq: 2,
+          command: 'disconnect',
+          success: false,
+          message: 'Unknown request: disconnect'
+        })
+      });
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const adopting = connections.adopt('child-1', { reportId: reported()[0].reportId as string, breakpoints: [] });
+      const failed = expect(adopting).rejects.toThrow('child session closed during adoption');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const closing = connections.close('child-1', { terminateDebuggee: false });
+      await throwawayRan(releaseClient);
+      await failed;
+      const result = await closing;
+
+      expect(connectionManager.disconnect).not.toHaveBeenCalled();
+      expect(dapClientFactory.create).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        closed: true,
+        disconnect: { kind: 'detach', connection: 'child', written: true, outcome: 'answered', by: 'response' }
+      });
+      await vi.waitFor(() => expect(connections.liveCount()).toBe(0));
+    });
+
+    it('close() before configurationDone records not-sent (written: false) when the throwaway connect fails (issue #1543)', async () => {
+      wireReleaseEnding(releaseClient);
+      releaseClient.connect.mockRejectedValueOnce(new Error('adapter gone'));
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const adopting = connections.adopt('child-1', { reportId: reported()[0].reportId as string, breakpoints: [] });
+      const failed = expect(adopting).rejects.toThrow('child session closed during adoption');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const result = await connections.close('child-1', { terminateDebuggee: false });
+      await failed;
+
+      expect(connectionManager.disconnect).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        closed: true,
+        disconnect: { kind: 'detach', connection: 'child', written: false, outcome: 'not-sent', message: 'adapter gone' }
+      });
+      expect(result.disconnect?.by).toBeUndefined();
+      await vi.waitFor(() => expect(connections.liveCount()).toBe(0));
+    });
+
+    it('close() before configurationDone records no-answer (not answered) when the throwaway attaches but its disconnect gets no reply (issue #1543)', async () => {
+      wireReleaseEnding(releaseClient, () => {
+        setImmediate(() => releaseClient.emit('close'));
+        return new Promise(() => {});
+      });
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const adopting = connections.adopt('child-1', { reportId: reported()[0].reportId as string, breakpoints: [] });
+      const failed = expect(adopting).rejects.toThrow('child session closed during adoption');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const closing = connections.close('child-1', { terminateDebuggee: false });
+      await throwawayRan(releaseClient);
+      await failed;
+      const result = await closing;
+
+      expect(connectionManager.disconnect).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        closed: true,
+        disconnect: { kind: 'detach', connection: 'child', written: true, outcome: 'no-answer', closedBy: 'adapter' }
+      });
+      expect(result.disconnect?.by).toBeUndefined();
+      await vi.waitFor(() => expect(connections.liveCount()).toBe(0));
+    });
+
+    it('shuts the adoption socket before the throwaway runs so an already-resolved step cannot write configurationDone afterwards (issue #1543)', async () => {
+      wireReleaseEnding(releaseClient);
+      const order: string[] = [];
+      let childShutDown = false;
+      childClient.shutdown.mockImplementation(() => {
+        childShutDown = true;
+        order.push('child.shutdown');
+      });
+      let finishReleaseConnect!: () => void;
+      releaseClient.connect.mockImplementation(() => {
+        order.push(`release.connect(childShutDown=${childShutDown})`);
+        return new Promise<void>((resolve) => { finishReleaseConnect = resolve; });
+      });
+      let resolveBreakpoints!: () => void;
+      connectionManager.setBreakpoints.mockImplementation(() => new Promise((resolve) => {
+        resolveBreakpoints = () => resolve({ body: { breakpoints: [{ verified: false }] } });
+      }));
+      const configurationDoneWrites: string[] = [];
+      connectionManager.sendConfigurationDone.mockImplementation(async () => {
+        // Mirrors MinimalDapClient.sendRequest: a shut-down socket rejects instead of writing.
+        if (childShutDown) throw new Error('Client is disconnecting or disconnected');
+        configurationDoneWrites.push('written');
+      });
+
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const adopting = connections.adopt('child-1', { reportId: reported()[0].reportId as string, breakpoints: [{ file: '/w/child.js', line: 14 }] });
+      adopting.catch(() => undefined);
+      await new Promise((resolve) => setImmediate(resolve));
+      childClient.emit('initialized');
+      await vi.waitFor(() => expect(connectionManager.setBreakpoints).toHaveBeenCalled());
+
+      // Resolve the final pre-configurationDone step in the same turn as close():
+      // endConnection must shut the adoption socket before the throwaway connects,
+      // and even if adopt()'s continuation wakes after the race it cannot write configurationDone.
+      const closing = connections.close('child-1', { terminateDebuggee: false });
+      resolveBreakpoints();
+      await vi.waitFor(() => expect(releaseClient.connect).toHaveBeenCalledTimes(1));
+
+      expect(childShutDown).toBe(true);
+      expect(order.slice(0, 2)).toEqual(['child.shutdown', 'release.connect(childShutDown=true)']);
+      expect(configurationDoneWrites).toEqual([]);
+
+      finishReleaseConnect();
+      await throwawayRan(releaseClient);
+      await closing;
+      expect(configurationDoneWrites).toEqual([]);
+      await vi.waitFor(() => expect(connections.liveCount()).toBe(0));
+    });
+
+    it('close() with terminateDebuggee: true before configurationDone stays on the existing path (issue #1543)', async () => {
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const adopting = connections.adopt('child-1', { reportId: reported()[0].reportId as string, breakpoints: [] });
+      const failed = expect(adopting).rejects.toThrow('child session closed during adoption');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const closing = connections.close('child-1', { terminateDebuggee: true });
+      await throwawayRan(releaseClient);
+      await failed;
+      await closing;
+
+      expect(connectionManager.disconnect).toHaveBeenCalledWith(childClient, true);
+      await vi.waitFor(() => expect(connections.liveCount()).toBe(0));
     });
 
     it('contains an unexpected disconnect rejection in letGoOnItsConnection and still settles releases', async () => {
