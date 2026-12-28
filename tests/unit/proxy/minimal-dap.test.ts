@@ -2692,17 +2692,39 @@ describe('MinimalDapClient', () => {
       c.shutdown();
     });
 
-    it('emits target-connected once on childAttached and does not duplicate on childCreated (issue #1464)', () => {
+    it('emits target-connected once on reverse startDebugging even when child adoption fails before childCreated (issue #1464)', async () => {
       const manager = createChildSessionManagerStub();
+      manager.createChildSession.mockRejectedValue(new Error('attach failed'));
       const c = new MinimalDapClient('localhost', 1234, JsDebugAdapterPolicy, {
         childSessionManagerFactory: () => manager
       });
+      (c as any).socket = {
+        destroyed: false,
+        write: vi.fn().mockReturnValue(true),
+        end: vi.fn(),
+        destroy: vi.fn()
+      } as unknown as net.Socket;
+
       const connected = vi.fn();
+      const adopted = vi.fn();
       c.on('target-connected', connected);
-      manager.emit('childAttached', 'p1', { shutdown: vi.fn() });
-      manager.emit('childCreated', 'p1', { shutdown: vi.fn() });
+      c.on('child-adopted', adopted);
+
+      const startDebugging = (seq: number) => ({
+        seq,
+        type: 'request',
+        command: 'startDebugging',
+        arguments: { configuration: { __pendingTargetId: 'p1', type: 'pwa-node' } }
+      } as DebugProtocol.Request);
+
+      await (c as any).handleProtocolMessage(startDebugging(1));
       expect(connected).toHaveBeenCalledTimes(1);
       expect(connected).toHaveBeenCalledWith('p1');
+      expect(adopted).not.toHaveBeenCalled();
+
+      // A retried startDebugging after failed adoption must not emit target-connected a second time
+      await (c as any).handleProtocolMessage(startDebugging(2));
+      expect(connected).toHaveBeenCalledTimes(1);
       c.shutdown();
     });
   });

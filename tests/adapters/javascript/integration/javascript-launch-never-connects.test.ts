@@ -182,20 +182,24 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
     expect(ended.state, JSON.stringify({ started, ended })).toBe('stopped');
     expect(ended.exitCode, JSON.stringify(ended)).toBe(0);
 
-    // 1. start_debugging / end answer must say no program target connected and name the consequence
-    expect(ended.message, JSON.stringify(ended)).toMatch(/no (?:program )?target.*connect/i);
-    expect(ended.message, JSON.stringify(ended)).toMatch(/breakpoint.*entry stop.*logpoint|no breakpoint, entry stop or logpoint/i);
-    expect(ended.message, JSON.stringify(ended)).toMatch(/undebugged/i);
+    // 1. start_debugging / end answer must say no program target connected, name the consequence, and point to the run's adapter log
+    expect(ended.message, JSON.stringify(ended)).toContain(
+      'No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.'
+    );
+    expect(ended.message, JSON.stringify(ended)).not.toMatch(/undebugged/i);
+    expect(ended.message, JSON.stringify(ended)).toMatch(/The adapter's log for this run: .*proxy-.*\.log\./);
     // Must not carry the misleading "without stopping there" warning about a logpoint
     expect(started.warning ?? '', JSON.stringify(started)).not.toMatch(/without stopping there/i);
 
-    // 2. list_breakpoints must carry the no-target-connected fact instead of an unexplained verified: false
+    // 2. list_breakpoints must carry the no-target-connected fact instead of an unexplained verified: false (without repeating the log pointer)
     const listed = await server.call<ListBreakpointsAnswer>('list_breakpoints', {});
     expect(listed.success, JSON.stringify(listed)).toBe(true);
     expect(listed.count).toBe(2);
     expect(listed.breakpoints.every((b) => b.verified === false)).toBe(true);
-    expect(listed.warning, JSON.stringify(listed)).toMatch(/no (?:program )?target.*connect/i);
-    expect(listed.warning, JSON.stringify(listed)).toMatch(/undebugged/i);
+    expect(listed.warning, JSON.stringify(listed)).toContain(
+      'No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.'
+    );
+    expect(listed.warning, JSON.stringify(listed)).not.toContain("The adapter's log for this run:");
 
     // 3. get_output returns stdout AND explains that no target connected (logpoints could not run)
     const output = await server.call<GetOutputAnswer>('get_output', {});
@@ -203,8 +207,10 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
     const stdoutText = output.entries.filter((e) => e.category === 'stdout').map((e) => e.output).join('');
     expect(stdoutText, JSON.stringify(output)).toContain('app ran: 3');
     const outputNotice = output.warning ?? output.note ?? '';
-    expect(outputNotice, JSON.stringify(output)).toMatch(/no (?:program )?target.*connect/i);
-    expect(outputNotice, JSON.stringify(output)).toMatch(/logpoint/i);
+    expect(outputNotice, JSON.stringify(output)).toContain(
+      'No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.'
+    );
+    expect(outputNotice, JSON.stringify(output)).not.toContain("The adapter's log for this run:");
 
     // 4. set_breakpoint after the run ended still stores for the next launch, and notes that the last run ended without a target connecting
     const lateBp = await server.call<SetBreakpointAnswer>('set_breakpoint', {

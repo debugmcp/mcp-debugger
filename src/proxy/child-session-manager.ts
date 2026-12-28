@@ -666,11 +666,6 @@ export class ChildSessionManager extends EventEmitter {
       // the CDP bridge attach past the entry pause (issue #529)
       const postAttachInitBaseline = this.childInitializedCount;
       await this.attachChild(child, pendingId, parentConfig, death, parentStart);
-      // The program target has connected and this child session is attached to
-      // it (issue #1464). Emit before handlePostAttachInit (which can wait up
-      // to 3 s) so even a short-lived program that exits during post-attach
-      // init is recorded as connected rather than undebugged.
-      this.emit('childAttached', pendingId, child);
 
       // Handle post-attach initialization if needed
       await death.race(this.handlePostAttachInit(child, postAttachInitBaseline));

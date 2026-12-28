@@ -162,19 +162,8 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         getBreakpointGate: () => this.wireFunnel.currentGateSnapshot()
       });
       
-      const emitTargetConnected = (pendingId: string) => {
-        if (this.targetConnectedEmitted) return;
-        this.targetConnectedEmitted = true;
-        this.emit('target-connected', pendingId);
-      };
-
       // Wire up events from ChildSessionManager
-      this.childSessionManager.on('childAttached', (pendingId: string) => {
-        emitTargetConnected(pendingId);
-      });
-
       this.childSessionManager.on('childCreated', (pendingId, child) => {
-        emitTargetConnected(pendingId);
         logger.info(`[MinimalDapClient] childCreated event: Setting activeChild for ${pendingId}`);
         this.childSessions.set(pendingId, child as MinimalDapClient);
         this.activeChild = child as MinimalDapClient;
@@ -369,6 +358,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
               this.sendResponse(req, body, success ?? true, errorMessage);
             },
             createChildSession: async (config: ChildSessionConfig) => {
+              this.emitTargetConnected(config.pendingId);
               if (this.childSessionManager) {
                 await this.childSessionManager.createChildSession(config);
                 // Update active child reference from manager
@@ -388,6 +378,9 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
             }
             // Policy handled the request
             if (result.createChildSession && this.childSessionManager && result.childConfig) {
+              // The adapter's reverse startDebugging request is the moment a program
+              // target connected to it (issue #1464); emit once before adoption runs.
+              this.emitTargetConnected(result.childConfig.pendingId);
               // Create child session through the manager
               logger.info(`[MinimalDapClient] Creating child session via ChildSessionManager`);
               try {
@@ -446,6 +439,12 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
    * debugpy child runs; a rejected js-debug child parks too, so it is only
    * acked and said so.
    */
+  private emitTargetConnected(pendingId: string): void {
+    if (this.targetConnectedEmitted) return;
+    this.targetConnectedEmitted = true;
+    this.emit('target-connected', pendingId);
+  }
+
   private relayChildReport(request: DebugProtocol.Request, report: ChildReport, origin: IDapClient): void {
     if (this.listenerCount('child-report') > 0) {
       this.emit('child-report', { request, report, client: origin });

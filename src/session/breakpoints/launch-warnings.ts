@@ -549,10 +549,10 @@ export interface RunToCompletionSummary {
  */
 export function buildRunToCompletionSummary(
   session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation' | 'ending'> &
-    Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>,
+    Partial<Pick<ManagedSession, 'id' | 'parentSessionId' | 'logDir' | 'run' | 'outputBuffer' | 'language'>>,
   runFacts?: RunFacts
 ): RunToCompletionSummary {
-  const run = runFacts ?? runFactsOf({ id: '', run: session.run ?? {} }, () => undefined);
+  const run = runFacts ?? runFactsOf({ id: session.id ?? '', parentSessionId: session.parentSessionId, logDir: session.logDir, run: session.run ?? {} }, () => undefined);
   const { message, ...fields } = endingFor(session.ending, { tool: 'summary', borrowed: run.attached }, session.exitCode);
   const tail = session.ending?.first?.kind === 'adapter-exit' ? programOutputTail(session) : exitOutputTail(session);
   const base = summarizeProgramEnd(session, tail, message.replace(/\.$/, ''), run);
@@ -611,12 +611,10 @@ function summarizeProgramEnd(
     };
   }
 
-  // A JavaScript launch whose program never connected to js-debug (issue #1464):
-  // the program ran undebugged, so withhold `unhitBreakpoints` and state the
-  // observed fact and consequence once.
   if (endedWithoutProgramTarget(SessionState.STOPPED, run)) {
+    const logPointer = run.proxyLogPath ? ` The adapter's log for this run: ${run.proxyLogPath}.` : '';
     return {
-      summary: withOutputTailClause(`${ended}. ${NO_PROGRAM_TARGET_CONNECTED_MESSAGE}`, outputTail),
+      summary: withOutputTailClause(`${ended}. ${NO_PROGRAM_TARGET_CONNECTED_MESSAGE}${logPointer}`, outputTail),
       data
     };
   }

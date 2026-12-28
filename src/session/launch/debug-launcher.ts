@@ -533,8 +533,6 @@ export class DebugLauncher {
     // The previous launch's debugger-off decision does not carry over
     // (issue #749); this attempt decides again below.
     session.run.launchDebuggerOff = undefined;
-    session.run.expectsProgramTarget = undefined;
-    session.run.programTargetConnected = undefined;
     this.ctx.logger.info(`[SessionManager] Session ${sessionId} lifecycle state set to ACTIVE`);
 
     // Record the launch spec for restart_debugging BEFORE attempting the

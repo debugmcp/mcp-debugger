@@ -23,7 +23,7 @@ vi.mock('../../../../src/container/dependencies.js');
 vi.mock('../../../../src/session/session-manager.js');
 
 const NO_TARGET_PATTERN =
-  /No program target ever connected to the debug adapter, so the program ran undebugged and no breakpoint, entry stop or logpoint could take effect in this run\./;
+  /No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run\./;
 
 function makeEndedSession(runOverrides: Record<string, unknown> = {}, state: SessionState = SessionState.STOPPED) {
   const buffer = new OutputRingBuffer();
@@ -32,6 +32,7 @@ function makeEndedSession(runOverrides: Record<string, unknown> = {}, state: Ses
     id: 'sess-1',
     name: 'js-session',
     language: 'javascript',
+    logDir: '/logs/sess-1/run-1',
     state,
     sessionLifecycle: state === SessionState.STOPPED ? SessionLifecycleState.TERMINATED : SessionLifecycleState.ACTIVE,
     createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -73,6 +74,7 @@ describe('Server surfaces when a launch ends without a program target connecting
 
       expect(payload.success).toBe(true);
       expect(payload.warning).toMatch(NO_TARGET_PATTERN);
+      expect(payload.warning).not.toContain("The adapter's log for this run:");
     });
 
     it('omits the warning when a target connected, for attach, for noDebug, or with no unverified breakpoints', async () => {
@@ -116,6 +118,7 @@ describe('Server surfaces when a launch ends without a program target connecting
       expect(payload.verified).toBe(false);
       expect(payload.warning).toMatch(NO_TARGET_PATTERN);
       expect(payload.warning).toMatch(/next launch/i);
+      expect(payload.warning).not.toContain("The adapter's log for this run:");
     });
 
     it('adds a warning on function set_breakpoint when the run ended without a target', async () => {
@@ -136,6 +139,7 @@ describe('Server surfaces when a launch ends without a program target connecting
       expect(payload.verified).toBe(false);
       expect(payload.warning).toMatch(NO_TARGET_PATTERN);
       expect(payload.warning).toMatch(/next launch/i);
+      expect(payload.warning).not.toContain("The adapter's log for this run:");
     });
 
     it('omits the warning when the previous run had a connected target', async () => {
@@ -163,6 +167,7 @@ describe('Server surfaces when a launch ends without a program target connecting
       expect(payload.success).toBe(true);
       expect(payload.entries.map((e: { output: string }) => e.output).join('')).toContain('app ran: 3');
       expect(payload.note).toMatch(NO_TARGET_PATTERN);
+      expect(payload.note).not.toContain("The adapter's log for this run:");
     });
 
     it('omits the note when a target connected, for attach, for noDebug, or while running', async () => {
@@ -194,6 +199,7 @@ describe('Server surfaces when a launch ends without a program target connecting
       expect(payload.success).toBe(false);
       expect(payload.error).toBe('Session is terminated: sess-1');
       expect(payload.message).toMatch(NO_TARGET_PATTERN);
+      expect(payload.message).not.toContain("The adapter's log for this run:");
     });
 
     it('keeps the plain error without message when a target had connected', async () => {
@@ -221,7 +227,7 @@ describe('Server surfaces when a launch ends without a program target connecting
         updatedAt: new Date('2026-01-01T00:00:01Z'),
         exitCode: 0,
         programEnd: {
-          note: 'No program target ever connected to the debug adapter, so the program ran undebugged and no breakpoint, entry stop or logpoint could take effect in this run.'
+          note: 'No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.'
         }
       }]);
       ctx.sessionManager.idleMsOf = vi.fn().mockReturnValue(10);
@@ -256,6 +262,7 @@ describe('Server surfaces when a launch ends without a program target connecting
       });
       const text = (res.contents[0] as { text: string }).text;
       expect(text).toMatch(NO_TARGET_PATTERN);
+      expect(text).not.toContain("The adapter's log for this run:");
       expect(text).toContain('app ran: 3\n');
 
       // When target connected, transcript is verbatim with no header

@@ -58,7 +58,7 @@ import { IProxyManager, type ChildReportedEvent } from '../proxy/proxy-manager.j
 import { isChildProxyView } from '../proxy/child-proxy-view.js';
 import { maxChildSessions, MAX_CHILD_SESSIONS_ENV } from './child-session-cap.js';
 import { connectionBehaviorOf } from './connection-behavior.js';
-import { rootOfTree, runFactsOf } from './run-facts.js';
+import { rootOfTree, runFactsOf, tracksProgramTarget } from './run-facts.js';
 import { releaseAttachedTarget, type TargetRelease } from './attach/target-release.js';
 import { IProxyManagerFactory } from '../factories/proxy-manager-factory.js';
 import type { BreakpointSyncResult, FunctionBreakpointSyncResult } from '../proxy/dap-proxy-interfaces.js';
@@ -2948,7 +2948,7 @@ export abstract class SessionManagerCore extends EventEmitter {
 
     // Single runtime writer for `session.run.programTargetConnected` (issue #1464).
     const recordProgramTargetConnected = () => {
-      if (session.run.expectsProgramTarget) {
+      if (tracksProgramTarget(session.run)) {
         session.run.programTargetConnected = true;
       }
     };

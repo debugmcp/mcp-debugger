@@ -45,7 +45,7 @@ import { ErrorMessages } from '../../utils/error-messages.js';
 import type { CustomLaunchRequestArguments } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from '../session-store.js';
 import type { ProxyLaunchContext } from '../operations-context.js';
-import { detectChildDebuggingOptOut } from '../run-facts.js';
+import { detectChildDebuggingOptOut, resetProgramTargetTracking } from '../run-facts.js';
 import { callerLaunchInputs, collectLaunchConfigNotices, type CallerLaunchInput, collectAttachTransformNotices } from './launch-config-diagnostics.js';
 
 
@@ -172,8 +172,7 @@ export class ProxyLauncher {
     session.run.treeVerifiedBreakpointIds = undefined;
     session.run.childDebuggingOptedOut = undefined;
     session.run.breakpointStopOccurred = undefined;
-    session.run.expectsProgramTarget = undefined;
-    session.run.programTargetConnected = undefined;
+    resetProgramTargetTracking(session.run);
     session.run.inFlightChildReleases = undefined;
     session.run.deliveredStepFilterHints = undefined;
     // A logpoint check belongs to one run (issue #1334): no previous run's
@@ -237,11 +236,7 @@ export class ProxyLauncher {
       const isBorrowed = launchConfigIsAttach(plan.launchConfig);
       session.run.programOwnership = isBorrowed ? 'borrowed' : 'owned';
       session.run.expectsProgramTarget =
-        !isBorrowed &&
-        request.debuggerOff !== true &&
-        this.ctx.selectPolicy(session.language).childSessionStrategy === 'launchWithPendingTarget'
-          ? true
-          : undefined;
+        this.ctx.selectPolicy(session.language).childSessionStrategy === 'launchWithPendingTarget' ? true : undefined;
       session.run.childDebuggingOptedOut = detectChildDebuggingOptOut(
         session.language,
         isBorrowed,

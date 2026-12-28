@@ -23,22 +23,27 @@ import { SessionState, type DebugLanguage } from '@debugmcp/shared';
 import { proxyLogPathFor } from '../proxy/session-log-layout.js';
 import type { ManagedSession, Run } from './session-store.js';
 
-/**
- * Canonical explanation for a JavaScript launch whose program ran to
- * completion without ever connecting a debug target to js-debug (issue #1464).
- * States only what was observed and its consequence — never speculates on why.
- */
 export const NO_PROGRAM_TARGET_CONNECTED_MESSAGE =
-  'No program target ever connected to the debug adapter, so the program ran undebugged and no breakpoint, entry stop or logpoint could take effect in this run.';
+  'No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.';
 
-/**
- * Warning attached to `set_breakpoint` called after a run ended without a
- * program target connecting (issue #1464): keeps between-launches queuing
- * (`success: true`, `verified: false`) while explaining that the run ended
- * undebugged and this breakpoint waits for the next launch.
- */
 export const NO_PROGRAM_TARGET_ENDED_SET_BREAKPOINT_WARNING =
   `The session's last run has ended. ${NO_PROGRAM_TARGET_CONNECTED_MESSAGE} Breakpoint stored for the next launch.`;
+
+/** Clear per-run program-target tracking at each launch/attach start (issue #1464). */
+export function resetProgramTargetTracking(run: Pick<Run, 'expectsProgramTarget' | 'programTargetConnected'>): void {
+  run.expectsProgramTarget = undefined;
+  run.programTargetConnected = undefined;
+}
+
+/** Single exclusion predicate for program-target tracking: excludes attaches (incl. attach-shaped launches) and noDebug. */
+export function tracksProgramTarget(
+  run: Pick<Run, 'attachMode' | 'programOwnership' | 'launchDebuggerOff' | 'expectsProgramTarget'>
+): boolean {
+  const borrowed = run.programOwnership !== undefined
+    ? run.programOwnership === 'borrowed'
+    : run.attachMode === true;
+  return run.expectsProgramTarget === true && !borrowed && run.launchDebuggerOff !== true;
+}
 
 /** What the view reads off a session's row. */
 export type RunFactsSource = Pick<ManagedSession, 'id' | 'parentSessionId' | 'logDir' | 'run'>;
@@ -152,14 +157,7 @@ export function runFactsOf(session: RunFactsSource, get: (sessionId: string) => 
   // and its run directory still come from the root's row.
   const run = session.run ?? {};
   const attached = run.attachMode === true;
-  const programTargetConnected =
-    !attached && run.launchDebuggerOff !== true
-      ? run.programTargetConnected === true
-        ? true
-        : run.expectsProgramTarget === true
-          ? false
-          : undefined
-      : undefined;
+  const programTargetConnected = tracksProgramTarget(run) ? run.programTargetConnected === true : undefined;
   return {
     rootSessionId: root.id,
     attached,

@@ -4,9 +4,11 @@
  * projection, run-to-completion summary, and unbound-at-exit warning.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import path from 'node:path';
 import { DebugLanguage, SessionState } from '@debugmcp/shared';
 import { SessionStore, type ManagedSession } from '../../../../src/session/session-store.js';
-import { runFactsOf } from '../../../../src/session/run-facts.js';
+import { resetProgramTargetTracking, runFactsOf } from '../../../../src/session/run-facts.js';
+import { proxyLogPathFor } from '../../../../src/proxy/session-log-layout.js';
 import {
   buildRunToCompletionSummary,
   buildUnboundBreakpointExitWarning
@@ -16,7 +18,7 @@ import { SessionManager, type SessionManagerConfig } from '../../../../src/sessi
 import { createMockDependencies, setMockProxyRunning } from './session-manager-test-utils.js';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
-const NO_TARGET_PATTERN = /No program target ever connected to the debug adapter, so the program ran undebugged and no breakpoint, entry stop or logpoint could take effect in this run\./;
+const NO_TARGET_PATTERN = /No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run\./;
 
 function makeManaged(fields: Record<string, unknown>): ManagedSession {
   return { run: {}, ...fields } as unknown as ManagedSession;
@@ -41,20 +43,38 @@ describe('runFactsOf programTargetConnected projection (issue #1464)', () => {
     expect(runFactsOf(child, lookup).programTargetConnected).toBe(true);
   });
 
-  it('omits programTargetConnected for attach sessions, noDebug launches, and runs without expectsProgramTarget', () => {
+  it('omits programTargetConnected for attach sessions, launch-shaped attaches, noDebug launches, and runs without expectsProgramTarget', () => {
     const attach = makeManaged({ id: 'a', run: { attachMode: true, expectsProgramTarget: true } });
+    const launchShapedAttach = makeManaged({
+      id: 'la',
+      run: { attachMode: false, programOwnership: 'borrowed', expectsProgramTarget: true }
+    });
     const noDebug = makeManaged({ id: 'n', run: { attachMode: false, expectsProgramTarget: true, launchDebuggerOff: true } });
     const other = makeManaged({ id: 'o', run: { attachMode: false } });
 
     expect(runFactsOf(attach, () => attach)).not.toHaveProperty('programTargetConnected');
+    expect(runFactsOf(launchShapedAttach, () => launchShapedAttach)).not.toHaveProperty('programTargetConnected');
     expect(runFactsOf(noDebug, () => noDebug)).not.toHaveProperty('programTargetConnected');
     expect(runFactsOf(other, () => other)).not.toHaveProperty('programTargetConnected');
+  });
+
+  it('resetProgramTargetTracking clears both expectsProgramTarget and programTargetConnected', () => {
+    const run: { expectsProgramTarget?: boolean; programTargetConnected?: boolean } = {
+      expectsProgramTarget: true,
+      programTargetConnected: true
+    };
+    resetProgramTargetTracking(run);
+    expect(run.expectsProgramTarget).toBeUndefined();
+    expect(run.programTargetConnected).toBeUndefined();
   });
 });
 
 describe('buildRunToCompletionSummary & buildUnboundBreakpointExitWarning when no program target connected (issue #1464)', () => {
   it('explains that no program target connected, withholds unhitBreakpoints, and withholds the unbound exit warning', () => {
+    const logDir = path.join('/logs', 'root-1', 'run-1');
     const session = {
+      id: 'root-1',
+      logDir,
       exitCode: 0,
       breakpoints: new Map([
         ['bp-1', { id: 'bp-1', file: '/work/app.js', line: 2, verified: false }],
@@ -67,7 +87,9 @@ describe('buildRunToCompletionSummary & buildUnboundBreakpointExitWarning when n
 
     const summary = buildRunToCompletionSummary(session as never);
     expect(summary.summary).toMatch(NO_TARGET_PATTERN);
+    expect(summary.summary).not.toMatch(/undebugged/i);
     expect(summary.summary).toContain('The program ran to completion (exit code 0).');
+    expect(summary.summary).toContain(`The adapter's log for this run: ${proxyLogPathFor(logDir, 'root-1')}.`);
     expect(summary.data).not.toHaveProperty('unhitBreakpoints');
     expect(summary.data.exitCode).toBe(0);
 
@@ -100,6 +122,14 @@ describe('buildRunToCompletionSummary & buildUnboundBreakpointExitWarning when n
       run: { attachMode: true, expectsProgramTarget: true }
     } as never);
     expect(attached.summary).not.toMatch(/no program target/i);
+
+    const launchShapedAttach = buildRunToCompletionSummary({
+      exitCode: 0,
+      breakpoints: new Map(),
+      functionBreakpoints: new Map(),
+      run: { attachMode: false, programOwnership: 'borrowed', expectsProgramTarget: true }
+    } as never);
+    expect(launchShapedAttach.summary).not.toMatch(/no program target/i);
   });
 
   it('rewords the unbound-at-exit warning for logpoints when a target DID connect instead of saying "without stopping there"', () => {
@@ -203,6 +233,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     expect(result.success).toBe(true);
     expect(result.state).toBe(SessionState.STOPPED);
     expect(result.data?.message).toMatch(NO_TARGET_PATTERN);
+    expect(result.data?.message).toContain(`The adapter's log for this run:`);
     expect(result.data?.warning ?? '').not.toMatch(/never bound/);
     expect(result.data).not.toHaveProperty('unhitBreakpoints');
 
@@ -336,12 +367,13 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     expect(runFactsOf(managed, (id) => sessionManager.getSession(id)).programTargetConnected).toBe(false);
   });
 
-  it('does not track programTargetConnected for non-pending-target adapters like mock', async () => {
+  it('does not track programTargetConnected for non-pending-target adapters like mock even after adapter-configured', async () => {
     const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
       process.nextTick(() => {
+        dependencies.mockProxyManager.emit('adapter-configured');
         dependencies.mockProxyManager.emit('exited', 0);
       });
     }) as any;
@@ -350,6 +382,34 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     await vi.runAllTimersAsync();
     const result = await startPromise;
 
+    expect(result.state).toBe(SessionState.STOPPED);
+    expect(result.data?.message).not.toMatch(/no program target/i);
+    const managed = sessionManager.getSession(session.id)!;
+    expect(managed.run.programTargetConnected).toBeUndefined();
+    expect(runFactsOf(managed, (id) => sessionManager.getSession(id))).not.toHaveProperty('programTargetConnected');
+  });
+
+  it('does not flag a launch-shaped attach (request: attach via start_debugging) that ends without a target', async () => {
+    const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+    setupJsHandshake();
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      process.nextTick(() => {
+        dependencies.mockProxyManager.emit('exited', 0);
+      });
+    }) as any;
+
+    const startPromise = sessionManager.startDebugging(
+      session.id,
+      '/work/app.js',
+      [],
+      { request: 'attach', port: 9229 } as any
+    );
+    await vi.runAllTimersAsync();
+    const result = await startPromise;
+
+    expect(result.success).toBe(true);
     expect(result.state).toBe(SessionState.STOPPED);
     expect(result.data?.message).not.toMatch(/no program target/i);
     const managed = sessionManager.getSession(session.id)!;
