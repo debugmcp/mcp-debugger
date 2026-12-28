@@ -560,9 +560,11 @@ describe('Java frames and references across a method call and a resume (#1547, #
         LateLoaded: [{ line: lineOf('LateLoaded', 'BP') }]
       }, [...args]);
       const [held] = await stopsAfter(0, 1);
+      // From the stop itself, not after the reads below: B can load
+      // LateLoaded (timed: 300 ms after the stop) while they are answered.
+      const afterStop = client.frames.indexOf(held);
       const frame = await topFrame(held.body.threadId!);
       const ref = await localsRef(frame.id);
-      const afterStop = client.frames.length;
       if (args.length === 0) {
         // The call lets B run and load LateLoaded while the held thread is inside it.
         expect(await client.request('evaluate', { expression: 'open()', frameId: frame.id }))

@@ -271,7 +271,11 @@ async function startBridge(work: string): Promise<{ child: ChildProcess; port: n
   throw new Error('Bridge startup attempts exhausted');
 }
 
+/** The latest "since" marker a test read events from: a failure dump starts there. */
+let lastMarker = 0;
+
 function eventsSince<T extends DebugProtocol.Event>(client: TcpDapClient, first: number, name: string): T[] {
+  if (first > lastMarker) lastMarker = first;
   return client.frames.slice(first).filter(
     (message): message is T => message.type === 'event' && (message as DebugProtocol.Event).event === name
   );
@@ -304,7 +308,51 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     ], { windowsHide: true });
   }, 60_000);
 
-  afterEach(async () => {
+  /** One line per frame, the fields a hold test reads. */
+  function describeFrame(message: DebugProtocol.ProtocolMessage): string {
+    if (message.type === 'event') {
+      const event = message as DebugProtocol.Event;
+      const body = (event.body ?? {}) as Record<string, unknown>;
+      const fields = ['reason', 'threadId', 'allThreadsStopped', 'description', 'category']
+        .filter(key => body[key] !== undefined).map(key => `${key}=${JSON.stringify(body[key])}`);
+      if (typeof body.output === 'string') fields.push('output=' + JSON.stringify(body.output.slice(0, 200)));
+      return `event ${event.event} ${fields.join(' ')}`;
+    }
+    if (message.type === 'response') {
+      const response = message as DebugProtocol.Response;
+      return `response ${response.command} success=${response.success}`
+        + (response.message ? ' message=' + JSON.stringify(response.message) : '')
+        + (response.command === 'continue' ? ' body=' + JSON.stringify(response.body) : '');
+    }
+    return message.type;
+  }
+
+  /**
+   * A failed test prints what a CI log needs to tell a test race from a
+   * bridge defect: every frame received since the test's last "since"
+   * marker, and the bridge's suspension state (every thread's
+   * suspendCount and the owed records).
+   */
+  async function dumpForFailure(title: string): Promise<void> {
+    const frames = client.frames;
+    // From a few frames before the marker: an event the test missed because
+    // it came before its marker is the first thing to look for.
+    const from = Math.max(0, lastMarker - 10, frames.length - 150);
+    const lines = frames.slice(from).map((message, i) =>
+      `  [${from + i}]${from + i === lastMarker ? ' <marker>' : ''} ${describeFrame(message)}`);
+    let state = 'no session';
+    if (!client.isClosed) {
+      const response = await client.request('jdiSuspensionState', undefined, 3_000).catch((error: unknown) => String(error));
+      state = JSON.stringify(response);
+    }
+    console.error(`[thread-policy-hold diagnostics] ${title}\n`
+      + `frames ${from}..${frames.length - 1} (marker ${lastMarker}${from > lastMarker ? `, ${from - lastMarker} after it skipped` : ''}):\n`
+      + lines.join('\n') + `\njdiSuspensionState: ${state}\nprogram output tail: ${JSON.stringify(programOut().slice(-600))}`);
+  }
+
+  afterEach(async ({ task }) => {
+    if (task.result?.state === 'fail' && client) await dumpForFailure(task.name).catch(() => undefined);
+    lastMarker = 0;
     // A launched target is the bridge's child; the bridge's disconnect ends it.
     if (mode === 'launch' && client && !client.isClosed) {
       await client.request('disconnect', { terminateDebuggee: true }, 5_000).catch(() => undefined);
@@ -416,14 +464,26 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
    * event before the bridge lets it run.
    */
   async function expectNoUnreportedSuspension(reported: number[] = []): Promise<void> {
-    type Suspension = { id: number; name: string; suspendCount: number };
+    type State = {
+      threads: Array<{ id: number; name: string; suspendCount: number }>;
+      owedAll: number; held: number; kept: number; paused: number[];
+    };
     await expect.poll(async () => {
       const response = await client.request('jdiSuspensionState');
       if (!response.success) return ['probe refused: ' + response.message];
-      const threads = (response.body as { threads: Suspension[] }).threads;
-      return threads
+      const state = response.body as State;
+      const left = state.threads
         .filter(thread => thread.suspendCount > 0 && !reported.includes(thread.id))
         .map(thread => `${thread.name} (${thread.id}) suspendCount ${thread.suspendCount}`);
+      // With no stop reported, the bridge owes nothing either: a record left
+      // behind would make a later continue release a suspension it never made.
+      if (reported.length === 0) {
+        if (state.owedAll !== 0) left.push(`owedAll ${state.owedAll}`);
+        if (state.held !== 0) left.push(`held ${state.held}`);
+        if (state.kept !== 0) left.push(`kept ${state.kept}`);
+        if (state.paused.length > 0) left.push(`paused ${state.paused.join(',')}`);
+      }
+      return left;
     }, { timeout: 5_000, interval: 100 }).toEqual([]);
   }
 
@@ -642,9 +702,10 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
       expectRefused(await client.request('scopes', { frameId: otherFrame.id }));
       expectRefused(await client.request('scopes', { frameId: heldFrame.id }));
 
-      // A new hold, then disconnect.
-      await setBreakpoints('Loop', [line]);
+      // A new hold, then disconnect. The marker is read before the request:
+      // the hold's stopped event can come in the same read as its answer.
       const second = client.frames.length;
+      await setBreakpoints('Loop', [line]);
       await expect.poll(() => eventsSince(client, second, 'stopped').length, { timeout: 15_000 }).toBeGreaterThan(0);
       expect(await client.request('disconnect', { terminateDebuggee: false })).toMatchObject({ success: true });
       if (runMode === 'attach') {
@@ -819,23 +880,30 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
   // continue before them. A kept record the continue misses parks its thread.
   /**
    * Wait for each new stop and continue it, `cycles` times; the continue
-   * names the stop's thread or none. Between two continues, a stop of one
-   * thread is never reported after another stop: a thread-policy hit during
-   * a current stop is kept (an all-policy hit, which stops every thread, is
-   * a stop of its own).
+   * names the stop's thread or none. A continue retires the stops reported
+   * before its answer: between the answers of two continues, a stop of one
+   * thread is never reported after another stop (a thread-policy hit during
+   * a current stop is kept; an all-policy hit, which stops every thread, is
+   * a stop of its own). The window is bounded by the answers, not by when
+   * the test looked: a stop can arrive between the look and the continue.
+   * Answers how many stops the last continue retired.
    */
   async function continueEachStop(cycles: number, withThread: boolean): Promise<number> {
-    let seen = 0;
+    const isStop = (message: DebugProtocol.ProtocolMessage): message is DebugProtocol.StoppedEvent =>
+      message.type === 'event' && (message as DebugProtocol.Event).event === 'stopped';
+    let answeredAt = -1;
     for (let cycle = 0; cycle < cycles; cycle++) {
-      await expect.poll(() => eventsSince(client, 0, 'stopped').length, { timeout: 10_000, interval: 5 }).toBeGreaterThan(seen);
-      const stops = eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped');
-      const since = stops.slice(seen);
-      expect(since.slice(1).filter(stop => stop.body.allThreadsStopped !== true), JSON.stringify(since.map(stop => stop.body))).toEqual([]);
-      seen = stops.length;
-      const threadId = stops[seen - 1].body.threadId!;
-      expect(await client.request('continue', withThread ? { threadId } : {})).toMatchObject({ success: true });
+      lastMarker = answeredAt + 1;
+      await expect.poll(() => client.frames.slice(answeredAt + 1).some(isStop), { timeout: 10_000, interval: 5 }).toBe(true);
+      const latest = client.frames.slice(answeredAt + 1).filter(isStop).pop()!;
+      const answer = await client.request('continue', withThread ? { threadId: latest.body.threadId } : {});
+      expect(answer).toMatchObject({ success: true });
+      const at = client.frames.indexOf(answer);
+      const retired = client.frames.slice(answeredAt + 1, at).filter(isStop);
+      expect(retired.slice(1).filter(stop => stop.body.allThreadsStopped !== true), JSON.stringify(retired.map(stop => stop.body))).toEqual([]);
+      answeredAt = at;
     }
-    return seen;
+    return client.frames.slice(0, answeredAt).filter(isStop).length;
   }
 
   for (const withThread of [true, false]) {
