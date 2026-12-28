@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import path from 'path';
 import type { AdapterDependencies } from '@debugmcp/shared';
+import { formatJdiBridgeFailure } from '../../../../packages/adapter-java/src/utils/jdi-bridge-failure.js';
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
@@ -209,6 +210,47 @@ describe('JDI bridge first-use compile failures (issue #1540)', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it('keeps the module hint when a localized diagnostic falls outside the tail', () => {
+    const diagnostics = 'Bridge.java:1: Fehler: Paket com.sun.jdi ist nicht vorhanden\n' + 'weiterer Fehler\n'.repeat(20);
+    const message = formatJdiBridgeFailure({ kind: 'javac_failed', diagnostics });
+    expect(message).toContain('jdk.jdi module');
+  });
+
+  it('keeps up to three explanation lines per error but skips source and caret pairs', () => {
+    const diagnostics = [
+      'Bridge.java:1: error: cannot access X',
+      '    X value;',
+      '    ^',
+      '  bad class file: X.class',
+      '    class file has wrong version 67.0, should be 65.0',
+      '    Please remove it.',
+      '    extra detail',
+      'Bridge.java:2: error: cannot find symbol',
+      '  symbol: class Y'
+    ].join('\r\n');
+    const message = formatJdiBridgeFailure({ kind: 'javac_failed', diagnostics });
+    expect(message).toContain('  bad class file: X.class\n    class file has wrong version 67.0, should be 65.0\n    Please remove it.');
+    expect(message).toContain('  symbol: class Y');
+    expect(message).not.toMatch(/X value;|\^|extra detail/);
+  });
+
+  it('counts only headlines that fit before the character limit', () => {
+    const diagnostics = Array.from({ length: 20 }, (_, i) =>
+      ('Bridge.java:' + i + ': error: problem ' + i).padEnd(950, 'x')).join('\n');
+    const message = formatJdiBridgeFailure({ kind: 'javac_failed', diagnostics });
+    expect(message).toContain('(first 2 of 20 distinct errors)');
+    expect(message.match(/error: problem/g)).toHaveLength(2);
+  });
+
+  it('doctor reports a PATH-only search when JAVA_HOME is unset', async () => {
+    vi.stubEnv('JAVA_HOME', undefined);
+    setupSourceOnly({ hasJavac: false });
+    const result = await new JavaAdapterFactory().validate();
+    const warning = result.warnings.find((w) => /no javac was found/i.test(w));
+    expect(warning).toContain('PATH (JAVA_HOME is not set)');
+    expect(warning).not.toContain('JAVA_HOME/bin');
   });
 
   interface FailureCase {
@@ -504,6 +546,7 @@ describe('JDI bridge first-use compile failures (issue #1540)', () => {
 
     captureBuildAdapterError(adapter);
     expect(compileCalls).toHaveLength(1);
+    expect(compileCalls[0]).toContain('-J-Duser.language=en');
     const createdDirs = mockMkdirSync.mock.calls.map(([dir]) => String(dir));
     expect(createdDirs).toHaveLength(1);
     expect(createdDirs[0]).toMatch(/java[\\/]out$/i);
@@ -537,7 +580,7 @@ describe('JDI bridge first-use compile failures (issue #1540)', () => {
     const noJavacEnv = await adapter.validateEnvironment();
     const noJavacWarning = noJavacFactory.warnings.find((w) => /no javac was found/i.test(w));
     expect(noJavacWarning).toBeDefined();
-    expect(noJavacWarning).toMatch(/^JDI bridge is not compiled, and no javac was found in JAVA_HOME[\\/]bin or on PATH, so a launch cannot compile it\./i);
+    expect(noJavacWarning).toContain(`no javac was found (looked in JAVA_HOME/bin (${path.join(FAKE_JAVA_HOME, 'bin')}) and PATH), so a launch cannot compile it.`);
     expect(noJavacWarning).not.toMatch(/Failed to compile/i);
     assertInstalledPackageAdvice(noJavacWarning!);
     expect(noJavacWarning).toBe(noJavacEnv.warnings.find((w) => w.code === 'JDI_BRIDGE_NOT_COMPILED')?.message);

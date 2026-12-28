@@ -27,24 +27,54 @@ export interface JdiBridgeFailure {
   searchedDirs?: string[];
 }
 
+const MAX_ERRORS = 15;
+const MAX_CHARS = 2000;
+const MAX_DETAILS = 3;
+
 function selectDiagnostics(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
   const rawLines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
   const safeLines = sanitizeStderr(rawLines);
   const seen = new Set<string>();
-  const errors: string[] = [];
+  let out = '';
+  let shown = 0;
+  let full = false;
   for (let i = 0; i < rawLines.length; i++) {
     if (!ERROR_LINE.test(rawLines[i]!)) continue;
     const safe = safeLines[i]!;
     const key = ERROR_LINE.exec(safe)?.[1]?.trim() ?? safe;
-    if (!seen.has(key)) { seen.add(key); errors.push(safe); }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    // Keep counting distinct errors even when no more headlines fit.
+    if (full || shown === MAX_ERRORS) continue;
+    if (shown && out.length + 1 + safe.length > MAX_CHARS) {
+      full = true;
+      continue;
+    }
+    if (shown) out += '\n';
+    out += safe;
+    shown++;
+
+    // javac echoes the source immediately before its caret, even for indented code.
+    let next = i + 1;
+    if (rawLines[next + 1]?.trim() === '^') next += 2;
+    for (let j = next; j < next + MAX_DETAILS && j < rawLines.length; j++) {
+      const line = rawLines[j]!;
+      if (!/^\s/.test(line) || line.trim() === '^' || ERROR_LINE.test(line)) break;
+      out += '\n' + safeLines[j];
+    }
+    if (out.length > MAX_CHARS) {
+      out = out.slice(0, MAX_CHARS) + '…';
+      full = true;
+    }
   }
-  if (errors.length === 0) return sanitizeStderrTail(trimmed, { maxLines: 15, maxChars: 2000 }) || undefined;
-  const kept = errors.slice(0, 15);
-  let out = kept.join('\n');
-  if (out.length > 2000) out = out.slice(0, 2000) + '…';
-  return errors.length > kept.length ? `${out} (first ${kept.length} of ${errors.length} distinct errors)` : out;
+  if (!shown) return sanitizeStderrTail(trimmed, { maxLines: 15, maxChars: MAX_CHARS }) || undefined;
+  return seen.size > shown ? `${out} (first ${shown} of ${seen.size} distinct errors)` : out;
+}
+
+function javacSearchLocations(javaHome?: string): string {
+  return javaHome ? `JAVA_HOME/bin (${path.join(javaHome, 'bin')}) and PATH` : 'PATH (JAVA_HOME is not set)';
 }
 
 const precompileCmd = (sourceFile?: string): string =>
@@ -64,7 +94,7 @@ export function formatJdiBridgeFailure(f: JdiBridgeFailure): string {
 
   switch (f.kind) {
     case 'no_javac': {
-      const where = f.javaHome ? `JAVA_HOME/bin (${path.join(f.javaHome, 'bin')}) and PATH` : 'PATH (JAVA_HOME is not set)';
+      const where = javacSearchLocations(f.javaHome);
       parts.push(`Failed to compile the Java JDI bridge into ${dir}: javac not found (looked in ${where}; a JRE alone cannot compile the bridge; JDK ${req}+ is required).`, NO_JAVAC_NEXT);
       break;
     }
@@ -74,7 +104,7 @@ export function formatJdiBridgeFailure(f: JdiBridgeFailure): string {
       parts.push(`Next step: ${INSTALL_JDK}, set JAVA_HOME or put JDK ${req}+ ahead of older JDKs on PATH and restart the MCP server, or ${PREBUILT_HINT}.`);
       break;
     case 'javac_failed': {
-      const jdiHint = diag && /com\.sun\.jdi/i.test(diag) ? ` (ensure a full JDK ${req}+ with the jdk.jdi module is installed)` : '';
+      const jdiHint = /com\.sun\.jdi/i.test(f.diagnostics ?? '') ? ` (ensure a full JDK ${req}+ with the jdk.jdi module is installed)` : '';
       parts.push(`Failed to compile the Java JDI bridge into ${dir}: ${javacRef} ${exitDetail(f)}.`);
       if (diag) parts.push(`javac diagnostics:\n${diag}`);
       parts.push(`Next step: review the javac diagnostics above${jdiHint}, or ${precompile}, or reinstall mcp-debugger.`);
@@ -98,14 +128,14 @@ export function formatJdiBridgeFailure(f: JdiBridgeFailure): string {
 
 /** Present-tense doctor/validation description when no compiled bridge exists (no compile attempted). */
 export function formatJdiBridgeUncompiledStatus(
-  state: { kind: 'source_missing'; searchedDirs: string[] } | { kind: 'no_javac' } | { kind: 'javac_found'; outDir: string; sourceFile: string; javacPath: string }
+  state: { kind: 'source_missing'; searchedDirs: string[] } | { kind: 'no_javac'; javaHome?: string } | { kind: 'javac_found'; outDir: string; sourceFile: string; javacPath: string }
 ): string {
   if (state.kind === 'source_missing') {
     const looked = state.searchedDirs.length ? ` (looked in ${state.searchedDirs.join(', ')})` : '';
     return `JDI bridge is not compiled, and its source (JdiDapServer.java) was not found in the installed package${looked}, so a launch cannot compile it. ${SOURCE_MISSING_NEXT}`;
   }
   if (state.kind === 'no_javac') {
-    return `JDI bridge is not compiled, and no javac was found in JAVA_HOME/bin or on PATH, so a launch cannot compile it. ${NO_JAVAC_NEXT}`;
+    return `JDI bridge is not compiled, and no javac was found (looked in ${javacSearchLocations(state.javaHome)}), so a launch cannot compile it. ${NO_JAVAC_NEXT}`;
   }
   return `JDI bridge is not compiled; a launch will try to compile it into ${state.outDir} with ${state.javacPath} (its version is not checked here). To precompile elsewhere, run \`${precompileCmd(state.sourceFile)}\` and set JDI_BRIDGE_DIR=<writable-dir>.`;
 }
