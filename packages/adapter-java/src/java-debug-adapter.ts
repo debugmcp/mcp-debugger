@@ -30,7 +30,7 @@ import {
 import { DebugLanguage, discoveryDirectories } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
 import { findJavaExecutable, findJavaWithVersion, getJavaSearchPaths } from './utils/java-utils.js';
-import { resolveJdiBridgeClassDir, ensureJdiBridge, isJdiBridgeStale } from './utils/jdi-resolver.js';
+import { resolveJdiBridgeClassDir, ensureJdiBridge, isJdiBridgeStale, describeUncompiledJdiBridge, formatJdiBridgeFailure, formatJdiBridgeStaleWarning } from './utils/jdi-resolver.js';
 
 /** How far above the program's (or the working) directory a source root is looked for: the stale-build check's own bound. */
 const SOURCE_ROOT_ANCESTORS = 8;
@@ -266,12 +266,12 @@ export class JavaDebugAdapter extends EventEmitter implements IDebugAdapter {
       if (!bridgeDir) {
         warnings.push({
           code: 'JDI_BRIDGE_NOT_COMPILED',
-          message: 'JDI bridge not compiled. Run: pnpm --filter @debugmcp/adapter-java run build:adapter'
+          message: describeUncompiledJdiBridge()
         });
       } else if (isJdiBridgeStale()) {
         warnings.push({
           code: 'JDI_BRIDGE_STALE',
-          message: `JDI bridge source is newer than the compiled class at ${bridgeDir}; the launch will recompile it (javac required). Or run: pnpm --filter @debugmcp/adapter-java run build:adapter`
+          message: formatJdiBridgeStaleWarning({ bridgeDir })
         });
       }
 
@@ -326,16 +326,13 @@ export class JavaDebugAdapter extends EventEmitter implements IDebugAdapter {
     const bridgeDir = bridge.dir;
     if (bridge.recompiled) {
       this.dependencies.logger?.info(`[JavaDebugAdapter] JDI bridge source was newer than the compiled class; recompiled into ${bridgeDir}`);
-    } else if (bridge.stale) {
-      this.dependencies.logger?.warn(
-        `[JavaDebugAdapter] JDI bridge source is newer than the compiled class at ${bridgeDir} and could not be recompiled (${bridge.error ?? 'unknown reason'}); ` +
-        'running the stale bridge. Run: pnpm --filter @debugmcp/adapter-java run build:adapter'
-      );
+    } else if (bridge.stale && bridgeDir) {
+      this.dependencies.logger?.warn(`[JavaDebugAdapter] ${formatJdiBridgeStaleWarning({ bridgeDir, sourceFile: bridge.sourceFile, failure: bridge.failure, fallbackError: bridge.error })} Running the stale bridge.`);
     }
 
     if (!bridgeDir) {
       throw new AdapterError(
-        'JDI bridge not compiled. Run: pnpm --filter @debugmcp/adapter-java run build:adapter',
+        bridge.error ?? formatJdiBridgeFailure({ kind: 'source_missing' }),
         AdapterErrorCode.ENVIRONMENT_INVALID
       );
     }

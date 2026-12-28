@@ -20,6 +20,7 @@ import type {
   FunctionBreakpoint,
   IAdapterRegistry,
   IEnvironment,
+  IFileSystem,
   ILogger,
   Variable
 } from '@debugmcp/shared';
@@ -59,6 +60,7 @@ export interface SetBreakpointRequest {
 export interface ToolContext {
   // ---- live dependencies ----
   readonly sessionManager: SessionManager;
+  readonly fileSystem: Pick<IFileSystem, 'readTail'>;
   /** The idle policy in force (issue #1025); `idleMs` 0 = off, which is the default. */
   readonly idlePolicy: IdlePolicy;
   readonly logger: ILogger;

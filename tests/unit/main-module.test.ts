@@ -5,15 +5,21 @@
  * the silencing, and only the real entries (`src/index.ts`, `cli-entry.ts`)
  * import that.
  */
-import { describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect } from 'vitest';
 
 describe('src/main.ts (issue #732)', () => {
-  it('exports main() and createDebugMcpServer() without silencing the console on import', async () => {
-    const originalLog = console.log;
-    const originalError = console.error;
+  let originalLog: typeof console.log;
+  let originalError: typeof console.error;
+  let loaded: typeof import('../../src/main.js');
 
-    const loaded = await import('../../src/main.js');
+  // Coverage instruments the whole server graph on first import.
+  beforeAll(async () => {
+    originalLog = console.log;
+    originalError = console.error;
+    loaded = await import('../../src/main.js');
+  }, 60_000);
 
+  it('exports main() and createDebugMcpServer() without silencing the console on import', () => {
     expect(typeof loaded.main).toBe('function');
     expect(typeof loaded.createDebugMcpServer).toBe('function');
     expect(console.log).toBe(originalLog);
