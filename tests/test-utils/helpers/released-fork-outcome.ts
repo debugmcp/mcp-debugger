@@ -21,6 +21,36 @@ interface ReleasedForkObservation {
   platform?: NodeJS.Platform;
 }
 
+function assertDetachCrash(code: number | null, signal: string | null, nodeVersion: string, platform: NodeJS.Platform, details: string): void {
+  expect(hasInspectorSocketCrashFix(nodeVersion), `${details} on fixed Node ${nodeVersion}`).toBe(false);
+  const engineCrash = platform === 'win32'
+    ? code !== null && WINDOWS_CRASH_EXIT_CODES.includes(code) && signal === null
+    : code === null && signal !== null && ENGINE_CRASH_SIGNAL.test(signal);
+  expect(engineCrash, `${details}: not an engine crash status`).toBe(true);
+}
+
+/** Issue #1557. Only call after release. A refused connection alone never establishes a crash. */
+export function releasedTargetServingOrEngineCrashed({
+  exit, inspectPort, listening, httpAnswer, nodeVersion = process.version, platform = process.platform
+}: {
+  exit?: { code: number | null; signal: NodeJS.Signals | null };
+  inspectPort: number;
+  listening: boolean;
+  httpAnswer: string;
+  nodeVersion?: string;
+  platform?: NodeJS.Platform;
+}): 'serving' | 'engine-crash' {
+  if (exit) {
+    const details = `target exited (code=${exit.code}, signal=${exit.signal})`;
+    assertDetachCrash(exit.code, exit.signal, nodeVersion, platform, details);
+    console.warn(`[released target] Node ${nodeVersion} lacks nodejs/node#64209: engine crashed on detach, ${details}`);
+    return 'engine-crash';
+  }
+  expect(listening, `target still alive, 127.0.0.1:${inspectPort} no longer listens (HTTP: ${httpAnswer})`).toBe(true);
+  expect(httpAnswer, 'target still alive, inspector listening, HTTP /work failed').toMatch(/^work done:/);
+  return 'serving';
+}
+
 /**
  * Issue #1119: nodejs/node#64209 fixes an inspector write to a socket closed by
  * detach (Node 24 from 24.19.0, Node 26 from 26.5.0, and 27+). On older Node,
@@ -42,11 +72,7 @@ export function releasedForkRanOrEngineCrashed({
   if (ran) {
     expect(output, output).toMatch(/^child done 3\r?$/m);
   } else {
-    expect(hasInspectorSocketCrashFix(nodeVersion), `a released fork did not finish on fixed Node ${nodeVersion}: ${output}`).toBe(false);
-    const engineCrash = platform === 'win32'
-      ? code !== null && WINDOWS_CRASH_EXIT_CODES.includes(code) && signal === undefined
-      : code === null && signal !== undefined && ENGINE_CRASH_SIGNAL.test(signal);
-    expect(engineCrash, `not an engine crash status: ${output}`).toBe(true);
+    assertDetachCrash(code, signal ?? null, nodeVersion, platform, output);
   }
 
   const forwardedCode = code ?? 1;
