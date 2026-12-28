@@ -3507,7 +3507,8 @@ export abstract class SessionManagerCore extends EventEmitter {
         : releaseChild ? proxy.stop({ terminateDebuggee: false }) : proxy.stop());
       if (reap && !result?.closed && proxy.isRunning()) session.deferredWorkerStop = proxy;
       if (!natural && !result?.disconnect && !session.ending?.first && !session.ending?.acts.length) {
-        session.ending?.recordAct({ kind: releaseChild ? 'detach' : 'terminate-disconnect', connection: 'child', outcome: 'unknown' });
+        session.ending?.recordAct({ kind: releaseChild ? 'detach' : 'terminate-disconnect', connection: 'child',
+          outcome: 'unknown', ...(result?.closed === false && { written: false }) });
       }
     } catch (error) {
       if (session.parentSessionId && !natural) {
