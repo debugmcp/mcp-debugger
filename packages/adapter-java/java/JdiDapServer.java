@@ -117,16 +117,6 @@ public class JdiDapServer {
     // ("source:Svc.java", "class:demo.Svc"). A watch lives while a source
     // with breakpoints needs it.
     private final Map<String, ClassPrepareRequest> lineWatches = new HashMap<>();
-    // One sender for setBreakpoints answers and line-breakpoint events. They
-    // are queued under lineBpLock, so they leave in the order the state
-    // changed in; they are sent off that lock, because sendDapMessage takes
-    // the server's monitor, which cleanup() holds while it takes refLock,
-    // and collectFrames holds refLock while it takes lineBpLock.
-    private final ExecutorService breakpointSender = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "jdi-breakpoint-sender");
-        t.setDaemon(true);
-        return t;
-    });
     // Directories a class's source file may be under, and what each
     // source-root-relative path resolved to under them ("" when under none)
     // (issue #1138).
@@ -702,10 +692,12 @@ public class JdiDapServer {
      * from its head: an optional UTF-8 byte order mark, white space and
      * comments, then `package a.b.c`. Java ends the declaration with `;`;
      * Kotlin, Scala and Groovy end it at the line, so the name alone is
-     * taken. Anything else first (an import, an annotation, a type) means
-     * the default package: a package annotation is legal only in
+     * taken. A Java declaration first (an import, an annotation, a type)
+     * means the default package: a package annotation is legal only in
      * package-info.java, which has no code to break in. Null when it cannot
-     * be told, with the reason in why[0].
+     * be told, with the reason in why[0]: the file cannot be read, or it
+     * starts with what this reader does not follow (a Kotlin `@file:`
+     * annotation, a `#!` line, a unicode escape).
      */
     static String readDeclaredPackage(File file, String[] why) {
         byte[] head;
@@ -722,24 +714,44 @@ public class JdiDapServer {
             why[0] = "has a package declaration the bridge does not read (an unclosed comment before it)";
             return null;
         }
-        if (i < n && text.charAt(i) == '\\') {
-            why[0] = "has a package declaration the bridge does not read (a \\u escape before or in it)";
+        if (i >= n) return "";
+        String escape = "has a package declaration the bridge does not read (a \\u escape before or in it)";
+        char first = text.charAt(i);
+        if (first == '@') {
+            // A Java annotation before a declaration. Kotlin's `@file:`
+            // annotations come before its package line instead.
+            int at = skipBlank(text, i + 1);
+            int colon = at >= 0 && text.startsWith("file", at) ? skipBlank(text, at + "file".length()) : -1;
+            if (colon >= 0 && colon < n && text.charAt(colon) == ':') {
+                why[0] = "has a package declaration the bridge does not read (a file annotation before it)";
+                return null;
+            }
+            return "";
+        }
+        if (!Character.isJavaIdentifierStart(first)) {
+            why[0] = first == '\\' ? escape
+                : "has a package declaration the bridge does not read (it starts with something other than a declaration)";
             return null;
         }
-        int end = i + "package".length();
-        if (!text.startsWith("package", i) || (end < n && Character.isJavaIdentifierPart(text.charAt(end)))) return "";
+        int end = i;
+        while (end < n && Character.isJavaIdentifierPart(text.charAt(end))) end++;
+        if (!text.substring(i, end).equals("package")) return "";
         StringBuilder name = new StringBuilder();
         int j = end;
         while (true) {
             j = skipBlank(text, j);
             if (j < 0 || j >= n || !Character.isJavaIdentifierStart(text.charAt(j))) {
-                why[0] = "has a package declaration the bridge does not read";
+                why[0] = j >= 0 && j < n && text.charAt(j) == '\\' ? escape : "has a package declaration the bridge does not read";
                 return null;
             }
             int k = j;
             while (k < n && Character.isJavaIdentifierPart(text.charAt(k))) k++;
             name.append(text, j, k);
             j = skipBlank(text, k);
+            if (j >= 0 && j < n && text.charAt(j) == '\\') {
+                why[0] = escape;
+                return null;
+            }
             if (j < 0 || j >= n || text.charAt(j) != '.') return name.toString();
             name.append('.');
             j++;
@@ -1080,7 +1092,10 @@ public class JdiDapServer {
             for (String key : src.classKeys) out.add("source:" + key.substring(key.lastIndexOf('/') + 1));
             return out;
         }
-        out.add("source:" + src.normalPath.substring(src.normalPath.lastIndexOf('/') + 1));
+        // The file's own name when it was read (a name typed in another case,
+        // or a link of another name, is not what the classes carry).
+        String named = src.declaredKey != null ? src.declaredKey : src.normalPath;
+        out.add("source:" + named.substring(named.lastIndexOf('/') + 1));
         if (src.declaredKey != null) {
             // A class without a SourceFile attribute is known by its name only.
             String primary = primaryClassOf(src.declaredKey);
@@ -1188,6 +1203,11 @@ public class JdiDapServer {
     private String whyNotSet(LineSource src, LineBp bp) {
         String contested = src.contestedBy;
         if (contested == null && src.declaredKey != null) contested = readFileNaming(src, src.declaredKey);
+        if (contested != null && src.declaredKey == null && src.className == null) {
+            // Only a read file contests, and it stays set.
+            return src.request + " " + src.unread + ", and " + contested
+                + ", which was read, names the same classes, so this path is not set";
+        }
         if (contested != null) {
             return "Ambiguous source: " + src.request + " and " + contested + " both name "
                 + (src.declaredKey != null ? src.declaredKey : "the same package-relative file")
@@ -1228,11 +1248,14 @@ public class JdiDapServer {
     }
 
     /**
-     * Queue a "changed" event for every breakpoint whose answer moved since
-     * it was last reported. Caller holds lineBpLock.
-     * @return the last message queued, or `last` when none was
+     * Add a "changed" event, in order, for every breakpoint whose answer
+     * moved since it was last reported. Caller holds lineBpLock; the caller
+     * sends the list, in that order, once it has released the lock
+     * (sendDapMessage takes the server's monitor, which cleanup() holds
+     * while it takes refLock, and collectFrames holds refLock while it takes
+     * lineBpLock).
      */
-    private Future<?> queueChanged(Future<?> last) {
+    private void collectChanged(List<Map<String, Object>> events) {
         for (LineSource src : lineSources.values()) {
             for (LineBp bp : src.bps) {
                 Map<String, Object> now = describe(src, bp);
@@ -1241,26 +1264,13 @@ public class JdiDapServer {
                 bp.reported = signature;
                 Map<String, Object> event = mapOf("reason", "changed");
                 event.put("breakpoint", now);
-                last = breakpointSender.submit(() -> sendEvent("breakpoint", event));
+                events.add(event);
             }
         }
-        return last;
     }
 
-    /**
-     * Wait, holding no lock, until the line-breakpoint messages this thread
-     * queued have left: its later messages (the next response, a stop after
-     * the event set resumes) then follow them, as when it sent them itself.
-     */
-    private static void awaitSent(Future<?> last) {
-        if (last == null) return;
-        try {
-            last.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException e) {
-            log("Sending a breakpoint message failed: " + e.getCause());
-        }
+    private void sendBreakpointEvents(List<Map<String, Object>> events) {
+        for (Map<String, Object> event : events) sendEvent("breakpoint", event);
     }
 
     /**
@@ -1287,13 +1297,13 @@ public class JdiDapServer {
 
     /** Set the breakpoints set before the VM connected on the classes it has loaded, and watch for the rest. */
     private void registerPendingBreakpoints() {
-        Future<?> last;
+        List<Map<String, Object>> events = new ArrayList<>();
         synchronized (lineBpLock) {
             if (vm == null || lineSources.isEmpty()) return;
             rebindAll();
-            last = queueChanged(null);
+            collectChanged(events);
         }
-        awaitSent(last);
+        sendBreakpointEvents(events);
     }
 
     /**
@@ -1317,7 +1327,8 @@ public class JdiDapServer {
 
         // The file is read here, before the lock the event thread needs.
         LineSource fresh = breakpointSpecs.isEmpty() ? null : newLineSource(sourcePath);
-        Future<?> last;
+        List<Map<String, Object>> results = new ArrayList<>();
+        List<Map<String, Object>> events = new ArrayList<>();
         synchronized (lineBpLock) {
             // Replace-all for this source: its old requests go, and with no
             // breakpoints left so does the source (and any watch only it needed).
@@ -1334,7 +1345,6 @@ public class JdiDapServer {
             // Every source, not only this one: a file that now names the
             // same path as another, or no longer does, changes both.
             rebindAll();
-            List<Map<String, Object>> results = new ArrayList<>();
             if (fresh != null) {
                 for (LineBp bp : fresh.bps) {
                     Map<String, Object> answer = describe(fresh, bp);
@@ -1342,12 +1352,11 @@ public class JdiDapServer {
                     results.add(answer);
                 }
             }
-            // Queued under the lock, so the answer and the events leave in
-            // the order the state changed in.
-            last = breakpointSender.submit(() -> sendResponse(reqSeq, "setBreakpoints", true, mapOf("breakpoints", results)));
-            last = queueChanged(last);
+            collectChanged(events);
         }
-        awaitSent(last);
+        // Built under the lock, sent after it, in the order built.
+        sendResponse(reqSeq, "setBreakpoints", true, mapOf("breakpoints", results));
+        sendBreakpointEvents(events);
     }
 
     /**
@@ -2603,11 +2612,11 @@ public class JdiDapServer {
      * per-breakpoint work.
      */
     private void handleClassPrepared(ReferenceType refType) {
-        Future<?> last = null;
+        List<Map<String, Object>> events = new ArrayList<>();
         synchronized (lineBpLock) {
-            if (bindPrepared(refType) >= 0) last = queueChanged(null);
+            if (bindPrepared(refType) >= 0) collectChanged(events);
         }
-        awaitSent(last);
+        sendBreakpointEvents(events);
     }
 
     /**
@@ -2617,7 +2626,7 @@ public class JdiDapServer {
      * @return the number of line-breakpoint requests created on the type
      */
     private int replantLineBreakpoints(ReferenceType refType) {
-        Future<?> last = null;
+        List<Map<String, Object>> events = new ArrayList<>();
         int planted;
         synchronized (lineBpLock) {
             for (LineSource src : lineSources.values()) {
@@ -2627,9 +2636,9 @@ public class JdiDapServer {
                 }
             }
             planted = bindPrepared(refType);
-            if (planted >= 0) last = queueChanged(null);
+            if (planted >= 0) collectChanged(events);
         }
-        awaitSent(last);
+        sendBreakpointEvents(events);
         return Math.max(planted, 0);
     }
 
