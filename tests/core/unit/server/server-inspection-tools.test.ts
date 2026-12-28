@@ -740,6 +740,110 @@ describe('Server Inspection Tools Tests', () => {
       return JSON.parse(result.content[0].text);
     }
 
+    it('recovers a stale cursor after restart and stays quiet at the newest entry', async () => {
+      const sessionId = 'test-session';
+      const session = { id: sessionId, state: SessionState.RUNNING, run: {}, outputBuffer: makeBuffer(['a', 'b', 'c']) };
+      mockSessionManager.getSession.mockReturnValue(session);
+      const previous = await callGetOutput({ sessionId });
+      session.outputBuffer = makeBuffer(['restart']);
+      const stale = await callGetOutput({ sessionId, since: previous.nextSince });
+      expect(stale.note).toMatch(/since=3.*past.*seq 1.*since=1.*tail=N/);
+      expect(stale.note).toMatch(/since=0.*all retained/);
+      expect(stale).toMatchObject({ entries: [], oldestSeq: 1, newestSeq: 1, nextSince: 1, hasMore: false });
+      const drained = await callGetOutput({ sessionId, since: stale.nextSince });
+      expect(drained.note).toBeUndefined();
+      expect(drained).toMatchObject({ entries: [], oldestSeq: 1, newestSeq: 1, nextSince: 1 });
+      session.outputBuffer.push('stdout', 'next');
+      expect((await callGetOutput({ sessionId, since: drained.nextSince })).entries).toMatchObject([{ seq: 2 }]);
+    });
+
+    it('tails in order, explains ignored since and continues after the tail', async () => {
+      const sessionId = 'test-session';
+      const outputBuffer = makeBuffer(['a', 'b', 'c']);
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer });
+      const page = await callGetOutput({ sessionId, tail: '2', since: 99, limit: 1 });
+      expect(page).toMatchObject({
+        entries: [{ seq: 2 }, { seq: 3 }], oldestSeq: 1, newestSeq: 3, nextSince: 3, hasMore: false, dropped: 0
+      });
+      expect(page.note).toMatch(/since.*ignored/i);
+      expect(page.note).not.toContain('past');
+      const zero = await callGetOutput({ sessionId, since: 0, tail: 1 });
+      expect(zero.note).toMatch(/since.*ignored/i);
+      outputBuffer.push('stdout', 'd');
+      expect((await callGetOutput({ sessionId, since: page.nextSince })).entries).toMatchObject([{ seq: 4 }]);
+    });
+
+    it.each(['since', 'limit', 'tail'])('rejects invalid %s by name', async name => {
+      const sessionId = 'test-session';
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer: makeBuffer(['a']) });
+      for (const value of ['many', '', NaN, Infinity, 'Infinity', -Infinity]) {
+        const result = await callGetOutput({ sessionId, [name]: value });
+        expect(result).toMatchObject({ success: false, error: `${name} must be a finite number` });
+      }
+    });
+
+    it.each([0, -5, 0.5, '0'])('refuses tail %s below one', async tail => {
+      mockSessionManager.getSession.mockReturnValue({ run: {} });
+      const result = await callGetOutput({ sessionId: 'test-session', tail });
+      expect(result).toMatchObject({ success: false, error: expect.stringContaining('tail') });
+    });
+
+    it.each([null, 'null'])('treats %s as omitted for all three arguments', async value => {
+      const sessionId = 'test-session';
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer: makeBuffer(['a', 'b']) });
+      expect(await callGetOutput({ sessionId, since: value, limit: value, tail: value }))
+        .toEqual(await callGetOutput({ sessionId }));
+      expect(await callGetOutput({ sessionId, tail: 1, since: value }))
+        .toEqual(await callGetOutput({ sessionId, tail: 1 }));
+    });
+
+    it('tails after evictions without exposing internal read fields', async () => {
+      const outputBuffer = new OutputRingBuffer(3);
+      for (const line of ['a', 'b', 'c', 'd', 'e']) outputBuffer.push('stdout', line);
+      const read = outputBuffer.read.bind(outputBuffer);
+      vi.spyOn(outputBuffer, 'read').mockImplementation((since, limit) => ({ ...read(since, limit), internal: true }));
+      mockSessionManager.getSession.mockReturnValue({ run: {}, outputBuffer });
+      const page = await callGetOutput({ sessionId: 'test-session', tail: 2 });
+      expect(page).toMatchObject({
+        entries: [{ seq: 4 }, { seq: 5 }], oldestSeq: 3, newestSeq: 5, nextSince: 5, dropped: 2, hasMore: false
+      });
+      expect(page).not.toHaveProperty('internal');
+    });
+
+    it('explains since=1 on a live empty buffer without suggesting tail', async () => {
+      mockSessionManager.getSession.mockReturnValue({ run: {}, state: SessionState.RUNNING, outputBuffer: makeBuffer([]) });
+      const page = await callGetOutput({ sessionId: 'test-session', since: 1 });
+      expect(page.note).toMatch(/since=1.*empty.*since=0/);
+      expect(page.note).not.toContain('tail');
+    });
+
+    it('keeps the missing target explanation beside the ended run cursor advice', async () => {
+      mockSessionManager.getSession.mockReturnValue({
+        state: SessionState.STOPPED, run: { expectsProgramTarget: true }, outputBuffer: makeBuffer(['diagnostic'])
+      });
+      const page = await callGetOutput({ sessionId: 'test-session', since: 2 });
+      expect(page.note).toContain('No program target ever connected');
+      expect(page.note).toMatch(/since=2.*seq 1.*run has ended.*since=0.*tail=N/);
+      expect(page.note).not.toContain('new output');
+    });
+
+    it('reports an empty terminated run without promising output', async () => {
+      mockSessionManager.getSession.mockReturnValue({ sessionLifecycle: 'terminated', run: {}, outputBuffer: makeBuffer([]) });
+      const page = await callGetOutput({ sessionId: 'test-session', since: 1 });
+      expect(page.note).toMatch(/since=1.*empty.*run has ended/);
+      expect(page.note).not.toMatch(/tail|new output/);
+    });
+
+    it('bounds tail like limit even with a larger buffer', async () => {
+      const sessionId = 'test-session';
+      const outputBuffer = new OutputRingBuffer(1001);
+      for (let i = 0; i < 1001; i++) outputBuffer.push('stdout', 'x');
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer });
+      expect((await callGetOutput({ sessionId, tail: 1.5 })).entries).toMatchObject([{ seq: 1001 }]);
+      expect((await callGetOutput({ sessionId, tail: 2000 })).entries).toHaveLength(1000);
+      expect((await callGetOutput({ sessionId, limit: 2000 })).entries).toHaveLength(1000);
+    });
+
     it('returns buffered entries with cursor metadata', async () => {
       mockSessionManager.getSession.mockReturnValue({
         run: {},
@@ -784,6 +888,9 @@ describe('Server Inspection Tools Tests', () => {
       expect(content.entries).toEqual([]);
       expect(content.outputOn).toBe('root-session');
       expect(content.note).toContain('root-session');
+      const past = await callGetOutput({ sessionId: 'child-session', since: 9 });
+      expect(past.note).toContain('root-session');
+      expect(past.note).toMatch(/since=9.*empty.*since=0/);
       expect(mockSessionManager.outputOnFor).toHaveBeenCalledWith('child-session');
     });
 
@@ -824,6 +931,9 @@ describe('Server Inspection Tools Tests', () => {
       const content = await callGetOutput({ sessionId: 'root-session' });
 
       expect(content.children).toEqual(children);
+      const tail = await callGetOutput({ sessionId: 'root-session', tail: 10 });
+      expect(tail).toMatchObject({ children, oldestSeq: 1, newestSeq: 1, entries: [{ seq: 1 }] });
+      expect(tail.note).toBeUndefined();
       expect(mockSessionManager.treeChildrenOf).toHaveBeenCalledWith('root-session');
       // A root reads its own buffer: no pointer.
       expect(content.outputOn).toBeUndefined();
@@ -881,7 +991,15 @@ describe('Server Inspection Tools Tests', () => {
       const content = await callGetOutput({ sessionId: 'test-session', since: 7 });
       expect(content.success).toBe(true);
       expect(content.entries).toEqual([]);
-      expect(content.nextSince).toBe(7);
+      expect(content.nextSince).toBe(0);
+      expect(content.note).toMatch(/since=7.*empty.*since=0/);
+      expect(content.note).toContain('after launch');
+      expect(content.note).not.toContain('tail');
+      expect(content).not.toHaveProperty('oldestSeq');
+      expect(content).not.toHaveProperty('newestSeq');
+      const tail = await callGetOutput({ sessionId: 'test-session', tail: 10 });
+      expect(tail).toMatchObject({ entries: [], nextSince: 0, hasMore: false, dropped: 0 });
+      expect(tail.note).toBeUndefined();
       expect(content.hasMore).toBe(false);
       expect(content.dropped).toBe(0);
     });

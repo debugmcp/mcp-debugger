@@ -23,7 +23,10 @@ export interface BufferedOutputEntry extends SessionOutputEntry {
 
 export interface OutputReadResult {
   entries: SessionOutputEntry[];
-  /** Cursor for the next read: seq of the last returned entry, or the request's `since` when nothing matched */
+  /** Retained range across all pages, omitted when empty. */
+  oldestSeq?: number;
+  newestSeq?: number;
+  /** Last returned seq, or the requested cursor capped at the last issued seq. */
   nextSince: number;
   /** True when more entries matched than `limit` allowed */
   hasMore: boolean;
@@ -64,12 +67,19 @@ export class OutputRingBuffer {
     return publicEntry;
   }
 
+  readTail(count: number): OutputReadResult {
+    const size = Math.min(OUTPUT_BUFFER_CAP, Math.max(1, Math.trunc(count) || 1));
+    return this.read(this.nextSeq - 1 - size, size);
+  }
+
   read(since: number, limit: number): OutputReadResult {
-    const matched = this.entries.filter(e => e.seq > since);
-    const page = matched.slice(0, limit).map(({ categoryOmitted: _omitted, ...entry }) => entry);
+    const cursor = Math.max(0, since || 0);
+    const matched = this.entries.filter(e => e.seq > cursor);
+    const page = matched.slice(0, Math.max(1, limit || 1)).map(({ categoryOmitted: _omitted, ...entry }) => entry);
     return {
       entries: page,
-      nextSince: page.length > 0 ? page[page.length - 1].seq : since,
+      ...(this.entries.length ? { oldestSeq: this.entries[0].seq, newestSeq: this.nextSeq - 1 } : {}),
+      nextSince: page.length > 0 ? page[page.length - 1].seq : Math.min(cursor, this.nextSeq - 1),
       hasMore: matched.length > page.length,
       dropped: this.droppedCount
     };

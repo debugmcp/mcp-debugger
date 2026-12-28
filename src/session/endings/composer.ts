@@ -143,9 +143,12 @@ function reason(act: DisconnectAct, fields: EndingFields, cancellation?: string)
   if (act.closedBy === 'worker') return act.message === 'we closed after waiting for the disconnect response'
     ? `no answer within ${TERMINAL_SIGNAL_BACKSTOP_MS / 1000} s (the server closed the connection)` : 'no answer (the server closed the connection)';
   if (act.closedBy === 'adapter') return 'no answer (the adapter closed the connection)';
-  if (act.connection === 'child' && act.outcome === 'unknown' && act.message) {
-    addDetail(fields, act.message);
-    return 'stopping the child connection failed';
+  if (act.connection === 'child' && act.outcome === 'unknown') {
+    if (act.written === false) return act.kind === 'detach' ? 'no detach was sent' : 'no termination request was sent';
+    if (act.message) {
+      addDetail(fields, act.message);
+      return 'stopping the child connection failed';
+    }
   }
   if (act.outcome === 'sent' || act.outcome === 'unknown') {
     if (cancellation) return 'the server cancelled the wait during shutdown';
@@ -270,7 +273,8 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
         warnings.push(warning);
         continue;
       }
-      if (act.written === false) parts.push(bothFacts ? `The server could not send the request: ${why}` : `No termination request was sent: ${why}`);
+      if (act.written === false && act.outcome === 'unknown' && act.connection === 'child') parts.push('No termination request was sent');
+      else if (act.written === false) parts.push(bothFacts ? `The server could not send the request: ${why}` : `No termination request was sent: ${why}`);
       else if (!act.written && !bothFacts && act.outcome !== 'refused') parts.push(`Termination request: ${why}`);
       else terminationReply(why ? why.replace(/^./, initial => initial.toUpperCase()) : 'The debug adapter answered the request');
     }

@@ -940,10 +940,11 @@ describe('coerceToolArguments', () => {
   });
 
   it('converts numeric string to number', () => {
-    const args = { line: '42', linesContext: '5' };
+    const args = { line: '42', linesContext: '5', tail: '2' };
     coerceToolArguments(args);
     expect(args.line).toBe(42);
     expect(args.linesContext).toBe(5);
+    expect(args.tail).toBe(2);
   });
 
   it('converts verifyTimeout string to number', () => {
