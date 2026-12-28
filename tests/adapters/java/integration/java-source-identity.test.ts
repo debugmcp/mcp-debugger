@@ -309,6 +309,46 @@ const FIXTURES: Record<string, Fixture> = {
       '}'
     ]
   },
+  Box: {
+    file: 'c/churn/Box.java',
+    lines: [
+      'package churn;',
+      '',
+      'public class Box {',
+      '    public static class Inner {',
+      '        public static int never(int n) {',
+      '            return n + 1; // NEVER',
+      '        }',
+      '    }',
+      '}'
+    ]
+  },
+  ChurnMain: {
+    file: 'c/churn/ChurnMain.java',
+    lines: [
+      'package churn;',
+      '',
+      'import java.io.File;',
+      'import java.net.URL;',
+      'import java.net.URLClassLoader;',
+      '',
+      'public class ChurnMain {',
+      '    public static void main(String[] args) throws Exception {',
+      '        URL[] urls = { new File(args[1]).toURI().toURL() };',
+      '        java.util.List<ClassLoader> keep = new java.util.ArrayList<>();',
+      '        new File(args[0] + ".ready").createNewFile();',
+      '        while (!new File(args[0]).exists()) Thread.sleep(5);',
+      '        for (int i = 0; i < Integer.parseInt(args[2]); i++) {',
+      '            URLClassLoader loader = new URLClassLoader(urls, ClassLoader.getPlatformClassLoader());',
+      '            Class.forName("churn.Box$Inner", true, loader);',
+      '            keep.add(loader);',
+      '        }',
+      '        new File(args[0] + ".done").createNewFile();',
+      '        Thread.sleep(600_000);',
+      '    }',
+      '}'
+    ]
+  },
   Redef: {
     file: 'r/demo/Redef.java',
     lines: [
@@ -421,11 +461,19 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
     fs.mkdirSync(at('r-v2'), { recursive: true });
     execFileSync('javac', ['-g', '-d', at('r-v2'), at('r-v2-src/demo/Redef.java')], { windowsHide: true });
     // Workspace copies of Bom.java outside any package-shaped directory
-    // (#1548's copy row): a BOM, an annotation and a comment before
-    // `package` on line 1, so the lines stay those of the compiled file.
+    // (#1548's copy row): a BOM and a comment before `package` on line 1,
+    // so the lines stay those of the compiled file.
     fs.mkdirSync(at('w/ws'), { recursive: true });
     const bomBody = FIXTURES.Bom.lines.slice(1).join('\n') + '\n';
-    fs.writeFileSync(at('w/ws/Bom.java'), '\uFEFF@Deprecated @a.b.C(value = "x);", n = {1, 2}) /* c */ package weird;\n' + bomBody);
+    fs.writeFileSync(at('w/ws/Bom.java'), '\uFEFF/* c */ package weird; // header\n' + bomBody);
+    fs.mkdirSync(at('w/ws2'), { recursive: true });
+    fs.copyFileSync(at('w/ws/Bom.java'), at('w/ws2/Bom.java'));
+    // The same source tree under a second name: a directory junction on
+    // Windows, a symbolic link elsewhere.
+    fs.symlinkSync(at('s'), at('s-link'), 'junction');
+    fs.mkdirSync(at('c-box'), { recursive: true });
+    execFileSync('javac', ['-g', '-d', at('c-box'), src('Box')], { windowsHide: true });
+    javac(['-g'], 'c-out', ['ChurnMain']);
     // A package keyword spelt with a unicode escape: legal Java the bridge does not parse.
     fs.mkdirSync(at('w/ws-escape'), { recursive: true });
     fs.writeFileSync(at('w/ws-escape/Bom.java'), '\\u0070ackage weird;\n' + bomBody);
@@ -504,6 +552,14 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
       if (body.id === answer.id) last = { ...last, ...body };
     }
     return last;
+  }
+
+  /** The `breakpoint` events for one id, in arrival order. */
+  function breakpointEvents(id: number): Bp[] {
+    return client.frames
+      .filter(message => message.type === 'event' && (message as DebugProtocol.Event).event === 'breakpoint')
+      .map(message => (message as DebugProtocol.BreakpointEvent).body.breakpoint)
+      .filter(bp => bp.id === id);
   }
 
   /** Every `breakpoint` event's id. */
@@ -587,6 +643,12 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
         expect(latest(answer), JSON.stringify(answer)).toMatchObject({ verified: true, line: answer.line });
       }
       expect(placed(await state(), src('Svc'))).toEqual(expected);
+      // A breakpoint event says something new: never the state its id was last given.
+      for (const answer of answers) {
+        const told = [answer, ...breakpointEvents(answer.id!)].map(bp => `${bp.verified}|${bp.line}|${bp.message ?? ''}`);
+        const repeats = told.filter((state, index) => index > 0 && state === told[index - 1]);
+        expect(repeats, JSON.stringify(told)).toEqual([]);
+      }
     }, TEST_TIMEOUT_MS);
 
     it('set when every class of the file is loaded: all lines verify in the response, whatever the order of allClasses()', async () => {
@@ -655,6 +717,18 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
 
   describe('two files with the same package-relative path (case 2)', () => {
     const line = lineOf('Foo1', 'FOO');
+
+    it('a file already bound is unset, live, when a second file with its key gets breakpoints', async () => {
+      await connect();
+      const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('t1-out'), at('t2-out'), flag]);
+      await ready(flag);
+      const [first] = await setBreakpoints(src('Foo1'), [line]);
+      expect(first).toMatchObject({ verified: true });
+      expect(placed(await state(), src('Foo1'))).toEqual([`Foo:${line}`, `Foo:${line}`]);
+      await setBreakpoints(src('Foo2'), [line]);
+      await expect.poll(() => latest(first).verified, { timeout: 10_000 }).toBe(false);
+      expect((await state()).lineRequests).toEqual([]);
+    }, TEST_TIMEOUT_MS);
 
     it('both with breakpoints: neither binds, and each answer says why; removing one binds the other', async () => {
       await connect();
@@ -780,7 +854,7 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
   describe('reading the declared package (case 7)', () => {
     const line = lineOf('Bom', 'BOM');
 
-    it('a BOM, an annotation and a comment before `package`: the copy binds by the package it declares', async () => {
+    it('a BOM and a comment before `package`: the copy binds by the package it declares', async () => {
       await connect();
       const copy = at('w/ws/Bom.java');
       const [answer] = await setBreakpoints(copy, [line]);
@@ -795,8 +869,6 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
       // can find weird/Bom.java: only the file a breakpoint named can answer.
       const first = at('w/ws/Bom.java');
       const second = at('w/ws2/Bom.java');
-      fs.mkdirSync(path.dirname(second), { recursive: true });
-      fs.copyFileSync(first, second);
       await connect();
       const [firstAnswer] = await setBreakpoints(first, [line]);
       await setBreakpoints(second, [line]);
@@ -816,16 +888,18 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
         ['package a.b;\nclass X {}', 'a.b'],
         ['\uFEFFpackage a.b;', 'a.b'],
         ['// one\n/* two\n three */\n\n  package a . /* mid */ b ;', 'a.b'],
-        ['@Deprecated\n@a.b.C(value = ")", n = {1, (2)}, s = "x;\\"y", c = \')\')\npackage p;', 'p'],
-        ['@p.Q(text = """\n  ) ;\n  """) package p;', 'p'],
+        // An annotation is a declaration's: `package` can only come before it
+        // (JLS 7.4.1; package annotations live in package-info.java, which has no code).
+        ['@SuppressWarnings("all")\npublic class X {}', ''],
+        ['@interface Marker {}', ''],
         ['import java.util.List;\nclass X {}', ''],
         ['public class X {}', ''],
-        ['@interface Marker {}', ''],
         ['', ''],
+        // Kotlin, Scala and Groovy end the declaration at the line, with no `;`.
+        ['package com.example\n\nimport x.Y\nfun main() {}', 'com.example'],
+        ['package a.b', 'a.b'],
         ['\\u0070ackage a;', null],
-        ['/* never closed\npackage a;', null],
-        ['@A(x = "unclosed\npackage a;', null],
-        ['package a.b', null]
+        ['/* never closed\npackage a;', null]
       ];
       const dir = at('package-reader');
       fs.mkdirSync(dir, { recursive: true });
@@ -927,6 +1001,136 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
     // Before: the breakpoint's com/acme/Helper.java, kept by the base name Helper.
     expect(tick.source?.path).toBe(src('HelperBare'));
   }, TEST_TIMEOUT_MS);
+
+  describe('one file under two names, and files the bridge did not read (review of #1552)', () => {
+    const check = lineOf('Svc', 'CHECK');
+
+    it('a junction or link to the source tree names the same file: both answers verify, one request', async () => {
+      await connect();
+      const [direct] = await setBreakpoints(src('Svc'), [check]);
+      const [linked] = await setBreakpoints(at('s-link/demo/Svc.java'), [check]);
+      await attach(['s-out'], 'demo.Main', flag => [flag, 'outer-first']);
+      await expect.poll(() => latest(direct).verified && latest(linked).verified, { timeout: 15_000 }).toBe(true);
+      const current = await state();
+      expect(current.lineRequests.map(request => `${request.type}:${request.line}`)).toEqual([`demo.Svc:${check}`]);
+    }, TEST_TIMEOUT_MS);
+
+    it('two spellings of one path plant one request, and the second survives the first being cleared', async () => {
+      await connect();
+      const dotted = [work, 's', '.', 'demo', 'Svc.java'].join('/');
+      const [plain] = await setBreakpoints(src('Svc'), [check]);
+      const [other] = await setBreakpoints(dotted, [check]);
+      await attach(['s-out'], 'demo.Main', flag => [flag, 'outer-first']);
+      await expect.poll(() => latest(plain).verified && latest(other).verified, { timeout: 15_000 }).toBe(true);
+      expect((await state()).lineRequests.map(request => request.type)).toEqual(['demo.Svc']);
+      await setBreakpoints(src('Svc'), []);
+      expect(latest(other)).toMatchObject({ verified: true });
+      expect(placed(await state(), dotted)).toEqual([`demo.Svc:${check}`]);
+    }, TEST_TIMEOUT_MS);
+
+    it.runIf(process.platform === 'win32' || process.platform === 'darwin')(
+      'a file name typed in another case binds by the name the file system holds', async () => {
+        await connect();
+        const lower = path.join(path.dirname(src('Svc')), 'svc.java');
+        const [answer] = await setBreakpoints(lower, [check]);
+        await attach(['s-out'], 'demo.Main', flag => [flag, 'outer-first']);
+        await expect.poll(() => latest(answer).verified, { timeout: 15_000 }).toBe(true);
+        expect(placed(await state(), lower)).toEqual([`demo.Svc:${check}`]);
+      }, TEST_TIMEOUT_MS);
+
+    it('a path the bridge could not read never unsets a file it read, and a path with directories never binds a default-package class', async () => {
+      await connect();
+      const tick = lineOf('HelperBare', 'TICK');
+      const tock = lineOf('HelperAcme', 'TOCK');
+      const [bare] = await setBreakpoints(src('HelperBare'), [tick]);
+      const remote = path.join(work, 'missing', 'src', 'com', 'acme', 'Helper.java');
+      const [remoteAnswer] = await setBreakpoints(remote, [tock]);
+      const flat = path.join(work, 'missing', 'Helper.java');
+      const [flatAnswer] = await setBreakpoints(flat, [tick]);
+      await attach(['h-out'], 'HMain', () => []);
+      await expect.poll(() => latest(remoteAnswer).verified, { timeout: 15_000 }).toBe(true);
+      // tock runs first and stops; the default-package Helper loads after it.
+      await stopsAt([tock], 1);
+      await expect.poll(() => latest(bare).verified, { timeout: 15_000 }).toBe(true);
+      const current = await state();
+      expect(placed(current, remote)).toEqual([`com.acme.Helper:${tock}`]);
+      expect(placed(current, src('HelperBare'))).toEqual([`Helper:${tick}`]);
+      expect(placed(current, flat)).toEqual([]);
+      expect(latest(flatAnswer).verified).toBe(false);
+      // Never un-verified along the way.
+      expect(breakpointEvents(bare.id!).filter(bp => bp.verified === false)).toEqual([]);
+      // With the read Helper.java gone nothing contests the flat path, and it still names no default-package class.
+      await setBreakpoints(src('HelperBare'), []);
+      expect(placed(await state(), flat)).toEqual([]);
+      expect(latest(flatAnswer).verified).toBe(false);
+    }, TEST_TIMEOUT_MS);
+
+    it('a file cleared before another file with its key is set does not keep the stop side from answering the new one', async () => {
+      await connect();
+      const first = at('w/ws/Bom.java');
+      const second = at('w/ws2/Bom.java');
+      const line = lineOf('Bom', 'BOM');
+      await setBreakpoints(first, [line]);
+      await attach(['w-out'], 'weird.Bom', flag => [flag]);
+      await stopsAt([line], 1);
+      await setBreakpoints(first, []);
+      const [answer] = await setBreakpoints(second, [line]);
+      expect(answer).toMatchObject({ verified: true });
+      await expect.poll(() => client.frames.slice(consumed).some(isStopped), { timeout: 15_000 }).toBe(true);
+      const stop = client.frames.slice(consumed).find(isStopped) as DebugProtocol.StoppedEvent;
+      const stack = await client.request('stackTrace', { threadId: stop.body.threadId }) as DebugProtocol.StackTraceResponse;
+      expect(stack.body.stackFrames[0].source?.path).toBe(second);
+    }, TEST_TIMEOUT_MS);
+
+    it('a class-name request binds a -g:lines nested class (no SourceFile) by its name', async () => {
+      await connect();
+      const inner = lineOf('Lines', 'LINES_IN');
+      const flag = await attach(['g-main-out', 'g-lines-out', 'g-none-out'], 'demo.GMain', flag => [flag]);
+      await ready(flag);
+      const [answer] = await setBreakpoints('demo.Lines', [inner]);
+      expect(answer, JSON.stringify(answer)).toMatchObject({ verified: true });
+      expect(placed(await state(), 'demo.Lines')).toEqual([`demo.Lines$In:${inner}`]);
+    }, TEST_TIMEOUT_MS);
+
+    it('an answer never arrives after an event that reports a later state of its breakpoints (stress)', async () => {
+      // Each class loader defines churn.Box$Inner again, and each definition
+      // changes the answer ("Set in N classes from N class loaders"). Each
+      // re-send of Box.java's breakpoint mints a new id: its response must
+      // reach the client before any event for that id.
+      const loaders = 300;
+      await connect();
+      const file = src('Box');
+      const line = lineOf('Box', 'NEVER');
+      const flag = await attach(['c-out'], 'churn.ChurnMain', flag => [flag, at('c-box'), String(loaders)]);
+      await ready(flag);
+      await setBreakpoints(file, [line]);
+      fs.writeFileSync(flag, '');
+      let sends = 0;
+      while (!fs.existsSync(flag + '.done') && sends < 2000) {
+        await setBreakpoints(file, [line]);
+        sends++;
+        // Room for class loads between re-sends, so events follow answers closely.
+        await new Promise(resolve => setTimeout(resolve, 3));
+      }
+      const answerAt = new Map<number, number>();
+      const inverted: number[] = [];
+      client.frames.forEach((message, index) => {
+        if (message.type === 'response' && (message as DebugProtocol.Response).command === 'setBreakpoints') {
+          for (const bp of (message as DebugProtocol.SetBreakpointsResponse).body.breakpoints) answerAt.set(bp.id!, index);
+        }
+      });
+      client.frames.forEach((message, index) => {
+        if (message.type !== 'event' || (message as DebugProtocol.Event).event !== 'breakpoint') return;
+        const id = (message as DebugProtocol.BreakpointEvent).body.breakpoint.id!;
+        const answered = answerAt.get(id);
+        if (answered === undefined || answered > index) inverted.push(id);
+      });
+      const events = client.frames.filter(message => message.type === 'event' && (message as DebugProtocol.Event).event === 'breakpoint').length;
+      console.log(`stress: ${sends} re-sends, ${events} breakpoint events, ${inverted.length} before their answer`);
+      expect(sends).toBeGreaterThan(10);
+      expect(inverted).toEqual([]);
+    }, TEST_TIMEOUT_MS);
+  });
 
   it('after hot reload of both classes of a file, its breakpoints are planted again on the same classes, under the same ids (case 9)', async () => {
     await connect();
