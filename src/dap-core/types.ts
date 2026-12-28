@@ -65,7 +65,8 @@ export interface DAPProcessingResult {
 export type ProxyStatusMessage =
   | { type: 'status'; sessionId: string; status: 'proxy_minimal_ran_ipc_test'; message?: string }
   | { type: 'status'; sessionId: string; status: 'init_received'; data?: unknown }
-  | { type: 'status'; sessionId: string; status: 'adapter_connected'; data?: unknown }
+  | { type: 'status'; sessionId: string; status: 'adapter_connected'; expectsProgramTarget?: boolean; data?: unknown }
+  | { type: 'status'; sessionId: string; status: 'program_target_connected'; data?: unknown }
   | { type: 'status'; sessionId: string; status: 'adapter_configured_and_launched'; stopSeq?: number; lastStop?: DebugProtocol.StoppedEvent['body']; data?: unknown }
   | { type: 'status'; sessionId: string; status: 'adapter_capabilities'; capabilities: DebugProtocol.Capabilities; data?: unknown }
   | { type: 'status'; sessionId: string; status: 'function_breakpoints_synced'; functionBreakpoints: Array<{ name: string; verified: boolean; id?: number; line?: number; source?: string; message?: string; refused?: boolean }>; data?: unknown }

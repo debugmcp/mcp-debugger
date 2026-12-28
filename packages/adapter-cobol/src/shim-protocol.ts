@@ -31,7 +31,7 @@ export interface CobolShimArgv {
   stdinFile?: string;
   engineScopes?: boolean;
   refCheck?: 'strict' | 'warn';
-  /** CodeLLDB executable followed by its extra args (e.g. `--liblldb <path>`); the shim appends `--port`. */
+  /** CodeLLDB executable followed by its extra args (e.g. `--liblldb <path>`); the shim appends `--connect` and `--auth-token`. */
   engineCommand: string[];
 }
 

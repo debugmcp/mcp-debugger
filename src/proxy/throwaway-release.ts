@@ -13,6 +13,7 @@
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { AdapterPolicy } from '@debugmcp/shared';
 import type { IDapClient, ILogger } from './dap-proxy-interfaces.js';
+import { DapResponseError } from './dap-response-error.js';
 
 /** The whole sequence, connect to detach. */
 export const THROWAWAY_RELEASE_TIMEOUT_MS = 20_000;
@@ -36,12 +37,32 @@ export interface ThrowawayReleaseOptions {
   timeoutMs?: number;
 }
 
+export interface ThrowawayReleaseOutcome {
+  /** Whether the pending target was attached (and therefore resumed). */
+  attached: boolean;
+  /** Whether the throwaway sequence unparked the pending target before its deadline. */
+  released: boolean;
+  /** What happened to the throwaway connection's own disconnect request. */
+  disconnect:
+    | { status: 'answered'; response: DebugProtocol.Response }
+    | { status: 'refused'; error: DapResponseError }
+    | { status: 'no-answer'; error: unknown }
+    | { status: 'not-sent'; error?: unknown };
+}
+
 /** Attach to the pending target and detach again; true when the target was resumed. */
 export async function releaseByThrowawayAttach(options: ThrowawayReleaseOptions): Promise<boolean> {
+  return (await releaseByThrowawayAttachWithOutcome(options)).released;
+}
+
+/** Attach to the pending target and detach again, reporting what was actually observed (issue #1543). */
+export async function releaseByThrowawayAttachWithOutcome(options: ThrowawayReleaseOptions): Promise<ThrowawayReleaseOutcome> {
   const { client, policy, attachArguments, label, logger } = options;
   const timeoutMs = options.timeoutMs ?? THROWAWAY_RELEASE_TIMEOUT_MS;
   let failure: Error | undefined;
   let timedOut = false;
+  let attached = false;
+  let disconnect: ThrowawayReleaseOutcome['disconnect'] | undefined;
   let rejectInterrupted!: (error: Error) => void;
   const interrupted = new Promise<never>((_, reject) => { rejectInterrupted = reject; });
   const interrupt = (error: Error): void => {
@@ -93,21 +114,33 @@ export async function releaseByThrowawayAttach(options: ThrowawayReleaseOptions)
     client.on('event', onEvent);
     logger.info(`[release:${label}] attach (throwaway connection)`);
     await wait(() => client.sendRequest('attach', attachArguments, ATTACH_TIMEOUT_MS));
+    attached = true;
     await wait(() => Promise.race([
       ready,
       new Promise<void>((resolve) => { readyTimer = setTimeout(resolve, READY_SIGNAL_TIMEOUT_MS); })
     ]));
     try {
-      await wait(() => client.sendRequest('disconnect', { terminateDebuggee: false }, DISCONNECT_TIMEOUT_MS));
+      const response = await wait(() => client.sendRequest('disconnect', { terminateDebuggee: false }, DISCONNECT_TIMEOUT_MS));
+      disconnect = { status: 'answered', response };
     } catch (error) {
-      if (timedOut) throw error;
+      if (timedOut) {
+        disconnect = { status: 'no-answer', error };
+        throw error;
+      }
       // Best effort after the resume window: js-debug may close the socket
       // instead of answering disconnect. shutdown() closes it either way.
+      disconnect = error instanceof DapResponseError
+        ? { status: 'refused', error }
+        : { status: 'no-answer', error };
     }
-    return true;
+    return { attached: true, released: true, disconnect };
   } catch (error) {
     logger.error(`[release:${label}] Failed to release the pending target: ${error instanceof Error ? error.message : String(error)}`);
-    return false;
+    return {
+      attached,
+      released: false,
+      disconnect: disconnect ?? { status: 'not-sent', error }
+    };
   } finally {
     clearTimeout(deadline);
     clearTimeout(readyTimer);

@@ -58,7 +58,7 @@ import { IProxyManager, type ChildReportedEvent } from '../proxy/proxy-manager.j
 import { isChildProxyView } from '../proxy/child-proxy-view.js';
 import { maxChildSessions, MAX_CHILD_SESSIONS_ENV } from './child-session-cap.js';
 import { connectionBehaviorOf } from './connection-behavior.js';
-import { rootOfTree, runFactsOf } from './run-facts.js';
+import { rootOfTree, runFactsOf, tracksProgramTarget } from './run-facts.js';
 import { releaseAttachedTarget, type TargetRelease } from './attach/target-release.js';
 import { IProxyManagerFactory } from '../factories/proxy-manager-factory.js';
 import type { BreakpointSyncResult, FunctionBreakpointSyncResult } from '../proxy/dap-proxy-interfaces.js';
@@ -2946,10 +2946,27 @@ export abstract class SessionManagerCore extends EventEmitter {
     proxyManager.on('exited', handleExited);
     handlers.set('exited', handleExited);
 
+    // Single runtime writers for `session.run.expectsProgramTarget` and
+    // `session.run.programTargetConnected` (issue #1464).
+    const recordExpectsProgramTarget = () => {
+      session.run.expectsProgramTarget = true;
+    };
+    proxyManager.on('expects-program-target', recordExpectsProgramTarget);
+    handlers.set('expects-program-target', recordExpectsProgramTarget);
+
+    const recordProgramTargetConnected = () => {
+      if (tracksProgramTarget(session.run)) {
+        session.run.programTargetConnected = true;
+      }
+    };
+    proxyManager.on('program-target-connected', recordProgramTargetConnected);
+    handlers.set('program-target-connected', recordProgramTargetConnected);
+
     // Named function for adapter configured event
     const handleAdapterConfigured = () => {
       this.logger.debug(`[SessionManager] 'adapter-configured' event handler called for session ${sessionId}`);
       this.logger.info(`[ProxyManager ${sessionId}] Adapter configured`);
+      recordProgramTargetConnected();
       // Readiness is not a resume signal. Some adapters (notably rdbg) emit a
       // real stopped event synchronously with configurationDone, before this
       // status. Preserve that observed pause; only project RUNNING when no

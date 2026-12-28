@@ -3,7 +3,8 @@
  */
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { failureResult, jsonResult, type ToolResult } from '../tool-result.js';
-import { redactionSummary } from './shared.js';
+import { redactionSummary, runFactsFor } from './shared.js';
+import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE } from '../../session/run-facts.js';
 
 export async function handleGetOutput(ctx: ToolContext, args: { sessionId: string; since?: number; limit?: number }): Promise<ToolResult> {
   // Deliberately no validateSession(): that rejects TERMINATED sessions, but
@@ -28,6 +29,10 @@ export async function handleGetOutput(ctx: ToolContext, args: { sessionId: strin
   // logpoint lines are on the session that hit them, so a caller reading
   // one buffer is told in the same answer which other sessions exist.
   const children = ctx.sessionManager.treeChildrenOf(args.sessionId);
+  const noTargetNote = endedWithoutProgramTarget(session.state, runFactsFor(ctx, args.sessionId))
+    ? NO_PROGRAM_TARGET_CONNECTED_MESSAGE
+    : undefined;
+  const note = [outputOn ? outputOnNote(outputOn) : undefined, noTargetNote].filter(Boolean).join(' ');
   return jsonResult({
     success: true,
     sessionId: args.sessionId,
@@ -36,7 +41,8 @@ export async function handleGetOutput(ctx: ToolContext, args: { sessionId: strin
     hasMore: read.hasMore,
     dropped: read.dropped,
     ...(redaction ? { redaction } : {}),
-    ...(outputOn ? { outputOn, note: outputOnNote(outputOn) } : {}),
+    ...(outputOn ? { outputOn } : {}),
+    ...(note ? { note } : {}),
     ...(children ? { children } : {})
   });
 }

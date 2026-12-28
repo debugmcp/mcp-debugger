@@ -19,9 +19,31 @@
  * belong to the root's row and not to the record: the root's id and the run
  * directory the tree's one worker logs into.
  */
-import type { DebugLanguage } from '@debugmcp/shared';
+import { SessionState, type DebugLanguage } from '@debugmcp/shared';
 import { proxyLogPathFor } from '../proxy/session-log-layout.js';
 import type { ManagedSession, Run } from './session-store.js';
+
+export const NO_PROGRAM_TARGET_CONNECTED_MESSAGE =
+  'No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.';
+
+export const NO_PROGRAM_TARGET_ENDED_SET_BREAKPOINT_WARNING =
+  `The session's last run has ended. ${NO_PROGRAM_TARGET_CONNECTED_MESSAGE} Breakpoint stored for the next launch.`;
+
+/** Clear per-run program-target tracking at each launch/attach start (issue #1464). */
+export function resetProgramTargetTracking(run: Pick<Run, 'expectsProgramTarget' | 'programTargetConnected'>): void {
+  run.expectsProgramTarget = undefined;
+  run.programTargetConnected = undefined;
+}
+
+/** Single exclusion predicate for program-target tracking: excludes attaches (incl. attach-shaped launches) and noDebug. */
+export function tracksProgramTarget(
+  run: Pick<Run, 'attachMode' | 'programOwnership' | 'launchDebuggerOff' | 'expectsProgramTarget'>
+): boolean {
+  const borrowed = run.programOwnership !== undefined
+    ? run.programOwnership === 'borrowed'
+    : run.attachMode === true;
+  return run.expectsProgramTarget === true && !borrowed && run.launchDebuggerOff !== true;
+}
 
 /** What the view reads off a session's row. */
 export type RunFactsSource = Pick<ManagedSession, 'id' | 'parentSessionId' | 'logDir' | 'run'>;
@@ -34,6 +56,14 @@ export interface RunFacts {
   /** The run's recorded reason child debugging was off, not inferred from language. */
   childDebuggingOptedOut?: Run['childDebuggingOptedOut'];
   breakpointStopOccurred?: boolean;
+  /**
+   * Whether a separate program target connected to the debug adapter during
+   * this run (issue #1464). Present only for launches whose adapter adopts a
+   * separate program target (as reported by the proxy worker when the adapter
+   * connects) and omitted for attaches, `noDebug` launches, and all other
+   * adapters: `true` once connected, `false` while none has connected.
+   */
+  programTargetConnected?: boolean;
   /** Where an attach's target lives; undefined for a launch. */
   targetLocality: Run['attachLocality'];
   /**
@@ -125,16 +155,31 @@ export function runFactsOf(session: RunFactsSource, get: (sessionId: string) => 
   // The record is the tree's: the session's own reference is the root's
   // (adoption shares it), so the facts need no walk. Only the root's id
   // and its run directory still come from the root's row.
-  const run = session.run;
+  const run = session.run ?? {};
   const attached = run.attachMode === true;
+  const programTargetConnected = tracksProgramTarget(run) ? run.programTargetConnected === true : undefined;
   return {
     rootSessionId: root.id,
     attached,
     ...(run.childDebuggingOptedOut ? { childDebuggingOptedOut: run.childDebuggingOptedOut } : {}),
     ...(run.breakpointStopOccurred ? { breakpointStopOccurred: true } : {}),
+    ...(programTargetConnected !== undefined ? { programTargetConnected } : {}),
     targetLocality: run.attachLocality,
     launch: attached ? undefined : run.transformedLaunch,
     request: attached ? undefined : run.lastLaunch,
     proxyLogPath: reachedRoot && root.logDir ? proxyLogPathFor(root.logDir, root.id) : undefined
   };
+}
+
+/**
+ * True when a session ended (`STOPPED`) after a launch that expected a
+ * separate program target to connect and none ever did (issue #1464).
+ * Excludes `ERROR`, `CREATED`, live states, attaches, `noDebug` launches,
+ * and adapters that do not adopt a separate program target.
+ */
+export function endedWithoutProgramTarget(
+  state: SessionState | undefined,
+  run: Pick<RunFacts, 'programTargetConnected'> | undefined
+): boolean {
+  return state === SessionState.STOPPED && run?.programTargetConnected === false;
 }
