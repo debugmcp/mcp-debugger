@@ -104,11 +104,19 @@ public class JdiDapServer {
     // --- Breakpoint IDs ---
     private final AtomicInteger nextBreakpointId = new AtomicInteger(1);
 
-    // --- Deferred breakpoints (class not yet loaded) ---
-    // Map: sourcePath (FQCN or file path from DAP request) -> breakpoint info
-    private final ConcurrentHashMap<String, Map<String, Object>> deferredBreakpoints = new ConcurrentHashMap<>();
-    // Track source paths for deferred breakpoint responses
-    private final ConcurrentHashMap<String, String> sourcePathMap = new ConcurrentHashMap<>();
+    // --- Line breakpoints, by the source they name (issues #1548, #1158) ---
+    // A setBreakpoints source names a set of classes: the prepared classes
+    // compiled from that file (see LineSource and classOfSource). Every path
+    // that binds goes through that one rule: the response, a class load, the
+    // VM connecting, a re-send and a hot reload. Guarded by lineBpLock: the
+    // request thread and the event thread both change it.
+    private final Object lineBpLock = new Object();
+    // By the exact DAP source path (or class name), in request order.
+    private final Map<String, LineSource> lineSources = new LinkedHashMap<>();
+    // The class-prepare watches the sources share, by what each watches
+    // ("source:Svc.java", "class:demo.Svc"). A watch lives while a source
+    // with breakpoints needs it.
+    private final Map<String, ClassPrepareRequest> lineWatches = new HashMap<>();
     // Directories a class's source file may be under, and what each
     // source-root-relative path resolved to under them ("" when under none)
     // (issue #1138).
@@ -332,6 +340,15 @@ public class JdiDapServer {
                 case "exceptionInfo": handleExceptionInfo(reqSeq, args); break;
                 case "source": sendResponse(reqSeq, command, true, mapOf("content", "")); break;
                 case "redefineClasses": handleRedefineClasses(reqSeq, args); break;
+                case "jdiBreakpointState":
+                    // A test probe: the line-breakpoint requests and watches
+                    // the bridge holds in the VM. Answered only under --debug.
+                    if (!debug) {
+                        sendErrorResponse(reqSeq, command, "Unsupported command: " + command);
+                        break;
+                    }
+                    handleBreakpointState(reqSeq);
+                    break;
                 default:
                     log("Unhandled command: " + command);
                     sendErrorResponse(reqSeq, command, "Unsupported command: " + command);
@@ -574,70 +591,719 @@ public class JdiDapServer {
         sendResponse(reqSeq, "launch", true, new HashMap<>());
     }
 
+    // ========== Line breakpoints: which classes a source names (issues #1548, #1158) ==========
+
+    /** One line breakpoint of a setBreakpoints request. Its id is the one the response gave, for every later event. */
+    private static final class LineBp {
+        final int id;
+        final int line;
+        final String condition;
+        final String suspendPolicy;
+        // The requests it holds: one per class of its file with code at its
+        // line. Two spellings of one file share a request (see plant).
+        final Map<ReferenceType, BreakpointRequest> planted = new LinkedHashMap<>();
+        // What the client was last told (verified, line, message), so a
+        // change is reported once and an unchanged state not at all.
+        String reported;
+
+        LineBp(int id, int line, String condition, String suspendPolicy) {
+            this.id = id;
+            this.line = line;
+            this.condition = condition;
+            this.suspendPolicy = suspendPolicy;
+        }
+
+        boolean sameRequestAs(LineBp other) {
+            return line == other.line && Objects.equals(condition, other.condition)
+                && Objects.equals(suspendPolicy, other.suspendPolicy);
+        }
+    }
+
     /**
-     * Register ClassPrepareRequests for any breakpoints that were set before the VM connected.
-     * Also resolves breakpoints for classes that are already loaded.
+     * The source one setBreakpoints request names, and what identifies its
+     * classes. A path names a file; the file's key is the package it declares
+     * plus its name ("demo/Svc.java"), which is Java's own rule. A class
+     * compiled from it carries the same key: its package plus its SourceFile
+     * attribute (what JDI's sourcePaths("Java") holds). Nested, inner, local
+     * and anonymous classes and secondary top-level classes all carry the
+     * file's SourceFile; a class whose own name merely contains a '$' carries
+     * its own file's.
      */
-    private void registerPendingBreakpoints() {
-        if (vm == null || deferredBreakpoints.isEmpty()) return;
+    private static final class LineSource {
+        final String request;      // the DAP source path, or class name, as sent
+        final String className;    // a class-name request ("demo.Svc"); null for a path
+        final String normalPath;   // a path with '/' separators; null for a class name
+        final String declaredKey;  // "demo/Svc.java" for a file the bridge read; null otherwise
+        final String unread;       // why declaredKey is null, for a path
+        final String identity;     // which file: its real path when read, else the path as given
+        // A class-name request: the keys of the loaded classes of that name.
+        final Set<String> classKeys = new LinkedHashSet<>();
+        final List<LineBp> bps = new ArrayList<>();
+        // The prepared classes of this source, as last bound.
+        final Set<ReferenceType> types = new LinkedHashSet<>();
+        // A read file that names the same package-relative path, when one does.
+        String contestedBy;
+        // A class-name request with no dot: loaded classes of that simple name in a package.
+        final List<String> simpleNameMatches = new ArrayList<>();
 
-        for (Map.Entry<String, Map<String, Object>> entry : deferredBreakpoints.entrySet()) {
-            String sourcePath = entry.getKey();
-            Map<String, Object> bpInfo = entry.getValue();
-            String className = str(bpInfo, "className");
-            if (className == null) className = str(bpInfo, "sourcePath");
-            List<Object> breakpointSpecs = list(bpInfo, "breakpoints");
-            if (breakpointSpecs == null) continue;
+        LineSource(String request, String className, String normalPath, String declaredKey, String unread, String identity) {
+            this.request = request;
+            this.className = className;
+            this.normalPath = normalPath;
+            this.declaredKey = declaredKey;
+            this.unread = unread;
+            this.identity = identity;
+        }
+    }
 
-            String simpleClassName = className.contains(".") ? className.substring(className.lastIndexOf('.') + 1) : className;
-            String fileName = simpleClassName + ".java";
+    /** What a request names. Reads the file: call it before taking lineBpLock. */
+    private static LineSource newLineSource(String request) {
+        if (isJavaFqcn(request)) {
+            return new LineSource(request, request, null, null, null, null);
+        }
+        String normal = request.replace('\\', '/');
+        File file = new File(request);
+        String[] why = new String[1];
+        String pkg = file.isFile() ? readDeclaredPackage(file, why) : null;
+        if (pkg == null) {
+            return new LineSource(request, null, normal, null, why[0] != null ? why[0] : "could not be read", normal);
+        }
+        // The real path: a junction or a link to the file is the same file,
+        // and the name is the one the file system holds (`svc.java` opens
+        // Svc.java on a file system that ignores case, and its classes say
+        // Svc.java). getCanonicalFile resolves neither a junction nor, on
+        // Windows, a link (JDK-8003887).
+        String identity;
+        String name;
+        try {
+            java.nio.file.Path real = file.toPath().toRealPath();
+            identity = real.toString();
+            name = real.getFileName().toString();
+        } catch (IOException | RuntimeException e) {
+            identity = file.getAbsolutePath();
+            name = file.getName();
+        }
+        String key = (pkg.isEmpty() ? "" : pkg.replace('.', '/') + "/") + name;
+        return new LineSource(request, null, normal, key, null, identity);
+    }
 
-            // Check if the class is already loaded (by simple name or source file)
-            ReferenceType found = findLoadedClass(className, fileName);
+    /**
+     * The package a source file declares ("" for the default package), read
+     * from its head: an optional UTF-8 byte order mark, white space and
+     * comments, then `package a.b.c`. Java ends the declaration with `;`;
+     * Kotlin, Scala and Groovy end it at the line, so the name alone is
+     * taken. A Java declaration first (an import, an annotation, a type)
+     * means the default package: a package annotation is legal only in
+     * package-info.java, which has no code to break in. Null when it cannot
+     * be told, with the reason in why[0]: the file cannot be read, or it
+     * starts with what this reader does not follow (a Kotlin `@file:`
+     * annotation, a `#!` line, a unicode escape).
+     */
+    static String readDeclaredPackage(File file, String[] why) {
+        byte[] head;
+        try (InputStream in = new FileInputStream(file)) {
+            head = in.readNBytes(256 * 1024);
+        } catch (IOException | SecurityException e) {
+            why[0] = "could not be read";
+            return null;
+        }
+        String text = new String(head, StandardCharsets.UTF_8);
+        int n = text.length();
+        int i = skipBlank(text, text.startsWith("\uFEFF") ? 1 : 0);
+        if (i < 0) {
+            why[0] = "has a package declaration the bridge does not read (an unclosed comment before it)";
+            return null;
+        }
+        if (i >= n) return "";
+        String escape = "has a package declaration the bridge does not read (a \\u escape before or in it)";
+        char first = text.charAt(i);
+        if (first == '@') {
+            // A Java annotation before a declaration. Kotlin's `@file:`
+            // annotations come before its package line instead.
+            int at = skipBlank(text, i + 1);
+            int colon = at >= 0 && text.startsWith("file", at) ? skipBlank(text, at + "file".length()) : -1;
+            if (colon >= 0 && colon < n && text.charAt(colon) == ':') {
+                why[0] = "has a package declaration the bridge does not read (a file annotation before it)";
+                return null;
+            }
+            return "";
+        }
+        if (!Character.isJavaIdentifierStart(first)) {
+            why[0] = first == '\\' ? escape
+                : "has a package declaration the bridge does not read (it starts with something other than a declaration)";
+            return null;
+        }
+        int end = i;
+        while (end < n && Character.isJavaIdentifierPart(text.charAt(end))) end++;
+        if (!text.substring(i, end).equals("package")) return "";
+        StringBuilder name = new StringBuilder();
+        int j = end;
+        while (true) {
+            j = skipBlank(text, j);
+            if (j < 0 || j >= n || !Character.isJavaIdentifierStart(text.charAt(j))) {
+                why[0] = j >= 0 && j < n && text.charAt(j) == '\\' ? escape : "has a package declaration the bridge does not read";
+                return null;
+            }
+            int k = j;
+            while (k < n && Character.isJavaIdentifierPart(text.charAt(k))) k++;
+            name.append(text, j, k);
+            j = skipBlank(text, k);
+            if (j >= 0 && j < n && text.charAt(j) == '\\') {
+                why[0] = escape;
+                return null;
+            }
+            if (j < 0 || j >= n || text.charAt(j) != '.') return name.toString();
+            name.append('.');
+            j++;
+        }
+    }
 
-            if (found != null) {
-                // Class already loaded — set breakpoints directly
-                log("Setting pending breakpoints on already-loaded " + found.name());
-                boolean hasUnresolved = false;
-                for (Object bpObj : breakpointSpecs) {
-                    Map<String, Object> bpSpec = asMap(bpObj);
-                    int line = intVal(bpSpec, "line");
-                    String condition = str(bpSpec, "condition");
-                    String suspendPol = str(bpSpec, "suspendPolicy");
-                    Map<String, Object> bp = setBreakpointOnClass(found, line, condition, sourcePath, suspendPol);
-                    if (!Boolean.TRUE.equals(bp.get("verified"))) {
-                        hasUnresolved = true;
-                    }
-                }
-                // Some breakpoints may be on inner class lines — register CPR for inner classes
-                if (hasUnresolved) {
-                    EventRequestManager erm = vm.eventRequestManager();
-                    ClassPrepareRequest innerCpr = erm.createClassPrepareRequest();
-                    innerCpr.addClassFilter(className + "$*");
-                    innerCpr.putProperty("jdi-bp-source", sourcePath);
-                    innerCpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                    innerCpr.enable();
-                    log("Registered ClassPrepareRequest for inner classes " + className + "$* (some breakpoints unresolved)");
-                }
+    /** Past white space and comments from i; -1 inside an unclosed comment. */
+    private static int skipBlank(String text, int i) {
+        int n = text.length();
+        while (i < n) {
+            char c = text.charAt(i);
+            if (Character.isWhitespace(c)) {
+                i++;
+            } else if (text.startsWith("//", i)) {
+                int eol = text.indexOf('\n', i);
+                i = eol < 0 ? n : eol + 1;
+            } else if (text.startsWith("/*", i)) {
+                int close = text.indexOf("*/", i + 2);
+                if (close < 0) return -1;
+                i = close + 2;
             } else {
-                // Not loaded — register ClassPrepareRequest
-                EventRequestManager erm = vm.eventRequestManager();
-                ClassPrepareRequest cpr = erm.createClassPrepareRequest();
-                cpr.addClassFilter("*" + className);
-                cpr.putProperty("jdi-bp-source", sourcePath);
-                cpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                cpr.enable();
-                log("Registered deferred ClassPrepareRequest for *" + className);
-
-                // Also register for inner classes (e.g. Outer$Inner)
-                ClassPrepareRequest innerCpr = erm.createClassPrepareRequest();
-                innerCpr.addClassFilter(className + "$*");
-                innerCpr.putProperty("jdi-bp-source", sourcePath);
-                innerCpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                innerCpr.enable();
-                log("Registered deferred ClassPrepareRequest for " + className + "$*");
+                break;
             }
         }
+        return i;
+    }
+
+    /**
+     * The package-relative path of the file a class was compiled from
+     * ("demo/Svc.java"): its package and its SourceFile attribute, which is
+     * what JDI's sourcePaths("Java") holds, with '/' separators. Null when
+     * the class carries no SourceFile (javac -g:none or -g:lines).
+     */
+    private static String sourceKeyOf(ReferenceType rt) {
+        try {
+            String name = rt.name();
+            int dot = name.lastIndexOf('.');
+            return (dot >= 0 ? name.substring(0, dot + 1).replace('.', '/') : "") + rt.sourceName();
+        } catch (AbsentInformationException | ObjectCollectedException e) {
+            return null;
+        }
+    }
+
+    /** "demo.Svc" -> "demo/Svc.java": the file a top-level class is conventionally in. */
+    private static String conventionalKeyOf(String className) {
+        return className.replace('.', '/') + ".java";
+    }
+
+    /** "demo/Svc.java" -> "demo.Svc": the class a file is named after. */
+    private static String primaryClassOf(String key) {
+        int dot = key.lastIndexOf('.');
+        int slash = key.lastIndexOf('/');
+        String stem = dot > slash ? key.substring(0, dot) : key;
+        return stem.replace('/', '.');
+    }
+
+    /** Whether `path` ends with `key` on a path-segment boundary. Case counts. */
+    private static boolean endsWithSegments(String path, String key) {
+        if (!path.endsWith(key)) return false;
+        int start = path.length() - key.length();
+        return start == 0 || path.charAt(start - 1) == '/';
+    }
+
+    /**
+     * A class with no SourceFile attribute has no source identity but its
+     * name: the class the file is named after, or one named inside it that
+     * carries line numbers (javac -g:lines).
+     */
+    private static boolean isClassOfFileByName(String key, ReferenceType rt) {
+        String primary = primaryClassOf(key);
+        String name = rt.name();
+        if (name.equals(primary)) return true;
+        if (!name.startsWith(primary + "$")) return false;
+        try {
+            return !rt.allLineLocations().isEmpty();
+        } catch (AbsentInformationException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Is `rt` a class of `src`'s file? TRUE or FALSE, or the request of a
+     * read file that names the same package-relative path: then JDI cannot
+     * tell which of the two the class was compiled from, and `src`'s
+     * breakpoints are not set on it.
+     */
+    private Object classOfSource(LineSource src, ReferenceType rt, String key) {
+        if (src.className != null) {
+            String name = rt.name();
+            if (name.equals(src.className)) return Boolean.TRUE;
+            // No SourceFile (javac -g:lines): only the name can say.
+            if (key == null) return isClassOfFileByName(conventionalKeyOf(src.className), rt);
+            if (!src.classKeys.isEmpty()) return src.classKeys.contains(key);
+            // The named class has not loaded yet. A class named inside it
+            // belongs when its source file is the one the named class's own
+            // name gives (demo/Svc.java for demo.Svc): a nested class carries
+            // its outer class's file, a `$` name with a file of its own does
+            // not. Once the named class loads, its own file decides.
+            return name.startsWith(src.className + "$") && key.equals(conventionalKeyOf(src.className));
+        }
+        String claimed;
+        if (key != null) {
+            boolean same = src.declaredKey != null
+                ? key.equals(src.declaredKey)
+                // A path not read: its tail on whole segments, and a path
+                // with directories never names the default package.
+                : endsWithSegments(src.normalPath, key) && (key.indexOf('/') >= 0 || src.normalPath.indexOf('/') < 0);
+            if (!same) return Boolean.FALSE;
+            claimed = key;
+        } else {
+            if (src.declaredKey == null || !isClassOfFileByName(src.declaredKey, rt)) return Boolean.FALSE;
+            claimed = src.declaredKey;
+        }
+        String other = readFileNaming(src, claimed);
+        return other != null ? other : Boolean.TRUE;
+    }
+
+    /**
+     * Another file the bridge read, other than src's own file, whose key is
+     * `key`; null when there is none. Only a read file has a known key, so
+     * only a read file contests: a path not read never unsets another.
+     */
+    private String readFileNaming(LineSource src, String key) {
+        for (LineSource other : lineSources.values()) {
+            if (other == src || other.declaredKey == null || Objects.equals(other.identity, src.identity)) continue;
+            if (other.declaredKey.equals(key)) return other.request;
+        }
+        return null;
+    }
+
+    private List<ReferenceType> preparedClasses() {
+        List<ReferenceType> out = new ArrayList<>();
+        for (ReferenceType rt : vm.allClasses()) {
+            if (rt instanceof ArrayType) continue;
+            try {
+                if (rt.isPrepared()) out.add(rt);
+            } catch (ObjectCollectedException e) {
+                // Unloaded meanwhile.
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Bring every source's requests in line with the classes prepared now.
+     * A class is caught by a watch or by a scan taken after that watch
+     * exists: the scan is taken again whenever it led to a new watch (a
+     * class-name request learning its file), so no class can fall between a
+     * snapshot and the watch that would have seen it. Planting is
+     * idempotent, so a class seen by both is bound once. Caller holds lineBpLock.
+     */
+    private void rebindAll() {
+        if (vm == null) return;
+        reconcileWatches();
+        List<ReferenceType> loaded;
+        Map<ReferenceType, String> keys = new HashMap<>();
+        do {
+            loaded = preparedClasses();
+            keys.clear();
+            for (ReferenceType rt : loaded) keys.put(rt, sourceKeyOf(rt));
+            for (LineSource src : lineSources.values()) {
+                if (src.className == null) continue;
+                for (ReferenceType rt : loaded) {
+                    String key = keys.get(rt);
+                    if (key != null && rt.name().equals(src.className)) src.classKeys.add(key);
+                }
+            }
+        } while (reconcileWatches());
+        for (LineSource src : lineSources.values()) {
+            if (src.className == null || src.className.indexOf('.') >= 0) continue;
+            src.simpleNameMatches.clear();
+            for (ReferenceType rt : loaded) {
+                if (rt.name().endsWith("." + src.className) && src.simpleNameMatches.size() < 3) {
+                    src.simpleNameMatches.add(rt.name());
+                }
+            }
+        }
+        for (LineSource src : lineSources.values()) {
+            Set<ReferenceType> before = new HashSet<>(src.types);
+            src.types.clear();
+            src.contestedBy = null;
+            for (ReferenceType rt : loaded) {
+                consider(src, rt, keys.get(rt), false, before);
+            }
+            for (LineBp bp : src.bps) {
+                Iterator<Map.Entry<ReferenceType, BreakpointRequest>> it = bp.planted.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<ReferenceType, BreakpointRequest> e = it.next();
+                    if (!src.types.contains(e.getKey())) {
+                        it.remove();
+                        releaseIfUnheld(e.getValue());
+                    }
+                }
+            }
+            for (ReferenceType rt : src.types) {
+                for (LineBp bp : src.bps) plant(src, bp, rt);
+            }
+        }
+    }
+
+    /**
+     * Take `rt` into `src` when it is a class of its file, and (when `plant`)
+     * set src's breakpoints on it. `before`: the classes src held before a
+     * rebind, which have taught their source root already. Caller holds lineBpLock.
+     * @return -1 when src does not take rt; else the requests created on rt
+     *         (0 for a class taken or contested without a request)
+     */
+    private int consider(LineSource src, ReferenceType rt, String key, boolean plant, Set<ReferenceType> before) {
+        Object verdict;
+        try {
+            verdict = classOfSource(src, rt, key);
+        } catch (ObjectCollectedException e) {
+            return -1;
+        }
+        if (verdict instanceof String) {
+            src.contestedBy = (String) verdict;
+            return 0;
+        }
+        if (!Boolean.TRUE.equals(verdict)) return -1;
+        // A class new to the source shows where its source tree starts.
+        if (src.types.add(rt) && src.className == null && (before == null || !before.contains(rt))) {
+            learnSourceRoot(rt, src.request);
+        }
+        int planted = 0;
+        if (plant) {
+            for (LineBp bp : src.bps) {
+                if (plant(src, bp, rt)) planted++;
+            }
+        }
+        return planted;
+    }
+
+    /**
+     * A class was prepared, or redefined: bind it wherever it belongs.
+     * Caller holds lineBpLock.
+     * @return -1 when no source took it (nothing changed); else the requests created on it
+     */
+    private int bindPrepared(ReferenceType rt) {
+        String key = sourceKeyOf(rt);
+        for (LineSource src : lineSources.values()) {
+            // The class a class-name request names: its file is now known,
+            // which can add a watch, and rebindAll's rule covers that.
+            if (src.className != null && key != null && rt.name().equals(src.className) && !src.classKeys.contains(key)) {
+                rebindAll();
+                return 0;
+            }
+        }
+        int planted = -1;
+        for (LineSource src : lineSources.values()) {
+            int n = consider(src, rt, key, true, null);
+            if (n >= 0) planted = Math.max(planted, 0) + n;
+        }
+        return planted;
+    }
+
+    /**
+     * Set `bp` on `rt` when `rt` has code at its line and holds no request
+     * for it yet: the same class found twice (two watches in one event set,
+     * a scan and an event, a re-send) gets one request. Another spelling of
+     * the same file with the same breakpoint shares its request.
+     */
+    private boolean plant(LineSource src, LineBp bp, ReferenceType rt) {
+        if (bp.planted.containsKey(rt)) return false;
+        for (LineSource other : lineSources.values()) {
+            if (other == src || other.identity == null || !other.identity.equals(src.identity)) continue;
+            for (LineBp twin : other.bps) {
+                BreakpointRequest shared = twin.planted.get(rt);
+                if (shared != null && twin.sameRequestAs(bp)) {
+                    bp.planted.put(rt, shared);
+                    return true;
+                }
+            }
+        }
+        List<Location> locs;
+        try {
+            locs = rt.locationsOfLine(bp.line);
+        } catch (AbsentInformationException | ObjectCollectedException e) {
+            return false;
+        }
+        if (locs.isEmpty()) return false;
+        EventRequestManager erm = vm.eventRequestManager();
+        BreakpointRequest bpr = erm.createBreakpointRequest(locs.get(0));
+        if (bp.condition != null && !bp.condition.isEmpty()) {
+            // JDI has no conditional breakpoints: the event loop evaluates it on hit.
+            bpr.putProperty("condition", bp.condition);
+        }
+        bpr.putProperty("jdi-bp-source", src.request);
+        bpr.putProperty("jdi-bp-id", bp.id);
+        // "thread" = only suspend the event thread; default = suspend all threads
+        if ("thread".equals(bp.suspendPolicy)) {
+            bpr.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+        } else {
+            bpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+        }
+        bpr.enable();
+        bp.planted.put(rt, bpr);
+        log("Breakpoint set at " + rt.name() + ":" + bp.line + " for " + src.request);
+        return true;
+    }
+
+    /** A request no breakpoint holds any more is deleted; one another spelling still holds passes to it. */
+    private void releaseIfUnheld(BreakpointRequest request) {
+        for (LineSource src : lineSources.values()) {
+            for (LineBp bp : src.bps) {
+                if (bp.planted.containsValue(request)) {
+                    request.putProperty("jdi-bp-source", src.request);
+                    request.putProperty("jdi-bp-id", bp.id);
+                    return;
+                }
+            }
+        }
+        deleteQuietly(request);
+    }
+
+    private void deleteQuietly(EventRequest request) {
+        try {
+            vm.eventRequestManager().deleteEventRequest(request);
+        } catch (RuntimeException e) {
+            // Already gone (a redefinition or the VM leaving).
+        }
+    }
+
+    /** Caller has taken src out of lineSources. */
+    private void unplantAll(LineSource src) {
+        for (LineBp bp : src.bps) {
+            List<BreakpointRequest> held = new ArrayList<>(bp.planted.values());
+            bp.planted.clear();
+            for (BreakpointRequest request : held) releaseIfUnheld(request);
+        }
+    }
+
+    /** What `src` needs watched for classes of its file still to load. */
+    private static Set<String> watchesFor(LineSource src) {
+        Set<String> out = new LinkedHashSet<>();
+        if (src.className != null) {
+            out.add("class:" + src.className);
+            out.add("class:" + src.className + "$*");
+            for (String key : src.classKeys) out.add("source:" + key.substring(key.lastIndexOf('/') + 1));
+            return out;
+        }
+        // The file's own name when it was read (a name typed in another case,
+        // or a link of another name, is not what the classes carry).
+        String named = src.declaredKey != null ? src.declaredKey : src.normalPath;
+        out.add("source:" + named.substring(named.lastIndexOf('/') + 1));
+        if (src.declaredKey != null) {
+            // A class without a SourceFile attribute is known by its name only.
+            String primary = primaryClassOf(src.declaredKey);
+            out.add("class:" + primary);
+            out.add("class:" + primary + "$*");
+        }
+        return out;
+    }
+
+    /**
+     * Create the watches the sources need and release the ones none needs
+     * any more. Watches suspend all threads, as before, so a class's
+     * breakpoints are set before its first line runs. Caller holds lineBpLock.
+     * @return whether a watch was created
+     */
+    private boolean reconcileWatches() {
+        if (vm == null) return false;
+        Set<String> wanted = new LinkedHashSet<>();
+        for (LineSource src : lineSources.values()) wanted.addAll(watchesFor(src));
+        Iterator<Map.Entry<String, ClassPrepareRequest>> it = lineWatches.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, ClassPrepareRequest> e = it.next();
+            if (!wanted.contains(e.getKey())) {
+                deleteQuietly(e.getValue());
+                it.remove();
+                log("Released class-prepare watch " + e.getKey());
+            }
+        }
+        boolean added = false;
+        EventRequestManager erm = vm.eventRequestManager();
+        for (String watch : wanted) {
+            if (lineWatches.containsKey(watch)) continue;
+            String pattern = watch.substring(watch.indexOf(':') + 1);
+            boolean bySource = watch.startsWith("source:");
+            if (bySource && !vm.canUseSourceNameFilters()) {
+                // Refused plainly: without the filter a watch would stop the VM on every class load.
+                log("This VM cannot filter class loads by source name: no watch for " + pattern
+                    + ", so its classes that load later are not bound");
+                continue;
+            }
+            ClassPrepareRequest cpr = erm.createClassPrepareRequest();
+            if (bySource) {
+                cpr.addSourceNameFilter(pattern);
+            } else {
+                cpr.addClassFilter(pattern);
+            }
+            cpr.putProperty("jdi-bp-watch", watch);
+            cpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+            cpr.enable();
+            lineWatches.put(watch, cpr);
+            added = true;
+            log("Registered class-prepare watch " + watch);
+        }
+        return added;
+    }
+
+    /** The answer for one breakpoint, from what is planted now. Caller holds lineBpLock. */
+    private Map<String, Object> describe(LineSource src, LineBp bp) {
+        Map<String, Object> out = new HashMap<>();
+        out.put("id", bp.id);
+        out.put("source", mapOf("path", src.request));
+        if (!bp.planted.isEmpty()) {
+            out.put("verified", true);
+            int line = bp.line;
+            try {
+                line = bp.planted.values().iterator().next().location().lineNumber();
+            } catch (RuntimeException e) {
+                // The class went: the requested line stands.
+            }
+            out.put("line", line);
+            Set<String> loaders = new HashSet<>();
+            for (ReferenceType rt : bp.planted.keySet()) {
+                try {
+                    ClassLoaderReference loader = rt.classLoader();
+                    loaders.add(loader == null ? "boot" : String.valueOf(loader.uniqueID()));
+                } catch (RuntimeException e) {
+                    // Unloaded meanwhile.
+                }
+            }
+            List<String> notes = new ArrayList<>();
+            if (loaders.size() > 1) {
+                notes.add("Set in " + bp.planted.size() + " classes from " + loaders.size()
+                    + " class loaders that carry the same source file: JDI does not record which directory a class was compiled from");
+            }
+            if (src.declaredKey != null) {
+                String primary = primaryClassOf(src.declaredKey);
+                List<String> byName = new ArrayList<>();
+                for (ReferenceType rt : bp.planted.keySet()) {
+                    if (sourceKeyOf(rt) == null && !rt.name().equals(primary)) byName.add(rt.name());
+                }
+                if (!byName.isEmpty()) {
+                    notes.add("Set in " + String.join(", ", byName) + " by name only: it has no SourceFile attribute"
+                        + " (compiled with -g:lines or -g:none), so whether it is declared in this file could not be checked");
+                }
+            }
+            if (!notes.isEmpty()) out.put("message", String.join("; ", notes));
+            return out;
+        }
+        out.put("verified", false);
+        out.put("line", bp.line);
+        out.put("message", whyNotSet(src, bp));
+        return out;
+    }
+
+    private String whyNotSet(LineSource src, LineBp bp) {
+        String contested = src.contestedBy;
+        if (contested == null && src.declaredKey != null) contested = readFileNaming(src, src.declaredKey);
+        if (contested != null && src.declaredKey == null && src.className == null) {
+            // Only a read file contests, and it stays set.
+            return src.request + " " + src.unread + ", and " + contested
+                + ", which was read, names the same classes, so this path is not set";
+        }
+        if (contested != null) {
+            return "Ambiguous source: " + src.request + " and " + contested + " both name "
+                + (src.declaredKey != null ? src.declaredKey : "the same package-relative file")
+                + ", and JDI does not record which file a loaded class was compiled from, so neither is set";
+        }
+        if (src.types.isEmpty()) {
+            String pending = "Class not yet loaded, breakpoint pending";
+            if (src.className != null && !src.simpleNameMatches.isEmpty()) {
+                pending += ": no loaded class is named " + src.className + ", and a class name here is the fully qualified one ("
+                    + String.join(", ", src.simpleNameMatches) + " is loaded)";
+            } else if (src.className == null && src.declaredKey == null) {
+                pending += ": " + src.request + " " + src.unread
+                    + ", so its package is unknown and only a class whose package path the path ends with will bind";
+            }
+            return pending;
+        }
+        List<String> withLines = new ArrayList<>();
+        List<String> withoutLines = new ArrayList<>();
+        for (ReferenceType rt : src.types) {
+            boolean lines;
+            try {
+                lines = !rt.allLineLocations().isEmpty();
+            } catch (AbsentInformationException | ObjectCollectedException e) {
+                lines = false;
+            }
+            (lines ? withLines : withoutLines).add(rt.name());
+        }
+        if (withLines.isEmpty()) {
+            return String.join(", ", withoutLines) + (withoutLines.size() == 1 ? " has" : " have")
+                + " no line numbers (compiled with -g:none or -g:source): recompile with -g or -g:lines; breakpoint pending";
+        }
+        return "No executable code at line " + bp.line + " in " + String.join(", ", withLines)
+            + " (the classes of this file loaded so far); breakpoint pending until another class of the file loads";
+    }
+
+    private static String signatureOf(Map<String, Object> answer) {
+        return answer.get("verified") + "|" + answer.get("line") + "|" + answer.get("message");
+    }
+
+    /**
+     * Add a "changed" event, in order, for every breakpoint whose answer
+     * moved since it was last reported. Caller holds lineBpLock; the caller
+     * sends the list, in that order, once it has released the lock
+     * (sendDapMessage takes the server's monitor, which cleanup() holds
+     * while it takes refLock, and collectFrames holds refLock while it takes
+     * lineBpLock).
+     */
+    private void collectChanged(List<Map<String, Object>> events) {
+        for (LineSource src : lineSources.values()) {
+            for (LineBp bp : src.bps) {
+                Map<String, Object> now = describe(src, bp);
+                String signature = signatureOf(now);
+                if (signature.equals(bp.reported)) continue;
+                bp.reported = signature;
+                Map<String, Object> event = mapOf("reason", "changed");
+                event.put("breakpoint", now);
+                events.add(event);
+            }
+        }
+    }
+
+    private void sendBreakpointEvents(List<Map<String, Object>> events) {
+        for (Map<String, Object> event : events) sendEvent("breakpoint", event);
+    }
+
+    /**
+     * The file the sources with breakpoints name for this class: the one file
+     * (two spellings of it count once) whose bound classes include it. Null
+     * when none does, or more than one does, and the source roots decide.
+     * Derived from the breakpoints set now, so a cleared file never answers
+     * for a class another file now holds.
+     */
+    private String knownPathFor(ReferenceType type) {
+        synchronized (lineBpLock) {
+            LineSource found = null;
+            for (LineSource src : lineSources.values()) {
+                if (src.className != null || !src.types.contains(type)) continue;
+                if (found == null) {
+                    found = src;
+                } else if (!found.identity.equals(src.identity)) {
+                    return null;
+                }
+            }
+            return found != null ? found.request : null;
+        }
+    }
+
+    /** Set the breakpoints set before the VM connected on the classes it has loaded, and watch for the rest. */
+    private void registerPendingBreakpoints() {
+        List<Map<String, Object>> events = new ArrayList<>();
+        synchronized (lineBpLock) {
+            if (vm == null || lineSources.isEmpty()) return;
+            rebindAll();
+            collectChanged(events);
+        }
+        sendBreakpointEvents(events);
     }
 
     /**
@@ -645,31 +1311,8 @@ public class JdiDapServer {
      * fully-qualified) rather than a file path. A class name has no path
      * separators and does not end with ".java".
      */
-    private boolean isJavaFqcn(String s) {
+    private static boolean isJavaFqcn(String s) {
         return s != null && !s.contains("/") && !s.contains("\\") && !s.endsWith(".java");
-    }
-
-    /**
-     * Find a loaded class by simple name or source file name.
-     * Handles package-qualified classes (e.g., com.example.MyClass) that
-     * won't be found by vm.classesByName("MyClass").
-     */
-    private ReferenceType findLoadedClass(String className, String fileName) {
-        // Try exact name first (works for default package)
-        List<ReferenceType> classes = vm.classesByName(className);
-        if (!classes.isEmpty()) return classes.get(0);
-
-        // Search by source file name (handles package-qualified classes)
-        for (ReferenceType rt : vm.allClasses()) {
-            try {
-                if (fileName.equals(rt.sourceName())) {
-                    return rt;
-                }
-            } catch (AbsentInformationException e) {
-                // Skip classes without source info
-            }
-        }
-        return null;
     }
 
     private void handleSetBreakpoints(int reqSeq, Map<String, Object> args) {
@@ -677,187 +1320,87 @@ public class JdiDapServer {
         String sourcePath = source != null ? str(source, "path") : null;
         List<Object> breakpointSpecs = list(args, "breakpoints");
 
-        List<Map<String, Object>> results = new ArrayList<>();
-
         if (sourcePath == null || breakpointSpecs == null) {
-            sendResponse(reqSeq, "setBreakpoints", true, mapOf("breakpoints", results));
+            sendResponse(reqSeq, "setBreakpoints", true, mapOf("breakpoints", new ArrayList<>()));
             return;
         }
 
-        // Extract class name from source path or FQCN
-        String fileName;
-        String className;
-        if (isJavaFqcn(sourcePath)) {
-            // FQCN input: "com.example.MyClass" or "com.example.Outer$Inner"
-            className = sourcePath;
-            String simpleName = className.contains(".") ? className.substring(className.lastIndexOf('.') + 1) : className;
-            // Strip inner class suffix for source file name
-            if (simpleName.contains("$")) {
-                simpleName = simpleName.substring(0, simpleName.indexOf('$'));
-            }
-            fileName = simpleName + ".java";
-        } else {
-            // File path input: "/path/to/MyClass.java"
-            fileName = new File(sourcePath).getName();
-            className = fileName.replace(".java", "");
-        }
-
-        // Clear existing breakpoints for this source path.
-        // Match by the "jdi-bp-source" property we tag on each BreakpointRequest.
-        // This avoids collisions between same-named classes in different packages
-        // (e.g. com.a.Foo vs com.b.Foo) since sourcePath is the exact DAP value.
-        if (vm != null) {
-            EventRequestManager erm = vm.eventRequestManager();
-            List<BreakpointRequest> toRemove = new ArrayList<>();
-            for (BreakpointRequest br : erm.breakpointRequests()) {
-                Object prop = br.getProperty("jdi-bp-source");
-                if (sourcePath.equals(prop)) {
-                    toRemove.add(br);
-                }
-            }
-            for (BreakpointRequest br : toRemove) {
-                erm.deleteEventRequest(br);
-            }
-        }
-
-        // Remove any existing class prepare requests for this source path
-        if (vm != null) {
-            EventRequestManager erm = vm.eventRequestManager();
-            List<ClassPrepareRequest> toRemove = new ArrayList<>();
-            for (ClassPrepareRequest cpr : erm.classPrepareRequests()) {
-                Object prop = cpr.getProperty("jdi-bp-source");
-                if (sourcePath.equals(prop)) {
-                    toRemove.add(cpr);
-                }
-            }
-            for (ClassPrepareRequest cpr : toRemove) {
-                erm.deleteEventRequest(cpr);
-            }
-        }
-
-        // Store breakpoint specs for deferred setting (keyed by sourcePath for uniqueness)
-        Map<String, Object> bpInfo = new HashMap<>();
-        bpInfo.put("sourcePath", sourcePath);
-        bpInfo.put("className", className);
-        bpInfo.put("breakpoints", breakpointSpecs);
-        deferredBreakpoints.put(sourcePath, bpInfo);
-        sourcePathMap.put(className, sourcePath);
-
-        // Try to set breakpoints on already-loaded classes
-        boolean classLoaded = false;
-        boolean hasUnresolvedBreakpoints = false;
-        if (vm != null) {
-            ReferenceType refType = findLoadedClass(className, fileName);
-
-            if (refType != null) {
-                classLoaded = true;
+        // The file is read here, before the lock the event thread needs.
+        LineSource fresh = breakpointSpecs.isEmpty() ? null : newLineSource(sourcePath);
+        List<Map<String, Object>> results = new ArrayList<>();
+        List<Map<String, Object>> events = new ArrayList<>();
+        synchronized (lineBpLock) {
+            // Replace-all for this source: its old requests go, and with no
+            // breakpoints left so does the source (and any watch only it needed).
+            LineSource old = lineSources.remove(sourcePath);
+            if (old != null) unplantAll(old);
+            if (fresh != null) {
                 for (Object bpObj : breakpointSpecs) {
                     Map<String, Object> bpSpec = asMap(bpObj);
-                    int line = intVal(bpSpec, "line");
-                    String condition = str(bpSpec, "condition");
-                    String suspendPol = str(bpSpec, "suspendPolicy");
-                    Map<String, Object> bp = setBreakpointOnClass(refType, line, condition, sourcePath, suspendPol);
-                    results.add(bp);
-                    if (!Boolean.TRUE.equals(bp.get("verified"))) {
-                        hasUnresolvedBreakpoints = true;
-                    }
+                    fresh.bps.add(new LineBp(nextBreakpointId.getAndIncrement(), intVal(bpSpec, "line"),
+                        str(bpSpec, "condition"), str(bpSpec, "suspendPolicy")));
+                }
+                lineSources.put(sourcePath, fresh);
+            }
+            // Every source, not only this one: a file that now names the
+            // same path as another, or no longer does, changes both.
+            rebindAll();
+            if (fresh != null) {
+                for (LineBp bp : fresh.bps) {
+                    Map<String, Object> answer = describe(fresh, bp);
+                    bp.reported = signatureOf(answer);
+                    results.add(answer);
                 }
             }
+            collectChanged(events);
         }
-
-        if (!classLoaded) {
-            // Class not loaded — register ClassPrepareRequest
-            if (vm != null) {
-                EventRequestManager erm = vm.eventRequestManager();
-                ClassPrepareRequest cpr = erm.createClassPrepareRequest();
-                cpr.addClassFilter("*" + className);
-                cpr.putProperty("jdi-bp-source", sourcePath);
-                cpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                cpr.enable();
-                log("Registered ClassPrepareRequest for *" + className);
-
-                // Also register for inner classes (e.g. Outer$Inner)
-                ClassPrepareRequest innerCpr = erm.createClassPrepareRequest();
-                innerCpr.addClassFilter(className + "$*");
-                innerCpr.putProperty("jdi-bp-source", sourcePath);
-                innerCpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                innerCpr.enable();
-                log("Registered ClassPrepareRequest for " + className + "$*");
-            }
-
-            // Return unverified breakpoints
-            for (Object bpObj : breakpointSpecs) {
-                Map<String, Object> bpSpec = asMap(bpObj);
-                int line = intVal(bpSpec, "line");
-                Map<String, Object> bp = new HashMap<>();
-                bp.put("id", nextBreakpointId.getAndIncrement());
-                bp.put("verified", false);
-                bp.put("line", line);
-                bp.put("message", "Class not yet loaded, breakpoint pending");
-                bp.put("source", mapOf("path", sourcePath));
-                results.add(bp);
-            }
-        } else if (hasUnresolvedBreakpoints && vm != null) {
-            // Outer class is loaded but some breakpoints couldn't be set on it
-            // (e.g. breakpoints on lines inside inner classes). Register a
-            // ClassPrepareRequest for inner classes so they resolve when loaded.
-            EventRequestManager erm = vm.eventRequestManager();
-            ClassPrepareRequest innerCpr = erm.createClassPrepareRequest();
-            innerCpr.addClassFilter(className + "$*");
-            innerCpr.putProperty("jdi-bp-source", sourcePath);
-            innerCpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-            innerCpr.enable();
-            log("Registered ClassPrepareRequest for inner classes " + className + "$* (some breakpoints unresolved on outer class)");
-        }
-
+        // Built under the lock, sent after it, in the order built.
         sendResponse(reqSeq, "setBreakpoints", true, mapOf("breakpoints", results));
+        sendBreakpointEvents(events);
     }
 
-    private Map<String, Object> setBreakpointOnClass(ReferenceType refType, int line, String condition, String sourcePath, String suspendPolicy) {
-        Map<String, Object> bp = new HashMap<>();
-        bp.put("id", nextBreakpointId.getAndIncrement());
-        learnSourceRoot(refType, sourcePath);
-        try {
-            List<Location> locs = refType.locationsOfLine(line);
-            if (locs.isEmpty()) {
-                bp.put("verified", false);
-                bp.put("line", line);
-                bp.put("message", "No executable code at line " + line);
-                return bp;
-            }
-
+    /**
+     * The line-breakpoint requests and class-prepare watches this bridge
+     * holds in the VM, read from the VM's own request lists (a test probe,
+     * answered only under --debug).
+     */
+    private void handleBreakpointState(int reqSeq) {
+        List<Map<String, Object>> requests = new ArrayList<>();
+        List<Map<String, Object>> watches = new ArrayList<>();
+        if (vm != null) {
             EventRequestManager erm = vm.eventRequestManager();
-            BreakpointRequest bpr = erm.createBreakpointRequest(locs.get(0));
-            if (condition != null && !condition.isEmpty()) {
-                // JDI doesn't support conditional breakpoints natively,
-                // but we store the condition and evaluate it on hit
-                bpr.putProperty("condition", condition);
+            for (BreakpointRequest br : erm.breakpointRequests()) {
+                Object source = br.getProperty("jdi-bp-source");
+                if (source == null) continue;
+                Map<String, Object> entry = new HashMap<>();
+                entry.put("source", source);
+                entry.put("id", br.getProperty("jdi-bp-id"));
+                entry.put("enabled", br.isEnabled());
+                try {
+                    Location loc = br.location();
+                    ReferenceType type = loc.declaringType();
+                    entry.put("type", type.name());
+                    entry.put("line", loc.lineNumber());
+                    ClassLoaderReference loader = type.classLoader();
+                    entry.put("loader", loader == null ? "boot" : String.valueOf(loader.uniqueID()));
+                } catch (RuntimeException e) {
+                    entry.put("type", "<unreadable: " + e.getClass().getSimpleName() + ">");
+                }
+                requests.add(entry);
             }
-            // Tag with sourcePath for precise cleanup (avoids collisions between
-            // same-named classes in different packages, e.g. com.a.Foo vs com.b.Foo)
-            if (sourcePath != null) {
-                bpr.putProperty("jdi-bp-source", sourcePath);
+            for (ClassPrepareRequest cpr : erm.classPrepareRequests()) {
+                Object watch = cpr.getProperty("jdi-bp-watch");
+                if (watch == null) continue;
+                Map<String, Object> entry = new HashMap<>();
+                entry.put("watch", watch);
+                entry.put("enabled", cpr.isEnabled());
+                watches.add(entry);
             }
-            // "thread" = only suspend the event thread; default = suspend all threads
-            if ("thread".equals(suspendPolicy)) {
-                bpr.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
-            } else {
-                bpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-            }
-            bpr.enable();
-
-            bp.put("verified", true);
-            bp.put("line", locs.get(0).lineNumber());
-            if (sourcePath != null) {
-                bp.put("source", mapOf("path", sourcePath));
-            }
-            log("Breakpoint set at " + refType.name() + ":" + line);
-        } catch (AbsentInformationException e) {
-            bp.put("verified", false);
-            bp.put("line", line);
-            bp.put("message", "No debug info for class (compile with -g)");
         }
-        return bp;
+        Map<String, Object> body = new HashMap<>();
+        body.put("lineRequests", requests);
+        body.put("lineWatches", watches);
+        sendResponse(reqSeq, "jdiBreakpointState", true, body);
     }
 
     // ========== Function Breakpoints (issue #292) ==========
@@ -1843,7 +2386,7 @@ public class JdiDapServer {
                     redefined.add(fqcn);
                     // Issue #370: redefineClasses cancels every BreakpointRequest
                     // in the redefined class (JDI spec) — re-plant them.
-                    replantedBreakpoints += replantBreakpointsAfterRedefine(fqcn);
+                    replantedBreakpoints += replantBreakpointsAfterRedefine(types.get(0));
                 } catch (Exception e) {
                     Map<String, Object> entry = new HashMap<>();
                     entry.put("fqcn", fqcn);
@@ -1878,20 +2421,19 @@ public class JdiDapServer {
      *   1. delete stale line/function BreakpointRequests still registered for
      *      the type (some VMs disable rather than remove them, which would
      *      make the idempotent re-bind checks skip the re-plant),
-     *   2. re-run the deferred-breakpoint machinery (handleClassPrepared /
-     *      handleClassPreparedForFunctionBreakpoints) to plant fresh requests
-     *      against the new bytecode.
+     *   2. plant fresh requests against the new bytecode on this same type:
+     *      line breakpoints through the rule a class load uses
+     *      (replantLineBreakpoints), function breakpoints through
+     *      handleClassPreparedForFunctionBreakpoints.
      * A line whose bytecode became obsolete may re-verify false — that is the
      * correct surface, not suppressed here.
      *
      * @return number of line breakpoints re-planted (verified against the
      *         redefined type)
      */
-    private int replantBreakpointsAfterRedefine(String fqcn) {
+    private int replantBreakpointsAfterRedefine(ReferenceType refType) {
         if (vm == null) return 0;
-        List<ReferenceType> types = vm.classesByName(fqcn);
-        if (types.isEmpty()) return 0;
-        ReferenceType refType = types.get(0);
+        String fqcn = refType.name();
 
         EventRequestManager erm = vm.eventRequestManager();
         List<BreakpointRequest> stale = new ArrayList<>();
@@ -1913,7 +2455,7 @@ public class JdiDapServer {
             log("Deleted " + stale.size() + " stale breakpoint request(s) on redefined class " + fqcn);
         }
 
-        int replanted = handleClassPrepared(refType);
+        int replanted = replantLineBreakpoints(refType);
         // Count re-planted function breakpoints too — dropping this return
         // value made replantedBreakpoints under-report (issue #464 drive-by).
         replanted += handleClassPreparedForFunctionBreakpoints(refType);
@@ -2063,65 +2605,41 @@ public class JdiDapServer {
         eventThread.start();
     }
 
-    /** @return the number of breakpoints set (verified) on the prepared type */
-    private int handleClassPrepared(ReferenceType refType) {
-        // Look up deferred breakpoints by scanning all deferred entries whose className matches
-        // the prepared ReferenceType (full name or simple name).
-        // The CPR property is set in handleSetBreakpoints / registerPendingBreakpoints.
-        Map<String, Object> bpInfo = null;
-
-        // Primary lookup: scan deferredBreakpoints for an entry whose className matches this type
-        String className = refType.name();
-        String simpleName = className.contains(".") ? className.substring(className.lastIndexOf('.') + 1) : className;
-        for (Map<String, Object> entry : deferredBreakpoints.values()) {
-            String entryClassName = str(entry, "className");
-            if (entryClassName == null) continue;
-            if (entryClassName.equals(className) || entryClassName.equals(simpleName)) {
-                bpInfo = entry;
-                break;
-            }
-            // Inner class: strip "$..." and check outer
-            if (simpleName.contains("$")) {
-                String outerName = simpleName.substring(0, simpleName.indexOf('$'));
-                if (entryClassName.equals(outerName)) { bpInfo = entry; break; }
-            }
-            if (className.contains("$")) {
-                String outerFqn = className.substring(0, className.indexOf('$'));
-                if (entryClassName.equals(outerFqn)) { bpInfo = entry; break; }
-            }
+    /**
+     * A class was prepared: set the line breakpoints of every source it is a
+     * class of. Called for every ClassPrepareEvent, from any watch; a class
+     * already bound is not bound again, and a class no source takes costs no
+     * per-breakpoint work.
+     */
+    private void handleClassPrepared(ReferenceType refType) {
+        List<Map<String, Object>> events = new ArrayList<>();
+        synchronized (lineBpLock) {
+            if (bindPrepared(refType) >= 0) collectChanged(events);
         }
-        if (bpInfo == null) return 0;
+        sendBreakpointEvents(events);
+    }
 
-        String sourcePath = str(bpInfo, "sourcePath");
-        List<Object> breakpointSpecs = list(bpInfo, "breakpoints");
-        if (breakpointSpecs == null) return 0;
-
-        int planted = 0;
-        log("Setting deferred breakpoints on " + className);
-        for (Object bpObj : breakpointSpecs) {
-            Map<String, Object> bpSpec = asMap(bpObj);
-            int line = intVal(bpSpec, "line");
-            String condition = str(bpSpec, "condition");
-            String suspendPol = str(bpSpec, "suspendPolicy");
-            Map<String, Object> bp = setBreakpointOnClass(refType, line, condition, sourcePath, suspendPol);
-
-            // Send breakpoint verified event
-            if (Boolean.TRUE.equals(bp.get("verified"))) {
-                planted++;
-                Map<String, Object> bpEvent = new HashMap<>();
-                bpEvent.put("reason", "changed");
-                Map<String, Object> bpBody = new HashMap<>();
-                bpBody.put("id", bp.get("id"));
-                bpBody.put("verified", true);
-                bpBody.put("line", bp.get("line"));
-                if (sourcePath != null) {
-                    bpBody.put("source", mapOf("path", sourcePath));
+    /**
+     * After a redefinition of `refType` (issue #370): its requests are gone,
+     * so forget them and set them again through the same rule as a class
+     * load, on the same type.
+     * @return the number of line-breakpoint requests created on the type
+     */
+    private int replantLineBreakpoints(ReferenceType refType) {
+        List<Map<String, Object>> events = new ArrayList<>();
+        int planted;
+        synchronized (lineBpLock) {
+            for (LineSource src : lineSources.values()) {
+                for (LineBp bp : src.bps) {
+                    BreakpointRequest stale = bp.planted.remove(refType);
+                    if (stale != null) deleteQuietly(stale);
                 }
-                bpEvent.put("breakpoint", bpBody);
-                sendEvent("breakpoint", bpEvent);
             }
+            planted = bindPrepared(refType);
+            if (planted >= 0) collectChanged(events);
         }
-        return planted;
+        sendBreakpointEvents(events);
+        return Math.max(planted, 0);
     }
 
     private boolean evaluateCondition(ThreadReference thread, String condition) {
@@ -2437,23 +2955,22 @@ public class JdiDapServer {
     }
 
     private String resolveSourcePath(Location loc) {
+        // The file the breakpoints set now name for this class, by the
+        // identity they bind with (issue #1158): not by the file's base
+        // name, so a class of the same name in another package, or in the
+        // default package, does not borrow it.
+        String knownPath = knownPathFor(loc.declaringType());
         try {
             String sourceName = loc.sourceName();
             String className = loc.declaringType().name().replace('.', '/');
             // Strip the class name to get the package path prefix
             int lastSlash = className.lastIndexOf('/');
-            String baseName = sourceName.replace(".java", "");
 
             // The path JDI knows: relative to the source root
             // (com/acme/Helper.java, or a bare Helper.java in the default
             // package).
             String relative = lastSlash >= 0 ? className.substring(0, lastSlash + 1) + sourceName : sourceName;
 
-            // A path a line breakpoint named, kept by the file's base name.
-            // It is this class's file when its tail is this class's package
-            // path; a class of the same name in another package has a file
-            // of its own (issue #1138).
-            String knownPath = sourcePathMap.get(baseName);
             if (knownPath != null && endsWithPath(knownPath, relative)) return knownPath;
 
             // Only a line breakpoint set by path used to say where a class's
@@ -2503,8 +3020,8 @@ public class JdiDapServer {
         if (sourcePath == null) return;
         try {
             String typeName = refType.name();
-            int lastDot = typeName.lastIndexOf('.');
-            String relative = (lastDot >= 0 ? typeName.substring(0, lastDot + 1).replace('.', '/') : "") + refType.sourceName();
+            String relative = sourceKeyOf(refType);
+            if (relative == null) return; // No source name on this class: nothing to learn from it.
             // Root plus separator plus tail: a path that is only the tail has no root to give.
             if (sourcePath.length() <= relative.length() + 1 || !endsWithPath(sourcePath, relative)) return;
             String root = sourcePath.substring(0, sourcePath.length() - relative.length() - 1);
@@ -2522,8 +3039,8 @@ public class JdiDapServer {
                 resolvedSources.clear();
             }
             log("Source root learnt from a breakpoint on " + typeName + ": " + root);
-        } catch (AbsentInformationException e) {
-            // No source name on this class: nothing to learn from it.
+        } catch (ObjectCollectedException e) {
+            // Unloaded meanwhile: nothing to learn from it.
         }
     }
 
