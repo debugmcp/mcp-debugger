@@ -264,12 +264,11 @@ export class ExecutionController {
 
   private revertToPaused(
     session: ManagedSession,
-    site: 'executeStep.refused' | 'continue.rejected',
     resumeToken: ReturnType<ExecutionContext['stateShadow']['token']>
   ): void {
     if (session.lastStop) {
       this.ctx.updateState(session, SessionState.PAUSED, {
-        site,
+        site: 'revertToPaused',
         event: 'resume-refused',
         facts: { since: resumeToken }
       });
@@ -294,12 +293,11 @@ export class ExecutionController {
     errorMessage: string,
     opts: {
       canRevertToPaused: boolean;
-      site: 'executeStep.refused' | 'continue.rejected';
       resumeToken: ReturnType<ExecutionContext['stateShadow']['token']>;
     }
   ): { success: false; error: string; state: SessionState } {
     if (opts.canRevertToPaused && !isTerminalSessionState(session.state) && !unknownState(session)) {
-      this.revertToPaused(session, opts.site, opts.resumeToken);
+      this.revertToPaused(session, opts.resumeToken);
     }
     return { success: false, error: errorMessage, state: session.state };
   }
@@ -855,7 +853,6 @@ export class ExecutionController {
           if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
             settle(this.deadTargetResumeFailure(session, errorMessage, {
               canRevertToPaused: !fromUnknown && !continuedSeen(),
-              site: 'executeStep.refused',
               resumeToken
             }));
             return;
@@ -872,7 +869,7 @@ export class ExecutionController {
             this.ctx.logger.warn(
               `[SM ${options.logTag} ${sessionId}] Adapter refused '${options.command}'; reverting session to PAUSED: ${errorMessage}`
             );
-            this.revertToPaused(session, 'executeStep.refused', resumeToken);
+            this.revertToPaused(session, resumeToken);
             let hint: string | undefined;
             try {
               hint = this.ctx.selectPolicy(session.language).explainRequestFailure?.(
@@ -975,7 +972,6 @@ export class ExecutionController {
       if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
         return this.deadTargetResumeFailure(session, errorMessage, {
           canRevertToPaused: session.proxyManager === proxy && continued === order.coveringContinues,
-          site: 'continue.rejected',
           resumeToken
         });
       }

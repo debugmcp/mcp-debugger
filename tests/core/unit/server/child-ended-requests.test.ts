@@ -306,7 +306,8 @@ const ATTACH_ADVICE =
   " If the adapter belongs to the target (it was listening before this session attached), the target's debug port may have closed with it. Whether the process is still running is not known.";
 
 it.each([
-  'launch-child-lost-in-error',
+  'launch-child-lost-in-error-root-gone',
+  'launch-child-lost-in-error-launcher-alive',
   'launch-child-destroyed-before-close',
   'launch-child-closed-behind-terminated',
   'attach-child-destroyed-before-close',
@@ -332,6 +333,7 @@ it.each([
       const { target } = await s.target();
       if (mode === 'attach-child-destroyed-before-close') {
         clientSocket(target).destroy();
+        clientSocket(s.client).destroy();
         const answer = JSON.parse(await s.call('close_debug_session'));
         expect(answer).toEqual({
           success: true,
@@ -352,9 +354,10 @@ it.each([
     }
 
     const { manager, child, target } = await openJsRoutedSession();
-    if (mode === 'launch-child-lost-in-error') {
+    if (mode === 'launch-child-lost-in-error-root-gone') {
       const exited = once(s.proxy, 'exit');
       clientSocket(target).destroy(new Error('read ECONNRESET'));
+      clientSocket(s.client).destroy();
       await exited;
       const answer = JSON.parse(await s.call('close_debug_session'));
       expect(answer).toEqual({
@@ -362,8 +365,21 @@ it.each([
         message: 'Closed debug session: session-0. Debug adapter connection closed unexpectedly. No termination request was sent: the connection was unavailable.',
         detail: 'Socket not connected or destroyed'
       });
+    } else if (mode === 'launch-child-lost-in-error-launcher-alive') {
+      // Plain destroy emits only 'close' (not 'error'), so childClosed clears
+      // activeChild synchronously before the queued dap_connection_closed triggers
+      // shutdown's disconnect — letting the live launcher socket answer it deterministically.
+      const exited = once(s.proxy, 'exit');
+      clientSocket(target).destroy();
+      await exited;
+      const answer = JSON.parse(await s.call('close_debug_session'));
+      expect(answer).toEqual({
+        success: true,
+        message: "Closed debug session: session-0. Debug adapter connection closed unexpectedly. The server requested termination. The debug adapter answered the request. The program's exit was not observed."
+      });
     } else if (mode === 'launch-child-destroyed-before-close') {
       clientSocket(target).destroy();
+      clientSocket(s.client).destroy();
       const answer = JSON.parse(await s.call('close_debug_session'));
       expect(answer).toEqual({
         success: true,
