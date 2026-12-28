@@ -207,6 +207,62 @@ describe('javac diagnostic blocks (#1564)', () => {
   const detail = '  symbol:   class Missing';
   const location = '  location: class Bridge';
 
+  it('keeps the error explanation separate from a following warning', () => {
+    const message = render(
+      'Bridge.java:10: error: cannot find symbol',
+      '        private VirtualMachine vm;',
+      '                ^',
+      '  symbol:   class VirtualMachine',
+      location,
+      'Bridge.java:20: warning: [unchecked] unchecked call to add(E) as a member of the raw type List',
+      '        list.add("x");',
+      '                ^',
+      '  where E is a type-variable:',
+      '    E extends Object declared in interface List'
+    );
+    expect(message).toContain('  symbol:   class VirtualMachine\n' + location);
+    expect(message).not.toMatch(/warning:|list\.add|where E|E extends/);
+  });
+
+  it('excludes a column-zero import containing : error: before a caret', () => {
+    const headline = 'Bridge.java:1: error: package com.example.missing does not exist';
+    const message = render(headline, 'import com.example.missing.*; // note: error: missing dep', '^');
+    expect(message).toContain(headline);
+    expect(message).not.toContain('import com.example');
+  });
+
+  it('treats a column-zero error: label before a caret as source', () => {
+    const headline = 'Bridge.java:1: error: cannot find symbol';
+    const symbol = '  symbol:   method missingSym()';
+    const message = render(headline, 'error: missingSym();', '       ^', symbol, location);
+    expect(message).toContain([headline, symbol, location].join('\n'));
+    expect(message).not.toContain('error: missingSym();');
+  });
+
+  it('keeps details that precede the source and caret', () => {
+    expect(render(missing, detail, '    Missing value;', '    ^', location))
+      .toContain([missing, detail, location].join('\n'));
+  });
+
+  it('excludes unindented summaries and notes after an error', () => {
+    const message = render(missing, '1 error', 'Note: more information', '  unrelated detail');
+    expect(message).toContain(missing);
+    expect(message).not.toMatch(/1 error|Note:|unrelated detail/);
+  });
+
+  it('does not spend a detail slot on whitespace', () => {
+    const reason = '  reason: unknown type';
+    expect(render(missing, detail, '   ', location, reason))
+      .toContain([missing, detail, location, reason].join('\n'));
+  });
+
+  it('redacts a secret on a detail line', () => {
+    const message = render(missing, '  symbol:   variable API_KEY=secret', location);
+    expect(message).not.toContain('API_KEY=secret');
+    expect(message).toContain('[REDACTED');
+    expect(message).toContain(location);
+  });
+
   it('keeps a blank-source explanation with the second error', () => {
     const first = 'error: file not found: Extra.java';
     expect(render(first, missing, '', '^', detail, location))
@@ -225,7 +281,7 @@ describe('javac diagnostic blocks (#1564)', () => {
   });
 
   it('skips an indented caret and keeps the explanation after it', () => {
-    const message = render(missing, '    ^', detail);
+    const message = render(missing, '', '    ^', detail);
     expect(message).not.toContain('^');
     expect(message).toContain(detail);
   });

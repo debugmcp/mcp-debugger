@@ -36,22 +36,32 @@ interface DiagnosticBlock {
   details: string[];
 }
 
+type DiagnosticLineKind = 'caret' | 'source' | 'blank' | 'error' | 'other' | 'detail';
+
+function classifyDiagnosticLine(line: string, index: number, lines: string[]): DiagnosticLineKind {
+  const trimmed = line.trim();
+  if (trimmed === '^') return 'caret';
+  // Only the following caret identifies echoed source. If output is truncated
+  // before it, the source may be classified as a detail or an error.
+  if (lines[index + 1]?.trim() === '^') return 'source';
+  if (!trimmed) return 'blank';
+  if (!/^\s/.test(line)) return ERROR_LINE.test(line) ? 'error' : 'other';
+  return 'detail';
+}
+
 function parseDiagnosticBlocks(raw: string): DiagnosticBlock[] {
   const rawLines = raw.split(/\r?\n/);
+  const kinds = rawLines.map(classifyDiagnosticLine);
   const safeLines = sanitizeStderr(rawLines);
   const blocks: DiagnosticBlock[] = [];
   let current: DiagnosticBlock | undefined;
-  for (const [i, line] of rawLines.entries()) {
-    const indented = /^\s/.test(line);
-    if (!indented && ERROR_LINE.test(line)) {
+  for (const [i, kind] of kinds.entries()) {
+    if (kind === 'error') {
       current = { headline: safeLines[i]!, details: [] };
       blocks.push(current);
-    } else if (current && line.trim() === '^') {
-      // Discard everything through the caret, including the echoed source (possibly blank).
-      current.details = [];
-    } else if (current && indented && line.trim() && current.details.length < MAX_DETAILS) {
-      // Some errors have no source or caret. If output is truncated before the
-      // caret, an indented source line can therefore appear as a detail.
+    } else if (kind === 'other') {
+      current = undefined;
+    } else if (kind === 'detail' && current && current.details.length < MAX_DETAILS) {
       current.details.push(safeLines[i]!);
     }
   }
