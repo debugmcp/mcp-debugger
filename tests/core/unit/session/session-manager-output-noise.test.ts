@@ -8,8 +8,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
 import { exitOutputTail } from '../../../../src/session/breakpoints/launch-warnings.js';
-import { DebugLanguage, RustAdapterPolicy } from '@debugmcp/shared';
-import { createMockDependencies } from './session-manager-test-utils.js';
+import { DebugLanguage, JsDebugAdapterPolicy, RustAdapterPolicy } from '@debugmcp/shared';
+import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
 import { FakeDebugAdapter } from '../../../test-utils/fakes/fake-debug-adapter.js';
 
 const DWARF_NOISE =
@@ -41,6 +41,55 @@ describe('SessionManager - adapter-noise output suppression (issue #361)', () =>
     await vi.runAllTimersAsync();
     return session;
   }
+
+  it('captures the unique logpoint at receipt, including across removal and replacement', async () => {
+    const { id } = await launch(DebugLanguage.RUST);
+    const bp = { file: 'main.rs', line: 8, logMessage: 'same' };
+    const set = async () => (await sessionManager.setBreakpoint(id, bp)).breakpoint.id;
+    const event = { category: 'console', output: 'same', source: { path: bp.file }, line: bp.line };
+    const emit = (body: object) => dependencies.mockProxyManager.emit('output', body);
+    const old = await set();
+    emit(event);
+    await sessionManager.removeBreakpoint(id, old);
+    const replacement = await set();
+    expect(replacement).not.toBe(old);
+    emit(event);
+    emit({ ...event, category: 'stdout' });
+    emit({ ...event, source: { path: 'other/main.rs' } });
+    emit({ ...event, line: 9 });
+    emit({ category: 'console', output: 'same' });
+    await set();
+    emit(event);
+    const entries = sessionManager.getSession(id)!.outputBuffer!.read(0, 100).entries;
+    expect(entries.slice(0, 2).map(e => e.breakpointId)).toEqual([old, replacement]);
+    expect(entries).toHaveLength(7);
+    for (const entry of entries.slice(2)) expect(entry).not.toHaveProperty('breakpointId');
+  });
+
+  it('keeps a queued producer id after removal and maps a numeric engine id only when known', async () => {
+    const { id } = await launch(DebugLanguage.MOCK);
+    overridePolicy(sessionManager, { logpoints: JsDebugAdapterPolicy.logpoints });
+    const session = sessionManager.getSession(id)!;
+    const bp = { file: 'main', line: 8, logMessage: 'same', verified: true };
+    session.breakpoints.set('new', { ...bp, id: 'new', adapterId: 0 });
+    const emit = (fields: object) => dependencies.mockProxyManager.emit('output', { category: 'console', output: 'same', ...fields });
+    emit({ data: { mcpBreakpointId: 'old' } });
+    emit({ breakpointId: 0 });
+    emit({ breakpointId: 9, source: { path: 'main' }, line: 8 });
+    emit({ source: { path: 'main' }, line: 8 });
+    expect(session.outputBuffer!.readTail(4).entries.map(e => e.breakpointId)).toEqual(['old', 'new', undefined, undefined]);
+  });
+
+  it.each([DebugLanguage.DART, DebugLanguage.PYTHON])('excludes program output on a logpoint line for %s', async language => {
+    const { id } = await launch(language);
+    const session = sessionManager.getSession(id)!;
+    session.breakpoints.set('lp', { file: 'main', line: 8, id: 'lp', logMessage: 'same', verified: true });
+    const event = { output: 'same', source: { path: 'main' }, line: 8 };
+    dependencies.mockProxyManager.emit('output', { ...event, category: language === DebugLanguage.DART ? 'console' : 'stdout' });
+    expect(session.outputBuffer!.readTail(1).entries[0]).not.toHaveProperty('breakpointId');
+    dependencies.mockProxyManager.emit('output', event);
+    expect(session.outputBuffer!.readTail(1).entries[0].breakpointId).toBe(language === DebugLanguage.DART ? 'lp' : undefined);
+  });
 
   it('drops LLDB DWARF-parser stderr noise for rust sessions', async () => {
     const session = await launch(DebugLanguage.RUST);

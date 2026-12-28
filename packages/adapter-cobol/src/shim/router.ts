@@ -1315,9 +1315,10 @@ export class Router {
       return;
     }
     const top = (await this.fetchStack(threadId, 1))?.[0];
-    for (const message of messages) {
+    for (const { text: message, mcpBreakpointId } of messages) {
       const text = await this.interpolateLogMessage(message, top);
-      this.client.send({ seq: 0, type: 'event', event: 'output', body: { category: 'console', output: `${text}\n` } } as DebugProtocol.OutputEvent);
+      const body = { category: 'console', output: `${text}\n`, ...(mcpBreakpointId && { data: { mcpBreakpointId } }) };
+      this.client.send({ seq: 0, type: 'event', event: 'output', body } as DebugProtocol.OutputEvent);
       this.logger.info(`logpoint: ${text}`);
     }
   }

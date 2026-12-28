@@ -675,11 +675,15 @@ export class CdpFunctionBreakpointBridge extends EventEmitter {
       if (params.name === JS_LOGPOINT_BINDING) {
         // One rendered logpoint message; the session's output buffer and
         // the output resource receive it like any adapter output event.
+        const payload = String(params.payload ?? '');
+        const end = payload.startsWith('\0') ? payload.indexOf('\0', 1) : -1;
+        const data = end > 1 ? { mcpBreakpointId: payload.slice(1, end) } : undefined;
+        const output = data ? payload.slice(end + 1) : payload;
         this.emit('outputEvent', {
           seq: 0,
           type: 'event',
           event: 'output',
-          body: { category: 'console', output: `${String(params.payload ?? '')}\n` }
+          body: { category: 'console', output: `${output}\n`, ...(data && { data }) }
         } as DebugProtocol.OutputEvent);
       }
     } else if (method === 'Debugger.scriptParsed') {

@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { CdpFunctionBreakpointBridge, MAX_SCRIPT_URLS } from '../../src/proxy/cdp-function-breakpoint-bridge.js';
 import { CdpCallTimeoutError } from '../../src/proxy/cdp-proxy-client.js';
-import { JS_LOGPOINT_BINDING, JS_LOGPOINT_CLEAR, JS_LOGPOINT_FLUSH, JS_LOGPOINT_UNBIND } from '@debugmcp/shared';
+import { JS_LOGPOINT_BINDING, JS_LOGPOINT_CLEAR, JS_LOGPOINT_FLUSH, JS_LOGPOINT_UNBIND, JsDebugAdapterPolicy } from '@debugmcp/shared';
 
 type CdpHandler = (params: Record<string, unknown>) => unknown;
 
@@ -746,6 +746,23 @@ describe('CdpFunctionBreakpointBridge', () => {
       expect(outputs).toHaveLength(1);
       expect(outputs[0].event).toBe('output');
       expect(outputs[0].body).toEqual({ category: 'console', output: 'n=3 done\n' });
+    });
+
+    it('keeps the producing id through queue flush and direct delivery on the same line', async () => {
+      const outputs: DebugProtocol.OutputEvent[] = [];
+      bridge.on('outputEvent', evt => outputs.push(evt));
+      await attach();
+      const context: Record<string, unknown> = {};
+      const hit = (id: string) => {
+        const bp = JsDebugAdapterPolicy.logpoints.toWire({ id, line: 5, logMessage: 'same' });
+        new Function('globalThis', JS_LOGPOINT_BINDING, bp.condition!)(context, context[JS_LOGPOINT_BINDING]);
+      };
+      hit('old');
+      context[JS_LOGPOINT_BINDING] = (payload: string) => cdp.emit('cdp-event', 'Runtime.bindingCalled', { name: JS_LOGPOINT_BINDING, payload });
+      new Function('globalThis', JS_LOGPOINT_BINDING, JS_LOGPOINT_FLUSH)(context, context[JS_LOGPOINT_BINDING]);
+      hit('new');
+      expect(outputs.map(e => e.body)).toEqual(['old', 'new'].map(mcpBreakpointId =>
+        ({ category: 'console', output: 'same\n', data: { mcpBreakpointId } })));
     });
 
     it('tolerates a failed addBinding: the attach still completes and function breakpoints still work', async () => {

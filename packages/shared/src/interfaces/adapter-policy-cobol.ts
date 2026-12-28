@@ -14,6 +14,7 @@
  * language-less payload can never be mistaken for rust/cpp.
  */
 import { CODELLDB_LOGPOINT_PORT_VERSION } from '../utils/codelldb-logpoint.js';
+import { toSourceBreakpoint } from '../utils/to-source-breakpoint.js';
 import { trimEcmaScript } from '../utils/engine-text.js';
 import { parseCobolBreakpointCondition } from './cobol-breakpoint-condition.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
@@ -258,6 +259,10 @@ export const CobolAdapterPolicy = {
     category: 'console',
     honoursCondition: true,
     hold: 'shim',
+    toWire: bp => ({
+      ...toSourceBreakpoint(bp),
+      ...(bp.id && bp.logMessage !== undefined && { mcpBreakpointId: bp.id })
+    }),
     validate: (logMessage, condition, checker, gate) =>
       validateCobolBreakpoint(logMessage, condition, checker, gate, validateCondition),
     validateCondition,

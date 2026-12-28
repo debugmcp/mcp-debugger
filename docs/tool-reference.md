@@ -1754,7 +1754,7 @@ Gets source code context around a specific line in a file.
 
 ### get_output
 
-Gets the debuggee's output (stdout/stderr/console) captured for a session. Output is delivered by the debug adapter as DAP `output` events and buffered per launch (issue #218).
+Gets the debuggee's output (stdout/stderr/console) captured for a session, with `breakpointId` on entries whose logpoint can be identified. Output is delivered by the debug adapter as DAP `output` events and buffered per launch (issue #218).
 
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.

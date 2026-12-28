@@ -45,11 +45,12 @@ export class OutputRingBuffer {
     category: string,
     output: string,
     timestamp: number = Date.now(),
-    flags?: { redacted?: boolean; categoryOmitted?: boolean }
+    flags?: { redacted?: boolean; categoryOmitted?: boolean; breakpointId?: string }
   ): SessionOutputEntry {
     const truncated = output.length > MAX_OUTPUT_ENTRY_CHARS;
     const publicEntry: SessionOutputEntry = {
       seq: this.nextSeq++,
+      ...(flags?.breakpointId && { breakpointId: flags.breakpointId }),
       category,
       output: truncated ? output.slice(0, MAX_OUTPUT_ENTRY_CHARS) : output,
       timestamp,

@@ -3347,6 +3347,20 @@ export abstract class SessionManagerCore extends EventEmitter {
       // the get_output tool and the debug:// output resource. The original
       // text is deliberately not retained.
       const { text, redacted } = this.redactForBuffer(body.output);
+      // A queued hit may outlive its breakpoint. Prefer the producer's public id.
+      const logpoints = policy?.logpoints;
+      const producer: unknown = logpoints?.toWire && category === 'console' && body.data?.mcpBreakpointId;
+      const adapterId = (body as { breakpointId?: number }).breakpointId;
+      let breakpointId = typeof producer === 'string' ? producer : undefined;
+      // A program write can share both the location and stdout with a logpoint.
+      const located = category === 'console' && logpoints?.supported && !logpoints.toWire &&
+        logpoints.category === category && !(body.category && policy?.programOutput?.explicitConsoleIsProgram) &&
+        body.source?.path && body.line !== undefined;
+      if (!breakpointId && (adapterId !== undefined || located)) {
+        const matches = [...session.breakpoints.values()].filter(bp => bp.logMessage !== undefined &&
+          (adapterId !== undefined ? bp.adapterId === adapterId : bp.file === body.source?.path && bp.line === body.line));
+        if (matches.length === 1) breakpointId = matches[0].id;
+      }
       // Push to the closure-captured buffer, NOT session.outputBuffer — see
       // the buffer construction above (issue #358).
       const entry: SessionOutputEntry | undefined = outputBuffer.push(
@@ -3355,6 +3369,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         undefined,
         {
           ...(redacted ? { redacted: true } : {}),
+          breakpointId,
           ...(body.category === undefined ? { categoryOmitted: true } : {})
         }
       );

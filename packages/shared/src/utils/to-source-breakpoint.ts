@@ -12,6 +12,7 @@ import type { AdapterPolicy } from '../interfaces/adapter-policy.js';
 import { DebugProtocol } from '@vscode/debugprotocol';
 
 export interface BreakpointFields {
+  id?: string;
   line: number;
   condition?: string;
   logMessage?: string;
