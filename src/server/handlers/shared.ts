@@ -162,6 +162,8 @@ export function runFactsFor(ctx: ToolContext, sessionId: string): RunFacts | und
 }
 
 const ENDED_TARGET_REATTACH_SUFFIX = '. Re-attach to continue debugging.';
+const PENDING_END_CLAUSE =
+  "The session's end is still being recorded, so the state shown is the last one before the target ended.";
 
 /**
  * Tailor a proxy-level ended-target error (`NO_DEBUG_TARGET_MARKER`) for the
@@ -180,16 +182,13 @@ export function formatNoDebugTargetError(
   const attached = runFactsFor(ctx, sessionId)?.attached === true;
   const effectiveState = state ?? ctx.sessionManager.getSession(sessionId)?.state;
   const pendingEnd = effectiveState !== undefined && !isTerminalSessionState(effectiveState);
-  const recordingClause = pendingEnd
-    ? `The session's end is still being recorded (state is '${effectiveState}' until termination settles); call wait_for_stop to read how it ended, or `
-    : '';
   const replacement = attached
     ? pendingEnd
-      ? `. ${recordingClause}re-attach to continue debugging.`
+      ? `. ${PENDING_END_CLAUSE} Re-attach to continue debugging.`
       : ENDED_TARGET_REATTACH_SUFFIX
     : pendingEnd
-      ? `. ${recordingClause}restart_debugging to start a new run.`
-      : '. Call wait_for_stop to read how it ended, or restart_debugging to start a new run.';
+      ? `. ${PENDING_END_CLAUSE} Call restart_debugging to start a new run, or close_debug_session; list_debug_sessions shows the end once it is recorded.`
+      : '. Call restart_debugging to start a new run, or close_debug_session.';
   return errorMessage.replace(ENDED_TARGET_REATTACH_SUFFIX, replacement);
 }
 

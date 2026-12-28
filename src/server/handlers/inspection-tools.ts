@@ -536,8 +536,18 @@ export async function handleGetLocalVariables(ctx: ToolContext, args: { sessionI
     // tool uses for it (issue #1141).
     const extras = endedSessionExtras(ctx, error) ??
       { message: 'Cannot get local variables. The session must be paused at a breakpoint.' };
-    return sessionErrorToResult(error, extras) ??
-      rethrowAsMcpError(error, 'Failed to get local variables');
+    const sessionResult = sessionErrorToResult(error, extras);
+    if (sessionResult) {
+      return sessionResult;
+    }
+    if (error instanceof Error && error.message.includes(NO_DEBUG_TARGET_MARKER)) {
+      const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+      return failureResult(
+        formatNoDebugTargetError(ctx, args.sessionId, error.message, state),
+        state ? { state } : undefined
+      );
+    }
+    return rethrowAsMcpError(error, 'Failed to get local variables');
   }
 }
 

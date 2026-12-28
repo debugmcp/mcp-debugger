@@ -140,9 +140,11 @@ it.each([
       expect(answer.success).toBe(false);
       expect(answer.error).toMatch(/ended or disconnected|no debug target/i);
       expect(answer.error).not.toMatch(/re-attach/i);
-      expect(answer.error).toMatch(/wait_for_stop/i);
+      expect(answer.error).not.toMatch(/wait_for_stop/i);
+      expect(answer.error).toMatch(/last one before the target ended/i);
       expect(answer.error).toMatch(/restart_debugging/i);
-      expect(answer.error).toMatch(/being recorded/i);
+      expect(answer.error).toMatch(/close_debug_session/i);
+      expect(answer.error).toMatch(/list_debug_sessions/i);
       expect(answer.state).toBe(tool === 'pause_execution' ? 'running' : 'paused');
       expect(s.dap.requests.slice(parentBefore)).toEqual([]);
     } finally {
@@ -194,7 +196,8 @@ it('attach session closed behind held terminated advises re-attaching (M-1)', as
     expect(answer.success).toBe(false);
     expect(answer.error).toMatch(/ended or disconnected/i);
     expect(answer.error).toMatch(/re-attach/i);
-    expect(answer.error).toMatch(/being recorded/i);
+    expect(answer.error).toMatch(/last one before the target ended/i);
+    expect(answer.error).not.toMatch(/wait_for_stop/i);
     expect(answer.error).not.toMatch(/restart_debugging/i);
     expect(answer.state).toBe('paused');
   } finally {
@@ -209,9 +212,10 @@ it('attach session closed behind held terminated advises re-attaching (M-1)', as
 it.each([
   { tool: 'list_threads', args: {} },
   { tool: 'get_stack_trace', args: {} },
-  { tool: 'evaluate_expression', args: { expression: '1 + 1' } }
+  { tool: 'evaluate_expression', args: { expression: '1 + 1' } },
+  { tool: 'get_local_variables', args: {} }
 ] as const)(
-  '$tool on an ended child behind held terminated returns a structured failure with state and launch advice (M-2)',
+  '$tool on an ended child behind held terminated returns a structured failure with state and launch advice (M-2/R-2)',
   async ({ tool, args }) => {
     const { manager, child, target } = await openJsRoutedSession();
 
@@ -233,8 +237,11 @@ it.each([
       expect(answer.state).toBe('paused');
       expect(answer.error).toMatch(/ended or disconnected|no debug target/i);
       expect(answer.error).not.toMatch(/re-attach/i);
-      expect(answer.error).toMatch(/wait_for_stop/i);
+      expect(answer.error).not.toMatch(/wait_for_stop/i);
+      expect(answer.error).toMatch(/last one before the target ended/i);
       expect(answer.error).toMatch(/restart_debugging/i);
+      expect(answer.error).toMatch(/close_debug_session/i);
+      expect(answer.error).toMatch(/list_debug_sessions/i);
       expect(s.dap.requests.slice(parentBefore)).toEqual([]);
     } finally {
       releaseBridge();
