@@ -252,6 +252,18 @@ executable statement, even when a function is declared above it. Use `dapLaunchA
 to inspect the program before that statement runs. A function breakpoint still catches that
 function's first call.
 
+**When no program target connects:** a JavaScript debug launch connects its program back to
+js-debug as a child target (this does not apply to `noDebug` launches or `attach_to_process`).
+If the launched program runs to completion (`stopped`) without any target ever connecting (for
+example, because a wrapper stripped js-debug's bootloader environment or a sandbox prevented
+the bootloader from reaching js-debug's pipe), the end answer (`start_debugging` /
+`restart_debugging` or `wait_for_stop`) states once in `message` that no program target ever
+connected to the debug adapter, so the program ran undebugged and no breakpoint, entry stop or
+logpoint could take effect in that run, and withholds `unhitBreakpoints` and the unbound-breakpoint
+exit warning. `list_breakpoints` (`warning`), `get_output` (`note`), `debug://sessions/{id}/output`
+(header line), a later `set_breakpoint` (`warning`), `continue_execution` (`message` beside
+`Session is terminated`), and `list_debug_sessions` (`endNote`) surface the same fact (#1464).
+
 Use `envFile` to load dotenv values relative to the effective `cwd`, then override individual values
 with `env`. A `null` value removes an inherited or file-defined variable:
 

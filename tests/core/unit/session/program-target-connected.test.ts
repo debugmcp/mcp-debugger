@@ -1,0 +1,358 @@
+/**
+ * Unit tests for issue #1464: per-run recording of whether a program target
+ * ever connected to the adapter (`Run`, `runFactsOf`), session-store
+ * projection, run-to-completion summary, and unbound-at-exit warning.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { DebugLanguage, SessionState } from '@debugmcp/shared';
+import { SessionStore, type ManagedSession } from '../../../../src/session/session-store.js';
+import { runFactsOf } from '../../../../src/session/run-facts.js';
+import {
+  buildRunToCompletionSummary,
+  buildUnboundBreakpointExitWarning
+} from '../../../../src/session/breakpoints/launch-warnings.js';
+import { EndingEvidence } from '../../../../src/session/endings/evidence.js';
+import { SessionManager, type SessionManagerConfig } from '../../../../src/session/session-manager.js';
+import { createMockDependencies, setMockProxyRunning } from './session-manager-test-utils.js';
+import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
+
+const NO_TARGET_PATTERN = /No program target ever connected to the debug adapter, so the program ran undebugged and no breakpoint, entry stop or logpoint could take effect in this run\./;
+
+function makeManaged(fields: Record<string, unknown>): ManagedSession {
+  return { run: {}, ...fields } as unknown as ManagedSession;
+}
+
+describe('runFactsOf programTargetConnected projection (issue #1464)', () => {
+  it('projects programTargetConnected=false when expectsProgramTarget is set on a launch and no target connected', () => {
+    const root = makeManaged({ id: 'root', run: { attachMode: false, expectsProgramTarget: true } });
+    const facts = runFactsOf(root, (id) => (id === 'root' ? root : undefined));
+    expect(facts.programTargetConnected).toBe(false);
+  });
+
+  it('projects programTargetConnected=true once recorded on the shared Run (visible from root and child)', () => {
+    const root = makeManaged({
+      id: 'root',
+      run: { attachMode: false, expectsProgramTarget: true, programTargetConnected: true }
+    });
+    const child = makeManaged({ id: 'child', parentSessionId: 'root', run: root.run });
+    const lookup = (id: string) => (id === 'root' ? root : id === 'child' ? child : undefined);
+
+    expect(runFactsOf(root, lookup).programTargetConnected).toBe(true);
+    expect(runFactsOf(child, lookup).programTargetConnected).toBe(true);
+  });
+
+  it('omits programTargetConnected for attach sessions, noDebug launches, and runs without expectsProgramTarget', () => {
+    const attach = makeManaged({ id: 'a', run: { attachMode: true, expectsProgramTarget: true } });
+    const noDebug = makeManaged({ id: 'n', run: { attachMode: false, expectsProgramTarget: true, launchDebuggerOff: true } });
+    const other = makeManaged({ id: 'o', run: { attachMode: false } });
+
+    expect(runFactsOf(attach, () => attach)).not.toHaveProperty('programTargetConnected');
+    expect(runFactsOf(noDebug, () => noDebug)).not.toHaveProperty('programTargetConnected');
+    expect(runFactsOf(other, () => other)).not.toHaveProperty('programTargetConnected');
+  });
+});
+
+describe('buildRunToCompletionSummary & buildUnboundBreakpointExitWarning when no program target connected (issue #1464)', () => {
+  it('explains that no program target connected, withholds unhitBreakpoints, and withholds the unbound exit warning', () => {
+    const session = {
+      exitCode: 0,
+      breakpoints: new Map([
+        ['bp-1', { id: 'bp-1', file: '/work/app.js', line: 2, verified: false }],
+        ['lp-1', { id: 'lp-1', file: '/work/app.js', line: 3, verified: false, logMessage: 'y={y}' }]
+      ]),
+      functionBreakpoints: new Map(),
+      adapterCapabilities: { supportsLogPoints: true },
+      run: { attachMode: false, expectsProgramTarget: true }
+    };
+
+    const summary = buildRunToCompletionSummary(session as never);
+    expect(summary.summary).toMatch(NO_TARGET_PATTERN);
+    expect(summary.summary).toContain('The program ran to completion (exit code 0).');
+    expect(summary.data).not.toHaveProperty('unhitBreakpoints');
+    expect(summary.data.exitCode).toBe(0);
+
+    const warning = buildUnboundBreakpointExitWarning(session as never);
+    expect(warning).toBeUndefined();
+  });
+
+  it('does not add the no-target sentence when the target connected, for attach, or for noDebug', () => {
+    const connected = buildRunToCompletionSummary({
+      exitCode: 0,
+      breakpoints: new Map([['bp-1', { id: 'bp-1', file: '/work/app.js', line: 2, verified: true }]]),
+      functionBreakpoints: new Map(),
+      run: { attachMode: false, expectsProgramTarget: true, programTargetConnected: true }
+    } as never);
+    expect(connected.summary).not.toMatch(/no program target/i);
+    expect(connected.data.unhitBreakpoints).toHaveLength(1);
+
+    const noDebug = buildRunToCompletionSummary({
+      exitCode: 0,
+      breakpoints: new Map(),
+      functionBreakpoints: new Map(),
+      run: { attachMode: false, expectsProgramTarget: true, launchDebuggerOff: true }
+    } as never);
+    expect(noDebug.summary).not.toMatch(/no program target/i);
+
+    const attached = buildRunToCompletionSummary({
+      exitCode: 0,
+      breakpoints: new Map(),
+      functionBreakpoints: new Map(),
+      run: { attachMode: true, expectsProgramTarget: true }
+    } as never);
+    expect(attached.summary).not.toMatch(/no program target/i);
+  });
+
+  it('rewords the unbound-at-exit warning for logpoints when a target DID connect instead of saying "without stopping there"', () => {
+    const logpointOnly = buildUnboundBreakpointExitWarning({
+      breakpoints: new Map([
+        ['lp-1', { id: 'lp-1', file: '/work/app.js', line: 3, verified: false, logMessage: 'y={y}' }]
+      ]),
+      run: { attachMode: false, expectsProgramTarget: true, programTargetConnected: true }
+    } as never);
+    expect(logpointOnly).toBeDefined();
+    expect(logpointOnly).toContain('1 logpoint(s) never bound');
+    expect(logpointOnly).not.toContain('without stopping there');
+
+    const mixed = buildUnboundBreakpointExitWarning({
+      breakpoints: new Map([
+        ['bp-1', { id: 'bp-1', file: '/work/app.js', line: 2, verified: false }],
+        ['lp-1', { id: 'lp-1', file: '/work/app.js', line: 3, verified: false, logMessage: 'y={y}' }]
+      ]),
+      run: { attachMode: false, expectsProgramTarget: true, programTargetConnected: true }
+    } as never);
+    expect(mixed).toBeDefined();
+    expect(mixed).toContain('without stopping or logging there');
+    expect(mixed).not.toContain('without stopping there');
+  });
+});
+
+describe('SessionStore.getAll() programEnd.note when no program target connected (issue #1464)', () => {
+  it('projects programEnd.note on a STOPPED row whose run ended without a target connecting', () => {
+    const store = new SessionStore();
+    const created = store.createSession({ language: DebugLanguage.JAVASCRIPT });
+    const managed = store.get(created.id)!;
+    const ending = new EndingEvidence();
+    ending.observe({ kind: 'exited', code: 0 });
+    managed.ending = ending;
+    managed.exitCode = 0;
+    managed.run.expectsProgramTarget = true;
+    setSessionStateForTest(managed, SessionState.STOPPED);
+
+    const listed = store.getAll().find((s) => s.id === created.id)!;
+    expect(listed.programEnd?.note).toMatch(NO_TARGET_PATTERN);
+
+    // Once connected, no note is projected
+    managed.run.programTargetConnected = true;
+    const connectedListed = store.getAll().find((s) => s.id === created.id)!;
+    expect(connectedListed.programEnd?.note ?? '').not.toMatch(/no program target/i);
+
+    // On ERROR or RUNNING states, no note is projected even when not connected
+    managed.run.programTargetConnected = undefined;
+    setSessionStateForTest(managed, SessionState.ERROR);
+    expect(store.getAll().find((s) => s.id === created.id)!.programEnd?.note ?? '').not.toMatch(/no program target/i);
+    setSessionStateForTest(managed, SessionState.RUNNING);
+    expect(store.getAll().find((s) => s.id === created.id)!.programEnd?.note ?? '').not.toMatch(/no program target/i);
+  });
+});
+
+describe('SessionManager JavaScript launch recording of programTargetConnected (issue #1464)', () => {
+  let sessionManager: SessionManager;
+  let dependencies: ReturnType<typeof createMockDependencies>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    dependencies = createMockDependencies();
+    const config: SessionManagerConfig = {
+      logDirBase: '/tmp/test-sessions',
+      defaultDapLaunchArgs: { stopOnEntry: false, justMyCode: true }
+    };
+    sessionManager = new SessionManager(config, dependencies);
+  });
+
+  afterEach(async () => {
+    await sessionManager.closeAllSessions();
+    vi.useRealTimers();
+  });
+
+  function setupJsHandshake(): void {
+    dependencies.mockProxyManager.setDapRequestHandler(async (command) => {
+      if (command === 'initialize') {
+        dependencies.mockProxyManager.simulateEvent('dap-event', 'initialized', {});
+      }
+      return { success: true };
+    });
+  }
+
+  it('reports no-target-connected when a JS launch exits without program-target-connected or adapter-configured', async () => {
+    const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+    await sessionManager.setBreakpoint(session.id, { file: '/work/app.js', line: 2 });
+    await sessionManager.setBreakpoint(session.id, { file: '/work/app.js', line: 3, logMessage: 'y={y}' });
+    setupJsHandshake();
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      process.nextTick(() => {
+        dependencies.mockProxyManager.emit('exited', 0);
+      });
+    }) as any;
+
+    const startPromise = sessionManager.startDebugging(session.id, '/work/app.js', [], { stopOnEntry: true });
+    await vi.runAllTimersAsync();
+    const result = await startPromise;
+
+    expect(result.success).toBe(true);
+    expect(result.state).toBe(SessionState.STOPPED);
+    expect(result.data?.message).toMatch(NO_TARGET_PATTERN);
+    expect(result.data?.warning ?? '').not.toMatch(/never bound/);
+    expect(result.data).not.toHaveProperty('unhitBreakpoints');
+
+    const managed = sessionManager.getSession(session.id)!;
+    expect(runFactsOf(managed, (id) => sessionManager.getSession(id)).programTargetConnected).toBe(false);
+  });
+
+  it('records programTargetConnected=true when program-target-connected arrives before exit', async () => {
+    const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+    await sessionManager.setBreakpoint(session.id, { file: '/work/app.js', line: 2 });
+    setupJsHandshake();
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      process.nextTick(() => {
+        dependencies.mockProxyManager.emit('program-target-connected' as any);
+        dependencies.mockProxyManager.emit('exited', 0);
+      });
+    }) as any;
+
+    const startPromise = sessionManager.startDebugging(session.id, '/work/app.js', [], { stopOnEntry: false });
+    await vi.runAllTimersAsync();
+    const result = await startPromise;
+
+    expect(result.success).toBe(true);
+    expect(result.state).toBe(SessionState.STOPPED);
+    expect(result.data?.message).not.toMatch(/no program target/i);
+
+    const managed = sessionManager.getSession(session.id)!;
+    expect(runFactsOf(managed, (id) => sessionManager.getSession(id)).programTargetConnected).toBe(true);
+  });
+
+  it('does not flag a noDebug JavaScript launch that ends without a target', async () => {
+    const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+    setupJsHandshake();
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      process.nextTick(() => {
+        dependencies.mockProxyManager.emit('exited', 0);
+      });
+    }) as any;
+
+    const startPromise = sessionManager.startDebugging(session.id, '/work/app.js', [], { noDebug: true });
+    await vi.runAllTimersAsync();
+    const result = await startPromise;
+
+    expect(result.success).toBe(true);
+    expect(result.state).toBe(SessionState.STOPPED);
+    expect(result.data?.message).not.toMatch(/no program target/i);
+  });
+
+  it('reports no-target-connected on wait_for_stop when a JS launch ends after the readiness ceiling', async () => {
+    const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+    await sessionManager.setBreakpoint(session.id, { file: '/work/app.js', line: 2 });
+    setupJsHandshake();
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      // Never emits adapter-configured or program-target-connected during launch ceiling
+    }) as any;
+
+    const startPromise = sessionManager.startDebugging(session.id, '/work/app.js', [], { stopOnEntry: false });
+    await vi.advanceTimersByTimeAsync(31_000);
+    const started = await startPromise;
+    expect(started.success).toBe(true);
+    expect(started.state).toBe(SessionState.INITIALIZING);
+    // Program has not ended yet: must not claim it ended undebugged
+    expect(started.data?.message ?? '').not.toMatch(/no program target/i);
+
+    const waitPromise = sessionManager.waitForStop(session.id, 10_000);
+    dependencies.mockProxyManager.emit('exited', 0);
+    await vi.runAllTimersAsync();
+    const waited = await waitPromise;
+
+    expect(waited.success).toBe(true);
+    expect(waited.state).toBe(SessionState.STOPPED);
+    expect(waited.data?.message).toMatch(NO_TARGET_PATTERN);
+    expect(waited.data).not.toHaveProperty('unhitBreakpoints');
+  });
+
+  it('resets programTargetConnected across launches so a later connected run clears the prior run fact', async () => {
+    const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+    setupJsHandshake();
+
+    // Run 1: never connects
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      process.nextTick(() => {
+        dependencies.mockProxyManager.emit('exited', 0);
+      });
+    }) as any;
+    const run1Promise = sessionManager.startDebugging(session.id, '/work/app.js', [], { stopOnEntry: false });
+    await vi.runAllTimersAsync();
+    const run1 = await run1Promise;
+    expect(run1.data?.message).toMatch(NO_TARGET_PATTERN);
+
+    // Run 2: connects via adapter-configured (the #704 signal) and exits normally
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      process.nextTick(() => {
+        dependencies.mockProxyManager.emit('adapter-configured');
+        dependencies.mockProxyManager.emit('exited', 0);
+      });
+    }) as any;
+    const run2Promise = sessionManager.restartDebugging(session.id);
+    await vi.runAllTimersAsync();
+    const run2 = await run2Promise;
+    expect(run2.success).toBe(true);
+    expect(run2.state).toBe(SessionState.STOPPED);
+    expect(run2.data?.message).not.toMatch(/no program target/i);
+    const managed = sessionManager.getSession(session.id)!;
+    expect(runFactsOf(managed, (id) => sessionManager.getSession(id)).programTargetConnected).toBe(true);
+
+    // Run 3: a later relaunch that does NOT connect must clear the prior true and report undebugged
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      process.nextTick(() => {
+        dependencies.mockProxyManager.emit('exited', 0);
+      });
+    }) as any;
+    const run3Promise = sessionManager.restartDebugging(session.id);
+    await vi.runAllTimersAsync();
+    const run3 = await run3Promise;
+    expect(run3.success).toBe(true);
+    expect(run3.state).toBe(SessionState.STOPPED);
+    expect(run3.data?.message).toMatch(NO_TARGET_PATTERN);
+    expect(runFactsOf(managed, (id) => sessionManager.getSession(id)).programTargetConnected).toBe(false);
+  });
+
+  it('does not track programTargetConnected for non-pending-target adapters like mock', async () => {
+    const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+    dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+      setMockProxyRunning(dependencies.mockProxyManager, true);
+      dependencies.mockProxyManager.startCalls.push(startConfig);
+      process.nextTick(() => {
+        dependencies.mockProxyManager.emit('exited', 0);
+      });
+    }) as any;
+
+    const startPromise = sessionManager.startDebugging(session.id, '/work/app.mock', [], { stopOnEntry: false });
+    await vi.runAllTimersAsync();
+    const result = await startPromise;
+
+    expect(result.state).toBe(SessionState.STOPPED);
+    expect(result.data?.message).not.toMatch(/no program target/i);
+    const managed = sessionManager.getSession(session.id)!;
+    expect(runFactsOf(managed, (id) => sessionManager.getSession(id))).not.toHaveProperty('programTargetConnected');
+  });
+});

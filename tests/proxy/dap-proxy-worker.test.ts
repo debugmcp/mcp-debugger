@@ -1298,6 +1298,60 @@ describe('DapProxyWorker', () => {
       expect(mockMessageSender.send.mock.calls.filter(
         ([message]) => message.type === 'status' && message.status === 'adapter_configured_and_launched'
       )).toHaveLength(2);
+      // program_target_connected is latched once per launch (issue #1464)
+      expect(mockMessageSender.send.mock.calls.filter(
+        ([message]) => message.type === 'status' && message.status === 'program_target_connected'
+      )).toHaveLength(1);
+    });
+
+    it('sends program_target_connected once on target-connected before child-adopted (issue #1464)', async () => {
+      const payload: ProxyInitPayload = {
+        cmd: 'init',
+        sessionId: 'js-target-connected-session',
+        executablePath: 'node',
+        adapterHost: 'localhost',
+        adapterPort: 9229,
+        logDir: '/logs',
+        scriptPath: '/path/to/app.js',
+        adapterCommand: {
+          command: 'node',
+          args: ['/vendor/js-debug/vsDebugServer.cjs', '9229']
+        }
+      };
+      const processStub = {
+        spawn: vi.fn().mockResolvedValue({ process: new EventEmitter() as unknown as ChildProcess, pid: 322 }),
+        shutdown: vi.fn().mockResolvedValue(undefined)
+      };
+      const connectionStub = {
+        connectWithRetry: vi.fn().mockResolvedValue(mockDapClient),
+        setAdapterPolicy: vi.fn(),
+        setupEventHandlers: vi.fn(),
+        initializeSession: vi.fn(),
+        sendLaunchRequest: vi.fn(),
+        setBreakpoints: vi.fn(),
+        sendConfigurationDone: vi.fn(),
+        disconnect: vi.fn()
+      };
+      (worker as any).logger = mockLogger;
+      (worker as any).processManager = processStub;
+      (worker as any).connectionManager = connectionStub;
+      (worker as any).adapterPolicy = JsDebugAdapterPolicy;
+      (worker as any).adapterState = JsDebugAdapterPolicy.createInitialState();
+      (worker as any).currentInitPayload = payload;
+      (worker as any).currentSessionId = payload.sessionId;
+      (worker as any).state = ProxyState.INITIALIZING;
+
+      await (worker as any).startAdapterAndConnect(payload);
+      expect(mockMessageSender.send.mock.calls.filter(
+        ([message]) => message.type === 'status' && message.status === 'program_target_connected'
+      )).toHaveLength(0);
+
+      mockDapClient.emit('target-connected', 'pending-1');
+      mockDapClient.emit('child-adopted', 'pending-1');
+
+      expect(mockMessageSender.send.mock.calls.filter(
+        ([message]) => message.type === 'status' && message.status === 'program_target_connected'
+      )).toHaveLength(1);
     });
 
     it('startAdapterAndConnect defaults adapter cwd to MCP_WORKSPACE_ROOT only when it exists (issue #332)', async () => {

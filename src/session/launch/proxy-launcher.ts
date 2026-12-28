@@ -172,6 +172,8 @@ export class ProxyLauncher {
     session.run.treeVerifiedBreakpointIds = undefined;
     session.run.childDebuggingOptedOut = undefined;
     session.run.breakpointStopOccurred = undefined;
+    session.run.expectsProgramTarget = undefined;
+    session.run.programTargetConnected = undefined;
     session.run.inFlightChildReleases = undefined;
     session.run.deliveredStepFilterHints = undefined;
     // A logpoint check belongs to one run (issue #1334): no previous run's
@@ -234,6 +236,12 @@ export class ProxyLauncher {
       // no attach transform turns attach-shaped arguments into a launch.
       const isBorrowed = launchConfigIsAttach(plan.launchConfig);
       session.run.programOwnership = isBorrowed ? 'borrowed' : 'owned';
+      session.run.expectsProgramTarget =
+        !isBorrowed &&
+        request.debuggerOff !== true &&
+        this.ctx.selectPolicy(session.language).childSessionStrategy === 'launchWithPendingTarget'
+          ? true
+          : undefined;
       session.run.childDebuggingOptedOut = detectChildDebuggingOptOut(
         session.language,
         isBorrowed,

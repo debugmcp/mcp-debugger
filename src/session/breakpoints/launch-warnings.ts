@@ -11,6 +11,7 @@ import { endingFor } from '../endings/composer.js';
 import {
   getPolicyForLanguage,
   isWithheldBreakpointMessage,
+  SessionState,
   type AdapterPolicy,
   type DebugLanguage,
   type ExceptionBreakMode,
@@ -20,7 +21,12 @@ import {
 import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
 import type { BufferedOutputEntry, OutputRingBuffer } from '../output-buffer.js';
 import { hasPausingBreakpoint, type LaunchArming } from '../launch/launch-arming.js';
-import type { RunFacts } from '../run-facts.js';
+import {
+  endedWithoutProgramTarget,
+  NO_PROGRAM_TARGET_CONNECTED_MESSAGE,
+  runFactsOf,
+  type RunFacts
+} from '../run-facts.js';
 import type { ManagedSession } from '../session-store.js';
 
 const DEFAULT_ATTACH_CHILD_DEBUGGING_NOTE = "on an attach, processes the target starts afterwards are not debugged unless requested, so a breakpoint in code only such a process runs is never hit; adapterConfig: { autoAttachChildProcesses: true } on the attach requests it for a target reached through a local endpoint, but it changes the target: each process it starts from then on is made to load a file from this server (through NODE_OPTIONS) and to wait at startup for the debugger, so it can fail to start if the target cannot load this server's file, starts late when the target forks fast, and can be left waiting if it is forked during a detach (#1286)";
@@ -354,8 +360,16 @@ export function buildDryRunWithheldBreakpointWarning(
  */
 export function buildUnboundBreakpointExitWarning(
   session: Pick<ManagedSession, 'breakpoints'> &
-    Partial<Pick<ManagedSession, 'run' | 'releasedChildReports' | 'unconfirmedChildReleases'>>
+    Partial<Pick<ManagedSession, 'run' | 'releasedChildReports' | 'unconfirmedChildReleases'>>,
+  runFacts?: RunFacts
 ): string | undefined {
+  const run = runFacts ?? runFactsOf({ id: '', run: session.run ?? {} }, () => undefined);
+  // A launch whose program never connected to the adapter has one known cause
+  // reported by the run-to-completion summary (issue #1464); withhold the
+  // path/line symptom warning so it cannot contradict or duplicate it.
+  if (endedWithoutProgramTarget(SessionState.STOPPED, run)) {
+    return undefined;
+  }
   const unbound = Array.from(session.breakpoints.values()).filter(
     bp => !isVerifiedInTree(session, bp) && !isWithheldBreakpoint(bp)
   );
@@ -368,7 +382,21 @@ export function buildUnboundBreakpointExitWarning(
     const message = normalizeBreakpointMessage(bp.message, bp.verified);
     return `${fileLabel(bp.file)}:${bp.line}${message ? ` (${message})` : ''}`;
   });
-  const optedOut = session.run?.childDebuggingOptedOut;
+  const logpointCount = unbound.filter(bp => bp.logMessage !== undefined).length;
+  const pausingCount = unbound.length - logpointCount;
+  const noun =
+    pausingCount === 0
+      ? `${logpointCount} logpoint(s)`
+      : logpointCount === 0
+        ? `${pausingCount} breakpoint(s)`
+        : `${unbound.length} breakpoint(s)/logpoint(s)`;
+  const effectClause =
+    pausingCount === 0
+      ? 'without firing them'
+      : logpointCount === 0
+        ? 'without stopping there'
+        : 'without stopping or logging there';
+  const optedOut = run.childDebuggingOptedOut;
   const released = session.releasedChildReports ?? 0;
   const unconfirmed = session.unconfirmedChildReleases ?? 0;
   if (optedOut !== undefined || released > 0 || unconfirmed > 0) {
@@ -380,14 +408,14 @@ export function buildUnboundBreakpointExitWarning(
         ? `${released} child process${released === 1 ? ' ran' : 'es ran'} undebugged, so breakpoints in code only ${released === 1 ? 'it loads' : 'they load'} could not bind`
         : `${unconfirmed} child process${unconfirmed === 1 ? ' could' : 'es could'} not be adopted, so breakpoints in code only ${unconfirmed === 1 ? 'it loads' : 'they load'} could not bind`;
     return (
-      `${unbound.length} breakpoint(s) never bound in the debugged process during this run: ${parts.join('; ')}. ` +
-      `The program ran to completion without stopping there — ${childClause}; ` +
+      `${noun} never bound in the debugged process during this run: ${parts.join('; ')}. ` +
+      `The program ran to completion ${effectClause} — ${childClause}; ` +
       `otherwise check the file path and line, or list_breakpoints for the full per-breakpoint state`
     );
   }
   return (
-    `${unbound.length} breakpoint(s) never bound during this run: ${parts.join('; ')}. ` +
-    `The program ran to completion without stopping there — check the file path and line, ` +
+    `${noun} never bound during this run: ${parts.join('; ')}. ` +
+    `The program ran to completion ${effectClause} — check the file path and line, ` +
     `or list_breakpoints for the full per-breakpoint state`
   );
 }
@@ -521,11 +549,13 @@ export interface RunToCompletionSummary {
  */
 export function buildRunToCompletionSummary(
   session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities' | 'programEndExplanation' | 'ending'> &
-    Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>
+    Partial<Pick<ManagedSession, 'run' | 'outputBuffer' | 'language'>>,
+  runFacts?: RunFacts
 ): RunToCompletionSummary {
-  const { message, ...fields } = endingFor(session.ending, { tool: 'summary', borrowed: session.run?.attachMode }, session.exitCode);
+  const run = runFacts ?? runFactsOf({ id: '', run: session.run ?? {} }, () => undefined);
+  const { message, ...fields } = endingFor(session.ending, { tool: 'summary', borrowed: run.attached }, session.exitCode);
   const tail = session.ending?.first?.kind === 'adapter-exit' ? programOutputTail(session) : exitOutputTail(session);
-  const base = summarizeProgramEnd(session, tail, message.replace(/\.$/, ''));
+  const base = summarizeProgramEnd(session, tail, message.replace(/\.$/, ''), run);
   Object.assign(base.data, fields);
   if (session.ending?.first && !fields.processEnded && session.ending.first.kind !== 'terminated') {
     return { summary: message, data: base.data };
@@ -547,7 +577,8 @@ function summarizeProgramEnd(
   session: Pick<ManagedSession, 'breakpoints' | 'functionBreakpoints' | 'exitCode' | 'lastStop' | 'descendantStops' | 'adapterCapabilities'> &
     Partial<Pick<ManagedSession, 'run'>>,
   outputTail: string[] | undefined,
-  ended: string
+  ended: string,
+  run: RunFacts
 ): RunToCompletionSummary {
   const exitCode = session.exitCode;
   const data: RunToCompletionSummary['data'] = {
@@ -576,6 +607,16 @@ function summarizeProgramEnd(
         `${ended}. Its child sessions stopped ${treeStops} time${treeStops === 1 ? '' : 's'} during this run.`,
         outputTail
       ),
+      data
+    };
+  }
+
+  // A JavaScript launch whose program never connected to js-debug (issue #1464):
+  // the program ran undebugged, so withhold `unhitBreakpoints` and state the
+  // observed fact and consequence once.
+  if (endedWithoutProgramTarget(SessionState.STOPPED, run)) {
+    return {
+      summary: withOutputTailClause(`${ended}. ${NO_PROGRAM_TARGET_CONNECTED_MESSAGE}`, outputTail),
       data
     };
   }

@@ -19,9 +19,26 @@
  * belong to the root's row and not to the record: the root's id and the run
  * directory the tree's one worker logs into.
  */
-import type { DebugLanguage } from '@debugmcp/shared';
+import { SessionState, type DebugLanguage } from '@debugmcp/shared';
 import { proxyLogPathFor } from '../proxy/session-log-layout.js';
 import type { ManagedSession, Run } from './session-store.js';
+
+/**
+ * Canonical explanation for a JavaScript launch whose program ran to
+ * completion without ever connecting a debug target to js-debug (issue #1464).
+ * States only what was observed and its consequence — never speculates on why.
+ */
+export const NO_PROGRAM_TARGET_CONNECTED_MESSAGE =
+  'No program target ever connected to the debug adapter, so the program ran undebugged and no breakpoint, entry stop or logpoint could take effect in this run.';
+
+/**
+ * Warning attached to `set_breakpoint` called after a run ended without a
+ * program target connecting (issue #1464): keeps between-launches queuing
+ * (`success: true`, `verified: false`) while explaining that the run ended
+ * undebugged and this breakpoint waits for the next launch.
+ */
+export const NO_PROGRAM_TARGET_ENDED_SET_BREAKPOINT_WARNING =
+  `The session's last run has ended. ${NO_PROGRAM_TARGET_CONNECTED_MESSAGE} Breakpoint stored for the next launch.`;
 
 /** What the view reads off a session's row. */
 export type RunFactsSource = Pick<ManagedSession, 'id' | 'parentSessionId' | 'logDir' | 'run'>;
@@ -34,6 +51,14 @@ export interface RunFacts {
   /** The run's recorded reason child debugging was off, not inferred from language. */
   childDebuggingOptedOut?: Run['childDebuggingOptedOut'];
   breakpointStopOccurred?: boolean;
+  /**
+   * Whether a separate program target connected to the debug adapter during
+   * this run (issue #1464). Present only for launches whose adapter adopts a
+   * separate program target (`childSessionStrategy: 'launchWithPendingTarget'`,
+   * i.e. js-debug) and omitted for attaches, `noDebug` launches, and all other
+   * adapters: `true` once connected, `false` while none has connected.
+   */
+  programTargetConnected?: boolean;
   /** Where an attach's target lives; undefined for a launch. */
   targetLocality: Run['attachLocality'];
   /**
@@ -125,16 +150,38 @@ export function runFactsOf(session: RunFactsSource, get: (sessionId: string) => 
   // The record is the tree's: the session's own reference is the root's
   // (adoption shares it), so the facts need no walk. Only the root's id
   // and its run directory still come from the root's row.
-  const run = session.run;
+  const run = session.run ?? {};
   const attached = run.attachMode === true;
+  const programTargetConnected =
+    !attached && run.launchDebuggerOff !== true
+      ? run.programTargetConnected === true
+        ? true
+        : run.expectsProgramTarget === true
+          ? false
+          : undefined
+      : undefined;
   return {
     rootSessionId: root.id,
     attached,
     ...(run.childDebuggingOptedOut ? { childDebuggingOptedOut: run.childDebuggingOptedOut } : {}),
     ...(run.breakpointStopOccurred ? { breakpointStopOccurred: true } : {}),
+    ...(programTargetConnected !== undefined ? { programTargetConnected } : {}),
     targetLocality: run.attachLocality,
     launch: attached ? undefined : run.transformedLaunch,
     request: attached ? undefined : run.lastLaunch,
     proxyLogPath: reachedRoot && root.logDir ? proxyLogPathFor(root.logDir, root.id) : undefined
   };
+}
+
+/**
+ * True when a session ended (`STOPPED`) after a launch that expected a
+ * separate program target to connect and none ever did (issue #1464).
+ * Excludes `ERROR`, `CREATED`, live states, attaches, `noDebug` launches,
+ * and adapters that do not adopt a separate program target.
+ */
+export function endedWithoutProgramTarget(
+  state: SessionState | undefined,
+  run: Pick<RunFacts, 'programTargetConnected'> | undefined
+): boolean {
+  return state === SessionState.STOPPED && run?.programTargetConnected === false;
 }

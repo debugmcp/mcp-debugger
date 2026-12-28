@@ -2691,6 +2691,20 @@ describe('MinimalDapClient', () => {
       expect(adopted).toHaveBeenCalledWith('p1');
       c.shutdown();
     });
+
+    it('emits target-connected once on childAttached and does not duplicate on childCreated (issue #1464)', () => {
+      const manager = createChildSessionManagerStub();
+      const c = new MinimalDapClient('localhost', 1234, JsDebugAdapterPolicy, {
+        childSessionManagerFactory: () => manager
+      });
+      const connected = vi.fn();
+      c.on('target-connected', connected);
+      manager.emit('childAttached', 'p1', { shutdown: vi.fn() });
+      manager.emit('childCreated', 'p1', { shutdown: vi.fn() });
+      expect(connected).toHaveBeenCalledTimes(1);
+      expect(connected).toHaveBeenCalledWith('p1');
+      c.shutdown();
+    });
   });
 
   describe('setFunctionBreakpoints interception (issue #295)', () => {

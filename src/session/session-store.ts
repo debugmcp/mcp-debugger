@@ -6,6 +6,7 @@
  * testability and follows the Single Responsibility Principle.
  */
 import { listedEnding } from './endings/composer.js';
+import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE, runFactsOf } from './run-facts.js';
 import { v4 as uuidv4 } from 'uuid';
 import {
   DebugLanguage,
@@ -268,6 +269,20 @@ export interface Run {
    * detach and close answers. Nothing is given back. Reset by each start.
    */
   attachFootprint?: AttachFootprint;
+  /**
+   * True when this launch's adapter adopts a separate program target
+   * (`childSessionStrategy: 'launchWithPendingTarget'`, i.e. js-debug) and
+   * this run expects one to connect (not an attach and not `noDebug`, issue
+   * #1464). Set once in `ProxyLauncher.start` and reset per launch/attach.
+   */
+  expectsProgramTarget?: boolean;
+  /**
+   * True once a program target connected to the debug adapter during this run
+   * (issue #1464). Written by one runtime writer in `SessionManagerCore`
+   * (`recordProgramTargetConnected`) and read by every answer through
+   * `runFactsOf`. Reset per launch/attach.
+   */
+  programTargetConnected?: boolean;
   /**
    * Engine step-in filter hints (`AdapterPolicy.describeStepInFilter`) already
    * delivered in a returned stop answer during this run (issue #1328), keyed by
@@ -568,7 +583,16 @@ export class SessionStore {
    * Gets all sessions as DebugSessionInfo (public interface)
    */
   getAll(): ListedSession[] {
-    return Array.from(this.sessions.values()).map(s => ({
+    const lookup = (id: string) => this.sessions.get(id);
+    return Array.from(this.sessions.values()).map(s => {
+      const noTargetEnded = endedWithoutProgramTarget(s.state, runFactsOf(s, lookup));
+      const explanation = noTargetEnded
+        ? {
+            ...(s.programEndExplanation ?? {}),
+            note: [s.programEndExplanation?.note, NO_PROGRAM_TARGET_CONNECTED_MESSAGE].filter(Boolean).join(' ')
+          }
+        : s.programEndExplanation;
+      return {
       id: s.id,
       name: s.name,
       language: s.language,
@@ -588,8 +612,8 @@ export class SessionStore {
       exitCode: s.exitCode,
       // What the adapter read into the program's end (issue #877), once it has ended.
       ...(isTerminalSessionState(s.state) && s.ending && (s.ending.first || s.ending.acts.length)
-        ? { programEnd: listedEnding(s.ending, s.lastProxyError, s.programEndExplanation) }
-        : s.programEndExplanation && isTerminalSessionState(s.state) ? { programEnd: s.programEndExplanation } : {}),
+        ? { programEnd: listedEnding(s.ending, s.lastProxyError, explanation) }
+        : explanation && isTerminalSessionState(s.state) ? { programEnd: explanation } : {}),
       ...(s.state === SessionState.ERROR && s.failureDiagnostics
         ? { diagnostics: s.failureDiagnostics }
         : {}),
@@ -603,7 +627,8 @@ export class SessionStore {
         : {}),
       // The session tree (issue #1081): child rows name the session that spawned them.
       ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {})
-    }));
+    };
+    });
   }
 
   /**

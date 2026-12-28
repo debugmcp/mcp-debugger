@@ -222,6 +222,8 @@ export class AttachController {
     session.lastProxyExit = undefined;
     // An attach debugs regardless of any earlier noDebug launch (issue #749).
     session.run.launchDebuggerOff = undefined;
+    session.run.expectsProgramTarget = undefined;
+    session.run.programTargetConnected = undefined;
 
     try {
       // For attach mode, we use a placeholder scriptPath

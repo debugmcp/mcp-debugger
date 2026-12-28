@@ -2946,10 +2946,20 @@ export abstract class SessionManagerCore extends EventEmitter {
     proxyManager.on('exited', handleExited);
     handlers.set('exited', handleExited);
 
+    // Single runtime writer for `session.run.programTargetConnected` (issue #1464).
+    const recordProgramTargetConnected = () => {
+      if (session.run.expectsProgramTarget) {
+        session.run.programTargetConnected = true;
+      }
+    };
+    proxyManager.on('program-target-connected', recordProgramTargetConnected);
+    handlers.set('program-target-connected', recordProgramTargetConnected);
+
     // Named function for adapter configured event
     const handleAdapterConfigured = () => {
       this.logger.debug(`[SessionManager] 'adapter-configured' event handler called for session ${sessionId}`);
       this.logger.info(`[ProxyManager ${sessionId}] Adapter configured`);
+      recordProgramTargetConnected();
       // Readiness is not a resume signal. Some adapters (notably rdbg) emit a
       // real stopped event synchronously with configurationDone, before this
       // status. Preserve that observed pause; only project RUNNING when no

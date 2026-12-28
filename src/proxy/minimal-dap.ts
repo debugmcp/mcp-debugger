@@ -115,6 +115,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
   get programEnding() { return this.activeChild?.ending ?? this.ending; }
   disconnectEnding?: EndingLatch;
   private activeChild: MinimalDapClient | null = null;
+  private targetConnectedEmitted = false;
 
   // The adapter does not echo our start intent in reverse requests (#124).
   // Keep it typed and separate from both sets of adapter arguments (#730).
@@ -161,8 +162,19 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         getBreakpointGate: () => this.wireFunnel.currentGateSnapshot()
       });
       
+      const emitTargetConnected = (pendingId: string) => {
+        if (this.targetConnectedEmitted) return;
+        this.targetConnectedEmitted = true;
+        this.emit('target-connected', pendingId);
+      };
+
       // Wire up events from ChildSessionManager
+      this.childSessionManager.on('childAttached', (pendingId: string) => {
+        emitTargetConnected(pendingId);
+      });
+
       this.childSessionManager.on('childCreated', (pendingId, child) => {
+        emitTargetConnected(pendingId);
         logger.info(`[MinimalDapClient] childCreated event: Setting activeChild for ${pendingId}`);
         this.childSessions.set(pendingId, child as MinimalDapClient);
         this.activeChild = child as MinimalDapClient;

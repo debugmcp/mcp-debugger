@@ -873,12 +873,23 @@ export class DapProxyWorker {
         // Queueing policies never reach handleInitializedEvent, which is where
         // every other adapter reports adapter_configured_and_launched — so a
         // js-debug launch had no readiness signal but a stop, a terminal
-        // event, or the 30 s ceiling (issue #704). The child's adoption is the
-        // moment the debuggee is released and answering: report it then.
+        // event, or the 30 s ceiling (issue #704). Record target connection as
+        // soon as the child attaches (issue #1464), and report launch readiness
+        // once adoption completes.
+        let targetConnectedReported = false;
+        const reportProgramTargetConnected = () => {
+          if (targetConnectedReported || this.state !== ProxyState.CONNECTED) {
+            return;
+          }
+          targetConnectedReported = true;
+          this.sendStatusSafely('program_target_connected');
+        };
+        this.dapClient.on('target-connected', reportProgramTargetConnected);
         this.dapClient.on('child-adopted', () => {
           if (this.state !== ProxyState.CONNECTED) {
             return;
           }
+          reportProgramTargetConnected();
           // The emitter sits inside the adoption's try: a throw here would
           // roll back a healthy adoption, so contain it.
           try {
