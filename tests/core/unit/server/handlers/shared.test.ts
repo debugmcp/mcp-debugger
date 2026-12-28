@@ -2,11 +2,12 @@
  * Helpers shared by more than one tool handler.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { JsDebugAdapterPolicy, Variable } from '@debugmcp/shared';
+import { buildNoDebugTargetError, JsDebugAdapterPolicy, SessionState, Variable } from '@debugmcp/shared';
 import {
   appendNote,
   attachRequestFromArgs,
   describeStaleBuild,
+  formatNoDebugTargetError,
   hoistProgramEnd,
   readLineContext,
   redactionSummary,
@@ -348,5 +349,39 @@ describe('hoistProgramEnd (issue #1254)', () => {
     hoistProgramEnd(response, undefined);
     hoistProgramEnd(response, {});
     expect(response).toEqual({ success: true, state: 'running' });
+  });
+});
+
+describe('formatNoDebugTargetError (#1474)', () => {
+  it('tailors ended-target wording for launch vs attach and pending vs terminal state without recommending wait_for_stop', () => {
+    const raw = buildNoDebugTargetError('continue', 'ended');
+    const makeCtx = (attached: boolean, state: SessionState) => {
+      const ctx = createMockToolContext();
+      vi.mocked(ctx.sessionManager.getSession).mockReturnValue({
+        id: 'sess-1',
+        state,
+        run: attached ? { attachMode: true } : {}
+      } as never);
+      return ctx;
+    };
+
+    expect(formatNoDebugTargetError(makeCtx(false, SessionState.PAUSED), 'sess-1', raw, SessionState.PAUSED)).toBe(
+      "Cannot deliver 'continue': the adopted debug target has ended or disconnected (no debug target available). " +
+      "The session's end is still being recorded, so the state shown is the last one before the target ended. " +
+      "Call restart_debugging to start a new run, or close_debug_session; list_debug_sessions shows the end once it is recorded."
+    );
+    expect(formatNoDebugTargetError(makeCtx(false, SessionState.STOPPED), 'sess-1', raw, SessionState.STOPPED)).toBe(
+      "Cannot deliver 'continue': the adopted debug target has ended or disconnected (no debug target available). " +
+      'Call restart_debugging to start a new run, or close_debug_session.'
+    );
+    expect(formatNoDebugTargetError(makeCtx(true, SessionState.PAUSED), 'sess-1', raw, SessionState.PAUSED)).toBe(
+      "Cannot deliver 'continue': the adopted debug target has ended or disconnected (no debug target available). " +
+      "The session's end is still being recorded, so the state shown is the last one before the target ended. " +
+      'Re-attach to continue debugging.'
+    );
+    expect(formatNoDebugTargetError(makeCtx(true, SessionState.STOPPED), 'sess-1', raw, SessionState.STOPPED)).toBe(
+      "Cannot deliver 'continue': the adopted debug target has ended or disconnected (no debug target available). " +
+      'Re-attach to continue debugging.'
+    );
   });
 });

@@ -209,9 +209,11 @@ describe('Server surfaces when a launch ends without a program target connecting
       const res = await continueExecutionTool(ctx, { sessionId: 'sess-1' }, 'continue_execution');
       const payload = JSON.parse(res.content[0].text);
 
+      // The state comes from the dead-target work (#1474); no sentence is added.
       expect(payload).toEqual({
         success: false,
-        error: 'Session is terminated: sess-1'
+        error: 'Session is terminated: sess-1',
+        state: 'stopped'
       });
     });
   });

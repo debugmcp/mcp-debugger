@@ -72,6 +72,16 @@ const CHILD_REQUIRED_ADOPTION_GRACE_MS = 2000;
 // (provisional) response is returned instead.
 const CHILD_MIRROR_TIMEOUT_MS = 3000;
 
+/** Errors indicating that a DAP socket is gone, closing, or rejected a write because the transport ended (#1474, #1493). */
+const CONNECTION_CLOSED_ERROR_PATTERN =
+  /\b(ECONNRESET|EPIPE|ENOTCONN|ECONNABORTED|ERR_STREAM_DESTROYED|ERR_STREAM_WRITE_AFTER_END|ERR_SOCKET_CLOSED|connection reset|write after end)\b|DAP client disconnected|Socket not connected|Client is disconnecting or disconnected/i;
+
+function isConnectionClosedError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  const message = error instanceof Error ? error.message : String(error);
+  return CONNECTION_CLOSED_ERROR_PATTERN.test(`${code ?? ''} ${message}`);
+}
+
 export class MinimalDapClient extends EventEmitter implements IDapClient {
   private socket: Socket | null = null;
   readonly ending = new EndingLatch();
@@ -623,6 +633,16 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     this.emit('transportLost');
   }
 
+  public assertTransportOpen(): void {
+    if (!this.socket || this.socket.destroyed) {
+      this.reportTransportLoss();
+      throw new Error('Socket not connected or destroyed');
+    }
+    if (this.isDisconnectingOrDisconnected) {
+      throw new Error('Client is disconnecting or disconnected');
+    }
+  }
+
   public async sendRequest<T extends DebugProtocol.Response>(
     command: string,
     args?: unknown,
@@ -631,14 +651,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     expiry?: RequestExpiry,
     onUnchecked?: (note: string) => void
   ): Promise<T> {
-    if (!this.socket || this.socket.destroyed) {
-      this.reportTransportLoss();
-      throw new Error('Socket not connected or destroyed');
-    }
-    
-    if (this.isDisconnectingOrDisconnected) {
-      throw new Error('Client is disconnecting or disconnected');
-    }
+    this.assertTransportOpen();
 
     return this.wireFunnel.send<T>(command, args, (filteredCommand, filteredArgs) =>
       this.sendUnfilteredRequest<T>(filteredCommand, filteredArgs, timeoutMs, onWrite, expiry)
@@ -672,13 +685,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       (args as { terminateDebuggee?: unknown } | undefined)?.terminateDebuggee === false
     ) {
       await this.childSessionManager.beforeRelease();
-      if (!this.socket || this.socket.destroyed) {
-        this.reportTransportLoss();
-        throw new Error('Socket not connected or destroyed');
-      }
-      if (this.isDisconnectingOrDisconnected) {
-        throw new Error('Client is disconnecting or disconnected');
-      }
+      this.assertTransportOpen();
     }
 
     // Remember the parent's start request so child session creation can see
@@ -715,6 +722,11 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     // any DAP socket — the ChildSessionManager's CDP bridge owns the feature
     // and synthesizes the authoritative response.
     if (command === 'setFunctionBreakpoints' && this.policy?.functionBreakpointsVia === 'cdp' && this.childSessionManager) {
+      if (this.transportLost || this.childSessionManager.getChildTargetState?.() === 'ended') {
+        const message = buildNoDebugTargetError(command, 'ended');
+        logger.warn(`[MinimalDapClient] ${message}`);
+        throw new Error(message);
+      }
       const fnArgs = (args as DebugProtocol.SetFunctionBreakpointsArguments | undefined) ?? { breakpoints: [] };
       const body = await this.childSessionManager.syncFunctionBreakpoints(fnArgs.breakpoints ?? []);
       const synthetic: DebugProtocol.Response = {
@@ -733,6 +745,13 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
     const shouldRouteToChild = manager?.shouldRouteToChild(command) ?? false;
 
     if (shouldRouteToChild) {
+      const isEndingCommand = command === 'disconnect' || command === 'terminate';
+      const targetState = manager?.getChildTargetState?.();
+      if (!isEndingCommand && (this.transportLost || targetState === 'ended')) {
+        const message = buildNoDebugTargetError(command, 'ended');
+        logger.warn(`[MinimalDapClient] ${message}`);
+        throw new Error(message);
+      }
       const hasActiveChild = manager?.hasActiveChildren?.() ?? false;
       const adoptionInProgress =
         typeof manager?.isAdoptionInProgress === 'function'
@@ -792,6 +811,11 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
 
           for (let i = 0; i < maxIterations && !this.activeChild; i++) {
             await this.sleep(pollIntervalMs);
+            if (this.transportLost || manager?.getChildTargetState?.() === 'ended') {
+              const message = buildNoDebugTargetError(command, 'ended');
+              logger.warn(`[MinimalDapClient] ${message}`);
+              throw new Error(message);
+            }
             this.activeChild = manager?.getActiveChild() || null;
 
             if (i % 10 === 0 && i > 0) {
@@ -829,6 +853,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       }
       
       if (this.activeChild) {
+        const child = this.activeChild;
         try {
           // A step of a session that steps through skipped code is the proxy
           // stepper's (issue #1130); any other request may end a step in flight.
@@ -840,31 +865,26 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
           }
           await manager?.beforeChildRequest(command);
           if (expiry?.expired()) throw expiry.signal.reason;
-          if (command === 'disconnect') this.disconnectEnding = this.activeChild.ending;
+          if (!this.activeChild || this.activeChild !== child) {
+            throw new Error(isEndingCommand ? 'DAP client disconnected' : buildNoDebugTargetError(command, 'ended'));
+          }
+          if (command === 'disconnect') this.disconnectEnding = child.ending;
           logger.info(`[MinimalDapClient] Dispatching '${command}' to child session`);
-          if (expiry) return await this.activeChild.sendRequest<T>(command, args, timeoutMs, onWrite, expiry);
-          return await this.activeChild.sendRequest<T>(command, args, timeoutMs, ...(onWrite ? [onWrite] : []));
+          if (expiry) return await child.sendRequest<T>(command, args, timeoutMs, onWrite, expiry);
+          return await child.sendRequest<T>(command, args, timeoutMs, ...(onWrite ? [onWrite] : []));
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
           // The program target was lost. Retrying on the launcher can
           // return a different stack or invent a successful resume.
           if (this.transportLost) throw err;
-          const treatAsGracefulCompletion =
-            command === 'continue' || command === 'disconnect' || command === 'terminate';
-          if (
-            message.includes('DAP client disconnected') ||
-            message.includes('Socket not connected') ||
-            message.includes('write after end')
-          ) {
-            if (this.dapBehavior.childRequiredCommands?.has(command)) {
-              // The parent would silently no-op this command (issue #513) —
-              // surface the dead target instead of falling back
-              const noTarget = buildNoDebugTargetError(command, 'ended');
-              logger.warn(`[MinimalDapClient] Child session died during '${command}' (${message}); ${noTarget}`);
-              throw new Error(noTarget);
-            }
-            logger.warn(`[MinimalDapClient] Child session unavailable for '${command}' (${message}); falling back to parent session.`);
-            if (treatAsGracefulCompletion) {
+          if (isConnectionClosedError(err)) {
+            const detail = err instanceof Error ? err.message : String(err);
+            // Only disconnect and terminate synthesize an ending record when
+            // the target is already gone: an ending that finds the target gone
+            // has nothing to deliver and records synthetic/not-sent so the
+            // ending ledger says so; any command that claims the program moved
+            // or reads it must fail and never fall back to the launcher (#1474).
+            if (isEndingCommand) {
+              logger.warn(`[MinimalDapClient] Child session unavailable for '${command}' (${detail}); recording synthetic ending.`);
               onWrite?.();
               const syntheticResponse = {
                 type: 'response',
@@ -876,9 +896,11 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
               } as DebugProtocol.Response;
               return syntheticResponse as T;
             }
-          } else {
-            throw err;
+            const noTarget = buildNoDebugTargetError(command, 'ended');
+            logger.warn(`[MinimalDapClient] Child session unavailable for '${command}' (${detail}); ${noTarget}`);
+            throw new Error(noTarget, { cause: err });
           }
+          throw err;
         }
       } else if (command === 'stackTrace') {
         logger.warn(`[MinimalDapClient] No active child for stackTrace - attempting parent session (may return empty)`);
@@ -1015,12 +1037,10 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         if (command === 'disconnect' && this.ending.disconnect?.seq === requestSeq) {
           this.ending.disconnect.writeError = String(error).slice(0, 200);
         }
-        const code = (error as NodeJS.ErrnoException)?.code;
         const why = error instanceof Error ? error.message : String(error);
         // Signal transport loss before rejecting the request. Only a local
         // refusal on a live connection permits a moving request to roll back.
-        if (!this.socket || this.socket.destroyed ||
-            /\b(ECONNRESET|EPIPE|ENOTCONN|ECONNABORTED|ERR_STREAM_DESTROYED|ERR_SOCKET_CLOSED|connection reset)\b/i.test(code ?? why)) {
+        if (!this.socket || this.socket.destroyed || isConnectionClosedError(error)) {
           this.reportTransportLoss();
           reject(error);
           return;

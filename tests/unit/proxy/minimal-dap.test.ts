@@ -2227,7 +2227,7 @@ describe('MinimalDapClient', () => {
         seq: 99,
         type: 'response',
         request_seq: 1,
-        command: 'next',
+        command: 'evaluate',
         success: true
       };
       const childClient = {
@@ -2256,10 +2256,10 @@ describe('MinimalDapClient', () => {
       } as unknown as net.Socket;
       (routedClient as any).sleep = vi.fn().mockResolvedValue(undefined);
 
-      const result = await routedClient.sendRequest<DebugProtocol.Response>('next', { threadId: 1 });
+      const result = await routedClient.sendRequest<DebugProtocol.Response>('evaluate', { expression: '1' });
 
       expect((routedClient as any).sleep).toHaveBeenCalled();
-      expect(childClient.sendRequest).toHaveBeenCalledWith('next', { threadId: 1 }, 30000);
+      expect(childClient.sendRequest).toHaveBeenCalledWith('evaluate', { expression: '1' }, 30000);
       expect(result).toEqual(childResponse);
       // Parent socket must not have been written to: the routed call took over.
       expect((routedClient as any).socket.write).not.toHaveBeenCalled();
@@ -2269,9 +2269,10 @@ describe('MinimalDapClient', () => {
   });
 
   describe('Child fallback behavior', () => {
-    it('returns a synthetic success response when child disconnects during a graceful-completion command', async () => {
+    it('rejects continue instead of synthesizing success when child disconnects (#1474)', async () => {
       const stubManager = createChildSessionManagerStub();
       stubManager.shouldRouteToChild.mockReturnValue(true);
+      stubManager.getChildTargetState.mockReturnValue('active');
 
       const childClient = {
         sendRequest: vi.fn().mockRejectedValue(new Error('DAP client disconnected'))
@@ -2293,19 +2294,19 @@ describe('MinimalDapClient', () => {
       } as unknown as net.Socket;
       (routedClient as any).activeChild = childClient;
 
-      const result = await routedClient.sendRequest<DebugProtocol.Response>('continue', { threadId: 1 });
-
-      expect(result.success).toBe(true);
-      expect(result.command).toBe('continue');
-      // The synthetic response must not have round-tripped through the parent socket.
+      await expect(
+        routedClient.sendRequest<DebugProtocol.Response>('continue', { threadId: 1 })
+      ).rejects.toThrow(/ended or disconnected|no debug target/i);
+      // Must not have fallen back to the parent socket either.
       expect((routedClient as any).socket.write).not.toHaveBeenCalled();
 
       routedClient.shutdown();
     });
 
-    it('falls through to parent socket when child disconnects on a non-graceful command', async () => {
+    it('rejects next instead of falling through to parent socket when child disconnects (#1474)', async () => {
       const stubManager = createChildSessionManagerStub();
       stubManager.shouldRouteToChild.mockReturnValue(true);
+      stubManager.getChildTargetState.mockReturnValue('active');
 
       const childClient = {
         sendRequest: vi.fn().mockRejectedValue(new Error('Socket not connected'))
@@ -2329,27 +2330,17 @@ describe('MinimalDapClient', () => {
           const [, body] = raw.toString('utf8').split('\r\n\r\n');
           const request = JSON.parse(body) as DebugProtocol.Request;
           captured.push(request);
-          setImmediate(() => {
-            void (routedClient as any).handleProtocolMessage({
-              seq: request.seq,
-              type: 'response',
-              request_seq: request.seq,
-              command: request.command,
-              success: true
-            } satisfies DebugProtocol.Response);
-          });
           return true;
         })
       } as unknown as net.Socket;
       (routedClient as any).activeChild = childClient;
 
-      const result = await routedClient.sendRequest<DebugProtocol.Response>('next', { threadId: 1 });
+      await expect(
+        routedClient.sendRequest<DebugProtocol.Response>('next', { threadId: 1 })
+      ).rejects.toThrow(/ended or disconnected|no debug target/i);
 
       expect(childClient.sendRequest).toHaveBeenCalled();
-      // After child fallback, the request fell through to the parent socket.
-      expect(captured).toHaveLength(1);
-      expect(captured[0].command).toBe('next');
-      expect(result.success).toBe(true);
+      expect(captured).toHaveLength(0);
 
       routedClient.shutdown();
     });
@@ -2357,6 +2348,7 @@ describe('MinimalDapClient', () => {
     it('rethrows when the child rejects with an unrelated error', async () => {
       const stubManager = createChildSessionManagerStub();
       stubManager.shouldRouteToChild.mockReturnValue(true);
+      stubManager.getChildTargetState.mockReturnValue('active');
 
       const childClient = {
         sendRequest: vi.fn().mockRejectedValue(new Error('adapter blew up'))
@@ -3117,6 +3109,7 @@ describe('MinimalDapClient', () => {
       it('is offered to the proxy stepper first: a step it serves never reaches the child session', async () => {
         const stubManager = createChildSessionManagerStub();
         stubManager.shouldRouteToChild.mockReturnValue(true);
+        stubManager.getChildTargetState.mockReturnValue('active');
         const served: DebugProtocol.Response = { type: 'response', seq: 0, request_seq: -1, command: 'next', success: true, body: {} };
         stubManager.stepRequest.mockReturnValue(Promise.resolve(served));
         const childClient = { sendRequest: vi.fn().mockResolvedValue({ success: true }) } as unknown as MinimalDapClient;
@@ -3136,6 +3129,7 @@ describe('MinimalDapClient', () => {
       it('that the stepper does not serve passes it before it goes out, and waits for it', async () => {
         const stubManager = createChildSessionManagerStub();
         stubManager.shouldRouteToChild.mockReturnValue(true);
+        stubManager.getChildTargetState.mockReturnValue('active');
         let stepGivenUp!: () => void;
         stubManager.beforeChildRequest.mockImplementation(() => new Promise<void>((resolve) => { stepGivenUp = resolve; }));
         const childResponse = { seq: 1, type: 'response', request_seq: 1, command: 'continue', success: true };
