@@ -374,8 +374,7 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         const result = await expectRemoved(args, reason);
         if (attach === 'none') {
           expect(result.message).toContain('Use start_debugging to launch the program instead.');
-          expect(result.message).toContain('availability. No session remains. Retry with create_debug_session');
-          expect(result.message).toContain('without attach arguments');
+          expect(result.message).toMatch(/availability\. No session remains: a retry is a new create_debug_session call\.$/);
         }
       });
 
@@ -438,7 +437,7 @@ describe('what an agent sees of the idle policy (issue #1025, step 2)', () => {
         expect(result.inspector).toBe('signalled');
         expect(result).not.toHaveProperty('data');
         expect(attachFootprint.atEnd).not.toHaveBeenCalled();
-        expect(result.message).toContain('initialize stalled. No session remains. Retry with create_debug_session');
+        expect(result.message).toBe('initialize stalled. No session remains: a retry is a new create_debug_session call.');
       });
 
       it('reports the actual session if closing fails', async () => {

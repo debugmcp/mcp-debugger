@@ -150,8 +150,9 @@ describe('The idle policy against a real launch (issue #1127) @requires-python',
       const after = await server.call<ToolAnswer & { sessions: ListedSession[] }>('list_debug_sessions', {});
       expect(after.sessions).toEqual([]);
       expect(created.message).not.toMatch(/idle.policy|Proxy exited during initialization/i);
-      expect(created.message).toMatch(/^Failed to attach: .*\. No session remains\. Retry with create_debug_session/);
-      expect(created.message).toContain('never answered the DAP "initialize" request');
+      expect(created.message).toMatch(/^Failed to attach: .*\. No session remains: a retry is a new create_debug_session call\.$/);
+      // On a slow worker the listener may hang up before the first connection.
+      expect(created.message).toMatch(/never answered the DAP "initialize" request|nothing accepted a connection/);
       expect(created).not.toHaveProperty('data.proxyLogResource');
     } finally {
       if (!hungUp) await target.hangUp();

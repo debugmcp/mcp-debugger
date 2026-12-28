@@ -24,8 +24,7 @@ function inlineAttachFailure(reason: string | undefined, remaining: { id: string
   const sentence = /[.!?]$/.test(text) ? text : text + '.';
   return sentence + (remaining
     ? ` Session ${remaining.id} still exists in state ${remaining.state}. Use close_debug_session to close it.`
-    : ' No session remains. Retry with create_debug_session using the same arguments adjusted as advised above. ' +
-      'To launch, call create_debug_session without attach arguments first.');
+    : ' No session remains: a retry is a new create_debug_session call.');
 }
 
 export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, extra) => {
@@ -142,7 +141,7 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
       if (!attachResult.success) {
         const id = sessionInfo.id;
         // A removed session can no longer serve its proxy-log resource.
-        const proxyLogTail = await readProxyLogTail(ctx.fileSystem, attachData?.proxyLogPath);
+        const proxyLogTail = await readProxyLogTail(ctx.fileSystem, attachData?.proxyLogPath, 20, 4 * 1024);
         if (ctx.sessionManager.getSession(id)) {
           try {
             await ctx.closeDebugSession(id);

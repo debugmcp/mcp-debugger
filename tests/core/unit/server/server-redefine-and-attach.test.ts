@@ -449,7 +449,7 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       expect(payload.data).toEqual(diagnosticData);
     });
 
-    it('replaces the closed inline session resource with a sanitized log tail', async () => {
+    it.each(['lines', 'bytes'])('bounds the sanitized inline attach tail by %s', async bound => {
       const sessionInfo: DebugSessionInfo = {
         id: 'inline-attach-session',
         name: 'inline',
@@ -461,6 +461,12 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       mockSessionManager.createSession.mockResolvedValue(sessionInfo);
       const lines = Array.from({ length: 100 }, (_, i) => 'line ' + i);
       lines[98] = '[Worker] argv: --token=super-secret-value';
+      if (bound === 'bytes') {
+        // Fill the entire read so the sanitizer's line-count notice can push it over budget.
+        lines.splice(0, 97, ...Array(18).fill('x'));
+        const room = 4096 - Buffer.byteLength(lines.join('\n'));
+        lines[18] += '\u754c'.repeat(Math.floor(room / 3)) + 'x'.repeat(room % 3);
+      }
       vi.mocked(mockDependencies.fileSystem.readTail).mockResolvedValue(lines.join('\n'));
       mockSessionManager.attachToProcess.mockResolvedValue({
         success: false,
@@ -481,11 +487,15 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       expect(payload.success).toBe(false);
       expect(payload).not.toHaveProperty('sessionId');
       expect(payload.message).toContain('initialize stalled');
-      expect(mockDependencies.fileSystem.readTail).toHaveBeenCalledWith(diagnosticData.proxyLogPath, 64 * 1024);
+      expect(mockDependencies.fileSystem.readTail).toHaveBeenCalledWith(diagnosticData.proxyLogPath, 4 * 1024);
       expect(payload.data).toEqual({ ...diagnosticData, proxyLogTail: expect.stringContaining('line 99') });
       expect(payload.data.proxyLogTail).toContain('[REDACTED');
       expect(payload.data.proxyLogTail).not.toContain('super-secret-value');
-      expect(payload.data.proxyLogTail).not.toContain('line 19');
+      expect(Buffer.byteLength(payload.data.proxyLogTail)).toBeLessThanOrEqual(4096);
+      if (bound === 'lines') {
+        expect(payload.data.proxyLogTail.split('\n')).toHaveLength(20);
+        expect(payload.data.proxyLogTail).toMatch(/^line 80\n/);
+      }
       expect(payload.warning).toBeUndefined();
     });
 
