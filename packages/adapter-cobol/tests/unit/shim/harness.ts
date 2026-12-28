@@ -1,7 +1,7 @@
 /**
  * Runs `createCobolShim` end to end without CodeLLDB: the injected `spawnFn`
- * returns a fake child whose "engine" is a FakeEngine listening on the port the
- * shim passed in `--port`; `exit` is recorded instead of killing the worker.
+ * returns a fake child whose "engine" is a FakeEngine connecting to the port the
+ * shim passed in `--connect`; `exit` is recorded instead of killing the worker.
  */
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -60,15 +60,13 @@ export interface HarnessOptions {
   engineSetup?: (engine: FakeEngine) => void;
   /** Skip connecting a client (lifecycle tests drive that themselves). */
   noClient?: boolean;
+  onSpawn?: (port: number) => void;
   /** Let the fake engine come up late (or never, for the connect-timeout path). */
-  delayEngineListenMs?: number;
-  /** Gate the engine bind on a test-controlled event. */
-  beforeEngineListen?: Promise<void>;
+  delayEngineConnectMs?: number;
   /** Called instead of `fs.openSync` for `--stdin-file`. */
   openStdinFile?: (file: string) => number;
   closeFd?: (fd: number) => void;
-  /** Override the engine socket connector (e.g. to inject a self-connection). */
-  connect?: ShimDeps['connect'];
+  createServer?: ShimDeps['createServer'];
 }
 
 export interface Harness {
@@ -111,29 +109,27 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
     },
     spawnFn: (command, args, spawnOptions) => {
       spawnCalls.push({ command, args, options: spawnOptions });
-      const port = Number(args[args.indexOf('--port') + 1]);
-      const listenTimer = setTimeout(async () => {
+      const port = Number(args[args.indexOf('--connect') + 1]);
+      options.onSpawn?.(port);
+      const connectTimer = setTimeout(async () => {
         try {
-          if (options.beforeEngineListen) {
-            await options.beforeEngineListen;
-          }
           if (child.exited || child.killed) {
             return;
           }
-          await engine.listen(port);
+          await engine.connect(port, args[args.indexOf('--auth-token') + 1]);
         } catch (error) {
-          engine.failListen(error as Error);
+          engine.failConnect(error as Error);
         }
-      }, options.delayEngineListenMs ?? 0);
-      pendingTimers.push(listenTimer);
+      }, options.delayEngineConnectMs ?? 0);
+      pendingTimers.push(connectTimer);
       return child as unknown as ChildProcess;
     },
-    timing: { connectRetryMs: 20, connectTimeoutMs: 5000, disconnectGraceMs: 200, ...options.timing },
+    timing: { connectTimeoutMs: 5000, disconnectGraceMs: 200, ...options.timing },
     platform: options.platform,
     arch: options.arch,
     openStdinFile: options.openStdinFile,
     closeFd: options.closeFd,
-    connect: options.connect
+    createServer: options.createServer
   };
   const config: CobolShimArgv = {
     listenPort: 0,
@@ -149,6 +145,7 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
   const connectClient = async (): Promise<TestClient> => {
     client = await TestClient.connect(handle.port());
     await engine.waitForConnection();
+    await waitFor(() => logs.some(line => line.includes('connected to engine')));
     return client;
   };
   const harness: Harness = {
@@ -176,7 +173,7 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
     }
   };
   try {
-    if (!options.noClient && !options.delayEngineListenMs) {
+    if (!options.noClient && !options.delayEngineConnectMs) {
       await connectClient();
     } else if (!options.noClient) {
       client = await TestClient.connect(handle.port());

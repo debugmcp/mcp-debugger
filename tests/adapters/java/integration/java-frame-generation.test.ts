@@ -51,9 +51,13 @@ const SOURCES: Record<string, string[]> = {
     '        int mark = who.length(); // BP',
     '        return mark;',
     '    }',
+    '    static int hold2(String who) {',
+    '        int mark = who.length(); // BP2',
+    '        return mark;',
+    '    }',
     '    public static void main(String[] args) throws Exception {',
     '        Thread a = new Thread(() -> hold("first"), "T1");',
-    '        Thread b = new Thread(() -> hold("second"), "T2");',
+    '        Thread b = new Thread(() -> hold2("second"), "T2");',
     '        a.start(); b.start(); a.join(); b.join();',
     '    }',
     '}'
@@ -428,11 +432,23 @@ describe('Java frames and references across a method call and a resume (#1547, #
   }, TEST_TIMEOUT_MS);
 
   it('a single-thread continue retires the ids of the resumed thread only; another held thread still reads', async () => {
-    const line = lineOf('TwoHeld', 'BP');
-    await attachAndRun('TwoHeld', { TwoHeld: [{ line, suspendPolicy: 'thread' }] });
-    const stops = await stopsAfter(0, 2);
-    const [one, two] = stops.map(stop => stop.body.threadId!);
-    expect(one).not.toBe(two);
+    // Two thread-policy lines: the first thread to arrive is reported, the
+    // other is kept suspended at its own line and reported after it (#1549).
+    const lines = [lineOf('TwoHeld', 'BP'), lineOf('TwoHeld', 'BP2')];
+    await attachAndRun('TwoHeld', { TwoHeld: lines.map(line => ({ line, suspendPolicy: 'thread' })) });
+    const [stop] = await stopsAfter(0, 1);
+    const one = stop.body.threadId!;
+    // T2 may not have started when T1 stops: read the threads until it is there.
+    let two = 0;
+    await expect.poll(async () => {
+      const threads = (await client.request('threads') as DebugProtocol.ThreadsResponse).body.threads;
+      two = threads.find(thread => /^T[12]$/.test(thread.name) && thread.id !== one)?.id ?? 0;
+      return two;
+    }, { timeout: 15_000, interval: 50 }).toBeGreaterThan(0);
+    await expect.poll(async () => {
+      const stack = await client.request('stackTrace', { threadId: two }) as DebugProtocol.StackTraceResponse;
+      return stack.success ? lines.includes(stack.body.stackFrames[0]?.line) : false;
+    }, { timeout: 15_000, interval: 100 }).toBe(true);
     const frameOne = await topFrame(one);
     const frameTwo = await topFrame(two);
     const refOne = await localsRef(frameOne.id);
@@ -544,9 +560,11 @@ describe('Java frames and references across a method call and a resume (#1547, #
         LateLoaded: [{ line: lineOf('LateLoaded', 'BP') }]
       }, [...args]);
       const [held] = await stopsAfter(0, 1);
+      // From the stop itself, not after the reads below: B can load
+      // LateLoaded (timed: 300 ms after the stop) while they are answered.
+      const afterStop = client.frames.indexOf(held);
       const frame = await topFrame(held.body.threadId!);
       const ref = await localsRef(frame.id);
-      const afterStop = client.frames.length;
       if (args.length === 0) {
         // The call lets B run and load LateLoaded while the held thread is inside it.
         expect(await client.request('evaluate', { expression: 'open()', frameId: frame.id }))

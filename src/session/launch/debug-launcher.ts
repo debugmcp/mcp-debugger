@@ -59,6 +59,7 @@ import {
 } from './proxy-failure-diagnostics.js';
 import { waitForLaunchReadiness } from './launch-readiness.js';
 import { describeLaunchArming, recordExceptionArming, supportedExceptionModes } from './launch-arming.js';
+import { runFactsOf } from '../run-facts.js';
 import type { AdapterPreparationOutcome, ProxyLauncher } from './proxy-launcher.js';
 import { describeLaunchTarget, describeSpawnCommand } from './spawn-command.js';
 import { classifyTestRunner, TEST_RUNNER_KEY } from './test-runner-gate.js';
@@ -803,13 +804,15 @@ export class DebugLauncher {
         ? this.breakpoints.functionBreakpointLaunchWarning(finalSession)
         : undefined;
 
+      const finalRunFacts = runFactsOf(finalSession, this.ctx.getSession);
+
       // Ran-to-completion with breakpoints that never bound (issue #467):
       // state "stopped" where the caller expected "paused" is only
       // explainable via list_breakpoints today — surface the stored
       // per-breakpoint diagnostics right here where the caller is looking.
       const unboundAtExitWarning =
         debuggerOn && finalState === SessionState.STOPPED
-          ? buildUnboundBreakpointExitWarning(finalSession)
+          ? buildUnboundBreakpointExitWarning(finalSession, finalRunFacts)
           : undefined;
 
       // Logpoint-downgrade verdict (issue #469): the deferred set_breakpoint
@@ -838,7 +841,7 @@ export class DebugLauncher {
       // the program ended, with its exit code and the breakpoints it ran past.
       const runToCompletion =
         finalState === SessionState.STOPPED
-          ? buildRunToCompletionSummary(finalSession)
+          ? buildRunToCompletionSummary(finalSession, finalRunFacts)
           : undefined;
 
       // The hold elapsed with the program still running: say so, with
@@ -1213,7 +1216,7 @@ export class DebugLauncher {
     const { landing, snapshot, pausedChild, childMessage, rootReason } = await this.describeLaunchStop(finalSession, readiness === 'running');
     const finalState = finalSession.state;
     const runToCompletion = finalState === SessionState.STOPPED
-      ? buildRunToCompletionSummary(finalSession)
+      ? buildRunToCompletionSummary(finalSession, runFactsOf(finalSession, this.ctx.getSession))
       : undefined;
     let stillRunning = childMessage;
     if (!stillRunning && readiness === 'running' && finalState === SessionState.RUNNING) {

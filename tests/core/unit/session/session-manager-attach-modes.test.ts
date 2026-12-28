@@ -164,6 +164,7 @@ describe('SessionManagerOperations attach modes', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.clearAllMocks();
   });
 
@@ -943,6 +944,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
 
     it.each([false, true, undefined])('waits for threads with stopOnEntry=%s', async stopOnEntry => {
+      vi.useFakeTimers();
       let release!: (value: { body: { threads: Array<{ id: number; name: string }> } }) => void;
       const discovery = new Promise<{ body: { threads: Array<{ id: number; name: string }> } }>(resolve => { release = resolve; });
       mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
@@ -953,9 +955,10 @@ describe('SessionManagerOperations attach modes', () => {
       let settled = false;
       const attach = operations.attachToProcess('test-session', { port: 12345, stopOnEntry, verifyTimeout: 1000 })
         .then(result => { settled = true; return result; });
-      await vi.waitFor(() => expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith(
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith(
         'threads', {}, expect.objectContaining({ timeoutMs: expect.any(Number) })
-      ));
+      );
       expect(settled).toBe(false);
       expect(mockSession.state).toBe(SessionState.INITIALIZING);
       release({ body: { threads: [{ id: 0, name: 'main' }] } });

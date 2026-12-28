@@ -56,13 +56,16 @@ function alive(pid: number | undefined): boolean {
   }
 }
 
-async function until(predicate: () => boolean, ms = 4000): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (predicate()) return true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+async function expectExited(child: ChildProcess): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    await new Promise<void>((resolve) => child.once('exit', () => resolve()));
   }
-  return predicate();
+  expect(alive(child.pid)).toBe(false);
+}
+
+async function afterDeadline<T>(reply: Promise<T>, ms: number): Promise<T> {
+  await vi.advanceTimersByTimeAsync(ms);
+  return reply;
 }
 
 interface Harness {
@@ -78,7 +81,13 @@ interface Harness {
 
 const harnesses: Harness[] = [];
 
+// Real child I/O runs independently of the parent's checker deadlines.
+function useCheckerClock(): void {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+}
+
 function makeHarness(bounds: Partial<LogMessageCheckerBounds> = FAST): Harness {
+  useCheckerClock();
   const spawned: ChildProcess[] = [];
   const listeners = new Map<string, () => void>();
   const ended = new Map<string, boolean>();
@@ -114,6 +123,7 @@ function makeHarness(bounds: Partial<LogMessageCheckerBounds> = FAST): Harness {
 }
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const harness of harnesses.splice(0)) {
     await harness.checkers.closeAll();
     for (const child of harness.spawned) {
@@ -161,6 +171,7 @@ function fakeCheckers(child: { delayMs?: number; answers?: number }, bounds?: Pa
 
 describe('LogMessageCheckers', () => {
   it.runIf(process.platform === 'win32')('does not start a checker found only in the adapter working directory', async () => {
+    useCheckerClock();
     const checkers = new LogMessageCheckers({
       logger: createMockLogger(), watch: () => () => undefined, runEnded: () => false, bounds: FAST
     });
@@ -215,6 +226,7 @@ describe('LogMessageCheckers', () => {
   });
 
   it('settles on an error alone, when the child never emits exit or close', async () => {
+    useCheckerClock();
     const fake = Object.assign(new EventEmitter(), {
       pid: undefined, exitCode: null, signalCode: null,
       stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => false
@@ -231,7 +243,7 @@ describe('LogMessageCheckers', () => {
     expect(await checkers.checkerFor('s1')!.ask(spec('echo'), {})).toEqual({
       ok: false, cause: 'the checker could not be started or stopped: spawn python ENOENT'
     });
-    expect(Date.now() - started).toBeLessThan(FAST.startMs!);
+    expect(Date.now() - started).toBe(0);
     await checkers.closeAll();
   });
 
@@ -239,9 +251,9 @@ describe('LogMessageCheckers', () => {
     const { checkers, spawned } = makeHarness({ ...FAST, startMs: 600 });
     checkers.beginRun('s1', { runtime: NODE });
     const checker = checkers.checkerFor('s1')!;
-    const reply = await checker.ask(spec('neverAnswers'), {});
+    const reply = await afterDeadline(checker.ask(spec('neverAnswers'), {}), 600);
     expect(reply).toEqual({ ok: false, cause: 'the checker did not start and answer within 600 ms of the check' });
-    expect(await until(() => !alive(spawned[0].pid))).toBe(true);
+    await expectExited(spawned[0]);
     const again = await checker.ask(spec('neverAnswers'), {});
     expect(again.ok).toBe(false);
     expect(spawned).toHaveLength(1);
@@ -252,14 +264,15 @@ describe('LogMessageCheckers', () => {
     checkers.beginRun('s1', { runtime: NODE });
     const checker = checkers.checkerFor('s1')!;
     expect(await checker.ask(spec('slowSecond'), {})).toEqual({ ok: true, value: { ok: 1 } });
-    expect(await checker.ask(spec('slowSecond'), {})).toEqual({ ok: false, cause: 'the checker did not answer within 400 ms' });
-    expect(await until(() => !alive(spawned[0].pid))).toBe(true);
+    expect(await afterDeadline(checker.ask(spec('slowSecond'), {}), FAST.requestMs!))
+      .toEqual({ ok: false, cause: 'the checker did not answer within 400 ms' });
+    await expectExited(spawned[0]);
     // One replacement: it answers its first question, then times out again.
     expect(await checker.ask(spec('slowSecond'), {})).toEqual({ ok: true, value: { ok: 1 } });
     expect(spawned).toHaveLength(2);
-    expect((await checker.ask(spec('slowSecond'), {})).ok).toBe(false);
+    expect((await afterDeadline(checker.ask(spec('slowSecond'), {}), FAST.requestMs!)).ok).toBe(false);
     const after = await checker.ask(spec('slowSecond'), {});
-    expect(after.ok === false && after.cause).toMatch(/failed again in this run/);
+    expect(after).toEqual({ ok: false, cause: 'the checker failed again in this run (the checker did not answer within 400 ms)' });
     expect(spawned).toHaveLength(2);
   });
 
@@ -268,7 +281,7 @@ describe('LogMessageCheckers', () => {
     checkers.beginRun('s1', { runtime: NODE });
     const reply = await checkers.checkerFor('s1')!.ask(spec('spew'), {});
     expect(reply).toEqual({ ok: false, cause: "the checker's answer was longer than 65536 bytes" });
-    expect(await until(() => !alive(spawned[0].pid))).toBe(true);
+    await expectExited(spawned[0]);
   });
 
   it('bounds an answer line that does end in a newline the same way', async () => {
@@ -282,11 +295,11 @@ describe('LogMessageCheckers', () => {
     const { checkers, spawned } = makeHarness();
     checkers.beginRun('s1', { runtime: NODE });
     expect(await checkers.checkerFor('s1')!.ask(spec('garbage'), {})).toEqual({ ok: false, cause: "the checker's answer was not JSON" });
-    expect(await until(() => !alive(spawned[0].pid))).toBe(true);
+    await expectExited(spawned[0]);
     // A second line nobody asked for: the answer it follows stands, and the checker is killed.
     checkers.beginRun('s2', { runtime: NODE });
     expect(await checkers.checkerFor('s2')!.ask(spec('unsolicited'), {})).toEqual({ ok: true, value: { ok: 1 } });
-    expect(await until(() => !alive(spawned[1].pid))).toBe(true);
+    await expectExited(spawned[1]);
   });
 
   it('settles a question in flight when the checker exits by itself', async () => {
@@ -304,7 +317,7 @@ describe('LogMessageCheckers', () => {
     const checker = checkers.checkerFor('s1')!;
     expect((await checker.ask(spec('slowSecond'), {})).ok).toBe(true);
     const pending = checker.ask(spec('slowSecond'), {});
-    await checkers.closeSession('s1');
+    await afterDeadline(checkers.closeSession('s1'), FAST.stopGraceMs!);
     expect(await pending).toEqual({ ok: false, cause: 'the run ended' });
     expect(alive(spawned[0].pid)).toBe(false);
   });
@@ -313,7 +326,7 @@ describe('LogMessageCheckers', () => {
     const { checkers, spawned } = makeHarness();
     checkers.beginRun('s1', { runtime: NODE });
     const pending = checkers.checkerFor('s1')!.ask(spec('neverAnswers'), {});
-    await checkers.closeSession('s1');
+    await afterDeadline(checkers.closeSession('s1'), FAST.stopGraceMs!);
     expect(await pending).toEqual({ ok: false, cause: 'the run ended' });
     expect(alive(spawned[0].pid)).toBe(false);
   });
@@ -328,7 +341,7 @@ describe('LogMessageCheckers', () => {
     expect(await old.ask(spec('exitOnSecond'), {})).toEqual({ ok: false, cause: 'the run this check belonged to has ended' });
     expect(await fresh.ask(spec('echo'), { n: 1 })).toEqual({ ok: true, value: { echo: { n: 1 } } });
     // The first run's process is stopped (its input closed) while the second's answers on.
-    expect(await until(() => !alive(spawned[0].pid))).toBe(true);
+    await expectExited(spawned[0]);
     expect(await fresh.ask(spec('echo'), { n: 2 })).toEqual({ ok: true, value: { echo: { n: 2 } } });
     expect(spawned).toHaveLength(2);
   });
@@ -351,9 +364,11 @@ describe('LogMessageCheckers', () => {
     const { checkers, spawned } = makeHarness();
     checkers.beginRun('s1', { runtime: NODE });
     expect((await checkers.checkerFor('s1')!.ask(spec('ignoresEof'), {})).ok).toBe(true);
-    const started = Date.now();
-    await checkers.closeSession('s1');
-    expect(Date.now() - started).toBeGreaterThanOrEqual(350);
+    const closing = checkers.closeSession('s1');
+    await vi.advanceTimersByTimeAsync(FAST.stopGraceMs! - 1);
+    expect(spawned[0].killed).toBe(false);
+    await afterDeadline(closing, 1);
+    expect(spawned[0].killed).toBe(true);
     expect(alive(spawned[0].pid)).toBe(false);
   });
 
@@ -363,7 +378,7 @@ describe('LogMessageCheckers', () => {
       checkers.beginRun(id, { runtime: NODE });
       expect((await checkers.checkerFor(id)!.ask(spec('ignoresEof'), {})).ok).toBe(true);
     }
-    await checkers.closeAll();
+    await afterDeadline(checkers.closeAll(), FAST.stopGraceMs!);
     expect(spawned.map((child) => alive(child.pid))).toEqual([false, false, false]);
   });
 
@@ -414,6 +429,7 @@ describe('LogMessageCheckers', () => {
   });
 
   it('starts the checker with its own spawn in the runtime\'s working directory and environment, over pipes, and leaves nothing running', async () => {
+    useCheckerClock();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'checker-cwd-'));
     const checkers = new LogMessageCheckers({ logger: createMockLogger(), watch: () => () => undefined, runEnded: () => false, bounds: FAST });
     try {
@@ -434,6 +450,7 @@ describe('LogMessageCheckers', () => {
   });
 
   it('answers a spawn that throws with why, does not try again in the run, and closes at once: there is no process to stop', async () => {
+    useCheckerClock();
     const logger = createMockLogger();
     const attempts: string[] = [];
     const checkers = new LogMessageCheckers({
@@ -453,7 +470,7 @@ describe('LogMessageCheckers', () => {
     expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/Checker echo for session s1 \(run \d+\): the checker could not be started: /));
     const closing = Date.now();
     await checkers.closeSession('s1');
-    expect(Date.now() - closing).toBeLessThan(FAST.stopGraceMs!);
+    expect(Date.now() - closing).toBe(0);
     expect(logger.error).not.toHaveBeenCalled();
   });
 
@@ -477,14 +494,14 @@ describe('LogMessageCheckers', () => {
     const answeredAtOnce = async (name: ScriptName, n: number) => {
       const asked = Date.now();
       const reply = await askNew(name, n);
-      expect(Date.now() - asked, `check ${n}`).toBeLessThan(bounds.requestMs);
+      expect(Date.now() - asked, `check ${n}`).toBe(0);
       return reply;
     };
 
     // A process that never answers: the run is unchecked from its first failure on.
     checkers.beginRun('s1', { runtime: NODE });
-    expect(await askNew('neverAnswers', 1)).toEqual({ ok: false, cause: 'the checker did not start and answer within 300 ms of the check' });
-    expect(await until(() => !alive(spawned[0].pid))).toBe(true);
+    expect(await afterDeadline(askNew('neverAnswers', 1), bounds.startMs)).toEqual({ ok: false, cause: 'the checker did not start and answer within 300 ms of the check' });
+    await expectExited(spawned[0]);
     const neverStarted = { ok: false, cause: 'the checker did not start and answer within 300 ms' };
     for (const n of [2, 3, 4]) {
       expect(await answeredAtOnce('neverAnswers', n)).toEqual(neverStarted);
@@ -499,11 +516,11 @@ describe('LogMessageCheckers', () => {
     // A process that answered, then failed, and whose one replacement failed too.
     checkers.beginRun('s1', { runtime: NODE });
     expect(await askNew('slowSecond', 6)).toEqual({ ok: true, value: { ok: 1 } });
-    expect((await askNew('slowSecond', 7)).ok).toBe(false);
-    expect(await until(() => !alive(spawned[2].pid))).toBe(true);
+    expect((await afterDeadline(askNew('slowSecond', 7), bounds.requestMs)).ok).toBe(false);
+    await expectExited(spawned[2]);
     expect(await askNew('slowSecond', 8)).toEqual({ ok: true, value: { ok: 1 } });
-    expect((await askNew('slowSecond', 9)).ok).toBe(false);
-    expect(await until(() => !alive(spawned[3].pid))).toBe(true);
+    expect((await afterDeadline(askNew('slowSecond', 9), bounds.requestMs)).ok).toBe(false);
+    await expectExited(spawned[3]);
     const failedAgain = { ok: false, cause: 'the checker failed again in this run (the checker did not answer within 200 ms)' };
     for (const n of [10, 11, 12]) {
       expect(await answeredAtOnce('slowSecond', n)).toEqual(failedAgain);
@@ -512,6 +529,7 @@ describe('LogMessageCheckers', () => {
   });
 
   it('bounds a close even when the checker survives its kill, and says so in the log', async () => {
+    useCheckerClock();
     const logger = createMockLogger();
     const stdin = new PassThrough();
     const stdout = new PassThrough();
@@ -526,12 +544,16 @@ describe('LogMessageCheckers', () => {
     });
     checkers.beginRun('s1', { runtime: NODE });
     expect(await checkers.checkerFor('s1')!.ask(spec('echo'), {})).toEqual({ ok: true, value: { ok: 1 } });
-    const closing = Date.now();
-    await checkers.closeSession('s1');
-    const took = Date.now() - closing;
-    // Its input closed and a grace, then the kill and a grace again: then the close returns.
-    expect(took).toBeGreaterThanOrEqual(180);
-    expect(took).toBeLessThan(1000);
+    let closed = false;
+    const closing = checkers.closeSession('s1').then(() => { closed = true; });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(stuck.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stuck.kill).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(99);
+    expect(closed).toBe(false);
+    expect(logger.error).not.toHaveBeenCalled();
+    await afterDeadline(closing, 1);
     expect(stuck.kill).toHaveBeenCalledWith('SIGKILL');
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringMatching(/^\[LogMessageCheckers\] Checker echo for session s1 \(run \d+\) \(pid 515151\) did not exit after it was killed$/)
@@ -697,7 +719,7 @@ describe('LogMessageCheckers', () => {
     // The next run begins: the first run's checker ignores its closed input, so it is killed only after the grace.
     checkers.beginRun('s1', { runtime: NODE });
     expect(alive(spawned[0].pid)).toBe(true);
-    await checkers.closeSession('s1');
+    await afterDeadline(checkers.closeSession('s1'), FAST.stopGraceMs!);
     expect(alive(spawned[0].pid)).toBe(false);
 
     checkers.beginRun('s2', { runtime: NODE });
@@ -705,7 +727,7 @@ describe('LogMessageCheckers', () => {
     markEnded('s2', true);
     expect(checkers.beginRun('s2', { runtime: NODE })).toBeUndefined();
     expect(alive(spawned[1].pid)).toBe(true);
-    await checkers.closeSession('s2');
+    await afterDeadline(checkers.closeSession('s2'), FAST.stopGraceMs!);
     expect(alive(spawned[1].pid)).toBe(false);
   });
 
