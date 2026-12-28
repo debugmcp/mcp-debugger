@@ -353,7 +353,9 @@ describe('jdi-resolver', () => {
 
       expect(status).toMatchObject({ stale: true, recompiled: false });
       expect(status.dir).toContain(path.join('java', 'out'));
-      expect(status.error).toContain('javac failed: JdiDapServer.java:42: error: cannot find symbol');
+      expect(status.failure?.kind).toBe('javac_failed');
+      expect(status.error).toContain('JdiDapServer.java:42: error: cannot find symbol');
+      expect(status.error).toContain(path.join('java', 'out'));
     });
 
     it('JDI_BRIDGE_DIR is an explicit override: never stat-compared, never recompiled', () => {
