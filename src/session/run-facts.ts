@@ -59,8 +59,8 @@ export interface RunFacts {
   /**
    * Whether a separate program target connected to the debug adapter during
    * this run (issue #1464). Present only for launches whose adapter adopts a
-   * separate program target (`childSessionStrategy: 'launchWithPendingTarget'`,
-   * i.e. js-debug) and omitted for attaches, `noDebug` launches, and all other
+   * separate program target (as reported by the proxy worker when the adapter
+   * connects) and omitted for attaches, `noDebug` launches, and all other
    * adapters: `true` once connected, `false` while none has connected.
    */
   programTargetConnected?: boolean;

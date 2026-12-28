@@ -869,7 +869,8 @@ export class DapProxyWorker {
         // entry stop the bridge binds at.
         await this.sendInitialFunctionBreakpoints();
         this.state = ProxyState.CONNECTED;
-        this.sendStatus('adapter_connected');
+        const expectsProgramTarget = this.adapterPolicy.childSessionStrategy === 'launchWithPendingTarget';
+        this.sendStatus('adapter_connected', expectsProgramTarget ? { expectsProgramTarget: true } : {});
         // Queueing policies never reach handleInitializedEvent, which is where
         // every other adapter reports adapter_configured_and_launched — so a
         // js-debug launch had no readiness signal but a stop, a terminal

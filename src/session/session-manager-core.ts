@@ -2946,7 +2946,14 @@ export abstract class SessionManagerCore extends EventEmitter {
     proxyManager.on('exited', handleExited);
     handlers.set('exited', handleExited);
 
-    // Single runtime writer for `session.run.programTargetConnected` (issue #1464).
+    // Single runtime writers for `session.run.expectsProgramTarget` and
+    // `session.run.programTargetConnected` (issue #1464).
+    const recordExpectsProgramTarget = () => {
+      session.run.expectsProgramTarget = true;
+    };
+    proxyManager.on('expects-program-target', recordExpectsProgramTarget);
+    handlers.set('expects-program-target', recordExpectsProgramTarget);
+
     const recordProgramTargetConnected = () => {
       if (tracksProgramTarget(session.run)) {
         session.run.programTargetConnected = true;

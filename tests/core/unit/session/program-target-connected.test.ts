@@ -221,6 +221,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
+      dependencies.mockProxyManager.emit('expects-program-target' as any);
       process.nextTick(() => {
         dependencies.mockProxyManager.emit('exited', 0);
       });
@@ -248,6 +249,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
+      dependencies.mockProxyManager.emit('expects-program-target' as any);
       process.nextTick(() => {
         dependencies.mockProxyManager.emit('program-target-connected' as any);
         dependencies.mockProxyManager.emit('exited', 0);
@@ -272,6 +274,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
+      dependencies.mockProxyManager.emit('expects-program-target' as any);
       process.nextTick(() => {
         dependencies.mockProxyManager.emit('exited', 0);
       });
@@ -293,6 +296,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
+      dependencies.mockProxyManager.emit('expects-program-target' as any);
       // Never emits adapter-configured or program-target-connected during launch ceiling
     }) as any;
 
@@ -323,6 +327,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
+      dependencies.mockProxyManager.emit('expects-program-target' as any);
       process.nextTick(() => {
         dependencies.mockProxyManager.emit('exited', 0);
       });
@@ -336,6 +341,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
+      dependencies.mockProxyManager.emit('expects-program-target' as any);
       process.nextTick(() => {
         dependencies.mockProxyManager.emit('adapter-configured');
         dependencies.mockProxyManager.emit('exited', 0);
@@ -354,6 +360,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
+      dependencies.mockProxyManager.emit('expects-program-target' as any);
       process.nextTick(() => {
         dependencies.mockProxyManager.emit('exited', 0);
       });
@@ -395,6 +402,7 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
       setMockProxyRunning(dependencies.mockProxyManager, true);
       dependencies.mockProxyManager.startCalls.push(startConfig);
+      dependencies.mockProxyManager.emit('expects-program-target' as any);
       process.nextTick(() => {
         dependencies.mockProxyManager.emit('exited', 0);
       });

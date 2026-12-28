@@ -270,10 +270,10 @@ export interface Run {
    */
   attachFootprint?: AttachFootprint;
   /**
-   * True when this launch's adapter adopts a separate program target
-   * (`childSessionStrategy: 'launchWithPendingTarget'`, i.e. js-debug) and
-   * this run expects one to connect (not an attach and not `noDebug`, issue
-   * #1464). Set once in `ProxyLauncher.start` and reset per launch/attach.
+   * True when the proxy worker reported that this launch's adapter adopts a
+   * separate program target (issue #1464). Written once from the worker's
+   * `adapter_connected` status in `SessionManagerCore` and reset per
+   * launch/attach in `ProxyLauncher.start`.
    */
   expectsProgramTarget?: boolean;
   /**

@@ -235,8 +235,6 @@ export class ProxyLauncher {
       // no attach transform turns attach-shaped arguments into a launch.
       const isBorrowed = launchConfigIsAttach(plan.launchConfig);
       session.run.programOwnership = isBorrowed ? 'borrowed' : 'owned';
-      session.run.expectsProgramTarget =
-        this.ctx.selectPolicy(session.language).childSessionStrategy === 'launchWithPendingTarget' ? true : undefined;
       session.run.childDebuggingOptedOut = detectChildDebuggingOptOut(
         session.language,
         isBorrowed,

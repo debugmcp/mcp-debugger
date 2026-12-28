@@ -100,7 +100,8 @@ function createNoConnectFixtures(): {
 function startInspectTarget(scriptPath: string): Promise<{ child: ChildProcess; port: number }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['--inspect=127.0.0.1:0', scriptPath], {
-      stdio: ['pipe', 'pipe', 'pipe']
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
     });
     let stderr = '';
     const timer = setTimeout(() => {
