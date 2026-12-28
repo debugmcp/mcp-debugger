@@ -1954,7 +1954,6 @@ export abstract class SessionManagerCore extends EventEmitter {
       }
 
       view = parentProxy.createChildView(child.id);
-      if (this.childCloseSemantics(child) === 'release') view.releaseReportId = reported.reportId;
       child.proxyManager = view;
       this.setupProxyEventHandlers(child, view, { stopOnEntry: false });
       this._updateSessionState(child, SessionState.RUNNING, { site: 'adoptReportedChild', event: 'adopt' });

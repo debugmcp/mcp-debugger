@@ -2181,7 +2181,7 @@ export class DapProxyWorker {
       case CHILD_CLOSE_COMMAND: {
         const args = (payload.dapArgs ?? {}) as ChildCloseArgs;
         const body = await this.childConnections.close(payload.sessionId, {
-          terminateDebuggee: args.terminateDebuggee !== false, reap: args.reap === true, reportId: args.reportId
+          terminateDebuggee: args.terminateDebuggee !== false, reap: args.reap === true
         });
         this.sendDapResponse(payload.requestId, true, { body }, undefined, payload.sessionId);
         return;

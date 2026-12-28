@@ -1,7 +1,6 @@
 import { buildToolDefinitions } from '../../../../src/server/tool-schemas.js';
 import { ChildProcess } from 'node:child_process';
 import { ChildProxyView } from '../../../../src/proxy/child-proxy-view.js';
-import { THROWAWAY_RELEASE_TIMEOUT_MS } from '../../../../src/proxy/throwaway-release.js';
 import type { ChildConnections } from '../../../../src/proxy/child-connections.js';
 import { AdapterRegistry } from '../../../../src/adapters/adapter-registry.js';
 import { event, response } from '../../../test-utils/helpers/scripted-dap-adapter.js';
@@ -84,14 +83,11 @@ it('A2 overlapping child closes join even with different intent', async () => {
 
 it.each([true, false])('A2 cancel during attach, throwaway=%s', async js => {
   await root(true, js);
-  const close = vi.spyOn(connections(), 'close');
   const child = s.dap.reportChild();
   if (js) child.refuseDisconnectBeforeConfigurationDone = true;
   await child.hold('attach');
   const member = s.manager.getAllSessions().find(row => row.id !== s.id)!;
   const answer = await s.call('close_debug_session', { sessionId: member.id });
-  // Adoption already took the report. Only the connection owns its release.
-  expect(close.mock.calls[0][1].reportId).toBeUndefined();
   await vi.waitFor(() => {
     expect(s.dap.replies.map(r => [r.command, r.success])).toEqual([['startDebugging', js]]);
     if (js) expect(frames(s.dap.connections[2])).toEqual([false]);
@@ -626,28 +622,16 @@ it('a successful child close without disconnect evidence leaves the write unknow
   expect(ending.acts).toStrictEqual([{ kind: 'detach', connection: 'child', outcome: 'unknown' }]);
 });
 
-it.each([true, false])('js-debug child close before adoption waits for release, borrowed=%s', async borrowed => {
-  const { child, id, ending, resume } = await beforeAdoption(borrowed, true);
-  const held = child.hold('disconnect');
-  const release = vi.spyOn(s.proxy, 'sendDapRequest');
-  const send = vi.spyOn(s.proxy, 'sendDapRequestAs');
+it('a borrowed js-debug child close reports what the view sent before adoption', async () => {
+  // In production js-debug waits only on microtasks here, so an outside close
+  // cannot land in this window. After resume, adoption's failure path releases the held report.
+  const { id, ending, resume } = await beforeAdoption(true, true);
   try {
-    const close = s.call('close_debug_session', { sessionId: id });
-    const request = await Promise.race([held, close.then(() => { throw Error('close answered before disconnect'); })]);
-    child.send(response(request, {}, borrowed ? undefined : 'busy'));
-    const answer = JSON.parse(await close);
-    expect(send.mock.calls.find(([, command]) => command === 'childClose')?.[3]?.timeoutMs)
-      .toBe(THROWAWAY_RELEASE_TIMEOUT_MS);
-    expect(answer).toEqual(borrowed
-      ? { success: true, released: true, message: 'Closed debug session: session-1. ' + confirmed }
-      : { success: true, warning: refusal, detail: 'busy', message: 'Closed debug session: session-1. ' + refusal });
-    expect(ending.acts).toMatchObject([{ kind: 'detach', written: true, outcome: borrowed ? 'answered' : 'refused' }]);
+    const answer = JSON.parse(await s.call('close_debug_session', { sessionId: id }));
+    const warning = 'Release not confirmed: no detach was sent.';
+    expect(answer).toEqual({ success: true, warning, message: 'Closed debug session: session-1. ' + warning });
+    expect(ending.acts).toEqual([{ kind: 'detach', connection: 'child', written: false, outcome: 'unknown' }]);
   } finally {
     resume();
   }
-  await new Promise(resolve => setImmediate(resolve));
-  expect(release.mock.calls.map(([command]) => command)).not.toContain('childRelease');
-  await connections().releaseAllHeld('worker shutdown');
-  expect(frames(child)).toEqual([false]);
-  expect(s.dap.connections).toHaveLength(2);
 });

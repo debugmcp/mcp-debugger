@@ -411,3 +411,10 @@ it('an unwritten child termination with an observed end never implies a reply wa
   expect(answer.message).toContain('No termination request was sent.');
   expect(answer.message).not.toContain('reply');
 });
+
+it('an unknown child termination write with an observed end does not imply nothing was sent', () => {
+  const record = new EndingEvidence();
+  record.recordAct({ kind: 'terminate-disconnect', connection: 'child', outcome: 'unknown' });
+  const answer = composeEnding(classifyEnding(record), { tool: 'close', fallback: { processEnded: true } });
+  expect(answer.message).not.toContain('No termination request was sent');
+});
