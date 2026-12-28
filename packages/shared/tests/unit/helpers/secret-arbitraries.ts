@@ -7,7 +7,7 @@
  * the stderr sanitizer derives its value regex from the redaction rule
  * table, and these arbitraries generate against that same table.
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 
 export const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 export const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
