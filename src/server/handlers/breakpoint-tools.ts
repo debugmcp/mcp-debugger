@@ -17,6 +17,11 @@ import type { FunctionBreakpointRemoval } from '../../session/session-manager-op
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { requireSessionId, type WithSessionId } from '../tool-validation.js';
 import { debuggerOffWhyFor, describeStaleBuild, isForeignAttach, readLineContext, runFactsFor } from './shared.js';
+import {
+  endedWithoutProgramTarget,
+  NO_PROGRAM_TARGET_CONNECTED_MESSAGE,
+  NO_PROGRAM_TARGET_ENDED_SET_BREAKPOINT_WARNING
+} from '../../session/run-facts.js';
 import { failureResult, jsonResult, sessionErrorResultOrThrow, type ToolResult } from '../tool-result.js';
 
 /**
@@ -141,9 +146,13 @@ async function setFunctionBreakpointBranch(ctx: ToolContext, args: WithSessionId
       timestamp: Date.now()
     });
 
+    const session = ctx.sessionManager.getSession(args.sessionId);
+    const noTargetEndedWarning = endedWithoutProgramTarget(session?.state, runFactsFor(ctx, args.sessionId))
+      ? NO_PROGRAM_TARGET_ENDED_SET_BREAKPOINT_WARNING
+      : undefined;
     const warnings = [
       recordMessage, fnGate.warning, condGate.policyNote, normalized?.note, nameHint, syncWarning,
-      debuggerOffNote(ctx, args.sessionId, breakpoint.verified)
+      debuggerOffNote(ctx, args.sessionId, breakpoint.verified), noTargetEndedWarning
     ].filter(Boolean);
     return jsonResult({
       success: breakpoint.verified || !isWithheldBreakpointMessage(breakpoint.message),
@@ -243,12 +252,16 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
       shown.logMessageCheck !== undefined
         ? undefined
         : (logPointGate.policyNote ?? condGate.policyNote);
+    const session = ctx.sessionManager.getSession(args.sessionId);
+    const noTargetEndedWarning = endedWithoutProgramTarget(session?.state, run)
+      ? NO_PROGRAM_TARGET_ENDED_SET_BREAKPOINT_WARNING
+      : undefined;
     // The stale-build sentence follows a snap on purpose: a move onto an
     // unlikely line is the symptom, the old build its likely cause.
     const warnings = [
       recordMessage, logPointGate.capabilityWarning, gatePolicyNote, syncWarning, snapWarning, staleBuild,
       recordMessage === 'Unbound breakpoint' ? attachChildBreakpointHint(run) : undefined,
-      debuggerOffNote(ctx, args.sessionId, breakpoint.verified)
+      debuggerOffNote(ctx, args.sessionId, breakpoint.verified), noTargetEndedWarning
     ].filter(Boolean);
     const result: ToolResult = jsonResult({
       success: breakpoint.verified || !isWithheldBreakpointMessage(breakpoint.message),
@@ -327,11 +340,15 @@ export const listBreakpointsTool: ToolHandler = async (ctx, args) => {
     const anyUnverified =
       breakpoints.some((bp) => !bp.verified) || functionBreakpoints.some((bp) => !bp.verified);
     const session = ctx.sessionManager.getSession(args.sessionId);
+    const run = runFactsFor(ctx, args.sessionId);
     const scopeWarning = breakpoints.length + functionBreakpoints.length > 0 &&
       (session?.state === SessionState.UNKNOWN || session?.state === SessionState.RUNNING || session?.state === SessionState.PAUSED)
-      ? buildAttachBreakpointScopeWarning(runFactsFor(ctx, args.sessionId))
+      ? buildAttachBreakpointScopeWarning(run)
       : undefined;
-    const why = [debuggerOffNote(ctx, args.sessionId, !anyUnverified), scopeWarning].filter(Boolean).join(' ');
+    const noTargetWarning = anyUnverified && endedWithoutProgramTarget(session?.state, run)
+      ? NO_PROGRAM_TARGET_CONNECTED_MESSAGE
+      : undefined;
+    const why = [debuggerOffNote(ctx, args.sessionId, !anyUnverified), scopeWarning, noTargetWarning].filter(Boolean).join(' ');
     return jsonResult({
       success: true,
       // The caller's logMessage, with logMessageSent beside it when the

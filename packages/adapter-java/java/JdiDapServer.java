@@ -101,6 +101,47 @@ public class JdiDapServer {
     // thread), so a set is enough.
     private final Set<Long> invoking = ConcurrentHashMap.newKeySet();
 
+    // --- Suspensions the bridge owes, and thread-policy stops (issue #1549) ---
+    // Invariant: after a continue is answered, no thread is suspended by the
+    // debugger except the thread of a stop that has been reported or is
+    // reported right after the answer (the kept stop below). A continue
+    // releases every suspension the bridge owes, whichever thread it names:
+    // the bridge does not support single-thread execution
+    // (supportsSingleThreadExecutionRequests), so by DAP a continue resumes
+    // the program. What a continue or a step resumes is read from these
+    // records, each written where the bridge makes the suspension and
+    // cleared where it releases it; no later event can overwrite one:
+    //  - `owedAll`: suspensions of every thread (a reported stop whose event
+    //    set suspended every thread, a pause of every thread, the VM's start
+    //    suspension). One vm.resume() each.
+    //  - `pausedThreads`: threads a pause of one thread suspended.
+    //  - `heldStop`: the reported thread-policy breakpoint stop, one
+    //    suspension of its thread (its own event).
+    //  - `pendingStop`: at most one hit of a thread-policy breakpoint taken
+    //    while another stop is current (a held one, or one of every thread),
+    //    suspended by its own event and reported after the current stop is
+    //    continued. A further such hit is let run and counted.
+    // While a stop is held, another thread that reaches its line is let run
+    // at once and counted as an observed arrival, before its condition is
+    // evaluated; a hit whose condition was evaluated while its line became
+    // the held one is counted the same way (holdThreadStop classifies under
+    // holdLock against the stop held at that moment).
+    // Bounded: two stop records, a counter, a map of the threads the client
+    // paused. Guarded by holdLock: the event loop's decide-and-record (and
+    // its stopped event) and continue's release-and-promote are atomic with
+    // respect to each other. Lock order: holdLock, then refLock or the send
+    // monitor (`this`, held by sendDapMessage); never holdLock inside either.
+    // cleanup() holds `this`, so its callers end the records before it
+    // (disconnect, terminate); so do VMDeath/VMDisconnect and a new attach
+    // or launch.
+    private final Object holdLock = new Object();
+    private ThreadStop heldStop;
+    private ThreadStop pendingStop;
+    private int owedAll = 0;
+    private boolean startCounted = false; // the VM's start suspension is in owedAll
+    private int passedWithoutHold = 0;    // thread-policy hits let run during a stop of every thread
+    private final Map<Long, ThreadReference> pausedThreads = new LinkedHashMap<>();
+
     // --- Breakpoint IDs ---
     private final AtomicInteger nextBreakpointId = new AtomicInteger(1);
 
@@ -143,7 +184,6 @@ public class JdiDapServer {
     private volatile boolean running = true;
     private volatile boolean launchSuspended = false; // true if we launched with suspend=y
     private volatile boolean stopOnEntry = true; // whether to stop on entry in launch mode
-    private volatile boolean lastStopAllThreads = true; // tracks whether last stop suspended all threads
 
     // --- Exception stop state (retained for DAP exceptionInfo) ---
     // Written by the JDI event-loop thread, read by the socket-reader thread.
@@ -349,6 +389,15 @@ public class JdiDapServer {
                     }
                     handleBreakpointState(reqSeq);
                     break;
+                case "jdiSuspensionState":
+                    // A test probe: every thread's suspendCount and the
+                    // suspensions the bridge owes. Answered only under --debug.
+                    if (!debug) {
+                        sendErrorResponse(reqSeq, command, "Unsupported command: " + command);
+                        break;
+                    }
+                    handleSuspensionState(reqSeq);
+                    break;
                 default:
                     log("Unhandled command: " + command);
                     sendErrorResponse(reqSeq, command, "Unsupported command: " + command);
@@ -399,6 +448,7 @@ public class JdiDapServer {
     }
 
     private void handleAttach(int reqSeq, Map<String, Object> args) throws Exception {
+        forgetHolds(); // a new VM: no hold of an earlier one applies
         readSourceRoots(args);
         String host = strOr(args, "host", strOr(args, "hostName", "localhost"));
         int port = intVal(args, "port");
@@ -415,10 +465,21 @@ public class JdiDapServer {
 
         vm = connector.attach(connArgs);
         log("Attached to VM: " + vm.description());
+        // A target started with suspend=y is held by its start suspension,
+        // which the event loop also sees as the VMStartEvent; counted once.
+        synchronized (holdLock) {
+            if (!startCounted && everyThreadSuspended()) {
+                startCounted = true;
+                owedAll++;
+            }
+        }
 
         boolean suspend = boolVal(args, "stopOnEntry", false);
         if (suspend) {
-            vm.suspend();
+            synchronized (holdLock) {
+                vm.suspend();
+                owedAll++;
+            }
             log("VM suspended (stopOnEntry=true)");
         }
 
@@ -429,6 +490,7 @@ public class JdiDapServer {
     }
 
     private void handleLaunch(int reqSeq, Map<String, Object> args) throws Exception {
+        forgetHolds(); // a new VM: no hold of an earlier one applies
         readSourceRoots(args);
         String mainClass = str(args, "mainClass");
         if (mainClass == null || mainClass.isEmpty()) {
@@ -580,6 +642,11 @@ public class JdiDapServer {
 
         log("Attached to launched VM on port " + jdwpPort);
         launchSuspended = true;
+        synchronized (holdLock) {
+            // Launched with suspend=y: the start suspension is owed.
+            startCounted = true;
+            owedAll++;
+        }
 
         startEventLoop();
         registerPendingBreakpoints();
@@ -1403,6 +1470,29 @@ public class JdiDapServer {
         sendResponse(reqSeq, "jdiBreakpointState", true, body);
     }
 
+    /** Every thread's suspendCount and the owed records (a test probe, answered only under --debug). */
+    private void handleSuspensionState(int reqSeq) {
+        List<Map<String, Object>> threads = new ArrayList<>();
+        Map<String, Object> body = new HashMap<>();
+        synchronized (holdLock) {
+            if (vm != null) {
+                for (ThreadReference t : vm.allThreads()) {
+                    Map<String, Object> entry = new HashMap<>();
+                    entry.put("id", t.uniqueID());
+                    entry.put("name", t.name());
+                    entry.put("suspendCount", suspendCount(t));
+                    threads.add(entry);
+                }
+            }
+            body.put("owedAll", owedAll);
+            body.put("held", heldStop != null ? heldStop.threadId : 0);
+            body.put("kept", pendingStop != null ? pendingStop.threadId : 0);
+            body.put("paused", new ArrayList<>(pausedThreads.keySet()));
+        }
+        body.put("threads", threads);
+        sendResponse(reqSeq, "jdiSuspensionState", true, body);
+    }
+
     // ========== Function Breakpoints (issue #292) ==========
 
     /**
@@ -1716,11 +1806,12 @@ public class JdiDapServer {
 
                 sendStoppedEvent("entry", threadId);
             } else {
-                // stopOnEntry=false: resume the VM so breakpoints can fire
-                try {
-                    resumeAllThreads();
-                } catch (Exception e) {
-                    log("Error resuming VM after configurationDone: " + e.getMessage());
+                // stopOnEntry=false: release the start suspension so breakpoints can fire
+                synchronized (holdLock) {
+                    if (owedAll > 0) {
+                        owedAll--;
+                        releaseOwed(Collections.emptyList(), 1);
+                    }
                 }
             }
         }
@@ -2027,27 +2118,165 @@ public class JdiDapServer {
             return;
         }
         long threadId = longVal(args, "threadId");
-        boolean allContinued;
-        try {
-            if (!lastStopAllThreads && threadId > 0) {
-                // Only a single thread was suspended — resume just that thread
-                for (ThreadReference t : vm.allThreads()) {
-                    if (t.uniqueID() == threadId) {
-                        resumeOneThread(t);
-                        break;
-                    }
+        synchronized (holdLock) {
+            ThreadStop held = heldStop;
+            ThreadStop kept = pendingStop;
+            OwedRelease owed = takeOwed();
+            String keptLetRun = null;
+            if (kept != null) {
+                if (kept.threadId == threadId) {
+                    keptLetRun = "the continue named its thread";
+                } else {
+                    Boolean stillSet = breakpointStillSet(kept.location);
+                    if (stillSet == null) keptLetRun = "the VM disconnected";
+                    else if (!stillSet) keptLetRun = "its breakpoint was removed before it could be reported";
                 }
-                allContinued = false;
-            } else {
+                if (keptLetRun != null) owed.threads.add(kept.thread);
+            }
+            boolean nothingOwed = owed.threads.isEmpty() && owed.all == 0 && kept == null;
+            releaseOwed(owed.threads, owed.all);
+            if (nothingOwed) recoverUnrecordedSuspension();
+            ThreadStop promoted = kept != null && keptLetRun == null ? kept : null;
+            Map<String, Object> body = new HashMap<>();
+            body.put("allThreadsContinued", promoted == null);
+            sendResponse(reqSeq, "continue", true, body);
+            if (held != null) sayHoldEnded(held);
+            sayPassedWithoutHold(owed.passedWithoutHold);
+            if (keptLetRun != null) {
+                sayKeptLetRun(kept, keptLetRun);
+            } else if (promoted != null) {
+                // The kept hit becomes the held stop, reported after the
+                // continue's response so the client does not take it as resumed.
+                heldStop = promoted;
+                sendEvent("stopped", promoted.body);
+            }
+        }
+    }
+
+    /** What a continue or a step takes off the records: every owed suspension but the kept stop's. */
+    private static final class OwedRelease {
+        final List<ThreadReference> threads = new ArrayList<>();
+        int all;
+        int passedWithoutHold;
+    }
+
+    /** Clear the records a continue or step ends (holdLock held); the kept stop is the caller's. */
+    private OwedRelease takeOwed() {
+        OwedRelease owed = new OwedRelease();
+        owed.threads.addAll(pausedThreads.values());
+        if (heldStop != null) owed.threads.add(heldStop.thread);
+        owed.all = owedAll;
+        owed.passedWithoutHold = passedWithoutHold;
+        pausedThreads.clear();
+        heldStop = null;
+        pendingStop = null;
+        owedAll = 0;
+        passedWithoutHold = 0;
+        return owed;
+    }
+
+    /**
+     * Release owed suspensions: each thread's own first, then one resume of
+     * every thread per owed suspension of every thread, so a thread that
+     * another suspension also holds runs with the others, not before them.
+     * Every resume is attempted even when another fails (the VM went away, a
+     * thread was collected); the caller answers once whatever happens.
+     */
+    private void releaseOwed(Collection<ThreadReference> threads, int all) {
+        for (ThreadReference thread : threads) {
+            try {
+                resumeOneThread(thread);
+            } catch (VMDisconnectedException | ObjectCollectedException | IllegalThreadStateException e) {
+                log("Release of thread " + thread + " failed: " + e);
+            }
+        }
+        for (int i = 0; i < all; i++) {
+            try {
                 resumeAllThreads();
-                allContinued = true;
+            } catch (VMDisconnectedException e) {
+                log("Release of every thread failed: " + e);
+                return;
+            }
+        }
+    }
+
+    /**
+     * A continue or step found nothing owed. If the VM is nevertheless fully
+     * suspended (a suspension no record saw, as main recovered with one
+     * resume of every thread), resume every thread once.
+     */
+    private void recoverUnrecordedSuspension() {
+        try {
+            if (everyThreadSuspended()) {
+                log("Every thread is suspended and no suspension is recorded: resuming every thread once");
+                resumeAllThreads();
             }
         } catch (VMDisconnectedException e) {
-            allContinued = true;
+            log("Recovery resume failed: " + e);
         }
-        Map<String, Object> body = new HashMap<>();
-        body.put("allThreadsContinued", allContinued);
-        sendResponse(reqSeq, "continue", true, body);
+    }
+
+    private boolean everyThreadSuspended() {
+        List<ThreadReference> threads = vm.allThreads();
+        if (threads.isEmpty()) return false;
+        for (ThreadReference t : threads) {
+            if (suspendCount(t) == 0) return false;
+        }
+        return true;
+    }
+
+    private void sayPassedWithoutHold(int passed) {
+        if (passed == 0) return;
+        sendOutputEvent("console", passed + (passed == 1 ? " hit of a thread-policy breakpoint was" : " hits of thread-policy breakpoints were")
+            + " let run while every thread was stopped: one is kept to report after such a stop, no more.\n");
+    }
+
+    /** A thread-policy hold ends: say what was let run while it was held. */
+    private void sayHoldEnded(ThreadStop held) {
+        if (held.arrivals == 0 && held.passed == 0) return;
+        StringBuilder text = new StringBuilder("While thread " + held.threadId
+            + " was held at breakpoint " + held.where + ",");
+        if (held.arrivals > 0) {
+            String unevaluated = "";
+            if (held.conditional && held.notEvaluated > 0) {
+                unevaluated = held.notEvaluated == held.arrivals ? " (their condition was not evaluated)"
+                    : " (the condition of " + held.notEvaluated + " of them was not evaluated)";
+            }
+            text.append(' ').append(held.arrivals).append(" other arrival")
+                .append(held.arrivals == 1 ? " at it was" : "s at it were")
+                .append(" observed and let run").append(unevaluated).append('.');
+        }
+        if (held.passed > 0) {
+            text.append(' ').append(held.passed)
+                .append(held.passed == 1 ? " hit of another breakpoint was" : " hits of other breakpoints were")
+                .append(" let run: one other stop is kept to report after a held thread-policy stop, no more.");
+        }
+        sendOutputEvent("console", text.append('\n').toString());
+    }
+
+    private void sayKeptLetRun(ThreadStop kept, String why) {
+        sendOutputEvent("console", "The stop of thread " + kept.threadId + " at breakpoint " + kept.where
+            + ", kept to report after the current one, was not reported and its thread was let run: " + why + ".\n");
+    }
+
+    private static int suspendCount(ThreadReference thread) {
+        try {
+            return thread.suspendCount();
+        } catch (ObjectCollectedException e) {
+            return 0;
+        }
+    }
+
+    /** A breakpoint request is still set at the line, whichever request it now is; null when the VM is gone. */
+    private Boolean breakpointStillSet(Location location) {
+        try {
+            for (BreakpointRequest request : vm.eventRequestManager().breakpointRequests()) {
+                if (request.isEnabled() && request.location().equals(location)) return true;
+            }
+            return false;
+        } catch (VMDisconnectedException e) {
+            return null;
+        }
     }
 
     private void handlePause(int reqSeq, Map<String, Object> args) {
@@ -2064,8 +2293,11 @@ public class JdiDapServer {
                         // Idempotent: pausing an already-suspended thread must not
                         // deepen its JDI suspend count, or a single resume won't
                         // release it.
-                        if (!t.isSuspended()) {
-                            t.suspend();
+                        synchronized (holdLock) {
+                            if (!t.isSuspended()) {
+                                t.suspend();
+                                pausedThreads.put(t.uniqueID(), t);
+                            }
                         }
                         sendStoppedEvent("pause", t.uniqueID(), false);
                         sendResponse(reqSeq, "pause", true, new HashMap<>());
@@ -2089,7 +2321,10 @@ public class JdiDapServer {
                     }
                 }
                 if (anyRunning) {
-                    vm.suspend();
+                    synchronized (holdLock) {
+                        vm.suspend();
+                        owedAll++;
+                    }
                 } else {
                     log("Pause: VM already fully suspended; reporting stopped without deepening suspend count");
                 }
@@ -2127,21 +2362,38 @@ public class JdiDapServer {
             stepReq.addCountFilter(1);
             stepReq.setSuspendPolicy(EventRequest.SUSPEND_ALL);
             stepReq.enable();
-            resumeAllThreads();
         } catch (Exception e) {
             sendErrorResponse(reqSeq, cmdName, "Step error: " + e.getMessage());
             return;
         }
-        sendResponse(reqSeq, cmdName, true, new HashMap<>());
+        synchronized (holdLock) {
+            // A step resumes the program: it releases every owed suspension,
+            // ends a thread-policy hold, and the kept stop's thread runs too.
+            ThreadStop held = heldStop;
+            ThreadStop kept = pendingStop;
+            OwedRelease owed = takeOwed();
+            if (kept != null) owed.threads.add(kept.thread);
+            boolean nothingOwed = owed.threads.isEmpty() && owed.all == 0;
+            releaseOwed(owed.threads, owed.all);
+            if (nothingOwed) recoverUnrecordedSuspension();
+            sendResponse(reqSeq, cmdName, true, new HashMap<>());
+            if (held != null) sayHoldEnded(held);
+            sayPassedWithoutHold(owed.passedWithoutHold);
+            if (kept != null) sayKeptLetRun(kept, "the current stop was stepped");
+        }
     }
 
     private void handleDisconnect(int reqSeq, Map<String, Object> args) {
+        // Said before the answer, outside cleanup(), which holds the send
+        // monitor (see holdLock). disposeVm lets every thread run.
+        endHolds("the session disconnected");
         sendResponse(reqSeq, "disconnect", true, new HashMap<>());
         cleanup();
         running = false;
     }
 
     private void handleTerminate(int reqSeq, Map<String, Object> args) {
+        endHolds("the session was terminated");
         cleanup();
         sendResponse(reqSeq, "terminate", true, new HashMap<>());
     }
@@ -2474,13 +2726,24 @@ public class JdiDapServer {
 
                     boolean stopped = false; // true once a stopping event (breakpoint/step/exception) is seen
                     Map<String, Object> stoppedBody = null;
+                    // The breakpoint event the stop is reported for, when it is one.
+                    BreakpointEvent stoppedAt = null;
+                    boolean threadSet = eventSet.suspendPolicy() == EventRequest.SUSPEND_EVENT_THREAD;
+                    boolean arrivalCounted = false; // one arrival per set, however many requests share the line
 
                     for (Event event : eventSet) {
                         if (event instanceof BreakpointEvent) {
                             BreakpointEvent bpe = (BreakpointEvent) event;
+                            BreakpointRequest bpr = (BreakpointRequest) bpe.request();
+
+                            // Another thread at a held thread-policy breakpoint
+                            // runs on, counted, before its condition (#1549).
+                            if (threadSet && countedAtHeldStop(bpe, bpr, arrivalCounted)) {
+                                arrivalCounted = true;
+                                continue;
+                            }
 
                             // Check conditional breakpoint
-                            BreakpointRequest bpr = (BreakpointRequest) bpe.request();
                             String condition = bpr != null ? (String) bpr.getProperty("condition") : null;
                             if (condition != null && !condition.isEmpty()) {
                                 // Evaluate condition
@@ -2500,6 +2763,7 @@ public class JdiDapServer {
                                 stoppedBody = new HashMap<>();
                                 stoppedBody.put("reason", isFnBp ? "function breakpoint" : "breakpoint");
                                 stoppedBody.put("threadId", bpe.thread().uniqueID());
+                                stoppedAt = bpe;
                             }
                             resume = false;
                             stopped = true;
@@ -2533,6 +2797,12 @@ public class JdiDapServer {
                             // Do NOT resume — configurationDone will resume when client is ready.
                             log("VMStartEvent received, keeping VM suspended");
                             resume = false;
+                            synchronized (holdLock) {
+                                if (!startCounted && eventSet.suspendPolicy() == EventRequest.SUSPEND_ALL) {
+                                    startCounted = true;
+                                    owedAll++;
+                                }
+                            }
 
                         } else if (event instanceof ThreadStartEvent) {
                             ThreadStartEvent tse = (ThreadStartEvent) event;
@@ -2544,6 +2814,7 @@ public class JdiDapServer {
 
                         } else if (event instanceof VMDeathEvent) {
                             log("VM death event");
+                            endHolds("the program ended");
                             maybeSendExitedEvent(); // issue #368: exited before terminated
                             sendEvent("terminated", new HashMap<>());
                             running = false;
@@ -2551,6 +2822,7 @@ public class JdiDapServer {
 
                         } else if (event instanceof VMDisconnectEvent) {
                             log("VM disconnect event");
+                            endHolds("the VM disconnected");
                             maybeSendExitedEvent(); // issue #368: exited before terminated
                             sendEvent("terminated", new HashMap<>());
                             running = false;
@@ -2574,11 +2846,18 @@ public class JdiDapServer {
                         }
                     }
 
-                    if (stoppedBody != null) {
+                    if (stoppedBody != null && threadSet && stoppedAt != null) {
+                        stoppedBody.put("allThreadsStopped", false);
+                        // Reported, kept for later, or let run (#1549).
+                        if (!holdThreadStop(stoppedAt, stoppedBody)) resume = true;
+                    } else if (stoppedBody != null) {
                         boolean allStopped = eventSet.suspendPolicy() == EventRequest.SUSPEND_ALL;
                         stoppedBody.put("allThreadsStopped", allStopped);
-                        lastStopAllThreads = allStopped;
-                        sendEvent("stopped", stoppedBody);
+                        synchronized (holdLock) {
+                            // Reported and kept suspended: owed until a continue or step.
+                            if (allStopped) owedAll++;
+                            sendEvent("stopped", stoppedBody);
+                        }
                     }
                     if (resume) {
                         resumeEventSet(eventSet);
@@ -2586,6 +2865,7 @@ public class JdiDapServer {
                 }
             } catch (VMDisconnectedException e) {
                 log("VM disconnected in event loop");
+                endHolds("the VM disconnected");
                 maybeSendExitedEvent(); // issue #368: exited before terminated
                 sendEvent("terminated", new HashMap<>());
             } catch (InterruptedException e) {
@@ -2640,6 +2920,135 @@ public class JdiDapServer {
         }
         sendBreakpointEvents(events);
         return Math.max(planted, 0);
+    }
+
+    /** A reported thread-policy breakpoint stop, or the one hit kept to report after it (#1549). */
+    private static final class ThreadStop {
+        final ThreadReference thread;
+        // The line, not the request: a setBreakpoints for the file replaces
+        // its requests (new objects, new ids) while the breakpoint stays.
+        final Location location;
+        final long threadId; // read once: the texts are said after the VM may be gone
+        final String where;
+        final boolean conditional;
+        final Map<String, Object> body;
+        boolean announced; // the client was told that arrivals run on
+        int arrivals;      // other threads that reached the line during the hold, let run
+        int notEvaluated;  // of them, the ones let run before their condition was evaluated
+        int passed;        // hits of other breakpoints during the hold, let run
+
+        ThreadStop(BreakpointEvent event, Map<String, Object> body) {
+            this.thread = event.thread();
+            this.threadId = thread.uniqueID();
+            this.location = event.location();
+            BreakpointRequest request = (BreakpointRequest) event.request();
+            Object id = request.getProperty("jdi-bp-id");
+            this.where = (id != null ? id + " " : "") + "(" + event.location() + ")";
+            Object condition = request.getProperty("condition");
+            this.conditional = condition instanceof String && !((String) condition).isEmpty();
+            this.body = body;
+        }
+    }
+
+    /**
+     * A thread reaches the breakpoint a thread-policy stop is held at: it is
+     * counted, and the caller lets it run. The first one is announced.
+     */
+    private boolean countedAtHeldStop(BreakpointEvent event, BreakpointRequest request, boolean alreadyCounted) {
+        if (request == null) return false;
+        synchronized (holdLock) {
+            ThreadStop held = heldStop;
+            if (held == null || held.thread.equals(event.thread()) || !held.location.equals(event.location())) {
+                return false;
+            }
+            if (!alreadyCounted) {
+                held.arrivals++;
+                held.notEvaluated++;
+            }
+            announceArrivals(held);
+            return true;
+        }
+    }
+
+    /** The first arrival at a held line is announced (holdLock held). */
+    private void announceArrivals(ThreadStop held) {
+        if (held.announced) return;
+        held.announced = true;
+        // Promise only what every end of the hold says: a continue or a step
+        // always says the count; a disconnect or the VM's end says it when
+        // the client can still receive it.
+        sendOutputEvent("console", "Breakpoint " + held.where + " has suspendPolicy \"thread\": while thread "
+            + held.threadId + " is held at it, other threads that reach it run on. They are counted,"
+            + " and the count is said when this stop is continued or stepped.\n");
+    }
+
+    /**
+     * A thread-policy breakpoint stops a thread. With no stop held, it is
+     * reported and held. During a hold, one hit is kept to report after the
+     * held stop is continued; a further one is counted and let run (false).
+     */
+    private boolean holdThreadStop(BreakpointEvent event, Map<String, Object> body) {
+        synchronized (holdLock) {
+            ThreadStop stop = new ThreadStop(event, body);
+            ThreadStop held = heldStop;
+            if (held != null && !held.thread.equals(stop.thread) && held.location.equals(stop.location)) {
+                // Its line became the held one while its condition was being
+                // evaluated (the kept stop was promoted): an arrival, whose
+                // condition was evaluated, not a hit of another breakpoint.
+                held.arrivals++;
+                announceArrivals(held);
+                return false;
+            }
+            if (owedAll == 0 && (held == null || held.thread.equals(stop.thread))) {
+                // No stop is current (or the held thread itself stops again: a
+                // method call of an evaluation reached a breakpoint): reported.
+                if (held != null) sayHoldEnded(held);
+                heldStop = stop;
+                sendEvent("stopped", body);
+                return true;
+            }
+            // Another stop is current: a held one, or a stop of every thread.
+            if (pendingStop == null) {
+                body.put("description", held != null
+                    ? "Breakpoint hit while thread " + held.threadId
+                        + " was held at another breakpoint; reported after that stop was continued."
+                    : "Breakpoint hit as a stop of every thread began; reported after that stop was continued.");
+                pendingStop = stop;
+                return true;
+            }
+            if (held != null) held.passed++;
+            else passedWithoutHold++;
+            return false;
+        }
+    }
+
+    /** A new VM: no record of an earlier one applies. */
+    private void forgetHolds() {
+        synchronized (holdLock) {
+            heldStop = null;
+            pendingStop = null;
+            owedAll = 0;
+            startCounted = false;
+            passedWithoutHold = 0;
+            pausedThreads.clear();
+        }
+    }
+
+    /**
+     * The session or the VM ends: say what the hold let run and what was
+     * kept, while the client can still receive output, then forget the
+     * records (disposeVm, or the VM's end, lets every thread run).
+     */
+    private void endHolds(String why) {
+        synchronized (holdLock) {
+            ThreadStop held = heldStop;
+            ThreadStop kept = pendingStop;
+            int passed = passedWithoutHold;
+            forgetHolds();
+            if (held != null) sayHoldEnded(held);
+            sayPassedWithoutHold(passed);
+            if (kept != null) sayKeptLetRun(kept, why);
+        }
     }
 
     private boolean evaluateCondition(ThreadReference thread, String condition) {
@@ -3168,7 +3577,6 @@ public class JdiDapServer {
     }
 
     private void sendStoppedEvent(String reason, long threadId, boolean allThreadsStopped) {
-        lastStopAllThreads = allThreadsStopped;
         Map<String, Object> body = new HashMap<>();
         body.put("reason", reason);
         body.put("threadId", threadId);
