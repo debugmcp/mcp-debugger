@@ -51,9 +51,13 @@ const SOURCES: Record<string, string[]> = {
     '        int mark = who.length(); // BP',
     '        return mark;',
     '    }',
+    '    static int hold2(String who) {',
+    '        int mark = who.length(); // BP2',
+    '        return mark;',
+    '    }',
     '    public static void main(String[] args) throws Exception {',
     '        Thread a = new Thread(() -> hold("first"), "T1");',
-    '        Thread b = new Thread(() -> hold("second"), "T2");',
+    '        Thread b = new Thread(() -> hold2("second"), "T2");',
     '        a.start(); b.start(); a.join(); b.join();',
     '    }',
     '}'
@@ -428,11 +432,18 @@ describe('Java frames and references across a method call and a resume (#1547, #
   }, TEST_TIMEOUT_MS);
 
   it('a single-thread continue retires the ids of the resumed thread only; another held thread still reads', async () => {
-    const line = lineOf('TwoHeld', 'BP');
-    await attachAndRun('TwoHeld', { TwoHeld: [{ line, suspendPolicy: 'thread' }] });
-    const stops = await stopsAfter(0, 2);
-    const [one, two] = stops.map(stop => stop.body.threadId!);
-    expect(one).not.toBe(two);
+    // Two thread-policy lines: the first thread to arrive is reported, the
+    // other is kept suspended at its own line and reported after it (#1549).
+    const lines = [lineOf('TwoHeld', 'BP'), lineOf('TwoHeld', 'BP2')];
+    await attachAndRun('TwoHeld', { TwoHeld: lines.map(line => ({ line, suspendPolicy: 'thread' })) });
+    const [stop] = await stopsAfter(0, 1);
+    const one = stop.body.threadId!;
+    const threads = (await client.request('threads') as DebugProtocol.ThreadsResponse).body.threads;
+    const two = threads.find(thread => /^T[12]$/.test(thread.name) && thread.id !== one)!.id;
+    await expect.poll(async () => {
+      const stack = await client.request('stackTrace', { threadId: two }) as DebugProtocol.StackTraceResponse;
+      return stack.success ? lines.includes(stack.body.stackFrames[0]?.line) : false;
+    }, { timeout: 15_000, interval: 100 }).toBe(true);
     const frameOne = await topFrame(one);
     const frameTwo = await topFrame(two);
     const refOne = await localsRef(frameOne.id);
