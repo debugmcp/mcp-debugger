@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { EndingEvidence, classifyEnding, type Act, type Observation, type Context } from '../../../../src/session/endings/evidence.js';
-import { composeEnding } from '../../../../src/session/endings/composer.js';
+import { composeEnding, withChildWarnings } from '../../../../src/session/endings/composer.js';
 
 it('keeps the ending vocabulary in the composer', () => {
   const forbidden = [
@@ -364,6 +364,15 @@ it('distinguishes an exit without a code from no observed exit', () => {
       'The debug adapter answered the request. Whether the program exited because of this request or on its own was not observed.'
   });
 });
+it('keeps each child warning and its detail in order', () => {
+  expect(withChildWarnings({ message: 'Closed.' }, new Map([
+    ['a', { message: '', warning: 'Refused.', detail: 'busy' }],
+    ['b', { message: '', warning: 'Failed.', detail: 'blocked' }]
+  ]))).toEqual({
+    message: 'Closed.', warning: 'Child session a. Refused. Child session b. Failed.', detail: 'busy\nblocked'
+  });
+});
+
 it('child projections require a real release and exclude prior ends', () => {
   for (const outcome of ['answered', 'refused', 'no-answer', 'not-sent', 'synthetic'] as const) {
     for (const prior of [true, false]) {
@@ -393,4 +402,19 @@ it.each(['close', 'list', 'wait', 'detach', 'summary'] as const)('cut-off or syn
     expect(fields.released).toBeUndefined();
     expect(fields.warning).toMatch(/^Release not confirmed: .+\.$/);
   }
+});
+
+it('an unwritten child termination with an observed end never implies a reply was due', () => {
+  const record = new EndingEvidence();
+  record.recordAct({ ...term, connection: 'child', written: false, outcome: 'unknown' });
+  const answer = composeEnding(classifyEnding(record), { tool: 'close', fallback: { processEnded: true, released: false } });
+  expect(answer.message).toContain('No termination request was sent.');
+  expect(answer.message).not.toContain('reply');
+});
+
+it('an unknown child termination write with an observed end does not imply nothing was sent', () => {
+  const record = new EndingEvidence();
+  record.recordAct({ kind: 'terminate-disconnect', connection: 'child', outcome: 'unknown' });
+  const answer = composeEnding(classifyEnding(record), { tool: 'close', fallback: { processEnded: true } });
+  expect(answer.message).not.toContain('No termination request was sent');
 });
