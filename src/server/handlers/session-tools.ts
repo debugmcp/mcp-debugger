@@ -2,6 +2,7 @@
  * Session lifecycle tools: create_debug_session, list_debug_sessions,
  * close_debug_session.
  */
+import { readProxyLogTail } from '../../session/launch/proxy-failure-diagnostics.js';
 import { closeAnswer } from '../../session/endings/composer.js';
 import { DebugLanguage } from '@debugmcp/shared';
 import { UnsupportedLanguageError } from '../../errors/debug-errors.js';
@@ -13,6 +14,18 @@ import { assertPlainObjectArg, requireSessionId } from '../tool-validation.js';
 import { attachRequestFromArgs, carriesLastStop, emittableStopInfo, hoistAttachFootprint, hoistStopLanding, successWarning } from './shared.js';
 import { namesAttachTarget } from '../../session/attach/attach-addressing.js';
 import { failureResult, jsonResult, rethrowAsMcpError, type ToolResult } from '../tool-result.js';
+
+function loggedError(error: unknown) {
+  return error instanceof Error ? { message: error.message, stack: error.stack } : String(error);
+}
+
+function inlineAttachFailure(reason: string | undefined, remaining: { id: string; state: string } | undefined): string {
+  const text = reason?.trim() || 'Attach failed';
+  const sentence = /[.!?]$/.test(text) ? text : text + '.';
+  return sentence + (remaining
+    ? ` Session ${remaining.id} still exists in state ${remaining.state}. Use close_debug_session to close it.`
+    : ' No session remains: a retry is a new create_debug_session call.');
+}
 
 export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, extra) => {
   // Validate before creating the session so a bad argument does
@@ -114,24 +127,53 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
     // policy closed the new session underneath its attach (issue #1127).
     const releaseIdleHold = ctx.sessionManager.holdForCall(sessionInfo.id);
     try {
-      const attachResult = await ctx.sessionManager.attachToProcess(sessionInfo.id, attachRequest);
+      let attachResult;
+      try {
+        attachResult = await ctx.sessionManager.attachToProcess(sessionInfo.id, attachRequest);
+      } catch (error) {
+        ctx.logger.error('session:attach-failed', { sessionId: sessionInfo.id, error: loggedError(error), timestamp: Date.now() });
+        attachResult = { success: false as const, data: undefined, error: error instanceof Error ? error.message : String(error) };
+      }
 
-      // Forward the attach payload the same way attach_to_process
-      // does: structured failure diagnostics (initProgress /
-      // proxyLogPath, issue #551) and the dropped-adapterConfig
-      // warning (issue #450) must reach this entry point too.
+      // The attach claim has settled. Keep the idle hold through rollback and
+      // use the normal close so an overlapping ending is joined (#1325).
       const attachData = attachResult.data;
+      if (!attachResult.success) {
+        const id = sessionInfo.id;
+        // A removed session can no longer serve its proxy-log resource.
+        const proxyLogTail = await readProxyLogTail(ctx.fileSystem, attachData?.proxyLogPath, 20, 4 * 1024);
+        if (ctx.sessionManager.getSession(id)) {
+          try {
+            await ctx.closeDebugSession(id);
+          } catch (error) {
+            ctx.logger.error('session:rollback-failed', { sessionId: id, error: loggedError(error) });
+          }
+        }
+        const remaining = ctx.sessionManager.getSession(id);
+        let data = attachData;
+        if (!remaining && attachData) {
+          const { proxyLogResource: _resource, ...diagnostics } = attachData;
+          data = { ...diagnostics, ...(proxyLogTail !== undefined ? { proxyLogTail } : {}) };
+        }
+        const payload = {
+          success: false,
+          message: inlineAttachFailure(attachResult.error, remaining),
+          ...(remaining ? { sessionId: id, state: remaining.state } : {}),
+          ...(data ? { data } : {})
+        };
+        await hoistAttachFootprint(payload, attachData?.attachFootprint, 'attach');
+        return jsonResult(payload);
+      }
+
       const warning = successWarning(attachResult);
       const responsePayload: Record<string, unknown> = {
-        success: attachResult.success,
+        success: true,
         sessionId: sessionInfo.id,
         state: attachResult.state,
-        message: attachResult.success
-          ? `Created and attached ${sessionInfo.language} debug session: ${sessionInfo.name}` +
-            // The top-level message is what an agent reads; a pause that has
-            // not landed yet must be named here too, not only in data (#654).
-            (attachData?.pending ? `; ${ErrorMessages.attachPausePending}` : '')
-          : `Created session but attach failed: ${attachResult.error || 'Unknown error'}`,
+        message: `Created and attached ${sessionInfo.language} debug session: ${sessionInfo.name}` +
+          // The top-level message is what an agent reads; a pause that has
+          // not landed yet must be named here too, not only in data (#654).
+          (attachData?.pending ? `; ${ErrorMessages.attachPausePending}` : ''),
         ...(attachData?.pending ? { pending: true } : {}),
         ...(attachData ? { data: attachData } : {}),
         ...(warning ? { warning } : {})
@@ -142,19 +184,6 @@ export const createDebugSessionTool: ToolHandler = async (ctx, args, _toolName, 
       // And what the attach left in the target (issue #1261).
       await hoistAttachFootprint(responsePayload, attachData?.attachFootprint, 'attach');
       return jsonResult(responsePayload);
-    } catch (error) {
-      ctx.logger.error('session:attach-failed', {
-        sessionId: sessionInfo.id,
-        error: error instanceof Error ? error.message : String(error),
-        timestamp: Date.now()
-      });
-
-      return jsonResult({
-        success: false,
-        sessionId: sessionInfo.id,
-        state: 'error',
-        message: `Created session but failed to attach: ${error instanceof Error ? error.message : String(error)}`
-      });
     } finally {
       releaseIdleHold();
     }
