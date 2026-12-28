@@ -251,10 +251,10 @@ For a worked example of diagnosing this class of failure (an rdbg launch that em
 **Solutions**:
 
 1. Check *which* launch you are reading. The buffer is per launch: `restart_debugging`
-   starts a fresh one and returns `outputReset: true`, so a stale cursor from before the
-   restart matches nothing. Read from `since: 0` after a restart.
+   starts a fresh one and returns `outputReset: true`. Read from `since: 0` after a restart.
 
-2. Check your cursor. Pass `since: nextSince` from the previous response, not a guess.
+2. Use `tail: 20` for the latest 20 entries. To poll, pass the previous `nextSince` as
+   `since` and omit `tail`. A cursor past the end returns a note and a corrected `nextSince`.
    `limit` defaults to 100 and is capped at 1000; `hasMore: true` means keep paging.
 
 3. Check `dropped`. The buffer keeps the last 1000 entries per launch and evicts the

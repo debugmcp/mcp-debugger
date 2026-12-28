@@ -1760,6 +1760,7 @@ Gets the debuggee's output (stdout/stderr/console) captured for a session. Outpu
 - `sessionId` (string, required): The ID of the debug session.
 - `since` (number, optional): Sequence cursor — only entries with `seq` greater than this are returned. Pass `nextSince` from the previous response to fetch only new output. Default: `0` (start of the buffer).
 - `limit` (number, optional): Maximum entries to return (default: 100, max: 1000).
+- `tail` (number, optional) returns the latest N entries in arrival order (1–1000). It overrides `since` and `limit`. Omit `tail` on the next call and pass `since: nextSince` to continue.
 
 **Response:**
 ```json
@@ -1770,6 +1771,8 @@ Gets the debuggee's output (stdout/stderr/console) captured for a session. Outpu
     { "seq": 1, "category": "stdout", "output": "Factorial of 5: 120\n", "timestamp": 1754140800123 },
     { "seq": 2, "category": "stderr", "output": "warning: deprecated\n", "timestamp": 1754140800345 }
   ],
+  "oldestSeq": 1,
+  "newestSeq": 2,
   "nextSince": 2,
   "hasMore": false,
   "dropped": 0
@@ -1782,6 +1785,8 @@ Gets the debuggee's output (stdout/stderr/console) captured for a session. Outpu
 - Works while the program is running and after it finishes — output stays readable until `close_debug_session`. Re-launching a session starts a fresh buffer (seq restarts at 1). When a JavaScript debug launch ended (`stopped`) without any program target ever connecting to js-debug (issue #1464), `note` carries `No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.` alongside the captured stdout/stderr entries (and `debug://sessions/{sessionId}/output` prepends that line ahead of the transcript).
 - A child session of a JavaScript **launch** (the session tree, issue #1082) answers `outputOn: <launch session id>` with a `note`: js-debug attributes no stdout or stderr to a child. What the child writes to inherited stdio arrives on the launch session's connection, so the launch session's buffer is where those lines are; what it writes to a pipe (`fork` with `silent: true`, `spawn` with `stdio: 'pipe'`) is read by its parent process and by no session. The note says both. The child's own `entries` are what the debugger produced for that process: the lines of the logpoints it hit (issue #1212) and notices (its resource reads the same way, a pointer line first). A debugpy child and a child of a JavaScript **attach** carry their own lines (an attach owns no pipes; js-debug's console capture then lands on each process's own connection) and answer no `outputOn`.
 - A session with child sessions answers `children`: the list `wait_for_stop` and the launch answers carry (`sessionId`, `name`, `state` and `parentSessionId` of every descendant). A logpoint's line is on the session of the process that hit it, so this is where a caller reading the launch session learns which other sessions to read (issue #1212). A session with no children has no such field.
+- `oldestSeq` and `newestSeq` describe the entire retained buffer, even on an empty page. Both are omitted when the buffer is empty.
+- If `since` exceeds the last sequence issued this run, `note` explains the empty page and `nextSince` returns the newest sequence (0 before the first entry). An exact match is a normal poll with no new output.
 - `hasMore: true` means more entries matched than `limit` allowed; call again with `since: nextSince`.
 - Incremental polling recipe: call once, remember `nextSince`, and pass it as `since` on the next call — you'll only ever see new output.
 - Adapter support: Python (`redirectOutput`), JavaScript (`outputCapture: 'std'`), Go (`outputMode: 'remote'`), and Java forward debuggee stdio as output events; .NET typically does as well. Ruby launch mode and Rust on Windows route debuggee stdio to the adapter process; the proxy forwards those lines as synthesized `stdout`/`stderr` events (#222/#223), excluding rdbg's `DEBUGGER:` banners. Ruby **attach** captures nothing — the target's stdio stays wherever the process was started.

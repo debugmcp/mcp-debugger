@@ -1,12 +1,14 @@
 /**
  * Debuggee output tool: get_output.
  */
+import type { WithSessionId } from '../tool-validation.js';
+import { OutputRingBuffer } from '../../session/output-buffer.js';
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import { failureResult, jsonResult, type ToolResult } from '../tool-result.js';
 import { redactionSummary, runFactsFor } from './shared.js';
 import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE } from '../../session/run-facts.js';
 
-export async function handleGetOutput(ctx: ToolContext, args: { sessionId: string; since?: number; limit?: number }): Promise<ToolResult> {
+export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Promise<ToolResult> {
   // Deliberately no validateSession(): that rejects TERMINATED sessions, but
   // reading output after the program finished is the primary use case.
   // Output stays readable until close_debug_session removes the session.
@@ -14,11 +16,20 @@ export async function handleGetOutput(ctx: ToolContext, args: { sessionId: strin
   if (!session) {
     return failureResult(`Session not found: ${args.sessionId}`);
   }
+  if (args.tail !== undefined && !Number.isFinite(args.tail)) {
+    return failureResult('tail must be a finite number');
+  }
   const since = Math.max(0, args.since ?? 0);
-  const limit = Math.min(Math.max(1, args.limit ?? 100), 1000);
-  const read = session.outputBuffer
-    ? session.outputBuffer.read(since, limit)
-    : { entries: [], nextSince: since, hasMore: false, dropped: 0 }; // session created but never launched
+  const limit = Math.min(Math.max(1, Math.trunc(args.tail ?? args.limit ?? 100)), 1000);
+  const buffer = session.outputBuffer ?? new OutputRingBuffer(); // never launched
+  const read = args.tail === undefined ? buffer.read(since, limit) : buffer.readTail(limit);
+  let cursorNote: string | undefined;
+  if (args.tail !== undefined) {
+    if (args.since !== undefined) cursorNote = 'since is ignored when tail is given.';
+  } else if (since > (read.newestSeq ?? 0)) {
+    const end = read.newestSeq === undefined ? 'the end of the empty buffer' : `the newest entry (seq ${read.newestSeq})`;
+    cursorNote = `since=${since} is past ${end} — use since=${read.nextSince} for new output or tail=N for the latest N entries.`;
+  }
   const redaction = redactionSummary(read.entries);
   // A child whose adapter delivers the tree's stdout and stderr on the
   // launch session only (js-debug, issue #1082): say where those are read
@@ -32,14 +43,11 @@ export async function handleGetOutput(ctx: ToolContext, args: { sessionId: strin
   const noTargetNote = endedWithoutProgramTarget(session.state, runFactsFor(ctx, args.sessionId))
     ? NO_PROGRAM_TARGET_CONNECTED_MESSAGE
     : undefined;
-  const note = [outputOn ? outputOnNote(outputOn) : undefined, noTargetNote].filter(Boolean).join(' ');
+  const note = [outputOn ? outputOnNote(outputOn) : undefined, noTargetNote, cursorNote].filter(Boolean).join(' ');
   return jsonResult({
     success: true,
     sessionId: args.sessionId,
-    entries: read.entries,
-    nextSince: read.nextSince,
-    hasMore: read.hasMore,
-    dropped: read.dropped,
+    ...read,
     ...(redaction ? { redaction } : {}),
     ...(outputOn ? { outputOn } : {}),
     ...(note ? { note } : {}),
@@ -63,5 +71,5 @@ export function outputOnNote(outputOn: string): string {
 }
 
 export const getOutputTool: ToolHandler = async (ctx, args) => {
-  return await handleGetOutput(ctx, args as { sessionId: string; since?: number; limit?: number });
+  return await handleGetOutput(ctx, args as WithSessionId);
 };

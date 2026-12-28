@@ -183,7 +183,7 @@ ${setBreakpointStep}
 5. To go deeper: get_stack_trace {sessionId} for the full stack (use each frame's "id" field; it is adapter-assigned, never assume 0), get_scopes {sessionId, frameId} -> variablesReference per scope, then get_variables {sessionId, scope: variablesReference} or get_local_variables {sessionId} for the full locals
 6. evaluate_expression {sessionId, expression}
 7. step_over / step_into / step_out / continue_execution, then wait_for_stop {sessionId} to block until the next stop or the exit (continue_execution does not wait). Each landed step's snapshot.changedVariables shows exactly what the executed line changed — no get_local_variables needed between steps
-8. get_output {sessionId} — cursor-based; pass the returned nextSince back as since for only-new output
+8. get_output {sessionId} — use tail=N for the latest N entries, then pass nextSince back as since for new output
 9. close_debug_session {sessionId} — ALWAYS, even after errors
 
 ## Root-cause discipline

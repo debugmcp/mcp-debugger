@@ -740,6 +740,56 @@ describe('Server Inspection Tools Tests', () => {
       return JSON.parse(result.content[0].text);
     }
 
+    it('recovers a stale cursor after restart and stays quiet at the newest entry', async () => {
+      const sessionId = 'test-session';
+      const session = { id: sessionId, run: {}, outputBuffer: makeBuffer(['a', 'b', 'c']) };
+      mockSessionManager.getSession.mockReturnValue(session);
+      const previous = await callGetOutput({ sessionId });
+      session.outputBuffer = makeBuffer(['restart']);
+      const stale = await callGetOutput({ sessionId, since: previous.nextSince });
+      expect(stale.note).toMatch(/since=3.*past.*seq 1.*since=1.*tail=N/);
+      expect(stale).toMatchObject({ entries: [], oldestSeq: 1, newestSeq: 1, nextSince: 1, hasMore: false });
+      const drained = await callGetOutput({ sessionId, since: stale.nextSince });
+      expect(drained.note).toBeUndefined();
+      expect(drained).toMatchObject({ entries: [], oldestSeq: 1, newestSeq: 1, nextSince: 1 });
+      session.outputBuffer.push('stdout', 'next');
+      expect((await callGetOutput({ sessionId, since: drained.nextSince })).entries).toMatchObject([{ seq: 2 }]);
+    });
+
+    it('tails in order, explains ignored since and continues after the tail', async () => {
+      const sessionId = 'test-session';
+      const outputBuffer = makeBuffer(['a', 'b', 'c']);
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer });
+      const page = await callGetOutput({ sessionId, tail: '2', since: 99, limit: 1 });
+      expect(page).toMatchObject({
+        entries: [{ seq: 2 }, { seq: 3 }], oldestSeq: 1, newestSeq: 3, nextSince: 3, hasMore: false, dropped: 0
+      });
+      expect(page.note).toMatch(/since.*ignored/i);
+      expect(page.note).not.toContain('past');
+      const zero = await callGetOutput({ sessionId, since: 0, tail: 1 });
+      expect(zero.note).toMatch(/since.*ignored/i);
+      outputBuffer.push('stdout', 'd');
+      expect((await callGetOutput({ sessionId, since: page.nextSince })).entries).toMatchObject([{ seq: 4 }]);
+    });
+
+    it('names an invalid tail instead of returning an unusable cursor', async () => {
+      const sessionId = 'test-session';
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer: makeBuffer(['a']) });
+      const result = await callGetOutput({ sessionId, tail: 'many' });
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('tail');
+    });
+
+    it('bounds tail like limit even with a larger buffer', async () => {
+      const sessionId = 'test-session';
+      const outputBuffer = new OutputRingBuffer(1001);
+      for (let i = 0; i < 1001; i++) outputBuffer.push('stdout', 'x');
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer });
+      expect((await callGetOutput({ sessionId, tail: 0 })).entries).toMatchObject([{ seq: 1001 }]);
+      expect((await callGetOutput({ sessionId, tail: 1.5 })).entries).toMatchObject([{ seq: 1001 }]);
+      expect((await callGetOutput({ sessionId, tail: 2000 })).entries).toHaveLength(1000);
+    });
+
     it('returns buffered entries with cursor metadata', async () => {
       mockSessionManager.getSession.mockReturnValue({
         run: {},
@@ -784,6 +834,9 @@ describe('Server Inspection Tools Tests', () => {
       expect(content.entries).toEqual([]);
       expect(content.outputOn).toBe('root-session');
       expect(content.note).toContain('root-session');
+      const past = await callGetOutput({ sessionId: 'child-session', since: 9 });
+      expect(past.note).toContain('root-session');
+      expect(past.note).toMatch(/since=9.*empty.*since=0/);
       expect(mockSessionManager.outputOnFor).toHaveBeenCalledWith('child-session');
     });
 
@@ -824,6 +877,9 @@ describe('Server Inspection Tools Tests', () => {
       const content = await callGetOutput({ sessionId: 'root-session' });
 
       expect(content.children).toEqual(children);
+      const tail = await callGetOutput({ sessionId: 'root-session', tail: 10 });
+      expect(tail).toMatchObject({ children, oldestSeq: 1, newestSeq: 1, entries: [{ seq: 1 }] });
+      expect(tail.note).toBeUndefined();
       expect(mockSessionManager.treeChildrenOf).toHaveBeenCalledWith('root-session');
       // A root reads its own buffer: no pointer.
       expect(content.outputOn).toBeUndefined();
@@ -881,7 +937,13 @@ describe('Server Inspection Tools Tests', () => {
       const content = await callGetOutput({ sessionId: 'test-session', since: 7 });
       expect(content.success).toBe(true);
       expect(content.entries).toEqual([]);
-      expect(content.nextSince).toBe(7);
+      expect(content.nextSince).toBe(0);
+      expect(content.note).toMatch(/since=7.*empty.*since=0/);
+      expect(content).not.toHaveProperty('oldestSeq');
+      expect(content).not.toHaveProperty('newestSeq');
+      const tail = await callGetOutput({ sessionId: 'test-session', tail: 10 });
+      expect(tail).toMatchObject({ entries: [], nextSince: 0, hasMore: false, dropped: 0 });
+      expect(tail.note).toBeUndefined();
       expect(content.hasMore).toBe(false);
       expect(content.dropped).toBe(0);
     });

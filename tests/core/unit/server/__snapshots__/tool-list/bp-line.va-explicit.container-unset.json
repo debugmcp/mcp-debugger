@@ -697,7 +697,7 @@
       },
       {
         "name": "get_output",
-        "description": "Get debuggee output (stdout/stderr/console) captured for a session. Buffered per launch (last 1000 entries; adapter telemetry and known adapter-internal diagnostics — e.g. LLDB DWARF-parser noise — filtered out). Works while the program is running and after it finishes, until the session is closed. Pass since=nextSince from the previous response to fetch only new output. A session with child sessions lists them in children: the lines of a logpoint are on the session of the process that hit it, read with get_output on that sessionId. Values may show as <redacted:rule-id>: see get_variables for the redaction rule.",
+        "description": "Get debuggee output (stdout/stderr/console) captured for a session. Buffered per launch (last 1000 entries; adapter telemetry and known adapter-internal diagnostics — e.g. LLDB DWARF-parser noise — filtered out). Works while the program is running and after it finishes, until the session is closed. Use tail=N for the latest N entries. oldestSeq and newestSeq give the retained range when nonempty. Pass since=nextSince from the previous response to fetch only new output. A session with child sessions lists them in children: the lines of a logpoint are on the session of the process that hit it, read with get_output on that sessionId. Values may show as <redacted:rule-id>: see get_variables for the redaction rule.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -711,6 +711,10 @@
             "limit": {
               "type": "number",
               "description": "Maximum entries to return (default: 100, max: 1000). hasMore:true in the response means more entries are available"
+            },
+            "tail": {
+              "type": "number",
+              "description": "Return the newest N entries in order (max: 1000). Overrides since and limit"
             }
           },
           "required": [
