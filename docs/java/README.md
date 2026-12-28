@@ -287,6 +287,13 @@ The adapter never compiles your code: JDI binds a breakpoint through the `.class
 - Ensure JDK 21+ is installed: `java -version`
 - Set `JAVA_HOME` or ensure `java` is on your PATH
 
+### JDI bridge compilation failure
+When a package build does not ship precompiled `JdiDapServer.class` files, the first Java launch or attach compiles `JdiDapServer.java` into the package's `java/out` directory. If that fails, the error message names the observed cause, the directory it tried to write, and bounded/redacted `javac` error headlines (and `mcp-debugger doctor java` reports whether the bridge is compiled, whether `javac` was found, and where a launch will try to compile it):
+- **No `javac` / JRE only or `javac` older than 21**: install JDK 21+, set `JAVA_HOME` or put JDK 21+ ahead of older JDKs on `PATH`, and restart the MCP server for the changed environment to take effect
+- **Output directory is not writable** (for example, a package installed by root and run by an unprivileged user) or **path is not a directory**: make the named `java/out` directory writable (or remove/rename a blocking file), compile `JdiDapServer.java` into a writable directory with `javac --release 21 -d <writable-dir> <path-to-JdiDapServer.java>` and set `JDI_BRIDGE_DIR=<writable-dir>`, or install a published release that ships precompiled bridge classes
+- **Source missing from package**: reinstall `mcp-debugger` (or `@debugmcp/adapter-java`), or point `JDI_BRIDGE_DIR` at a directory containing a precompiled `JdiDapServer.class`
+- **Other `javac` failure**: check the `javac` diagnostics in the error (if `com.sun.jdi` is reported missing, install a full JDK 21+ with the `jdk.jdi` module), or precompile into a writable directory and set `JDI_BRIDGE_DIR`
+
 ### Connection timeout (attach mode)
 - Verify the JDWP port is correct and the JVM is listening
 - Check for firewall rules blocking the port
