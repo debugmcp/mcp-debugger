@@ -47,6 +47,7 @@ const SOURCES: Record<string, string[]> = {
     'import java.io.File;',
     'public class Pool {',
     '    static volatile boolean zeroNear = false;',
+    '    static volatile boolean zeroDone = false;',
     '    static int work(int id) {',
     '        if (id == 0) zeroNear = true;',
     '        int seen = id * 10;',
@@ -58,16 +59,24 @@ const SOURCES: Record<string, string[]> = {
     '            Thread.sleep(300);',
     '        } catch (InterruptedException e) { throw new RuntimeException(e); }',
     '    }',
+    '    static void waitZeroDone() {',
+    '        try {',
+    '            while (!zeroDone) Thread.sleep(2);',
+    '        } catch (InterruptedException e) { throw new RuntimeException(e); }',
+    '    }',
     '    public static void main(String[] args) throws Exception {',
     '        Watchdog.start();',
     '        int n = Integer.parseInt(args[0]);',
-    '        boolean gated = args.length > 2;',
+    '        boolean gated = args.length > 2 && args[2].equals("gated");',
+    '        boolean after = args.length > 2 && args[2].equals("after");',
     '        Thread[] workers = new Thread[n];',
     '        for (int i = 0; i < n; i++) {',
     '            final int id = i;',
     '            workers[i] = new Thread(() -> {',
     '                if (gated && id > 0) waitZero();',
+    '                if (after && id > 0) waitZeroDone();',
     '                work(id);',
+    '                if (id == 0) zeroDone = true;',
     '                System.out.println("passed " + id);',
     '            }, "worker-" + i);',
     '        }',
@@ -155,6 +164,43 @@ const SOURCES: Record<string, string[]> = {
     '            System.out.println(line);',
     '            Thread.sleep(100);',
     '        }',
+    '    }',
+    '}'
+  ],
+  RaceCond: [
+    'import java.io.File;',
+    'public class RaceCond {',
+    '    static volatile boolean aNear = false;',
+    '    static volatile boolean bNear = false;',
+    '    static int first(int k) {',
+    '        aNear = true;',
+    '        return k + 1; // BP1',
+    '    }',
+    '    static boolean slow(int k) {',
+    '        if (k == 3) {',
+    '            System.out.println("slow start");',
+    '            try { Thread.sleep(1500); } catch (InterruptedException e) { return true; }',
+    '        }',
+    '        return true;',
+    '    }',
+    '    static int second(int k) {',
+    '        if (k == 2) bNear = true;',
+    '        return k + 2; // BP2',
+    '    }',
+    '    static void waitFor(boolean forB) {',
+    '        try { while (!(forB ? bNear : aNear)) Thread.sleep(2); Thread.sleep(300); }',
+    '        catch (InterruptedException e) { throw new RuntimeException(e); }',
+    '    }',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        Thread a = new Thread(() -> { first(1); System.out.println("A passed"); }, "A");',
+    '        Thread b = new Thread(() -> { waitFor(false); second(2); System.out.println("B passed"); }, "B");',
+    '        Thread c = new Thread(() -> { waitFor(true); second(3); System.out.println("C passed"); }, "C");',
+    '        a.start(); b.start(); c.start();',
+    '        a.join(); b.join(); c.join();',
+    '        System.out.println("race done");',
+    '        File release = new File(args[0]);',
+    '        while (!release.exists()) Thread.sleep(20);',
     '    }',
     '}'
   ],
@@ -291,6 +337,14 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
       .map(event => event.body.output);
   }
 
+  /**
+   * The bridge's notices travel on the DAP socket, the program's output on
+   * its own pipe: a notice can arrive after output printed after it was sent.
+   */
+  async function expectSaid(first: number, pattern: RegExp): Promise<void> {
+    await expect.poll(() => notices(first).join(''), { timeout: 5_000, interval: 25 }).toMatch(pattern);
+  }
+
   async function waitForOut(pattern: RegExp, timeout = FINISH_MS): Promise<void> {
     await expect.poll(() => pattern.test(programOut()), { timeout, interval: 50 }).toBe(true);
   }
@@ -345,10 +399,32 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
   }
 
   async function threadNamed(name: string): Promise<number> {
-    const response = await client.request('threads') as DebugProtocol.ThreadsResponse;
-    const thread = response.body.threads.find(t => t.name === name);
-    expect(thread, JSON.stringify(response.body.threads)).toBeDefined();
-    return thread!.id;
+    let found: number | undefined;
+    await expect.poll(async () => {
+      const response = await client.request('threads') as DebugProtocol.ThreadsResponse;
+      found = response.body.threads.find(t => t.name === name)?.id;
+      return found !== undefined;
+    }, { timeout: FINISH_MS, interval: 50 }).toBe(true);
+    return found!;
+  }
+
+  /**
+   * The invariant every hold test ends on: no thread is suspended by the
+   * debugger except the threads named (a stop that has been reported). Read
+   * from every thread's suspendCount through the bridge's --debug probe.
+   * Polled: a thread can be suspended for an instant by its own breakpoint
+   * event before the bridge lets it run.
+   */
+  async function expectNoUnreportedSuspension(reported: number[] = []): Promise<void> {
+    type Suspension = { id: number; name: string; suspendCount: number };
+    await expect.poll(async () => {
+      const response = await client.request('jdiSuspensionState');
+      if (!response.success) return ['probe refused: ' + response.message];
+      const threads = (response.body as { threads: Suspension[] }).threads;
+      return threads
+        .filter(thread => thread.suspendCount > 0 && !reported.includes(thread.id))
+        .map(thread => `${thread.name} (${thread.id}) suspendCount ${thread.suspendCount}`);
+    }, { timeout: 5_000, interval: 100 }).toEqual([]);
   }
 
   async function topFrame(threadId: number): Promise<DebugProtocol.StackFrame> {
@@ -416,6 +492,10 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
       // (1) Every other worker passes the line while the stop is held.
       await expect.poll(() => countOf(/^passed \d+$/), { timeout: FINISH_MS }).toBe(WORKERS - 1);
       expect(eventsSince(client, 0, 'stopped')).toHaveLength(1);
+      // The first arrival is announced while the stop is held, and the
+      // announcement promises only what every end of the hold keeps.
+      await expectSaid(0, new RegExp(`while thread ${held} is held at it, other threads that reach it run on\\. `
+        + 'They are counted, and the count is said when this stop is continued or stepped\\.'));
 
       // (5) The held thread's frame reads during the hold, after the others were let run.
       const frame = await topFrame(held);
@@ -438,6 +518,7 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
       expectRefused(await client.request('scopes', { frameId: frame.id }));
       expect(eventsSince(client, 0, 'stopped')).toHaveLength(1);
 
+      await expectNoUnreportedSuspension();
       fs.writeFileSync(releaseFile, '');
       if (runMode === 'attach') await once(jvm!, 'exit');
       else await client.waitForEvent('terminated', FINISH_MS);
@@ -490,6 +571,7 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
       expect(await client.request('continue', { threadId: b })).toMatchObject({ success: true });
       await waitForOut(/^two done$/m);
       expect(eventsSince(client, 0, 'stopped')).toHaveLength(2);
+      await expectNoUnreportedSuspension();
       fs.writeFileSync(releaseFile, '');
       if (runMode === 'attach') await once(jvm!, 'exit');
       else await client.waitForEvent('terminated', FINISH_MS);
@@ -509,20 +591,29 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
         return stack.success ? stack.body.stackFrames[0]?.line : undefined;
       }, { timeout: FINISH_MS, interval: 100 }).toBe(bp2);
       const keptFrame = await topFrame(b);
+      // D reaches BP1 (the held line) during the hold and is counted.
+      await waitForOut(/^D passed$/m);
 
       const beforeStep = client.frames.length;
       expect(await client.request('next', { threadId: a })).toMatchObject({ success: true });
       const stepped = await stopsAfter(beforeStep);
       expect(stepped[0].body).toMatchObject({ reason: 'step', threadId: a });
       expect(notices(beforeStep).join('')).toMatch(/thread \d+ .*was let run.*step/);
+      // The step ends the hold and says its count.
+      expect(notices(beforeStep).join('')).toMatch(new RegExp(`While thread ${a} was held at breakpoint .*1 other arrival at it was observed`));
 
       const beforeContinue = client.frames.length;
       expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
       // D reaches BP1 after the step, as a new stop; continue whatever stops.
       await continueUntil(beforeContinue, () => /^two done$/m.test(programOut()));
+      // The step ended the hold and said its count; nothing says it again.
+      // A request answered after the continue's notices were sent orders them.
+      await client.request('threads');
+      expect(notices(beforeContinue).join('')).not.toMatch(new RegExp(`While thread ${a} was held`));
       expect(eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped').filter(event => event.body.threadId === b)).toHaveLength(0);
       // (5) The kept thread was let run: the ids read during the hold end with it.
       expectRefused(await client.request('scopes', { frameId: keptFrame.id }));
+      await expectNoUnreportedSuspension();
       fs.writeFileSync(releaseFile, '');
       if (runMode === 'attach') await once(jvm!, 'exit');
       else await client.waitForEvent('terminated', FINISH_MS);
@@ -547,6 +638,7 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
       await setBreakpoints('Loop', []);
       expect(await client.request('continue', { threadId: held })).toMatchObject({ success: true });
       await expectEveryWorkerRuns();
+      await expectNoUnreportedSuspension();
       expectRefused(await client.request('scopes', { frameId: otherFrame.id }));
       expectRefused(await client.request('scopes', { frameId: heldFrame.id }));
 
@@ -579,6 +671,7 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     const said = notices(beforeContinue).join('');
     expect(said).toMatch(new RegExp(`${WORKERS - 1} other arrivals at it were observed and let run \\(their condition was not evaluated\\)`));
     expect(said).not.toMatch(/\bhits?\b/);
+    await expectNoUnreportedSuspension();
     fs.writeFileSync(releaseFile, '');
     await once(jvm!, 'exit');
   }, TEST_TIMEOUT_MS);
@@ -596,6 +689,7 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     await expect.poll(() => notices(beforeContinue).join(''), { timeout: 5_000 }).toMatch(/observed/);
     expect(notices(beforeContinue).join('')).toMatch(new RegExp(`${WORKERS - 1} other arrivals at it were observed`));
     expect(eventsSince(client, 0, 'stopped')).toHaveLength(1);
+    await expectNoUnreportedSuspension();
     fs.writeFileSync(releaseFile, '');
     await once(jvm!, 'exit');
   }, TEST_TIMEOUT_MS);
@@ -618,6 +712,7 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
       expect(await client.request('continue', { threadId: b })).toMatchObject({ success: true });
       await continueUntil(beforeContinue, () => /^two done$/m.test(programOut()));
       expect(programOut()).toMatch(/^A passed$/m);
+      await expectNoUnreportedSuspension();
       fs.writeFileSync(releaseFile, '');
       if (runMode === 'attach') await once(jvm!, 'exit');
       else await client.waitForEvent('terminated', FINISH_MS);
@@ -667,6 +762,7 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     expect(said).toMatch(/1 hit of another breakpoint was let run/);
     expect(await client.request('continue', { threadId: b })).toMatchObject({ success: true });
     await waitForOut(/^two done$/m);
+    await expectNoUnreportedSuspension();
     fs.writeFileSync(releaseFile, '');
     await once(jvm!, 'exit');
   }, TEST_TIMEOUT_MS);
@@ -681,6 +777,7 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     expect(next.body.threadId).not.toBe(a);
     expect(await client.request('continue', {})).toMatchObject({ success: true });
     await waitForOut(/^two done$/m);
+    await expectNoUnreportedSuspension();
     fs.writeFileSync(releaseFile, '');
     await once(jvm!, 'exit');
   }, TEST_TIMEOUT_MS);
@@ -692,9 +789,10 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
     await waitForOut(/^two done$/m);
     expect(eventsSince(client, beforeContinue, 'stopped')).toHaveLength(0);
-    expect(notices(beforeContinue).join('')).toMatch(new RegExp(`thread ${b} .*was let run: its breakpoint was removed`));
+    await expectSaid(beforeContinue, new RegExp(`thread ${b} .*was let run: its breakpoint was removed`));
     // (5) The kept thread was let run: the ids read during the hold end with it.
     expectRefused(await client.request('scopes', { frameId: keptFrame.id }));
+    await expectNoUnreportedSuspension();
     fs.writeFileSync(releaseFile, '');
     await once(jvm!, 'exit');
   }, TEST_TIMEOUT_MS);
@@ -712,12 +810,188 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     await setBreakpoints('Loop', []);
     expect(await client.request('continue', { threadId: main })).toMatchObject({ success: true });
     await expectEveryWorkerRuns();
+    await expectNoUnreportedSuspension();
     expect(eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped').map(event => event.body.threadId)).toEqual([held, main]);
   }, TEST_TIMEOUT_MS);
 
   // The continue's release-and-promote and the event loop's keep decision
   // race on every cycle here: most stops are kept hits promoted by the
   // continue before them. A kept record the continue misses parks its thread.
+  /**
+   * Wait for each new stop and continue it, `cycles` times; the continue
+   * names the stop's thread or none. Between two continues, a stop of one
+   * thread is never reported after another stop: a thread-policy hit during
+   * a current stop is kept (an all-policy hit, which stops every thread, is
+   * a stop of its own).
+   */
+  async function continueEachStop(cycles: number, withThread: boolean): Promise<number> {
+    let seen = 0;
+    for (let cycle = 0; cycle < cycles; cycle++) {
+      await expect.poll(() => eventsSince(client, 0, 'stopped').length, { timeout: 10_000, interval: 5 }).toBeGreaterThan(seen);
+      const stops = eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped');
+      const since = stops.slice(seen);
+      expect(since.slice(1).filter(stop => stop.body.allThreadsStopped !== true), JSON.stringify(since.map(stop => stop.body))).toEqual([]);
+      seen = stops.length;
+      const threadId = stops[seen - 1].body.threadId!;
+      expect(await client.request('continue', withThread ? { threadId } : {})).toMatchObject({ success: true });
+    }
+    return seen;
+  }
+
+  for (const withThread of [true, false]) {
+    // Review probe P5: an all-threads stop, then a thread-policy hit taken
+    // from the queue right after it, then the continue.
+    it(`attach: an all-policy line and a thread-policy line under a looping pool, continue ${withThread ? 'naming the thread' : 'naming none'}, 20 times: the program never freezes`, async () => {
+      const lines = [{ line: lineOf('Loop2', 'BP1'), suspendPolicy: 'all' }, lineOf('Loop2', 'BP2')];
+      await run('attach', 'Loop2', lines, []);
+      const seen = await continueEachStop(20, withThread);
+      const stops = eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped');
+      expect(stops.some(stop => stop.body.allThreadsStopped === true)).toBe(true);
+      await setBreakpoints('Loop2', []);
+      let quiet = 0;
+      let last = seen;
+      await continueUntil(0, () => {
+        const now = eventsSince(client, 0, 'stopped').length;
+        quiet = now === last ? quiet + 1 : 0;
+        last = now;
+        return quiet >= 10;
+      }, seen);
+      await expectEveryWorkerRuns();
+      await expectNoUnreportedSuspension();
+    }, TEST_TIMEOUT_MS);
+  }
+
+  for (const continueArgs of ['none', 'held'] as const) {
+    // Review probe P4: the server's pause form during a hold, then a continue.
+    it(`attach: a pause of one thread during the hold, then a continue naming ${continueArgs === 'none' ? 'no thread' : 'the held thread'}: the paused thread runs too`, async () => {
+      const line = lineOf('Loop', 'BP');
+      await run('attach', 'Loop', [line], []);
+      const [stop] = await stopsAfter(0);
+      const held = stop.body.threadId!;
+      const main = await threadNamed('main');
+      const beforePause = client.frames.length;
+      expect(await client.request('pause', { threadId: main })).toMatchObject({ success: true });
+      await stopsAfter(beforePause);
+      await setBreakpoints('Loop', []);
+      const continued = await client.request('continue', continueArgs === 'none' ? {} : { threadId: held });
+      expect(continued).toMatchObject({ success: true, body: { allThreadsContinued: true } });
+      await expectEveryWorkerRuns();
+      await expectNoUnreportedSuspension();
+    }, TEST_TIMEOUT_MS);
+  }
+
+  // Review probe P8: the kept stop is promoted while a same-line hit's
+  // condition is being evaluated; the hit is then an arrival at the held line.
+  it('attach: a hit whose condition is evaluated while its line becomes the held one is counted as an arrival, not kept as another breakpoint', async () => {
+    releaseFile = path.join(work, 'release-racecond');
+    fs.rmSync(releaseFile, { force: true });
+    await run('attach', 'RaceCond', [
+      lineOf('RaceCond', 'BP1'),
+      { line: lineOf('RaceCond', 'BP2'), condition: 'slow(k)', suspendPolicy: 'thread' }
+    ], [releaseFile]);
+    const [first] = await stopsAfter(0);
+    const a = await threadNamed('A');
+    expect(first.body.threadId).toBe(a);
+    const b = await threadNamed('B');
+    await expect.poll(async () => {
+      const stack = await client.request('stackTrace', { threadId: b }) as DebugProtocol.StackTraceResponse;
+      return stack.success ? stack.body.stackFrames[0]?.line : undefined;
+    }, { timeout: FINISH_MS, interval: 50 }).toBe(lineOf('RaceCond', 'BP2'));
+    // C's condition is running (1.5 s): promote B to the held stop meanwhile.
+    await waitForOut(/^slow start$/m);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    const [promoted] = await stopsAfter(beforeContinue);
+    expect(promoted.body.threadId).toBe(b);
+    // C, at B's line, is let run while B is held: counted, not kept.
+    await waitForOut(/^C passed$/m);
+    const beforeB = client.frames.length;
+    expect(await client.request('continue', { threadId: b })).toMatchObject({ success: true });
+    await waitForOut(/^race done$/m);
+    expect(eventsSince(client, beforeB, 'stopped')).toHaveLength(0);
+    await expectSaid(beforeB, new RegExp(`While thread ${b} was held at breakpoint .*1 other arrival at it was observed and let run`));
+    const said = notices(beforeB).join('');
+    // C's condition was evaluated: the text must not say it was not.
+    expect(said).not.toMatch(/not evaluated/);
+    await expectNoUnreportedSuspension();
+    fs.writeFileSync(releaseFile, '');
+    await once(jvm!, 'exit');
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: a continue naming the kept thread lets the kept hit run, says so, and leaves nothing suspended', async () => {
+    const { b } = await holdWithKept('continue-kept');
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: b })).toMatchObject({ success: true });
+    await waitForOut(/^two done$/m);
+    expect(eventsSince(client, beforeContinue, 'stopped')).toHaveLength(0);
+    await expectSaid(beforeContinue, new RegExp(`thread ${b} .*was let run: the continue named its thread`));
+    await expectNoUnreportedSuspension();
+    fs.writeFileSync(releaseFile, '');
+    await once(jvm!, 'exit');
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: a pause of every thread during the hold, then a step of the held thread: the step completes and nothing stays parked', async () => {
+    const line = lineOf('Loop', 'BP');
+    await run('attach', 'Loop', [line], []);
+    const [stop] = await stopsAfter(0);
+    const held = stop.body.threadId!;
+    const beforePause = client.frames.length;
+    expect(await client.request('pause', { threadId: 0 })).toMatchObject({ success: true });
+    await stopsAfter(beforePause);
+    await setBreakpoints('Loop', []);
+    const beforeStep = client.frames.length;
+    expect(await client.request('next', { threadId: held })).toMatchObject({ success: true });
+    const [stepped] = await stopsAfter(beforeStep);
+    expect(stepped.body).toMatchObject({ reason: 'step', threadId: held });
+    expect(await client.request('continue', { threadId: held })).toMatchObject({ success: true });
+    await expectEveryWorkerRuns();
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: after a step ends the hold, the next thread at the line is reported as a new stop, not counted against the stepped one', async () => {
+    const line = lineOf('Pool', 'BP');
+    releaseFile = path.join(work, 'release-pool-after-step');
+    fs.rmSync(releaseFile, { force: true });
+    // Workers 1.. wait until worker 0 has passed the line.
+    await run('attach', 'Pool', [line], [String(WORKERS), releaseFile, 'after']);
+    const [stop] = await stopsAfter(0);
+    const zero = await threadNamed('worker-0');
+    expect(stop.body.threadId).toBe(zero);
+    const beforeStep = client.frames.length;
+    expect(await client.request('next', { threadId: zero })).toMatchObject({ success: true });
+    await stopsAfter(beforeStep);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: zero })).toMatchObject({ success: true });
+    const [next] = await stopsAfter(beforeContinue);
+    expect(next.body).toMatchObject({ reason: 'breakpoint' });
+    expect(next.body.threadId).not.toBe(zero);
+    await setBreakpoints('Pool', []);
+    expect(await client.request('continue', { threadId: next.body.threadId })).toMatchObject({ success: true });
+    await waitForOut(/^pool done$/m);
+    await expectNoUnreportedSuspension();
+    fs.writeFileSync(releaseFile, '');
+    await once(jvm!, 'exit');
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: a disconnect during a hold says the count before it answers', async () => {
+    const line = lineOf('Pool', 'BP');
+    releaseFile = path.join(work, 'release-pool-disconnect');
+    fs.rmSync(releaseFile, { force: true });
+    await run('attach', 'Pool', [line], [String(WORKERS), releaseFile]);
+    await stopsAfter(0);
+    await expect.poll(() => countOf(/^passed \d+$/), { timeout: FINISH_MS }).toBe(WORKERS - 1);
+    const before = client.frames.length;
+    expect(await client.request('disconnect', { terminateDebuggee: false })).toMatchObject({ success: true });
+    const answeredAt = client.frames.findIndex((message, i) => i >= before && message.type === 'response');
+    const said = client.frames.slice(before, answeredAt).filter(
+      (message): message is DebugProtocol.OutputEvent => message.type === 'event' && (message as DebugProtocol.Event).event === 'output'
+    ).map(event => event.body.output).join('');
+    expect(said).toMatch(new RegExp(`${WORKERS - 1} other arrivals at it were observed and let run`));
+    await waitForOut(/^pool done$/m);
+    fs.writeFileSync(releaseFile, '');
+    await once(jvm!, 'exit');
+  }, TEST_TIMEOUT_MS);
+
   it('attach: repeated continues under a looping pool at two thread-policy lines: every stop is reported on a thread held at a line, and nothing stays parked', async () => {
     const lines = [lineOf('Loop2', 'BP1'), lineOf('Loop2', 'BP2')];
     await run('attach', 'Loop2', lines, []);
@@ -749,5 +1023,6 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
       return quiet >= 5;
     }, seen);
     await expectEveryWorkerRuns();
+    await expectNoUnreportedSuspension();
   }, TEST_TIMEOUT_MS);
 });
