@@ -198,3 +198,55 @@ describe('JDI bridge evaluate answers (#1546, rule C)', () => {
     expect(body.match(/call\.answered\s*=\s*true/g)).toHaveLength(1);
   });
 });
+
+/**
+ * The session ends from the VM's side in one place (#1591): its holds end
+ * first (an evaluate still out is answered at once, what was let run is
+ * said), then exited and terminated. A path that sent terminated on its own
+ * left an evaluate to be answered at its bound.
+ */
+describe('JDI bridge session end (#1591)', () => {
+  const text = code(fs.readFileSync(SOURCE, 'utf8'));
+  const within = (at: number, name: string): boolean => {
+    const [start, end] = bodyOf(text, name);
+    return at >= start && at < end;
+  };
+
+  it('sends terminated only from sessionEnded, after ending the holds', () => {
+    // String literals are blanked in `text`: the terminated sends are found in the raw source.
+    const raw = fs.readFileSync(SOURCE, 'utf8');
+    const terminated = [...raw.matchAll(/sendEvent\s*\(\s*"terminated"/g)].map(match => match.index!);
+    expect(terminated.map(at => `line ${lineAt(raw, at)}`)).toHaveLength(1);
+    expect(within(terminated[0], 'sessionEnded'), 'terminated sent outside sessionEnded').toBe(true);
+    const [start, end] = bodyOf(text, 'sessionEnded');
+    const body = text.slice(start, end);
+    const holds = body.search(/endHolds\s*\(/);
+    expect(holds, 'sessionEnded ends the holds').toBeGreaterThanOrEqual(0);
+    expect(terminated[0] - start, 'the holds end before terminated').toBeGreaterThan(holds);
+  });
+
+  it('every path of the event loop that ends the session goes through sessionEnded', () => {
+    const [start, end] = bodyOf(text, 'startEventLoop');
+    const body = text.slice(start, end);
+    expect(body).not.toMatch(/endHolds\s*\(/);
+    expect(body).not.toMatch(/maybeSendExitedEvent\s*\(/);
+    // VMDeathEvent, VMDisconnectEvent, the disconnected catch and the catch-all.
+    expect(body.match(/sessionEnded\s*\(/g)).toHaveLength(4);
+  });
+
+  it('an evaluator method call lets the VM\'s going away through, never as an expression error', () => {
+    const declared = text.search(/class\s+ExprEvaluator\s*\{/);
+    expect(declared).toBeGreaterThanOrEqual(0);
+    const open = text.indexOf('{', declared);
+    let close = open;
+    for (let depth = 0, i = open; i < text.length; i++) {
+      if (text[i] === '{') depth++;
+      if (text[i] === '}' && --depth === 0) { close = i; break; }
+    }
+    const evaluator = text.slice(open, close);
+    const invokes = evaluator.match(/\.\s*invokeMethod\s*\(\s*thread\b/g) ?? [];
+    const rethrows = evaluator.match(/catch\s*\(\s*VMDisconnectedException\s+\w+\s*\)\s*\{\s*throw\s+\w+\s*;/g) ?? [];
+    expect(invokes.length).toBeGreaterThan(0);
+    expect(rethrows.length, 'one rethrow per method call site').toBe(invokes.length);
+  });
+});
