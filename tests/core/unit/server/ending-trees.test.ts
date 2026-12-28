@@ -554,3 +554,46 @@ it('unbound throwaway slower than the childClose backstop returns stop-failed wa
     }
   }
 });
+
+it('a tree close accounts for descendants deepest first', async () => {
+  const { child, id } = await tree();
+  const adopted = once(s.manager, 'child-session-adopted');
+  child.reportChild();
+  const [grandchild] = await adopted;
+  const report = await s.manager.closeSessionReporting(s.id);
+  expect(report.closedSessionIds).toEqual([grandchild, id, s.id]);
+  expect(report.childrenClosed).toBe(2);
+});
+
+it('a borrowed child exiting during idle detach keeps its own outcome', async () => {
+  const { child, id } = await tree();
+  const close = vi.spyOn(s.manager, 'closeSessionReporting');
+  const held = child.hold('disconnect');
+  const sweep = s.manager.sweepIdle(1000, { now: Date.now() + 60000 });
+  child.send(event('exited', { exitCode: 7 }), response(await held));
+  await sweep;
+  const report = await close.mock.results[0].value;
+  expect(report.releasedSessionIds).toEqual([s.id]);
+  expect(report.childAnswers?.get(id)).toMatchObject({
+    processEnded: true, exitCode: 7, message: 'The program exited with code 7.'
+  });
+  expect(frames(child)).toEqual([false]);
+  expect(s.manager.idleExpiryOf(id, undefined)?.outcome).toBe('ended');
+  expect(s.manager.idleExpiryOf(s.id, undefined)?.outcome).toBe('released');
+});
+
+it('a borrowed child close sends no detach when the root is unavailable', async () => {
+  const { child, id, ending } = await tree();
+  const running = vi.spyOn(s.proxy, 'isRunning').mockReturnValue(false);
+  try {
+    const answer = JSON.parse(await s.call('close_debug_session', { sessionId: id }));
+    expect(frames(child)).toEqual([]);
+    expect(answer.message).toContain('No detach was sent');
+    expect(answer.warning).toBe('No detach was sent.');
+    expect(answer.message).not.toContain('did not record a reply');
+    expect(answer.released).toBeUndefined();
+    expect(ending.acts).toMatchObject([{ kind: 'detach', connection: 'child', written: false }]);
+  } finally {
+    running.mockRestore();
+  }
+});

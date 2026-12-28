@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { EndingEvidence, classifyEnding, type Act, type Observation, type Context } from '../../../../src/session/endings/evidence.js';
-import { composeEnding } from '../../../../src/session/endings/composer.js';
+import { composeEnding, withChildWarnings } from '../../../../src/session/endings/composer.js';
 
 it('keeps the ending vocabulary in the composer', () => {
   const forbidden = [
@@ -364,6 +364,15 @@ it('distinguishes an exit without a code from no observed exit', () => {
       'The debug adapter answered the request. Whether the program exited because of this request or on its own was not observed.'
   });
 });
+it('keeps each child warning and its detail in order', () => {
+  expect(withChildWarnings({ message: 'Closed.' }, new Map([
+    ['a', { message: '', warning: 'Refused.', detail: 'busy' }],
+    ['b', { message: '', warning: 'Failed.', detail: 'blocked' }]
+  ]))).toEqual({
+    message: 'Closed.', warning: 'Child session a. Refused. Child session b. Failed.', detail: 'busy\nblocked'
+  });
+});
+
 it('child projections require a real release and exclude prior ends', () => {
   for (const outcome of ['answered', 'refused', 'no-answer', 'not-sent', 'synthetic'] as const) {
     for (const prior of [true, false]) {

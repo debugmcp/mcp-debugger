@@ -259,6 +259,7 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
           ? fallback.unconfirmed : undefined;
         const detail = timedOut ? tool === 'detach' ? endingMessages.detachUnconfirmed(timedOut)
           : endingMessages.closeReleaseUnconfirmed(timedOut, stopFailed)
+          : act.connection === 'child' && act.written === false && act.outcome === 'unknown' ? 'No detach was sent.'
           : act.connection === 'child' ? `Release not confirmed: ${sentence(why)}` : unconfirmedRelease(act, why);
         parts.push(detail);
         warnings.push(detail);
