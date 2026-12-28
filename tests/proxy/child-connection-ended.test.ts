@@ -309,6 +309,85 @@ describe('Child and root connection failure semantics (#1474)', () => {
         expect(adapter.requests.slice(parentBefore)).toEqual([]);
       }
     );
+
+    it('treats a child that dies during adoption as ended for every routed command except threads (M-3)', async () => {
+      const { adapter, childPeer, parent, child, manager } = await openParentAndChild();
+      // Keep timeouts short so pre-fix red-first doesn't wait 12s.
+      (parent as unknown as { dapBehavior: { childInitTimeout?: number } }).dapBehavior.childInitTimeout = 100;
+      // Child closes during adoption (without transportLost, e.g. peer terminated/shutdown mid-adoption as in #762).
+      const terminated = once(child, 'terminated');
+      childPeer.send(event('terminated', {}));
+      await terminated;
+      (manager as unknown as { adoptionInProgress: boolean }).adoptionInProgress = true;
+      const closed = once(child, 'close');
+      socketOf(child).destroy();
+      await closed;
+      (manager as unknown as { adoptionInProgress: boolean }).adoptionInProgress = false;
+
+      // Attach verification ('threads') ignores mid-adoption death (#762).
+      expect(manager.shouldRouteToChild('threads')).toBe(false);
+
+      // Every other routed command honours it as ended immediately (no 2s grace, no 12s poll, no launcher fallback).
+      const sleepSpy = vi.spyOn(parent as unknown as { sleep(ms: number): Promise<void> }, 'sleep');
+      const parentBefore = adapter.requests.length;
+      for (const command of ['continue', 'next', 'pause', 'stackTrace', 'evaluate', 'scopes', 'variables', 'source', 'restart', 'setFunctionBreakpoints']) {
+        await expect(parent.sendRequest(command, commandArgs(command))).rejects.toThrow(
+          /has ended or disconnected \(no debug target available\)/i
+        );
+      }
+      expect(sleepSpy).not.toHaveBeenCalled();
+      expect(adapter.requests.slice(parentBefore)).toEqual([]);
+    });
+
+    it('breaks out of stackTrace startup poll immediately when child ends mid-wait (M-4 M9)', async () => {
+      const adapter = new ScriptedDapAdapter();
+      const port = await adapter.listen();
+      cleanups.push(() => adapter.close());
+
+      const parent = new MinimalDapClient('127.0.0.1', port, JsDebugAdapterPolicy);
+      await parent.connect();
+      cleanups.push(() => parent.shutdown('test cleanup'));
+
+      const manager = (parent as unknown as { childSessionManager: ChildSessionManager }).childSessionManager;
+      // Start in 'adopting' with no activeChild yet so stackTrace enters its poll loop.
+      (manager as unknown as { adoptionInProgress: boolean }).adoptionInProgress = true;
+      const sleepSpy = vi.spyOn(parent as unknown as { sleep(ms: number): Promise<void> }, 'sleep')
+        .mockImplementation(async () => {
+          // On the first poll tick, adoption ends with the child already dead.
+          (manager as unknown as { adoptionInProgress: boolean }).adoptionInProgress = false;
+          (manager as unknown as { childEnded: boolean }).childEnded = true;
+        });
+
+      await expect(parent.sendRequest('stackTrace', { threadId: 1 })).rejects.toThrow(
+        /has ended or disconnected \(no debug target available\)/i
+      );
+      expect(sleepSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a stepper-handled step when activeChild socket is destroyed before close fires (M-4 M11)', async () => {
+      const { adapter, parent, child, manager } = await openParentAndChild();
+      const stepper = (manager as unknown as {
+        stepper: { handles(cmd: string, args?: unknown): boolean; request(cmd: string, args?: unknown): Promise<DebugProtocol.Response> };
+      }).stepper;
+      vi.spyOn(stepper, 'handles').mockReturnValue(true);
+      const stepperRequest = vi.spyOn(stepper, 'request').mockResolvedValue({
+        type: 'response',
+        seq: 1,
+        request_seq: 1,
+        command: 'next',
+        success: true
+      });
+
+      // Destroy child socket synchronously (before 'close' detaches services/stepper).
+      socketOf(child).destroy();
+
+      const parentBefore = adapter.requests.length;
+      await expect(parent.sendRequest('next', { threadId: 1 })).rejects.toThrow(
+        /Socket not connected or destroyed|ended or disconnected/i
+      );
+      expect(stepperRequest).not.toHaveBeenCalled();
+      expect(adapter.requests.slice(parentBefore)).toEqual([]);
+    });
   });
 
   describe('Root connection comparison (direct MinimalDapClient)', () => {

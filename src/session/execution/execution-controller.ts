@@ -262,6 +262,48 @@ export class ExecutionController {
     return unknownState(session) ? order.confirmed(seq, stop.threadId) : order.resumed(seq, stop.threadId);
   }
 
+  private revertToPaused(
+    session: ManagedSession,
+    site: 'executeStep.refused' | 'continue.rejected',
+    resumeToken: ReturnType<ExecutionContext['stateShadow']['token']>
+  ): void {
+    if (session.lastStop) {
+      this.ctx.updateState(session, SessionState.PAUSED, {
+        site,
+        event: 'resume-refused',
+        facts: { since: resumeToken }
+      });
+    } else {
+      const unrecordedFrom = session.state;
+      rollbackRefusedStepWithoutStop(session);
+      this.ctx.stateShadow.note(
+        session,
+        { site: 'executeStep.refused-unrecorded', event: 'resume-refused', facts: { since: resumeToken } },
+        { from: unrecordedFrom }
+      );
+    }
+  }
+
+  /**
+   * Shared dead-target failure handling for step and continue (issues #513, #1474):
+   * do not record an ending error or transition to ERROR — leave the origin state
+   * intact so the pending `terminated` event settles the session cleanly to STOPPED.
+   */
+  private deadTargetResumeFailure(
+    session: ManagedSession,
+    errorMessage: string,
+    opts: {
+      canRevertToPaused: boolean;
+      site: 'executeStep.refused' | 'continue.rejected';
+      resumeToken: ReturnType<ExecutionContext['stateShadow']['token']>;
+    }
+  ): { success: false; error: string; state: SessionState } {
+    if (opts.canRevertToPaused && !isTerminalSessionState(session.state) && !unknownState(session)) {
+      this.revertToPaused(session, opts.site, opts.resumeToken);
+    }
+    return { success: false, error: errorMessage, state: session.state };
+  }
+
   async stepOver(sessionId: string): Promise<DebugResult<StepResultData>> {
     return this.step(sessionId, 'stepOver');
   }
@@ -810,6 +852,14 @@ export class ExecutionController {
           )) {
             return;
           }
+          if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
+            settle(this.deadTargetResumeFailure(session, errorMessage, {
+              canRevertToPaused: !fromUnknown && !continuedSeen(),
+              site: 'executeStep.refused',
+              resumeToken
+            }));
+            return;
+          }
           // Issue #1179: when the debug adapter itself refuses the step
           // (`DapResponseError`) without having resumed execution, the program
           // is still paused where it was — revert to PAUSED so inspection,
@@ -822,21 +872,7 @@ export class ExecutionController {
             this.ctx.logger.warn(
               `[SM ${options.logTag} ${sessionId}] Adapter refused '${options.command}'; reverting session to PAUSED: ${errorMessage}`
             );
-            if (session.lastStop) {
-              this.ctx.updateState(session, SessionState.PAUSED, {
-                site: 'executeStep.refused',
-                event: 'resume-refused',
-                facts: { since: resumeToken }
-              });
-            } else {
-              const unrecordedFrom = session.state;
-              rollbackRefusedStepWithoutStop(session);
-              this.ctx.stateShadow.note(
-                session,
-                { site: 'executeStep.refused-unrecorded', event: 'resume-refused', facts: { since: resumeToken } },
-                { from: unrecordedFrom }
-              );
-            }
+            this.revertToPaused(session, 'executeStep.refused', resumeToken);
             let hint: string | undefined;
             try {
               hint = this.ctx.selectPolicy(session.language).explainRequestFailure?.(
@@ -936,6 +972,13 @@ export class ExecutionController {
       return { success: true, state: session.state, ...(discover && { data: { message: this.discoveryNote(threadId) } }) };
     } catch (error) {
       const errorMessage = getErrorMessage(error);
+      if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
+        return this.deadTargetResumeFailure(session, errorMessage, {
+          canRevertToPaused: session.proxyManager === proxy && continued === order.coveringContinues,
+          site: 'continue.rejected',
+          resumeToken
+        });
+      }
       if (session.proxyManager === proxy && !isTerminalSessionState(session.state)) {
         const missing = unanswered(error);
         const uncertain = missing && uncertainStop(session, error, origin);
@@ -953,16 +996,10 @@ export class ExecutionController {
         if (unknownState(session)) {
           return { success: false, error: ErrorMessages.withUnknownState(errorMessage), state: session.state };
         }
-        if (errorMessage.includes(NO_DEBUG_TARGET_MARKER)) {
-          return { success: false, error: errorMessage, state: session.state };
-        }
       }
       this.ctx.logger.error(
         `[SessionManager continue] Error sending 'continue' to proxy for session ${sessionId}: ${errorMessage}`
       );
-      if (isTerminalSessionState(session.state)) {
-        return { success: false, error: errorMessage, state: session.state };
-      }
       throw error;
     }
   }

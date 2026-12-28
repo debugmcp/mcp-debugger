@@ -866,7 +866,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
           // The program target was lost. Retrying on the launcher can
           // return a different stack or invent a successful resume.
           if (this.transportLost) throw err;
-          if (isConnectionClosedError(err) || manager?.getChildTargetState?.() === 'ended') {
+          if (isConnectionClosedError(err)) {
             const detail = err instanceof Error ? err.message : String(err);
             // Only disconnect and terminate synthesize an ending record when
             // the target is already gone: an ending that finds the target gone

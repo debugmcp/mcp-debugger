@@ -157,6 +157,10 @@ export class ChildSessionManager extends EventEmitter {
   // since — routed commands can only hit the parent, where child-required
   // ones (e.g. js-debug 'pause') would silently no-op (issue #513)
   private childEnded = false;
+  // A child socket closed while adoption was still in progress: `threads`
+  // ignores it so attach verification keeps polling (#762), while every other
+  // routed command honours it as ended (#1474).
+  private adoptionFailedByClose = false;
   private readonly instanceId: string;
 
   /**
@@ -323,7 +327,7 @@ export class ChildSessionManager extends EventEmitter {
       state = 'adopting';
     } else if (this.activeChild !== null) {
       state = 'active';
-    } else if (this.childEnded) {
+    } else if (this.childEnded || this.adoptionFailedByClose) {
       state = 'ended';
     } else {
       state = 'none';
@@ -396,11 +400,10 @@ export class ChildSessionManager extends EventEmitter {
     // The child can enumerate a thread before its attach response and
     // configuration replay finish (#762). The parent's empty response keeps
     // attach verification polling within its own deadline until adoption is
-    // complete; do not wait childInitTimeout inside a threads request. Once an
-    // adopted child has ended, however, route 'threads' so it fails instead of
-    // silently returning an empty list from the launcher (#1474).
-    const targetState = this.getChildTargetState();
-    if (command === 'threads' && (targetState === 'none' || targetState === 'adopting')) {
+    // complete — including when a child dies mid-adoption (adoptionFailedByClose).
+    // Once an adopted child has ended (childEnded), however, route 'threads' so
+    // it fails instead of silently returning an empty list from the launcher (#1474).
+    if (command === 'threads' && !this.childEnded && this.getChildTargetState() !== 'active') {
       return false;
     }
 
@@ -622,6 +625,7 @@ export class ChildSessionManager extends EventEmitter {
 
     this.adoptionInProgress = true;
     this.childEnded = false;
+    this.adoptionFailedByClose = false;
     logger.info(`[ChildSessionManager:${this.instanceId}] Setting adoptionInProgress = true for ${pendingId}`);
     this.adoptedTargets.add(pendingId);
 
@@ -1064,7 +1068,9 @@ export class ChildSessionManager extends EventEmitter {
       this.emit('childClosed');
       this.childSessions.clear();
       this.activeChild = null;
-      if (!this.adoptionInProgress) {
+      if (this.adoptionInProgress) {
+        this.adoptionFailedByClose = true;
+      } else {
         this.childEnded = true;
       }
       logger.info(`[ChildSessionManager:${this.instanceId}] *** ACTIVE CHILD CLEARED *** (child closed) at timestamp ${Date.now()}`);
@@ -1201,6 +1207,7 @@ export class ChildSessionManager extends EventEmitter {
     this.childSessions.clear();
     this.activeChild = null;
     this.childEnded = false;
+    this.adoptionFailedByClose = false;
     this.adoptedTargets.clear();
     this.storedBreakpoints.clear();
   }

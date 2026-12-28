@@ -3,7 +3,7 @@
  * evaluate_expression, get_source_context, get_local_variables.
  */
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { SessionState } from '@debugmcp/shared';
+import { NO_DEBUG_TARGET_MARKER, SessionState } from '@debugmcp/shared';
 import { InspectionChanged } from '../../session/session-manager-data.js';
 import { hasPausingBreakpoint } from '../../session/launch/launch-arming.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
@@ -14,6 +14,7 @@ import {
   describeStaleBuild,
   emittableStopInfo,
   endedSessionExtras,
+  formatNoDebugTargetError,
   hasOpenableSourcePath,
   runFactsFor,
   variablePayloadExtras
@@ -224,7 +225,17 @@ export const getStackTraceTool: ToolHandler = async (ctx, args) => {
       // must surface as errors, not as an empty-but-successful
       // stack trace (issue #124).
       const diagnostics = failureDiagnostics();
-      return failureResult(error.message, diagnostics ? { diagnostics } : undefined);
+      const state = error.message.includes(NO_DEBUG_TARGET_MARKER)
+        ? ctx.sessionManager.getSession(args.sessionId)?.state
+        : undefined;
+      const extras = {
+        ...(state ? { state } : {}),
+        ...(diagnostics ? { diagnostics } : {})
+      };
+      return failureResult(
+        formatNoDebugTargetError(ctx, args.sessionId, error.message, state),
+        Object.keys(extras).length > 0 ? extras : undefined
+      );
     }
     // Re-throw unexpected errors
     throw error;
@@ -285,6 +296,14 @@ export async function handleEvaluateExpression(ctx: ToolContext, args: { session
     });
 
     // Return formatted response
+    if (!result.success && result.error?.includes(NO_DEBUG_TARGET_MARKER)) {
+      const state = ctx.sessionManager.getSession(args.sessionId)?.state;
+      return jsonResult({
+        ...result,
+        error: formatNoDebugTargetError(ctx, args.sessionId, result.error, state),
+        ...(state ? { state } : {})
+      });
+    }
     return jsonResult(result);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);

@@ -139,15 +139,109 @@ it.each([
       const answer = JSON.parse(await s.call(tool));
       expect(answer.success).toBe(false);
       expect(answer.error).toMatch(/ended or disconnected|no debug target/i);
-      expect(answer.state).toBeDefined();
+      expect(answer.error).not.toMatch(/re-attach/i);
+      expect(answer.error).toMatch(/wait_for_stop/i);
+      expect(answer.error).toMatch(/restart_debugging/i);
+      expect(answer.error).toMatch(/being recorded/i);
+      expect(answer.state).toBe(tool === 'pause_execution' ? 'running' : 'paused');
       expect(s.dap.requests.slice(parentBefore)).toEqual([]);
     } finally {
       releaseBridge();
     }
 
     await vi.waitFor(() => {
-      const finalState = s.manager.getSession(s.id)?.state;
-      expect(finalState === 'stopped' || finalState === 'error').toBe(true);
+      expect(s.manager.getSession(s.id)?.state).toBe('stopped');
+    });
+
+    const closeAnswer = JSON.parse(await s.call('close_debug_session'));
+    expect(closeAnswer).toEqual({
+      success: true,
+      message: 'Closed debug session: session-0. The program ended without reporting an exit code.'
+    });
+  }
+);
+
+it('attach session closed behind held terminated advises re-attaching (M-1)', async () => {
+  await s.open();
+  const jsBehavior = JsDebugAdapterPolicy.getDapClientBehavior();
+  policy({
+    supportsReverseStartDebugging: true,
+    getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
+    getDapClientBehavior: () => ({
+      ...MockAdapterPolicy.getDapClientBehavior(),
+      childRoutedCommands: jsBehavior.childRoutedCommands,
+      childRequiredCommands: jsBehavior.childRequiredCommands,
+      stackTraceRequiresChild: true
+    })
+  });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
+  const { manager, child, target } = await s.target();
+
+  let releaseBridge!: () => void;
+  const bridgeGate = new Promise<void>(resolve => { releaseBridge = resolve; });
+  Object.assign(manager, { cdpBridge: {}, bridgeAttachSettled: bridgeGate });
+
+  try {
+    const terminated = once(target, 'terminated');
+    child.send(event('terminated', {}));
+    await terminated;
+    const closed = once(target, 'close');
+    clientSocket(target).destroy();
+    await closed;
+
+    const answer = JSON.parse(await s.call('continue_execution'));
+    expect(answer.success).toBe(false);
+    expect(answer.error).toMatch(/ended or disconnected/i);
+    expect(answer.error).toMatch(/re-attach/i);
+    expect(answer.error).toMatch(/being recorded/i);
+    expect(answer.error).not.toMatch(/restart_debugging/i);
+    expect(answer.state).toBe('paused');
+  } finally {
+    releaseBridge();
+  }
+
+  await vi.waitFor(() => {
+    expect(s.manager.getSession(s.id)?.state).toBe('stopped');
+  });
+});
+
+it.each([
+  { tool: 'list_threads', args: {} },
+  { tool: 'get_stack_trace', args: {} },
+  { tool: 'evaluate_expression', args: { expression: '1 + 1' } }
+] as const)(
+  '$tool on an ended child behind held terminated returns a structured failure with state and launch advice (M-2)',
+  async ({ tool, args }) => {
+    const { manager, child, target } = await openJsRoutedSession();
+
+    let releaseBridge!: () => void;
+    const bridgeGate = new Promise<void>(resolve => { releaseBridge = resolve; });
+    Object.assign(manager, { cdpBridge: {}, bridgeAttachSettled: bridgeGate });
+
+    try {
+      const terminated = once(target, 'terminated');
+      child.send(event('terminated', {}));
+      await terminated;
+      const closed = once(target, 'close');
+      clientSocket(target).destroy();
+      await closed;
+
+      const parentBefore = s.dap.requests.length;
+      const answer = JSON.parse(await s.call(tool, args));
+      expect(answer.success).toBe(false);
+      expect(answer.state).toBe('paused');
+      expect(answer.error).toMatch(/ended or disconnected|no debug target/i);
+      expect(answer.error).not.toMatch(/re-attach/i);
+      expect(answer.error).toMatch(/wait_for_stop/i);
+      expect(answer.error).toMatch(/restart_debugging/i);
+      expect(s.dap.requests.slice(parentBefore)).toEqual([]);
+    } finally {
+      releaseBridge();
+    }
+
+    await vi.waitFor(() => {
+      expect(s.manager.getSession(s.id)?.state).toBe('stopped');
     });
   }
 );

@@ -8,6 +8,8 @@
 import * as path from 'path';
 import {
   isSettledSessionState,
+  isTerminalSessionState,
+  NO_DEBUG_TARGET_MARKER,
   redactStopInfo,
   REDACTION_NOTICE,
   SessionState,
@@ -157,6 +159,38 @@ export function isForeignAttach(run: Pick<RunFacts, 'attached' | 'targetLocality
 export function runFactsFor(ctx: ToolContext, sessionId: string): RunFacts | undefined {
   const session = ctx.sessionManager.getSession(sessionId);
   return session ? runFactsOf(session, (id) => ctx.sessionManager.getSession(id)) : undefined;
+}
+
+const ENDED_TARGET_REATTACH_SUFFIX = '. Re-attach to continue debugging.';
+
+/**
+ * Tailor a proxy-level ended-target error (`NO_DEBUG_TARGET_MARKER`) for the
+ * run's kind (launch vs attach, via `runFactsOf`) and reconcile it with any
+ * still-non-terminal session state (issue #1474).
+ */
+export function formatNoDebugTargetError(
+  ctx: ToolContext,
+  sessionId: string,
+  errorMessage: string,
+  state?: SessionState
+): string {
+  if (!errorMessage.includes(NO_DEBUG_TARGET_MARKER) || !errorMessage.includes(ENDED_TARGET_REATTACH_SUFFIX)) {
+    return errorMessage;
+  }
+  const attached = runFactsFor(ctx, sessionId)?.attached === true;
+  const effectiveState = state ?? ctx.sessionManager.getSession(sessionId)?.state;
+  const pendingEnd = effectiveState !== undefined && !isTerminalSessionState(effectiveState);
+  const recordingClause = pendingEnd
+    ? `The session's end is still being recorded (state is '${effectiveState}' until termination settles); call wait_for_stop to read how it ended, or `
+    : '';
+  const replacement = attached
+    ? pendingEnd
+      ? `. ${recordingClause}re-attach to continue debugging.`
+      : ENDED_TARGET_REATTACH_SUFFIX
+    : pendingEnd
+      ? `. ${recordingClause}restart_debugging to start a new run.`
+      : '. Call wait_for_stop to read how it ended, or restart_debugging to start a new run.';
+  return errorMessage.replace(ENDED_TARGET_REATTACH_SUFFIX, replacement);
 }
 
 /**
