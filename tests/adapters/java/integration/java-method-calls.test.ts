@@ -170,7 +170,10 @@ const SOURCES: Record<string, string[]> = {
   ],
   // A stops at BPA at once. Every other thread waits for its go file in
   // the run directory (args[0]); "release" ends spin(). BPB is reached by
-  // B 200 ms into a call when B's file is "go-b".
+  // B 200 ms into a call when B's file is "go-b". Every lambda is created
+  // before A starts: the class-prepare watch on Cast$* also takes each
+  // lambda's hidden class, under a suspension of every thread, and A at its
+  // stop would be suspended twice for that instant (a call declined at once).
   Cast: [
     'import java.io.File;',
     'public class Cast {',
@@ -237,7 +240,6 @@ const SOURCES: Record<string, string[]> = {
     '        watcher.setDaemon(true);',
     '        watcher.start();',
     '        Thread a = new Thread(() -> { held("alpha"); next(1); System.out.println("A passed"); }, "A");',
-    '        a.start();',
     '        Thread b = new Thread(() -> { await("go-b"); while (!inCall) nap(2); nap(200); other(1); System.out.println("B passed"); }, "B");',
     '        b.setDaemon(true);',
     '        b.start();',
@@ -246,12 +248,15 @@ const SOURCES: Record<string, string[]> = {
     '        role("U3", () -> other(2));',
     '        role("V", () -> side(2));',
     '        role("W", () -> third(3));',
+    '        java.util.function.IntFunction<Runnable> spawnOf = k -> () -> System.out.println("spawn " + k + " ran");',
+    '        spawnOf.apply(-1);',
+    '        a.start();',
     '        int spawned = 0;',
     '        while (true) {',
     '            System.out.println("tick " + spawned);',
     '            if (new File(dir, "go-spawn").exists()) {',
     '                final int k = spawned++;',
-    '                Thread s = new Thread(() -> System.out.println("spawn " + k + " ran"), "spawn-" + k);',
+    '                Thread s = new Thread(spawnOf.apply(k), "spawn-" + k);',
     '                s.setDaemon(true);',
     '                s.start();',
     '            }',
@@ -266,6 +271,32 @@ const SOURCES: Record<string, string[]> = {
     '    int never() {',
     '        int z = 4; // BPL',
     '        return z;',
+    '    }',
+    '}'
+  ],
+  // A stop of each kind a thread reaches by an event of its own: an
+  // all-threads line, steps, an uncaught exception, a function breakpoint.
+  Stops: [
+    'public class Stops {',
+    '    static boolean yes() { return true; }',
+    '    static int f(int k) {',
+    '        int r = k + 1; // BPF',
+    '        return r;',
+    '    }',
+    '    static int h(int k) {',
+    '        int hv = k * 7;',
+    '        return hv;',
+    '    }',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        int a = 1; // BPM',
+    '        int b = f(a);',
+    '        int c = b + 1;',
+    '        Thread t = new Thread(() -> { throw new IllegalStateException("boom"); }, "thrower");',
+    '        t.start();',
+    '        t.join();',
+    '        System.out.println("h " + h(c));',
+    '        Thread.sleep(60_000);',
     '    }',
     '}'
   ],
@@ -297,7 +328,8 @@ async function stopChild(child: ChildProcess | undefined): Promise<void> {
   await exited;
 }
 
-async function startBridge(work: string, evaluateBoundMs = EVALUATE_BOUND_MS, props: string[] = []): Promise<{ child: ChildProcess; port: number }> {
+async function startBridge(work: string, evaluateBoundMs = EVALUATE_BOUND_MS, props: string[] = [],
+                           debugBridge = true): Promise<{ child: ChildProcess; port: number }> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const reservation = net.createServer();
     reservation.listen(0, '127.0.0.1');
@@ -308,7 +340,7 @@ async function startBridge(work: string, evaluateBoundMs = EVALUATE_BOUND_MS, pr
       '-Djava.net.preferIPv4Stack=true',
       // Short bounds, so a stuck call is seen within a test's time.
       `-Djdibridge.conditionBoundMs=${CONDITION_BOUND_MS}`, `-Djdibridge.evaluateBoundMs=${evaluateBoundMs}`, ...props,
-      '-cp', work, 'JdiDapServer', '--port', String(port), '--debug'
+      '-cp', work, 'JdiDapServer', '--port', String(port), ...(debugBridge ? ['--debug'] : [])
     ], BRIDGE_READY);
     try {
       await ready;
@@ -340,6 +372,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   let jvm: ChildProcess | undefined;
   let mode: Mode;
   let targetOut = '';
+  let bridgeLog = '';
   let releaseFile: string;
 
   beforeAll(() => {
@@ -396,11 +429,24 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     }
     console.error(`[method-calls diagnostics] ${title}\n`
       + `frames ${from}..${frames.length - 1} (marker ${lastMarker}${from > lastMarker ? `, ${from - lastMarker} after it skipped` : ''}):\n`
-      + lines.join('\n') + `\njdiSuspensionState: ${state}\nprogram output tail: ${JSON.stringify(programOut().slice(-600))}`);
+      + lines.join('\n') + `\njdiSuspensionState: ${state}\nprogram output tail: ${JSON.stringify(programOut().slice(-600))}`
+      + `\nbridge log tail:\n${bridgeLog.split(/\r?\n/).slice(-40).join('\n')}`);
+  }
+
+  /** Rule C: every request is answered at most once (a second answer to one request_seq is a defect). */
+  function duplicateAnswers(): string[] {
+    const answers = new Map<number, number>();
+    for (const message of client.frames) {
+      if (message.type !== 'response') continue;
+      const seq = (message as DebugProtocol.Response).request_seq;
+      answers.set(seq, (answers.get(seq) ?? 0) + 1);
+    }
+    return [...answers].filter(([, count]) => count > 1).map(([seq, count]) => `request ${seq}: ${count} responses`);
   }
 
   afterEach(async ({ task }) => {
     if (task.result?.state === 'fail' && client) await dumpForFailure(task.name).catch(() => undefined);
+    const duplicates = client ? duplicateAnswers() : [];
     lastMarker = 0;
     // A launched target is the bridge's child; the bridge's disconnect ends it.
     if (mode === 'launch' && client && !client.isClosed) {
@@ -416,8 +462,10 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     bridge = undefined;
     jvm = undefined;
     targetOut = '';
+    bridgeLog = '';
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
     if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Child cleanup failed');
+    expect(duplicates, 'a request answered more than once').toEqual([]);
   });
 
   afterAll(() => {
@@ -457,11 +505,13 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
 
   /** Start the program under the bridge with thread-policy breakpoints on the given lines; it runs on return. */
   async function run(runMode: Mode, mainClass: string, lines: Spec[], args: string[], evaluateBoundMs = EVALUATE_BOUND_MS,
-                     props: string[] = []): Promise<void> {
+                     props: string[] = [], debugBridge = true): Promise<void> {
     mode = runMode;
     client = new TcpDapClient();
-    const started = await startBridge(work, evaluateBoundMs, props);
+    const started = await startBridge(work, evaluateBoundMs, props, debugBridge);
     bridge = started.child;
+    bridgeLog = '';
+    bridge.stderr!.on('data', (chunk: string) => { bridgeLog = (bridgeLog + chunk).slice(-200_000); });
     await client.connect(started.port);
     expect(await client.request('initialize', { adapterID: 'java' })).toMatchObject({ success: true });
     await setBreakpoints(mainClass, lines);
@@ -521,7 +571,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   async function expectNoUnreportedSuspension(reported: number[] = []): Promise<void> {
     type State = {
       threads: Array<{ id: number; name: string; suspendCount: number }>;
-      owedAll: number; held: number; kept: number; paused: number[]; call: number; callStop: number;
+      owedAll: number; held: number; kept: number; paused: number[]; call: number; callStop: number; allStopThreads: number[];
     };
     await expect.poll(async () => {
       const response = await client.request('jdiSuspensionState');
@@ -539,6 +589,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
         if (state.paused.length > 0) left.push(`paused ${state.paused.join(',')}`);
         if (state.call !== 0) left.push(`call outstanding on ${state.call}`);
         if (state.callStop !== 0) left.push(`callStop ${state.callStop}`);
+        if ((state.allStopThreads ?? []).length > 0) left.push(`allStopThreads ${state.allStopThreads.join(',')}`);
       }
       return left;
     }, { timeout: 5_000, interval: 100 }).toEqual([]);
@@ -625,6 +676,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   type SuspensionState = {
     threads: Array<{ id: number; name: string; suspendCount: number }>;
     calls: number; call: number; callStop: number; held: number; kept: number; owedAll: number;
+    paused: number[]; allStopThreads: number[];
   };
   async function suspensionState(): Promise<SuspensionState> {
     const response = await client.request('jdiSuspensionState');
@@ -634,6 +686,16 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
 
   function tickCount(): number {
     return countOf(/^tick\b/);
+  }
+
+  /**
+   * The program's start is over: main prints its heartbeat only after it
+   * has started every thread and created every lambda (B7). A class
+   * prepared before that suspends every thread for an instant, and a call
+   * on the stopped thread is then declined as "suspended 2 times".
+   */
+  async function settled(): Promise<void> {
+    await expect.poll(() => tickCount(), { timeout: FINISH_MS, interval: 20 }).toBeGreaterThan(0);
   }
 
   /** Blocker, attached or launched: A held at BPA (thread policy), BPB as given. */
@@ -646,6 +708,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     const [stop] = await stopsAfter(0);
     const a = await threadNamed('A');
     expect(stop.body).toMatchObject({ reason: 'breakpoint', threadId: a });
+    await settled();
     return { a, frame: await frameOf(a) };
   }
 
@@ -862,16 +925,24 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   }
 
   /** Cast, attached or launched: A stops at BPA (thread policy unless given). */
-  async function castHoldA(runMode: Mode, name: string, specs: Spec[], props: string[] = []): Promise<{ a: number; frame: number }> {
+  async function castHoldA(runMode: Mode, name: string, specs: Spec[], props: string[] = [],
+                          evaluateBoundMs = EVALUATE_BOUND_MS, debugBridge = true): Promise<{ a: number; frame: number }> {
+    castRun(name, runMode);
+    await run(runMode, 'Cast', specs, [castDir], evaluateBoundMs, props, debugBridge);
+    const [stop] = await stopsAfter(0);
+    const a = await threadNamed('A');
+    expect(stop.body).toMatchObject({ reason: 'breakpoint', threadId: a });
+    // A stop of every thread holds main too, and nothing can load meanwhile.
+    if (!stop.body.allThreadsStopped) await settled();
+    return { a, frame: await frameOf(a) };
+  }
+
+  /** A fresh run directory for Cast. */
+  function castRun(name: string, runMode: Mode): void {
     castDir = path.join(work, `cast-${name}-${runMode}`);
     fs.rmSync(castDir, { recursive: true, force: true });
     fs.mkdirSync(castDir);
     releaseFile = path.join(castDir, 'release');
-    await run(runMode, 'Cast', specs, [castDir], EVALUATE_BOUND_MS, props);
-    const [stop] = await stopsAfter(0);
-    const a = await threadNamed('A');
-    expect(stop.body).toMatchObject({ reason: 'breakpoint', threadId: a });
-    return { a, frame: await frameOf(a) };
   }
 
   /** Start an evaluate, and say when its answer is back (the request is answered asynchronously). */
@@ -1170,11 +1241,370 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
       expect(again!.body.description).toMatch(/^Back at its stop: the method call made for the condition busyMs\(3000\) == 3000 returned after \d+ ms; the stack can be read now\.$/);
       expect(again!.body.allThreadsStopped).toBe(policy === 'all');
       await expectAtReportedStop(a, BPS);
+      // Back at its own event: a call on it is made (rule B).
+      expect(await evaluate('yes()', await frameOf(a))).toMatchObject({ success: true, body: { result: 'true' } });
       expect(await client.request('continue', {})).toMatchObject({ success: true });
       await waitForOut(/^U2 passed$/m);
       await expectNoUnreportedSuspension();
     }, TEST_TIMEOUT_MS);
   }
+
+  // ---- S2c: rules A, B and C (R8 of the design), B4, B5, and the review's mutants ----
+
+  /** The id of a thread's frame in the given method (`Class.method`). */
+  async function frameIn(threadId: number, method: string): Promise<number> {
+    const stack = await client.request('stackTrace', { threadId }) as DebugProtocol.StackTraceResponse;
+    expect(stack.success, JSON.stringify(stack)).toBe(true);
+    const frame = stack.body.stackFrames.find(f => f.name.startsWith(method));
+    expect(frame, `${method} on thread ${threadId}: ${JSON.stringify(stack.body.stackFrames.map(f => f.name))}`).toBeDefined();
+    return frame!.id;
+  }
+
+  /** No stopped event on this thread since the marker. */
+  function stopsOn(threadId: number, since: number): DebugProtocol.StoppedEvent[] {
+    return eventsSince<DebugProtocol.StoppedEvent>(client, since, 'stopped').filter(stop => stop.body.threadId === threadId);
+  }
+
+  // Rule A (B1): A is at the stop its continued call left (callStop,
+  // reported again); U2's condition needs a call. No call is made: the
+  // condition is not evaluated and U2 stops through S1's slots, and the
+  // next continue releases both. In S2b the condition's call ran, outlived
+  // its bound and overwrote A's record: A stayed suspended, unreported.
+  for (const policy of ['thread', 'all']) {
+    it(`attach: rule A: while thread A is at the stop its ${policy}-policy call left, another thread's method-calling condition makes no call; it stops, and a continue releases both`, async () => {
+      const { a, frame } = await castHoldA('attach', `rule-a-${policy}`, [
+        { line: BPA, suspendPolicy: policy }, { line: BPS, condition: 'busyMs(3000) == 3000', suspendPolicy: 'thread' }
+      ]);
+      const answered = evaluateLater('spin()', frame);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const beforeContinue = client.frames.length;
+      expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
+      go('release');
+      expect(await answered).toMatchObject({ success: true, body: { result: '42' } });
+      await expectReReported(a, beforeContinue);
+      expect(await suspensionState()).toMatchObject({ call: 0, callStop: a, calls: 1 });
+      const beforeU = client.frames.length;
+      go('go-U2');
+      const u = await threadNamed('U2');
+      const [uStop] = await stopsAfter(beforeU);
+      expect(uStop.body).toMatchObject({ reason: 'breakpoint', threadId: u, allThreadsStopped: false });
+      expect(uStop.body.description).toMatch(new RegExp(`^Condition busyMs\\(3000\\) == 3000 was not evaluated: thread ${a} is still at`
+        + ` the stop its earlier method call left \\(reported again when that call returned\\); a continue releases it with the other`
+        + ` stops, after which a call can be made\\. Stopped here instead of passing the breakpoint\\.$`));
+      expect(await suspensionState()).toMatchObject({ call: 0, callStop: a, held: u, calls: 1 });
+      await expectAtReportedStop(u, BPS);
+      await expectAtReportedStop(a, BPA);
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+      await waitForOut(/^A passed$/m);
+      await waitForOut(/^U2 passed$/m);
+      await expectNoUnreportedSuspension();
+    }, TEST_TIMEOUT_MS);
+  }
+
+  // Rule B (B2): a thread that no stop event of its own holds is not lent
+  // to a call: another thread at A's all-threads stop (2a), or any thread at
+  // a pause that suspended (2b). Declined at once; a continue then releases
+  // it like every other thread. In S2b the call was made and JDWP refused
+  // it; a continue before that refusal was processed compensated the
+  // thread, which then stayed suspended and was falsely reported "back at
+  // its stop". The knob holds the processing for 1.5 s to make that order.
+  for (const variant of ['another thread\'s all-threads stop', 'a pause of every thread'] as const) {
+    it(`attach: rule B: an evaluate needing a call on a thread held by ${variant} is declined before any call; a continue releases it and nothing is reported on it`, async () => {
+      const pauseAll = variant === 'a pause of every thread';
+      const { a } = await castHoldA('attach', `rule-b-${pauseAll ? 'pause' : 'all'}`,
+        [{ line: BPA, suspendPolicy: pauseAll ? 'thread' : 'all' }], ['-Djdibridge.callProcessDelayMs=1500']);
+      if (pauseAll) {
+        const beforePause = client.frames.length;
+        expect(await client.request('pause', { threadId: 0 })).toMatchObject({ success: true });
+        await stopsAfter(beforePause);
+        expect((await suspensionState()).owedAll).toBe(1);
+      }
+      const main = await threadNamed('main');
+      const calls = (await suspensionState()).calls;
+      const mainFrame = await frameIn(main, 'Cast.main');
+      const answered = evaluateLater('yes()', mainFrame);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const beforeContinue = client.frames.length;
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+      const answer = await answered;
+      expect(answer.success, JSON.stringify(answer)).toBe(false);
+      expect(answer.message).toMatch(new RegExp(`^Not evaluated: thread ${main} was not stopped by an event of its own`));
+      // Answered before the continue was sent: no call was made to wait for.
+      expect(client.frames.indexOf(answer)).toBeLessThan(beforeContinue);
+      expect((await suspensionState()).calls).toBe(calls);
+      await waitForOut(/^A passed$/m);
+      await new Promise(resolve => setTimeout(resolve, 2_000));
+      expect(stopsOn(main, beforeContinue)).toEqual([]);
+      await expectEveryTick();
+      await expectNoUnreportedSuspension();
+    }, TEST_TIMEOUT_MS);
+  }
+
+  // Rule B, the other side: a pause of every thread that suspends nothing
+  // (every thread already stopped) leaves the event thread at its own event:
+  // a call on it is made, as main makes it.
+  it('attach: rule B: at an all-threads stop, a pause that suspends nothing leaves the stopped thread able to make a call', async () => {
+    const { a, frame } = await castHoldA('attach', 'rule-b-pause-noop', [{ line: BPA, suspendPolicy: 'all' }]);
+    const beforePause = client.frames.length;
+    expect(await client.request('pause', { threadId: 0 })).toMatchObject({ success: true });
+    await stopsAfter(beforePause);
+    expect((await suspensionState()).owedAll).toBe(1);
+    expect(await evaluate('yes()', frame)).toMatchObject({ success: true, body: { result: 'true' } });
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // Rule B declines nothing main answers: a method call evaluates at every
+  // stop a thread reaches by an event of its own.
+  it('attach: rule B: a method call evaluates at an all-threads breakpoint, after next, stepIn and stepOut, at an uncaught exception and at a function breakpoint', async () => {
+    await run('attach', 'Stops', [{ line: lineOf('Stops', 'BPM'), suspendPolicy: 'all' }], []);
+    expect(await client.request('setFunctionBreakpoints', { breakpoints: [{ name: 'Stops.h' }] })).toMatchObject({ success: true });
+    const [first] = await stopsAfter(0);
+    const main = first.body.threadId!;
+    const evaluatesAt = async (where: string, threadId: number) => {
+      const answer = await evaluate('yes()', await frameOf(threadId));
+      expect(answer, `${where}: ${JSON.stringify(answer)}`).toMatchObject({ success: true, body: { result: 'true' } });
+    };
+    await evaluatesAt('breakpoint', main);
+    for (const step of ['next', 'stepIn', 'stepOut'] as const) {
+      const before = client.frames.length;
+      expect(await client.request(step, { threadId: main })).toMatchObject({ success: true });
+      const [stop] = await stopsAfter(before);
+      expect(stop.body).toMatchObject({ reason: 'step', threadId: main, allThreadsStopped: true });
+      await evaluatesAt(step, main);
+    }
+    expect(await client.request('setExceptionBreakpoints', { filters: ['uncaught'] })).toMatchObject({ success: true });
+    let before = client.frames.length;
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    const [thrown] = await stopsAfter(before);
+    expect(thrown.body).toMatchObject({ reason: 'exception' });
+    await evaluatesAt('exception', thrown.body.threadId!);
+    expect(await client.request('setExceptionBreakpoints', { filters: [] })).toMatchObject({ success: true });
+    before = client.frames.length;
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    const [atH] = await stopsAfter(before);
+    expect(atH.body).toMatchObject({ reason: 'function breakpoint', threadId: main });
+    await evaluatesAt('function breakpoint', main);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^h 21$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // R9 (G1): a thread paused alone is not at an event of its own: declined
+  // before any call (the worker's call count does not move).
+  it('attach: rule B: an evaluate needing a call on a thread paused alone is declined before any call is made', async () => {
+    await castHoldA('attach', 'rule-b-pause-one', [BPA]);
+    const main = await threadNamed('main');
+    const before = client.frames.length;
+    expect(await client.request('pause', { threadId: main })).toMatchObject({ success: true });
+    await stopsAfter(before);
+    expect(await suspensionState()).toMatchObject({ owedAll: 0, paused: [main] });
+    const calls = (await suspensionState()).calls;
+    const answer = await evaluate('yes()', await frameIn(main, 'Cast.main'));
+    expect(answer.success, JSON.stringify(answer)).toBe(false);
+    expect(answer.message).toMatch(new RegExp(`^Not evaluated: thread ${main} was not stopped by an event of its own`));
+    expect((await suspensionState()).calls).toBe(calls);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // B4 and rule B's measured fact: a second call on the thread at its
+  // callStop is made (JDWP keeps the thread at its own event, through the
+  // compensation too); a continue while it is out retires the ids of the
+  // re-reported stop, as the re-report says.
+  for (const policy of ['thread', 'all']) {
+    it(`attach: B4: a second call on a ${policy}-policy stop that survived a continue is made, and a continue during it refuses the ids read before it`, async () => {
+      const { a, frame } = await castHoldA('attach', `b4-${policy}`, [{ line: BPA, suspendPolicy: policy }]);
+      const first = evaluateLater('slow(1500)', frame);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const beforeContinue = client.frames.length;
+      expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
+      expect(await first).toMatchObject({ success: true, body: { result: '7' } });
+      await expectReReported(a, beforeContinue);
+      const frame2 = await frameOf(a);
+      const second = evaluateLater('slow(1500)', frame2);
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect((await suspensionState()).call).toBe(a);
+      const beforeSecond = client.frames.length;
+      expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
+      expect(await second).toMatchObject({ success: true, body: { result: '7' } });
+      await expectReReported(a, beforeSecond);
+      expectRefused(await client.request('scopes', { frameId: frame2 }));
+      expect(await localNames(await frameOf(a))).toEqual(expect.arrayContaining(['who', 'mark']));
+      expect(programOut()).not.toMatch(/^A passed$/m);
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+      await waitForOut(/^A passed$/m);
+      await expectNoUnreportedSuspension();
+    }, TEST_TIMEOUT_MS);
+  }
+
+  // B5: the timed-out condition's stop on a thread-policy line says what
+  // holds the other threads: A's held stop, or a pause of every thread made
+  // while the condition's call was out.
+  for (const others of ['a held stop', 'a pause of every thread'] as const) {
+    it(`attach: B5: a thread-policy condition stop reported mid-call says what holds the other threads: ${others}`, async () => {
+      const pauseAll = others === 'a pause of every thread';
+      const { a } = await castHoldA('attach', `b5-${pauseAll ? 'pause' : 'held'}`,
+        [BPA, { line: BPS, condition: 'busyMs(3000) == 3000', suspendPolicy: 'thread' }]);
+      const before = client.frames.length;
+      go('go-U2');
+      const u = await threadNamed('U2');
+      if (pauseAll) {
+        await expect.poll(async () => (await suspensionState()).call, { timeout: FINISH_MS, interval: 20 }).toBe(u);
+        expect(await client.request('pause', { threadId: 0 })).toMatchObject({ success: true });
+      }
+      let uStop: DebugProtocol.StoppedEvent | undefined;
+      await expect.poll(() => {
+        uStop = stopsOn(u, before).find(stop => /was not evaluated/.test(String(stop.body.description ?? '')));
+        return uStop !== undefined;
+      }, { timeout: FINISH_MS }).toBe(true);
+      expect(uStop!.body).toMatchObject({ allThreadsStopped: false });
+      expect(uStop!.body.description).toMatch(new RegExp(`Thread ${u} is inside that call, not at the breakpoint .*`
+        + (pauseAll ? ' The other threads are stopped as well: a stop or pause of every thread holds them\\.$'
+          : ` Thread ${a} stays at its stop or pause; the other threads run\\.$`)));
+      if (pauseAll) {
+        // The pause holds U2 inside its call too: the continue releases it.
+        const beforeContinue = client.frames.length;
+        expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
+        await waitForOut(/^A passed$/m);
+        await expectReReported(u, beforeContinue);
+      } else {
+        await expect.poll(() => stopsOn(u, before).some(stop => /^Back at its stop/.test(String(stop.body.description ?? ''))),
+          { timeout: FINISH_MS }).toBe(true);
+      }
+      await expectAtReportedStop(u, BPS);
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+      await waitForOut(/^A passed$/m);
+      await waitForOut(/^U2 passed$/m);
+      await expectNoUnreportedSuspension();
+    }, TEST_TIMEOUT_MS);
+  }
+
+  // Rule B: a pause of every thread that suspends (here A's call was
+  // running) is no thread's own event: the event threads are cleared; A is
+  // reported back at its stop once its call returns after the continue.
+  it('attach: rule B: a pause that suspends during a call clears the event threads; the call\'s thread is re-reported once', async () => {
+    const { a, frame } = await castHoldA('attach', 'rule-b-pause-in-call', [{ line: BPA, suspendPolicy: 'all' }]);
+    expect((await suspensionState()).allStopThreads).toEqual([a]);
+    const answered = evaluateLater('spin()', frame);
+    await expect.poll(async () => (await suspensionState()).call, { timeout: FINISH_MS, interval: 20 }).toBe(a);
+    const beforePause = client.frames.length;
+    expect(await client.request('pause', { threadId: 0 })).toMatchObject({ success: true });
+    await stopsAfter(beforePause);
+    expect(await suspensionState()).toMatchObject({ owedAll: 2, allStopThreads: [] });
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
+    await expectEveryTick();
+    go('release');
+    expect(await answered).toMatchObject({ success: true, body: { result: '42' } });
+    await expectReReported(a, beforeContinue);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // R10 (G3): the kept thread's call is out at a continue: its stop moves
+  // into callStop; it is not promoted while its call is out, and it is
+  // reported back at its stop when the call returns.
+  it('attach: G3: a continue while the kept thread\'s call is out leaves it at its stop, reported when the call returns', async () => {
+    const { a } = await castHoldA('attach', 'g3', [BPA, BPS]);
+    go('go-U2');
+    const u = await threadNamed('U2');
+    await expect.poll(async () => (await suspensionState()).kept, { timeout: FINISH_MS }).toBe(u);
+    const answered = evaluateLater('slow(1500)', await frameOf(u));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true, body: { allThreadsContinued: false } });
+    await expectSaid(beforeContinue, new RegExp(`Thread ${u} is inside the method call made for slow\\(1500\\)`));
+    await waitForOut(/^A passed$/m);
+    expect(await answered).toMatchObject({ success: true, body: { result: '7' } });
+    await expectReReported(u, beforeContinue);
+    expect(stopsOn(u, beforeContinue)).toHaveLength(1);
+    await expectAtReportedStop(u, BPS);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^U2 passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // R11 (G4): every thread is suspended by an all-threads line whose
+  // condition's call has returned but is not processed yet (the knob), and
+  // nothing is recorded: a continue then must not resume every thread.
+  it('attach: G4: a continue while every thread is held by a condition still being evaluated resumes nothing; the stop is then real', async () => {
+    castRun('g4', 'attach');
+    // The knob (700 ms) is under the condition's bound (1500 ms): the
+    // condition is evaluated, true, and its stop is an ordinary one.
+    await run('attach', 'Cast', [{ line: BPA, condition: 'yes()', suspendPolicy: 'all' }], [castDir], EVALUATE_BOUND_MS,
+      ['-Djdibridge.callProcessDelayMs=700']);
+    const a = await threadNamed('A');
+    await expect.poll(async () => (await suspensionState()).call, { timeout: FINISH_MS, interval: 20 }).toBe(a);
+    expect(eventsSince(client, 0, 'stopped')).toHaveLength(0);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    const [stop] = await stopsAfter(beforeContinue);
+    expect(stop.body).toMatchObject({ reason: 'breakpoint', threadId: a, allThreadsStopped: true });
+    expect(stop.body.description).toBeUndefined();
+    await expectAtReportedStop(a, BPA);
+    expect(programOut()).not.toMatch(/^A passed$/m);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // R12 (G5): the re-report of a stop owned by a stop of every thread
+  // carries that stop's reason: here a step.
+  it('attach: G5: a step stop that survived a continue during a call is re-reported as a step', async () => {
+    const { a } = await castHoldA('attach', 'g5', [BPA]);
+    const beforeStep = client.frames.length;
+    expect(await client.request('next', { threadId: a })).toMatchObject({ success: true });
+    const [stepped] = await stopsAfter(beforeStep);
+    expect(stepped.body).toMatchObject({ reason: 'step', threadId: a, allThreadsStopped: true });
+    const answered = evaluateLater('slow(1500)', await frameOf(a));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
+    expect(await answered).toMatchObject({ success: true, body: { result: '7' } });
+    const again = await expectReReported(a, beforeContinue);
+    expect(again.body.reason).toBe('step');
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // R14 (R5): the delay knob is a test knob: without --debug it is ignored.
+  it('attach: the call-processing delay is ignored without --debug', async () => {
+    const { frame } = await castHoldA('attach', 'knob-off', [BPA], ['-Djdibridge.callProcessDelayMs=3000'], EVALUATE_BOUND_MS, false);
+    const { value, ms } = await timed(() => evaluate('yes()', frame));
+    expect(value).toMatchObject({ success: true, body: { result: 'true' } });
+    expect(ms).toBeLessThan(1_500);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+  }, TEST_TIMEOUT_MS);
+
+  // R16 (rule C, G6): the VM dies after an evaluate's bound answered it and
+  // before the worker processed its call's return (the knob): the
+  // evaluate stays answered once, and nothing is said after "terminated".
+  it('attach: rule C: the VM ending during a call whose bound has answered leaves the evaluate answered once and says nothing after terminated', async () => {
+    const { frame } = await castHoldA('attach', 'rule-c-death', [BPA], ['-Djdibridge.callProcessDelayMs=1500'], 500);
+    const started = performance.now();
+    const answer = await evaluate('yes()', frame);
+    expect(answer.success, JSON.stringify(answer)).toBe(false);
+    expect(answer.message).toMatch(/did not return within 500 ms/);
+    const exited = once(jvm!, 'exit');
+    jvm!.kill();
+    await exited;
+    let terminatedAt = -1;
+    await expect.poll(() => {
+      terminatedAt = client.frames.findIndex(m => m.type === 'event' && (m as DebugProtocol.Event).event === 'terminated');
+      return terminatedAt;
+    }, { timeout: FINISH_MS }).toBeGreaterThanOrEqual(0);
+    // Past the worker's processing of the return, and a margin.
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, started + 1_500 + 1_000 - performance.now())));
+    expect(client.frames.slice(terminatedAt + 1).map(describeFrame)).toEqual([]);
+    expect(client.frames.filter(m => m.type === 'response'
+      && (m as DebugProtocol.Response).request_seq === answer.request_seq)).toHaveLength(1);
+  }, TEST_TIMEOUT_MS);
 
   // M10: a DECLINED condition (busy worker) stops; it is never passed.
   it('attach: M10: a method-calling condition declined while another call is out stops its thread and says why', async () => {
