@@ -14,7 +14,7 @@ import { FUNCTION_BP_ID_BASE } from '../../../src/shim/breakpoint-table.js';
 import { installMemory } from './fake-engine.js';
 import type { FakeEngine } from './fake-engine.js';
 import { callsManifest, helloManifest, helloMemory } from './fixtures.js';
-import { bringUp, frame, startShim, tick, type Harness } from './harness.js';
+import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
 
 const ROOT = path.resolve('/work/cobol/examples');
 const HELLO_COB = path.join(ROOT, 'hello.cob');
@@ -168,7 +168,7 @@ describe('cobol shim function breakpoints', () => {
     expect((both.body as DebugProtocol.StoppedEvent['body']).hitBreakpointIds).toEqual([1, FUNCTION_BP_ID_BASE]);
 
     h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, allThreadsStopped: true, hitBreakpointIds: [2] });
-    await tick(20);
+    await waitFor(() => h!.client.events('stopped').length >= 2);
     const only = h.client.events('stopped')[1];
     expect((only.body as DebugProtocol.StoppedEvent['body']).hitBreakpointIds).toEqual([FUNCTION_BP_ID_BASE + 1]);
   });
@@ -196,8 +196,10 @@ describe('cobol shim function breakpoints', () => {
     expect(bps[1].verified).toBe(false);
     expect(bps[1].message).toMatch(/no paragraph, section or program named 9999-NOWHERE .*HELLO/);
     // Said out loud too: the launch warning is muted by the bind-late pin.
-    const said = h.client.events('output').map((ev) => (ev.body as DebugProtocol.OutputEvent['body']).output);
-    expect(said.some((line) => line.startsWith('COBOL function breakpoint "9999-NOWHERE": no paragraph'))).toBe(true);
+    const warned = () => h!.client.events('output').some(ev =>
+      (ev.body as DebugProtocol.OutputEvent['body']).output.startsWith('COBOL function breakpoint "9999-NOWHERE": no paragraph'));
+    await waitFor(warned);
+    expect(warned()).toBe(true);
     expect(bps[2]).toMatchObject({ id: FUNCTION_BP_ID_BASE, verified: true, line: 32, source: { path: HELLO_COB } });
     expect(bps[2].message).toBe('HELLO (program entry) -> hello.cob:32');
     expect(bps[3]).toEqual({ id: 501, verified: false });
