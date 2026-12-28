@@ -4395,6 +4395,20 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
       expect(getAttachBehavior).toHaveBeenCalledBefore(mockProxyManager.sendDapRequest);
     });
 
+    it('treats an explicit threadId 0 as no thread named: discovery on a policy without pause-all (#1597)', async () => {
+      vi.spyOn(operations as any, 'selectPolicy').mockReturnValue({ getAttachBehavior: () => ({ pauseAfterAttach: true }) });
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
+      mockProxyManager.sendDapRequest
+        .mockResolvedValueOnce({ body: { threads: [{ id: 7 }] } })
+        .mockResolvedValueOnce({});
+
+      const promise = operations.pause('test-session', 0);
+      await vi.waitFor(() => expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('pause', { threadId: 7 }));
+      emitStopped();
+      await promise;
+      expect(mockProxyManager.sendDapRequest).toHaveBeenNthCalledWith(1, 'threads', {});
+    });
+
     it('should auto-discover threadId when not provided', async () => {
       setSessionStateForTest(mockSession, SessionState.RUNNING);
       // First call: threads request returns thread list
