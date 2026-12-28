@@ -81,12 +81,9 @@ async function acceptEngine(
   const token = crypto.randomBytes(32).toString('hex');
   const header = Buffer.from(`Auth-Token: ${token}\r\n`);
   const pending = new Set<net.Socket>();
-  let accept: ((socket: net.Socket) => void) | undefined;
+  // Installed after 'listening', before the next socket event can run.
+  let accept: (socket: net.Socket) => void;
   const listener = createServer(socket => {
-    if (!accept) {
-      socket.destroy();
-      return;
-    }
     pending.add(socket);
     socket.once('close', () => pending.delete(socket));
     socket.once('error', () => socket.destroy());
@@ -103,13 +100,7 @@ async function acceptEngine(
         socket.destroy();
         return;
       }
-      if (!accept) {
-        socket.destroy();
-        return;
-      }
-      pending.delete(socket);
       accept(socket);
-      accept = undefined;
     };
     socket.on('readable', authenticate);
   });
@@ -130,15 +121,17 @@ async function acceptEngine(
     }
     signal.throwIfAborted();
     const { port } = listener.address() as net.AddressInfo;
-    return await new Promise<net.Socket>((resolve, reject) => {
+    const engineSocket = await new Promise<net.Socket>((resolve, reject) => {
       accept = resolve;
       listener.once('error', reject);
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
       timer = setTimeout(() => reject(new Error(`engine did not authenticate on port ${port} within ${timeoutMs} ms`)), timeoutMs);
       launch(port, token);
     });
+    // Only the first authenticated socket survives the cleanup below.
+    pending.delete(engineSocket);
+    return engineSocket;
   } finally {
-    accept = undefined;
     clearTimeout(timer);
     listener.close();
     for (const socket of pending) socket.destroy();
