@@ -493,6 +493,137 @@ describe('JsStepper (issue #1130)', () => {
       expect(stops()).toEqual([stop]);
     });
 
+    it('drops a held breakpoint when V8 resumes before DAP reports continued', async () => {
+      wrapSend(async () => {
+        engine.pauseAt({ frames: frames(app('main', 11)), hits: ['bp'] });
+        engine.onDap(stop);
+        engine.emit('cdp-event', 'Debugger.resumed', {});
+        await stepper.beforeRequest('continue');
+      });
+      await stepper.request('next');
+      expect(delivered).toEqual([]);
+      engine.onDap(resume);
+      expect(delivered).toEqual([resume]);
+    });
+
+    it('does not publish an intermediate stop while the new pause still awaits its DAP report', async () => {
+      wrapSend(async method => {
+        if (method === 'Debugger.stepOver') {
+          engine.pauseAt({ frames: frames(node('log', 1), app('main', 10)) });
+          engine.onDap({ ...stop, body: { reason: 'pause' } });
+        } else if (method === 'Debugger.stepOut') {
+          // CDP is ahead of both the continued and the stopped on DAP.
+          engine.emit('cdp-event', 'Debugger.resumed', {});
+          engine.pauseAt({ frames: frames(app('main', 11)), hits: ['bp'] });
+          await stepper.beforeRequest('continue');
+        }
+      });
+      await stepper.request('next');
+      await settled();
+      engine.onDap(resume);
+      engine.onDap(stop);
+      expect(delivered).toEqual([SUPERSEDED, resume, stop]);
+    });
+
+    it('still filters a departed pause when the next step starts after cancellation', async () => {
+      wrapSend(async method => {
+        if (method === 'Debugger.stepOver') {
+          engine.pauseAt({ frames: frames(node('log', 1), app('main', 10)) });
+        } else if (method === 'Debugger.stepOut') {
+          engine.emit('cdp-event', 'Debugger.resumed', {});
+          await stepper.beforeRequest('continue');
+        }
+      });
+      await stepper.request('next');
+      await settled();
+      engine.pauseAt({ frames: frames(app('main', 11)) });
+      await stepper.request('stepIn');
+      engine.onDap({ ...stop, body: { reason: 'pause' } });
+      await stepper.beforeRequest('continue');
+      expect(delivered).toEqual([SUPERSEDED, SUPERSEDED]);
+      expect(stepper.describe().owed).toBe(0);
+    });
+
+    it('releases a breakpoint if interrupted after js-debug decides to keep it', async () => {
+      // Interrupt between the verdict and normal completion of the step.
+      vi.spyOn(stepper as unknown as { finish(): Promise<void> }, 'finish')
+        .mockImplementationOnce(() => stepper.beforeRequest('continue'));
+      wrapSend(async method => {
+        if (method === 'Debugger.stepOver') {
+          engine.pauseAt({ frames: frames(app('main', 11)), hits: ['bp'] });
+          engine.onDap(stop);
+        }
+      });
+      await stepper.request('next');
+      await settled();
+      expect(delivered).toEqual([SUPERSEDED, stop]);
+    });
+
+    it.each([
+      { name: 'continued event', held: resume },
+      { name: 'stopped event', held: stop },
+      { name: 'supersession record', held: undefined }
+    ])('flushes a lone $name before the competing request proceeds', async ({ held }) => {
+      const flushed: DebugProtocol.Event[] = [];
+      Object.assign(stepper, { flushEvents: async () => { flushed.push(...delivered); } });
+      wrapSend(async () => {
+        if (held) {
+          engine.onDap(held);
+          await stepper.beforeRequest('continue');
+        }
+      });
+      await stepper.request('next');
+      if (!held) await stepper.beforeRequest('continue');
+      expect(flushed).toEqual([held ?? SUPERSEDED]);
+    });
+
+    it('skips the flush when there are no events to release', async () => {
+      const flushEvents = vi.fn(async () => {});
+      Object.assign(stepper, { flushEvents });
+      wrapSend(async () => {});
+      await stepper.beforeRequest('continue');
+      await stepper.request('next');
+      expect(flushEvents).not.toHaveBeenCalled();
+    });
+
+    it('a rejected write on the old socket leaves the reattached target stepping', async () => {
+      wrapSend(async method => {
+        if (method !== 'Debugger.stepOver') return;
+        stepper.attachCdp(engine);
+        engine.pauseAt({ frames: frames(app('main', 12)) });
+        await stepper.request('stepIn');
+        throw Error('old socket closed');
+      });
+      await expect(stepper.request('next')).rejects.toThrow('old socket closed');
+      expect(stepper.describe().chain).toBe(true);
+    });
+
+    it('does not inspect a dequeued pause after a competing continue', async () => {
+      wrapSend(async () => {});
+      await stepper.request('next');
+      const count = engine.stackTraceCalls.length;
+      engine.pauseAt({ frames: frames(app('main', 11)) });
+      // Let the inbox reader take the pause before the walk judges it.
+      await Promise.resolve();
+      await stepper.beforeRequest('continue');
+      expect(engine.stackTraceCalls).toHaveLength(count);
+    });
+
+    it('returns the already reported pause unchanged when V8 refuses to resume a departed stack', async () => {
+      const pause = { ...stop, body: { reason: 'pause', threadId: 1 } };
+      wrapSend(async method => {
+        if (method === 'Debugger.stepOut') {
+          engine.pauseAt({ frames: frames(node('emit', 8)) });
+          engine.onDap(pause);
+        } else if (method === 'Debugger.resume') {
+          throw Error('resume refused');
+        }
+      });
+      await stepper.request('stepOut');
+      await settled();
+      expect(delivered).toEqual([pause]);
+    });
+
     it('a running target never replays a departed breakpoint or private stops', async () => {
       wrapSend(async () => {
         engine.onDap(resume);
@@ -578,6 +709,7 @@ describe('JsStepper (issue #1130)', () => {
       expect(stepper.handles('next')).toBe(true);
       expect(stepper.handles('stepOut')).toBe(true);
       expect(stepper.handles('continue')).toBe(false);
+      expect(stepper.handles('toString')).toBe(false);
     });
 
     it('leaves the steps to the adapter when the session chose plain steps', () => {
@@ -606,6 +738,7 @@ describe('JsStepper (issue #1130)', () => {
 
       const response = await stepper.request('next', { threadId: 1 });
       expect(response).toMatchObject({ success: true, command: 'next' });
+      expect(response.body).toEqual({});
       await settled();
 
       expect(commands()).toEqual(['Debugger.stepOver']);
@@ -616,6 +749,25 @@ describe('JsStepper (issue #1130)', () => {
       expect(stopped().text).toBeUndefined();
       // js-debug's own stopped and continued for the step were kept back.
       expect(seen).toEqual([{ event: 'continued', withheld: true }, { event: 'stopped', withheld: true }]);
+    });
+
+    it.each(['step', 'pause'])('keeps the reported thread but clears breakpoint details for a %s', async reason => {
+      engine.pauseAt({ frames: frames(app('main', 10)) });
+      wrapSend(async method => {
+        if (method !== 'Debugger.stepOver') return;
+        if (reason === 'pause') await stepper.beforeRequest('pause');
+        engine.pauseAt({ frames: frames(app('main', 11)) });
+        stepper.withholds({
+          seq: 8, type: 'event', event: 'stopped',
+          body: { threadId: 2, reason: 'breakpoint', hitBreakpointIds: [4], text: 'old breakpoint', preserveFocusHint: true }
+        });
+      });
+      await stepper.request('next', { threadId: 1 });
+      await settled();
+      expect(delivered).toEqual([{
+        seq: 0, type: 'event', event: 'stopped',
+        body: { allThreadsStopped: false, threadId: 2, reason, description: 'Paused', preserveFocusHint: true }
+      }]);
     });
 
     it('never asks V8 to follow a call into a later task', async () => {
