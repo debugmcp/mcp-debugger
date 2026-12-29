@@ -284,7 +284,7 @@ export type CompiledJsLogpoint =
   | { ok: false; error: string };
 
 /** Strings print raw; everything else through util.inspect (one line). */
-const STRINGIFY = `const __mcpStr = (v) => {
+const stringify = (id?: string) => `const __mcpStr = (v) => {
     if (typeof v === 'string') return v;
     let u = null;
     try {
@@ -299,6 +299,7 @@ const STRINGIFY = `const __mcpStr = (v) => {
   const __mcpEmit = (v) => {
     let m;
     try { m = typeof v === 'string' ? v : String(v); } catch (e) { m = '<unprintable>'; }
+    ${id ? `m = ${JSON.stringify('\0' + id + '\0')} + m;` : ''}
     const bound = typeof ${JS_LOGPOINT_BINDING} === 'function';
     try {
       const g = globalThis;
@@ -321,16 +322,16 @@ const STRINGIFY = `const __mcpStr = (v) => {
  * condition js-debug receives. Validation failures are returned, never
  * thrown, so a send path can fall back to the plain wire form.
  */
-export function compileJsLogpoint(bp: { logMessage: string; condition?: string }): CompiledJsLogpoint {
+export function compileJsLogpoint(bp: { id?: string; logMessage: string; condition?: string }): CompiledJsLogpoint {
   const parts = parseJsLogMessage(bp.logMessage);
   const error = validateParts(parts, bp.condition);
   if (error) {
     return { ok: false, error };
   }
-  return { ok: true, condition: renderCondition(parts, bp.condition) };
+  return { ok: true, condition: renderCondition(parts, bp.condition, bp.id) };
 }
 
-function renderCondition(parts: LogMessagePart[], condition?: string): string {
+function renderCondition(parts: LogMessagePart[], condition?: string, id?: string): string {
   const message = parts.length === 0
     ? '""'
     : parts
@@ -343,7 +344,7 @@ function renderCondition(parts: LogMessagePart[], condition?: string): string {
   `
     : '';
   return `(() => {
-  ${STRINGIFY}
+  ${stringify(id)}
   ${gate}__mcpEmit(${message});
   return false;
 })()`;
