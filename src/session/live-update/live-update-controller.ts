@@ -31,10 +31,13 @@ import { arrival } from '../inspection/arrival.js';
 export type LiveUpdateContext = LaunchContext;
 
 /**
- * The `hot_reload` answer. The adapter's own response body is spread in (Java: `redefined`,
- * `redefinedCount`, `skippedNotLoaded`, `failedCount`, `failed`, `scannedFiles`,
- * `newestTimestamp`, `replantedBreakpoints` — the former `redefine_classes` answer, unchanged),
- * beside the fields every update answers.
+ * The `hot_reload` answer. The adapter's own response body is spread in (Java: `redefined` —
+ * the classes every loaded copy of which was redefined — and `redefinedCount`; `copies` (each
+ * loaded copy with its class loader, whether it was redefined, and `replantError` when its
+ * breakpoints could not be planted again), `copiesRedefined`,
+ * `partiallyRedefined` (classes some copies of which refused, issue #1562); `skippedNotLoaded`,
+ * `failedCount` and `failed` (an unreadable class file, or a refused copy with its loader), `scannedFiles`,
+ * `newestTimestamp`, `replantedBreakpoints`), beside the fields every update answers.
  */
 export interface HotReloadResult {
   success: boolean;

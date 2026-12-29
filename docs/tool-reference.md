@@ -2104,7 +2104,7 @@ Closes the mirror endpoint and disconnects any attached IDE clients (they receiv
 Apply changed code to the running program and keep its state — the adapter's own live update. Two adapters have one today; the tool is refused by name on the others.
 
 - **Flutter** (a `flutter run` / `flutter attach` session): the SDK adapter's **hot reload**. The reassemble runs `build()`, so a breakpoint there is reported by this call as the stop, with its `location` and `snapshot` (measured: ~150 ms after the request on desktop; on web the adapter holds its response until the paused isolate resumes, which is why the call answers the stop rather than waiting for the response). Widget state, counters and timers survive. A reload sent to a *paused* program answers at once and lands when the program resumes (`note` says so). Before the app has reported `appStarted`, and on a plain Dart program, the call is refused by name.
-- **Java**: class redefinition (JDI `VirtualMachine.redefineClasses()`, HotSwap) — the former `redefine_classes` tool, whose answer is unchanged.
+- **Java**: class redefinition (JDI `VirtualMachine.redefineClasses()`, HotSwap) — the former `redefine_classes` tool. Every loaded copy of a class (one per class loader that loaded it) is redefined on its own (issue #1562): `redefined` lists the classes every copy of which was redefined, `copies` lists each copy with its loader, whether it was redefined, and `replantError` when its breakpoints could not be planted again, `copiesRedefined` counts the copies redefined, and `partiallyRedefined` lists the classes some copies of which refused. `failed` names what was not redefined with its error: a class file that could not be read, or a refused copy with its loader. A reload that redefined any copy re-resolves statement-anchored breakpoints.
 
 `redefine_classes` is a **deprecated alias** of this tool: still accepted, answered with a `warning`, not advertised by `tools/list`, removed at 1.0.
 
@@ -2133,11 +2133,18 @@ A reload whose program is still running when the hold elapses answers `state: "r
   "state": "paused",
   "redefined": ["com.example.Foo", "com.example.Bar"],
   "redefinedCount": 2,
+  "copies": [
+    { "fqcn": "com.example.Foo", "loader": "jdk.internal.loader.ClassLoaders$AppClassLoader@1", "redefined": true },
+    { "fqcn": "com.example.Bar", "loader": "jdk.internal.loader.ClassLoaders$AppClassLoader@1", "redefined": true },
+    { "fqcn": "com.example.Baz", "loader": "jdk.internal.loader.ClassLoaders$AppClassLoader@1", "redefined": false, "error": "UnsupportedOperationException: class redefinition failed: attempted to add a method" }
+  ],
+  "copiesRedefined": 2,
   "skippedNotLoaded": 3,
   "failedCount": 1,
   "failed": [
-    { "fqcn": "com.example.Baz", "error": "UnsupportedOperationException: class redefinition failed: attempted to add a method" }
+    { "fqcn": "com.example.Baz", "loader": "jdk.internal.loader.ClassLoaders$AppClassLoader@1", "error": "UnsupportedOperationException: class redefinition failed: attempted to add a method" }
   ],
+  "replantedBreakpoints": 1,
   "scannedFiles": 6,
   "newestTimestamp": 1711500000000
 }

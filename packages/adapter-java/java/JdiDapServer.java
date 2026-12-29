@@ -3175,15 +3175,14 @@ public class JdiDapServer {
                     Map<String, Object> copy = new HashMap<>();
                     copy.put("fqcn", fqcn);
                     copy.put("loader", loaderLabel(type));
+                    boolean ok = false;
                     try {
                         Map<ReferenceType, byte[]> redefMap = new HashMap<>();
                         redefMap.put(type, bytes);
                         vm.redefineClasses(redefMap);
-                        copy.put("redefined", true);
-                        done++;
-                        // Issue #370: redefineClasses cancels every BreakpointRequest
-                        // in the redefined class (JDI spec) — re-plant them.
-                        replantedBreakpoints += replantBreakpointsAfterRedefine(type);
+                        ok = true;
+                    } catch (VMDisconnectedException e) {
+                        throw e; // the VM went away: no copy answer is true any more
                     } catch (Exception e) {
                         String error = e.getClass().getSimpleName() + ": " + e.getMessage();
                         copy.put("redefined", false);
@@ -3193,6 +3192,22 @@ public class JdiDapServer {
                         entry.put("loader", copy.get("loader"));
                         entry.put("error", error);
                         failed.add(entry);
+                    }
+                    if (ok) {
+                        copy.put("redefined", true);
+                        done++;
+                        // Issue #370: redefineClasses cancels every BreakpointRequest
+                        // in the redefined class (JDI spec) — re-plant them. Outside
+                        // the redefine's try: the copy is redefined whatever the
+                        // re-plant meets. A re-plant that fails is said on the copy;
+                        // a VM that went away ends the whole answer.
+                        try {
+                            replantedBreakpoints += replantBreakpointsAfterRedefine(type);
+                        } catch (VMDisconnectedException e) {
+                            throw e;
+                        } catch (RuntimeException e) {
+                            copy.put("replantError", e.getClass().getSimpleName() + ": " + e.getMessage());
+                        }
                     }
                     copies.add(copy);
                 }
@@ -3231,6 +3246,20 @@ public class JdiDapServer {
     }
 
     /**
+     * The class loader of a loaded copy, for the hot-reload answer: the
+     * loader's class and its object id ("jdk.internal.loader.ClassLoaders$AppClassLoader@1"),
+     * or "boot" for the bootstrap loader. The id is the one jdiBreakpointState names alone.
+     */
+    private static String loaderLabel(ReferenceType type) {
+        try {
+            ClassLoaderReference loader = type.classLoader();
+            return loader == null ? "boot" : loader.referenceType().name() + "@" + loader.uniqueID();
+        } catch (RuntimeException e) {
+            return "unknown";
+        }
+    }
+
+    /**
      * Issue #370: per the JDI spec, {@code vm.redefineClasses} cancels all
      * BreakpointRequests in the redefined classes without any notification —
      * nothing re-plants them, so pre-existing breakpoints silently stop
@@ -3248,16 +3277,6 @@ public class JdiDapServer {
      * @return number of line breakpoints re-planted (verified against the
      *         redefined type)
      */
-    /** The class loader of a loaded copy, as the state probe names it: its object id, or "boot". */
-    private static String loaderLabel(ReferenceType type) {
-        try {
-            ClassLoaderReference loader = type.classLoader();
-            return loader == null ? "boot" : loader.referenceType().name() + "@" + loader.uniqueID();
-        } catch (RuntimeException e) {
-            return "unknown";
-        }
-    }
-
     private int replantBreakpointsAfterRedefine(ReferenceType refType) {
         if (vm == null) return 0;
         String fqcn = refType.name();

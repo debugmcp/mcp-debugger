@@ -1132,7 +1132,8 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
   describe('hot reload of a class two class loaders loaded (#1562)', () => {
     type Copy = { fqcn: string; loader: string; redefined: boolean; error?: string };
     type Reloaded = Omit<DebugProtocol.Response, 'body'> & { body: {
-      redefinedCount: number; copiesRedefined: number; copies: Copy[]; failed?: Array<{ fqcn: string; loader: string; error: string }>;
+      redefinedCount: number; copiesRedefined: number; copies: Copy[]; replantedBreakpoints: number;
+      failed?: Array<{ fqcn: string; loader: string; error: string }>;
       partiallyRedefined?: Array<{ fqcn: string; redefinedCopies: number; loadedCopies: number }>;
     } };
 
@@ -1152,17 +1153,33 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
       return values;
     }
 
-    it('the same class file in two loaders: both copies are redefined, and both run the new code', async () => {
+    /** The line's requests, one entry per request: its loader. */
+    async function loadersAt(line: number): Promise<string[]> {
+      return (await state()).lineRequests.filter(request => request.line === line).map(request => request.loader).sort();
+    }
+
+    it('the same class file in two loaders: both copies are redefined, the breakpoint set before is planted again in both, and both run the new code', async () => {
       await connect();
       const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('t1-out'), at('t1-out'), flag]);
       await ready(flag);
+      const line = lineOf('Foo1', 'FOO') + 1;
+      await setBreakpoints(src('Foo1'), [line]);
+      const before = await loadersAt(line);
+      expect(new Set(before).size).toBe(2);
+      // The breakpoint is set while the loop runs: let the stops it makes before the reload go.
+      await expect.poll(() => client.frames.slice(consumed).some(isStopped), { timeout: 15_000 }).toBe(true);
       const reloaded = await client.request('redefineClasses', { classesDir: at('t1-v2'), sinceTimestamp: 0 }) as Reloaded;
-      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true, body: { redefinedCount: 1, copiesRedefined: 2 } });
+      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true, body: { redefinedCount: 1, copiesRedefined: 2, replantedBreakpoints: 2 } });
       expect(reloaded.body.copies.map(copy => copy.redefined)).toEqual([true, true]);
+      expect(reloaded.body.copies.map(copy => copy.fqcn)).toEqual(['Foo', 'Foo']);
       expect(new Set(reloaded.body.copies.map(copy => copy.loader)).size).toBe(2);
       expect(reloaded.body.partiallyRedefined).toBeUndefined();
       expect(reloaded.body.failed).toBeUndefined();
-      await setBreakpoints(src('Foo1'), [lineOf('Foo1', 'FOO') + 1]);
+      // One request per copy again, in the same two loaders: none lost, none doubled.
+      expect(await loadersAt(line)).toEqual(before);
+      // Past the stops taken before the reload: the next two, one per copy, run the new code.
+      consumed = client.frames.length;
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
       expect(await nextValues(2)).toEqual(['11', '11']);
     }, TEST_TIMEOUT_MS);
 
@@ -1170,9 +1187,16 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
       await connect();
       const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('t1-out'), at('t3-out'), flag]);
       await ready(flag);
+      // A breakpoint set before: both copies hold a request; after, still one each.
+      const line = lineOf('Foo1', 'FOO') + 1;
+      await setBreakpoints(src('Foo1'), [line]);
+      const before = await loadersAt(line);
+      expect(new Set(before).size).toBe(2);
       const reloaded = await client.request('redefineClasses', { classesDir: at('t1-v2'), sinceTimestamp: 0 }) as Reloaded;
-      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true, body: { redefinedCount: 0, copiesRedefined: 1 } });
+      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true, body: { redefinedCount: 0, copiesRedefined: 1, replantedBreakpoints: 1 } });
       expect(reloaded.body.copies.map(copy => copy.redefined).sort()).toEqual([false, true]);
+      expect(reloaded.body.copies.map(copy => copy.fqcn)).toEqual(['Foo', 'Foo']);
+      expect(await loadersAt(line)).toEqual(before);
       const refused = reloaded.body.copies.find(copy => !copy.redefined)!;
       expect(refused.error ?? '', JSON.stringify(refused)).toMatch(/Unsupported/);
       expect(reloaded.body.failed).toEqual([{ fqcn: 'Foo', loader: refused.loader, error: refused.error }]);

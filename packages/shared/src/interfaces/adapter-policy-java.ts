@@ -68,8 +68,10 @@ export const JavaAdapterPolicy = {
   // unverified-at-launch is not a failure here (issue #308).
   functionBreakpointsBindLate: true,
   // JVM HotSwap behind `hot_reload` (the former `redefine_classes` tool, issue #876): the JDI
-  // bridge scans classesDir for .class files newer than sinceTimestamp and redefines the loaded
-  // ones. Nothing stops the program; code changed only when something was redefined.
+  // bridge scans classesDir for .class files newer than sinceTimestamp and redefines every loaded
+  // copy of each (issue #1562). Nothing stops the program; code changed when any copy was
+  // redefined: `copiesRedefined`, which counts a class some of whose copies refused; an older
+  // bridge's answer has only `redefinedCount`.
   liveUpdate: {
     request: (args): { command: string; args: Record<string, unknown> } | { refused: string } => {
       if (typeof args.classesDir !== 'string' || args.classesDir === '') {
@@ -77,7 +79,10 @@ export const JavaAdapterPolicy = {
       }
       return { command: 'redefineClasses', args: { classesDir: args.classesDir, sinceTimestamp: args.sinceTimestamp ?? 0 } };
     },
-    changed: (response) => (((response?.body as { redefinedCount?: number } | undefined)?.redefinedCount) ?? 0) > 0,
+    changed: (response) => {
+      const body = response?.body as { redefinedCount?: number; copiesRedefined?: number } | undefined;
+      return (body?.copiesRedefined ?? body?.redefinedCount ?? 0) > 0;
+    },
   },
   supportsReverseStartDebugging: false,
   childSessionStrategy: 'none',
