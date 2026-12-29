@@ -20,6 +20,7 @@ import type { IProxyManagerFactory } from '../../src/factories/proxy-manager-fac
 import type { IProxyManager } from '../../src/proxy/proxy-manager';
 import {
   DebugLanguage,
+  JavaAdapterPolicy,
   SessionLifecycleState,
   SessionState,
   type Breakpoint,
@@ -4352,6 +4353,60 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       expect(result.success).toBe(true);
       expect(result.state).toBe(SessionState.PAUSED);
+    });
+
+    it('pauses the Java VM without discovery and reads the bridge-selected stop (#1597)', async () => {
+      mockSession.language = DebugLanguage.JAVA;
+      vi.spyOn(operations as any, 'selectPolicy').mockReturnValue(JavaAdapterPolicy);
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
+      mockProxyManager.sendDapRequest.mockImplementation(async command =>
+        command === 'threads' ? { body: { threads: [{ id: 7 }] } } : {});
+      const location = { file: '/app/Main.java', line: 17, column: 3 };
+      const stack = vi.spyOn(operations, 'getStackTraceDetailed').mockImplementation(
+        (_id, _thread, _internal, opts) => detailedFrom(opts, [location]) as never);
+
+      const promise = operations.pause('test-session');
+      await vi.waitFor(() => expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('pause', expect.anything()));
+      setSessionStateForTest(mockSession, SessionState.PAUSED);
+      mockSession.lastStop = { reason: 'pause', threadId: 23, timestamp: Date.now() };
+      emit('stopped', 23, 'pause', { reason: 'pause', threadId: 23, allThreadsStopped: true });
+      const result = await promise;
+
+      expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('pause', { threadId: 0 });
+      expect(mockProxyManager.sendDapRequest).not.toHaveBeenCalledWith('threads', {});
+      expect(stack.mock.calls[0][3]?.reader?.stop.threadId).toBe(23);
+      expect(result.data?.threadId).toBeUndefined(); // Only a different landing thread needs an override.
+      expect(result.data?.location).toEqual(location);
+    });
+
+    it('discovers the first thread when the policy declines pause-all (#1597)', async () => {
+      const getAttachBehavior = vi.fn(() => ({ pauseAfterAttach: true, pauseAllThreads: false }));
+      vi.spyOn(operations as any, 'selectPolicy').mockReturnValue({ getAttachBehavior });
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
+      mockProxyManager.sendDapRequest
+        .mockResolvedValueOnce({ body: { threads: [{ id: 7 }, { id: 9 }] } })
+        .mockResolvedValueOnce({});
+
+      const promise = operations.pause('test-session');
+      await vi.waitFor(() => expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('pause', { threadId: 7 }));
+      emitStopped();
+      await promise;
+      expect(mockProxyManager.sendDapRequest).toHaveBeenNthCalledWith(1, 'threads', {});
+      expect(getAttachBehavior).toHaveBeenCalledBefore(mockProxyManager.sendDapRequest);
+    });
+
+    it('treats an explicit threadId 0 as no thread named: discovery on a policy without pause-all (#1597)', async () => {
+      vi.spyOn(operations as any, 'selectPolicy').mockReturnValue({ getAttachBehavior: () => ({ pauseAfterAttach: true }) });
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
+      mockProxyManager.sendDapRequest
+        .mockResolvedValueOnce({ body: { threads: [{ id: 7 }] } })
+        .mockResolvedValueOnce({});
+
+      const promise = operations.pause('test-session', 0);
+      await vi.waitFor(() => expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('pause', { threadId: 7 }));
+      emitStopped();
+      await promise;
+      expect(mockProxyManager.sendDapRequest).toHaveBeenNthCalledWith(1, 'threads', {});
     });
 
     it('should auto-discover threadId when not provided', async () => {

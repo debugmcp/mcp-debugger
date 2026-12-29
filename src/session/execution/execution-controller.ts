@@ -87,7 +87,7 @@ import { arrival, prepareArrival, publish, publishRecord, emitStop, terminalHist
 import { bindStop, type BoundStopReader, stepAt, recordDeliveredStepFilterHint, recordStepProvenance } from '../inspection/bound-stop-reader.js';
 import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
-import type { PauseCoordinator } from './pause-coordinator.js';
+import { pauseAllThreadId, type PauseCoordinator } from './pause-coordinator.js';
 import { waitForSubtreeSettle } from './session-state-wait.js';
 import { describeReleasedChildren, describeTreeAnswer, withReleasedChildren } from './tree-settle.js';
 import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
@@ -1051,11 +1051,12 @@ export class ExecutionController {
     // compare this pause's own stop against itself and report no reason at
     // all — the very case the post-response race branch exists for (#574).
     const lastStopBefore = session.lastStop;
-    // DAP pause request: threadId 0 should pause all threads per DAP spec,
-    // but some adapters (e.g. netcoredbg) reject threadId=0 with E_INVALIDARG.
-    // When no explicit threadId is provided, discover one via a threads request.
-    let effectiveThreadId = threadId ?? 0;
-    if (effectiveThreadId === 0) {
+    // Omitted and zero both mean no specific thread was requested.
+    let effectiveThreadId = threadId || pauseAllThreadId(
+      this.ctx.selectPolicy(session.language).getAttachBehavior?.()
+    );
+    if (effectiveThreadId === undefined) {
+      effectiveThreadId = 0; // Fallback if discovery fails or finds no threads.
       try {
         const threadsResp = await session.proxyManager.sendDapRequest<DebugProtocol.ThreadsResponse>('threads', {});
         const threads = threadsResp?.body?.threads;

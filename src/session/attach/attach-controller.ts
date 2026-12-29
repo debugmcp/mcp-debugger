@@ -47,7 +47,7 @@ import { verifyAttachThreads } from './attach-verification.js';
 import { ATTACH_ANCHOR_BOUNDS, selectStopAnchor } from '../inspection/stop-anchor.js';
 import { landingFields } from '../inspection/stop-location.js';
 import { arrival } from '../inspection/arrival.js';
-import type { PauseCoordinator } from '../execution/pause-coordinator.js';
+import { pauseAllThreadId, type PauseCoordinator } from '../execution/pause-coordinator.js';
 import { refuseChildSession, type EndingRecord, type InFlightGuard, type SessionEnding } from '../in-flight-guard.js';
 import { releaseAttachedTarget, type TargetRelease } from './target-release.js';
 
@@ -430,7 +430,7 @@ export class AttachController {
             `[SessionManager] Post-attach pause not requested for session ${sessionId}: the breakpoint re-send was not answered by the target session (issue #1146)`
           );
         } else if (attachBehavior?.pauseAfterAttach) {
-          const pauseThreadId = attachBehavior.pauseAllThreads ? 0 : discoveredThreadId;
+          const pauseThreadId = pauseAllThreadId(attachBehavior) ?? discoveredThreadId;
           const pauseOutcome = await this.pauseCoordinator.requestPause({
             session,
             proxyManager,
