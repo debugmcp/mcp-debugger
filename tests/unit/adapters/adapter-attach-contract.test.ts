@@ -28,6 +28,7 @@ import { DartAdapterFactory } from '@debugmcp/adapter-dart';
 import { AdapterLoader } from '../../../src/adapters/adapter-loader.js';
 
 interface PinnedAttach {
+  unsupportedAttachHostKey?: string;
   attach: AttachMechanism;
   attachBy: readonly AttachAddressing[] | undefined;
   /** Which hints the declaration carries; a form the adapter lacks needs one. */
@@ -45,7 +46,7 @@ const PINNED: Record<string, PinnedAttach> = {
   python: { attach: 'direct-connect', attachBy: ['port'], hints: ['processId'], testRunners: ['pytest'] },
   ruby: { attach: 'direct-connect', attachBy: ['port'], hints: ['processId'], testRunners: undefined },
   javascript: { attach: 'spawn', attachBy: ['processId', 'port', 'adapterConfig'], hints: [], testRunners: undefined },
-  java: { attach: 'spawn', attachBy: ['port'], hints: ['processId'], testRunners: undefined },
+  java: { attach: 'spawn', attachBy: ['port'], unsupportedAttachHostKey: 'hostName', hints: ['processId'], testRunners: undefined },
   dotnet: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cpp: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cobol: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
@@ -87,6 +88,7 @@ describe('attach-addressing contract (issue #903)', () => {
       const modes = modesOf(language);
       expect(modes?.attach).toBe(pinned.attach);
       expect(modes?.attachBy).toEqual(pinned.attachBy);
+      expect(modes?.unsupportedAttachHostKey).toBe(pinned.unsupportedAttachHostKey);
     });
 
     // Issue #985: the runners a `start_debugging { testRunner }` preset may name,

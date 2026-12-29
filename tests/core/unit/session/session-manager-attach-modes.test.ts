@@ -41,6 +41,7 @@ import type {
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
+import { isForeignAttach } from '../../../../src/server/handlers/shared.js';
 import { createMockAdapterDependencies } from '../../../test-utils/helpers/adapter-dependencies.js';
 
 class TestableSessionManagerOperations extends SessionManagerOperations {
@@ -198,9 +199,20 @@ describe('SessionManagerOperations attach modes', () => {
         language: DebugLanguage.JAVA,
         resolveExecutablePath: async () => 'java',
         buildAdapterCommand: () => ({ command: 'java', args: [] })
-      }).withAttachSupport({ transform: config => java.transformAttachConfig(config) });
+      }).withAttachSupport({
+        transform: config => java.transformAttachConfig(config),
+        supportedAttachKeys: java.supportedAttachKeys
+      });
       vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(new JavaAdapterFactory().getMetadata());
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapter);
+    });
+
+    it('warns about hostName beside an explicit Java host', async () => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        port: 5005, host: 'target.example', stopOnEntry: false, adapterConfig: { hostName: 'ignored.example' }
+      });
+      expect(result.success).toBe(true);
+      expect(result.data?.warning).toContain('forwarded to the java adapter as-is: hostName');
     });
 
     it('refuses hostName alone before starting a proxy or changing the session', async () => {
@@ -241,12 +253,28 @@ describe('SessionManagerOperations attach modes', () => {
     expect(mockSession.run.attachLocality).toBe('remote');
   });
 
+  it('names the VM service URI port instead of the requested port', async () => {
+    const vmServiceUri = 'ws://remote.example:9999/tok=/ws';
+    vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(
+      makeDirectConnectRubyAdapter({ transform: () => ({ request: 'attach', vmServiceUri }) })
+    );
+    const result = await operations.attachToProcess(mockSession.id, {
+      port: 8181, adapterConfig: { vmServiceUri }, stopOnEntry: false
+    });
+    expect(result.data?.message).toBe('Attached to process at remote.example:9999');
+  });
+
   it('names only the port when no attach host is known (#1617)', async () => {
     vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(
       makeDirectConnectRubyAdapter({ transform: () => ({ request: 'attach' }) })
     );
     const result = await operations.attachToProcess(mockSession.id, { port: 5005, stopOnEntry: false });
     expect(result.data?.message).toBe('Attached to process on port 5005');
+    expect(mockSession.run.attachLocality).toBe('unknown');
+  });
+
+  it('treats an attached target of unknown locality as foreign', () => {
+    expect(isForeignAttach({ attached: true, targetLocality: 'unknown' })).toBe(true);
   });
 
   it('still resolves the local toolchain for spawn-mode attach', async () => {

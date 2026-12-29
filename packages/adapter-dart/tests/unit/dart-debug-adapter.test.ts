@@ -238,6 +238,12 @@ describe('DartDebugAdapter attach', () => {
     expect(out).toEqual({ request: 'attach', vmServiceUri: 'ws://127.0.0.1:8181/ws', cwd: dir });
   });
 
+  it('defaults an empty attach host to IPv4 loopback', async () => {
+    const a = new DartDebugAdapter(deps(), hooks());
+    const out = await a.transformAttachConfig(attach({ host: '', port: 8181 }));
+    expect(out.vmServiceUri).toBe('ws://127.0.0.1:8181/ws');
+  });
+
   it('builds a no-auth URI from host and port, and says so', async () => {
     const a = new DartDebugAdapter(deps(), hooks());
     const out = await a.transformAttachConfig(attach({ host: '127.0.0.1', port: 8181 }));

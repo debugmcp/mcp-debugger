@@ -26,7 +26,7 @@ import {
   type ExceptionBreakMode
 } from '@debugmcp/shared';
 import type { AttachLocality } from '@debugmcp/shared';
-import { attachLocalityOf, attachPortHost, classifyAttachAddressing } from './attach-addressing.js';
+import { attachLocalityOf, attachPortHost, classifyAttachAddressing, parseAttachUri } from './attach-addressing.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
 import type {
@@ -255,8 +255,11 @@ export class AttachController {
         breakOnExceptions,
       });
       const portHost = attachPortHost(addressing, attachConfigData);
-      if (attachConfig.port !== undefined && !attachConfig.processId && portHost) {
-        session.run.attachLocality = attachLocalityOf({ port: attachConfig.port, host: portHost });
+      const port = parseAttachUri(attachConfigData.vmServiceUri)?.port || attachConfig.port;
+      if (attachConfig.port !== undefined && !attachConfig.processId) {
+        session.run.attachLocality = portHost
+          ? attachLocalityOf({ port: attachConfig.port, host: portHost })
+          : 'unknown';
       }
       // What the mode arms on this policy, and whether an uncaught exception
       // will stop the target at all (issue #1032) — the same record a launch
@@ -489,7 +492,7 @@ export class AttachController {
         ? `Attached to process PID ${attachConfig.processId}`
         : attachConfig.port !== undefined
           ? portHost
-            ? `Attached to process at ${portHost}:${attachConfig.port}`
+            ? `Attached to process at ${portHost}:${port}`
             : `Attached to process on port ${attachConfig.port}`
           : uri !== undefined
             ? `Attached to process at ${uri}`

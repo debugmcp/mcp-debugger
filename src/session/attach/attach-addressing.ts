@@ -76,13 +76,14 @@ export function attachPortHost(request: AttachAddressingRequest, config: Record<
   if (connect && typeof connect === 'object' && 'host' in connect && typeof connect.host === 'string' && connect.host) {
     return connect.host;
   }
-  if (typeof vmServiceUri === 'string') return hostnameOf(vmServiceUri);
+  if (typeof vmServiceUri === 'string') return parseAttachUri(vmServiceUri)?.hostname;
   return mergedHost(request);
 }
 
-function hostnameOf(uri: string): string | undefined {
+export function parseAttachUri(uri: unknown): URL | undefined {
+  if (typeof uri !== 'string') return undefined;
   try {
-    return new URL(uri).hostname;
+    return new URL(uri);
   } catch {
     return undefined;
   }
@@ -104,7 +105,7 @@ export function attachLocalityOf(request: AttachAddressingRequest): AttachLocali
   for (const key of URI_KEYS) {
     const uri = request.adapterConfig?.[key];
     if (typeof uri === 'string' && uri !== '') {
-      const hostname = hostnameOf(uri);
+      const hostname = parseAttachUri(uri)?.hostname;
       if (hostname === undefined) {
         return 'unknown';
       }
@@ -132,7 +133,7 @@ export function classifyAttachAddressing(
   const accepts = (form: AttachAddressing): boolean => accepted.includes(form);
   const hints = modes?.attachHints ?? {};
   const key = modes?.unsupportedAttachHostKey;
-  if (key && request.adapterConfig && Object.hasOwn(request.adapterConfig, key) && !mergedHost(request)) {
+  if (key && given(request.adapterConfig?.[key]) && !mergedHost(request)) {
     return {
       ok: false,
       error: ErrorMessages.attachAddressingNotAccepted(language, `adapterConfig.${key}`, accepted, 'pass host')

@@ -74,7 +74,10 @@ describe('Java launch JDWP address @requires-java', () => {
     if (work) fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
-  it('uses hostName when a raw DAP attach supplies an empty host', async () => {
+  it.each([
+    { host: '', hostName: 'localhost', expected: 'localhost' },
+    { host: '127.0.0.1', hostName: 'invalid.invalid', expected: '127.0.0.1' }
+  ])('raw DAP attach selects $expected for host "$host" and hostName "$hostName"', async ({ host, hostName, expected }) => {
     const client = new TcpDapClient();
     const target = startJvm([
       '-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0',
@@ -87,9 +90,10 @@ describe('Java launch JDWP address @requires-java', () => {
       bridge = started.child;
       await client.connect(started.port);
       await client.request('initialize', { adapterID: 'java' });
-      const attached = await client.request('attach', { host: '', hostName: '127.0.0.1', port });
-      expect(started.stderr()).toContain(`Attaching to 127.0.0.1:${port}`);
-      expect(attached).toMatchObject({ success: true });
+      const attached = await client.request('attach', { host, hostName, port });
+      await expect.poll(started.stderr).toContain(`Attaching to ${expected}:${port}`);
+      // localhost can resolve to IPv6 while the target listens only on IPv4.
+      if (host) expect(attached.success).toBe(true);
     } finally {
       client.close();
       await Promise.all([stopChild(bridge), stopChild(target.child)]);
