@@ -137,6 +137,108 @@ describe('cobol shim PERFORM-aware stepping', () => {
     h = undefined;
   });
 
+  // Running to a null return address would replace the engine stepOut with a continue.
+  it('falls back to stepOut when the PERFORM return address is null', async () => {
+    h = await startShim({ manifests: [helloWithStatements()] });
+    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    const evaluate = h.engine.handler('evaluate')!;
+    h.engine.on('evaluate', (args, request) => args.expression.includes('return_address_ptr')
+      ? { result: '0', variablesReference: 0 } : evaluate(args, request));
+    rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_COB, 33), depth: 0 });
+    await bringUp(h);
+    const reply = await h.client.request('stepOut', { threadId: 1 });
+    const stop = await h.client.nextEvent('stopped');
+    expect(reply).toMatchObject({ command: 'stepOut', success: true });
+    expect(stop.seq).toBeGreaterThan(reply.seq);
+    expect(stop.body).toEqual({ reason: 'step', threadId: 1, allThreadsStopped: true });
+    expect(rig.commands).toEqual(['stepOut']);
+    expect(armed(rig)).toEqual([]);
+  });
+
+  // Continuing planning after disconnect arms a stale breakpoint or sends a cancelled step reply.
+  it('abandons stepOut when disconnect overtakes the return address read', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], timing: { disconnectGraceMs: 3000 } });
+    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    const evaluate = h.engine.handler('evaluate')!;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    h.engine.on('evaluate', async (args, request) => {
+      const result = evaluate(args, request);
+      if (args.expression.includes('return_address_ptr')) await held;
+      return result;
+    });
+    h.client.fire('stepOut', { threadId: 1 });
+    await waitFor(() => rig.returnAddressReads.length === 1);
+    h.engine.on('disconnect', () => { release(); return {}; });
+    expect((await h.client.request('disconnect')).success).toBe(true);
+    h.engine.emit('thread', { reason: 'exited', threadId: 1 });
+    await h.client.nextEvent('thread');
+    expect(h.client.responses('stepOut')).toHaveLength(0);
+    expect(armed(rig)).toEqual([]);
+  });
+
+  // Skipping signal settlement on cancellation delays the disconnect reply until forced shutdown.
+  it('releases the stop while disconnecting during step stack inspection', async () => {
+    h = await startShim({ timing: { disconnectGraceMs: 3000 } });
+    await bringUp(h);
+    await h.client.request('next', { threadId: 1 });
+    h.engine.hold();
+    const stack = h.engine.waitForRequest('stackTrace');
+    h.engine.emit('stopped', { reason: 'step', threadId: 1 });
+    await stack;
+    const closing = h.engine.waitForRequest('disconnect');
+    const reply = h.client.request('disconnect');
+    await closing;
+    h.engine.release();
+    expect((await reply).success).toBe(true);
+    expect(h.child.killCalls).toBe(0);
+    expect(h.client.events('stopped')).toHaveLength(0);
+  });
+
+  // Resuming after disarm despite disconnect sends an extra next to the engine.
+  it('cancels the walk during return breakpoint removal', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], timing: { disconnectGraceMs: 3000 } });
+    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    h.engine.on('continue', () => ({}));
+    await h.client.request('stepOut', { threadId: 1 });
+    const stack = h.engine.handler('stackTrace')!;
+    h.engine.on('stackTrace', (args, request) => {
+      h!.engine.hold();
+      return stack(args, request);
+    });
+    const clearing = h.engine.waitForRequest('setInstructionBreakpoints');
+    h.engine.emit('stopped', { ...returnHit(), threadId: 1 });
+    await clearing;
+    const closing = h.engine.waitForRequest('disconnect');
+    const reply = h.client.request('disconnect');
+    await closing;
+    h.engine.release();
+    expect((await reply).success).toBe(true);
+    expect(h.client.events('stopped')).toHaveLength(0);
+    expect(rig.commands).toEqual([]);
+  });
+
+  // Forwarding private breakpoint changes leaks the return id; swallowing a timeout loses the stop.
+  it('hides return breakpoint events and reports a timed-out walk at the return', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], timing: { engineRequestTimeoutMs: 250 } });
+    rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    h.engine.on('continue', () => ({}));
+    h.engine.on('next', () => new Promise(() => {}));
+    await h.client.request('stepOut', { threadId: 1 });
+    h.engine.emit('breakpoint', { reason: 'changed', breakpoint: { id: INSTRUCTION_ID, verified: true } });
+    h.engine.emit('stopped', { ...returnHit(), threadId: 1 });
+    h.engine.emit('thread', { reason: 'started', threadId: 2 });
+    await h.client.nextEvent('thread');
+    expect(h.client.events('breakpoint')).toHaveLength(0);
+    expect(h.client.events('stopped').map(event => event.body)).toEqual([{
+      reason: 'step', threadId: 1, description: "step loop stopped early: engine did not answer 'next' within 250 ms"
+    }]);
+  });
+
+
   it('releases later events when arming the PERFORM return times out', async () => {
     let rig!: Rig;
     h = await startShim({
