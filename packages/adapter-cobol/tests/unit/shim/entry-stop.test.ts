@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BreakpointTable } from '../../../src/shim/breakpoint-table.js';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { entryStopLocation } from '../../../src/shim/entry-stop.js';
@@ -43,7 +44,7 @@ describe('COBOL entry selection', () => {
 
 describe('COBOL entry stop routing', () => {
   let h: Harness | undefined;
-  afterEach(async () => { await h?.cleanup(); h = undefined; });
+  afterEach(async () => { vi.restoreAllMocks(); await h?.cleanup(); h = undefined; });
 
   async function launch(options: { pending?: boolean; noDebug?: boolean } = {}) {
     h = await startShim({ manifests: [manifest()], engineSetup: engine => {
@@ -88,6 +89,45 @@ describe('COBOL entry stop routing', () => {
     expect(h.engine.received('continue')).toHaveLength(0);
     expect(h.engine.received('setBreakpoints').at(-1)?.arguments).toMatchObject({ breakpoints: [] });
   });
+
+  // Discarding the stop on cleanup failure hides program entry from the client.
+  it('keeps the entry stop ahead of later events if breakpoint cleanup throws', async () => {
+    const h = await launch();
+    await h.client.request('configurationDone');
+    vi.spyOn(BreakpointTable.prototype, 'removeInternal').mockImplementationOnce(() => {
+      throw new Error('entry removal failed');
+    });
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [32] });
+    h.engine.emit('thread', { reason: 'started', threadId: 2 });
+    await h.client.nextEvent('thread');
+    expect(h.client.events('stopped').map(event => event.body)).toEqual([
+      { reason: 'entry', description: 'COBOL program entry', threadId: 1 }
+    ]);
+  });
+
+  // Ignoring a cancelled presentation resends entry breakpoints during disconnect.
+  it('leaves entry armed when disconnect overtakes a refused logpoint resume', async () => {
+    const h = await launch();
+    await h.client.request('setBreakpoints', {
+      source: { path: SOURCE }, breakpoints: [{ line: 34, logMessage: 'before entry' }]
+    });
+    await h.client.request('configurationDone');
+    const sends = h.engine.received('setBreakpoints').length;
+    const resume = h.engine.waitForRequest('continue');
+    let refuse!: () => void;
+    h.engine.on('continue', () => new Promise(resolve => {
+      refuse = () => resolve(engineError('shutting down'));
+    }));
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [34] });
+    await resume;
+    h.engine.on('disconnect', () => { refuse(); return {}; });
+    const reply = await h.client.request('disconnect');
+    expect(h.client.events('output')[0].body).toMatchObject({ output: 'before entry\n' });
+    expect(h.client.events('output')[0].seq).toBeLessThan(reply.seq);
+    expect(h.client.events('stopped')).toHaveLength(0);
+    expect(h.engine.received('setBreakpoints')).toHaveLength(sends);
+  });
+
 
   it('logs an entry-line logpoint once and keeps the process stopped', async () => {
     const h = await launch();

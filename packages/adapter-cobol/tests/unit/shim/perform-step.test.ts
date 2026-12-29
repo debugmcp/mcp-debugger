@@ -7,14 +7,15 @@
  * The return stop is dropped on every exit. The flows scripted here mirror what
  * was measured on GnuCOBOL 3.2 with examples/cobol/perform.cob (see the e2e).
  */
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolManifest } from '../../../src/manifest/schema.js';
+import { BreakpointTable } from '../../../src/shim/breakpoint-table.js';
 import { DEPTH_EXPRESSION } from '../../../src/shim/perform-frames.js';
 import { installMemory, type FakeEngine } from './fake-engine.js';
 import { helloManifest, helloMemory } from './fixtures.js';
-import { bringUp, frame, startShim, tick, type Harness } from './harness.js';
+import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
 
 const ROOT = path.resolve('/work/cobol/examples');
 const HELLO_COB = path.join(ROOT, 'hello.cob');
@@ -131,8 +132,205 @@ describe('cobol shim PERFORM-aware stepping', () => {
   let h: Harness | undefined;
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await h?.cleanup();
     h = undefined;
+  });
+
+  // Running to a null return address would replace the engine stepOut with a continue.
+  it('falls back to stepOut when the PERFORM return address is null', async () => {
+    h = await startShim({ manifests: [helloWithStatements()] });
+    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    const evaluate = h.engine.handler('evaluate')!;
+    h.engine.on('evaluate', (args, request) => args.expression.includes('return_address_ptr')
+      ? { result: '0', variablesReference: 0 } : evaluate(args, request));
+    rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_COB, 33), depth: 0 });
+    await bringUp(h);
+    const reply = await h.client.request('stepOut', { threadId: 1 });
+    const stop = await h.client.nextEvent('stopped');
+    expect(reply).toMatchObject({ command: 'stepOut', success: true });
+    expect(stop.seq).toBeGreaterThan(reply.seq);
+    expect(stop.body).toEqual({ reason: 'step', threadId: 1, allThreadsStopped: true });
+    expect(rig.commands).toEqual(['stepOut']);
+    expect(armed(rig)).toEqual([]);
+  });
+
+  // Continuing planning after disconnect arms a stale breakpoint or sends a cancelled step reply.
+  it('abandons stepOut when disconnect overtakes the return address read', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], timing: { disconnectGraceMs: 3000 } });
+    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    const evaluate = h.engine.handler('evaluate')!;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    h.engine.on('evaluate', async (args, request) => {
+      const result = evaluate(args, request);
+      if (args.expression.includes('return_address_ptr')) await held;
+      return result;
+    });
+    h.client.fire('stepOut', { threadId: 1 });
+    await waitFor(() => rig.returnAddressReads.length === 1);
+    h.engine.on('disconnect', () => { release(); return {}; });
+    expect((await h.client.request('disconnect')).success).toBe(true);
+    h.engine.emit('thread', { reason: 'exited', threadId: 1 });
+    await h.client.nextEvent('thread');
+    expect(h.client.responses('stepOut')).toHaveLength(0);
+    expect(armed(rig)).toEqual([]);
+  });
+
+  // Skipping signal settlement on cancellation delays the disconnect reply until forced shutdown.
+  it('releases the stop while disconnecting during step stack inspection', async () => {
+    h = await startShim({ timing: { disconnectGraceMs: 3000 } });
+    await bringUp(h);
+    await h.client.request('next', { threadId: 1 });
+    h.engine.hold();
+    const stack = h.engine.waitForRequest('stackTrace');
+    h.engine.emit('stopped', { reason: 'step', threadId: 1 });
+    await stack;
+    const closing = h.engine.waitForRequest('disconnect');
+    const reply = h.client.request('disconnect');
+    await closing;
+    h.engine.release();
+    expect((await reply).success).toBe(true);
+    expect(h.child.killCalls).toBe(0);
+    expect(h.client.events('stopped')).toHaveLength(0);
+  });
+
+  // Resuming after disarm despite disconnect sends an extra next to the engine.
+  it('cancels the walk during return breakpoint removal', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], timing: { disconnectGraceMs: 3000 } });
+    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    h.engine.on('continue', () => ({}));
+    await h.client.request('stepOut', { threadId: 1 });
+    const stack = h.engine.handler('stackTrace')!;
+    h.engine.on('stackTrace', (args, request) => {
+      h!.engine.hold();
+      return stack(args, request);
+    });
+    const clearing = h.engine.waitForRequest('setInstructionBreakpoints');
+    h.engine.emit('stopped', { ...returnHit(), threadId: 1 });
+    await clearing;
+    const closing = h.engine.waitForRequest('disconnect');
+    const reply = h.client.request('disconnect');
+    await closing;
+    h.engine.release();
+    expect((await reply).success).toBe(true);
+    expect(h.client.events('stopped')).toHaveLength(0);
+    expect(rig.commands).toEqual([]);
+  });
+
+  // Forwarding private breakpoint changes leaks the return id; swallowing a timeout loses the stop.
+  it('hides return breakpoint events and reports a timed-out walk at the return', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], timing: { engineRequestTimeoutMs: 250 } });
+    rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    h.engine.on('continue', () => ({}));
+    h.engine.on('next', () => new Promise(() => {}));
+    await h.client.request('stepOut', { threadId: 1 });
+    h.engine.emit('breakpoint', { reason: 'changed', breakpoint: { id: INSTRUCTION_ID, verified: true } });
+    h.engine.emit('stopped', { ...returnHit(), threadId: 1 });
+    h.engine.emit('thread', { reason: 'started', threadId: 2 });
+    await h.client.nextEvent('thread');
+    expect(h.client.events('breakpoint')).toHaveLength(0);
+    expect(h.client.events('stopped').map(event => event.body)).toEqual([{
+      reason: 'step', threadId: 1, description: "step loop stopped early: engine did not answer 'next' within 250 ms"
+    }]);
+  });
+
+
+  it('releases later events when arming the PERFORM return times out', async () => {
+    let rig!: Rig;
+    h = await startShim({
+      manifests: [helloWithStatements()],
+      timing: { engineRequestTimeoutMs: 200 },
+      engineSetup: engine => {
+        rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 32), 0);
+        engine.on('setInstructionBreakpoints', args => args.breakpoints.length ? new Promise(() => {}) : { breakpoints: [] });
+      }
+    });
+    await bringUp(h);
+    await h.client.request('setBreakpoints', {
+      source: { path: HELLO_COB }, breakpoints: [{ line: 37, logMessage: 'landing' }]
+    });
+    rig.nextStops.push({
+      frame: frame(1, 'HELLO_', HELLO_COB, 37), depth: 1,
+      stopped: { reason: 'breakpoint', hitBreakpointIds: [1] }
+    });
+    const arming = h.engine.waitForRequest('setInstructionBreakpoints');
+    await h.client.request('next', { threadId: 1 });
+    await arming;
+    h.engine.emit('thread', { reason: 'started', threadId: 2 });
+    const later = await h.client.nextEvent('thread', 1500);
+    const [stop] = h.client.events('stopped');
+    expect(stop.seq).toBeLessThan(later.seq);
+    expect(h.engine.received('setInstructionBreakpoints')[1]?.arguments).toEqual({ breakpoints: [] });
+    expect(stop.body).toMatchObject({ reason: 'step', threadId: 1 });
+    expect(stop.body).not.toHaveProperty('hitBreakpointIds');
+    expect(stop.body).not.toHaveProperty('description');
+    expect(h.client.events('stopped')).toHaveLength(1);
+  });
+
+  it.each(['refused step', 'ordinary handler failure'])('translates a function hit after %s', async phase => {
+    h = await startShim({
+      manifests: [helloWithStatements()],
+      engineSetup: engine => { rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1); }
+    });
+    await bringUp(h);
+    const reply = await h.client.request('setFunctionBreakpoints', { breakpoints: [{ name: '1000-INIT' }] });
+    const [bp] = (reply.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    expect(bp.id).toBeDefined();
+    expect(bp.id).not.toBe(1);
+    const hit = () => h!.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
+    if (phase === 'refused step') {
+      h.engine.on('next', () => {
+        hit();
+        throw new Error('step refused');
+      });
+      expect((await h.client.request('next', { threadId: 1 })).success).toBe(false);
+    } else {
+      vi.spyOn(BreakpointTable.prototype, 'rolesOf').mockImplementationOnce(() => {
+        throw new Error('ordinary hit inspection failed');
+      });
+      hit();
+    }
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [bp.id] });
+  });
+
+  it('disarms before presenting a failed step and translates only visible hits', async () => {
+    let rig!: Rig;
+    h = await startShim({
+      manifests: [helloWithStatements()],
+      engineSetup: engine => { rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1); }
+    });
+    await bringUp(h);
+    const reply = await h.client.request('setFunctionBreakpoints', { breakpoints: [{ name: '1000-INIT' }] });
+    const [bp] = (reply.body as DebugProtocol.SetFunctionBreakpointsResponse['body']).breakpoints;
+    expect(bp.id).toBeDefined();
+    expect(bp.id).not.toBe(1);
+    rig.continueStops.push({
+      frame: frame(1, 'HELLO_', HELLO_COB, 37),
+      stopped: { reason: 'breakpoint', hitBreakpointIds: [INSTRUCTION_ID, 1] }
+    });
+    let release!: () => void;
+    const cleared = new Promise<void>(resolve => { release = resolve; });
+    const arm = h.engine.handler('setInstructionBreakpoints')!;
+    h.engine.on('setInstructionBreakpoints', async (args, request) => {
+      if (args.breakpoints.length) return arm(args, request);
+      await cleared;
+      return { breakpoints: [] };
+    });
+    vi.spyOn(BreakpointTable.prototype, 'rolesOf').mockImplementationOnce(() => {
+      throw new Error('step hit inspection failed');
+    });
+    await h.client.request('stepOut', { threadId: 1 });
+    await waitFor(() => h!.engine.received('setInstructionBreakpoints').length === 2);
+    await tick();
+    const early = h.client.events('stopped');
+    release();
+    const stop = await h.client.nextEvent('stopped');
+    expect(early).toHaveLength(0);
+    expect(stop.body).toMatchObject({ reason: 'breakpoint', hitBreakpointIds: [bp.id] });
   });
 
   it('next on a PERFORM: the walk lands deeper, the range runs to its armed return, the walk goes on to the next statement', async () => {
