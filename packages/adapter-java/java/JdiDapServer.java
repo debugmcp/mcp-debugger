@@ -383,8 +383,12 @@ public class JdiDapServer {
         server.run(port);
     }
 
+    private static InetAddress ipv4Loopback() throws UnknownHostException {
+        return InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 });
+    }
+
     private void run(int port) throws Exception {
-        try (ServerSocket serverSocket = new ServerSocket(port, 1, InetAddress.getLoopbackAddress())) {
+        try (ServerSocket serverSocket = new ServerSocket(port, 1, ipv4Loopback())) {
             log("JdiDapServer listening on port " + port);
             Socket client = serverSocket.accept();
             // Every DAP message is sent as it is made: with Nagle on, a message
@@ -588,7 +592,7 @@ public class JdiDapServer {
         forgetHolds(); // a new VM: no hold of an earlier one applies
         terminatedSent.set(false);
         readSourceRoots(args);
-        String host = strOr(args, "host", strOr(args, "hostName", "localhost"));
+        String host = strOr(args, "host", strOr(args, "hostName", "127.0.0.1"));
         int port = intVal(args, "port");
         if (port == 0) {
             sendErrorResponse(reqSeq, "attach", "Port is required for attach");
@@ -647,7 +651,7 @@ public class JdiDapServer {
 
         // Find a free port for JDWP
         int jdwpPort;
-        try (ServerSocket ss = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+        try (ServerSocket ss = new ServerSocket(0, 1, ipv4Loopback())) {
             jdwpPort = ss.getLocalPort();
         }
 

@@ -59,7 +59,7 @@ java -agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:5005,suspend=
 ```json
 create_debug_session  {"language": "java"}
 set_breakpoint        {"sessionId": "<id>", "file": "com.example.MyServer", "line": 42}
-attach_to_process     {"sessionId": "<id>", "port": 5005, "host": "localhost", "sourcePaths": ["/abs/path/src"]}
+attach_to_process     {"sessionId": "<id>", "port": 5005, "host": "127.0.0.1", "sourcePaths": ["/abs/path/src"]}
 continue_execution    {"sessionId": "<id>"}   // required with suspend=y to let the JVM run to your breakpoint
 ```
 

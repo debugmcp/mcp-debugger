@@ -96,12 +96,12 @@ java -agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:5005,suspend=
 Java attach is **port-only**: JDWP has no PID step, so an `attach_to_process { processId }` is refused by name before the bridge starts, with this recipe (`'java' does not attach by processId — JDWP has no PID step; start the JVM with -agentlib:jdwp=… and pass that port`), and the session stays usable. A request naming neither `port` nor `processId` is refused the same way (issue #895).
 
 ```text
-attach_to_process { "sessionId": "your-session-id", "host": "localhost", "port": 5005 }
+attach_to_process { "sessionId": "your-session-id", "host": "127.0.0.1", "port": 5005 }
 ```
 
 Key attach arguments:
 - `port` (required): JDWP debug port
-- `host`: Target hostname (default: `localhost`; `hostName` is accepted as an alias)
+- `host`: Target hostname (default: `127.0.0.1`; `hostName` is accepted as an alias)
 - `stopOnEntry`: asks the bridge to suspend the VM on attach. The bridge's own default for this
   argument is `false` (`handleAttach` in `JdiDapServer.java`), but you will normally see the session paused
   anyway: `JavaAdapterPolicy` declares `getAttachBehavior: () => ({ pauseAfterAttach: true,
@@ -270,7 +270,7 @@ java -agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:5005,suspend=
 
 1. Create debug session with `language: "java"`
 2. Set breakpoints on desired lines
-3. Attach with `port: 5005`, `host: "localhost"`
+3. Attach with `port: 5005`, `host: "127.0.0.1"`
 4. Continue execution to resume the suspended JVM
 5. Wait for breakpoint to fire, then inspect variables
 
