@@ -173,6 +173,30 @@ const FIXTURES: Record<string, Fixture> = {
       '}'
     ]
   },
+  // #1563 round 2: two files of one key (Foo.java) with a line that has code
+  // in two methods, value() and its lambda.
+  FooLam1: {
+    file: 'u1/Foo.java',
+    lines: [
+      'public class Foo {',
+      '    public static int value() {',
+      '        java.util.function.IntUnaryOperator op = k -> k + 1; // LAMBDA',
+      '        return op.applyAsInt(1);',
+      '    }',
+      '}'
+    ]
+  },
+  FooLam2: {
+    file: 'u2/Foo.java',
+    lines: [
+      'public class Foo {',
+      '    public static int value() {',
+      '        java.util.function.IntUnaryOperator op = k -> k + 2; // LAMBDA',
+      '        return op.applyAsInt(2);',
+      '    }',
+      '}'
+    ]
+  },
   // Foo with a method more: a class file of Foo.java (t1) cannot replace it.
   FooWide: {
     file: 't3/Foo.java',
@@ -422,6 +446,8 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
     javac(['-g'], 't2-out', ['Foo2']);
     javac(['-g'], 't0-out', ['TwoLoaders']);
     javac(['-g'], 't3-out', ['FooWide']);
+    javac(['-g'], 'u1-out', ['FooLam1']);
+    javac(['-g'], 'u2-out', ['FooLam2']);
     // Foo.java (t1), changed: the same lines, another value (#1562).
     fs.mkdirSync(at('t1-v2-src'), { recursive: true });
     fs.writeFileSync(at('t1-v2-src/Foo.java'), FIXTURES.Foo1.lines.join('\n').replace('int one = 1;', 'int one = 11;') + '\n');
@@ -704,6 +730,22 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
       expect(first).toMatchObject({ verified: true });
       expect(placed(await state(), src('Foo1'))).toEqual([`Foo:${line}`, `Foo:${line}`]);
       await setBreakpoints(src('Foo2'), [line]);
+      await expect.poll(() => latest(first).verified, { timeout: 10_000 }).toBe(false);
+      expect((await state()).lineRequests).toEqual([]);
+    }, TEST_TIMEOUT_MS);
+
+    // #1563 round 2: a line with code in two methods is two requests per
+    // class; unsetting the file releases every one of them.
+    it('a file bound on a line with code in two methods is unset with every request when a second file with its key gets breakpoints', async () => {
+      const lambda = lineOf('FooLam1', 'LAMBDA');
+      await connect();
+      const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('u1-out'), at('u2-out'), flag]);
+      await ready(flag);
+      const [first] = await setBreakpoints(src('FooLam1'), [lambda]);
+      expect(first).toMatchObject({ verified: true });
+      // Two loaders' Foo, two methods each: value() and its lambda.
+      expect(placed(await state(), src('FooLam1'))).toEqual(Array(4).fill(`Foo:${lambda}`));
+      await setBreakpoints(src('FooLam2'), [lambda]);
       await expect.poll(() => latest(first).verified, { timeout: 10_000 }).toBe(false);
       expect((await state()).lineRequests).toEqual([]);
     }, TEST_TIMEOUT_MS);
@@ -1008,6 +1050,23 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
       await setBreakpoints(src('Svc'), []);
       expect(latest(other)).toMatchObject({ verified: true });
       expect(placed(await state(), dotted)).toEqual([`demo.Svc:${check}`]);
+    }, TEST_TIMEOUT_MS);
+
+    // #1563 round 2: the requests the two spellings share are every method's.
+    it('two spellings of a line with code in two methods share both requests, and the second keeps both when the first is cleared', async () => {
+      const lambda = lineOf('FooLam1', 'LAMBDA');
+      await connect();
+      const dotted = [work, 'u1', '.', 'Foo.java'].join('/');
+      const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('u1-out'), at('u1-out'), flag]);
+      await ready(flag);
+      const [plain] = await setBreakpoints(src('FooLam1'), [lambda]);
+      const [other] = await setBreakpoints(dotted, [lambda]);
+      await expect.poll(() => latest(plain).verified && latest(other).verified, { timeout: 15_000 }).toBe(true);
+      // One request per method of each loader's Foo, shared by the two spellings.
+      expect((await state()).lineRequests).toHaveLength(4);
+      await setBreakpoints(src('FooLam1'), []);
+      expect(latest(other)).toMatchObject({ verified: true });
+      expect(placed(await state(), dotted)).toEqual(Array(4).fill(`Foo:${lambda}`));
     }, TEST_TIMEOUT_MS);
 
     it.runIf(process.platform === 'win32' || process.platform === 'darwin')(

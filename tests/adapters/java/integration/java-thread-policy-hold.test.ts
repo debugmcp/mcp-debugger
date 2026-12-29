@@ -130,6 +130,34 @@ const SOURCES: Record<string, string[]> = {
     '    }',
     '}'
   ],
+  // #1563 round 2: B's kept stop is at the first location of a one-line
+  // method, the location a function breakpoint on that method is set at.
+  KeptFn: [
+    'import java.io.File;',
+    'public class KeptFn {',
+    '    static volatile boolean aNear = false;',
+    '    static int first(int k) {',
+    '        aNear = true;',
+    '        return k + 1; // BP1',
+    '    }',
+    '    static int second(int k) { return k + 2; } // BP2',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        Thread a = new Thread(() -> { first(1); System.out.println("A passed"); }, "A");',
+    '        Thread b = new Thread(() -> {',
+    '            try { while (!aNear) Thread.sleep(2); Thread.sleep(300); } catch (InterruptedException e) { return; }',
+    '            second(2);',
+    '            System.out.println("B passed");',
+    '        }, "B");',
+    '        a.start();',
+    '        b.start();',
+    '        a.join(); b.join();',
+    '        System.out.println("two done");',
+    '        File release = new File(args[0]);',
+    '        while (!release.exists()) Thread.sleep(20);',
+    '    }',
+    '}'
+  ],
   Loop2: [
     'import java.util.concurrent.atomic.AtomicLongArray;',
     'public class Loop2 {',
@@ -858,6 +886,49 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     await expectSaid(beforeContinue, new RegExp(`thread ${b} .*was let run: its breakpoint was removed`));
     // (5) The kept thread was let run: the ids read during the hold end with it.
     expectRefused(await client.request('scopes', { frameId: keptFrame.id }));
+    await expectNoUnreportedSuspension();
+    fs.writeFileSync(releaseFile, '');
+    await once(jvm!, 'exit');
+  }, TEST_TIMEOUT_MS);
+
+  // #1563: the kept stop's breakpoint is told by its line, not by any
+  // request: with other breakpoints still set, clearing the kept line alone
+  // still lets the kept hit run.
+  it('attach: only the kept stop\'s breakpoint cleared during the hold, others still set: the continue lets the kept hit run and says so', async () => {
+    const { a, b } = await holdWithKept('cleared-one');
+    await setBreakpoints('TwoBps', [lineOf('TwoBps', 'BP1'), lineOf('TwoBps', 'BP3')]);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await waitForOut(/^two done$/m);
+    expect(eventsSince(client, beforeContinue, 'stopped')).toHaveLength(0);
+    await expectSaid(beforeContinue, new RegExp(`thread ${b} .*was let run: its breakpoint was removed`));
+    await expectNoUnreportedSuspension();
+    fs.writeFileSync(releaseFile, '');
+    await once(jvm!, 'exit');
+  }, TEST_TIMEOUT_MS);
+
+  // #1563 round 2: "still set" is a line breakpoint's request: a function
+  // breakpoint at the same location is not the kept stop's breakpoint.
+  it('attach: the kept stop\'s line breakpoint cleared while a function breakpoint sits at the same location: the continue lets the kept hit run', async () => {
+    releaseFile = path.join(work, 'release-keptfn');
+    fs.rmSync(releaseFile, { force: true });
+    await run('attach', 'KeptFn', [lineOf('KeptFn', 'BP1'), lineOf('KeptFn', 'BP2')], [releaseFile]);
+    await stopsAfter(0);
+    const a = await threadNamed('A');
+    const b = await threadNamed('B');
+    await expect.poll(async () => {
+      const stack = await client.request('stackTrace', { threadId: b }) as DebugProtocol.StackTraceResponse;
+      return stack.success ? stack.body.stackFrames[0]?.line : undefined;
+    }, { timeout: FINISH_MS, interval: 100 }).toBe(lineOf('KeptFn', 'BP2'));
+    expect(await client.request('setFunctionBreakpoints', { breakpoints: [{ name: 'KeptFn.second' }] }))
+      .toMatchObject({ success: true, body: { breakpoints: [{ verified: true, line: lineOf('KeptFn', 'BP2') }] } });
+    await setBreakpoints('KeptFn', [lineOf('KeptFn', 'BP1')]);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await waitForOut(/^two done$/m);
+    expect(eventsSince(client, beforeContinue, 'stopped')).toHaveLength(0);
+    await expectSaid(beforeContinue, new RegExp(`thread ${b} .*was let run: its breakpoint was removed`));
+    expect(await client.request('setFunctionBreakpoints', { breakpoints: [] })).toMatchObject({ success: true });
     await expectNoUnreportedSuspension();
     fs.writeFileSync(releaseFile, '');
     await once(jvm!, 'exit');
