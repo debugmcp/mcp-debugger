@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import path from 'path';
 import type { AdapterDependencies } from '@debugmcp/shared';
+import { formatJdiBridgeFailure } from '../../../../packages/adapter-java/src/utils/jdi-bridge-failure.js';
 
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
@@ -185,6 +186,128 @@ function captureBuildAdapterError(adapter: JavaDebugAdapter): string {
   throw new Error('Expected buildAdapterCommand to throw');
 }
 
+describe('javac diagnostic blocks (#1564)', () => {
+  function render(...lines: string[]): string {
+    return formatJdiBridgeFailure({ kind: 'javac_failed', diagnostics: lines.join('\n') });
+  }
+
+  it('does not promote echoed source containing : error: to a headline', () => {
+    const message = render(
+      'Bridge.java:10: error: cannot find symbol',
+      '    log("JDI: error: " + missingSym);',
+      '                         ^',
+      '  symbol:   variable missingSym',
+      '  location: class Bridge'
+    );
+    expect(message).not.toContain('log("JDI');
+    expect(message).toContain('  symbol:   variable missingSym\n  location: class Bridge');
+  });
+
+  const missing = 'Bridge.java:5: error: cannot find symbol';
+  const detail = '  symbol:   class Missing';
+  const location = '  location: class Bridge';
+
+  it('keeps the error explanation separate from a following warning', () => {
+    const message = render(
+      'Bridge.java:10: error: cannot find symbol',
+      '        private VirtualMachine vm;',
+      '                ^',
+      '  symbol:   class VirtualMachine',
+      location,
+      'Bridge.java:20: warning: [unchecked] unchecked call to add(E) as a member of the raw type List',
+      '        list.add("x");',
+      '                ^',
+      '  where E is a type-variable:',
+      '    E extends Object declared in interface List'
+    );
+    expect(message).toContain('  symbol:   class VirtualMachine\n' + location);
+    expect(message).not.toMatch(/warning:|list\.add|where E|E extends/);
+  });
+
+  it('excludes a column-zero import containing : error: before a caret', () => {
+    const headline = 'Bridge.java:1: error: package com.example.missing does not exist';
+    const message = render(headline, 'import com.example.missing.*; // note: error: missing dep', '^');
+    expect(message).toContain(headline);
+    expect(message).not.toContain('import com.example');
+  });
+
+  it('treats a column-zero error: label before a caret as source', () => {
+    const headline = 'Bridge.java:1: error: cannot find symbol';
+    const symbol = '  symbol:   method missingSym()';
+    const message = render(headline, 'error: missingSym();', '       ^', symbol, location);
+    expect(message).toContain([headline, symbol, location].join('\n'));
+    expect(message).not.toContain('error: missingSym();');
+  });
+
+  it('keeps details that precede the source and caret', () => {
+    expect(render(missing, detail, '    Missing value;', '    ^', location))
+      .toContain([missing, detail, location].join('\n'));
+  });
+
+  it('excludes unindented summaries and notes after an error', () => {
+    const message = render(missing, '1 error', 'Note: more information', '  unrelated detail');
+    expect(message).toContain(missing);
+    expect(message).not.toMatch(/1 error|Note:|unrelated detail/);
+  });
+
+  it('does not spend a detail slot on whitespace', () => {
+    const reason = '  reason: unknown type';
+    expect(render(missing, detail, '   ', location, reason))
+      .toContain([missing, detail, location, reason].join('\n'));
+  });
+
+  it('redacts a secret on a detail line', () => {
+    const message = render(missing, '  symbol:   variable API_KEY=secret', location);
+    expect(message).not.toContain('API_KEY=secret');
+    expect(message).toContain('[REDACTED');
+    expect(message).toContain(location);
+  });
+
+  it('keeps a blank-source explanation with the second error', () => {
+    const first = 'error: file not found: Extra.java';
+    expect(render(first, missing, '', '^', detail, location))
+      .toContain([first, missing, detail, location].join('\n'));
+  });
+
+  it('keeps the explanation after a standalone blank source line', () => {
+    expect(render(missing, '', '^', detail, location)).toContain([missing, detail, location].join('\n'));
+  });
+
+  it('counts an indented : error: line toward the detail limit only', () => {
+    const explanation = '  reason: error: unresolved type';
+    const message = render(missing, explanation, detail, location, '  fourth detail');
+    expect(message).toContain([missing, explanation, detail, location].join('\n'));
+    expect(message).not.toContain('fourth detail');
+  });
+
+  it('skips an indented caret and keeps the explanation after it', () => {
+    const message = render(missing, '', '    ^', detail);
+    expect(message).not.toContain('^');
+    expect(message).toContain(detail);
+  });
+
+  it('stops at the first headline that does not fit even if a later one fits', () => {
+    const message = render('error: first'.padEnd(1900, 'x'), 'error: second'.padEnd(200, 'y'), 'error: third'.padEnd(50, 'z'));
+    expect(message).toContain('(first 1 of 3 distinct errors)');
+    expect(message).not.toMatch(/error: (second|third)/);
+  });
+
+  it('labels character truncation even with fewer than fifteen errors', () => {
+    const errors = Array.from({ length: 5 }, (_, i) => ('error: problem ' + i).padEnd(950, 'x'));
+    expect(render(...errors)).toContain('(first 2 of 5 distinct errors)');
+  });
+
+  it('keeps the beginning of an oversized first headline', () => {
+    const headline = 'JdiDapServer.java:1: error: ' + 'x'.repeat(5000);
+    expect(render(headline)).toContain(headline.slice(0, 2000) + '…');
+  });
+
+  it('keeps the ellipsis on the headline when only a newline fits', () => {
+    const headline = missing.padEnd(1999, 'x');
+    expect(render(headline, detail)).toContain(headline + '…');
+  });
+});
+
 describe('JDI bridge first-use compile failures (issue #1540)', () => {
   let adapter: JavaDebugAdapter;
 
@@ -209,6 +332,47 @@ describe('JDI bridge first-use compile failures (issue #1540)', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it('keeps the module hint when a localized diagnostic falls outside the tail', () => {
+    const diagnostics = 'Bridge.java:1: Fehler: Paket com.sun.jdi ist nicht vorhanden\n' + 'weiterer Fehler\n'.repeat(20);
+    const message = formatJdiBridgeFailure({ kind: 'javac_failed', diagnostics });
+    expect(message).toContain('jdk.jdi module');
+  });
+
+  it('keeps up to three explanation lines per error but skips source and caret pairs', () => {
+    const diagnostics = [
+      'Bridge.java:1: error: cannot access X',
+      '    X value;',
+      '    ^',
+      '  bad class file: X.class',
+      '    class file has wrong version 67.0, should be 65.0',
+      '    Please remove it.',
+      '    extra detail',
+      'Bridge.java:2: error: cannot find symbol',
+      '  symbol: class Y'
+    ].join('\r\n');
+    const message = formatJdiBridgeFailure({ kind: 'javac_failed', diagnostics });
+    expect(message).toContain('  bad class file: X.class\n    class file has wrong version 67.0, should be 65.0\n    Please remove it.');
+    expect(message).toContain('  symbol: class Y');
+    expect(message).not.toMatch(/X value;|\^|extra detail/);
+  });
+
+  it('counts only headlines that fit before the character limit', () => {
+    const diagnostics = Array.from({ length: 20 }, (_, i) =>
+      ('Bridge.java:' + i + ': error: problem ' + i).padEnd(950, 'x')).join('\n');
+    const message = formatJdiBridgeFailure({ kind: 'javac_failed', diagnostics });
+    expect(message).toContain('(first 2 of 20 distinct errors)');
+    expect(message.match(/error: problem/g)).toHaveLength(2);
+  });
+
+  it('doctor reports a PATH-only search when JAVA_HOME is unset', async () => {
+    vi.stubEnv('JAVA_HOME', undefined);
+    setupSourceOnly({ hasJavac: false });
+    const result = await new JavaAdapterFactory().validate();
+    const warning = result.warnings.find((w) => /no javac was found/i.test(w));
+    expect(warning).toContain('PATH (JAVA_HOME is not set)');
+    expect(warning).not.toContain('JAVA_HOME/bin');
   });
 
   interface FailureCase {
@@ -504,6 +668,7 @@ describe('JDI bridge first-use compile failures (issue #1540)', () => {
 
     captureBuildAdapterError(adapter);
     expect(compileCalls).toHaveLength(1);
+    expect(compileCalls[0]).toContain('-J-Duser.language=en');
     const createdDirs = mockMkdirSync.mock.calls.map(([dir]) => String(dir));
     expect(createdDirs).toHaveLength(1);
     expect(createdDirs[0]).toMatch(/java[\\/]out$/i);
@@ -537,7 +702,7 @@ describe('JDI bridge first-use compile failures (issue #1540)', () => {
     const noJavacEnv = await adapter.validateEnvironment();
     const noJavacWarning = noJavacFactory.warnings.find((w) => /no javac was found/i.test(w));
     expect(noJavacWarning).toBeDefined();
-    expect(noJavacWarning).toMatch(/^JDI bridge is not compiled, and no javac was found in JAVA_HOME[\\/]bin or on PATH, so a launch cannot compile it\./i);
+    expect(noJavacWarning).toContain(`no javac was found (looked in JAVA_HOME/bin (${path.join(FAKE_JAVA_HOME, 'bin')}) and PATH), so a launch cannot compile it.`);
     expect(noJavacWarning).not.toMatch(/Failed to compile/i);
     assertInstalledPackageAdvice(noJavacWarning!);
     expect(noJavacWarning).toBe(noJavacEnv.warnings.find((w) => w.code === 'JDI_BRIDGE_NOT_COMPILED')?.message);

@@ -363,7 +363,7 @@ export {
   type VersionProbeOptions,
   type VersionProbeResult
 } from './utils/version-probe.js';
-export { toSourceBreakpoint, toWireSourceBreakpoint, type BreakpointFields, toFunctionBreakpoint, type FunctionBreakpointFields, toInitialBreakpoint, type InitialBreakpoint } from './utils/to-source-breakpoint.js';
+export { isBreakpointId, toSourceBreakpoint, toWireSourceBreakpoint, type BreakpointFields, toFunctionBreakpoint, type FunctionBreakpointFields, toInitialBreakpoint, type InitialBreakpoint } from './utils/to-source-breakpoint.js';
 export {
   JS_LOGPOINT_BINDING,
   JS_LOGPOINT_CLEAR,

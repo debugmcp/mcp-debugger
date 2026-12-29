@@ -12,6 +12,11 @@ import { armPauseIntent, clearPauseIntent, getCurrentPauseIntent, type PauseInte
  */
 const PAUSE_WAKE_TIMEOUT_MS = 1000;
 
+/** Undefined means the adapter needs a discovered thread (netcoredbg rejects zero). */
+export function pauseAllThreadId(behavior?: { pauseAllThreads?: boolean }): 0 | undefined {
+  return behavior?.pauseAllThreads ? 0 : undefined;
+}
+
 export type PauseOutcome =
   | { status: 'observed' }
   | { status: 'pending' }

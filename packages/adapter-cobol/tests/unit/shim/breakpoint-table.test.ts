@@ -18,7 +18,7 @@ describe('BreakpointTable', () => {
     expect(lines(send)).toEqual([[32, undefined], [33, undefined]]);
     const view = table.recordResponse(send.key, [{ id: 1, line: 32, verified: true }, { id: 2, line: 33, verified: true }]);
     expect(view).toEqual([{ id: 1, line: 32, verified: true }, { id: 2, line: 33, verified: true }, { id: 1, line: 32, verified: true }]);
-    expect(table.logMessagesOf([2])).toEqual(['at 33']);
+    expect(table.logMessagesOf([2])).toEqual([{ text: 'at 33' }]);
     expect(table.isLogpointOnlyHit([2])).toBe(true);
     expect(table.isLogpointOnlyHit([1])).toBe(false);
   });

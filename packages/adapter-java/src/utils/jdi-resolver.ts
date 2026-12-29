@@ -133,7 +133,7 @@ export function describeUncompiledJdiBridge(): string {
   const sourceDir = resolveJdiBridgeSourceDir();
   if (!sourceDir) return formatJdiBridgeUncompiledStatus({ kind: 'source_missing', searchedDirs: candidateSourceDirs() });
   const javac = findJavac();
-  if (!javac) return formatJdiBridgeUncompiledStatus({ kind: 'no_javac' });
+  if (!javac) return formatJdiBridgeUncompiledStatus({ kind: 'no_javac', javaHome: process.env.JAVA_HOME || undefined });
   return formatJdiBridgeUncompiledStatus({ kind: 'javac_found', outDir: path.join(sourceDir, 'out'), sourceFile: path.join(sourceDir, 'JdiDapServer.java'), javacPath: javac });
 }
 
@@ -182,7 +182,7 @@ export function ensureJdiBridge(): JdiBridgeStatus {
   try {
     mkdirSync(outDir, { recursive: true });
     stage = 'javac';
-    execFileSync(resolveCommand(javac), ['--release', String(JDI_BRIDGE_RELEASE), sourceFile, '-d', outDir], {
+    execFileSync(resolveCommand(javac), ['-J-Duser.language=en', '--release', String(JDI_BRIDGE_RELEASE), sourceFile, '-d', outDir], {
       stdio: ['ignore', 'pipe', 'pipe'],
       cwd: sourceDir,
       windowsHide: true
