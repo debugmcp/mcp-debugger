@@ -5,12 +5,34 @@ import { DapFrameDecoder } from '@debugmcp/shared';
 import { ClientConnection } from '../../../src/shim/client-connection.js';
 import { NOOP_LOGGER } from '../../../src/shim/logger.js';
 
-describe('client connection ending', () => {
+describe('client connection', () => {
   function setup() {
     const socket = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn(), destroy: vi.fn(), destroyed: false, writableEnded: false });
     const client = new ClientConnection(socket as unknown as Socket, NOOP_LOGGER, { onClose: vi.fn(), onMessage: vi.fn() });
     return { socket, client };
   }
+
+  it('streams output in operation order even when the final stop is swallowed', () => {
+    const { client, socket } = setup();
+    const earlier = client.reserve();
+    const hit = client.reserve();
+    client.send({ seq: 0, type: 'response' });
+    hit.output({ output: 'first' });
+    expect(socket.write).not.toHaveBeenCalled();
+    earlier.resolve({ seq: 0, type: 'response' });
+    expect(socket.write).toHaveBeenCalledTimes(2);
+    hit.output({ output: 'second' });
+    expect(socket.write).toHaveBeenCalledTimes(3);
+    hit.resolve(null);
+    hit.output({ output: 'too late' });
+    const decoder = new DapFrameDecoder();
+    expect(socket.write.mock.calls.flatMap(([chunk]) => decoder.push(chunk))).toMatchObject([
+      { seq: 1, type: 'response' },
+      { seq: 2, event: 'output', body: { output: 'first' } },
+      { seq: 3, event: 'output', body: { output: 'second' } },
+      { seq: 4, type: 'response' }
+    ]);
+  });
 
   it('flushes completed final replies past an unfinished walk and rejects later output immediately', () => {
     const { client, socket } = setup();

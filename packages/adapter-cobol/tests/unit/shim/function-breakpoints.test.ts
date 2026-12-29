@@ -196,10 +196,10 @@ describe('cobol shim function breakpoints', () => {
     expect(bps[1].verified).toBe(false);
     expect(bps[1].message).toMatch(/no paragraph, section or program named 9999-NOWHERE .*HELLO/);
     // Said out loud too: the launch warning is muted by the bind-late pin.
-    const warned = () => h!.client.events('output').some(ev =>
+    const warning = () => h!.client.events('output').find(ev =>
       (ev.body as DebugProtocol.OutputEvent['body']).output.startsWith('COBOL function breakpoint "9999-NOWHERE": no paragraph'));
-    await waitFor(warned);
-    expect(warned()).toBe(true);
+    await waitFor(() => warning() !== undefined);
+    expect(h.client.received.indexOf(warning()!)).toBeLessThan(h.client.received.indexOf(response));
     expect(bps[2]).toMatchObject({ id: FUNCTION_BP_ID_BASE, verified: true, line: 32, source: { path: HELLO_COB } });
     expect(bps[2].message).toBe('HELLO (program entry) -> hello.cob:32');
     expect(bps[3]).toEqual({ id: 501, verified: false });
