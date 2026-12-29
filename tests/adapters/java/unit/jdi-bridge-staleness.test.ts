@@ -17,7 +17,7 @@ vi.mock('../../../../packages/adapter-java/src/utils/jdi-resolver.js', async (im
     ensureJdiBridgeCompiled: vi.fn(),
     isJdiBridgeStale: vi.fn(),
     describeUncompiledJdiBridge: vi.fn(
-      () => 'JDI bridge is not compiled, and no javac was found in JAVA_HOME/bin or on PATH, so a launch cannot compile it.'
+      () => 'JDI bridge is not compiled, and no javac was found (looked in PATH (JAVA_HOME is not set)), so a launch cannot compile it.'
     )
   };
 });
