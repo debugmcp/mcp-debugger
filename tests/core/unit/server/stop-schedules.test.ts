@@ -3323,6 +3323,33 @@ it.each(['step_into', 'step_out'])('#1528 %s ends with the program while walk pa
   expect(answer.message).toMatch(/ended|completion/);
 });
 
+it('#1533 a superseded reply leaves a newer step in flight', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('stepIn');
+  const answer = s.call('step_into');
+  const request = await sent;
+  const session = s.manager.getSession(s.id)!;
+  // A replacement has taken ownership while the first reply is in transit.
+  const replacement = { ...session.inFlightStep! };
+  session.inFlightStep = replacement;
+  s.dap.send(response(request, { proxyStepSuperseded: true }));
+  expect(today(await answer).pending).toBe(true);
+  expect(session.inFlightStep).toBe(replacement);
+});
+
+it('#1533 a step awaiting its reply ignores the preceding walk being superseded', async () => {
+  await s.open();
+  await s.launch();
+  const sent = s.dap.hold('stepIn');
+  const answer = s.call('step_into');
+  const request = await sent;
+  s.proxy.emit('dap-event', 'proxyStepWalkEnded', { threadId: 1, why: 'superseded' });
+  s.dap.send(response(request), stopped('step'));
+  expect(today(await answer).note).toContain('same visible call-stack depth');
+  expect(s.manager.getSession(s.id)?.lastStepProvenance?.origin).toBeDefined();
+});
+
 it.each(['origin', 'ack', 'walking'])('#1528 supersession during %s clears only the interrupted step', async phase => {
   await s.open();
   policy({ supportsReverseStartDebugging: true, getDapClientBehavior: () => ({
