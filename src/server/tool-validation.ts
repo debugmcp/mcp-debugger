@@ -133,12 +133,17 @@ export type TopLevelDapLaunchAliasKey = (typeof TOP_LEVEL_DAP_LAUNCH_ALIASES)[nu
  * by mistake used to ride through the launch-config merge as a junk DAP key
  * adapters silently ignore — and top-level `dapLaunchArgs` flags (`stopOnEntry`,
  * `justMyCode`, `noDebug`) used to be silently dropped by `start_debugging`. Now:
+ * - `dapLaunchArgs`, when provided, must be a plain object (refused with
+ *   `InvalidParams` otherwise so a malformed bag cannot silently discard aliases).
  * - dapLaunchArgs.breakOnExceptions is honored as an alias for the
  *   top-level parameter (top-level wins when both are given), stripped from
  *   the forwarded launch args, and reported via a warning.
- * - Each key in `TOP_LEVEL_DAP_LAUNCH_ALIASES` passed at the top level is
- *   honored as an alias for `dapLaunchArgs.<key>` (`dapLaunchArgs` wins when
- *   both are given) and reported via a warning; non-boolean values are refused.
+ * - Each key in `TOP_LEVEL_DAP_LAUNCH_ALIASES` passed at the top level must be
+ *   a boolean (refused with `InvalidParams` otherwise). When `dapLaunchArgs`
+ *   omits the key, intake copies it into `dapLaunchArgs.<key>` and warns with
+ *   placement advice; when `dapLaunchArgs` already defines the key (including a
+ *   non-boolean value such as `null` or `"false"`), intake keeps the nested
+ *   value verbatim, ignores the top-level value, and warns.
  * - Other never-valid nested keys are stripped with a warning.
  * Fixing at intake also cures restart_debugging replay, which snapshots the
  * post-intake values into session.run.lastLaunch downstream.
@@ -152,6 +157,7 @@ export function normalizeStartDebuggingArgs(
   breakOnExceptions: string | undefined;
   warnings: string[];
 } {
+  assertPlainObjectArg(dapLaunchArgs, 'dapLaunchArgs');
   const warnings: string[] = [];
   let breakOnExceptions = topLevelBreakOnExceptions;
   const topLevelAliases: Array<[TopLevelDapLaunchAliasKey, boolean]> = [];
@@ -168,10 +174,10 @@ export function normalizeStartDebuggingArgs(
       topLevelAliases.push([key, value]);
     }
   }
-  if (!isPlainObject(dapLaunchArgs) && !(dapLaunchArgs === undefined && topLevelAliases.length > 0)) {
+  if (dapLaunchArgs === undefined && topLevelAliases.length === 0) {
     return { dapLaunchArgs, breakOnExceptions, warnings };
   }
-  const cleaned: Record<string, unknown> = isPlainObject(dapLaunchArgs) ? { ...dapLaunchArgs } : {};
+  const cleaned: Record<string, unknown> = dapLaunchArgs ? { ...dapLaunchArgs } : {};
   if ('breakOnExceptions' in cleaned) {
     const nested = cleaned.breakOnExceptions;
     delete cleaned.breakOnExceptions;
@@ -190,11 +196,11 @@ export function normalizeStartDebuggingArgs(
     if (cleaned[key] === undefined) {
       cleaned[key] = value;
       warnings.push(
-        `${key} is a dapLaunchArgs key on start_debugging, not a top-level parameter — honored as ${String(value)} this time; pass it inside dapLaunchArgs`
+        `Read top-level ${key} as dapLaunchArgs.${key}=${String(value)}. Pass it inside dapLaunchArgs.`
       );
     } else {
       warnings.push(
-        `${key} was passed both inside dapLaunchArgs (${String(cleaned[key])}) and at top level (${String(value)}); the dapLaunchArgs value wins and the top-level key was ignored`
+        `${key} was passed in both dapLaunchArgs (${String(cleaned[key])}) and at the top level (${String(value)}); kept dapLaunchArgs.${key} and ignored the top-level value. Pass it inside dapLaunchArgs.`
       );
     }
   }

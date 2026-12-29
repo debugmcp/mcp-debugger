@@ -707,9 +707,12 @@ describe('Server Control Tools Tests', () => {
 
     it.each([
       ['stopOnEntry', true, 'true'],
+      ['stopOnEntry', false, 'false'],
       ['justMyCode', false, 'false'],
-      ['noDebug', true, 'true']
-    ] as const)('honors top-level %s on start_debugging with a warning, including string coercion (#1524)', async (key, expectedBool, coercedString) => {
+      ['justMyCode', true, 'true'],
+      ['noDebug', true, 'true'],
+      ['noDebug', false, 'false']
+    ] as const)('reads top-level %s=%s on start_debugging with factual wording, including string coercion (#1524)', async (key, expectedBool, coercedString) => {
       mockSessionManager.getSession.mockReturnValue({
         run: {},
         id: 'test-session',
@@ -718,7 +721,7 @@ describe('Server Control Tools Tests', () => {
       mockSessionManager.startDebugging.mockImplementation(
         async (_id: string, _script: string, _args: unknown, dapLaunchArgs?: Record<string, unknown>) =>
           dapLaunchArgs?.[key] === expectedBool
-            ? { success: true, state: 'paused', data: { message: `Honored ${key}=${String(expectedBool)}`, reason: 'entry' } }
+            ? { success: true, state: 'running', data: { message: `Received ${key}=${String(expectedBool)}` } }
             : { success: true, state: 'running', data: { message: `Dropped ${key}` } }
       );
 
@@ -737,10 +740,8 @@ describe('Server Control Tools Tests', () => {
 
         const content = JSON.parse(result.content[0].text);
         expect(content.success).toBe(true);
-        expect(content.state).toBe('paused');
-        expect(content.message).toBe(`Honored ${key}=${String(expectedBool)}`);
-        expect(content.warning).toContain(`${key} is a dapLaunchArgs key on start_debugging`);
-        expect(content.warning).toContain(`honored as ${String(expectedBool)}`);
+        expect(content.message).toBe(`Received ${key}=${String(expectedBool)}`);
+        expect(content.warning).toBe(`Read top-level ${key} as dapLaunchArgs.${key}=${String(expectedBool)}. Pass it inside dapLaunchArgs.`);
       }
     });
 
@@ -748,7 +749,7 @@ describe('Server Control Tools Tests', () => {
       ['stopOnEntry', false, true],
       ['justMyCode', true, false],
       ['noDebug', false, true]
-    ] as const)('prefers dapLaunchArgs.%s when both placements are given (#1524)', async (key, nested, topLevel) => {
+    ] as const)('keeps dapLaunchArgs.%s and ignores top-level when both placements are given (#1524)', async (key, nested, topLevel) => {
       mockSessionManager.getSession.mockReturnValue({
         run: {},
         id: 'test-session',
@@ -777,30 +778,81 @@ describe('Server Control Tools Tests', () => {
 
       const content = JSON.parse(result.content[0].text);
       expect(content.message).toBe(`Effective ${key}=${String(nested)}`);
-      expect(content.warning).toMatch(/dapLaunchArgs value wins/);
+      expect(content.warning).toBe(
+        `${key} was passed in both dapLaunchArgs (${String(nested)}) and at the top level (${String(topLevel)}); kept dapLaunchArgs.${key} and ignored the top-level value. Pass it inside dapLaunchArgs.`
+      );
     });
 
-    it.each(['stopOnEntry', 'justMyCode', 'noDebug'] as const)(
-      'refuses a non-boolean top-level %s on start_debugging (#1524)',
-      async (key) => {
-        mockSessionManager.getSession.mockReturnValue({
-          run: {},
-          id: 'test-session',
-          sessionLifecycle: 'ACTIVE'
-        });
+    it.each([
+      ['null', null],
+      ['array', []]
+    ] as const)('refuses malformed dapLaunchArgs (%s) with InvalidParams alongside a valid top-level alias (#1524)', async (_label, badBag) => {
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        sessionLifecycle: 'ACTIVE'
+      });
 
-        await expect(callToolHandler({
+      let thrown: unknown;
+      try {
+        await callToolHandler({
           method: 'tools/call',
           params: {
             name: 'start_debugging',
             arguments: {
               sessionId: 'test-session',
               scriptPath: '/path/to/app',
-              [key]: 'sometimes'
+              noDebug: true,
+              dapLaunchArgs: badBag
             }
           }
-        })).rejects.toThrow(`${key} must be a boolean when provided`);
+        });
+      } catch (error) {
+        thrown = error;
+      }
 
+      expect(thrown).toMatchObject({
+        code: -32602,
+        message: expect.stringContaining('dapLaunchArgs must be an object when provided')
+      });
+      expect(mockSessionManager.startDebugging).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['stopOnEntry', 'sometimes'],
+      ['justMyCode', 'sometimes'],
+      ['noDebug', 'sometimes'],
+      ['noDebug', null]
+    ] as const)(
+      'refuses a non-boolean top-level %s (%j) on start_debugging with InvalidParams (#1524)',
+      async (key, badValue) => {
+        mockSessionManager.getSession.mockReturnValue({
+          run: {},
+          id: 'test-session',
+          sessionLifecycle: 'ACTIVE'
+        });
+
+        let thrown: unknown;
+        try {
+          await callToolHandler({
+            method: 'tools/call',
+            params: {
+              name: 'start_debugging',
+              arguments: {
+                sessionId: 'test-session',
+                scriptPath: '/path/to/app',
+                [key]: badValue
+              }
+            }
+          });
+        } catch (error) {
+          thrown = error;
+        }
+
+        expect(thrown).toMatchObject({
+          code: -32602,
+          message: expect.stringContaining(`${key} must be a boolean when provided`)
+        });
         expect(mockSessionManager.startDebugging).not.toHaveBeenCalled();
       }
     );

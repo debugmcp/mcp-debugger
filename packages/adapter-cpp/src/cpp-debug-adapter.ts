@@ -542,32 +542,20 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
       const programPath = String(program);
 
       if (isCppSourceFile(programPath)) {
-        // Convenience path: a lone source file, compiled on demand
+        // Convenience path: a lone source file, compiled on demand. Defer
+        // chooseOutputPath until prepareSourceBinary knows a compile will run
+        // and a compiler is available, so a refused no-compiler launch never
+        // creates an empty .debug-mcp/ directory (issue #1524).
         const sourcePath = path.resolve(cwd || process.cwd(), programPath);
-        const defaultDir = path.dirname(getDefaultOutputPath(sourcePath, this.platform));
-        const hadDefaultDir = await fs.lstat(defaultDir).then(() => true, () => false);
-        const outputPath = chooseOutputPath(sourcePath, this.platform, { logger: this.dependencies.logger });
-        const createdDefaultDir = !hadDefaultDir && path.dirname(outputPath) === defaultDir;
-
-        let result: Awaited<ReturnType<typeof prepareSourceBinary>>;
-        try {
-          result = await prepareSourceBinary({
-            sourcePath,
-            outputPath,
-            forceRebuild: forceRebuild === true,
-            platform: this.platform,
-            logger: this.dependencies.logger
-          });
-        } catch (error) {
-          if (createdDefaultDir) {
-            await fs.rmdir(defaultDir).catch(() => undefined);
-          }
-          throw error;
-        }
+        const result = await prepareSourceBinary({
+          sourcePath,
+          outputPath: getDefaultOutputPath(sourcePath, this.platform),
+          resolveOutputPath: () => chooseOutputPath(sourcePath, this.platform, { logger: this.dependencies.logger }),
+          forceRebuild: forceRebuild === true,
+          platform: this.platform,
+          logger: this.dependencies.logger
+        });
         if (!result.success) {
-          if (createdDefaultDir) {
-            await fs.rmdir(defaultDir).catch(() => undefined);
-          }
           throw new Error(`C/C++ compile failed: ${result.error}`);
         }
         launchConfig.program = result.binaryPath!;

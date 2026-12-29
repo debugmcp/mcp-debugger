@@ -28,6 +28,7 @@ export const startDebuggingTool: ToolHandler = async (ctx, args) => {
 
   try {
     assertPlainObjectArg(args.adapterLaunchConfig, 'adapterLaunchConfig');
+    assertPlainObjectArg(args.dapLaunchArgs, 'dapLaunchArgs');
 
     const intake = normalizeStartDebuggingArgs(
       args.dapLaunchArgs,
