@@ -43,6 +43,7 @@ import type { ManagedSession } from '../../../../../src/session/session-store.js
 import { DuplicateBreakpointOnLineError } from '../../../../../src/errors/debug-errors.js';
 import { setBreakpointTool } from '../../../../../src/server/handlers/breakpoint-tools.js';
 import type { ToolContext } from '../../../../../src/server/tool-context.js';
+import { markChildMirrorUnanswered } from '../../../../../src/utils/child-origin-events.js';
 import { createMockLogger } from '../../../../test-utils/helpers/test-dependencies.js';
 import { createMockDapClient } from '../../../../test-utils/mocks/dap-client.js';
 import { createMockFileSystem as createMockProxyFs, createMockProcessSpawner } from '../../../../test-utils/mocks/dap-proxy-doubles.js';
@@ -829,5 +830,157 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
       verified: false,
       message: expect.stringContaining('bp-1')
     });
+  });
+
+  it('degrades gracefully when selectPolicy is omitted or throws, and reports unreadable files as stale in reresolveAnchors', async () => {
+    // 1. selectPolicy omitted -> defaults off, allows anchor to move onto an occupied line
+    const fixed: Breakpoint = { id: 'bp-fixed', file: FILE_A, line: 2, sourceLine: 2, verified: false };
+    const mover: Breakpoint = { id: 'bp-mover', file: FILE_A, line: 1, sourceLine: 1, verified: false, anchor: { statement: 'work();' } };
+    const sessionOmitted = {
+      language: DebugLanguage.CPP,
+      breakpoints: new Map<string, Breakpoint>([['bp-fixed', fixed], ['bp-mover', mover]])
+    };
+    const resOmitted = await reresolveAnchors(sessionOmitted, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockResolvedValue('// 1\nwork();') }
+    });
+    expect(resOmitted!.stale).toEqual([]);
+    expect(resOmitted!.moved).toEqual([expect.objectContaining({ breakpointId: 'bp-mover', from: 1, to: 2 })]);
+
+    // 2. selectPolicy throws -> catches and degrades to non-flagged behavior
+    const mover2: Breakpoint = { id: 'bp-mover2', file: FILE_A, line: 1, sourceLine: 1, verified: false, anchor: { statement: 'work();' } };
+    const sessionThrowing = {
+      language: DebugLanguage.CPP,
+      breakpoints: new Map<string, Breakpoint>([['bp-fixed', fixed], ['bp-mover2', mover2]])
+    };
+    const resThrowing = await reresolveAnchors(sessionThrowing, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockResolvedValue('// 1\nwork();') },
+      selectPolicy: () => { throw new Error('unknown language'); }
+    });
+    expect(resThrowing!.stale).toEqual([]);
+    expect(resThrowing!.moved).toEqual([expect.objectContaining({ breakpointId: 'bp-mover2', from: 1, to: 2 })]);
+
+    // 3. fileSystem.readFile rejects -> records stale entry with reason 'file unreadable'
+    const unreadable: Breakpoint = { id: 'bp-unreadable', file: FILE_A, line: 3, sourceLine: 3, verified: false, anchor: { statement: 'work();' } };
+    const sessionUnreadable = {
+      language: DebugLanguage.CPP,
+      breakpoints: new Map<string, Breakpoint>([['bp-unreadable', unreadable]])
+    };
+    const resUnreadable = await reresolveAnchors(sessionUnreadable, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockRejectedValue(new Error('ENOENT')) },
+      selectPolicy: () => CppAdapterPolicy
+    });
+    expect(resUnreadable!.moved).toEqual([]);
+    expect(resUnreadable!.stale).toEqual([
+      expect.objectContaining({ breakpointId: 'bp-unreadable', line: 3, reason: 'file unreadable' })
+    ]);
+  });
+
+  it('DapProxyWorker hides a held-back synthetic entry breakpoint and formats held-back messages without an existing id', async () => {
+    const mockDapClient = createMockDapClient();
+    const sentMessages: Array<Record<string, unknown>> = [];
+    const wireBatches: Array<{ file: string; lines: number[] }> = [];
+
+    const dependencies = {
+      fileSystem: createMockProxyFs(),
+      loggerFactory: vi.fn().mockResolvedValue(createMockLogger()),
+      processSpawner: createMockProcessSpawner(),
+      dapClientFactory: { create: vi.fn().mockResolvedValue(mockDapClient) },
+      messageSender: { send: vi.fn((msg: Record<string, unknown>) => sentMessages.push(msg)) }
+    } as unknown as DapProxyDependencies;
+
+    const worker = new DapProxyWorker(dependencies, { exit: vi.fn() });
+    const w = worker as unknown as Record<string, unknown>;
+    w.logger = createMockLogger();
+    w.dapClient = mockDapClient;
+    w.connectionManager = {
+      setBreakpoints: vi.fn(async (_client: unknown, file: string, bps: Array<{ line: number }>) => {
+        wireBatches.push({ file, lines: bps.map((b) => b.line) });
+        return {
+          body: { breakpoints: bps.map((b, i) => ({ id: i + 1, line: b.line, verified: true })) }
+        };
+      }),
+      setExceptionBreakpoints: vi.fn(async () => ({})),
+      sendConfigurationDone: vi.fn(async () => ({})),
+      setupEventHandlers: vi.fn()
+    };
+    const combinedPolicy: AdapterPolicy = {
+      ...CppAdapterPolicy,
+      entryBreakpointLine: () => 5
+    };
+    w.adapterPolicy = combinedPolicy;
+    w.adapterState = combinedPolicy.createInitialState();
+    w.currentSessionId = 's-worker-entry';
+    w.state = 'connected';
+
+    const payload = {
+      cmd: 'init',
+      sessionId: 's-worker-entry',
+      executablePath: 'codelldb',
+      adapterHost: '127.0.0.1',
+      adapterPort: 1,
+      logDir: onWindows ? 'C:\\logs' : '/tmp/logs',
+      scriptPath: FILE_A,
+      stopOnEntry: true,
+      initialBreakpoints: [
+        // First entry has no id -> tests ErrorMessages.heldBackDuplicateBreakpointOnLine without existingBreakpointId
+        { file: FILE_A, line: 5 },
+        { id: 'bp-dup', file: FILE_A, line: 5 }
+      ],
+      initialFunctionBreakpoints: []
+    } as unknown as ProxyInitPayload;
+    w.currentInitPayload = payload;
+
+    await (w.runConfigurationPhase as (p: ProxyInitPayload, c: unknown, cm: unknown) => Promise<void>)(
+      payload,
+      mockDapClient,
+      w.connectionManager
+    );
+
+    // Only one entry sent for line 5; synthetic entry breakpoint is held back and NOT leaked into breakpoints_synced
+    expect(wireBatches).toEqual([{ file: path.resolve(FILE_A), lines: [5] }]);
+    const synced = sentMessages.find((m) => m.type === 'status' && m.status === 'breakpoints_synced') as
+      | { breakpoints: Array<{ id?: string; verified: boolean; message?: string }> }
+      | undefined;
+    expect(synced).toBeDefined();
+    expect(synced!.breakpoints).toHaveLength(2);
+    expect(synced!.breakpoints[0]).toMatchObject({ verified: true });
+    expect(synced!.breakpoints[1]).toMatchObject({
+      id: 'bp-dup',
+      verified: false,
+      message: expect.stringContaining('an earlier breakpoint in this file')
+    });
+  });
+
+  it('appends Portable PDB guidance for .NET "no symbols" responses and combines unanswered with held-back warnings', async () => {
+    // 1. .NET "no symbols" guidance on BreakpointController.setBreakpoint
+    const dotnetSend = vi.fn(async () => ({
+      body: { breakpoints: [{ id: 1, line: 7, verified: false, message: 'No symbols have been loaded for this document.' }] }
+    }));
+    const dotnet = makeHarness({
+      policy: PythonAdapterPolicy,
+      language: DebugLanguage.DOTNET,
+      live: true,
+      sendDapRequest: dotnetSend
+    });
+    const dotnetRes = await dotnet.controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
+    expect(dotnetRes.breakpoint.message).toContain('Portable PDB');
+
+    // 2. Combined target-unanswered + held-back warning in BreakpointController.syncBreakpointsForFile
+    const mirrorSend = vi.fn(async () => {
+      const resp = { body: { breakpoints: [{ id: 1, line: 4, verified: false }] } };
+      markChildMirrorUnanswered(resp);
+      return resp;
+    });
+    const mirror = makeHarness({ policy: CppAdapterPolicy, live: true, sendDapRequest: mirrorSend });
+    mirror.session.breakpoints.set('bp-1', { id: 'bp-1', file: FILE_A, line: 4, sourceLine: 4, verified: false });
+    mirror.session.breakpoints.set('bp-2', { id: 'bp-2', file: FILE_A, line: 4, sourceLine: 4, verified: false });
+
+    const outcome = await mirror.controller.syncBreakpointsForFile(mirror.session, FILE_A);
+    expect(outcome.unanswered).toBe(true);
+    expect(outcome.warning).toContain('bp-1');
+    expect(outcome.warning).toContain('; ');
   });
 });

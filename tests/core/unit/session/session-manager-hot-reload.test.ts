@@ -217,4 +217,50 @@ describe('SessionManager - hot_reload (issue #876)', () => {
       await vi.runAllTimersAsync();
     });
   });
+
+  describe('anchor collisions on hot_reload (issue #1593)', () => {
+    it('warns distinctly for unmatched and collision-blocked anchors after hot_reload', async () => {
+      usePolicy({ liveUpdate: JavaAdapterPolicy.liveUpdate, oneSourceBreakpointPerLine: true });
+      const session = await createRunningSession();
+
+      const fixed = await sessionManager.setBreakpoint(session.id, { file: 'App.java', line: 3 });
+      const colliding = await sessionManager.setBreakpoint(session.id, {
+        file: 'App.java',
+        line: 1,
+        requestedLine: 1,
+        anchor: { statement: 'compute();' }
+      });
+      await sessionManager.setBreakpoint(session.id, {
+        file: 'App.java',
+        line: 2,
+        requestedLine: 2,
+        anchor: { statement: 'removed_call();' }
+      });
+
+      vi.mocked(dependencies.mockFileSystem.readFile).mockResolvedValue('// line 1\n// line 2\ncompute();\n');
+      dependencies.mockProxyManager.setDapRequestHandler(async (command: string) => {
+        if (command === 'redefineClasses') {
+          return {
+            success: true,
+            body: { redefined: ['App'], redefinedCount: 1, skippedNotLoaded: 0, failedCount: 0, scannedFiles: 1, newestTimestamp: 1711500000000 }
+          };
+        }
+        return { success: true, body: { breakpoints: [] } };
+      });
+
+      const result = await sessionManager.hotReload(session.id, { classesDir: '/path/to/classes' });
+
+      expect(result.success).toBe(true);
+      expect(result.anchorResolution?.stale).toHaveLength(2);
+      expect(result.anchorResolution?.stale).toContainEqual(
+        expect.objectContaining({
+          breakpointId: colliding.breakpoint.id,
+          targetLine: 3,
+          conflictingBreakpointId: fixed.breakpoint.id
+        })
+      );
+      expect(String(result.warning)).toContain('could not be re-resolved');
+      expect(String(result.warning)).toContain('resolved to a line already held by another breakpoint');
+    });
+  });
 });

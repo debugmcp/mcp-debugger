@@ -505,6 +505,39 @@ describe('ChildConnections: adopting a reported child', () => {
     ]);
   });
 
+  it('holds back duplicate same-line breakpoints during child adoption when the policy declares oneSourceBreakpointPerLine (issue #1593)', async () => {
+    adoptionDeps.policy = { ...adoptionDeps.policy, oneSourceBreakpointPerLine: true };
+    connectionManager.setBreakpoints.mockResolvedValueOnce({
+      body: { breakpoints: [{ verified: true, id: 10, line: 7 }] }
+    });
+    const adopting = connections.adopt('child-1', {
+      reportId: reportAChild(),
+      breakpoints: [
+        { id: 'bp-1', file: '/w/child.py', line: 7 },
+        { id: 'bp-2', file: '/w/child.py', line: 7 },
+        { file: '/w/child.py', line: 7 }
+      ]
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    childClient.emit('initialized');
+    await adopting;
+
+    expect(connectionManager.setBreakpoints).toHaveBeenCalledTimes(1);
+    expect(connectionManager.setBreakpoints.mock.calls[0][2]).toEqual([
+      { id: 'bp-1', file: '/w/child.py', line: 7 }
+    ]);
+    expect(sentOf('status', (m) => m.status === 'breakpoints_synced')).toEqual([
+      expect.objectContaining({
+        sessionId: 'child-1',
+        breakpoints: [
+          { id: 'bp-1', file: '/w/child.py', line: 7, verified: true, adapterId: 10, boundLine: 7 },
+          expect.objectContaining({ id: 'bp-2', file: '/w/child.py', line: 7, verified: false, message: expect.stringContaining('bp-1') }),
+          expect.objectContaining({ file: '/w/child.py', line: 7, verified: false, message: expect.stringContaining('bp-1') })
+        ]
+      })
+    ]);
+  });
+
   it('a debugpy attach refused after configurationDone still refuses the held request: that is what unblocks the child (issue #1219)', async () => {
     // debugpy answers the attach only after configurationDone, so every
     // attach failure it reports arrives with configurationDone already
