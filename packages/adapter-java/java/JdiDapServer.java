@@ -35,6 +35,8 @@ public class JdiDapServer {
     // launched process exits; exitedSent guards the single 'exited' emission.
     private volatile Integer targetExitCode = null;
     private volatile boolean exitedSent = false;
+    // terminated is sent once per session, whichever path ends it (sessionEnded).
+    private final AtomicBoolean terminatedSent = new AtomicBoolean(false);
     private final Object exitedLock = new Object();
 
     // --- Frames and variable references (issues #1547, #1295) ---
@@ -179,6 +181,18 @@ public class JdiDapServer {
     // after a call returns before it processes the return, so the state
     // "returned in the target, not yet processed" can be tested.
     private static final long CALL_PROCESS_DELAY_MS = Long.getLong("jdibridge.callProcessDelayMs", 0L);
+    // A test knob, honoured only under --debug: the event loop waits this
+    // long before it ends the session on the VM's death or disconnect, so a
+    // call that failed with the VM can be processed first (issue #1591).
+    private static final long VM_END_DELAY_MS = Long.getLong("jdibridge.vmEndDelayMs", 0L);
+    // A test knob, honoured only under --debug: the call thread waits this
+    // long before it starts a call, so a request that arrives while a call
+    // is out but has not yet let its thread run can be tested.
+    private static final long CALL_START_DELAY_MS = Long.getLong("jdibridge.callStartDelayMs", 0L);
+    // A test knob, honoured only under --debug: the event loop waits this
+    // long after a condition's bound passed before it records the stop, so a
+    // call that fails with the VM meanwhile can be processed first (#1591).
+    private static final long CONDITION_RECORD_DELAY_MS = Long.getLong("jdibridge.conditionRecordDelayMs", 0L);
     private final ExecutorService callWorker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "jdi-call-worker");
         t.setDaemon(true);
@@ -216,6 +230,7 @@ public class JdiDapServer {
         boolean boundPassed;      // its bound passed before its return was processed (holdLock)
         boolean reportedMidCall;  // a stop was reported on T while the call was out (holdLock)
         int evaluateSeq = -1;     // the evaluate request it answers, if any (holdLock)
+        boolean vmGone;           // it failed because the VM went away (holdLock)
 
         Call(ThreadReference thread, String what, int epoch) {
             this.thread = thread;
@@ -563,6 +578,7 @@ public class JdiDapServer {
 
     private void handleAttach(int reqSeq, Map<String, Object> args) throws Exception {
         forgetHolds(); // a new VM: no hold of an earlier one applies
+        terminatedSent.set(false);
         readSourceRoots(args);
         String host = strOr(args, "host", strOr(args, "hostName", "localhost"));
         int port = intVal(args, "port");
@@ -619,6 +635,7 @@ public class JdiDapServer {
         // bridge process ever services more than one launch.
         this.targetExitCode = null;
         this.exitedSent = false;
+        terminatedSent.set(false);
 
         // Find a free port for JDWP
         int jdwpPort;
@@ -1605,6 +1622,7 @@ public class JdiDapServer {
             body.put("calls", callsMade);
             body.put("call", outstanding != null ? outstanding.threadId : 0);
             body.put("callStop", callStop != null ? callStop.threadId : 0);
+            body.put("callBoundPassed", outstanding != null && outstanding.boundPassed);
             body.put("allStopThreads", new ArrayList<>(allStopThreads));
         }
         body.put("threads", threads);
@@ -1968,7 +1986,6 @@ public class JdiDapServer {
     private void handleStackTrace(int reqSeq, Map<String, Object> args) {
         long threadId = longVal(args, "threadId");
         List<Map<String, Object>> frames = new ArrayList<>();
-        String message = null;
 
         synchronized (holdLock) {
             Call call = callOn(threadId);
@@ -1980,45 +1997,57 @@ public class JdiDapServer {
                 return;
             }
         }
-        if (vm != null) {
-            try {
-                ThreadReference thread = findThread(threadId);
-                try {
-                    if (thread != null) {
-                        collectFrames(thread, frames);
-                    }
-                } catch (IncompatibleThreadStateException e) {
-                    // Issue #352: the requested thread cannot report frames
-                    // (not suspended, or a system thread with no user frames).
-                    // Retry once against a thread that can.
-                    log("Thread not suspended for stack trace: " + e.getMessage());
-                    ThreadReference retry = pickReportableThread();
-                    if (retry != null && (thread == null || retry.uniqueID() != thread.uniqueID())) {
-                        try {
-                            collectFrames(retry, frames);
-                        } catch (IncompatibleThreadStateException e2) {
-                            // still nothing usable — fall through to the message
-                        }
-                    }
-                    if (frames.isEmpty()) {
-                        message = "Thread " + threadId + " is not suspended; no frames available";
-                    }
+        VirtualMachine target = vm;
+        if (target == null) {
+            sendErrorResponse(reqSeq, "stackTrace", "No active debug session");
+            return;
+        }
+        // Only the requested thread's own frames answer for it, never another
+        // thread's (#1587); when it has none, the answer says why.
+        String ended = "Thread " + threadId + " has ended: it has no frames to read.";
+        try {
+            ThreadReference thread = null;
+            for (ThreadReference t : target.allThreads()) {
+                if (t.uniqueID() == threadId) {
+                    thread = t;
+                    break;
                 }
-            } catch (VMDisconnectedException e) {
-                // VM already gone
             }
+            if (thread == null) {
+                sendErrorResponse(reqSeq, "stackTrace", "Thread " + threadId
+                    + " is not a thread of the program: it has ended, or the id is not one the threads request gave.");
+                return;
+            }
+            try {
+                collectFrames(thread, frames);
+            } catch (IncompatibleThreadStateException e) {
+                // Not suspended: running, or ended between the lookup and the read.
+                int status = thread.status();
+                sendErrorResponse(reqSeq, "stackTrace", status == ThreadReference.THREAD_STATUS_ZOMBIE ? ended
+                    : status == ThreadReference.THREAD_STATUS_NOT_STARTED
+                        ? "Thread " + threadId + " has not started: it has no frames to read."
+                        : "Thread " + threadId + " is not suspended: it is running, and a running thread's frames"
+                            + " cannot be read. They can be read while it is stopped (a breakpoint, a step or a pause).");
+                return;
+            }
+        } catch (ObjectCollectedException e) {
+            sendErrorResponse(reqSeq, "stackTrace", ended);
+            return;
+        } catch (VMDisconnectedException e) {
+            sendErrorResponse(reqSeq, "stackTrace", "Thread " + threadId + "'s frames cannot be read: the session ended,"
+                + " and the debugger is no longer connected to the program.");
+            return;
         }
 
         Map<String, Object> body = new HashMap<>();
         body.put("stackFrames", frames);
         body.put("totalFrames", frames.size());
-        if (message != null) body.put("message", message);
         sendResponse(reqSeq, "stackTrace", true, body);
     }
 
     /** Collect DAP stack frames for one thread into {@code frames}.
-     *  Throws IncompatibleThreadStateException when the thread cannot report
-     *  frames so handleStackTrace can retry against a reportable thread. */
+     *  Throws IncompatibleThreadStateException when the thread is not
+     *  suspended (it has no frames to read). */
     private void collectFrames(ThreadReference thread, List<Map<String, Object>> frames)
             throws IncompatibleThreadStateException {
         synchronized (refLock) {
@@ -2338,6 +2367,17 @@ public class JdiDapServer {
         return allStopReason;
     }
 
+    /**
+     * The one predicate for "this call's session is over" (#1591): the
+     * session or the VM ended since the call was made, or the call failed
+     * because the VM went away. Every site that says anything about a call
+     * after the fact reads it, and says nothing more when it holds (holdLock
+     * held).
+     */
+    private boolean callEnded(Call call) {
+        return call.epoch != sessionEpoch || call.vmGone;
+    }
+
     /** The call out on this thread, if any (holdLock held). */
     private Call callOn(long threadId) {
         return outstanding != null && outstanding.threadId == threadId ? outstanding : null;
@@ -2404,6 +2444,9 @@ public class JdiDapServer {
         callWorker.submit(() -> {
             Value value = null;
             Throwable error = null;
+            if (debug && CALL_START_DELAY_MS > 0) {
+                try { Thread.sleep(CALL_START_DELAY_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
             invoking.add(call.threadId);
             try {
                 value = task.call();
@@ -2415,7 +2458,7 @@ public class JdiDapServer {
             if (debug && CALL_PROCESS_DELAY_MS > 0) {
                 try { Thread.sleep(CALL_PROCESS_DELAY_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
-            callReturned(call, value, error, done);
+            callReturned(call, value, error, done, vmDisconnected(error));
             if (error != null) result.completeExceptionally(error);
             else result.complete(value);
         });
@@ -2427,11 +2470,17 @@ public class JdiDapServer {
      * stop again (JDWP restored its suspension). What is said depends on
      * what happened while the call was out.
      */
-    private void callReturned(Call call, Value value, Throwable error, CallDone done) {
+    private void callReturned(Call call, Value value, Throwable error, CallDone done, boolean vmGone) {
         synchronized (holdLock) {
             if (outstanding == call) outstanding = null;
+            // Monotone: whoever saw the VM go (the bound, the answer) set it;
+            // this return never clears it (j4 review, Minor 1).
+            if (vmGone) call.vmGone = true;
             if (done != null) done.done(value, error);
-            if (call.epoch != sessionEpoch) return; // the session or the VM ended: nothing to say
+            // The session or the VM ended: nothing to say. A call that failed
+            // because the VM went away may be processed before the event loop
+            // ends the session; the thread is at no stop then (#1591).
+            if (callEnded(call)) return;
             if (callStop != null && callStop.threadId == call.threadId && !callStop.reported) {
                 callStop.reported = true;
                 Map<String, Object> body = new HashMap<>();
@@ -2610,6 +2659,15 @@ public class JdiDapServer {
     private void sayKeptLetRun(ThreadStop kept, String why) {
         sendOutputEvent("console", "The stop of thread " + kept.threadId + " at breakpoint " + kept.where
             + ", kept to report after the current one, was not reported and its thread was let run: " + why + ".\n");
+    }
+
+    /** The failure is the VM going away (anywhere in its causes). */
+    static boolean vmDisconnected(Throwable error) {
+        for (Throwable t = error; t != null; t = t.getCause()) {
+            if (t instanceof VMDisconnectedException) return true;
+            if (t.getCause() == t) break;
+        }
+        return false;
     }
 
     private static int suspendCount(ThreadReference thread) {
@@ -2856,14 +2914,22 @@ public class JdiDapServer {
     private void answerEvaluate(int reqSeq, String expression, FrameRef frame, Call call, Value value, Throwable error) {
         if (call.answered) return;
         call.answered = true;
-        if (call.epoch != sessionEpoch) {
-            sendErrorResponse(reqSeq, "evaluate", "Not evaluated: the session ended during the call.");
-        } else if (error == null) {
+        if (!callEnded(call) && error == null) {
             try {
                 sendEvaluateResult(reqSeq, expression, frame, value);
+                return;
             } catch (Exception e) {
-                sendErrorResponse(reqSeq, "evaluate", "Evaluation error: " + e.getMessage());
+                // Reading the value back needs the VM: gone, the call's
+                // session is over, and that is the answer (#1591).
+                if (!vmDisconnected(e)) {
+                    sendErrorResponse(reqSeq, "evaluate", "Evaluation error: " + e.getMessage());
+                    return;
+                }
+                call.vmGone = true;
             }
+        }
+        if (callEnded(call)) {
+            sendErrorResponse(reqSeq, "evaluate", "Not evaluated: the session ended during the call.");
         } else if (error instanceof CallRefused) {
             sendErrorResponse(reqSeq, "evaluate", "Not evaluated: " + error.getMessage()
                 + ". The stop is unchanged; an expression that only reads (no method call) still evaluates.");
@@ -2880,6 +2946,7 @@ public class JdiDapServer {
             // answer follows it with nothing in between.
             String answer;
             try {
+                if (callEnded(call)) throw new VMDisconnectedException();
                 int count = suspendCount(call.thread);
                 String state = count == 0 ? "thread " + call.threadId + " is still running the call"
                     : "thread " + call.threadId + " is held (suspended " + count + " time" + (count == 1 ? "" : "s")
@@ -2889,6 +2956,9 @@ public class JdiDapServer {
                     + call.threadId + " stays at its stop until it returns; a continue releases the other threads meanwhile."
                     + " Until then no other method call can be made, and nothing on that thread can be read.";
             } catch (RuntimeException gone) {
+                // The bound saw the VM go: the call's session is over for the
+                // processing of its return too (j4 review, Minor 1).
+                if (vmDisconnected(gone)) call.vmGone = true;
                 answer = "Not evaluated: the session ended during the call.";
             }
             call.answered = true;
@@ -3277,17 +3347,13 @@ public class JdiDapServer {
 
                         } else if (event instanceof VMDeathEvent) {
                             log("VM death event");
-                            endHolds("the program ended");
-                            maybeSendExitedEvent(); // issue #368: exited before terminated
-                            sendEvent("terminated", new HashMap<>());
+                            sessionEnded("the program ended");
                             running = false;
                             return;
 
                         } else if (event instanceof VMDisconnectEvent) {
                             log("VM disconnect event");
-                            endHolds("the VM disconnected");
-                            maybeSendExitedEvent(); // issue #368: exited before terminated
-                            sendEvent("terminated", new HashMap<>());
+                            sessionEnded("the VM disconnected");
                             running = false;
                             return;
 
@@ -3316,7 +3382,14 @@ public class JdiDapServer {
                         // return was processed meanwhile, the thread is at its
                         // own event again: an ordinary stop below (G2').
                         boolean allStopped = eventSet.suspendPolicy() == EventRequest.SUSPEND_ALL;
+                        if (debug && CONDITION_RECORD_DELAY_MS > 0) {
+                            try { Thread.sleep(CONDITION_RECORD_DELAY_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                        }
                         synchronized (holdLock) {
+                            // The call's session is over (it failed with the VM
+                            // meanwhile): no stop is said; the loop ends the
+                            // session through sessionEnded (#1591).
+                            if (callEnded(conditionCall)) throw new VMDisconnectedException();
                             if (outstanding == conditionCall) {
                                 stoppedBody.put("allThreadsStopped", allStopped);
                                 stoppedBody.put("description", recordTimedOutCondition(conditionCall,
@@ -3356,16 +3429,13 @@ public class JdiDapServer {
                 }
             } catch (VMDisconnectedException e) {
                 log("VM disconnected in event loop");
-                endHolds("the VM disconnected");
-                maybeSendExitedEvent(); // issue #368: exited before terminated
-                sendEvent("terminated", new HashMap<>());
+                sessionEnded("the VM disconnected");
             } catch (InterruptedException e) {
                 log("Event loop interrupted");
             } catch (Exception e) {
                 log("Event loop error: " + e.getMessage());
                 try {
-                    maybeSendExitedEvent(); // issue #368: exited before terminated
-                    sendEvent("terminated", new HashMap<>());
+                    sessionEnded("the debugger's event loop failed: " + e.getMessage());
                 } catch (Exception ex) {
                     log("Failed to send terminated event: " + ex.getMessage());
                 }
@@ -3544,6 +3614,21 @@ public class JdiDapServer {
         return true;
     }
 
+    /**
+     * The session ends from the VM's side (its death, its disconnect, or the
+     * event loop failing): the holds end first (a pending evaluate is
+     * answered, what was let run is said), then exited and terminated. The
+     * one place the event loop ends a session (#1591).
+     */
+    private void sessionEnded(String why) {
+        if (debug && VM_END_DELAY_MS > 0) {
+            try { Thread.sleep(VM_END_DELAY_MS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        endHolds(why);
+        maybeSendExitedEvent(); // issue #368: exited before terminated
+        if (terminatedSent.compareAndSet(false, true)) sendEvent("terminated", new HashMap<>());
+    }
+
     /** A new VM: no record of an earlier one applies. */
     private void forgetHolds() {
         synchronized (holdLock) {
@@ -3634,11 +3719,15 @@ public class JdiDapServer {
                     return new ConditionOutcome(true, "its method call did not return within " + CONDITION_BOUND_MS + " ms", call);
                 } catch (ExecutionException e) {
                     Throwable cause = e.getCause();
+                    // The VM went away during the call: the session ends, no stop (#1591).
+                    if (vmDisconnected(cause)) throw new VMDisconnectedException();
                     if (cause instanceof CallRefused) return new ConditionOutcome(true, cause.getMessage(), null);
                     log("Condition evaluation error: " + cause);
                     return new ConditionOutcome(true, null, null); // default: break on error
                 }
             }
+        } catch (VMDisconnectedException e) {
+            throw e;
         } catch (Exception e) {
             log("Condition evaluation error: " + e.getMessage());
             return new ConditionOutcome(true, null, null); // default: break on error
@@ -4859,6 +4948,8 @@ public class JdiDapServer {
                     if (m.argumentTypeNames().size() == args.size()) {
                         matching.add(m);
                     }
+                } catch (VMDisconnectedException e) {
+                    throw e; // the VM went away: not a method that does not fit (#1591)
                 } catch (Exception e) { /* skip */ }
             }
 
@@ -4878,6 +4969,8 @@ public class JdiDapServer {
                 throw error("Method '" + methodName + "' threw " + ex.referenceType().name());
             } catch (IncompatibleThreadStateException e) {
                 throw notAtOwnEvent();
+            } catch (VMDisconnectedException e) {
+                throw e; // the VM went away: not an error of the expression (#1591)
             } catch (Exception e) {
                 throw error("Error invoking '" + methodName + "': " + e.getMessage());
             }
@@ -4896,6 +4989,8 @@ public class JdiDapServer {
                     if (m.isStatic() && m.argumentTypeNames().size() == args.size()) {
                         matching.add(m);
                     }
+                } catch (VMDisconnectedException e) {
+                    throw e; // the VM went away: not a method that does not fit (#1591)
                 } catch (Exception e) { /* skip */ }
             }
             if (matching.isEmpty()) {
@@ -4913,6 +5008,8 @@ public class JdiDapServer {
                 throw error("Static method '" + methodName + "' threw " + ie.exception().referenceType().name());
             } catch (IncompatibleThreadStateException e) {
                 throw notAtOwnEvent();
+            } catch (VMDisconnectedException e) {
+                throw e; // the VM went away: not an error of the expression (#1591)
             } catch (Exception e) {
                 throw error("Error invoking static '" + methodName + "': " + e.getMessage());
             }
@@ -4931,6 +5028,8 @@ public class JdiDapServer {
                         }
                     }
                     if (compatible) return m;
+                } catch (VMDisconnectedException e) {
+                    throw e; // the VM went away: not a method that does not fit (#1591)
                 } catch (Exception e) { /* skip */ }
             }
             return methods.get(0); // fallback: just try the first
@@ -4965,6 +5064,8 @@ public class JdiDapServer {
                         ReferenceType paramRefType = paramTypes.get(0);
                         return isSubtypeOf(argRefType, paramRefType);
                     }
+                } catch (VMDisconnectedException e) {
+                    throw e; // the VM went away: not a method that does not fit (#1591)
                 } catch (Exception e) { /* fall through */ }
             }
 
@@ -5158,6 +5259,8 @@ public class JdiDapServer {
                     Collections.emptyList(), ObjectReference.INVOKE_SINGLE_THREADED);
             } catch (IncompatibleThreadStateException e) {
                 throw notAtOwnEvent();
+            } catch (VMDisconnectedException e) {
+                throw e; // the VM went away: not an error of the expression (#1591)
             } catch (Exception e) {
                 return v;
             }
@@ -5223,6 +5326,8 @@ public class JdiDapServer {
                     }
                 } catch (IncompatibleThreadStateException e) {
                     throw notAtOwnEvent();
+                } catch (VMDisconnectedException e) {
+                    throw e; // the VM went away: not an error of the expression (#1591)
                 } catch (Exception e) { /* fallback */ }
                 return obj.referenceType().name() + "@" + obj.uniqueID();
             }
