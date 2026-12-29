@@ -145,6 +145,7 @@ interface StepLoop {
   command: string;
   /** Where the step started; a landing on the very same statement is not a completed step. */
   origin?: { path?: string; line: number; name: string; below: string[] };
+  aborted: boolean;
   queued: StepSignal[];
   waiter?: (signal: StepSignal) => void;
   /** Wakes the loop while it still waits for the initial step's response. */
@@ -252,7 +253,7 @@ export class Router {
     } else {
       const { event } = message;
       void this.withSlot(output => this.onEngineEvent(event, output),
-        () => event.event === 'stopped' && this.inactive ? null : event);
+        () => event.event === 'stopped' ? this.presentStop(event, { loop: this.stepLoop, failed: true }) : event);
     }
   }
 
@@ -266,7 +267,7 @@ export class Router {
   /** Own the position through every exit. Handlers can emit output but cannot close it. */
   private async withSlot(
     produce: (output: EmitOutput) => MaybePromise<DebugProtocol.ProtocolMessage | null>,
-    fallback: (error: unknown) => DebugProtocol.ProtocolMessage | null
+    fallback: (error: unknown) => MaybePromise<DebugProtocol.ProtocolMessage | null>
   ): Promise<void> {
     const slot = this.client.reserve();
     let message: DebugProtocol.ProtocolMessage | null = null;
@@ -275,7 +276,7 @@ export class Router {
       message = result instanceof Promise ? await result : result;
     } catch (error) {
       this.logger.error('COBOL shim message handler failed', error);
-      message = fallback(error);
+      message = await fallback(error);
     } finally {
       slot.resolve(message);
     }
@@ -1006,7 +1007,7 @@ export class Router {
       this.resumeAfterDisarming(request);
       return;
     }
-    const loop: StepLoop = { threadId: args.threadId, command: request.command, queued: [] };
+    const loop: StepLoop = { threadId: args.threadId, command: request.command, aborted: false, queued: [] };
     this.stepLoop = loop;
     void this.startStepLoop(loop, request);
   }
@@ -1022,6 +1023,7 @@ export class Router {
       for (const signal of loop.queued) {
         if (signal.kind === 'stopped') signal.finish('unhandled');
       }
+      loop.queued.length = 0;
       if (loop.plan && !loop.plan.finished) {
         await this.disarmReturnStop();
       }
@@ -1032,7 +1034,7 @@ export class Router {
     const originStack = await this.fetchStack(loop.threadId, 4);
     const origin = originStack?.[0];
     if (this.inactive) return;
-    if (origin) {
+    if (origin && !loop.aborted) {
       loop.origin = { path: origin.source?.path, line: origin.line, name: origin.name, below: namesBelow(originStack!) };
       try {
         loop.plan = await this.planPerformStep(loop, origin.id);
@@ -1042,6 +1044,10 @@ export class Router {
       }
     }
     if (this.inactive) return;
+    if (loop.aborted) {
+      this.client.send(errorResponse(request, 'Step cancelled before execution'));
+      return;
+    }
     if (loop.plan?.kind === 'out') {
       // The range's return is armed: the engine gets a `continue`, and the client's response
       // is the shim's (a `stepOut` answered with a `continue` response would be a protocol error).
@@ -1152,13 +1158,25 @@ export class Router {
    * when the address or the breakpoint is unavailable — the step then lands where it is.
    */
   private async armReturnStop(frameId: number, depth: number): Promise<{ id: number; address: bigint } | undefined> {
-    const address = await readReturnAddress(this.engine, frameId, depth);
-    if (this.inactive) return undefined;
-    if (address === undefined) {
-      this.logger.warn(`PERFORM return address of frame_stack[${depth}] unavailable`);
+    let address: bigint | undefined;
+    let response: DebugProtocol.Response;
+    try {
+      address = await readReturnAddress(this.engine, frameId, depth);
+      if (this.inactive) return undefined;
+      if (address === undefined) {
+        this.logger.warn(`PERFORM return address of frame_stack[${depth}] unavailable`);
+        return undefined;
+      }
+      response = await this.engine.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: hexAddress(address) }] });
+    } catch (error) {
+      this.logger.warn('PERFORM return breakpoint unavailable', error);
+      // A timed-out request may still have installed the breakpoint.
+      if (address !== undefined) {
+        this.instructionBreakpointArmed = true;
+        await this.disarmReturnStop();
+      }
       return undefined;
     }
-    const response = await this.engine.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: hexAddress(address) }] });
     this.instructionBreakpointArmed = response.success;
     const body = response.body as DebugProtocol.SetInstructionBreakpointsResponse['body'] | undefined;
     const bp = response.success ? body?.breakpoints?.[0] : undefined;
@@ -1367,6 +1385,31 @@ export class Router {
     }
   }
 
+  /** Present a stop once, even on handler failure. Never fall back to engine-private ids. */
+  private async presentStop(
+    event: DebugProtocol.Event,
+    { loop, active, failed }: { loop?: StepLoop; active?: Map<number, SentEntry>; failed?: boolean }
+  ): Promise<DebugProtocol.Event | null> {
+    if (this.inactive) return null;
+    const body = (event.body ?? {}) as StoppedBody;
+    try {
+      if (loop?.plan && !loop.plan.finished) {
+        loop.plan.finished = true;
+        await this.disarmReturnStop();
+      }
+      const ids = body.hitBreakpointIds ?? [];
+      if (failed && body.reason === 'breakpoint' && this.state.breakpoints.isLogpointOnlyHit(ids, active)) {
+        body.reason = 'step';
+        delete body.hitBreakpointIds;
+      }
+      this.presentHits(body, active);
+    } catch (error) {
+      delete body.hitBreakpointIds;
+      this.logger.warn('stop hit translation failed', error);
+    }
+    return this.inactive ? null : event;
+  }
+
   /**
    * A stop as the client sees it: hit ids it knows, plus the function breakpoints on those
    * lines, never the shim's own return stops (a stop that was only one of those is a step's).
@@ -1444,6 +1487,7 @@ export class Router {
       return;
     }
     if (signal.kind === 'aborted') {
+      loop.aborted = true;
       loop.abort?.();
     }
     const waiter = loop.waiter;
@@ -1561,8 +1605,9 @@ export class Router {
     const aborted = new Promise<undefined>((resolve) => {
       loop.abort = () => resolve(undefined);
     });
+    if (loop.aborted) return;
     const response = await Promise.race([responded, aborted]);
-    if (this.inactive || !response || !response.success) return;
+    if (this.inactive || loop.aborted || !response || !response.success) return;
     let walk = 0;
     for (;;) {
       const signal = await this.nextStepSignal(loop);
@@ -1573,13 +1618,7 @@ export class Router {
         const { event, output, pausePending } = signal;
         const body = event.body as StoppedBody;
         const surface = async (): Promise<void> => {
-          if (this.inactive) return;
-          if (loop.plan && !loop.plan.finished) {
-            loop.plan.finished = true;
-            await this.disarmReturnStop();
-          }
-          this.presentHits(body, active);
-          decision = 'surface';
+          if (await this.presentStop(event, { loop, active })) decision = 'surface';
         };
         active.clear();
         const before = body.hitBreakpointIds ?? [];
@@ -1751,7 +1790,7 @@ export class Router {
         }
       } catch (error) {
         // The engine is stopped. Keep that stop visible if the walk cannot proceed.
-        decision = 'surface';
+        if (await this.presentStop(signal.event, { loop, active, failed: true })) decision = 'surface';
         throw error;
       } finally {
         signal.finish(decision);
@@ -1831,8 +1870,12 @@ export class Router {
       return null;
     }
     const entryHit = this.entryStop?.engineId !== undefined && (body.hitBreakpointIds ?? []).includes(this.entryStop.engineId);
-    this.presentHits(body, active);
-    await this.finishEntryStop(body, entryHit);
+    if (!(await this.presentStop(event, { active }))) return null;
+    try {
+      await this.finishEntryStop(body, entryHit);
+    } catch (error) {
+      this.logger.warn('entry stop cleanup failed', error);
+    }
     try {
       await this.retargetToCobolThread(body, context);
     } catch (error) {
