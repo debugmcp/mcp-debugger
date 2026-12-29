@@ -56,6 +56,31 @@ beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-dart-adapte
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('DartDebugAdapter launch', () => {
+  it('keeps a relative test program anchored when the working directory changes', async () => {
+    const dir = project('dart', DART_PUBSPEC, ['test/a_test.dart']);
+    const cwd = path.join(dir, 'test');
+    const a = new DartDebugAdapter(deps(), hooks());
+    const out = await a.transformLaunchConfig(launch({ program: 'a_test.dart', cwd }), { cwdProvided: false });
+    expect(out.program).toBe(path.join(cwd, 'a_test.dart'));
+    expect(out.cwd).toBe(dir);
+  });
+
+  it('respects a non-root cwd without transform context', async () => {
+    const dir = project('dart', DART_PUBSPEC, ['test/a_test.dart']);
+    const cwd = path.join(dir, 'test');
+    const a = new DartDebugAdapter(deps(), hooks());
+    const out = await a.transformLaunchConfig(launch({ program: path.join(cwd, 'a_test.dart'), cwd }));
+    expect(out.cwd).toBe(cwd);
+  });
+
+  it.each(['dart-test', 'flutter-test'])('keeps the core cwd for %s without a pubspec', async (runner) => {
+    const program = path.join(root, 'a_test.dart');
+    fs.writeFileSync(program, 'void main() {}');
+    const a = new DartDebugAdapter(deps(), hooks());
+    const out = await a.transformLaunchConfig(launch({ program, cwd: root, runner }), { cwdProvided: false });
+    expect(out.cwd).toBe(root);
+  });
+
   describe.each([
     ['dart', DART_PUBSPEC, 'bin/app.dart', false],
     ['flutter', FLUTTER_PUBSPEC, 'lib/main.dart', false],
@@ -143,7 +168,8 @@ describe('DartDebugAdapter.buildAdapterCommand', () => {
     const dir = project('flutter', FLUTTER_PUBSPEC, ['lib/main.dart']);
     const program = path.join(dir, 'lib', 'main.dart');
     const a = new DartDebugAdapter(deps(), hooks());
-    const launchConfig = await a.transformLaunchConfig(launch({ program, cwd: dir }));
+    const launchConfig = launch({ program, cwd: dir });
+    await a.transformLaunchConfig(launchConfig, { cwdProvided: true });
     const cmd = a.buildAdapterCommand({ sessionId: 's', executablePath: DART_EXE, adapterHost: '127.0.0.1', adapterPort: 4711, logDir: 'C:\\logs', scriptPath: program, launchConfig });
     expect(cmd.command).toBe(NODE);
     expect(cmd.args).toEqual([
@@ -158,13 +184,21 @@ describe('DartDebugAdapter.buildAdapterCommand', () => {
     expect(cmd.env?.FLUTTER_ROOT).toBe(FLUTTER_ROOT);
   });
 
-  it('runs `dart debug_adapter --test` for a Dart test file', async () => {
-    const dir = project('dart', DART_PUBSPEC, ['test/a_test.dart']);
+  it.each([
+    ['dart-test', DART_PUBSPEC, 'debug_adapter'],
+    ['flutter-test', FLUTTER_PUBSPEC, 'debug-adapter'],
+  ])('starts the %s bridge in the transformed working directory', async (runner, pubspec, command) => {
+    const dir = project(runner, pubspec, ['test/a_test.dart']);
     const program = path.join(dir, 'test', 'a_test.dart');
     const a = new DartDebugAdapter(deps(), hooks());
-    const launchConfig = await a.transformLaunchConfig(launch({ program, cwd: dir }));
+    const launchConfig = launch({ program, cwd: path.dirname(program) });
+    const out = await a.transformLaunchConfig(launchConfig, { cwdProvided: false });
+    expect(out.cwd).toBe(dir);
+    expect(launchConfig.cwd).toBe(path.dirname(program));
     const cmd = a.buildAdapterCommand({ sessionId: 's', executablePath: DART_EXE, adapterHost: '127.0.0.1', adapterPort: 1, logDir: 'C:\\logs', scriptPath: program, launchConfig });
-    expect(cmd.args.slice(cmd.args.indexOf('--') + 1)).toEqual([DART_EXE, 'debug_adapter', '--test']);
+    expect(cmd.args.slice(0, cmd.args.indexOf('--')).slice(-2)).toEqual(['--cwd', dir]);
+    expect(cmd.args.slice(-2)).toEqual([command, '--test']);
+    if (runner === 'dart-test') expect(cmd.args.slice(cmd.args.indexOf('--') + 1)).toEqual([DART_EXE, command, '--test']);
   });
 });
 

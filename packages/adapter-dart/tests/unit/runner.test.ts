@@ -39,6 +39,27 @@ afterEach(() => {
 });
 
 describe('detectRunner', () => {
+  it.each([undefined, 'dart-test'])('resolves a relative program inside a nested package (runner %s)', (explicit) => {
+    const dir = writeProject('nested', DART_PUBSPEC, ['test/a_test.dart']);
+    const r = detectRunner({ cwd: root, program: 'nested/test/a_test.dart', explicit });
+    expect(r.projectRoot).toBe(dir);
+    expect(r.runner).toBe('dart-test');
+  });
+
+  it.each(['dart-test', 'flutter-test'])('reports the pubspec and project root for explicit %s', (explicit) => {
+    const dir = writeProject('pkg', DART_PUBSPEC, ['spec/example.dart']);
+    const r = detectRunner({ program: path.join(dir, 'spec/example.dart'), explicit });
+    expect(r.pubspecPath).toBe(path.join(dir, 'pubspec.yaml'));
+    expect(r.projectRoot).toBe(dir);
+  });
+
+  it.each(['dart', 'flutter'])('skips pubspec discovery for explicit %s', (explicit) => {
+    const dir = writeProject('pkg', DART_PUBSPEC, ['test/a_test.dart']);
+    const r = detectRunner({ program: path.join(dir, 'test/a_test.dart'), explicit });
+    expect(r.pubspecPath).toBeUndefined();
+    expect(r.projectRoot).toBeUndefined();
+  });
+
   it('picks the plain dart runner for a program in a Dart-only project', () => {
     const dir = writeProject('dart', DART_PUBSPEC, ['bin/app.dart']);
     const r = detectRunner({ program: path.join(dir, 'bin', 'app.dart'), cwd: dir });
