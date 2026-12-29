@@ -29,7 +29,11 @@ export const startDebuggingTool: ToolHandler = async (ctx, args) => {
   try {
     assertPlainObjectArg(args.adapterLaunchConfig, 'adapterLaunchConfig');
 
-    const intake = normalizeStartDebuggingArgs(args.dapLaunchArgs, args.breakOnExceptions);
+    const intake = normalizeStartDebuggingArgs(
+      args.dapLaunchArgs,
+      args.breakOnExceptions,
+      args as Record<string, unknown>
+    );
     const debugResult = await ctx.startDebugging(
       sessionId,
       scriptPath,
@@ -58,9 +62,9 @@ export const startDebuggingTool: ToolHandler = async (ctx, args) => {
     // normalization notes (issue #305) plus any session-manager
     // warning (unbound function breakpoints, issue #308).
     const dataWarning = debugResult.data?.warning;
-    const startWarnings = [...intake.warnings, dataWarning].filter(Boolean);
+    const startWarnings = [...intake.warnings, dataWarning].filter((w): w is string => Boolean(w));
     if (debugResult.success && startWarnings.length > 0) {
-      responsePayload.warning = startWarnings.join('; ');
+      responsePayload.warning = startWarnings.map((w, i) => (i < startWarnings.length - 1 ? w.replace(/\.$/, '') : w)).join('; ');
     }
     // Where the launch stopped (issue #951), the way wait_for_stop answers a
     // stop: location, threadId and note beside state, the source line, and
