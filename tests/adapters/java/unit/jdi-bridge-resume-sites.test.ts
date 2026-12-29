@@ -461,3 +461,35 @@ describe('JDI bridge hot reload re-plant (#1562)', () => {
       .toMatch(new RegExp('\\b' + other![1] + '\\b'));
   });
 });
+
+/**
+ * A reported stop ends every pending step request (#1563 round 2): a step
+ * left armed refuses the next step on its thread and ends a later continue
+ * in a step stop nobody asked for. So every stopped event goes out through
+ * the one helper that ends them.
+ */
+describe('JDI bridge stopped events (#1563 round 2)', () => {
+  const source = fs.readFileSync(SOURCE, 'utf8');
+  const text = code(source);
+
+  it('sends every stopped event through reportStop, which ends the pending steps before it sends', () => {
+    const [start, end] = bodyOf(text, 'reportStop');
+    // Literals are blanked in `text`; the event name is read from the source at the same offsets.
+    const sends = [...source.matchAll(/sendEvent\s*\(\s*"stopped"/g)].map(match => match.index!);
+    expect(sends.length, 'a stopped event is sent somewhere').toBeGreaterThan(0);
+    const outside = sends.filter(at => at < start || at >= end).map(at => `line ${lineAt(source, at)}`);
+    expect(outside, 'stopped events sent outside reportStop').toEqual([]);
+    const body = text.slice(start, end);
+    expect(body.search(/endPendingSteps\s*\(\s*\)/), 'reportStop ends the pending steps').toBeGreaterThanOrEqual(0);
+    expect(body.search(/endPendingSteps\s*\(\s*\)/)).toBeLessThan(body.search(/sendEvent\s*\(/));
+    // No event name built at run time, which could spell "stopped" past this check.
+    expect([...text.matchAll(/(?<!void\s+)sendEvent\s*\(\s*[a-zA-Z_]/g)].map(match => `line ${lineAt(text, match.index!)}`)).toEqual([]);
+  });
+
+  it('ends the steps by deleting every step request the VM holds', () => {
+    const [start, end] = bodyOf(text, 'endPendingSteps');
+    const body = text.slice(start, end);
+    expect(body).toMatch(/stepRequests\s*\(\s*\)/);
+    expect(body).toMatch(/deleteEventRequests\s*\(/);
+  });
+});
