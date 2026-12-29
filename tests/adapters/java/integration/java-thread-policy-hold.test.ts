@@ -863,6 +863,22 @@ describe('Java suspendPolicy "thread": one stop, arrivals counted, no worker lef
     await once(jvm!, 'exit');
   }, TEST_TIMEOUT_MS);
 
+  // #1563: the kept stop's breakpoint is told by its line, not by any
+  // request: with other breakpoints still set, clearing the kept line alone
+  // still lets the kept hit run.
+  it('attach: only the kept stop\'s breakpoint cleared during the hold, others still set: the continue lets the kept hit run and says so', async () => {
+    const { a, b } = await holdWithKept('cleared-one');
+    await setBreakpoints('TwoBps', [lineOf('TwoBps', 'BP1'), lineOf('TwoBps', 'BP3')]);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await waitForOut(/^two done$/m);
+    expect(eventsSince(client, beforeContinue, 'stopped')).toHaveLength(0);
+    await expectSaid(beforeContinue, new RegExp(`thread ${b} .*was let run: its breakpoint was removed`));
+    await expectNoUnreportedSuspension();
+    fs.writeFileSync(releaseFile, '');
+    await once(jvm!, 'exit');
+  }, TEST_TIMEOUT_MS);
+
   it('attach: a pause of one thread during the hold (the form the server sends), then a continue of that thread: every worker runs', async () => {
     const line = lineOf('Loop', 'BP');
     await run('attach', 'Loop', [line], []);

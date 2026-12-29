@@ -318,6 +318,72 @@ const SOURCES: Record<string, string[]> = {
     '    }',
     '}'
   ],
+  // #1563: lines with code in more than one method. A one-line lambda (its
+  // body is a method of its own), an anonymous class on one line (its
+  // constructor and run), a loop header (two locations in one method), and
+  // a lambda in an instance method that captures a local and `this`.
+  Lambdas: [
+    'import java.util.*;',
+    'public class Lambdas {',
+    '    static int f(int x) { return x * 2; }',
+    '    int base = 10;',
+    '    int viaInstance(List<Integer> list) {',
+    '        int bump = 5;',
+    '        list.forEach(x -> f(x + base + bump)); // INSTANCE',
+    '        return bump;',
+    '    }',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        List<Integer> list = Arrays.asList(1, 2, 3);',
+    '        list.forEach(x -> f(x)); // LAMBDA',
+    '        Runnable r = new Runnable() { public void run() { f(1); } }; r.run(); // ANON',
+    '        int k = 0;',
+    '        for (int j = 0;',
+    '             j < 3; j++) { // HEADER',
+    '            k += j;',
+    '        }',
+    '        new Lambdas().viaInstance(list);',
+    '        System.out.println("done " + k);',
+    '        Thread.sleep(60_000);',
+    '    }',
+    '}'
+  ],
+  // #1563 hot reload: a one-line method whose lambda is on the same line,
+  // called again and again, so both methods run fresh after a reload.
+  LambdaLoop: [
+    'import java.util.*;',
+    'public class LambdaLoop {',
+    '    static int f(int x) { return x * 2; }',
+    '    static void pass(List<Integer> l) { l.forEach(x -> f(x)); } // LOOP',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        List<Integer> list = Arrays.asList(1);',
+    '        while (true) { pass(list); Thread.sleep(50); }',
+    '    }',
+    '}'
+  ],
+  // #1563 holds: one line where a thread creates and runs a lambda; A holds
+  // at its enclosing location, B passes both of its locations.
+  Relay: [
+    'import java.io.File;',
+    'public class Relay {',
+    '    static int f(int x) { return x * 2; }',
+    '    static void work() { Runnable job = () -> f(7); job.run(); } // JOB',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        File go = new File(args[0]);',
+    '        Thread a = new Thread(() -> { work(); System.out.println("A passed"); }, "A");',
+    '        Thread b = new Thread(() -> {',
+    '            while (!go.exists()) { try { Thread.sleep(10); } catch (InterruptedException e) { return; } }',
+    '            work();',
+    '            System.out.println("B passed");',
+    '        }, "B");',
+    '        a.start();',
+    '        b.start();',
+    '        while (true) { System.out.println("tick"); Thread.sleep(100); }',
+    '    }',
+    '}'
+  ],
   Reads: [
     'public class Reads {',
     '    public static void main(String[] args) throws Exception {',
@@ -551,6 +617,11 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
       })).toMatchObject({ success: true });
       expect(await client.request('configurationDone')).toMatchObject({ success: true });
     }
+  }
+
+  /** Attach `mainClass` with these breakpoints set before it runs. */
+  async function setBreakpointsBeforeRun(mainClass: string, specs: Spec[]): Promise<void> {
+    await run('attach', mainClass, specs, []);
   }
 
   /** A line, thread policy; or a breakpoint spelled out. */
@@ -1892,6 +1963,161 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     console.log(`[method-calls] #1582 pause round trip over 20: median ${pauseMedian.toFixed(1)} ms, max ${pauses[pauses.length - 1].toFixed(1)} ms`);
     expect(pauseMedian).toBeLessThan(20);
     expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // ---- #1563: a line breakpoint stops at the line in every method that has code on it ----
+
+  /** Every stop until the program has been quiet for `quietMs`: "<top frame name>" each, continuing each. */
+  async function everyStop(quietMs = 2_000, limit = 20): Promise<Array<{ name: string; line: number; description?: string; frame: number }>> {
+    const seen: Array<{ name: string; line: number; description?: string; frame: number }> = [];
+    let consumed = 0;
+    for (let i = 0; i < limit; i++) {
+      const arrived = await expect.poll(() => eventsSince(client, consumed, 'stopped').length, { timeout: quietMs, interval: 20 })
+        .toBeGreaterThan(0).then(() => true, () => false);
+      if (!arrived) break;
+      const stop = eventsSince<DebugProtocol.StoppedEvent>(client, consumed, 'stopped')[0];
+      consumed = client.frames.indexOf(stop) + 1;
+      const top = await topFrame(stop.body.threadId!);
+      seen.push({ name: top.name, line: top.line, description: stop.body.description, frame: top.id });
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+    }
+    return seen;
+  }
+
+  type LineRequest = { source: string; id: number | null; type: string; line: number; loader: string; enabled: boolean };
+  async function lineRequests(): Promise<LineRequest[]> {
+    const response = await client.request('jdiBreakpointState') as DebugProtocol.Response;
+    expect(response, JSON.stringify(response)).toMatchObject({ success: true });
+    return (response.body as { lineRequests: LineRequest[] }).lineRequests;
+  }
+
+  it('attach: #1563: a one-line lambda stops in the enclosing method and in the lambda body on each call, under one breakpoint', async () => {
+    const line = lineOf('Lambdas', 'LAMBDA');
+    await setBreakpointsBeforeRun('Lambdas', [{ line, suspendPolicy: 'all' }]);
+    const stops = await everyStop();
+    expect(stops.map(stop => stop.name)).toEqual([
+      'Lambdas.main', expect.stringMatching(/^Lambdas\.lambda\$main\$\d+$/), expect.stringMatching(/^Lambdas\.lambda\$main\$\d+$/),
+      expect.stringMatching(/^Lambdas\.lambda\$main\$\d+$/)
+    ]);
+    expect(new Set(stops.map(stop => stop.line))).toEqual(new Set([line]));
+    // One breakpoint: one id on each of its requests, one per method.
+    const requests = (await lineRequests()).filter(request => request.line === line);
+    expect(requests).toHaveLength(2);
+    expect(new Set(requests.map(request => request.id)).size).toBe(1);
+    // A hot reload plants it again per method (#1562's per-copy re-plant).
+    const reloaded = await client.request('redefineClasses', { classesDir: work, sinceTimestamp: 0 });
+    expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true });
+    const again = (await lineRequests()).filter(request => request.line === line);
+    expect(again).toHaveLength(2);
+    expect(new Set(again.map(request => request.id))).toEqual(new Set(requests.map(request => request.id)));
+    // Removing the breakpoint removes every request.
+    await setBreakpoints('Lambdas', []);
+    expect((await lineRequests()).filter(request => request.line === line)).toEqual([]);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a hot reload plants a lambda line\'s breakpoint again in each method: one request per method, both stop after it, counted as one breakpoint', async () => {
+    const line = lineOf('LambdaLoop', 'LOOP');
+    await setBreakpointsBeforeRun('LambdaLoop', [{ line, suspendPolicy: 'all' }]);
+    let at = 0;
+    /** The next `n` stops' top frame names; continues each but the last when `holdLast`. */
+    const nextStops = async (n: number, holdLast: boolean): Promise<string[]> => {
+      const names: string[] = [];
+      for (let i = 0; i < n; i++) {
+        await expect.poll(() => eventsSince(client, at, 'stopped').length, { timeout: 15_000, interval: 20 }).toBeGreaterThan(0);
+        const stop = eventsSince<DebugProtocol.StoppedEvent>(client, at, 'stopped')[0];
+        at = client.frames.indexOf(stop) + 1;
+        const top = await topFrame(stop.body.threadId!);
+        expect(top.line).toBe(line);
+        names.push(top.name);
+        if (!(holdLast && i === n - 1)) expect(await client.request('continue', {})).toMatchObject({ success: true });
+      }
+      return names;
+    };
+    const lambda = expect.stringMatching(/^LambdaLoop\.lambda\$pass\$\d+$/);
+    expect(await nextStops(2, true)).toEqual(['LambdaLoop.pass', lambda]);
+    const requests = (await lineRequests()).filter(request => request.line === line);
+    expect(requests).toHaveLength(2);
+    // Paused in the lambda: the reload makes this call's frames obsolete; the next call runs the new code.
+    const reloaded = await client.request('redefineClasses', { classesDir: work, sinceTimestamp: 0 }) as DebugProtocol.Response;
+    expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true });
+    // replantedBreakpoints counts breakpoints planted again on a redefined copy, not requests:
+    // this line's one breakpoint, planted in its two methods, is 1.
+    expect((reloaded.body as { replantedBreakpoints: number }).replantedBreakpoints).toBe(1);
+    const again = (await lineRequests()).filter(request => request.line === line);
+    expect(again).toHaveLength(2);
+    expect(new Set(again.map(request => request.id))).toEqual(new Set(requests.map(request => request.id)));
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    // The obsolete call finishes without a stop; the next call stops in both methods again.
+    expect(await nextStops(2, false)).toEqual(['LambdaLoop.pass', lambda]);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: an anonymous class on one line stops in the enclosing method, the class\'s constructor and its run', async () => {
+    await setBreakpointsBeforeRun('Lambdas', [{ line: lineOf('Lambdas', 'ANON'), suspendPolicy: 'all' }]);
+    expect((await everyStop()).map(stop => stop.name)).toEqual(['Lambdas.main', 'Lambdas$1.<init>', 'Lambdas$1.run']);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a loop header, two locations in one method, stops once per pass', async () => {
+    const line = lineOf('Lambdas', 'HEADER');
+    await setBreakpointsBeforeRun('Lambdas', [{ line, suspendPolicy: 'all' }]);
+    // Three passes and the exit test: the condition, four times; the update's location is not planted.
+    const stops = await everyStop();
+    expect(stops.map(stop => `${stop.name}@${stop.line}`)).toEqual(Array(4).fill(`Lambdas.main@${line}`));
+    expect((await lineRequests()).filter(request => request.line === line)).toHaveLength(1);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a condition at a lambda location runs in the lambda\'s frame: its parameter, the captured local and this', async () => {
+    const line = lineOf('Lambdas', 'INSTANCE');
+    await setBreakpointsBeforeRun('Lambdas', [{ line, condition: 'x == 2 && bump == 5 && base == 10', suspendPolicy: 'all' }]);
+    const stops = await everyStop();
+    // The enclosing method has no `x`: the condition is not evaluated there,
+    // and that stop says so; in the lambda it is true once, for x == 2.
+    expect(stops.map(stop => stop.name)).toEqual(['Lambdas.viaInstance', expect.stringMatching(/^Lambdas\.lambda\$viaInstance\$\d+$/)]);
+    expect(stops[0].description ?? '').toMatch(/^Condition x == 2 && bump == 5 && base == 10 was not evaluated: evaluating it in this frame failed \(.*x.*\)\. Stopped here instead of passing the breakpoint\.$/);
+    expect(stops[1].description).toBeUndefined();
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: what a lambda frame holds: the parameter, the captured local, and this (the enclosing instance)', async () => {
+    const line = lineOf('Lambdas', 'INSTANCE');
+    await setBreakpointsBeforeRun('Lambdas', [{ line, condition: 'x == 3', suspendPolicy: 'all' }]);
+    // The enclosing stop (condition not evaluated there), then the lambda at x == 3: read it before continuing.
+    await expect.poll(() => eventsSince(client, 0, 'stopped').length, { timeout: FINISH_MS }).toBeGreaterThan(0);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await expect.poll(() => eventsSince(client, 0, 'stopped').length, { timeout: FINISH_MS }).toBeGreaterThan(1);
+    const stop = eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped')[1];
+    const top = await topFrame(stop.body.threadId!);
+    expect(top.name).toMatch(/^Lambdas\.lambda\$viaInstance\$\d+$/);
+    const names = await localNames(top.id);
+    console.log(`[method-calls] #1563 lambda frame locals: ${JSON.stringify(names)}`);
+    expect(names).toEqual(expect.arrayContaining(['x', 'bump']));
+    expect(await evaluate('x + bump', top.id)).toMatchObject({ success: true, body: { result: '8' } });
+    expect(await evaluate('this.base', top.id)).toMatchObject({ success: true, body: { result: '10' } });
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: while a thread-policy stop is held at a line\'s enclosing location, another thread at its lambda location is an arrival, not another breakpoint', async () => {
+    const goFile = path.join(work, `relay-go-${Date.now()}`);
+    await run('attach', 'Relay', [lineOf('Relay', 'JOB')], [goFile]);
+    const [held] = await stopsAfter(0);
+    const a = await threadNamed('A');
+    expect(held.body.threadId).toBe(a);
+    expect((await topFrame(a)).name).toBe('Relay.work');
+    fs.writeFileSync(goFile, '');
+    await waitForOut(/^B passed$/m);
+    // B reached the line at both locations, the enclosing one and the lambda's: both counted, none kept.
+    const state = await suspensionState();
+    expect(state.kept).toBe(0);
+    expect(eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped').filter(stop => stop.body.threadId !== a)).toEqual([]);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await expectSaid(beforeContinue, /2 other arrivals at it were observed and let run/);
+    // A goes on into its own lambda: a stop of its own, on the same breakpoint.
+    const [inLambda] = await stopsAfter(beforeContinue);
+    expect(inLambda.body.threadId).toBe(a);
+    expect((await topFrame(a)).name).toMatch(/^Relay\.lambda\$work\$\d+$/);
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
     await waitForOut(/^A passed$/m);
     await expectNoUnreportedSuspension();
   }, TEST_TIMEOUT_MS);

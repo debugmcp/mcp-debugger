@@ -805,9 +805,12 @@ public class JdiDapServer {
         final int line;
         final String condition;
         final String suspendPolicy;
-        // The requests it holds: one per class of its file with code at its
-        // line. Two spellings of one file share a request (see plant).
-        final Map<ReferenceType, BreakpointRequest> planted = new LinkedHashMap<>();
+        // The requests it holds, per class of its file with code at its line:
+        // one per method of the class with code on the line, at the first
+        // location of the line in that method (#1563: a one-line lambda's
+        // body is a method of its own). Two spellings of one file share the
+        // requests (see plant).
+        final Map<ReferenceType, List<BreakpointRequest>> planted = new LinkedHashMap<>();
         // What the client was last told (verified, line, message), so a
         // change is reported once and an unchanged state not at all.
         String reported;
@@ -1143,12 +1146,12 @@ public class JdiDapServer {
                 consider(src, rt, keys.get(rt), false, before);
             }
             for (LineBp bp : src.bps) {
-                Iterator<Map.Entry<ReferenceType, BreakpointRequest>> it = bp.planted.entrySet().iterator();
+                Iterator<Map.Entry<ReferenceType, List<BreakpointRequest>>> it = bp.planted.entrySet().iterator();
                 while (it.hasNext()) {
-                    Map.Entry<ReferenceType, BreakpointRequest> e = it.next();
+                    Map.Entry<ReferenceType, List<BreakpointRequest>> e = it.next();
                     if (!src.types.contains(e.getKey())) {
                         it.remove();
-                        releaseIfUnheld(e.getValue());
+                        for (BreakpointRequest request : e.getValue()) releaseIfUnheld(request);
                     }
                 }
             }
@@ -1193,7 +1196,8 @@ public class JdiDapServer {
     /**
      * A class was prepared, or redefined: bind it wherever it belongs.
      * Caller holds lineBpLock.
-     * @return -1 when no source took it (nothing changed); else the requests created on it
+     * @return -1 when no source took it (nothing changed); else the breakpoints
+     *         planted on it (each one request per method with code on its line, #1563)
      */
     private int bindPrepared(ReferenceType rt) {
         String key = sourceKeyOf(rt);
@@ -1224,9 +1228,9 @@ public class JdiDapServer {
         for (LineSource other : lineSources.values()) {
             if (other == src || other.identity == null || !other.identity.equals(src.identity)) continue;
             for (LineBp twin : other.bps) {
-                BreakpointRequest shared = twin.planted.get(rt);
+                List<BreakpointRequest> shared = twin.planted.get(rt);
                 if (shared != null && twin.sameRequestAs(bp)) {
-                    bp.planted.put(rt, shared);
+                    bp.planted.put(rt, new ArrayList<>(shared));
                     return true;
                 }
             }
@@ -1239,30 +1243,76 @@ public class JdiDapServer {
         }
         if (locs.isEmpty()) return false;
         EventRequestManager erm = vm.eventRequestManager();
-        BreakpointRequest bpr = erm.createBreakpointRequest(locs.get(0));
-        if (bp.condition != null && !bp.condition.isEmpty()) {
-            // JDI has no conditional breakpoints: the event loop evaluates it on hit.
-            bpr.putProperty("condition", bp.condition);
+        List<BreakpointRequest> requests = new ArrayList<>();
+        for (Location at : firstLocationPerMethod(locs)) {
+            BreakpointRequest bpr = erm.createBreakpointRequest(at);
+            if (bp.condition != null && !bp.condition.isEmpty()) {
+                // JDI has no conditional breakpoints: the event loop evaluates it on hit.
+                bpr.putProperty("condition", bp.condition);
+            }
+            bpr.putProperty("jdi-bp-source", src.request);
+            bpr.putProperty("jdi-bp-id", bp.id);
+            // "thread" = only suspend the event thread; default = suspend all threads
+            if ("thread".equals(bp.suspendPolicy)) {
+                bpr.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
+            } else {
+                bpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+            }
+            bpr.enable();
+            requests.add(bpr);
         }
-        bpr.putProperty("jdi-bp-source", src.request);
-        bpr.putProperty("jdi-bp-id", bp.id);
-        // "thread" = only suspend the event thread; default = suspend all threads
-        if ("thread".equals(bp.suspendPolicy)) {
-            bpr.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
-        } else {
-            bpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-        }
-        bpr.enable();
-        bp.planted.put(rt, bpr);
-        log("Breakpoint set at " + rt.name() + ":" + bp.line + " for " + src.request);
+        bp.planted.put(rt, requests);
+        log("Breakpoint set at " + rt.name() + ":" + bp.line + " (" + requests.size() + " method"
+            + (requests.size() == 1 ? "" : "s") + ") for " + src.request);
         return true;
+    }
+
+    /**
+     * What a line breakpoint stops at in one class (#1563): the first
+     * location of the line in each method with code on it, so a one-line
+     * lambda (a method of its own) stops in its body as well as in the
+     * enclosing method. Never two locations of one method: a loop header has
+     * one for the condition and one for the update, and both would stop on
+     * every pass (measured).
+     */
+    static List<Location> firstLocationPerMethod(List<Location> locs) {
+        Map<Method, Location> first = new LinkedHashMap<>();
+        for (Location at : locs) {
+            Location seen = first.get(at.method());
+            if (seen == null || at.codeIndex() < seen.codeIndex()) first.put(at.method(), at);
+        }
+        return new ArrayList<>(first.values());
+    }
+
+    /**
+     * Which user breakpoint a location belongs to: its file and line (#1563).
+     * Every request of one breakpoint shares it, whichever class or method
+     * it is in, and it stays across a setBreakpoints that replaces the
+     * requests. A class without a SourceFile is known by its name.
+     */
+    private static String lineKey(Location at) {
+        ReferenceType type = at.declaringType();
+        String key = null;
+        try {
+            key = sourceKeyOf(type);
+        } catch (RuntimeException e) {
+            // Unreadable: the class name stands in.
+        }
+        return (key != null ? key : type.name()) + ":" + at.lineNumber();
+    }
+
+    private static boolean holds(LineBp bp, BreakpointRequest request) {
+        for (List<BreakpointRequest> requests : bp.planted.values()) {
+            if (requests.contains(request)) return true;
+        }
+        return false;
     }
 
     /** A request no breakpoint holds any more is deleted; one another spelling still holds passes to it. */
     private void releaseIfUnheld(BreakpointRequest request) {
         for (LineSource src : lineSources.values()) {
             for (LineBp bp : src.bps) {
-                if (bp.planted.containsValue(request)) {
+                if (holds(bp, request)) {
                     request.putProperty("jdi-bp-source", src.request);
                     request.putProperty("jdi-bp-id", bp.id);
                     return;
@@ -1283,7 +1333,8 @@ public class JdiDapServer {
     /** Caller has taken src out of lineSources. */
     private void unplantAll(LineSource src) {
         for (LineBp bp : src.bps) {
-            List<BreakpointRequest> held = new ArrayList<>(bp.planted.values());
+            List<BreakpointRequest> held = new ArrayList<>();
+            for (List<BreakpointRequest> requests : bp.planted.values()) held.addAll(requests);
             bp.planted.clear();
             for (BreakpointRequest request : held) releaseIfUnheld(request);
         }
@@ -1367,7 +1418,7 @@ public class JdiDapServer {
             out.put("verified", true);
             int line = bp.line;
             try {
-                line = bp.planted.values().iterator().next().location().lineNumber();
+                line = bp.planted.values().iterator().next().get(0).location().lineNumber();
             } catch (RuntimeException e) {
                 // The class went: the requested line stands.
             }
@@ -2314,7 +2365,7 @@ public class JdiDapServer {
                 if (kept.threadId == threadId) {
                     keptLetRun = "the continue named its thread";
                 } else {
-                    Boolean stillSet = breakpointStillSet(kept.location);
+                    Boolean stillSet = breakpointStillSet(kept.lineKey);
                     if (stillSet == null) keptLetRun = "the VM disconnected";
                     else if (!stillSet) keptLetRun = "its breakpoint was removed before it could be reported";
                 }
@@ -2686,11 +2737,16 @@ public class JdiDapServer {
         }
     }
 
-    /** A breakpoint request is still set at the line, whichever request it now is; null when the VM is gone. */
-    private Boolean breakpointStillSet(Location location) {
+    /**
+     * The kept stop's breakpoint is still set: a request of the same line of
+     * the same file, at any of its locations (#1563), whichever request it
+     * now is; null when the VM is gone.
+     */
+    private Boolean breakpointStillSet(String lineKey) {
         try {
             for (BreakpointRequest request : vm.eventRequestManager().breakpointRequests()) {
-                if (request.isEnabled() && request.location().equals(location)) return true;
+                if (request.isEnabled() && request.getProperty("jdi-bp-id") != null
+                        && lineKey(request.location()).equals(lineKey)) return true;
             }
             return false;
         } catch (VMDisconnectedException e) {
@@ -3550,8 +3606,8 @@ public class JdiDapServer {
         synchronized (lineBpLock) {
             for (LineSource src : lineSources.values()) {
                 for (LineBp bp : src.bps) {
-                    BreakpointRequest stale = bp.planted.remove(refType);
-                    if (stale != null) deleteQuietly(stale);
+                    List<BreakpointRequest> stale = bp.planted.remove(refType);
+                    if (stale != null) for (BreakpointRequest request : stale) deleteQuietly(request);
                 }
             }
             planted = bindPrepared(refType);
@@ -3564,9 +3620,11 @@ public class JdiDapServer {
     /** A reported thread-policy breakpoint stop, or the one hit kept to report after it (#1549). */
     private static final class ThreadStop {
         final ThreadReference thread;
-        // The line, not the request: a setBreakpoints for the file replaces
-        // its requests (new objects, new ids) while the breakpoint stays.
-        final Location location;
+        // The breakpoint, not the request or its exact location: a
+        // setBreakpoints for the file replaces its requests (new objects, new
+        // ids) while the breakpoint stays, and one breakpoint has a location
+        // per method on its line (#1563). Its file and line (lineKey).
+        final String lineKey;
         final long threadId; // read once: the texts are said after the VM may be gone
         final String where;
         final boolean conditional;
@@ -3579,7 +3637,7 @@ public class JdiDapServer {
         ThreadStop(BreakpointEvent event, Map<String, Object> body) {
             this.thread = event.thread();
             this.threadId = thread.uniqueID();
-            this.location = event.location();
+            this.lineKey = lineKey(event.location());
             BreakpointRequest request = (BreakpointRequest) event.request();
             Object id = request.getProperty("jdi-bp-id");
             this.where = (id != null ? id + " " : "") + "(" + event.location() + ")";
@@ -3597,7 +3655,7 @@ public class JdiDapServer {
         if (request == null) return false;
         synchronized (holdLock) {
             ThreadStop held = heldStop;
-            if (held == null || held.thread.equals(event.thread()) || !held.location.equals(event.location())) {
+            if (held == null || held.thread.equals(event.thread()) || !held.lineKey.equals(lineKey(event.location()))) {
                 return false;
             }
             if (!alreadyCounted) {
@@ -3630,7 +3688,7 @@ public class JdiDapServer {
         synchronized (holdLock) {
             ThreadStop stop = new ThreadStop(event, body);
             ThreadStop held = heldStop;
-            if (held != null && !held.thread.equals(stop.thread) && held.location.equals(stop.location)) {
+            if (held != null && !held.thread.equals(stop.thread) && held.lineKey.equals(stop.lineKey)) {
                 // Its line became the held one while its condition was being
                 // evaluated (the kept stop was promoted): an arrival, whose
                 // condition was evaluated, not a hit of another breakpoint.
@@ -3801,14 +3859,16 @@ public class JdiDapServer {
                     if (vmDisconnected(cause)) throw new VMDisconnectedException();
                     if (cause instanceof CallRefused) return new ConditionOutcome(true, cause.getMessage(), null);
                     log("Condition evaluation error: " + cause);
-                    return new ConditionOutcome(true, null, null); // default: break on error
+                    // Break on error, and say why (#1563: a line's condition is
+                    // evaluated in each method's frame, where a name it uses may not be).
+                    return new ConditionOutcome(true, conditionFailed(cause), null);
                 }
             }
         } catch (VMDisconnectedException e) {
             throw e;
         } catch (Exception e) {
             log("Condition evaluation error: " + e.getMessage());
-            return new ConditionOutcome(true, null, null); // default: break on error
+            return new ConditionOutcome(true, conditionFailed(e), null); // break on error, and say why
         }
     }
 
@@ -3851,6 +3911,11 @@ public class JdiDapServer {
         for (Long id : held) ids.append(ids.length() == 0 ? "" : ", ").append(id);
         return (held.size() == 1 ? "Thread " + ids + " stays at its stop or pause"
             : "Threads " + ids + " stay at their stops or pauses") + "; the other threads run.";
+    }
+
+    /** Why a condition was not evaluated when evaluating it failed. */
+    private static String conditionFailed(Throwable error) {
+        return "evaluating it in this frame failed (" + error.getMessage() + ")";
     }
 
     private boolean isTruthy(Value val) {
