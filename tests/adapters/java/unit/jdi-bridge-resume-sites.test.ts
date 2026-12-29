@@ -439,18 +439,25 @@ describe('JDI bridge hot reload re-plant (#1562)', () => {
     const replant = body.search(/replantBreakpointsAfterRedefine\s*\(/);
     expect(redefine, 'handleRedefineClasses calls vm.redefineClasses').toBeGreaterThanOrEqual(0);
     expect(replant, 'the re-plant comes after the redefine').toBeGreaterThan(redefine);
-    // The redefine's try has closed before the re-plant: its catch lies between them.
-    expect(body.slice(redefine, replant)).toMatch(/\}\s*catch\s*\(\s*Exception\s+\w+\s*\)/);
+    // A disconnect must escape before the per-copy refusal handler.
+    expect(body.slice(redefine, replant), 'a disconnect during redefine is rethrown').toMatch(
+      /\}\s*catch\s*\(\s*VMDisconnectedException\s+(\w+)\s*\)\s*\{\s*throw\s+\1\s*;\s*\}\s*catch\s*\(\s*Exception\s+\w+\s*\)/
+    );
     // The re-plant's own try: the next catches are a rethrown disconnect, then the copy's error.
     const after = body.slice(replant);
     const disconnect = /\}\s*catch\s*\(\s*VMDisconnectedException\s+(\w+)\s*\)\s*\{\s*throw\s+\1\s*;/.exec(after);
     expect(disconnect, 'a disconnect during the re-plant is rethrown').not.toBeNull();
-    const other = /\}\s*catch\s*\(\s*RuntimeException\s+\w+\s*\)\s*\{\s*copy\.put\s*\(/.exec(after);
+    const other = /\}\s*catch\s*\(\s*RuntimeException\s+(\w+)\s*\)\s*\{\s*copy\.put\s*\(/.exec(after);
     expect(other, 'any other re-plant failure is put on the copy').not.toBeNull();
     expect(other!.index).toBeGreaterThan(disconnect!.index);
     // Before the next copy starts: the catch belongs to this re-plant.
     expect(other!.index).toBeLessThan(after.search(/copies\.add\s*\(/));
-    const key = source.slice(start + replant + other!.index, start + replant + other!.index + other![0].length + 20);
-    expect(key).toContain('"replantError"');
+    const argsStart = other!.index + other![0].length;
+    const argsEnd = after.indexOf(';', argsStart);
+    const args = source.slice(start + replant + argsStart, start + replant + argsEnd);
+    expect(args).toMatch(/^\s*"replantError"\s*,/);
+    // Check the masked expression so a string or comment cannot stand in for the exception.
+    expect(after.slice(argsStart, argsEnd), 'replantError includes the caught exception')
+      .toMatch(new RegExp('\\b' + other![1] + '\\b'));
   });
 });

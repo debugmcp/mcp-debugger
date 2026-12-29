@@ -327,7 +327,7 @@ The `hot_reload` MCP tool (`redefine_classes` until #876; the old name is a depr
 
 ### Limitations
 
-- **No schema changes**: Adding or removing methods, fields, or interfaces will fail for the affected class (reported in the `failed` array). Other classes in the same call are still redefined successfully.
+- **No schema changes**: Adding or removing methods, fields, or interfaces will fail for that copy of the class (reported in the `failed` array). Other copies can still be redefined.
 - **Class must be loaded**: Only classes already loaded by the JVM can be redefined. Unloaded classes are silently skipped (reported in `skippedNotLoaded`).
 - **Every loaded copy**: A class loaded by more than one class loader (an application server's modules, a test runner's per-test loader) is redefined in each loader's copy, each on its own (issue #1562). `copies` lists every copy with its loader, whether it was redefined, and `replantError` when its breakpoints could not be planted again, and `copiesRedefined` counts the copies redefined. A copy the JVM refuses (it was loaded from another version of the class, with another schema) is named in `failed` with its loader, and the class is listed in `partiallyRedefined` with how many of its copies run the new code; it is in `redefined` only when every copy was. JDI cannot tell which class file a copy was loaded from, so every copy the new file can replace is redefined.
 - **JVM support**: Requires a JVM that supports class redefinition (HotSpot does; some minimal JVMs may not).

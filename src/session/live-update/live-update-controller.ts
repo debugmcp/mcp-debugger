@@ -174,10 +174,7 @@ export class LiveUpdateController {
     live: LiveUpdatePolicy,
     response: DebugProtocol.Response | undefined
   ): Promise<Pick<HotReloadResult, 'anchorResolution' | 'warning'>> {
-    if (!live.changed(response)) {
-      return {};
-    }
-    const anchorResolution = await reresolveAnchors(session, this.ctx);
+    const anchorResolution = live.changed(response) ? await reresolveAnchors(session, this.ctx) : undefined;
     const warnings: string[] = [];
     if (anchorResolution && anchorResolution.moved.length > 0) {
       const movedFiles = [...new Set(anchorResolution.moved.map((m) => m.file))];
@@ -193,6 +190,11 @@ export class LiveUpdateController {
         `${anchorResolution.stale.length} statement-anchored breakpoint(s) could not be re-resolved ` +
         'against the new source and keep their previous line — see anchorResolution.stale'
       );
+    }
+    const copies = response?.body?.copies as { fqcn: string; replantError?: string }[] | undefined;
+    const affected = new Set(copies?.filter(copy => copy.replantError !== undefined).map(copy => copy.fqcn));
+    if (affected.size > 0) {
+      warnings.push(`Breakpoints in ${[...affected].join(', ')} may no longer be set. Set them again.`);
     }
     return {
       ...(anchorResolution ? { anchorResolution } : {}),
