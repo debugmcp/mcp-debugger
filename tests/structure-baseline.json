@@ -180,7 +180,7 @@
     ]
   },
   "oneAdapterMembers": {
-    "count": 53,
+    "count": 52,
     "items": [
       "annotateOutputEvent [rust]",
       "childAdoption.attachLeavesTargetChanged [js-debug]",
@@ -219,7 +219,6 @@
       "liveUpdate.mayStopDuringUpdate [dart]",
       "liveUpdate.onEvent [dart]",
       "liveUpdate.resumeCommands [dart]",
-      "logpoints.toWire [js-debug]",
       "normalizeExceptionTypeName [python]",
       "normalizeFunctionBreakpointName [go]",
       "normalizeStackFrames [python]",
@@ -255,10 +254,6 @@
       },
       {
         "item": "liveUpdate.resumeCommands [dart]",
-        "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
-      },
-      {
-        "item": "logpoints.toWire [js-debug]",
         "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
       },
       {

@@ -459,6 +459,8 @@ export type ExceptionBreakMode = 'uncaught' | 'all' | 'none';
  * debug://sessions/{id}/output resource.
  */
 export interface SessionOutputEntry {
+  /** Public id of the logpoint when the producer can be identified. */
+  breakpointId?: string;
   /** Monotonic per-launch sequence number, starting at 1 */
   seq: number;
   /** DAP output category: 'stdout', 'stderr', 'console', 'important', ... ('console' when the adapter omits it) */

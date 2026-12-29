@@ -74,9 +74,11 @@ export interface FunctionBreakpointRecord {
   internal?: boolean;
 }
 
+interface LogMessage { text: string; mcpBreakpointId?: string }
+
 interface BreakpointTarget {
   fnId?: number;
-  logMessage?: string;
+  logMessage?: LogMessage;
   groups?: CobolComparison[][];
   native?: string;
 }
@@ -100,7 +102,7 @@ export interface SentEntry {
   /** The client's entries on this line are all logpoints: a hit logs and resumes instead of pausing. */
   logpoint: boolean;
   /** The `logMessage`s of the client's entries on this line, in order. */
-  logMessages: string[];
+  logMessages: LogMessage[];
   fnIds: number[];
   /** The condition sent for the line, when every breakpoint on it agrees on one. */
   condition?: string;
@@ -115,7 +117,7 @@ export interface SentEntry {
 interface FileState {
   key: string;
   source: DebugProtocol.Source;
-  user: DebugProtocol.SourceBreakpoint[];
+  user: (DebugProtocol.SourceBreakpoint & { mcpBreakpointId?: string })[];
   sent: SentEntry[];
   engineIdByLine: Map<number, number>;
 }
@@ -181,7 +183,7 @@ export class BreakpointTable {
       }
       entry.userIndices.push(i);
       if (typeof bp.logMessage === 'string' && bp.logMessage.length > 0) {
-        entry.logMessages.push(bp.logMessage);
+        entry.logMessages.push({ text: bp.logMessage, mcpBreakpointId: bp.mcpBreakpointId });
       } else {
         entry.logpoint = false;
       }
@@ -201,7 +203,10 @@ export class BreakpointTable {
     // Only a native condition common to every target can go to the engine.
     for (const entry of sent) {
       const targets = [
-        ...entry.userIndices.map(i => targetFor(file.user[i].condition, { logMessage: file.user[i].logMessage }, this.nativeExpressions)),
+        ...entry.userIndices.map(i => {
+          const { condition, logMessage, mcpBreakpointId } = file.user[i];
+          return targetFor(condition, logMessage ? { logMessage: { text: logMessage, mcpBreakpointId } } : {}, this.nativeExpressions);
+        }),
         ...entry.fnIds.map(fnId => targetFor(this.functions.get(fnId)?.condition, { fnId }, this.nativeExpressions))
       ];
       if (targets.some(t => t.groups)) entry.targets = targets;
@@ -366,8 +371,8 @@ export class BreakpointTable {
   }
 
   /** Every logpoint message on the lines these engine ids name — a line that also pauses included. */
-  logMessagesOf(ids: readonly number[], active?: ReadonlyMap<number, SentEntry>): string[] {
-    const out: string[] = [];
+  logMessagesOf(ids: readonly number[], active?: ReadonlyMap<number, SentEntry>): LogMessage[] {
+    const out: LogMessage[] = [];
     for (const id of ids) {
       out.push(...((active?.get(id) ?? this.rolesOf(id))?.logMessages ?? []));
     }
