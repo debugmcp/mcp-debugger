@@ -1165,7 +1165,8 @@ public class JdiDapServer {
      * Take `rt` into `src` when it is a class of its file, and (when `plant`)
      * set src's breakpoints on it. `before`: the classes src held before a
      * rebind, which have taught their source root already. Caller holds lineBpLock.
-     * @return -1 when src does not take rt; else the requests created on rt
+     * @return -1 when src does not take rt; else the breakpoints planted on
+     *         rt (each one request per method with code on its line, #1563)
      *         (0 for a class taken or contested without a request)
      */
     private int consider(LineSource src, ReferenceType rt, String key, boolean plant, Set<ReferenceType> before) {
@@ -1218,10 +1219,11 @@ public class JdiDapServer {
     }
 
     /**
-     * Set `bp` on `rt` when `rt` has code at its line and holds no request
-     * for it yet: the same class found twice (two watches in one event set,
-     * a scan and an event, a re-send) gets one request. Another spelling of
-     * the same file with the same breakpoint shares its request.
+     * Set `bp` on `rt` when `rt` has code at its line and holds no requests
+     * for it yet: one request per method with code there (#1563), and the
+     * same class found twice (two watches in one event set, a scan and an
+     * event, a re-send) gets them once. Another spelling of the same file
+     * with the same breakpoint shares its requests.
      */
     private boolean plant(LineSource src, LineBp bp, ReferenceType rt) {
         if (bp.planted.containsKey(rt)) return false;
@@ -1244,8 +1246,26 @@ public class JdiDapServer {
         if (locs.isEmpty()) return false;
         EventRequestManager erm = vm.eventRequestManager();
         List<BreakpointRequest> requests = new ArrayList<>();
-        for (Location at : firstLocationPerMethod(locs)) {
+        try {
+            plantEach(src, bp, erm, firstLocationPerMethod(locs), requests);
+        } catch (RuntimeException e) {
+            // One breakpoint is all its requests or none: a later method that
+            // fails takes back the ones made before it (#1563 round 2).
+            for (BreakpointRequest made : requests) deleteQuietly(made);
+            throw e;
+        }
+        bp.planted.put(rt, requests);
+        log("Breakpoint set at " + rt.name() + ":" + bp.line + " (" + requests.size() + " method"
+            + (requests.size() == 1 ? "" : "s") + ") for " + src.request);
+        return true;
+    }
+
+    /** One request per location of `bp`, each added to `requests` as it is made. */
+    private static void plantEach(LineSource src, LineBp bp, EventRequestManager erm, List<Location> locations,
+                                  List<BreakpointRequest> requests) {
+        for (Location at : locations) {
             BreakpointRequest bpr = erm.createBreakpointRequest(at);
+            requests.add(bpr);
             if (bp.condition != null && !bp.condition.isEmpty()) {
                 // JDI has no conditional breakpoints: the event loop evaluates it on hit.
                 bpr.putProperty("condition", bp.condition);
@@ -1259,12 +1279,7 @@ public class JdiDapServer {
                 bpr.setSuspendPolicy(EventRequest.SUSPEND_ALL);
             }
             bpr.enable();
-            requests.add(bpr);
         }
-        bp.planted.put(rt, requests);
-        log("Breakpoint set at " + rt.name() + ":" + bp.line + " (" + requests.size() + " method"
-            + (requests.size() == 1 ? "" : "s") + ") for " + src.request);
-        return true;
     }
 
     /**
@@ -1273,11 +1288,25 @@ public class JdiDapServer {
      * lambda (a method of its own) stops in its body as well as in the
      * enclosing method. Never two locations of one method: a loop header has
      * one for the condition and one for the update, and both would stop on
-     * every pass (measured).
+     * every pass (measured). Bridge methods are left out (below).
      */
     static List<Location> firstLocationPerMethod(List<Location> locs) {
+        // A bridge method (the erased twin javac adds for a generic override)
+        // carries the line of the method it calls or of the class
+        // declaration: skipped when the line has code in another method of
+        // the class, so a call stops once, in the method that was written,
+        // with its parameters (round 2 of #1563). A line whose only code is
+        // bridges keeps them, so the breakpoint binds rather than not.
+        boolean onlyBridges = true;
+        for (Location at : locs) {
+            if (!at.method().isBridge()) {
+                onlyBridges = false;
+                break;
+            }
+        }
         Map<Method, Location> first = new LinkedHashMap<>();
         for (Location at : locs) {
+            if (!onlyBridges && at.method().isBridge()) continue;
             Location seen = first.get(at.method());
             if (seen == null || at.codeIndex() < seen.codeIndex()) first.put(at.method(), at);
         }
@@ -1683,6 +1712,12 @@ public class JdiDapServer {
             body.put("callStop", callStop != null ? callStop.threadId : 0);
             body.put("callBoundPassed", outstanding != null && outstanding.boundPassed);
             body.put("allStopThreads", new ArrayList<>(allStopThreads));
+            // The step requests the VM holds, by thread (#1563 round 2).
+            List<Long> steps = new ArrayList<>();
+            if (vm != null) {
+                for (StepRequest step : vm.eventRequestManager().stepRequests()) steps.add(step.thread().uniqueID());
+            }
+            body.put("stepRequests", steps);
         }
         body.put("threads", threads);
         sendResponse(reqSeq, "jdiSuspensionState", true, body);
@@ -2388,7 +2423,7 @@ public class JdiDapServer {
                 // The kept hit becomes the held stop, reported after the
                 // continue's response so the client does not take it as resumed.
                 heldStop = promoted;
-                sendEvent("stopped", promoted.body);
+                reportStop(promoted.body);
             }
         }
     }
@@ -2549,7 +2584,7 @@ public class JdiDapServer {
                 body.put("description", "Back at its stop: the method call made for " + call.what + " returned after "
                     + call.elapsedMs() + " ms. The other threads were continued while it ran. Read the stack again:"
                     + " ids from before that continue are refused.");
-                sendEvent("stopped", body);
+                reportStop(body);
             } else if (call.reportedMidCall) {
                 Map<String, Object> body = new HashMap<>();
                 body.put("reason", call.reason);
@@ -2557,7 +2592,7 @@ public class JdiDapServer {
                 body.put("allThreadsStopped", call.owner == OWNER_ALL && owedAll > 0);
                 body.put("description", "Back at its stop: the method call made for " + call.what + " returned after "
                     + call.elapsedMs() + " ms; the stack can be read now.");
-                sendEvent("stopped", body);
+                reportStop(body);
             } else if (call.boundPassed) {
                 sendOutputEvent("console", "The method call made for " + call.what + " on thread " + call.threadId
                     + " returned after " + call.elapsedMs() + " ms; its result was discarded, and the thread is at its stop.\n");
@@ -2745,8 +2780,14 @@ public class JdiDapServer {
     private Boolean breakpointStillSet(String lineKey) {
         try {
             for (BreakpointRequest request : vm.eventRequestManager().breakpointRequests()) {
-                if (request.isEnabled() && request.getProperty("jdi-bp-id") != null
-                        && lineKey(request.location()).equals(lineKey)) return true;
+                try {
+                    if (request.isEnabled() && request.getProperty("jdi-bp-id") != null
+                            && lineKey(request.location()).equals(lineKey)) return true;
+                } catch (VMDisconnectedException e) {
+                    throw e;
+                } catch (RuntimeException e) {
+                    // A request whose location cannot be read is not this one.
+                }
             }
             return false;
         } catch (VMDisconnectedException e) {
@@ -3528,7 +3569,7 @@ public class JdiDapServer {
                                 stoppedBody.put("allThreadsStopped", allStopped);
                                 stoppedBody.put("description", recordTimedOutCondition(conditionCall,
                                     conditionAt.location(), conditionText, stoppedBody, allStopped));
-                                sendEvent("stopped", stoppedBody);
+                                reportStop(stoppedBody);
                                 recordedInCall = true;
                             }
                         }
@@ -3554,7 +3595,7 @@ public class JdiDapServer {
                                 // Rule B: the reported thread is at its own event.
                                 allStopThreads.add(((Number) stoppedBody.get("threadId")).longValue());
                             }
-                            sendEvent("stopped", stoppedBody);
+                            reportStop(stoppedBody);
                         }
                     }
                     if (resume) {
@@ -3598,7 +3639,8 @@ public class JdiDapServer {
      * After a redefinition of `refType` (issue #370): its requests are gone,
      * so forget them and set them again through the same rule as a class
      * load, on the same type.
-     * @return the number of line-breakpoint requests created on the type
+     * @return the number of line breakpoints planted again on the type (each
+     *         one request per method with code on its line, #1563)
      */
     private int replantLineBreakpoints(ReferenceType refType) {
         List<Map<String, Object>> events = new ArrayList<>();
@@ -3701,7 +3743,7 @@ public class JdiDapServer {
                 // method call of an evaluation reached a breakpoint): reported.
                 if (held != null) sayHoldEnded(held);
                 heldStop = stop;
-                sendEvent("stopped", body);
+                reportStop(body);
                 return true;
             }
             // Another stop is current: a held one, or a stop of every thread.
@@ -3913,9 +3955,10 @@ public class JdiDapServer {
             : "Threads " + ids + " stay at their stops or pauses") + "; the other threads run.";
     }
 
-    /** Why a condition was not evaluated when evaluating it failed. */
-    private static String conditionFailed(Throwable error) {
-        return "evaluating it in this frame failed (" + error.getMessage() + ")";
+    /** Why a condition was not evaluated when evaluating it failed (package-private: a test reads it). */
+    static String conditionFailed(Throwable error) {
+        String message = error.getMessage();
+        return "evaluating it in this frame failed (" + (message != null ? message : error.getClass().getSimpleName()) + ")";
     }
 
     private boolean isTruthy(Value val) {
@@ -4407,6 +4450,38 @@ public class JdiDapServer {
         sendDapMessage(evt);
     }
 
+    /**
+     * Every stop the client is told about goes out here (#1563 round 2). A
+     * reported stop answers the request that let the program run, a step
+     * included, whatever thread it is on (the server settles a step on the
+     * stop that follows it), so it ends every step request still pending
+     * first: a step left armed refuses the next step on its thread ("Only
+     * one step request allowed per thread") and ends a later continue in a
+     * step stop nobody asked for. A hit passed without a stop (a condition
+     * false, an arrival at a held line, a hit kept or let run) is not a
+     * reported stop and leaves the step armed.
+     */
+    private void reportStop(Map<String, Object> body) {
+        endPendingSteps();
+        sendEvent("stopped", body);
+    }
+
+    /** Delete every step request the VM holds. */
+    private void endPendingSteps() {
+        VirtualMachine machine = vm;
+        if (machine == null) return;
+        try {
+            EventRequestManager erm = machine.eventRequestManager();
+            List<StepRequest> steps = new ArrayList<>(erm.stepRequests());
+            if (!steps.isEmpty()) {
+                erm.deleteEventRequests(steps);
+                log("Ended " + steps.size() + " pending step request(s): a stop was reported");
+            }
+        } catch (VMDisconnectedException e) {
+            // The VM is gone: no step can fire, and the session ends on its own path.
+        }
+    }
+
     private void sendStoppedEvent(String reason, long threadId) {
         sendStoppedEvent(reason, threadId, true);
     }
@@ -4416,7 +4491,7 @@ public class JdiDapServer {
         body.put("reason", reason);
         body.put("threadId", threadId);
         body.put("allThreadsStopped", allThreadsStopped);
-        sendEvent("stopped", body);
+        reportStop(body);
     }
 
     private void sendThreadEvent(String reason, long threadId) {
