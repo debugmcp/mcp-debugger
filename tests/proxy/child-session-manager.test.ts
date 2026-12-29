@@ -1954,6 +1954,8 @@ describe('ChildSessionManager', () => {
 
     it.each(['exited', 'terminated', 'transportLost', 'close'])('discards private target events at %s', async end => {
       const { mgr, child, forwarded } = await steppingTarget();
+      const lost = vi.fn();
+      mgr.on('targetLost', lost);
       await mgr.stepRequest('next', STEP);
       const resume = dapEvent('continued', { threadId: 1 });
       const stop = dapEvent('stopped', { reason: 'breakpoint', threadId: 1 });
@@ -1964,6 +1966,7 @@ describe('ChildSessionManager', () => {
       else child.emit(end);
       await mgr.flushEvents();
       expect(forwarded).toEqual(terminal ? [dapEvent(end, {})] : []);
+      expect(lost.mock.calls).toEqual(terminal ? [] : [[child]]);
       expect(mgr.stepRequest('next', STEP)).toBeNull();
     });
 
