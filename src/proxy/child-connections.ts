@@ -21,7 +21,7 @@ import { ConnectionEnd, disconnectResult, type ChildCloseResult } from './connec
 import type { DisconnectAct } from '../dap-core/types.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
-import { breakpointFileKey, dapSourcePath } from '../utils/dap-source.js';
+import { dapSourcePath } from '../utils/dap-source.js';
 import { ErrorMessages } from '../utils/error-messages.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { partitionUniqueLineBatch, resolveExceptionFilters } from '@debugmcp/shared';
@@ -1084,21 +1084,22 @@ export class ChildConnections extends EventEmitter {
     sessionId: string,
     breakpoints: NonNullable<ChildAdoptArgs['breakpoints']>
   ): Promise<void> {
-    const grouped = new Map<string, { file: string; entries: NonNullable<ChildAdoptArgs['breakpoints']> }>();
+    const grouped = new Map<string, NonNullable<ChildAdoptArgs['breakpoints']>>();
     for (const breakpoint of breakpoints) {
-      // Group by uniform file identity while keeping the first spelling's
-      // wire path (`dapSourcePath`) for the adapter (issues #1147, #1593).
+      // adoptReportedChild hands each file's entries under the session's one
+      // wire spelling (issues #1147, #1593), so grouping by dapSourcePath
+      // agrees with the controller by construction.
       const file = dapSourcePath(breakpoint.file);
-      const key = breakpointFileKey(breakpoint.file);
-      let group = grouped.get(key);
-      if (!group) {
-        group = { file, entries: [] };
-        grouped.set(key, group);
+      if (!grouped.has(file)) {
+        grouped.set(file, []);
       }
-      group.entries.push(breakpoint);
+      grouped.get(file)!.push(breakpoint);
     }
     const syncResults: BreakpointSyncResult[] = [];
-    for (const { file, entries: group } of grouped.values()) {
+    for (const [file, group] of grouped) {
+      // No child-adopting adapter declares `oneSourceBreakpointPerLine` today
+      // (only Python and JavaScript adopt children); kept here for defensive
+      // consistency with the controller and launch worker (issue #1593).
       const { toSend, heldBack } = partitionUniqueLineBatch(group, deps.policy);
       const response = await deps.connectionManager.setBreakpoints(client, file, toSend, deps.policy);
       const answered = response.body?.breakpoints ?? [];

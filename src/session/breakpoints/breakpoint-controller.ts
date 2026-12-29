@@ -16,7 +16,7 @@
  * (issues #793, #806).
  */
 import { DuplicateBreakpointOnLineError, getErrorMessage } from '../../errors/debug-errors.js';
-import { breakpointFileKey, toDapSource } from '../../utils/dap-source.js';
+import { sessionDapSource } from '../../utils/dap-source.js';
 import { v4 as uuidv4 } from 'uuid';
 import {
   askedLineOf,
@@ -184,14 +184,20 @@ export class BreakpointController {
       [...sameFile, candidate],
       policy
     );
-    if (heldBack.length > 0 && heldBack[0].existing.id !== undefined) {
-      const existingId = heldBack[0].existing.id;
+    const conflict = heldBack.find((c) => c.entry === candidate);
+    if (conflict !== undefined && conflict.existing.id !== undefined) {
+      const existingId = conflict.existing.id;
       throw new DuplicateBreakpointOnLineError(
         session.id,
         existingId,
         candidate.file,
         candidate.sourceLine,
-        ErrorMessages.duplicateBreakpointOnLine(candidate.file, candidate.sourceLine, existingId)
+        ErrorMessages.duplicateBreakpointOnLine(
+          candidate.file,
+          candidate.sourceLine,
+          existingId,
+          conflict.existing.line
+        )
       );
     }
   }
@@ -314,12 +320,15 @@ export class BreakpointController {
     if (!this.queued(session.id)) {
       return this.sendOrHoldFile(session, file, options);
     }
+    // Resolve to the session's single wire spelling (issue #1593) so held
+    // entries and flushed answers match across alternate path spellings.
+    const wireFile = sessionDapSource(session, file).path;
     return this.inTurn(session.id, async () => {
       const flushed = await this.flushHeld(session.id);
       // What the flush sent is this file's current set, this request's
       // change included: its answer is this request's answer, whatever was
       // armed since, and a second send would tell the adapter nothing new.
-      return flushed.files.get(file) ?? this.sendOrHoldFile(session, file, options);
+      return flushed.files.get(wireFile) ?? this.sendOrHoldFile(session, wireFile, options);
     });
   }
 
@@ -336,10 +345,11 @@ export class BreakpointController {
     if (!this.live(session)) {
       return Promise.resolve({ synced: false });
     }
+    const wireFile = sessionDapSource(session, file).path;
     if (this.pauseArmed(session)) {
-      return Promise.resolve(this.hold(session, { file }));
+      return Promise.resolve(this.hold(session, { file: wireFile }));
     }
-    return this.sendFile(session, file, options);
+    return this.sendFile(session, wireFile, options);
   }
 
   /** Send one file's set now. The caller has read the armed pause in this same stack. */
@@ -354,10 +364,10 @@ export class BreakpointController {
     }
 
     // Collect ALL breakpoints for this source file (DAP setBreakpoints is
-    // replace-all) using the uniform file identity (issues #1147, #1593): a
-    // file named under two spellings is one set to the adapter, and a request
-    // per spelling would wipe the other's breakpoints there.
-    const source = toDapSource(file);
+    // replace-all) using the uniform file identity, and address the adapter
+    // under the session's one remembered wire spelling for that file
+    // (issues #1147, #1593).
+    const source = sessionDapSource(session, file);
     const allBpsForFile = Array.from(session.breakpoints.values())
       .filter(bp => samePath(bp.file, file));
     // For child-mirroring adapters (js-debug), setBreakpoints responses
@@ -915,14 +925,11 @@ export class BreakpointController {
     const unansweredFiles: string[] = [];
     let held = false;
     if (session.breakpoints.size > 0) {
-      const filesByKey = new Map<string, string>();
+      const wireFiles = new Set<string>();
       for (const bp of session.breakpoints.values()) {
-        const fileKey = breakpointFileKey(bp.file);
-        if (!filesByKey.has(fileKey)) {
-          filesByKey.set(fileKey, bp.file);
-        }
+        wireFiles.add(sessionDapSource(session, bp.file).path);
       }
-      for (const file of filesByKey.values()) {
+      for (const file of wireFiles) {
         const outcome = await this.syncBreakpointsForFile(session, file, options);
         held ||= outcome.held === true;
         if (outcome.unanswered) {
@@ -1230,8 +1237,15 @@ export class BreakpointController {
   ): Promise<{ removed: Breakpoint[]; warning?: string }> {
     const session = this.ctx.getSession(sessionId);
 
-    const removed = Array.from(session.breakpoints.values())
-      .filter(bp => samePath(bp.file, file) && (bp.line === line || askedLineOf(bp) === line));
+    // Match breakpoints currently listed at `line` first; only if none are
+    // listed there, fall back to breakpoints originally asked for at `line`
+    // (issue #1593). Never removes two records under mixed notions in one call.
+    const sameFileBps = Array.from(session.breakpoints.values())
+      .filter(bp => samePath(bp.file, file));
+    const byListedLine = sameFileBps.filter(bp => bp.line === line);
+    const removed = byListedLine.length > 0
+      ? byListedLine
+      : sameFileBps.filter(bp => askedLineOf(bp) === line);
     if (removed.length === 0) {
       return { removed: [] };
     }
@@ -1268,11 +1282,12 @@ export class BreakpointController {
     const toClear = Array.from(session.breakpoints.values())
       .filter(bp => file === undefined || samePath(bp.file, file));
     const files = [...new Set(toClear.map(bp => bp.file))];
-    const syncFilesByKey = new Map<string, string>();
-    for (const bp of toClear) {
-      const fileKey = breakpointFileKey(bp.file);
-      if (!syncFilesByKey.has(fileKey)) {
-        syncFilesByKey.set(fileKey, bp.file);
+    // Only record/resolve wire spellings when a live send will actually happen;
+    // pre-launch clears must not lock in a wire spelling before anything is sent.
+    const syncFiles = new Set<string>();
+    if (this.live(session)) {
+      for (const bp of toClear) {
+        syncFiles.add(sessionDapSource(session, bp.file).path);
       }
     }
 
@@ -1301,7 +1316,7 @@ export class BreakpointController {
     }
 
     const warnings: string[] = [];
-    for (const clearedFile of syncFilesByKey.values()) {
+    for (const clearedFile of syncFiles) {
       const { warning } = await this.syncBreakpointsForFile(session, clearedFile);
       if (warning) warnings.push(warning);
     }

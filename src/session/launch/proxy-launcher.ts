@@ -41,6 +41,7 @@ import { DebugSessionCreationError, PythonNotFoundError } from '../../errors/deb
 import { ProxyConfig, launchConfigIsAttach } from '../../proxy/proxy-config.js';
 import { sessionRunDirectoryFor } from '../../proxy/session-log-layout.js';
 import { didYouMean } from '../../utils/did-you-mean.js';
+import { sessionDapSource } from '../../utils/dap-source.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import type { CustomLaunchRequestArguments } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from '../session-store.js';
@@ -255,7 +256,9 @@ export class ProxyLauncher {
       // await in between: each logpoint goes as this run's check left it
       // (issue #1334). Breakpoints set meanwhile are in it too.
       const policy = this.ctx.selectPolicy(session.language);
-      plan.proxyConfig.initialBreakpoints = Array.from(session.breakpoints.values()).map((bp) => toInitialBreakpoint(bp, policy));
+      plan.proxyConfig.initialBreakpoints = Array.from(session.breakpoints.values()).map((bp) =>
+        toInitialBreakpoint({ ...bp, file: sessionDapSource(session, bp.file).path }, policy)
+      );
       plan.proxyConfig.initialFunctionBreakpoints = Array.from(session.functionBreakpoints?.values() ?? []).map((bp) => ({
         name: bp.functionName,
         condition: bp.condition
@@ -353,7 +356,12 @@ export class ProxyLauncher {
     // set again after its logpoint check (`start`, issue #1334); this one is
     // the dry run's.
     const policy = this.ctx.selectPolicy(session.language);
-    const initialBreakpoints = Array.from(session.breakpoints.values()).map((bp) => toInitialBreakpoint(bp, policy));
+    // Dry runs must leave the session untouched (#812), so preview spellings on a
+    // shallow copy of `session.wireFileSpellings` (real `start()` records them).
+    const previewSpellings = { wireFileSpellings: new Map(session.wireFileSpellings) };
+    const initialBreakpoints = Array.from(session.breakpoints.values()).map((bp) =>
+      toInitialBreakpoint({ ...bp, file: sessionDapSource(previewSpellings, bp.file).path }, policy)
+    );
 
     const initialFunctionBreakpoints = Array.from(session.functionBreakpoints?.values() ?? []).map((bp) => ({
       name: bp.functionName,

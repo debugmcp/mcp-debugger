@@ -1049,14 +1049,24 @@ export const ErrorMessages = {
    * Refusal of a second source breakpoint on a file and line the session
    * already holds one on, for an engine that keeps one source breakpoint per
    * file and line (issue #1593). Refused before the store changes and before
-   * anything is sent, pre-launch and live alike.
+   * anything is sent, pre-launch and live alike. When the existing breakpoint
+   * bound to a different line than it was asked for, names the bound line too
+   * so `line`-mode callers can match it to `list_breakpoints`.
    * Used in: src/session/breakpoints/breakpoint-controller.ts
    * @param file - The source file path
    * @param line - The 1-based asked-for line number
    * @param existingBreakpointId - The id of the breakpoint already on that line
+   * @param boundLine - Optional 1-based bound line currently held by the existing breakpoint
    */
-  duplicateBreakpointOnLine: (file: string, line: number, existingBreakpointId: string) =>
-    `A source breakpoint already exists at ${file}:${line}. Remove ${existingBreakpointId} with remove_breakpoint before setting a replacement.`,
+  duplicateBreakpointOnLine: (
+    file: string,
+    line: number,
+    existingBreakpointId: string,
+    boundLine?: number
+  ) => {
+    const boundNote = boundLine !== undefined && boundLine !== line ? ` (bound at line ${boundLine})` : '';
+    return `A source breakpoint already exists at ${file}:${line}${boundNote}. Remove ${existingBreakpointId} with remove_breakpoint before setting a replacement.`;
+  },
 
   /**
    * Message stamped on a later breakpoint held back from a per-file wire batch

@@ -18,6 +18,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import path from 'node:path';
 import {
   CobolAdapterPolicy,
   CppAdapterPolicy,
@@ -38,12 +39,17 @@ import { samePath } from '../../../../../src/session/breakpoints/hit-verificatio
 import { connectionBehaviorOf } from '../../../../../src/session/connection-behavior.js';
 import { SessionManagerCore } from '../../../../../src/session/session-manager-core.js';
 import { SessionManagerData } from '../../../../../src/session/session-manager-data.js';
-import type { BreakpointContext } from '../../../../../src/session/operations-context.js';
+import { ProxyLauncher } from '../../../../../src/session/launch/proxy-launcher.js';
+import { DapProxyWorker } from '../../../../../src/proxy/dap-proxy-worker.js';
+import type { DapProxyDependencies, ProxyInitPayload } from '../../../../../src/proxy/dap-proxy-interfaces.js';
+import type { BreakpointContext, ProxyLaunchContext } from '../../../../../src/session/operations-context.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
 import { DuplicateBreakpointOnLineError } from '../../../../../src/errors/debug-errors.js';
 import { setBreakpointTool } from '../../../../../src/server/handlers/breakpoint-tools.js';
 import type { ToolContext } from '../../../../../src/server/tool-context.js';
 import { createMockLogger } from '../../../../test-utils/helpers/test-dependencies.js';
+import { createMockDapClient } from '../../../../test-utils/mocks/dap-client.js';
+import { createMockFileSystem as createMockProxyFs, createMockProcessSpawner } from '../../../../test-utils/mocks/dap-proxy-doubles.js';
 
 const onWindows = process.platform === 'win32';
 const FILE_A = onWindows ? 'C:\\proj\\src\\loop.cpp' : '/proj/src/loop.cpp';
@@ -303,10 +309,19 @@ describe('Durable asked-for line & batch uniqueness invariant (issue #1593)', ()
     expect(bpComment.breakpoint.requestedLine).toBeUndefined();
     expect(askedLineOf(bpComment.breakpoint)).toBe(4);
 
-    // Asking for 4 again MUST be refused even though `line` mutated to 5
+    // Asking for 4 again MUST be refused even though `line` mutated to 5,
+    // naming the bound line so `line`-mode callers can match it to list_breakpoints.
     await expect(
       controller.setBreakpoint('sess-1593', { file: FILE_A, line: 4, logMessage: 'again' })
-    ).rejects.toMatchObject({ existingBreakpointId: bpComment.breakpoint.id });
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(DuplicateBreakpointOnLineError);
+      const dup = err as DuplicateBreakpointOnLineError;
+      expect(dup.existingBreakpointId).toBe(bpComment.breakpoint.id);
+      expect(dup.detail).toBe(
+        `A source breakpoint already exists at ${FILE_A}:4 (bound at line 5). Remove ${bpComment.breakpoint.id} with remove_breakpoint before setting a replacement.`
+      );
+      return true;
+    });
 
     // Asking for 5 MUST succeed and send [4, 5] (NOT [5, 5]!)
     const bpCode = await controller.setBreakpoint('sess-1593', {
@@ -603,5 +618,249 @@ describe('Uniform file identity across set, list, clear, remove, and UNC paths (
     const removed = await controller.removeBreakpointsByLocation('sess-1593', FILE_A_ALT, 7);
     expect(removed.removed).toHaveLength(1);
     expect(session.breakpoints.size).toBe(0);
+  });
+
+  it('pins one wire spelling per file across live send, resync, remove, clear, and launch snapshots (F1, kills Mutants 25, 27, 28)', async () => {
+    const SPELLING_1 = onWindows ? 'C:\\proj\\SubDir\\loop.cpp' : '/proj/src/loop.cpp';
+    const SPELLING_2 = onWindows ? 'C:\\proj\\SUBDIR\\loop.cpp' : '/proj/src/../src/loop.cpp';
+    const EXPECTED_WIRE = path.resolve(SPELLING_1);
+
+    const calls: Array<{ path: string; lines: number[] }> = [];
+    const sendDapRequest = vi.fn(async (_cmd: string, args?: { source?: { path: string }; breakpoints?: Array<{ line: number }> }) => {
+      const sentPath = args?.source?.path ?? '';
+      const sentLines = (args?.breakpoints ?? []).map((b) => b.line);
+      calls.push({ path: sentPath, lines: sentLines });
+      return {
+        body: { breakpoints: sentLines.map((line, i) => ({ id: i + 1, line, verified: true })) }
+      };
+    });
+
+    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: true, sendDapRequest });
+
+    // 1. Live set under spelling 1 establishes the session's wire spelling for this file
+    await controller.setBreakpoint('sess-1593', { file: SPELLING_1, line: 5, logMessage: 'A' });
+    expect(calls.at(-1)).toEqual({ path: EXPECTED_WIRE, lines: [5] });
+
+    // 2. Live set under spelling 2 MUST send under spelling 1's wire path with both lines (kills Mutant 25)
+    const bp2 = await controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 6, logMessage: 'B' });
+    expect(calls.at(-1)).toEqual({ path: EXPECTED_WIRE, lines: [5, 6] });
+
+    // 3. resyncAll sends ONE request under spelling 1's wire path
+    const beforeResync = calls.length;
+    await controller.resyncAll(session);
+    expect(calls.slice(beforeResync)).toEqual([{ path: EXPECTED_WIRE, lines: [5, 6] }]);
+
+    // 4. removeBreakpoint by id for the spelling-2 record sends under spelling 1's wire path
+    const beforeRemove = calls.length;
+    await controller.removeBreakpoint('sess-1593', bp2.breakpoint.id);
+    expect(calls.slice(beforeRemove)).toEqual([{ path: EXPECTED_WIRE, lines: [5] }]);
+
+    // 5. Re-add under spelling 2, then clearBreakpoints under spelling 2 sends ONE clear to spelling 1's wire path (kills Mutant 28)
+    await controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 6, logMessage: 'B' });
+    const beforeClear = calls.length;
+    const cleared = await controller.clearBreakpoints('sess-1593', SPELLING_2);
+    expect(cleared.cleared).toBe(2);
+    expect(calls.slice(beforeClear)).toEqual([{ path: EXPECTED_WIRE, lines: [] }]);
+
+    // 6. Launch / restart snapshot via ProxyLauncher carries the session's single wire spelling (kills Mutant 27)
+    await controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 7, logMessage: 'after-restart' });
+    const launcher = new ProxyLauncher({
+      logger: createMockLogger(),
+      fileSystem: {
+        ensureDir: vi.fn().mockResolvedValue(undefined),
+        stat: vi.fn().mockRejectedValue(new Error('ENOENT'))
+      },
+      findFreePort: vi.fn().mockResolvedValue(5678),
+      selectPolicy: () => CppAdapterPolicy,
+      logDirBase: onWindows ? 'C:\\tmp\\logs' : '/tmp/logs',
+      defaultDapLaunchArgs: {}
+    } as unknown as ProxyLaunchContext);
+    const inputs = await launcher.prepareLaunchInputs(session, { scriptPath: SPELLING_2 });
+    expect(inputs.initialBreakpoints).toEqual([
+      expect.objectContaining({ file: EXPECTED_WIRE, line: 7 })
+    ]);
+
+    // Pre-launch session with two spellings (never sent yet): prepareLaunchInputs unifies both under the first spelling
+    const fresh = makeHarness({ policy: CppAdapterPolicy, live: false });
+    await fresh.controller.setBreakpoint('sess-1593', { file: SPELLING_1, line: 5 });
+    await fresh.controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 6 });
+    const preInputs = await launcher.prepareLaunchInputs(fresh.session, { scriptPath: SPELLING_1 });
+    expect(preInputs.initialBreakpoints.map((b) => ({ file: b.file, line: b.line }))).toEqual([
+      { file: EXPECTED_WIRE, line: 5 },
+      { file: EXPECTED_WIRE, line: 6 }
+    ]);
+  });
+
+  it('groups two spellings of one file together in list_breakpoints sorted by line', async () => {
+    const SPELLING_1 = onWindows ? 'C:\\proj\\SubDir\\loop.cpp' : '/proj/src/loop.cpp';
+    const SPELLING_2 = onWindows ? 'C:\\proj\\SUBDIR\\loop.cpp' : '/proj/src/../src/loop.cpp';
+    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
+
+    await controller.setBreakpoint('sess-1593', { file: SPELLING_1, line: 3 });
+    await controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 4 });
+    await controller.setBreakpoint('sess-1593', { file: SPELLING_1, line: 5 });
+
+    const data = Object.assign(Object.create(SessionManagerData.prototype), {
+      _getSessionById: () => session
+    }) as SessionManagerData;
+    expect(data.listBreakpoints('sess-1593').map((b) => b.line)).toEqual([3, 4, 5]);
+  });
+});
+
+describe('Round 3 guards — F3, F4, worker uniqueness, and anchor origin (issue #1593)', () => {
+  it('assertLineAvailable checks only the candidate conflict, even when the store already holds an unrelated duplicate', async () => {
+    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
+    session.breakpoints.set('dup-1', { id: 'dup-1', file: FILE_A, line: 10, sourceLine: 10, verified: false });
+    session.breakpoints.set('dup-2', { id: 'dup-2', file: FILE_A, line: 10, sourceLine: 10, verified: false });
+
+    // Free line 20 must succeed (must NOT fail citing dup-1/dup-2 on line 10)
+    const free = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 20 });
+    expect(free.breakpoint.line).toBe(20);
+
+    // Colliding line 10 still refuses citing dup-1
+    await expect(
+      controller.setBreakpoint('sess-1593', { file: FILE_A, line: 10 })
+    ).rejects.toMatchObject({ existingBreakpointId: 'dup-1' });
+  });
+
+  it('removeBreakpointsByLocation matches listed line first, falls back to asked-for line only when none are listed there, and never mixes notions (F3, kills Mutant 21)', async () => {
+    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
+    // bpA: asked 4 (comment), bound 5
+    // bpB: asked 3 (comment), bound 4
+    session.breakpoints.set('bpA', { id: 'bpA', file: FILE_A, line: 5, sourceLine: 4, verified: true });
+    session.breakpoints.set('bpB', { id: 'bpB', file: FILE_A, line: 4, sourceLine: 3, verified: true });
+
+    // Removing line 4 removes ONLY bpB (listed at 4), never bpA (asked at 4, bound at 5)
+    const first = await controller.removeBreakpointsByLocation('sess-1593', FILE_A, 4);
+    expect(first.removed.map((b) => b.id)).toEqual(['bpB']);
+    expect(session.breakpoints.has('bpA')).toBe(true);
+
+    // Now nothing is listed at line 4, so removing line 4 falls back to asked-for line and removes bpA (kills Mutant 21)
+    const second = await controller.removeBreakpointsByLocation('sess-1593', FILE_A, 4);
+    expect(second.removed.map((b) => b.id)).toEqual(['bpA']);
+    expect(session.breakpoints.size).toBe(0);
+  });
+
+  it('uses asked-for line as anchor origin on one-per-line engines (kills Mutant 13) and preserves bound-line origin on other engines (F3)', async () => {
+    // CodeLLDB (oneSourceBreakpointPerLine): bp asked on line 4 (bound to 5), file unchanged -> NO move
+    const cppBp: Breakpoint = {
+      id: 'cpp-anchor',
+      file: FILE_A,
+      line: 5,
+      sourceLine: 4,
+      verified: true,
+      anchor: { statement: 'work();' }
+    };
+    const cppSession = {
+      language: DebugLanguage.CPP,
+      breakpoints: new Map<string, Breakpoint>([[cppBp.id, cppBp]])
+    };
+    const unchanged = ['// 1', '// 2', '// 3', 'work();', '// 5'].join('\n');
+    const resUnchanged = await reresolveAnchors(cppSession, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockResolvedValue(unchanged) },
+      selectPolicy: () => CppAdapterPolicy
+    });
+    expect(resUnchanged).toEqual({ moved: [], stale: [] });
+
+    // When statement moves to line 6, from is 4 (asked-for line), not 5 (bound line)
+    const shifted = ['// 1', '// 2', '// 3', '// 4', '// 5', 'work();'].join('\n');
+    const resShifted = await reresolveAnchors(cppSession, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockResolvedValue(shifted) },
+      selectPolicy: () => CppAdapterPolicy
+    });
+    expect(resShifted!.moved).toEqual([expect.objectContaining({ breakpointId: 'cpp-anchor', from: 4, to: 6 })]);
+
+    // Python (no oneSourceBreakpointPerLine): keeps bound-line (`bp.line`) origin untouched
+    const pyBp: Breakpoint = {
+      id: 'py-anchor',
+      file: FILE_A,
+      line: 5,
+      sourceLine: 4,
+      verified: true,
+      anchor: { statement: 'work()' }
+    };
+    const pySession = {
+      language: DebugLanguage.PYTHON,
+      breakpoints: new Map<string, Breakpoint>([[pyBp.id, pyBp]])
+    };
+    const pyContent = ['# 1', '# 2', '# 3', '# 4', 'work()'].join('\n');
+    const resPy = await reresolveAnchors(pySession, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockResolvedValue(pyContent) },
+      selectPolicy: () => PythonAdapterPolicy
+    });
+    expect(resPy).toEqual({ moved: [], stale: [] });
+  });
+
+  it('DapProxyWorker holds back duplicate same-line initial breakpoints on CppAdapterPolicy and echoes them unverified (kills Mutant 7)', async () => {
+    const mockDapClient = createMockDapClient();
+    const sentMessages: Array<Record<string, unknown>> = [];
+    const wireBatches: Array<{ file: string; lines: number[] }> = [];
+
+    const dependencies = {
+      fileSystem: createMockProxyFs(),
+      loggerFactory: vi.fn().mockResolvedValue(createMockLogger()),
+      processSpawner: createMockProcessSpawner(),
+      dapClientFactory: { create: vi.fn().mockResolvedValue(mockDapClient) },
+      messageSender: { send: vi.fn((msg: Record<string, unknown>) => sentMessages.push(msg)) }
+    } as unknown as DapProxyDependencies;
+
+    const worker = new DapProxyWorker(dependencies, { exit: vi.fn() });
+    const w = worker as unknown as Record<string, unknown>;
+    w.logger = createMockLogger();
+    w.dapClient = mockDapClient;
+    w.connectionManager = {
+      setBreakpoints: vi.fn(async (_client: unknown, file: string, bps: Array<{ line: number }>) => {
+        wireBatches.push({ file, lines: bps.map((b) => b.line) });
+        return {
+          body: { breakpoints: bps.map((b, i) => ({ id: i + 1, line: b.line, verified: true })) }
+        };
+      }),
+      setExceptionBreakpoints: vi.fn(async () => ({})),
+      sendConfigurationDone: vi.fn(async () => ({})),
+      setupEventHandlers: vi.fn()
+    };
+    w.adapterPolicy = CppAdapterPolicy;
+    w.adapterState = CppAdapterPolicy.createInitialState();
+    w.currentSessionId = 's-worker';
+    w.state = 'connected';
+
+    const payload = {
+      cmd: 'init',
+      sessionId: 's-worker',
+      executablePath: 'codelldb',
+      adapterHost: '127.0.0.1',
+      adapterPort: 1,
+      logDir: onWindows ? 'C:\\logs' : '/tmp/logs',
+      scriptPath: FILE_A,
+      stopOnEntry: false,
+      initialBreakpoints: [
+        { id: 'bp-1', file: FILE_A, line: 5, logMessage: 'first' },
+        { id: 'bp-2', file: FILE_A, line: 5, logMessage: 'second' }
+      ],
+      initialFunctionBreakpoints: []
+    } as unknown as ProxyInitPayload;
+    w.currentInitPayload = payload;
+
+    await (w.runConfigurationPhase as (p: ProxyInitPayload, c: unknown, cm: unknown) => Promise<void>)(
+      payload,
+      mockDapClient,
+      w.connectionManager
+    );
+
+    expect(wireBatches).toEqual([{ file: path.resolve(FILE_A), lines: [5] }]);
+    const synced = sentMessages.find((m) => m.type === 'status' && m.status === 'breakpoints_synced') as
+      | { breakpoints: Array<{ id?: string; verified: boolean; message?: string }> }
+      | undefined;
+    expect(synced).toBeDefined();
+    expect(synced!.breakpoints).toHaveLength(2);
+    expect(synced!.breakpoints[0]).toMatchObject({ id: 'bp-1', verified: true });
+    expect(synced!.breakpoints[1]).toMatchObject({
+      id: 'bp-2',
+      verified: false,
+      message: expect.stringContaining('bp-1')
+    });
   });
 });

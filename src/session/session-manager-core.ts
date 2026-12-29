@@ -37,6 +37,7 @@ import { unexpectedExitReason } from '../proxy/exit-reason.js';
 import { EndingEvidence, classifyEnding } from './endings/evidence.js';
 
 import { SessionStore, ManagedSession, borrowsProgram } from './session-store.js';
+import { sessionDapSource } from '../utils/dap-source.js';
 import type { UnhitBreakpointSummary } from './breakpoints/launch-warnings.js';
 import type { ListedSession, ChildReleaseCause, ToolchainValidationState } from './session-store.js';
 import { OutputRingBuffer } from './output-buffer.js';
@@ -1936,6 +1937,9 @@ export abstract class SessionManagerCore extends EventEmitter {
       // attach), where two of those facts used to be copied at this point
       // and the rest were left empty.
       child.run = parent.run;
+      if (parent.wireFileSpellings) {
+        child.wireFileSpellings = new Map(parent.wireFileSpellings);
+      }
       child.childReport = { targetId: reported.targetId, configuration: reported.configuration };
       // The parent's current breakpoint set, re-sent to the child before it
       // runs (the hold before configurationDone is where they bind); from then
@@ -1968,13 +1972,13 @@ export abstract class SessionManagerCore extends EventEmitter {
       const childLogpoints = [...adopted.breakpoints.values()].filter((bp) => bp.logMessage !== undefined);
       let childPolicy: AdapterPolicy | undefined;
       try {
-        childPolicy = childLogpoints.length > 0 ? this.sessionStore.selectPolicy(adopted.language) : undefined;
+        childPolicy = this.sessionStore.selectPolicy(adopted.language);
       } catch {
         childPolicy = undefined;
       }
       // A child always gets a handle (logpointCheckerOf): with no checker to ask, it answers why.
-      const checking = childPolicy?.logpoints?.validate ? this.logpointCheckerOf(adopted) : undefined;
-      if (checking) {
+      const checking = childLogpoints.length > 0 && childPolicy?.logpoints?.validate ? this.logpointCheckerOf(adopted) : undefined;
+      if (checking && childPolicy) {
         await checkLogpoints(
           childPolicy,
           childLogpoints,
@@ -1987,7 +1991,9 @@ export abstract class SessionManagerCore extends EventEmitter {
       await view.adopt(
         {
           reportId: reported.reportId,
-          breakpoints: Array.from(child.breakpoints.values()).map((bp) => toInitialBreakpoint(bp, childPolicy)),
+          breakpoints: Array.from(adopted.breakpoints.values()).map((bp) =>
+            toInitialBreakpoint({ ...bp, file: sessionDapSource(adopted, bp.file).path }, childPolicy)
+          ),
           functionBreakpoints: Array.from(child.functionBreakpoints.values()).map((bp) => ({
             name: bp.functionName,
             condition: bp.condition

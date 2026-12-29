@@ -8,7 +8,7 @@ import { movement, resumesAll, resumeScope, StopOrder } from './stop-order.js';
 import { ChildProcess } from 'child_process';
 import { adapterContext, launchConfigIsAttach } from './proxy-config.js';
 import { adapterSpawnCwd } from './adapter-cwd.js';
-import { breakpointFileKey, dapSourcePath } from '../utils/dap-source.js';
+import { dapSourcePath } from '../utils/dap-source.js';
 import { existsSync } from 'fs';
 import path from 'path';
 import { DebugProtocol } from '@vscode/debugprotocol';
@@ -1785,7 +1785,7 @@ export class DapProxyWorker {
     const syncResults: BreakpointSyncResult[] = [];
     try {
       type InitialBreakpointEntry = BreakpointFields & { id?: string; file: string };
-      const groupedBreakpoints = new Map<string, { filePath: string; entries: InitialBreakpointEntry[] }>();
+      const groupedBreakpoints = new Map<string, InitialBreakpointEntry[]>();
       // The entry breakpoint a stopOnEntry launch arms for a policy without a usable native
       // entry stop (issue #790): sent with the program file's breakpoints, never echoed to the
       // session's list, its first hit relabelled 'entry' by the stopped handler.
@@ -1797,20 +1797,18 @@ export class DapProxyWorker {
       if (initPayload.initialBreakpoints?.length) {
         this.logger!.info('[Worker] Initial breakpoints payload:', initPayload.initialBreakpoints);
         for (const breakpoint of initPayload.initialBreakpoints) {
-          // Group by uniform file identity while keeping the first spelling's
-          // wire path (`dapSourcePath`) for the adapter (issues #1147, #1593).
+          // ProxyLauncher hands each file's entries under the session's one
+          // wire spelling (issues #1147, #1593), so grouping by dapSourcePath
+          // agrees with the controller by construction.
           const filePath = dapSourcePath(breakpoint.file);
-          const fileKey = breakpointFileKey(breakpoint.file);
-          let group = groupedBreakpoints.get(fileKey);
-          if (!group) {
-            group = { filePath, entries: [] };
-            groupedBreakpoints.set(fileKey, group);
+          if (!groupedBreakpoints.has(filePath)) {
+            groupedBreakpoints.set(filePath, []);
           }
           // Full per-breakpoint fields — the connection manager maps them via
           // the shared toSourceBreakpoint, so nothing is dropped here (#235).
           // id/file ride along only for the breakpoints_synced echo below;
           // toSourceBreakpoint whitelists what reaches the adapter (#439).
-          group.entries.push({
+          groupedBreakpoints.get(filePath)!.push({
             id: breakpoint.id,
             file: breakpoint.file,
             line: breakpoint.line,
@@ -1825,23 +1823,20 @@ export class DapProxyWorker {
       if (entryLine !== undefined) {
         // Keyed as the user's own breakpoints on the program are, so the two share one set.
         const programPath = dapSourcePath(initPayload.scriptPath);
-        const programKey = breakpointFileKey(initPayload.scriptPath);
         const entry: InitialBreakpointEntry = { file: initPayload.scriptPath, line: entryLine };
         entryEntries.add(entry);
         this.entryBreakpoint = { file: programPath, line: entryLine };
         this.entryHitPending = true;
-        let group = groupedBreakpoints.get(programKey);
-        if (!group) {
-          group = { filePath: programPath, entries: [] };
-          groupedBreakpoints.set(programKey, group);
+        if (!groupedBreakpoints.has(programPath)) {
+          groupedBreakpoints.set(programPath, []);
         }
-        group.entries.push(entry);
+        groupedBreakpoints.get(programPath)!.push(entry);
         this.logger!.info(`[Worker] stopOnEntry: arming an entry breakpoint at ${initPayload.scriptPath}:${entryLine} (policy ${this.adapterPolicy.name})`);
       }
 
       // Set initial breakpoints if provided
       if (groupedBreakpoints.size > 0) {
-        for (const { filePath, entries: breakpoints } of groupedBreakpoints.values()) {
+        for (const [filePath, breakpoints] of groupedBreakpoints) {
           const { toSend, heldBack } = partitionUniqueLineBatch(breakpoints, this.adapterPolicy);
           const response = await connectionManager.setBreakpoints(
             dapClient,

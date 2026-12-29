@@ -110,6 +110,7 @@ export async function reresolveAnchors(
     return undefined;
   }
 
+  const onePerLine = isOnePerLineEngine(session, ctx);
   const moved: AnchorMove[] = [];
   const rawStale: Array<{ bp: Breakpoint; entry: AnchorStale }> = [];
   const rawPendingMoves: PendingAnchorMove[] = [];
@@ -138,7 +139,9 @@ export async function reresolveAnchors(
     }
 
     for (const bp of bps) {
-      const fromLine = askedLineOf(bp);
+      // On one-per-line engines, origin and collision checks use the durable
+      // asked-for line (issue #1593); other engines keep the previous `bp.line` origin.
+      const fromLine = onePerLine ? askedLineOf(bp) : bp.line;
       if (!lines) {
         rawStale.push({
           bp,
@@ -184,7 +187,7 @@ export async function reresolveAnchors(
   const pendingMoves = rawPendingMoves.filter((m) => isCurrent(m.bp));
 
   let approvedMoves = pendingMoves;
-  if (pendingMoves.length > 0 && isOnePerLineEngine(session, ctx)) {
+  if (pendingMoves.length > 0 && onePerLine) {
     approvedMoves = resolveOnePerLineCollisions(session.breakpoints, pendingMoves, stale, ctx.logger);
   }
 
