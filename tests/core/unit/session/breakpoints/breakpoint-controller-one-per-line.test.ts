@@ -13,8 +13,6 @@
  * 5. Anchor re-resolution: safe removal during pending `readFile`, final-occupant
  *    reporting (A/B/C + 625-case grid), two-mover competition on free space
  *    (kills Mutant #11), and asked-for line collision checks.
- * 6. Uniform file identity (`samePath` / `breakpointFileKey`) across set, list,
- *    clear, remove, send, and UNC case folding.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
@@ -35,10 +33,8 @@ import {
 } from '@debugmcp/shared';
 import { BreakpointController } from '../../../../../src/session/breakpoints/breakpoint-controller.js';
 import { reresolveAnchors } from '../../../../../src/session/breakpoints/anchor-resolution.js';
-import { samePath } from '../../../../../src/session/breakpoints/hit-verification.js';
 import { connectionBehaviorOf } from '../../../../../src/session/connection-behavior.js';
 import { SessionManagerCore } from '../../../../../src/session/session-manager-core.js';
-import { SessionManagerData } from '../../../../../src/session/session-manager-data.js';
 import { ProxyLauncher } from '../../../../../src/session/launch/proxy-launcher.js';
 import { DapProxyWorker } from '../../../../../src/proxy/dap-proxy-worker.js';
 import type { DapProxyDependencies, ProxyInitPayload } from '../../../../../src/proxy/dap-proxy-interfaces.js';
@@ -53,8 +49,6 @@ import { createMockFileSystem as createMockProxyFs, createMockProcessSpawner } f
 
 const onWindows = process.platform === 'win32';
 const FILE_A = onWindows ? 'C:\\proj\\src\\loop.cpp' : '/proj/src/loop.cpp';
-const FILE_A_ALT = onWindows ? 'C:/proj/src/loop.cpp' : '/proj/src/../src/loop.cpp';
-const FILE_A_CASE = onWindows ? 'c:\\PROJ\\src\\loop.cpp' : '/proj/src/./loop.cpp';
 const FILE_B = onWindows ? 'C:\\proj\\src\\other.cpp' : '/proj/src/other.cpp';
 
 function makeHarness(opts: {
@@ -173,22 +167,6 @@ describe('One source breakpoint per line — policy, refusal & exact wording (is
     expect(session.breakpoints.size).toBe(1);
     expect(sendDapRequest).toHaveBeenCalledTimes(1);
     expect(first.breakpoint.verified).toBe(true);
-  });
-
-  it('refuses when the same file path is spelled two different ways', async () => {
-    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
-
-    const first = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
-
-    await expect(
-      controller.setBreakpoint('sess-1593', { file: FILE_A_ALT, line: 7 })
-    ).rejects.toMatchObject({ existingBreakpointId: first.breakpoint.id });
-
-    await expect(
-      controller.setBreakpoint('sess-1593', { file: FILE_A_CASE, line: 7 })
-    ).rejects.toMatchObject({ existingBreakpointId: first.breakpoint.id });
-
-    expect(session.breakpoints.size).toBe(1);
   });
 
   it('allows different line, another file, function breakpoints, engines without the flag, and remove-then-set', async () => {
@@ -589,81 +567,12 @@ describe('Anchor re-resolution fixes (issue #1593)', () => {
   });
 });
 
-describe('Uniform file identity across set, list, clear, remove, and UNC paths (issue #1593)', () => {
-  it('folds case on Windows UNC paths', () => {
-    expect(samePath('\\\\srv\\share\\a.cpp', '\\\\SRV\\share\\A.cpp')).toBe(true);
-    if (onWindows) {
-      expect(samePath('//srv/share/a.cpp', '//SRV/share/A.cpp')).toBe(true);
-    }
-  });
+describe('Additional guards — launcher snapshot, removal rule, worker uniqueness, and anchor origin (issue #1593)', () => {
+  it('ProxyLauncher.prepareLaunchInputs carries asked-for line for one-per-line policies even after binding moved line', async () => {
+    const { session } = makeHarness({ policy: CppAdapterPolicy, live: false });
+    session.breakpoints.set('bp-comment', { id: 'bp-comment', file: FILE_A, line: 5, sourceLine: 4, verified: true });
+    session.breakpoints.set('bp-code', { id: 'bp-code', file: FILE_A, line: 5, sourceLine: 5, verified: true });
 
-  it('lists, removes by location, and clears a breakpoint set with another slash/case spelling', async () => {
-    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
-    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
-
-    // listBreakpoints through SessionManagerData uses the same file identity
-    const data = Object.assign(Object.create(SessionManagerData.prototype), {
-      _getSessionById: () => session
-    }) as SessionManagerData;
-    expect(data.listBreakpoints('sess-1593', FILE_A_ALT)).toHaveLength(1);
-    expect(data.listBreakpoints('sess-1593', FILE_A_CASE)).toHaveLength(1);
-
-    // clearBreakpoints with alternate spelling clears it so a subsequent set succeeds
-    const cleared = await controller.clearBreakpoints('sess-1593', FILE_A_ALT);
-    expect(cleared.cleared).toBe(1);
-    expect(session.breakpoints.size).toBe(0);
-
-    // removeBreakpointsByLocation with alternate spelling removes it too
-    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
-    const removed = await controller.removeBreakpointsByLocation('sess-1593', FILE_A_ALT, 7);
-    expect(removed.removed).toHaveLength(1);
-    expect(session.breakpoints.size).toBe(0);
-  });
-
-  it('pins one wire spelling per file across live send, resync, remove, clear, and launch snapshots (F1, kills Mutants 25, 27, 28)', async () => {
-    const SPELLING_1 = onWindows ? 'C:\\proj\\SubDir\\loop.cpp' : '/proj/src/loop.cpp';
-    const SPELLING_2 = onWindows ? 'C:\\proj\\SUBDIR\\loop.cpp' : '/proj/src/../src/loop.cpp';
-    const EXPECTED_WIRE = path.resolve(SPELLING_1);
-
-    const calls: Array<{ path: string; lines: number[] }> = [];
-    const sendDapRequest = vi.fn(async (_cmd: string, args?: { source?: { path: string }; breakpoints?: Array<{ line: number }> }) => {
-      const sentPath = args?.source?.path ?? '';
-      const sentLines = (args?.breakpoints ?? []).map((b) => b.line);
-      calls.push({ path: sentPath, lines: sentLines });
-      return {
-        body: { breakpoints: sentLines.map((line, i) => ({ id: i + 1, line, verified: true })) }
-      };
-    });
-
-    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: true, sendDapRequest });
-
-    // 1. Live set under spelling 1 establishes the session's wire spelling for this file
-    await controller.setBreakpoint('sess-1593', { file: SPELLING_1, line: 5, logMessage: 'A' });
-    expect(calls.at(-1)).toEqual({ path: EXPECTED_WIRE, lines: [5] });
-
-    // 2. Live set under spelling 2 MUST send under spelling 1's wire path with both lines (kills Mutant 25)
-    const bp2 = await controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 6, logMessage: 'B' });
-    expect(calls.at(-1)).toEqual({ path: EXPECTED_WIRE, lines: [5, 6] });
-
-    // 3. resyncAll sends ONE request under spelling 1's wire path
-    const beforeResync = calls.length;
-    await controller.resyncAll(session);
-    expect(calls.slice(beforeResync)).toEqual([{ path: EXPECTED_WIRE, lines: [5, 6] }]);
-
-    // 4. removeBreakpoint by id for the spelling-2 record sends under spelling 1's wire path
-    const beforeRemove = calls.length;
-    await controller.removeBreakpoint('sess-1593', bp2.breakpoint.id);
-    expect(calls.slice(beforeRemove)).toEqual([{ path: EXPECTED_WIRE, lines: [5] }]);
-
-    // 5. Re-add under spelling 2, then clearBreakpoints under spelling 2 sends ONE clear to spelling 1's wire path (kills Mutant 28)
-    await controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 6, logMessage: 'B' });
-    const beforeClear = calls.length;
-    const cleared = await controller.clearBreakpoints('sess-1593', SPELLING_2);
-    expect(cleared.cleared).toBe(2);
-    expect(calls.slice(beforeClear)).toEqual([{ path: EXPECTED_WIRE, lines: [] }]);
-
-    // 6. Launch / restart snapshot via ProxyLauncher carries the session's single wire spelling (kills Mutant 27)
-    await controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 7, logMessage: 'after-restart' });
     const launcher = new ProxyLauncher({
       logger: createMockLogger(),
       fileSystem: {
@@ -675,39 +584,13 @@ describe('Uniform file identity across set, list, clear, remove, and UNC paths (
       logDirBase: onWindows ? 'C:\\tmp\\logs' : '/tmp/logs',
       defaultDapLaunchArgs: {}
     } as unknown as ProxyLaunchContext);
-    const inputs = await launcher.prepareLaunchInputs(session, { scriptPath: SPELLING_2 });
-    expect(inputs.initialBreakpoints).toEqual([
-      expect.objectContaining({ file: EXPECTED_WIRE, line: 7 })
-    ]);
 
-    // Pre-launch session with two spellings (never sent yet): prepareLaunchInputs unifies both under the first spelling
-    const fresh = makeHarness({ policy: CppAdapterPolicy, live: false });
-    await fresh.controller.setBreakpoint('sess-1593', { file: SPELLING_1, line: 5 });
-    await fresh.controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 6 });
-    const preInputs = await launcher.prepareLaunchInputs(fresh.session, { scriptPath: SPELLING_1 });
-    expect(preInputs.initialBreakpoints.map((b) => ({ file: b.file, line: b.line }))).toEqual([
-      { file: EXPECTED_WIRE, line: 5 },
-      { file: EXPECTED_WIRE, line: 6 }
+    const inputs = await launcher.prepareLaunchInputs(session, { scriptPath: FILE_A });
+    expect(inputs.initialBreakpoints.map((b) => ({ id: b.id, file: b.file, line: b.line }))).toEqual([
+      { id: 'bp-comment', file: FILE_A, line: 4 },
+      { id: 'bp-code', file: FILE_A, line: 5 }
     ]);
   });
-
-  it('groups two spellings of one file together in list_breakpoints sorted by line', async () => {
-    const SPELLING_1 = onWindows ? 'C:\\proj\\SubDir\\loop.cpp' : '/proj/src/loop.cpp';
-    const SPELLING_2 = onWindows ? 'C:\\proj\\SUBDIR\\loop.cpp' : '/proj/src/../src/loop.cpp';
-    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
-
-    await controller.setBreakpoint('sess-1593', { file: SPELLING_1, line: 3 });
-    await controller.setBreakpoint('sess-1593', { file: SPELLING_2, line: 4 });
-    await controller.setBreakpoint('sess-1593', { file: SPELLING_1, line: 5 });
-
-    const data = Object.assign(Object.create(SessionManagerData.prototype), {
-      _getSessionById: () => session
-    }) as SessionManagerData;
-    expect(data.listBreakpoints('sess-1593').map((b) => b.line)).toEqual([3, 4, 5]);
-  });
-});
-
-describe('Round 3 guards — F3, F4, worker uniqueness, and anchor origin (issue #1593)', () => {
   it('assertLineAvailable checks only the candidate conflict, even when the store already holds an unrelated duplicate', async () => {
     const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
     session.breakpoints.set('dup-1', { id: 'dup-1', file: FILE_A, line: 10, sourceLine: 10, verified: false });

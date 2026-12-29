@@ -12,7 +12,6 @@
  */
 import { getErrorMessage } from '../../errors/debug-errors.js';
 import { resolveStatement } from '../../utils/breakpoint-resolver.js';
-import { breakpointFileKey } from '../../utils/dap-source.js';
 import {
   askedLineOf,
   type AdapterPolicy,
@@ -243,14 +242,13 @@ function resolveOnePerLineCollisions(
   let changed = true;
   while (changed) {
     changed = false;
-    const fixedByKey = new Map<string, Map<number, Breakpoint>>();
+    const fixedByFile = new Map<string, Map<number, Breakpoint>>();
     for (const bp of allBreakpoints.values()) {
       if (survivors.has(bp.id)) continue;
-      const key = breakpointFileKey(bp.file);
-      let map = fixedByKey.get(key);
+      let map = fixedByFile.get(bp.file);
       if (!map) {
         map = new Map();
-        fixedByKey.set(key, map);
+        fixedByFile.set(bp.file, map);
       }
       const line = askedLineOf(bp);
       if (!map.has(line)) {
@@ -258,15 +256,14 @@ function resolveOnePerLineCollisions(
       }
     }
 
-    const claimedByKey = new Map<string, Map<number, Breakpoint>>();
+    const claimedByFile = new Map<string, Map<number, Breakpoint>>();
     for (const move of [...survivors.values()]) {
-      const key = breakpointFileKey(move.bp.file);
-      let claimed = claimedByKey.get(key);
+      let claimed = claimedByFile.get(move.bp.file);
       if (!claimed) {
         claimed = new Map();
-        claimedByKey.set(key, claimed);
+        claimedByFile.set(move.bp.file, claimed);
       }
-      const conflict = fixedByKey.get(key)?.get(move.targetLine) ?? claimed.get(move.targetLine);
+      const conflict = fixedByFile.get(move.bp.file)?.get(move.targetLine) ?? claimed.get(move.targetLine);
       if (conflict !== undefined) {
         survivors.delete(move.bp.id);
         rejected.push(move);
@@ -278,13 +275,12 @@ function resolveOnePerLineCollisions(
   }
 
   if (rejected.length > 0) {
-    const finalOccupantByKey = new Map<string, Map<number, Breakpoint>>();
+    const finalOccupantByFile = new Map<string, Map<number, Breakpoint>>();
     for (const bp of allBreakpoints.values()) {
-      const key = breakpointFileKey(bp.file);
-      let map = finalOccupantByKey.get(key);
+      let map = finalOccupantByFile.get(bp.file);
       if (!map) {
         map = new Map();
-        finalOccupantByKey.set(key, map);
+        finalOccupantByFile.set(bp.file, map);
       }
       const finalLine = survivors.get(bp.id)?.targetLine ?? askedLineOf(bp);
       if (!map.has(finalLine)) {
@@ -293,7 +289,7 @@ function resolveOnePerLineCollisions(
     }
 
     for (const move of rejected) {
-      const occupant = finalOccupantByKey.get(breakpointFileKey(move.bp.file))?.get(move.targetLine);
+      const occupant = finalOccupantByFile.get(move.bp.file)?.get(move.targetLine);
       const occupantId = occupant?.id;
       stale.push({
         breakpointId: move.bp.id,

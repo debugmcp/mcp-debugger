@@ -37,7 +37,6 @@ import { unexpectedExitReason } from '../proxy/exit-reason.js';
 import { EndingEvidence, classifyEnding } from './endings/evidence.js';
 
 import { SessionStore, ManagedSession, borrowsProgram } from './session-store.js';
-import { sessionDapSource } from '../utils/dap-source.js';
 import type { UnhitBreakpointSummary } from './breakpoints/launch-warnings.js';
 import type { ListedSession, ChildReleaseCause, ToolchainValidationState } from './session-store.js';
 import { OutputRingBuffer } from './output-buffer.js';
@@ -1937,9 +1936,6 @@ export abstract class SessionManagerCore extends EventEmitter {
       // attach), where two of those facts used to be copied at this point
       // and the rest were left empty.
       child.run = parent.run;
-      if (parent.wireFileSpellings) {
-        child.wireFileSpellings = new Map(parent.wireFileSpellings);
-      }
       child.childReport = { targetId: reported.targetId, configuration: reported.configuration };
       // The parent's current breakpoint set, re-sent to the child before it
       // runs (the hold before configurationDone is where they bind); from then
@@ -1991,9 +1987,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       await view.adopt(
         {
           reportId: reported.reportId,
-          breakpoints: Array.from(adopted.breakpoints.values()).map((bp) =>
-            toInitialBreakpoint({ ...bp, file: sessionDapSource(adopted, bp.file).path }, childPolicy)
-          ),
+          breakpoints: Array.from(adopted.breakpoints.values()).map((bp) => toInitialBreakpoint(bp, childPolicy)),
           functionBreakpoints: Array.from(child.functionBreakpoints.values()).map((bp) => ({
             name: bp.functionName,
             condition: bp.condition

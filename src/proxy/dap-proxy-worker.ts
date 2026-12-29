@@ -1797,9 +1797,8 @@ export class DapProxyWorker {
       if (initPayload.initialBreakpoints?.length) {
         this.logger!.info('[Worker] Initial breakpoints payload:', initPayload.initialBreakpoints);
         for (const breakpoint of initPayload.initialBreakpoints) {
-          // ProxyLauncher hands each file's entries under the session's one
-          // wire spelling (issues #1147, #1593), so grouping by dapSourcePath
-          // agrees with the controller by construction.
+          // The form both routes send (issue #1147): path.resolve for a
+          // path of this host, as given for one that names a file elsewhere.
           const filePath = dapSourcePath(breakpoint.file);
           if (!groupedBreakpoints.has(filePath)) {
             groupedBreakpoints.set(filePath, []);

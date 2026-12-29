@@ -424,13 +424,6 @@ export interface ManagedSession extends DebugSessionInfo {
   /** The policy's reading of the program's end (issue #877), recorded at the end event; reset per launch. */
   programEndExplanation?: ProgramEndExplanation;
   /**
-   * First DAP wire spelling (`dapSourcePath`) used for each canonical file key
-   * (`breakpointFileKey`) in this session (issue #1593). Retained for the life
-   * of the session (including across restarts) so every `setBreakpoints` call
-   * and launch/child replay addresses the same per-file engine table.
-   */
-  wireFileSpellings?: Map<string, string>;
-  /**
    * Children reported on this session's connection and released to run
    * undebugged during this run (the session tree, issue #1081): beyond the
    * cap, or an adoption that failed. A running total the answers carry as
@@ -518,7 +511,6 @@ export class SessionStore {
       updatedAt: new Date(), 
       breakpoints: new Map<string, Breakpoint>(),
       functionBreakpoints: new Map<string, FunctionBreakpoint>(),
-      wireFileSpellings: new Map<string, string>(),
       executablePath: effectiveExecutablePath,
       proxyManager: undefined,
       // Initialize new state model

@@ -1086,9 +1086,7 @@ export class ChildConnections extends EventEmitter {
   ): Promise<void> {
     const grouped = new Map<string, NonNullable<ChildAdoptArgs['breakpoints']>>();
     for (const breakpoint of breakpoints) {
-      // adoptReportedChild hands each file's entries under the session's one
-      // wire spelling (issues #1147, #1593), so grouping by dapSourcePath
-      // agrees with the controller by construction.
+      // The form every route sends a breakpoint's file under (issue #1147).
       const file = dapSourcePath(breakpoint.file);
       if (!grouped.has(file)) {
         grouped.set(file, []);
