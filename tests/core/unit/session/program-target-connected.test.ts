@@ -7,18 +7,26 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { DebugLanguage, SessionState } from '@debugmcp/shared';
 import { SessionStore, type ManagedSession } from '../../../../src/session/session-store.js';
-import { resetProgramTargetTracking, runFactsOf } from '../../../../src/session/run-facts.js';
+import {
+  awaitingProgramTargetAfterCeiling,
+  resetProgramTargetTracking,
+  runFactsOf
+} from '../../../../src/session/run-facts.js';
 import { proxyLogPathFor } from '../../../../src/proxy/session-log-layout.js';
 import {
+  buildAwaitingProgramTargetNote,
   buildRunToCompletionSummary,
   buildUnboundBreakpointExitWarning
 } from '../../../../src/session/breakpoints/launch-warnings.js';
 import { EndingEvidence } from '../../../../src/session/endings/evidence.js';
 import { SessionManager, type SessionManagerConfig } from '../../../../src/session/session-manager.js';
 import { createMockDependencies, setMockProxyRunning } from './session-manager-test-utils.js';
+import { MockProxyManager } from '../../../test-utils/mocks/mock-proxy-manager.js';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
 const NO_TARGET_PATTERN = /No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run\./;
+const NO_TARGET_YET_PATTERN =
+  /No program target has connected to the debug adapter yet, so breakpoints, the entry stop and logpoints cannot take effect until one does\./;
 
 function makeManaged(fields: Record<string, unknown>): ManagedSession {
   return { run: {}, ...fields } as unknown as ManagedSession;
@@ -58,14 +66,69 @@ describe('runFactsOf programTargetConnected projection (issue #1464)', () => {
     expect(runFactsOf(other, () => other)).not.toHaveProperty('programTargetConnected');
   });
 
-  it('resetProgramTargetTracking clears both expectsProgramTarget and programTargetConnected', () => {
-    const run: { expectsProgramTarget?: boolean; programTargetConnected?: boolean } = {
+  it('resetProgramTargetTracking clears expectsProgramTarget, programTargetConnected, and launchReadinessCeilingReached', () => {
+    const run: {
+      expectsProgramTarget?: boolean;
+      programTargetConnected?: boolean;
+      launchReadinessCeilingReached?: boolean;
+    } = {
       expectsProgramTarget: true,
-      programTargetConnected: true
+      programTargetConnected: true,
+      launchReadinessCeilingReached: true
     };
     resetProgramTargetTracking(run);
     expect(run.expectsProgramTarget).toBeUndefined();
     expect(run.programTargetConnected).toBeUndefined();
+    expect(run.launchReadinessCeilingReached).toBeUndefined();
+  });
+
+  it('projects launchReadinessCeilingReached and gates awaitingProgramTargetAfterCeiling / buildAwaitingProgramTargetNote (issue #1585)', () => {
+    const logDir = path.join('/logs', 'root-1', 'run-1');
+    const root = makeManaged({
+      id: 'root-1',
+      logDir,
+      run: { attachMode: false, expectsProgramTarget: true, launchReadinessCeilingReached: true }
+    });
+    const facts = runFactsOf(root, (id) => (id === 'root-1' ? root : undefined));
+    expect(facts.launchReadinessCeilingReached).toBe(true);
+    expect(facts.programTargetConnected).toBe(false);
+
+    expect(awaitingProgramTargetAfterCeiling(SessionState.INITIALIZING, facts)).toBe(true);
+    expect(awaitingProgramTargetAfterCeiling(SessionState.RUNNING, facts)).toBe(true);
+    expect(awaitingProgramTargetAfterCeiling(SessionState.PAUSED, facts)).toBe(false);
+    expect(awaitingProgramTargetAfterCeiling(SessionState.STOPPED, facts)).toBe(false);
+    expect(awaitingProgramTargetAfterCeiling(SessionState.ERROR, facts)).toBe(false);
+    expect(awaitingProgramTargetAfterCeiling(SessionState.CREATED, facts)).toBe(false);
+
+    const note = buildAwaitingProgramTargetNote(SessionState.INITIALIZING, facts);
+    expect(note).toMatch(NO_TARGET_YET_PATTERN);
+    expect(note).toContain(`The adapter's log for this run: ${proxyLogPathFor(logDir, 'root-1')}.`);
+
+    // Without a logDir, omit the adapter log pointer
+    const noLogNote = buildAwaitingProgramTargetNote(SessionState.INITIALIZING, {
+      ...facts,
+      proxyLogPath: undefined
+    });
+    expect(noLogNote).toMatch(NO_TARGET_YET_PATTERN);
+    expect(noLogNote).not.toContain("The adapter's log for this run:");
+
+    // Live fact: connecting clears the note immediately
+    root.run.programTargetConnected = true;
+    const connectedFacts = runFactsOf(root, (id) => (id === 'root-1' ? root : undefined));
+    expect(awaitingProgramTargetAfterCeiling(SessionState.INITIALIZING, connectedFacts)).toBe(false);
+    expect(buildAwaitingProgramTargetNote(SessionState.INITIALIZING, connectedFacts)).toBeUndefined();
+
+    // Before ceiling elapses: absent even when unconnected
+    const beforeCeiling = makeManaged({
+      id: 'root-2',
+      run: { attachMode: false, expectsProgramTarget: true }
+    });
+    expect(
+      buildAwaitingProgramTargetNote(
+        SessionState.INITIALIZING,
+        runFactsOf(beforeCeiling, () => beforeCeiling)
+      )
+    ).toBeUndefined();
   });
 });
 
@@ -325,8 +388,9 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     const started = await startPromise;
     expect(started.success).toBe(true);
     expect(started.state).toBe(SessionState.INITIALIZING);
-    // Program has not ended yet: must not claim it ended undebugged
-    expect(started.data?.message ?? '').not.toMatch(/no program target/i);
+    // Program has not ended yet: says no target has connected yet (not the past-tense end-of-run sentence)
+    expect(started.data?.message ?? '').not.toMatch(NO_TARGET_PATTERN);
+    expect(started.data?.message ?? '').toMatch(NO_TARGET_YET_PATTERN);
 
     const waitPromise = sessionManager.waitForStop(session.id, 10_000);
     dependencies.mockProxyManager.emit('exited', 0);
@@ -442,5 +506,281 @@ describe('SessionManager JavaScript launch recording of programTargetConnected (
     expect(result.data?.message).not.toMatch(/no program target/i);
     const managed = sessionManager.getSession(session.id)!;
     expect(runFactsOf(managed, (id) => sessionManager.getSession(id))).not.toHaveProperty('programTargetConnected');
+  });
+
+  describe('still-running program after readiness ceiling without a target (issue #1585)', () => {
+    /**
+     * Give each launch/restart its own MockProxyManager (like production
+     * ProxyManagerFactory) so stopping Run 1's still-running proxy never
+     * delivers a delayed nextTick 'exit' onto Run 2's listeners.
+     */
+    function createNeverConnectingJsProxy(): MockProxyManager {
+      const proxy = new MockProxyManager();
+      proxy.setDapRequestHandler(async (command) => {
+        if (command === 'initialize') {
+          proxy.simulateEvent('dap-event', 'initialized', {});
+        }
+        return { success: true };
+      });
+      proxy.start = vi.fn().mockImplementation(async (startConfig) => {
+        setMockProxyRunning(proxy, true);
+        proxy.startCalls.push(startConfig);
+        proxy.emit('expects-program-target' as any);
+      }) as any;
+      return proxy;
+    }
+
+    it('says no program target has connected yet on start_debugging and restart_debugging at the readiness ceiling', async () => {
+      const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+      await sessionManager.setBreakpoint(session.id, { file: '/work/app.js', line: 2 });
+      (dependencies.proxyManagerFactory.create as ReturnType<typeof vi.fn>).mockImplementation(() =>
+        createNeverConnectingJsProxy()
+      );
+
+      const startPromise = sessionManager.startDebugging(session.id, '/work/app.js', [], { stopOnEntry: false });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const started = await startPromise;
+
+      expect(started.success).toBe(true);
+      expect(started.state).toBe(SessionState.INITIALIZING);
+      expect(started.data?.message).toMatch(NO_TARGET_YET_PATTERN);
+      expect(started.data?.message).not.toMatch(NO_TARGET_PATTERN);
+      expect(started.data?.message).toContain("The adapter's log for this run:");
+
+      // restart_debugging replays the launch and reports the same sentence at the ceiling
+      const restartPromise = sessionManager.restartDebugging(session.id);
+      await vi.advanceTimersByTimeAsync(31_000);
+      const restarted = await restartPromise;
+
+      expect(restarted.success).toBe(true);
+      expect(restarted.state).toBe(SessionState.INITIALIZING);
+      expect(restarted.data?.message).toMatch(NO_TARGET_YET_PATTERN);
+      expect(restarted.data?.message).not.toMatch(NO_TARGET_PATTERN);
+      expect(restarted.data?.message).toContain("The adapter's log for this run:");
+    });
+
+    it('reports no target yet on wait_for_stop timeout while still unconnected, and stops once a target connects late', async () => {
+      const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+      await sessionManager.setBreakpoint(session.id, { file: '/work/app.js', line: 2 });
+      setupJsHandshake();
+      dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+        setMockProxyRunning(dependencies.mockProxyManager, true);
+        dependencies.mockProxyManager.startCalls.push(startConfig);
+        dependencies.mockProxyManager.emit('expects-program-target' as any);
+      }) as any;
+
+      const startPromise = sessionManager.startDebugging(session.id, '/work/app.js', [], { stopOnEntry: false });
+      // Before the 30s readiness ceiling elapses, a concurrent wait_for_stop timeout must NOT emit the sentence
+      await vi.advanceTimersByTimeAsync(1_000);
+      const earlyWaitPromise = sessionManager.waitForStop(session.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const earlyWait = await earlyWaitPromise;
+      expect(earlyWait.success).toBe(true);
+      expect(earlyWait.state).toBe(SessionState.INITIALIZING);
+      expect(earlyWait.data?.pending).toBe(true);
+      expect(earlyWait.data?.message).not.toMatch(/no program target/i);
+
+      // Advance past the 30s readiness ceiling
+      await vi.advanceTimersByTimeAsync(28_000);
+      const started = await startPromise;
+      expect(started.state).toBe(SessionState.INITIALIZING);
+      expect(started.data?.message).toMatch(NO_TARGET_YET_PATTERN);
+
+      // Timed-out wait_for_stop while still unconnected carries the same sentence
+      const waitUnconnectedPromise = sessionManager.waitForStop(session.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const waitUnconnected = await waitUnconnectedPromise;
+      expect(waitUnconnected.success).toBe(true);
+      expect(waitUnconnected.state).toBe(SessionState.INITIALIZING);
+      expect(waitUnconnected.data?.pending).toBe(true);
+      expect(waitUnconnected.data?.message).toMatch(NO_TARGET_YET_PATTERN);
+      expect(waitUnconnected.data?.message).toContain("The adapter's log for this run:");
+
+      // Target connects late (program-target-connected alone, before adapter-configured):
+      // wait_for_stop still answers initializing, and the sentence must already stop appearing
+      dependencies.mockProxyManager.emit('program-target-connected' as any);
+      const waitInitializingConnectedPromise = sessionManager.waitForStop(session.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const waitInitializingConnected = await waitInitializingConnectedPromise;
+      expect(waitInitializingConnected.success).toBe(true);
+      expect(waitInitializingConnected.state).toBe(SessionState.INITIALIZING);
+      expect(waitInitializingConnected.data?.pending).toBe(true);
+      expect(waitInitializingConnected.data?.message).not.toMatch(/no program target/i);
+
+      // Once adapter-configured transitions the session to RUNNING, the sentence stays absent
+      dependencies.mockProxyManager.emit('adapter-configured');
+      const waitConnectedPromise = sessionManager.waitForStop(session.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const waitConnected = await waitConnectedPromise;
+      expect(waitConnected.success).toBe(true);
+      expect(waitConnected.state).toBe(SessionState.RUNNING);
+      expect(waitConnected.data?.pending).toBe(true);
+      expect(waitConnected.data?.message).not.toMatch(/no program target/i);
+    });
+
+    it('reports no target yet on a timed-out wait_for_stop even when a tracked, unconnected, post-ceiling session is in state RUNNING', async () => {
+      const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+      await sessionManager.setBreakpoint(session.id, { file: '/work/app.js', line: 2 });
+      setupJsHandshake();
+      dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+        setMockProxyRunning(dependencies.mockProxyManager, true);
+        dependencies.mockProxyManager.startCalls.push(startConfig);
+        dependencies.mockProxyManager.emit('expects-program-target' as any);
+      }) as any;
+
+      const startPromise = sessionManager.startDebugging(session.id, '/work/app.js', [], { stopOnEntry: false });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const started = await startPromise;
+      expect(started.state).toBe(SessionState.INITIALIZING);
+
+      // Force state to RUNNING without connecting a program target to exercise
+      // ExecutionController.waitForStop's RUNNING pending branch directly.
+      const managed = sessionManager.getSession(session.id)!;
+      setSessionStateForTest(managed, SessionState.RUNNING);
+      expect(managed.run.programTargetConnected).toBeUndefined();
+      expect(managed.run.launchReadinessCeilingReached).toBe(true);
+
+      const waitPromise = sessionManager.waitForStop(session.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const waited = await waitPromise;
+      expect(waited.success).toBe(true);
+      expect(waited.state).toBe(SessionState.RUNNING);
+      expect(waited.data?.pending).toBe(true);
+      expect(waited.data?.message).toMatch(NO_TARGET_YET_PATTERN);
+      expect(waited.data?.message).toContain("The adapter's log for this run:");
+      expect(waited.data?.message).not.toMatch(/stays? armed/);
+    });
+
+    it('omits the sentence when the target connected before the ceiling (both running and slow stopOnEntry)', async () => {
+      // Case 1: target connects normally within the ceiling and runs past the hold
+      const s1 = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+      setupJsHandshake();
+      dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+        setMockProxyRunning(dependencies.mockProxyManager, true);
+        dependencies.mockProxyManager.startCalls.push(startConfig);
+        dependencies.mockProxyManager.emit('expects-program-target' as any);
+        setTimeout(() => {
+          dependencies.mockProxyManager.emit('program-target-connected' as any);
+          dependencies.mockProxyManager.emit('adapter-configured');
+        }, 5_000);
+      }) as any;
+
+      const p1 = sessionManager.startDebugging(s1.id, '/work/app.js', [], { stopOnEntry: false });
+      await vi.advanceTimersByTimeAsync(10_000);
+      const r1 = await p1;
+      expect(r1.state).toBe(SessionState.RUNNING);
+      expect(r1.data?.message).not.toMatch(/no program target/i);
+
+      // Case 2: stopOnEntry: true where target connected, but entry stop did not arrive before ceiling
+      const s2 = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+      dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+        setMockProxyRunning(dependencies.mockProxyManager, true);
+        dependencies.mockProxyManager.startCalls.push(startConfig);
+        dependencies.mockProxyManager.emit('expects-program-target' as any);
+        dependencies.mockProxyManager.emit('program-target-connected' as any);
+        dependencies.mockProxyManager.emit('adapter-configured');
+      }) as any;
+
+      const p2 = sessionManager.startDebugging(s2.id, '/work/app.js', [], { stopOnEntry: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const r2 = await p2;
+      expect(r2.state).toBe(SessionState.INITIALIZING);
+      expect(r2.data?.message).not.toMatch(/no program target/i);
+
+      const w2Promise = sessionManager.waitForStop(s2.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const w2 = await w2Promise;
+      expect(w2.data?.pending).toBe(true);
+      expect(w2.data?.message).not.toMatch(/no program target/i);
+    });
+
+    it('omits the sentence at the ceiling for a language that does not track a program target, for noDebug, and for attach', async () => {
+      // Non-tracking language (mock)
+      const mockSession = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+      dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+        setMockProxyRunning(dependencies.mockProxyManager, true);
+        dependencies.mockProxyManager.startCalls.push(startConfig);
+      }) as any;
+
+      const mockStart = sessionManager.startDebugging(mockSession.id, '/work/app.mock', [], { stopOnEntry: false });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const mockStarted = await mockStart;
+      expect(mockStarted.state).toBe(SessionState.INITIALIZING);
+      expect(mockStarted.data?.message).not.toMatch(/no program target/i);
+
+      const mockWaitPromise = sessionManager.waitForStop(mockSession.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const mockWait = await mockWaitPromise;
+      expect(mockWait.data?.pending).toBe(true);
+      expect(mockWait.data?.message).not.toMatch(/no program target/i);
+
+      // noDebug JavaScript launch at the ceiling
+      const noDebugSession = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+      setupJsHandshake();
+      dependencies.mockProxyManager.start = vi.fn().mockImplementation(async (startConfig) => {
+        setMockProxyRunning(dependencies.mockProxyManager, true);
+        dependencies.mockProxyManager.startCalls.push(startConfig);
+        dependencies.mockProxyManager.emit('expects-program-target' as any);
+      }) as any;
+
+      const noDebugStart = sessionManager.startDebugging(noDebugSession.id, '/work/app.js', [], { noDebug: true });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const noDebugStarted = await noDebugStart;
+      expect(noDebugStarted.state).toBe(SessionState.INITIALIZING);
+      expect(noDebugStarted.data?.message).not.toMatch(/no program target/i);
+
+      const noDebugWaitPromise = sessionManager.waitForStop(noDebugSession.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const noDebugWait = await noDebugWaitPromise;
+      expect(noDebugWait.data?.pending).toBe(true);
+      expect(noDebugWait.data?.message).not.toMatch(/no program target/i);
+
+      // Launch-shaped attach (request: 'attach') at the ceiling
+      const attachSession = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+      const attachStart = sessionManager.startDebugging(
+        attachSession.id,
+        '/work/app.js',
+        [],
+        { request: 'attach', port: 9229 } as any
+      );
+      await vi.advanceTimersByTimeAsync(31_000);
+      const attachStarted = await attachStart;
+      expect(attachStarted.state).toBe(SessionState.INITIALIZING);
+      expect(attachStarted.data?.message).not.toMatch(/no program target/i);
+
+      const attachWaitPromise = sessionManager.waitForStop(attachSession.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      const attachWait = await attachWaitPromise;
+      expect(attachWait.data?.pending).toBe(true);
+      expect(attachWait.data?.message).not.toMatch(/no program target/i);
+    });
+
+    it('clears launchReadinessCeilingReached across restart_debugging so a slow restart does not warn before its own ceiling', async () => {
+      const session = await sessionManager.createSession({ language: DebugLanguage.JAVASCRIPT });
+      const proxies: MockProxyManager[] = [];
+      (dependencies.proxyManagerFactory.create as ReturnType<typeof vi.fn>).mockImplementation(() => {
+        const proxy = createNeverConnectingJsProxy();
+        proxies.push(proxy);
+        return proxy;
+      });
+
+      // Run 1 hits the ceiling
+      const run1 = sessionManager.startDebugging(session.id, '/work/app.js', [], { stopOnEntry: false });
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect((await run1).data?.message).toMatch(NO_TARGET_YET_PATTERN);
+
+      // Run 2 starts fresh: before Run 2 hits its own ceiling, wait_for_stop must NOT carry Run 1's ceiling fact
+      const run2 = sessionManager.restartDebugging(session.id);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const earlyWait = sessionManager.waitForStop(session.id, 2_000);
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect((await earlyWait).data?.message).not.toMatch(/no program target/i);
+
+      // Finish Run 2 cleanly on Run 2's proxy
+      proxies[1].emit('program-target-connected' as any);
+      proxies[1].emit('adapter-configured');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect((await run2).state).toBe(SessionState.RUNNING);
+    });
   });
 });

@@ -284,6 +284,13 @@ export interface Run {
    */
   programTargetConnected?: boolean;
   /**
+   * True once this run's launch readiness wait hit its ceiling without the
+   * session leaving `INITIALIZING` (issue #1585). Written by `DebugLauncher`
+   * when `waitForLaunchReadiness` answers `'not-launched'`, read through
+   * `runFactsOf`, and reset per launch/attach by `resetProgramTargetTracking`.
+   */
+  launchReadinessCeilingReached?: boolean;
+  /**
    * Engine step-in filter hints (`AdapterPolicy.describeStepInFilter`) already
    * delivered in a returned stop answer during this run (issue #1328), keyed by
    * the hint's text so each distinct hint is appended at most once per run
