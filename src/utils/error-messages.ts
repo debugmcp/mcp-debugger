@@ -602,6 +602,7 @@ export const ErrorMessages = {
     why: {
       armedSummary?: string;
       attachBreakpointClause?: string;
+      noProgramTargetYetClause?: string;
       debuggerOffWhy?: string;
       loggingSummary?: string;
       noUncaughtStop?: NoUncaughtStop;
@@ -610,11 +611,17 @@ export const ErrorMessages = {
   ) => {
     if (state === 'initializing') {
       return `The session is still starting after ${seconds}s (its launch or attach has not completed). ` +
+        (why.noProgramTargetYetClause ? `${why.noProgramTargetYetClause} ` : '') +
         `Call wait_for_stop again to keep waiting.`;
     }
     if (why.debuggerOffWhy) {
       return `The program is still running after ${seconds}s — ${why.debuggerOffWhy}. ` +
         `Call wait_for_stop again to wait for it to end.`;
+    }
+    if (why.noProgramTargetYetClause) {
+      return `The program is still running after ${seconds}s. ` +
+        `${why.noProgramTargetYetClause} ` +
+        `Call wait_for_stop again to keep waiting.`;
     }
     // Logpoints the adapter runs on never stop the program, so they are
     // named apart from what is armed to stop it (issue #865): a caller who

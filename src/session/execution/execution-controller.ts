@@ -92,6 +92,7 @@ import { waitForSubtreeSettle } from './session-state-wait.js';
 import { describeReleasedChildren, describeTreeAnswer, withReleasedChildren } from './tree-settle.js';
 import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
 import {
+  buildAwaitingProgramTargetNote,
   buildRunToCompletionSummary,
   buildPendingAttachBreakpointClause,
   exitOutputTail,
@@ -1482,9 +1483,11 @@ export class ExecutionController {
     // armed; with nothing, no pause is promised. An entry stop is not part of
     // it — that belongs to the launch, which is behind a running program.
     const arming = describeLaunchArming(session, false);
+    const run = this.runOf(session);
     const pendingClause = state === SessionState.RUNNING
-      ? buildPendingAttachBreakpointClause(arming, this.runOf(session))
+      ? buildPendingAttachBreakpointClause(arming, run)
       : undefined;
+    const noProgramTargetYetClause = buildAwaitingProgramTargetNote(state, run);
     const inFlightStep =
       state === SessionState.RUNNING && session.inFlightStep
         ? {
@@ -1506,6 +1509,7 @@ export class ExecutionController {
             ...(debuggerOffWhy(session) ? { debuggerOffWhy: debuggerOffWhy(session) } : {}),
             ...(inFlightStep ? { inFlightStep } : {}),
             attachBreakpointClause: pendingClause,
+            ...(noProgramTargetYetClause ? { noProgramTargetYetClause } : {}),
             noUncaughtStop: arming.noUncaughtStop
           }
         )),
