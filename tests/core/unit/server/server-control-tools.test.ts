@@ -705,6 +705,209 @@ describe('Server Control Tools Tests', () => {
       expect(content.warning).toMatch(/'scriptPath' is a top-level start_debugging parameter/);
     });
 
+    it.each([
+      ['stopOnEntry', true, 'true'],
+      ['stopOnEntry', false, 'false'],
+      ['justMyCode', false, 'false'],
+      ['justMyCode', true, 'true'],
+      ['noDebug', true, 'true'],
+      ['noDebug', false, 'false']
+    ] as const)('reads top-level %s=%s on start_debugging with factual wording, including string coercion (#1524)', async (key, expectedBool, coercedString) => {
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        sessionLifecycle: 'ACTIVE'
+      });
+      mockSessionManager.startDebugging.mockImplementation(
+        async (_id: string, _script: string, _args: unknown, dapLaunchArgs?: Record<string, unknown>) =>
+          dapLaunchArgs?.[key] === expectedBool
+            ? { success: true, state: 'running', data: { message: `Received ${key}=${String(expectedBool)}` } }
+            : { success: true, state: 'running', data: { message: `Dropped ${key}` } }
+      );
+
+      for (const rawValue of [expectedBool, coercedString]) {
+        const result = await callToolHandler({
+          method: 'tools/call',
+          params: {
+            name: 'start_debugging',
+            arguments: {
+              sessionId: 'test-session',
+              scriptPath: '/path/to/app',
+              [key]: rawValue
+            }
+          }
+        });
+
+        const content = JSON.parse(result.content[0].text);
+        expect(content.success).toBe(true);
+        expect(content.message).toBe(`Received ${key}=${String(expectedBool)}`);
+        expect(content.warning).toBe(`Read top-level ${key} as dapLaunchArgs.${key}=${String(expectedBool)}. Pass it inside dapLaunchArgs.`);
+      }
+    });
+
+    it.each([
+      ['stopOnEntry', false, true],
+      ['justMyCode', true, false],
+      ['noDebug', false, true]
+    ] as const)('keeps dapLaunchArgs.%s and ignores top-level when both placements are given (#1524)', async (key, nested, topLevel) => {
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        sessionLifecycle: 'ACTIVE'
+      });
+      mockSessionManager.startDebugging.mockImplementation(
+        async (_id: string, _script: string, _args: unknown, dapLaunchArgs?: Record<string, unknown>) => ({
+          success: true,
+          state: 'running',
+          data: { message: `Effective ${key}=${String(dapLaunchArgs?.[key])}` }
+        })
+      );
+
+      const result = await callToolHandler({
+        method: 'tools/call',
+        params: {
+          name: 'start_debugging',
+          arguments: {
+            sessionId: 'test-session',
+            scriptPath: '/path/to/app',
+            [key]: topLevel,
+            dapLaunchArgs: { [key]: nested }
+          }
+        }
+      });
+
+      const content = JSON.parse(result.content[0].text);
+      expect(content.message).toBe(`Effective ${key}=${String(nested)}`);
+      expect(content.warning).toBe(
+        `${key} was passed in both dapLaunchArgs (${String(nested)}) and at the top level (${String(topLevel)}); kept dapLaunchArgs.${key} and ignored the top-level value. Pass it inside dapLaunchArgs.`
+      );
+    });
+
+    it('treats dapLaunchArgs: null as absent and still copies a valid top-level alias (#1524)', async () => {
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        sessionLifecycle: 'ACTIVE'
+      });
+      mockSessionManager.startDebugging.mockImplementation(
+        async (_id: string, _script: string, _args: unknown, dapLaunchArgs?: Record<string, unknown>) => ({
+          success: true,
+          state: 'running',
+          data: { message: `Received noDebug=${String(dapLaunchArgs?.noDebug)}` }
+        })
+      );
+
+      const withAlias = await callToolHandler({
+        method: 'tools/call',
+        params: {
+          name: 'start_debugging',
+          arguments: {
+            sessionId: 'test-session',
+            scriptPath: '/path/to/app',
+            noDebug: true,
+            dapLaunchArgs: null
+          }
+        }
+      });
+
+      const content = JSON.parse(withAlias.content[0].text);
+      expect(content.success).toBe(true);
+      expect(content.message).toBe('Received noDebug=true');
+      expect(content.warning).toBe('Read top-level noDebug as dapLaunchArgs.noDebug=true. Pass it inside dapLaunchArgs.');
+
+      const withoutAlias = await callToolHandler({
+        method: 'tools/call',
+        params: {
+          name: 'start_debugging',
+          arguments: {
+            sessionId: 'test-session',
+            scriptPath: '/path/to/app',
+            dapLaunchArgs: null
+          }
+        }
+      });
+
+      const bareContent = JSON.parse(withoutAlias.content[0].text);
+      expect(bareContent.success).toBe(true);
+      expect(bareContent.message).toBe('Received noDebug=undefined');
+      expect(bareContent.warning).toBeUndefined();
+    });
+
+    it.each([
+      ['array', []],
+      ['string', 'nope'],
+      ['number', 7]
+    ] as const)('refuses malformed dapLaunchArgs (%s) with InvalidParams alongside a valid top-level alias (#1524)', async (_label, badBag) => {
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        sessionLifecycle: 'ACTIVE'
+      });
+
+      let thrown: unknown;
+      try {
+        await callToolHandler({
+          method: 'tools/call',
+          params: {
+            name: 'start_debugging',
+            arguments: {
+              sessionId: 'test-session',
+              scriptPath: '/path/to/app',
+              noDebug: true,
+              dapLaunchArgs: badBag
+            }
+          }
+        });
+      } catch (error) {
+        thrown = error;
+      }
+
+      expect(thrown).toMatchObject({
+        code: -32602,
+        message: expect.stringContaining('dapLaunchArgs must be an object when provided')
+      });
+      expect(mockSessionManager.startDebugging).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['stopOnEntry', 'sometimes'],
+      ['justMyCode', 'sometimes'],
+      ['noDebug', 'sometimes'],
+      ['noDebug', null]
+    ] as const)(
+      'refuses a non-boolean top-level %s (%j) on start_debugging with InvalidParams (#1524)',
+      async (key, badValue) => {
+        mockSessionManager.getSession.mockReturnValue({
+          run: {},
+          id: 'test-session',
+          sessionLifecycle: 'ACTIVE'
+        });
+
+        let thrown: unknown;
+        try {
+          await callToolHandler({
+            method: 'tools/call',
+            params: {
+              name: 'start_debugging',
+              arguments: {
+                sessionId: 'test-session',
+                scriptPath: '/path/to/app',
+                [key]: badValue
+              }
+            }
+          });
+        } catch (error) {
+          thrown = error;
+        }
+
+        expect(thrown).toMatchObject({
+          code: -32602,
+          message: expect.stringContaining(`${key} must be a boolean when provided`)
+        });
+        expect(mockSessionManager.startDebugging).not.toHaveBeenCalled();
+      }
+    );
+
     it('passes legitimate DAP launch keys through untouched with no warning', async () => {
       mockSessionManager.getSession.mockReturnValue({
         run: {},

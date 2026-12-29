@@ -94,9 +94,42 @@ describe('validateBreakOnExceptions', () => {
 });
 
 describe('normalizeStartDebuggingArgs', () => {
-  it('leaves a non-object dapLaunchArgs untouched', () => {
-    const result = normalizeStartDebuggingArgs(undefined, 'all');
-    expect(result).toEqual({ dapLaunchArgs: undefined, breakOnExceptions: 'all', warnings: [] });
+  it('leaves an omitted or null dapLaunchArgs untouched when no top-level aliases are given', () => {
+    expect(normalizeStartDebuggingArgs(undefined, 'all')).toEqual({
+      dapLaunchArgs: undefined,
+      breakOnExceptions: 'all',
+      warnings: []
+    });
+    expect(normalizeStartDebuggingArgs(null as never, 'all')).toEqual({
+      dapLaunchArgs: undefined,
+      breakOnExceptions: 'all',
+      warnings: []
+    });
+  });
+
+  it('treats dapLaunchArgs: null as absent so top-level aliases are still copied (#1524)', () => {
+    const result = normalizeStartDebuggingArgs(null as never, undefined, { noDebug: true });
+    expect(result.dapLaunchArgs).toEqual({ noDebug: true });
+    expect(result.warnings).toEqual([
+      'Read top-level noDebug as dapLaunchArgs.noDebug=true. Pass it inside dapLaunchArgs.'
+    ]);
+  });
+
+  it.each([
+    ['array', []],
+    ['string', 'nope'],
+    ['number', 7]
+  ] as const)('rejects a malformed dapLaunchArgs (%s) with InvalidParams even when a valid top-level alias is given (#1524)', (_label, badBag) => {
+    const call = () => normalizeStartDebuggingArgs(badBag as never, undefined, { noDebug: true });
+    expect(call).toThrow(ProtocolError);
+    let thrown: unknown;
+    try {
+      call();
+    } catch (error) {
+      thrown = error;
+    }
+    expect((thrown as ProtocolError).code).toBe(ProtocolErrorCode.InvalidParams);
+    expect((thrown as ProtocolError).message).toBe('dapLaunchArgs must be an object when provided');
   });
 
   it('strips every never-valid nested key with one warning each', () => {
@@ -133,6 +166,81 @@ describe('normalizeStartDebuggingArgs', () => {
     expect(result.breakOnExceptions).toBe('uncaught');
     expect(result.warnings[0]).toContain('the top-level value wins');
   });
+
+  it.each([
+    ['stopOnEntry', true, false],
+    ['justMyCode', false, true],
+    ['noDebug', true, false]
+  ] as const)('reads top-level %s into dapLaunchArgs with factual placement wording when omitted (#1524)', (key, first, second) => {
+    const fromUndefined = normalizeStartDebuggingArgs(undefined, undefined, { [key]: first });
+    expect(fromUndefined.dapLaunchArgs).toEqual({ [key]: first });
+    expect(fromUndefined.warnings).toEqual([
+      `Read top-level ${key} as dapLaunchArgs.${key}=${String(first)}. Pass it inside dapLaunchArgs.`
+    ]);
+
+    const fromObject = normalizeStartDebuggingArgs({ cwd: '/work' } as Record<string, unknown>, undefined, { [key]: second });
+    expect(fromObject.dapLaunchArgs).toEqual({ cwd: '/work', [key]: second });
+    expect(fromObject.warnings).toEqual([
+      `Read top-level ${key} as dapLaunchArgs.${key}=${String(second)}. Pass it inside dapLaunchArgs.`
+    ]);
+  });
+
+  it.each([
+    ['stopOnEntry', false, true],
+    ['justMyCode', true, false],
+    ['noDebug', false, true]
+  ] as const)('keeps dapLaunchArgs.%s and ignores top-level when both placements are given (#1524)', (key, nested, topLevel) => {
+    const result = normalizeStartDebuggingArgs(
+      { [key]: nested } as Record<string, unknown>,
+      undefined,
+      { [key]: topLevel }
+    );
+
+    expect(result.dapLaunchArgs).toEqual({ [key]: nested });
+    expect(result.warnings).toEqual([
+      `${key} was passed in both dapLaunchArgs (${String(nested)}) and at the top level (${String(topLevel)}); kept dapLaunchArgs.${key} and ignored the top-level value. Pass it inside dapLaunchArgs.`
+    ]);
+  });
+
+  it.each([
+    ['null', null],
+    ['string "false"', 'false']
+  ] as const)('keeps an explicit nested non-boolean (%s) over a valid top-level alias and warns (#1524)', (_label, nested) => {
+    const result = normalizeStartDebuggingArgs(
+      { noDebug: nested } as Record<string, unknown>,
+      undefined,
+      { noDebug: true }
+    );
+
+    expect(result.dapLaunchArgs).toEqual({ noDebug: nested });
+    expect(result.warnings).toEqual([
+      `noDebug was passed in both dapLaunchArgs (${String(nested)}) and at the top level (true); kept dapLaunchArgs.noDebug and ignored the top-level value. Pass it inside dapLaunchArgs.`
+    ]);
+  });
+
+  it.each([
+    ['stopOnEntry', 'sometimes'],
+    ['justMyCode', 'sometimes'],
+    ['noDebug', 'sometimes'],
+    ['stopOnEntry', null],
+    ['justMyCode', null],
+    ['noDebug', null],
+    ['noDebug', 0]
+  ] as const)(
+    'rejects a non-boolean top-level %s (%j) with InvalidParams (#1524)',
+    (key, badValue) => {
+      const call = () => normalizeStartDebuggingArgs(undefined, undefined, { [key]: badValue });
+      expect(call).toThrow(ProtocolError);
+      let thrown: unknown;
+      try {
+        call();
+      } catch (error) {
+        thrown = error;
+      }
+      expect((thrown as ProtocolError).code).toBe(ProtocolErrorCode.InvalidParams);
+      expect((thrown as ProtocolError).message).toBe(`${key} must be a boolean when provided (got '${String(badValue)}')`);
+    }
+  );
 });
 
 describe('enforceExplicitNames', () => {
