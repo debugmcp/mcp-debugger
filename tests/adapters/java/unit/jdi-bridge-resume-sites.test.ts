@@ -153,9 +153,9 @@ describe('JDI bridge callStop has one claimant (#1546, rule A)', () => {
     // recordTimedOutCondition runs only where its call is checked to be the one out, under the same lock.
     const records = callsOf('recordTimedOutCondition');
     expect(records).toHaveLength(1);
-    const before = text.slice(Math.max(0, records[0] - 400), records[0]);
+    const before = text.slice(Math.max(0, records[0] - 1200), records[0]);
     expect(before, 'recordTimedOutCondition outside the outstanding check').toMatch(
-      /synchronized\s*\(\s*holdLock\s*\)\s*\{\s*if\s*\(\s*outstanding\s*==\s*conditionCall\s*\)\s*\{[^{}]*$/);
+      /synchronized\s*\(\s*holdLock\s*\)\s*\{\s*(?:if\s*\(\s*callEnded\s*\(\s*conditionCall\s*\)\s*\)\s*throw\s+new\s+VMDisconnectedException\s*\(\s*\)\s*;\s*)?if\s*\(\s*outstanding\s*==\s*conditionCall\s*\)\s*\{[^{}]*$/);
   });
 
   it('starts no call while the slot holds another thread (rule A), in the section that marks the call out', () => {
@@ -234,7 +234,7 @@ describe('JDI bridge session end (#1591)', () => {
     expect(body.match(/sessionEnded\s*\(/g)).toHaveLength(4);
   });
 
-  it('an evaluator method call lets the VM\'s going away through, never as an expression error', () => {
+  it('every catch in the evaluator lets the VM\'s going away through, never as an expression error', () => {
     const declared = text.search(/class\s+ExprEvaluator\s*\{/);
     expect(declared).toBeGreaterThanOrEqual(0);
     const open = text.indexOf('{', declared);
@@ -244,9 +244,103 @@ describe('JDI bridge session end (#1591)', () => {
       if (text[i] === '}' && --depth === 0) { close = i; break; }
     }
     const evaluator = text.slice(open, close);
+    // A method call site, an overload filter, a type check: wherever the
+    // evaluator catches Exception, the VM going away is rethrown first
+    // (j3 review finding 3), so a call that failed with the VM says so.
     const invokes = evaluator.match(/\.\s*invokeMethod\s*\(\s*thread\b/g) ?? [];
-    const rethrows = evaluator.match(/catch\s*\(\s*VMDisconnectedException\s+\w+\s*\)\s*\{\s*throw\s+\w+\s*;/g) ?? [];
+    const catches = [...evaluator.matchAll(/catch\s*\(\s*Exception\s+\w+\s*\)/g)].map(match => match.index!);
     expect(invokes.length).toBeGreaterThan(0);
-    expect(rethrows.length, 'one rethrow per method call site').toBe(invokes.length);
+    const bare = catches.filter(at => !/catch\s*\(\s*VMDisconnectedException\s+\w+\s*\)\s*\{\s*throw\s+\w+\s*;\s*\}\s*$/
+      .test(evaluator.slice(Math.max(0, at - 200), at)));
+    expect(bare.map(at => `line ${lineAt(text, open + at)}`), 'a catch (Exception) with no VMDisconnectedException rethrow before it').toEqual([]);
+  });
+});
+
+/**
+ * Whether a call's session is over (the session or the VM ended, or the call
+ * failed because the VM went away) is decided in one place, `callEnded`, and
+ * every site that says anything about a call after the fact reads it (j3
+ * review findings 1 and 2: two sites did not ask, and said a false line
+ * before `terminated`). A method that refers to a call and sends something
+ * must read the predicate, or be one of the sites that speak while the call
+ * is out (named below with why); a new one fails here until it is decided.
+ */
+describe('JDI bridge: what is said about a call after the fact reads one predicate (#1591)', () => {
+  const text = code(fs.readFileSync(SOURCE, 'utf8'));
+
+  /** Every method: name, parameter list, body. */
+  function methods(): Array<{ name: string; params: string; body: string; start: number; end: number }> {
+    const out: Array<{ name: string; params: string; body: string; start: number; end: number }> = [];
+    const declaration = /(?:private|static|public)[\w<>[\], ]*\s+(\w+)\s*\(([^)]*)\)[^{;]*\{/g;
+    for (const match of text.matchAll(declaration)) {
+      const open = text.indexOf('{', match.index! + match[0].length - 1);
+      let depth = 0;
+      for (let i = open; i < text.length; i++) {
+        if (text[i] === '{') depth++;
+        if (text[i] === '}' && --depth === 0) {
+          out.push({ name: match[1], params: match[2], body: text.slice(open, i + 1), start: open, end: i + 1 });
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Sites that speak about a call while it is out, at a request or an event: never after the fact. */
+  const LIVE: Record<string, string> = {
+    handleSuspensionState: 'the --debug probe',
+    handleStackTrace: 'R3: a read on the thread while its call is out',
+    refusedInsideCall: 'R3: a read on the thread while its call is out',
+    handleContinue: 'answers a continue while the call is out (N1)',
+    handleStep: 'answers a step while the call is out (D2)',
+    sayCallKeepsStop: 'the continue\'s notice, while the call is out',
+    handleEvaluate: 'D1 and the start of a call',
+    letRunInsideCall: 'an event inside the call, while it is out',
+    endHolds: 'the session\'s end itself: answers that the session ended'
+  };
+  const AFTER_THE_FACT = ['callReturned', 'answerEvaluate', 'evaluateBoundPassed', 'startEventLoop'];
+
+  it('every method that refers to a call and says something reads callEnded, or speaks while the call is out', () => {
+    const undecided: string[] = [];
+    for (const method of methods()) {
+      const refersToCall = /\bCall\s+\w+\s*(?:[,)=;]|$)/.test(method.params) || /\bCall\s+\w+\s*[,)=;]/.test(method.body)
+        || /\boutstanding\b|\bconditionCall\b/.test(method.body);
+      const says = /\bsend(?:Event|OutputEvent|ErrorResponse|Response|EvaluateResult|StoppedEvent)\s*\(/.test(method.body);
+      if (!refersToCall || !says || method.name in LIVE) continue;
+      if (!/\bcallEnded\s*\(/.test(method.body)) undecided.push(`${method.name} (line ${lineAt(text, method.start)})`);
+    }
+    expect(undecided, 'says something about a call without reading callEnded').toEqual([]);
+    for (const name of AFTER_THE_FACT) {
+      expect(methods().find(method => method.name === name)?.body ?? '', name).toMatch(/\bcallEnded\s*\(/);
+    }
+  });
+
+  it('decides the predicate only in callEnded: no other site reads the epoch or vmGone', () => {
+    const [start, end] = bodyOf(text, 'callEnded');
+    const reads: string[] = [];
+    for (const match of text.matchAll(/\b(?:sessionEpoch|vmGone)\b/g)) {
+      const at = match.index!;
+      if (at >= start && at < end) continue;
+      const tail = text.slice(at, at + 40);
+      const before = text.slice(Math.max(0, at - 40), at);
+      const isWrite = /^(?:sessionEpoch\s*\+\+|vmGone\s*=(?!=))/.test(tail) // advanced, or set
+        || /new\s+Call\s*\([^)]*$/.test(before)           // the call's epoch, taken when it is made
+        || /(?:boolean|int)\s+$/.test(before)                // the declarations
+        || /call\.vmGone\s*=\s*$/.test(before)              // callReturned stores its parameter
+        || /,\s*$/.test(before) && /^vmGone\s*\)/.test(tail);
+      if (!isWrite) reads.push(`line ${lineAt(text, at)}: ${text.slice(Math.max(0, at - 30), at + 20).replace(/\s+/g, ' ')}`);
+    }
+    expect(reads, 'the epoch or vmGone read outside callEnded').toEqual([]);
+  });
+
+  it('a VMDisconnectedException met while the answer is formatted sets vmGone before the answer is decided', () => {
+    const [start, end] = bodyOf(text, 'answerEvaluate');
+    const body = text.slice(start, end);
+    const caught = body.search(/vmDisconnected\s*\(\s*e\s*\)/);
+    const set = body.search(/call\.vmGone\s*=\s*true/);
+    const decided = body.lastIndexOf('callEnded(');
+    expect(caught, 'answerEvaluate asks whether the failure is the VM going away').toBeGreaterThanOrEqual(0);
+    expect(set, 'and sets vmGone').toBeGreaterThan(caught);
+    expect(decided, 'before the answer reads the predicate').toBeGreaterThan(set);
   });
 });

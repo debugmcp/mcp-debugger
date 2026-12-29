@@ -694,7 +694,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   type SuspensionState = {
     threads: Array<{ id: number; name: string; suspendCount: number }>;
     calls: number; call: number; callStop: number; held: number; kept: number; owedAll: number;
-    paused: number[]; allStopThreads: number[];
+    paused: number[]; allStopThreads: number[]; callBoundPassed: boolean;
   };
   async function suspensionState(): Promise<SuspensionState> {
     const response = await client.request('jdiSuspensionState');
@@ -1605,19 +1605,28 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
 
   // R14 (R5): the delay knob is a test knob: without --debug it is ignored.
   it('attach: the call-start, call-processing and session-end delays are ignored without --debug', async () => {
-    const { frame } = await castHoldA('attach', 'knob-off', [BPA],
-      ['-Djdibridge.callStartDelayMs=3000', '-Djdibridge.callProcessDelayMs=3000', '-Djdibridge.vmEndDelayMs=3000'], EVALUATE_BOUND_MS, false);
+    const { frame } = await castHoldA('attach', 'knob-off', [BPA, { line: BPS, condition: 'busyMs(2500) == 2500', suspendPolicy: 'thread' }],
+      ['-Djdibridge.callStartDelayMs=3000', '-Djdibridge.callProcessDelayMs=3000', '-Djdibridge.vmEndDelayMs=3000',
+        '-Djdibridge.conditionRecordDelayMs=3000'], EVALUATE_BOUND_MS, false);
     const { value, ms } = await timed(() => evaluate('yes()', frame));
     expect(value).toMatchObject({ success: true, body: { result: 'true' } });
     expect(ms).toBeLessThan(1_500);
     expect(await client.request('continue', {})).toMatchObject({ success: true });
     await waitForOut(/^A passed$/m);
+    // A condition whose call outlives its bound (1.5 s) is reported at the
+    // bound, not 3 s after it.
+    const beforeU = client.frames.length;
+    const went = performance.now();
+    go('go-U2');
+    await expect.poll(() => eventsSince(client, beforeU, 'stopped').length, { timeout: FINISH_MS, interval: 20 }).toBeGreaterThan(0);
+    expect(performance.now() - went).toBeLessThan(CONDITION_BOUND_MS + 2_000);
     // The VM's end is said at once (#1591's knob is a test knob too).
     const killedAt = client.frames.length;
-    const ended = performance.now();
     const exited = once(jvm!, 'exit');
     jvm!.kill('SIGKILL');
     await exited;
+    // From the JVM's exit: how long the OS takes to kill it is not the bridge's.
+    const ended = performance.now();
     await expect.poll(() => client.frames.slice(killedAt).some(m => m.type === 'event' && (m as DebugProtocol.Event).event === 'terminated'),
       { timeout: FINISH_MS, interval: 20 }).toBe(true);
     expect(performance.now() - ended).toBeLessThan(2_000);
@@ -1655,22 +1664,42 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   // call or the thread before "terminated", and an evaluate still waiting is
   // answered that the session ended.
   const VM_END_DELAY = '-Djdibridge.vmEndDelayMs=1500';
-  const DEATH_CASES = [
-    { name: 'an evaluate before its bound', boundMs: EVALUATE_BOUND_MS, condition: false, continueFirst: false, pastBound: false },
+  // A bound that cannot pass while a case sets up: those cases are about the
+  // VM dying before it (finding 6 of the j3 review).
+  const NO_BOUND_MS = 30_000;
+  type DeathCase = {
+    name: string; boundMs: number; condition: boolean; continueFirst: boolean; pastBound: boolean;
+    expression?: string; props?: string[]; returnedFirst?: boolean; recordLate?: boolean;
+  };
+  const DEATH_CASES: DeathCase[] = [
+    { name: 'an evaluate before its bound', boundMs: NO_BOUND_MS, condition: false, continueFirst: false, pastBound: false },
     { name: 'an evaluate past its bound', boundMs: 500, condition: false, continueFirst: false, pastBound: true },
-    { name: 'an evaluate whose thread\'s stop survived a continue', boundMs: EVALUATE_BOUND_MS, condition: false, continueFirst: true, pastBound: false },
-    { name: 'a condition before its bound', boundMs: EVALUATE_BOUND_MS, condition: true, continueFirst: false, pastBound: false },
-    { name: 'a condition whose stop was reported mid-call', boundMs: EVALUATE_BOUND_MS, condition: true, continueFirst: false, pastBound: true }
+    { name: 'an evaluate whose thread\'s stop survived a continue', boundMs: NO_BOUND_MS, condition: false, continueFirst: true, pastBound: false },
+    { name: 'a condition before its bound', boundMs: NO_BOUND_MS, condition: true, continueFirst: false, pastBound: false,
+      props: [`-Djdibridge.conditionBoundMs=${NO_BOUND_MS}`] },
+    { name: 'a condition whose stop was reported mid-call', boundMs: NO_BOUND_MS, condition: true, continueFirst: false, pastBound: true },
+    // j3 review finding 2: the call returned a reference; its processing (the
+    // knob, 2 s) comes after the VM died, and reading the value needs the VM.
+    { name: 'an evaluate whose call returned a reference, read after the VM died', boundMs: NO_BOUND_MS, condition: false,
+      continueFirst: true, pastBound: false, expression: 'who.toUpperCase()', returnedFirst: true,
+      props: ['-Djdibridge.callProcessDelayMs=2000', '-Djdibridge.vmEndDelayMs=5000'] },
+    // j3 review finding 1: the condition's bound passed; its stop is recorded
+    // 3 s later (the knob); the VM dies in between, and the failed call is
+    // processed before the record.
+    { name: 'a condition whose bound passed, the VM dying before its stop is recorded', boundMs: NO_BOUND_MS, condition: true,
+      continueFirst: false, pastBound: false, recordLate: true,
+      props: ['-Djdibridge.conditionRecordDelayMs=3000', '-Djdibridge.vmEndDelayMs=5000'] }
   ];
   for (const death of DEATH_CASES) {
     it(`attach: #1591: the VM dying during ${death.name} says nothing about the call before terminated`, async () => {
       let answered: Promise<DebugProtocol.EvaluateResponse> | undefined;
       let caller: number;
+      const props = [VM_END_DELAY, ...(death.props ?? [])];
       if (death.condition) {
         // No other stop: a condition that failed would be reported at once.
         castRun(`death-${DEATH_CASES.indexOf(death)}`, 'attach');
         await run('attach', 'Cast', [{ line: BPS, condition: 'busyMs(8000) == 8000', suspendPolicy: 'thread' }], [castDir],
-          death.boundMs, [VM_END_DELAY]);
+          death.boundMs, props);
         await expectEveryTick();
         const before = client.frames.length;
         go('go-U2');
@@ -1680,11 +1709,22 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
           await expect.poll(() => stopsOn(caller, before).some(stop => /inside that call/.test(String(stop.body.description ?? ''))),
             { timeout: FINISH_MS }).toBe(true);
         }
+        if (death.recordLate) {
+          // The bound has passed and the stop is not recorded yet.
+          await expect.poll(async () => (await suspensionState()).callBoundPassed, { timeout: FINISH_MS, interval: 20 }).toBe(true);
+          expect(stopsOn(caller, before)).toEqual([]);
+        }
       } else {
-        const { a, frame } = await castHoldA('attach', `death-${DEATH_CASES.indexOf(death)}`, [BPA], [VM_END_DELAY], death.boundMs);
+        const { a, frame } = await castHoldA('attach', `death-${DEATH_CASES.indexOf(death)}`, [BPA], props, death.boundMs);
         caller = a;
-        answered = evaluateLater('spin()', frame);
-        await callRunning(a);
+        answered = evaluateLater(death.expression ?? 'spin()', frame);
+        if (death.returnedFirst) {
+          // The call returns at once; the knob holds its processing.
+          await expect.poll(async () => (await suspensionState()).call, { timeout: FINISH_MS, interval: 20 }).toBe(a);
+          await new Promise(resolve => setTimeout(resolve, 300));
+        } else {
+          await callRunning(a);
+        }
         if (death.continueFirst) {
           const beforeContinue = client.frames.length;
           expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
@@ -1713,10 +1753,26 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
       await new Promise(resolve => setTimeout(resolve, 1_000));
       const said = client.frames.slice(killedAt).filter(m => m.type === 'event').map(m => m as DebugProtocol.Event)
         .filter(e => e.event === 'stopped'
-          || (e.event === 'output' && /returned after|Back at its stop|at its stop/.test(String((e.body as { output?: string }).output ?? ''))));
+          || (e.event === 'output' && /returned after|returned just after|Back at its stop|at its stop/.test(String((e.body as { output?: string }).output ?? ''))));
       expect(said.map(describeFrame), `caller ${caller}`).toEqual([]);
+      expect(client.frames.slice(killedAt).filter(m => m.type === 'event' && (m as DebugProtocol.Event).event === 'terminated')).toHaveLength(1);
     }, TEST_TIMEOUT_MS);
   }
+
+  // j3 review finding 4: once the VM is gone, a stackTrace says the session
+  // ended, never an empty stack or that the thread is not the program's.
+  it('attach: #1587: a stackTrace after the VM died answers that the session ended', async () => {
+    const { a } = await castHoldA('attach', 'stack-vm-gone', [BPA]);
+    const killedAt = client.frames.length;
+    const exited = once(jvm!, 'exit');
+    jvm!.kill('SIGKILL');
+    await exited;
+    await expect.poll(() => client.frames.slice(killedAt).some(m => m.type === 'event' && (m as DebugProtocol.Event).event === 'terminated'),
+      { timeout: FINISH_MS, interval: 20 }).toBe(true);
+    const stack = await client.request('stackTrace', { threadId: a }, 5_000);
+    expect(stack.success, JSON.stringify(stack)).toBe(false);
+    expect(stack.message).toBe(`Thread ${a}'s frames cannot be read: the session ended, and the debugger is no longer connected to the program.`);
+  }, TEST_TIMEOUT_MS);
 
   // ---- #1587: a stack is the requested thread's, or an answer that says why not ----
   it('attach: #1587: a stackTrace for a running thread answers that it is running, never another thread\'s frames', async () => {
