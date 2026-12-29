@@ -64,6 +64,22 @@ function given(value: unknown): boolean {
   return value !== undefined && value !== null && value !== '';
 }
 
+function mergedHost(request: AttachAddressingRequest): string | undefined {
+  const { host } = { host: request.host, ...request.adapterConfig };
+  return typeof host === 'string' && host !== '' ? host : undefined;
+}
+
+/** Port attaches use a flat host, debugpy's connect object or a VM service URI. */
+export function attachPortHost(request: AttachAddressingRequest, config: Record<string, unknown>): string | undefined {
+  const { host, connect, vmServiceUri } = config;
+  if (typeof host === 'string' && host) return host;
+  if (connect && typeof connect === 'object' && 'host' in connect && typeof connect.host === 'string' && connect.host) {
+    return connect.host;
+  }
+  if (typeof vmServiceUri === 'string') return hostnameOf(vmServiceUri);
+  return mergedHost(request);
+}
+
 function hostnameOf(uri: string): string | undefined {
   try {
     return new URL(uri).hostname;
@@ -83,8 +99,7 @@ export function attachLocalityOf(request: AttachAddressingRequest): AttachLocali
   }
   if (given(request.port)) {
     // Match ProxyLauncher: adapterConfig keys override the top-level attach arguments.
-    const { host } = { host: request.host, ...request.adapterConfig };
-    return isLoopbackHost(typeof host === 'string' ? host : 'localhost') ? 'loopback' : 'remote';
+    return isLoopbackHost(mergedHost(request) ?? 'localhost') ? 'loopback' : 'remote';
   }
   for (const key of URI_KEYS) {
     const uri = request.adapterConfig?.[key];
@@ -116,6 +131,13 @@ export function classifyAttachAddressing(
   }
   const accepts = (form: AttachAddressing): boolean => accepted.includes(form);
   const hints = modes?.attachHints ?? {};
+  const key = modes?.unsupportedAttachHostKey;
+  if (key && request.adapterConfig && Object.hasOwn(request.adapterConfig, key) && !mergedHost(request)) {
+    return {
+      ok: false,
+      error: ErrorMessages.attachAddressingNotAccepted(language, `adapterConfig.${key}`, accepted, 'pass host')
+    };
+  }
 
   if (given(request.processId) && !accepts('processId')) {
     return {

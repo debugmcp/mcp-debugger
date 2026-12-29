@@ -58,6 +58,7 @@ export class JavaAdapterFactory implements IAdapterFactory {
         attach: 'spawn',
         // Port-only: JDWP has no PID step, a JVM opens its agent port at start-up (issue #903, #895)
         attachBy: ['port'],
+        unsupportedAttachHostKey: 'hostName',
         attachHints: {
           processId:
             'JDWP has no PID step; start the JVM with -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:<port> and pass that port'
