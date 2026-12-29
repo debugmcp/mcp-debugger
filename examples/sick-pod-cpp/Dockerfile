@@ -5,7 +5,7 @@ COPY app.cpp .
 # CodeLLDB symbolicates from it; -gdwarf-4 -O0 for faithful lines and locals.
 RUN g++ -std=c++17 -gdwarf-4 -O0 -o /pricer app.cpp
 
-FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update && \
     apt-get install -y --no-install-recommends libstdc++6 && \
     rm -rf /var/lib/apt/lists/*
