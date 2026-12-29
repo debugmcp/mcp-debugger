@@ -20,6 +20,10 @@ export function isBreakpointId(value: unknown): value is string {
 export interface BreakpointFields {
   id?: string;
   line: number;
+  /** Durable asked-for line recorded in every addressing mode (issue #1593). */
+  sourceLine?: number;
+  /** Asked-for line recorded in assert/content loud-snapping modes (issue #271). */
+  requestedLine?: number;
   condition?: string;
   logMessage?: string;
   /**
@@ -31,6 +35,63 @@ export interface BreakpointFields {
   wireLogMessage?: string;
   /** Java/JDI-only suspend policy, passed through as a non-standard field */
   suspendPolicy?: 'all' | 'thread';
+}
+
+/**
+ * The durable 1-based line a stored source breakpoint was asked for (issue
+ * #1593): `sourceLine` (recorded in every addressing mode), falling back to
+ * `requestedLine` and finally `line` for records constructed without it.
+ */
+export function askedLineOf(bp: { line: number; sourceLine?: number; requestedLine?: number }): number {
+  return bp.sourceLine ?? bp.requestedLine ?? bp.line;
+}
+
+export interface LineBatchConflict<T> {
+  /** The later entry held back from the batch. */
+  entry: T;
+  /** The earlier entry in the batch that already occupies `line`. */
+  existing: T;
+  /** The 1-based asked-for line that collided. */
+  line: number;
+}
+
+export interface UniqueLineBatch<T> {
+  /** Entries safe to send to the engine (at most one per asked-for line, in order). */
+  toSend: T[];
+  /** Later entries held back because an earlier entry already occupies the same asked-for line. */
+  heldBack: LineBatchConflict<T>[];
+}
+
+/**
+ * Verify per-file asked-for line uniqueness for a batch of source breakpoints
+ * (issue #1593). When `policy?.oneSourceBreakpointPerLine === true`, the first
+ * entry for each asked-for line is kept in `toSend` and every later entry on
+ * that line is placed in `heldBack` naming the earlier occupant. Otherwise
+ * every entry passes through to `toSend`.
+ */
+export function partitionUniqueLineBatch<
+  T extends { line: number; sourceLine?: number; requestedLine?: number }
+>(
+  entries: readonly T[],
+  policy?: AdapterPolicy | Pick<AdapterPolicy, 'oneSourceBreakpointPerLine'> | null
+): UniqueLineBatch<T> {
+  if (policy?.oneSourceBreakpointPerLine !== true) {
+    return { toSend: [...entries], heldBack: [] };
+  }
+  const seen = new Map<number, T>();
+  const toSend: T[] = [];
+  const heldBack: LineBatchConflict<T>[] = [];
+  for (const entry of entries) {
+    const line = askedLineOf(entry);
+    const existing = seen.get(line);
+    if (existing !== undefined) {
+      heldBack.push({ entry, existing, line });
+    } else {
+      seen.set(line, entry);
+      toSend.push(entry);
+    }
+  }
+  return { toSend, heldBack };
 }
 
 export function toSourceBreakpoint(bp: BreakpointFields): DebugProtocol.SourceBreakpoint {
@@ -57,13 +118,18 @@ export interface InitialBreakpoint {
  * The one place a stored breakpoint is copied for the proxy worker — a
  * launch's initial set, a child's adoption (issues #1334, #1349): the wire,
  * when the run's check produced one, goes in `logMessage`, which is the field
- * the worker and the IPC parser carry to the adapter unchanged.
+ * the worker and the IPC parser carry to the adapter unchanged. On engines
+ * with `oneSourceBreakpointPerLine` (issue #1593), the line carried is the
+ * durable asked-for line (`askedLineOf(bp)`), never a mutated bound line.
  */
-export function toInitialBreakpoint(bp: BreakpointFields & { id?: string; file: string }): InitialBreakpoint {
+export function toInitialBreakpoint(
+  bp: BreakpointFields & { id?: string; file: string },
+  policy?: AdapterPolicy | Pick<AdapterPolicy, 'oneSourceBreakpointPerLine'> | null
+): InitialBreakpoint {
   return {
     id: bp.id,
     file: bp.file,
-    line: bp.line,
+    line: policy?.oneSourceBreakpointPerLine === true ? askedLineOf(bp) : bp.line,
     condition: bp.condition,
     logMessage: bp.wireLogMessage ?? bp.logMessage,
     suspendPolicy: bp.suspendPolicy,
@@ -73,14 +139,20 @@ export function toInitialBreakpoint(bp: BreakpointFields & { id?: string; file: 
 /**
  * The wire form a given adapter must receive (issue #850): the policy's
  * logpoints.toWire when it declares one (js-debug compiles logpoints into
- * conditions), otherwise the plain mapping above. Use this at every
- * setBreakpoints construction site that knows its policy.
+ * conditions), otherwise the plain mapping above. On engines with
+ * `oneSourceBreakpointPerLine` (issue #1593), the line sent is always the
+ * durable asked-for line (`askedLineOf(bp)`), never a mutated bound line.
+ * Use this at every setBreakpoints construction site that knows its policy.
  */
 export function toWireSourceBreakpoint(
   bp: BreakpointFields,
-  policy?: Pick<AdapterPolicy, 'logpoints'> | null
+  policy?: AdapterPolicy | Pick<AdapterPolicy, 'logpoints' | 'oneSourceBreakpointPerLine'> | null
 ): DebugProtocol.SourceBreakpoint {
-  return policy?.logpoints?.toWire?.(bp) ?? toSourceBreakpoint(bp);
+  const effective =
+    policy?.oneSourceBreakpointPerLine === true
+      ? { ...bp, line: askedLineOf(bp) }
+      : bp;
+  return policy?.logpoints?.toWire?.(effective) ?? toSourceBreakpoint(effective);
 }
 
 export interface FunctionBreakpointFields {

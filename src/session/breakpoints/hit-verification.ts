@@ -21,8 +21,7 @@
  */
 import type { AdapterPolicy, Breakpoint, DapClientBehavior, FunctionBreakpoint } from '@debugmcp/shared';
 import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
-import { dapSourcePath } from '../../utils/dap-source.js';
-import { ErrorMessages } from '../../utils/error-messages.js';
+import { breakpointFileKey } from '../../utils/dap-source.js';
 import type { ManagedSession } from '../session-store.js';
 
 /** Apply the same connection-specific verdict to live answers, startup echoes and events. */
@@ -38,34 +37,8 @@ export function normalizeBreakpointAnswer<T extends { verified: boolean; message
   }
 }
 
-const windowsPathish = /^[a-z]:[\\/]/i;
-
-/**
- * Whether two breakpoint paths name the same file. Windows-style paths
- * compare case-insensitively with separators folded: adapters canonicalize
- * differently (js-debug lowercases the drive letter and emits backslashes)
- * and a caller may well have asked with forward slashes (#236, #673).
- *
- * Each side is first given the form a breakpoint's file is sent to the
- * adapter under (issue #1147): a path typed with a `..` segment or a doubled
- * separator goes out resolved, the adapter answers with what it was sent, and
- * the answer is about the file that was asked for. Without this the record
- * reported a `boundFile` that was only another spelling of its own file.
- */
 export function samePath(a: string, b: string): boolean {
-  if (a === b) {
-    return true;
-  }
-  const sentA = dapSourcePath(a);
-  const sentB = dapSourcePath(b);
-  if (sentA === sentB) {
-    return true;
-  }
-  if (!windowsPathish.test(sentA) || !windowsPathish.test(sentB)) {
-    return false;
-  }
-  const fold = (p: string) => p.toLowerCase().replace(/\\/g, '/');
-  return fold(sentA) === fold(sentB);
+  return a === b || breakpointFileKey(a) === breakpointFileKey(b);
 }
 
 /**
@@ -103,7 +76,6 @@ export function resetBinding(record: Breakpoint | FunctionBreakpoint): void {
   record.messageOrigin = undefined;
   record.uncheckedNote = undefined;
   record.adapterId = undefined;
-  delete (record as Breakpoint).sharedAdapterIdNote;
   record.boundFile = undefined;
   record.boundLine = undefined;
 }
@@ -270,40 +242,6 @@ export function mirrorsBreakpointsToChild(
 export function soleHolderOf<T extends { adapterId?: number }>(records: readonly T[], adapterId: number): T | undefined {
   const holders = records.filter((record) => record.adapterId === adapterId);
   return holders.length === 1 ? holders[0] : undefined;
-}
-
-/**
- * Reconcile `sharedAdapterIdNote` across every stored source breakpoint in the
- * session (issue #1593). Whenever two or more stored breakpoints hold the same
- * numeric `adapterId`, each receives one sentence naming the other breakpoint
- * id(s); any breakpoint that is now the sole holder (or has no `adapterId`)
- * has the property removed.
- */
-export function reconcileSharedAdapterIds(
-  session: Pick<ManagedSession, 'breakpoints'>
-): void {
-  const byAdapterId = new Map<number, Breakpoint[]>();
-  for (const bp of session.breakpoints.values()) {
-    if (typeof bp.adapterId === 'number') {
-      const group = byAdapterId.get(bp.adapterId);
-      if (group) {
-        group.push(bp);
-      } else {
-        byAdapterId.set(bp.adapterId, [bp]);
-      }
-    }
-  }
-  for (const bp of session.breakpoints.values()) {
-    if (typeof bp.adapterId === 'number') {
-      const group = byAdapterId.get(bp.adapterId);
-      if (group && group.length > 1) {
-        const otherIds = group.filter((other) => other.id !== bp.id).map((other) => other.id);
-        bp.sharedAdapterIdNote = ErrorMessages.sharedAdapterBreakpointId(bp.adapterId, otherIds);
-        continue;
-      }
-    }
-    delete bp.sharedAdapterIdNote;
-  }
 }
 
 /**

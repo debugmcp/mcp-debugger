@@ -34,6 +34,23 @@ export function dapSourcePath(file: string): string {
   return isAbsoluteOnThisHost(file) ? path.resolve(file) : file;
 }
 
+const WINDOWS_FILE_PATH = /^(?:[a-z]:[\\/]|\\\\[^\\])/i;
+
+/**
+ * Canonical file-identity key for comparing breakpoint file paths across set,
+ * list, remove, clear, anchor re-resolution, and batch grouping (issue #1593).
+ * Uses `dapSourcePath` so host-absolute dot segments and separators normalize,
+ * and folds case and slashes on Windows drive-letter and UNC paths. POSIX and
+ * remote/relative paths retain exact case.
+ */
+export function breakpointFileKey(file: string): string {
+  const sent = dapSourcePath(file);
+  if (WINDOWS_FILE_PATH.test(sent) || (process.platform === 'win32' && /^\/\/[^/]/.test(sent))) {
+    return sent.toLowerCase().replace(/\\/g, '/');
+  }
+  return sent;
+}
+
 /** The DAP `source` for a breakpoint's file: its path in that form, and the file's name whichever separator the path uses. */
 export function toDapSource(file: string): { path: string; name: string } {
   const sourcePath = dapSourcePath(file);

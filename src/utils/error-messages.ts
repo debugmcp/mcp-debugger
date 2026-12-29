@@ -1047,30 +1047,31 @@ export const ErrorMessages = {
 
   /**
    * Refusal of a second source breakpoint on a file and line the session
-   * already holds one on, for an engine whose breakpoint table keeps one
-   * breakpoint per line (issue #1593: CodeLLDB). Refused before the store
-   * changes and before anything is sent, pre-launch and live alike.
+   * already holds one on, for an engine that keeps one source breakpoint per
+   * file and line (issue #1593). Refused before the store changes and before
+   * anything is sent, pre-launch and live alike.
    * Used in: src/session/breakpoints/breakpoint-controller.ts
    * @param file - The source file path
-   * @param line - The 1-based line number
+   * @param line - The 1-based asked-for line number
    * @param existingBreakpointId - The id of the breakpoint already on that line
    */
   duplicateBreakpointOnLine: (file: string, line: number, existingBreakpointId: string) =>
-    `A breakpoint (${existingBreakpointId}) is already set at ${file}:${line}, and this debug engine ` +
-    `keeps only one breakpoint per line (a second entry on the same line overwrites or orphans the first). ` +
-    `Remove ${existingBreakpointId} with remove_breakpoint first, or combine both outputs into one logMessage.`,
+    `A source breakpoint already exists at ${file}:${line}. Remove ${existingBreakpointId} with remove_breakpoint before setting a replacement.`,
 
   /**
-   * One-sentence note when the debug engine assigns a breakpoint an `adapterId`
-   * that another stored breakpoint of the same session already holds (issue #1593).
-   * Used in: src/session/breakpoints/hit-verification.ts
-   * @param adapterId - The shared numeric adapter id
-   * @param otherBreakpointIds - The id(s) of the other stored breakpoint(s) holding the same id
+   * Message stamped on a later breakpoint held back from a per-file wire batch
+   * when a non-unique batch is encountered on a one-breakpoint-per-line engine
+   * (issue #1593). Never silently drops the entry.
+   * Used in: src/session/breakpoints/breakpoint-controller.ts,
+   *   src/proxy/dap-proxy-worker.ts, src/proxy/child-connections.ts
+   * @param file - The source file path
+   * @param line - The 1-based asked-for line number
+   * @param existingBreakpointId - The id of the earlier breakpoint occupying that line, when known
    */
-  sharedAdapterBreakpointId: (adapterId: number, otherBreakpointIds: readonly string[]) =>
-    `The debug engine assigned adapter id ${adapterId}, which is already held by ` +
-    `${otherBreakpointIds.length === 1 ? `breakpoint ${otherBreakpointIds[0]}` : `breakpoints ${otherBreakpointIds.join(', ')}`} ` +
-    `(the two breakpoints share one engine breakpoint).`,
+  heldBackDuplicateBreakpointOnLine: (file: string, line: number, existingBreakpointId?: string) =>
+    existingBreakpointId !== undefined
+      ? `Not sent to the debug engine: ${file}:${line} is already held by breakpoint ${existingBreakpointId}. Remove ${existingBreakpointId} with remove_breakpoint first.`
+      : `Not sent to the debug engine: ${file}:${line} is already held by an earlier breakpoint in this file.`,
 
   /**
    * Synchronous `set_breakpoint` refusal when a policy's `logpoints.validate`

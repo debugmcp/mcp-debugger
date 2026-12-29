@@ -77,14 +77,25 @@ describe('the DAP source of a live breakpoint request (issue #1147)', () => {
     expect([...session.breakpoints.values()].map((bp) => bp.verified)).toEqual([true, true]);
   });
 
-  it('keeps the other spelling\'s breakpoints set when one spelling\'s are cleared', async () => {
+  it('keeps the other spelling\'s breakpoints set when one spelling\'s breakpoint is removed by id', async () => {
+    const { controller, sent } = harness();
+    await controller.setBreakpoint('sess-1', { file: TYPED, line: 9 });
+    const second = await controller.setBreakpoint('sess-1', { file: OTHER_SPELLING, line: 10 });
+
+    await controller.removeBreakpoint('sess-1', second.breakpoint.id);
+
+    expect(sent().at(-1)).toEqual({ source: { path: HOST_FORM, name: 'PauseTest.cs' }, lines: [9] });
+  });
+
+  it('clears every spelling of the same file together (issue #1593)', async () => {
     const { controller, sent } = harness();
     await controller.setBreakpoint('sess-1', { file: TYPED, line: 9 });
     await controller.setBreakpoint('sess-1', { file: OTHER_SPELLING, line: 10 });
 
-    await controller.clearBreakpoints('sess-1', OTHER_SPELLING);
+    const res = await controller.clearBreakpoints('sess-1', OTHER_SPELLING);
 
-    expect(sent().at(-1)).toEqual({ source: { path: HOST_FORM, name: 'PauseTest.cs' }, lines: [9] });
+    expect(res.cleared).toBe(2);
+    expect(sent().at(-1)).toEqual({ source: { path: HOST_FORM, name: 'PauseTest.cs' }, lines: [] });
   });
 
   it('passes a path of another system through as given', async () => {

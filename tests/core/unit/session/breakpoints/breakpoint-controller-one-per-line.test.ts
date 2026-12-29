@@ -1,19 +1,23 @@
 /**
- * Issue #1593:
- * 1. Engines whose breakpoint table keeps one source breakpoint per file and
- *    line (`oneSourceBreakpointPerLine: true`, CodeLLDB for C/C++ and Rust)
- *    refuse a second source breakpoint on the same file and line before
- *    mutating the store or sending anything on the wire, pre-launch and live.
- * 2. Anchor re-resolution (`reresolveAnchors`) handles moves that would land
- *    on a line another breakpoint already holds truthfully without silently
- *    dropping either breakpoint.
- * 3. General adapter-independent note when an engine answers one numeric
- *    `adapterId` for two stored breakpoints of the same session (`sendFile`
- *    and launch-time `breakpoints_synced`), surfaced on `set_breakpoint` and
- *    `list_breakpoints`.
+ * Issue #1593 (Round 2):
+ * 1. Invariant: on engines with `oneSourceBreakpointPerLine: true` (CodeLLDB
+ *    for C/C++ and Rust), every per-file list sent to the engine has at most
+ *    one entry per asked-for line, and the line sent is always the durable
+ *    asked-for line (`sourceLine`), never a mutated bound line.
+ * 2. Up-front refusal via the shared batch-uniqueness check, atomic across
+ *    async validation (no concurrent-insert race), with exact prose.
+ * 3. Batch safety net in `sendFile` / worker / adoption: never drops an entry
+ *    silently; holds back duplicates with a clear message.
+ * 4. Real `SessionManagerCore` event/sync wiring preserves `sourceLine` across
+ *    `breakpoints-synced` and `breakpoint` relocations; no `sharedAdapterIdNote`.
+ * 5. Anchor re-resolution: safe removal during pending `readFile`, final-occupant
+ *    reporting (A/B/C + 625-case grid), two-mover competition on free space
+ *    (kills Mutant #11), and asked-for line collision checks.
+ * 6. Uniform file identity (`samePath` / `breakpointFileKey`) across set, list,
+ *    clear, remove, send, and UNC case folding.
  */
 import { describe, it, expect, vi } from 'vitest';
-import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import {
   CobolAdapterPolicy,
   CppAdapterPolicy,
@@ -21,19 +25,23 @@ import {
   PythonAdapterPolicy,
   RustAdapterPolicy,
   SessionState,
+  askedLineOf,
+  partitionUniqueLineBatch,
+  toInitialBreakpoint,
   type AdapterPolicy,
   type Breakpoint,
   type FunctionBreakpoint
 } from '@debugmcp/shared';
 import { BreakpointController } from '../../../../../src/session/breakpoints/breakpoint-controller.js';
 import { reresolveAnchors } from '../../../../../src/session/breakpoints/anchor-resolution.js';
-import { reconcileSharedAdapterIds } from '../../../../../src/session/breakpoints/hit-verification.js';
+import { samePath } from '../../../../../src/session/breakpoints/hit-verification.js';
 import { connectionBehaviorOf } from '../../../../../src/session/connection-behavior.js';
+import { SessionManagerCore } from '../../../../../src/session/session-manager-core.js';
+import { SessionManagerData } from '../../../../../src/session/session-manager-data.js';
 import type { BreakpointContext } from '../../../../../src/session/operations-context.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
 import { DuplicateBreakpointOnLineError } from '../../../../../src/errors/debug-errors.js';
-import { ErrorMessages } from '../../../../../src/utils/error-messages.js';
-import { setBreakpointTool, listBreakpointsTool } from '../../../../../src/server/handlers/breakpoint-tools.js';
+import { setBreakpointTool } from '../../../../../src/server/handlers/breakpoint-tools.js';
 import type { ToolContext } from '../../../../../src/server/tool-context.js';
 import { createMockLogger } from '../../../../test-utils/helpers/test-dependencies.js';
 
@@ -49,6 +57,7 @@ function makeHarness(opts: {
   state?: SessionState;
   live?: boolean;
   sendDapRequest?: ReturnType<typeof vi.fn>;
+  logpointChecker?: BreakpointContext['logpointChecker'];
 }) {
   let nextId = 1;
   const sendDapRequest =
@@ -82,7 +91,7 @@ function makeHarness(opts: {
     selectStorePolicy: vi.fn().mockReturnValue(policy),
     clientBehaviorOf: (s) => connectionBehaviorOf(s, policy),
     onStateChange: vi.fn().mockReturnValue(() => undefined),
-    logpointChecker: () => undefined
+    logpointChecker: opts.logpointChecker ?? (() => undefined)
   };
 
   return {
@@ -93,7 +102,7 @@ function makeHarness(opts: {
   };
 }
 
-describe('Rule 1 & 2: oneSourceBreakpointPerLine refusal (issue #1593)', () => {
+describe('One source breakpoint per line — policy, refusal & exact wording (issue #1593)', () => {
   it('sets oneSourceBreakpointPerLine on C++ and Rust, not on COBOL or Python', () => {
     const cpp: AdapterPolicy = CppAdapterPolicy;
     const rust: AdapterPolicy = RustAdapterPolicy;
@@ -105,7 +114,7 @@ describe('Rule 1 & 2: oneSourceBreakpointPerLine refusal (issue #1593)', () => {
     expect(python.oneSourceBreakpointPerLine).toBeUndefined();
   });
 
-  it('refuses a second source breakpoint on the same file and line pre-launch before mutating the store', async () => {
+  it('refuses a second source breakpoint pre-launch with exact wording before mutating the store', async () => {
     const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
 
     const first = await controller.setBreakpoint('sess-1593', {
@@ -124,21 +133,25 @@ describe('Rule 1 & 2: oneSourceBreakpointPerLine refusal (issue #1593)', () => {
       expect(err).toBeInstanceOf(DuplicateBreakpointOnLineError);
       const dup = err as DuplicateBreakpointOnLineError;
       expect(dup.existingBreakpointId).toBe(first.breakpoint.id);
-      expect(dup.detail).toBe(ErrorMessages.duplicateBreakpointOnLine(FILE_A, 7, first.breakpoint.id));
-      expect(dup.detail).toContain(first.breakpoint.id);
-      expect(dup.detail.toLowerCase()).toContain('one breakpoint per line');
-      expect(dup.detail).toContain('remove_breakpoint');
-      expect(dup.detail).toContain('logMessage');
+      // Assert literal expected wording (never derived from the formatter itself)
+      expect(dup.detail).toBe(
+        `A source breakpoint already exists at ${FILE_A}:7. Remove ${first.breakpoint.id} with remove_breakpoint before setting a replacement.`
+      );
+      expect(dup.detail).not.toContain('orphan');
+      expect(dup.detail.split(first.breakpoint.id)).toHaveLength(2); // ID appears once
       return true;
     });
 
-    // Store untouched: only the first breakpoint exists
     expect(session.breakpoints.size).toBe(1);
     expect(session.breakpoints.get(first.breakpoint.id)).toBe(first.breakpoint);
   });
 
-  it('refuses a second source breakpoint on the same file and line live without sending anything on the wire', async () => {
-    const { controller, session, sendDapRequest } = makeHarness({ policy: RustAdapterPolicy, language: DebugLanguage.RUST, live: true });
+  it('refuses a second source breakpoint live without sending anything on the wire', async () => {
+    const { controller, session, sendDapRequest } = makeHarness({
+      policy: RustAdapterPolicy,
+      language: DebugLanguage.RUST,
+      live: true
+    });
 
     const first = await controller.setBreakpoint('sess-1593', {
       file: FILE_A,
@@ -148,13 +161,9 @@ describe('Rule 1 & 2: oneSourceBreakpointPerLine refusal (issue #1593)', () => {
     expect(sendDapRequest).toHaveBeenCalledTimes(1);
 
     await expect(
-      controller.setBreakpoint('sess-1593', {
-        file: FILE_A,
-        line: 7
-      })
+      controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 })
     ).rejects.toBeInstanceOf(DuplicateBreakpointOnLineError);
 
-    // Nothing written to store and nothing sent to the adapter
     expect(session.breakpoints.size).toBe(1);
     expect(sendDapRequest).toHaveBeenCalledTimes(1);
     expect(first.breakpoint.verified).toBe(true);
@@ -167,73 +176,79 @@ describe('Rule 1 & 2: oneSourceBreakpointPerLine refusal (issue #1593)', () => {
 
     await expect(
       controller.setBreakpoint('sess-1593', { file: FILE_A_ALT, line: 7 })
-    ).rejects.toMatchObject({
-      existingBreakpointId: first.breakpoint.id
-    });
+    ).rejects.toMatchObject({ existingBreakpointId: first.breakpoint.id });
 
     await expect(
       controller.setBreakpoint('sess-1593', { file: FILE_A_CASE, line: 7 })
-    ).rejects.toMatchObject({
-      existingBreakpointId: first.breakpoint.id
-    });
+    ).rejects.toMatchObject({ existingBreakpointId: first.breakpoint.id });
 
     expect(session.breakpoints.size).toBe(1);
   });
 
-  it('allows a breakpoint on a different line in the same file', async () => {
-    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: true });
-
-    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
-    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 8 });
-
-    expect(session.breakpoints.size).toBe(2);
-  });
-
-  it('allows a breakpoint on the same line in another file', async () => {
-    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: true });
-
-    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
-    await controller.setBreakpoint('sess-1593', { file: FILE_B, line: 7 });
-
-    expect(session.breakpoints.size).toBe(2);
-  });
-
-  it('allows function breakpoints alongside line breakpoints and allows duplicate function breakpoints', async () => {
-    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: true });
-
-    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
-    const fn1 = await controller.setFunctionBreakpoint('sess-1593', { functionName: 'main' });
-    const fn2 = await controller.setFunctionBreakpoint('sess-1593', { functionName: 'main', condition: 'argc > 1' });
-
-    expect(session.breakpoints.size).toBe(1);
-    expect(session.functionBreakpoints.size).toBe(2);
-    expect(fn1.breakpoint.functionName).toBe('main');
-    expect(fn2.breakpoint.functionName).toBe('main');
-  });
-
-  it('allows a second same-line source breakpoint on an engine without oneSourceBreakpointPerLine', async () => {
-    const { controller, session } = makeHarness({ policy: PythonAdapterPolicy, language: DebugLanguage.PYTHON, live: false });
-
-    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7, logMessage: 'LP1' });
-    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7, logMessage: 'LP2' });
-
-    expect(session.breakpoints.size).toBe(2);
-  });
-
-  it('allows setting a new breakpoint on the line after removing the existing one', async () => {
+  it('allows different line, another file, function breakpoints, engines without the flag, and remove-then-set', async () => {
     const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: true });
 
     const first = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7, logMessage: 'LP1' });
-    await controller.removeBreakpoint('sess-1593', first.breakpoint.id);
-    const second = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7, logMessage: 'LP2' });
+    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 8 });
+    await controller.setBreakpoint('sess-1593', { file: FILE_B, line: 7 });
+    await controller.setFunctionBreakpoint('sess-1593', { functionName: 'main' });
+    await controller.setFunctionBreakpoint('sess-1593', { functionName: 'main', condition: 'argc > 1' });
+    expect(session.breakpoints.size).toBe(3);
+    expect(session.functionBreakpoints.size).toBe(2);
 
+    await controller.removeBreakpoint('sess-1593', first.breakpoint.id);
+    const replacement = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7, logMessage: 'LP2' });
+    expect(session.breakpoints.get(replacement.breakpoint.id)?.logMessage).toBe('LP2');
+
+    // Engine without the flag allows same-line duplicates and emits no sharedAdapterIdNote
+    const py = makeHarness({ policy: PythonAdapterPolicy, language: DebugLanguage.PYTHON, live: true });
+    const py1 = await py.controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7, logMessage: 'LP1' });
+    const py2 = await py.controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7, logMessage: 'LP2' });
+    expect(py.session.breakpoints.size).toBe(2);
+    expect('sharedAdapterIdNote' in py1.breakpoint).toBe(false);
+    expect('sharedAdapterIdNote' in py2.breakpoint).toBe(false);
+  });
+
+  it('serializes concurrent live logpoint inserts so only one succeeds and wire never sees duplicates', async () => {
+    const wireBatches: number[][] = [];
+    const sendDapRequest = vi.fn(async (_cmd: string, args?: { breakpoints?: Array<{ line: number }> }) => {
+      const lines = (args?.breakpoints ?? []).map((b) => b.line);
+      wireBatches.push(lines);
+      return {
+        body: { breakpoints: lines.map((line, i) => ({ id: i + 1, line, verified: true })) }
+      };
+    });
+    const { controller, session } = makeHarness({
+      policy: CppAdapterPolicy,
+      live: true,
+      sendDapRequest,
+      // Live run checker that triggers an async await before insertion
+      logpointChecker: () => ({
+        checker: {
+          ask: vi.fn().mockResolvedValue({ ok: false, cause: 'none' }),
+          backendVersion: '1.12.3'
+        },
+        isCurrent: () => true
+      })
+    });
+
+    const results = await Promise.allSettled([
+      controller.setBreakpoint('sess-1593', { file: FILE_A, line: 4, logMessage: 'a' }),
+      controller.setBreakpoint('sess-1593', { file: FILE_A, line: 4, logMessage: 'b' })
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0].reason).toBeInstanceOf(DuplicateBreakpointOnLineError);
     expect(session.breakpoints.size).toBe(1);
-    expect(session.breakpoints.get(second.breakpoint.id)?.logMessage).toBe('LP2');
+    expect(wireBatches).toEqual([[4]]);
   });
 
   it('returns an ordinary {success: false} tool error carrying existingBreakpointId from set_breakpoint handler', async () => {
     const existingId = 'existing-bp-uuid';
-    const detail = ErrorMessages.duplicateBreakpointOnLine(FILE_A, 7, existingId);
+    const detail = `A source breakpoint already exists at ${FILE_A}:7. Remove ${existingId} with remove_breakpoint before setting a replacement.`;
     const toolCtx = {
       environment: { get: () => undefined, getAll: () => ({}), getCurrentWorkingDirectory: () => process.cwd() },
       logger: createMockLogger(),
@@ -247,17 +262,11 @@ describe('Rule 1 & 2: oneSourceBreakpointPerLine refusal (issue #1593)', () => {
 
     const result = await setBreakpointTool(
       toolCtx,
-      {
-        sessionId: 'sess-1593',
-        file: FILE_A,
-        line: 7,
-        logMessage: 'LP2'
-      },
+      { sessionId: 'sess-1593', file: FILE_A, line: 7, logMessage: 'LP2' },
       'set_breakpoint'
     );
 
-    const parsed = JSON.parse(result.content[0].text) as Record<string, unknown>;
-    expect(parsed).toEqual({
+    expect(JSON.parse(result.content[0].text)).toEqual({
       success: false,
       error: detail,
       existingBreakpointId: existingId
@@ -265,299 +274,334 @@ describe('Rule 1 & 2: oneSourceBreakpointPerLine refusal (issue #1593)', () => {
   });
 });
 
-describe('Anchor re-resolution with oneSourceBreakpointPerLine (issue #1593)', () => {
-  it('blocks a move onto a line held by another breakpoint without dropping either', async () => {
-    const bpUnanchored: Breakpoint = {
-      id: 'bp-fixed',
-      file: FILE_A,
-      line: 3,
-      verified: false
-    };
-    const bpAnchored: Breakpoint = {
-      id: 'bp-anchored',
-      file: FILE_A,
-      line: 5,
-      verified: false,
-      requestedLine: 5,
-      anchor: { statement: 'sum += i;' }
-    };
-    const session = {
-      language: DebugLanguage.CPP,
-      breakpoints: new Map<string, Breakpoint>([
-        [bpUnanchored.id, bpUnanchored],
-        [bpAnchored.id, bpAnchored]
-      ])
-    };
-    // File edited so `sum += i;` moved up from line 5 to line 3 (held by bp-fixed)
-    const content = ['int main() {', '  int sum = 0;', '  sum += i;', '  return sum;', '}'].join('\n');
-
-    const res = await reresolveAnchors(session, {
-      logger: createMockLogger(),
-      fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
-      selectPolicy: () => CppAdapterPolicy
-    });
-
-    expect(res).toBeDefined();
-    expect(res!.moved).toEqual([]);
-    expect(res!.stale).toHaveLength(1);
-    expect(res!.stale[0]).toMatchObject({
-      breakpointId: 'bp-anchored',
-      file: FILE_A,
-      line: 5,
-      targetLine: 3,
-      conflictingBreakpointId: 'bp-fixed',
-      statement: 'sum += i;'
-    });
-    expect(res!.stale[0].reason).toContain('bp-fixed');
-    // Neither breakpoint dropped; anchored bp kept its previous line
-    expect(session.breakpoints.size).toBe(2);
-    expect(bpUnanchored.line).toBe(3);
-    expect(bpAnchored.line).toBe(5);
-  });
-
-  it('allows two anchored breakpoints to swap lines without false collision', async () => {
-    const bp1: Breakpoint = {
-      id: 'bp-1',
-      file: FILE_A,
-      line: 2,
-      verified: false,
-      requestedLine: 2,
-      anchor: { statement: 'alpha();' }
-    };
-    const bp2: Breakpoint = {
-      id: 'bp-2',
-      file: FILE_A,
-      line: 3,
-      verified: false,
-      requestedLine: 3,
-      anchor: { statement: 'beta();' }
-    };
-    const session = {
-      language: DebugLanguage.CPP,
-      breakpoints: new Map<string, Breakpoint>([
-        [bp1.id, bp1],
-        [bp2.id, bp2]
-      ])
-    };
-    // Lines 2 and 3 swapped
-    const content = ['int main() {', '  beta();', '  alpha();', '}'].join('\n');
-
-    const res = await reresolveAnchors(session, {
-      logger: createMockLogger(),
-      fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
-      selectPolicy: () => CppAdapterPolicy
-    });
-
-    expect(res!.stale).toEqual([]);
-    expect(res!.moved).toEqual([
-      expect.objectContaining({ breakpointId: 'bp-1', from: 2, to: 3 }),
-      expect.objectContaining({ breakpointId: 'bp-2', from: 3, to: 2 })
-    ]);
-    expect(bp1.line).toBe(3);
-    expect(bp2.line).toBe(2);
-  });
-
-  it('handles chained collisions without dropping any breakpoint or allowing a collision', async () => {
-    const bpFixed: Breakpoint = { id: 'bp-fixed', file: FILE_A, line: 2, verified: false };
-    const bpB: Breakpoint = {
-      id: 'bp-b',
-      file: FILE_A,
-      line: 3,
-      verified: false,
-      requestedLine: 3,
-      anchor: { statement: 'beta();' }
-    };
-    const bpC: Breakpoint = {
-      id: 'bp-c',
-      file: FILE_A,
-      line: 4,
-      verified: false,
-      requestedLine: 4,
-      anchor: { statement: 'gamma();' }
-    };
-    const session = {
-      language: DebugLanguage.CPP,
-      breakpoints: new Map<string, Breakpoint>([
-        [bpFixed.id, bpFixed],
-        [bpB.id, bpB],
-        [bpC.id, bpC]
-      ])
-    };
-    // Both beta() and gamma() shifted up one line: beta()->2 (collides with bp-fixed), gamma()->3 (collides with bp-b kept at 3)
-    const content = ['int main() {', '  beta();', '  gamma();', '  return 0;', '}'].join('\n');
-
-    const res = await reresolveAnchors(session, {
-      logger: createMockLogger(),
-      fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
-      selectPolicy: () => CppAdapterPolicy
-    });
-
-    expect(res!.moved).toEqual([]);
-    expect(res!.stale).toHaveLength(2);
-    expect(res!.stale).toContainEqual(
-      expect.objectContaining({ breakpointId: 'bp-b', line: 3, targetLine: 2, conflictingBreakpointId: 'bp-fixed' })
-    );
-    expect(res!.stale).toContainEqual(
-      expect.objectContaining({ breakpointId: 'bp-c', line: 4, targetLine: 3, conflictingBreakpointId: 'bp-b' })
-    );
-    expect(bpFixed.line).toBe(2);
-    expect(bpB.line).toBe(3);
-    expect(bpC.line).toBe(4);
-  });
-
-  it('still allows an anchor to move onto an occupied line on an engine without oneSourceBreakpointPerLine', async () => {
-    const bpFixed: Breakpoint = { id: 'bp-fixed', file: FILE_A, line: 3, verified: false };
-    const bpAnchored: Breakpoint = {
-      id: 'bp-anchored',
-      file: FILE_A,
-      line: 5,
-      verified: false,
-      requestedLine: 5,
-      anchor: { statement: 'sum += i' }
-    };
-    const session = {
-      language: DebugLanguage.PYTHON,
-      breakpoints: new Map<string, Breakpoint>([
-        [bpFixed.id, bpFixed],
-        [bpAnchored.id, bpAnchored]
-      ])
-    };
-    const content = ['def main():', '  s = 0', '  sum += i', '  return s', ''].join('\n');
-
-    const res = await reresolveAnchors(session, {
-      logger: createMockLogger(),
-      fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
-      selectPolicy: () => PythonAdapterPolicy
-    });
-
-    expect(res!.stale).toEqual([]);
-    expect(res!.moved).toHaveLength(1);
-    expect(bpAnchored.line).toBe(3);
-  });
-});
-
-describe('Rule 3: shared adapterId note (issue #1593)', () => {
-  it('notes in set_breakpoint warning and on stored records when sendFile receives a duplicate adapterId', async () => {
-    // Engine binds two different requested lines to the same adapterId (e.g., line 6 snaps to line 5)
-    const sendDapRequest = vi.fn(async (_command: string, args?: { breakpoints?: Array<{ line?: number }> }) => ({
-      body: {
-        breakpoints: (args?.breakpoints ?? []).map(() => ({
-          id: 42,
-          verified: true,
-          line: 5
-        }))
-      }
-    }));
-    const { controller, session } = makeHarness({
-      policy: PythonAdapterPolicy,
-      language: DebugLanguage.PYTHON,
-      live: true,
-      sendDapRequest
-    });
-
-    const first = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 5 });
-    expect(first.warning).toBeUndefined();
-    expect(first.breakpoint.sharedAdapterIdNote).toBeUndefined();
-
-    const second = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 6 });
-    expect(second.warning).toContain(first.breakpoint.id);
-    expect(second.warning).toContain('42');
-    expect(second.breakpoint.sharedAdapterIdNote).toBe(
-      ErrorMessages.sharedAdapterBreakpointId(42, [first.breakpoint.id])
-    );
-    expect(first.breakpoint.sharedAdapterIdNote).toBe(
-      ErrorMessages.sharedAdapterBreakpointId(42, [second.breakpoint.id])
-    );
-
-    // list_breakpoints surfaces the note on both breakpoints
-    const listCtx = {
-      listBreakpoints: () => Array.from(session.breakpoints.values()),
-      sessionManager: {
-        listFunctionBreakpoints: () => [],
-        getSession: () => session
-      }
-    } as unknown as ToolContext;
-    const listed = JSON.parse(
-      (await listBreakpointsTool(listCtx, { sessionId: 'sess-1593' }, 'list_breakpoints')).content[0].text
-    ) as { breakpoints: Array<{ id: string; sharedAdapterIdNote?: string }> };
-    const listedFirst = listed.breakpoints.find((b) => b.id === first.breakpoint.id);
-    const listedSecond = listed.breakpoints.find((b) => b.id === second.breakpoint.id);
-    expect(listedFirst?.sharedAdapterIdNote).toContain(second.breakpoint.id);
-    expect(listedSecond?.sharedAdapterIdNote).toContain(first.breakpoint.id);
-
-    // Removing one clears the note from the survivor
-    await controller.removeBreakpoint('sess-1593', second.breakpoint.id);
-    expect(first.breakpoint.sharedAdapterIdNote).toBeUndefined();
-    expect('sharedAdapterIdNote' in first.breakpoint).toBe(false);
-  });
-
-  it('detects duplicate adapterId across two files in the same session', async () => {
-    const sendDapRequest = vi.fn(async () => ({
-      body: { breakpoints: [{ id: 9, verified: true, line: 5 }] }
-    }));
-    const { controller } = makeHarness({
-      policy: CppAdapterPolicy,
-      live: true,
-      sendDapRequest
-    });
-
-    const first = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 5 });
-    const second = await controller.setBreakpoint('sess-1593', { file: FILE_B, line: 5 });
-
-    expect(second.warning).toContain(first.breakpoint.id);
-    expect(second.breakpoint.sharedAdapterIdNote).toContain(first.breakpoint.id);
-    expect(first.breakpoint.sharedAdapterIdNote).toContain(second.breakpoint.id);
-  });
-
-  it('does not produce a false positive when an engine renumbers breakpoints in one response', async () => {
-    let call = 0;
-    const sendDapRequest = vi.fn(async (_cmd: string, args?: { breakpoints?: unknown[] }) => {
-      call++;
-      const count = args?.breakpoints?.length ?? 0;
-      // First call: [id 1]; Second call: renumbered [id 2, id 3]
-      const base = call === 1 ? 1 : 2;
+describe('Durable asked-for line & batch uniqueness invariant (issue #1593)', () => {
+  it('keeps durable asked-for line in line mode when adapter binds comment line 4 to line 5, and sends [4, 5]', async () => {
+    const wireBatches: number[][] = [];
+    const sendDapRequest = vi.fn(async (_cmd: string, args?: { breakpoints?: Array<{ line: number }> }) => {
+      const sent = (args?.breakpoints ?? []).map((b) => b.line);
+      wireBatches.push(sent);
       return {
         body: {
-          breakpoints: Array.from({ length: count }, (_, i) => ({
-            id: base + i,
-            verified: true,
-            line: 5 + i
+          breakpoints: sent.map((asked, i) => ({
+            id: i + 1,
+            // Line 4 (comment) snaps to 5; line 5 stays on 5
+            line: asked === 4 ? 5 : asked,
+            verified: true
           }))
         }
       };
     });
-    const { controller } = makeHarness({
-      policy: PythonAdapterPolicy,
-      language: DebugLanguage.PYTHON,
-      live: true,
-      sendDapRequest
+    const { controller } = makeHarness({ policy: CppAdapterPolicy, live: true, sendDapRequest });
+
+    // Omit `requestedLine` (line addressing mode!)
+    const bpComment = await controller.setBreakpoint('sess-1593', {
+      file: FILE_A,
+      line: 4,
+      logMessage: 'comment'
     });
+    expect(bpComment.breakpoint.line).toBe(5);
+    expect(bpComment.breakpoint.requestedLine).toBeUndefined();
+    expect(askedLineOf(bpComment.breakpoint)).toBe(4);
 
-    const first = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 5 });
-    const second = await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 6 });
+    // Asking for 4 again MUST be refused even though `line` mutated to 5
+    await expect(
+      controller.setBreakpoint('sess-1593', { file: FILE_A, line: 4, logMessage: 'again' })
+    ).rejects.toMatchObject({ existingBreakpointId: bpComment.breakpoint.id });
 
-    expect(first.breakpoint.sharedAdapterIdNote).toBeUndefined();
-    expect(second.breakpoint.sharedAdapterIdNote).toBeUndefined();
-    expect(second.warning).toBeUndefined();
+    // Asking for 5 MUST succeed and send [4, 5] (NOT [5, 5]!)
+    const bpCode = await controller.setBreakpoint('sess-1593', {
+      file: FILE_A,
+      line: 5,
+      logMessage: 'code'
+    });
+    expect(bpCode.breakpoint.line).toBe(5);
+    expect(askedLineOf(bpCode.breakpoint)).toBe(5);
+    expect(wireBatches).toEqual([[4], [4, 5]]);
+
+    // Launch/restart snapshot via toInitialBreakpoint also sends asked-for line 4, not bound line 5
+    expect(toInitialBreakpoint(bpComment.breakpoint, CppAdapterPolicy).line).toBe(4);
+    expect(toInitialBreakpoint(bpCode.breakpoint, CppAdapterPolicy).line).toBe(5);
   });
 
-  it('reconciles duplicate adapterIds stamped during launch-time sync', () => {
-    const bp1: Breakpoint = { id: 'bp-1', file: path.resolve(FILE_A), line: 10, verified: true, adapterId: 7 };
-    const bp2: Breakpoint = { id: 'bp-2', file: path.resolve(FILE_A), line: 11, verified: true, adapterId: 7 };
-    const bp3: Breakpoint = { id: 'bp-3', file: path.resolve(FILE_A), line: 12, verified: true, adapterId: 8 };
+  it('holds back a duplicate entry in a non-unique batch instead of sending or silently dropping it', async () => {
+    const wireBatches: number[][] = [];
+    const sendDapRequest = vi.fn(async (_cmd: string, args?: { breakpoints?: Array<{ line: number }> }) => {
+      const sent = (args?.breakpoints ?? []).map((b) => b.line);
+      wireBatches.push(sent);
+      return {
+        body: { breakpoints: sent.map((line, i) => ({ id: i + 1, line, verified: true })) }
+      };
+    });
+    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: true, sendDapRequest });
+
+    // Inject a corrupted store directly to verify the batch-level safety net
+    const bp1: Breakpoint = { id: 'bp-1', file: FILE_A, line: 5, sourceLine: 4, verified: false };
+    const bp2: Breakpoint = { id: 'bp-2', file: FILE_A, line: 5, sourceLine: 4, verified: false };
+    session.breakpoints.set(bp1.id, bp1);
+    session.breakpoints.set(bp2.id, bp2);
+
+    const outcome = await controller.syncBreakpointsForFile(session, FILE_A);
+
+    expect(wireBatches).toEqual([[4]]);
+    expect(bp1.verified).toBe(true);
+    expect(bp2.verified).toBe(false);
+    expect(bp2.message).toContain('bp-1');
+    expect(outcome.warning).toContain('bp-1');
+    // Neither entry dropped from store
+    expect(session.breakpoints.size).toBe(2);
+
+    // Direct partitionUniqueLineBatch check: passes everything through on non-flagged policies
+    expect(partitionUniqueLineBatch([bp1, bp2], PythonAdapterPolicy).toSend).toHaveLength(2);
+    expect(partitionUniqueLineBatch([bp1, bp2], PythonAdapterPolicy).heldBack).toHaveLength(0);
+  });
+
+  it('preserves durable asked-for line through real SessionManagerCore breakpoints-synced and breakpoint event handlers', () => {
+    const mgr = Object.assign(Object.create(SessionManagerCore.prototype), {
+      logger: createMockLogger(),
+      sessionStore: { selectPolicy: () => CppAdapterPolicy },
+      sessionEventHandlers: new WeakMap()
+    });
+    const bp: Breakpoint = { id: 'bp-comment', file: FILE_A, line: 4, sourceLine: 4, verified: false };
     const session = {
+      id: 'sess-wired',
+      name: 'wired',
+      language: DebugLanguage.CPP,
+      run: {},
+      breakpoints: new Map<string, Breakpoint>([[bp.id, bp]]),
+      functionBreakpoints: new Map<string, FunctionBreakpoint>()
+    } as unknown as ManagedSession;
+    const proxy = new EventEmitter();
+    (mgr as any).setupProxyEventHandlers(session, proxy, {});
+
+    // Launch-time sync relocates bound line from 4 to 5
+    proxy.emit('breakpoints-synced', [{ id: 'bp-comment', file: FILE_A, line: 4, boundLine: 5, adapterId: 2, verified: true }]);
+    expect(bp.line).toBe(5);
+    expect(bp.sourceLine).toBe(4);
+    expect(bp.verified).toBe(true);
+    expect('sharedAdapterIdNote' in bp).toBe(false);
+
+    // DAP breakpoint changed event relocates bound line to 6
+    proxy.emit('breakpoint', { reason: 'changed', breakpoint: { id: 2, verified: true, source: { path: FILE_A }, line: 6 } });
+    expect(bp.line).toBe(6);
+    expect(bp.sourceLine).toBe(4);
+    expect('sharedAdapterIdNote' in bp).toBe(false);
+  });
+});
+
+describe('Anchor re-resolution fixes (issue #1593)', () => {
+  it('does not crash when an anchored breakpoint is removed while readFile is pending', async () => {
+    const bp: Breakpoint = {
+      id: 'a',
+      file: FILE_A,
+      line: 1,
+      sourceLine: 1,
+      verified: false,
+      anchor: { statement: 'f();' }
+    };
+    const session = {
+      language: DebugLanguage.CPP,
+      breakpoints: new Map<string, Breakpoint>([['a', bp]])
+    };
+    let resolveRead!: (content: string) => void;
+    const readPromise = new Promise<string>((r) => { resolveRead = r; });
+
+    const pending = reresolveAnchors(session, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: () => readPromise },
+      selectPolicy: () => CppAdapterPolicy
+    });
+
+    session.breakpoints.delete('a');
+    resolveRead('// edited\nf();');
+
+    const res = await pending;
+    expect(res).toEqual({ moved: [], stale: [] });
+    expect(session.breakpoints.size).toBe(0);
+  });
+
+  it('blocks a second mover targeting a previously free line claimed by an earlier mover (kills Mutant #11)', async () => {
+    const bpA: Breakpoint = {
+      id: 'bp-a',
+      file: FILE_A,
+      line: 1,
+      sourceLine: 1,
+      verified: false,
+      anchor: { statement: 'alpha();' }
+    };
+    const bpB: Breakpoint = {
+      id: 'bp-b',
+      file: FILE_A,
+      line: 2,
+      sourceLine: 2,
+      verified: false,
+      anchor: { statement: 'beta();' }
+    };
+    const session = {
+      language: DebugLanguage.CPP,
       breakpoints: new Map<string, Breakpoint>([
-        [bp1.id, bp1],
-        [bp2.id, bp2],
-        [bp3.id, bp3]
+        ['bp-a', bpA],
+        ['bp-b', bpB]
       ])
     };
+    // Both alpha() and beta() moved onto previously free line 4
+    const content = ['// 1', '// 2', '// 3', 'alpha(); beta();'].join('\n');
 
-    reconcileSharedAdapterIds(session);
+    const res = await reresolveAnchors(session, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
+      selectPolicy: () => CppAdapterPolicy
+    });
 
-    expect(bp1.sharedAdapterIdNote).toBe(ErrorMessages.sharedAdapterBreakpointId(7, ['bp-2']));
-    expect(bp2.sharedAdapterIdNote).toBe(ErrorMessages.sharedAdapterBreakpointId(7, ['bp-1']));
-    expect(bp3.sharedAdapterIdNote).toBeUndefined();
-    expect('sharedAdapterIdNote' in bp3).toBe(false);
+    expect(res!.moved).toEqual([expect.objectContaining({ breakpointId: 'bp-a', from: 1, to: 4 })]);
+    expect(res!.stale).toEqual([
+      expect.objectContaining({
+        breakpointId: 'bp-b',
+        line: 2,
+        targetLine: 4,
+        conflictingBreakpointId: 'bp-a'
+      })
+    ]);
+    expect(bpA.line).toBe(4);
+    expect(bpA.sourceLine).toBe(4);
+    expect(bpB.line).toBe(2);
+    expect(bpB.sourceLine).toBe(2);
+  });
+
+  it('reports the final occupant in the three-way A/B/C competition (never a provisional claimant)', async () => {
+    // A@1->3, B@2->3, C@3->2: all three stay put; final occupant of line 3 is C, not A!
+    const bpA: Breakpoint = { id: 'A', file: FILE_A, line: 1, sourceLine: 1, verified: false, anchor: { statement: 'fA();' } };
+    const bpB: Breakpoint = { id: 'B', file: FILE_A, line: 2, sourceLine: 2, verified: false, anchor: { statement: 'fB();' } };
+    const bpC: Breakpoint = { id: 'C', file: FILE_A, line: 3, sourceLine: 3, verified: false, anchor: { statement: 'fC();' } };
+    const session = {
+      language: DebugLanguage.CPP,
+      breakpoints: new Map<string, Breakpoint>([
+        ['A', bpA],
+        ['B', bpB],
+        ['C', bpC]
+      ])
+    };
+    const content = ['// 1', 'fC();', 'fA(); fB();'].join('\n');
+
+    const res = await reresolveAnchors(session, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
+      selectPolicy: () => CppAdapterPolicy
+    });
+
+    expect(res!.moved).toEqual([]);
+    expect(bpA.line).toBe(1);
+    expect(bpB.line).toBe(2);
+    expect(bpC.line).toBe(3);
+    const staleB = res!.stale.find((s) => s.breakpointId === 'B')!;
+    const staleA = res!.stale.find((s) => s.breakpointId === 'A')!;
+    const staleC = res!.stale.find((s) => s.breakpointId === 'C')!;
+    expect(staleB.conflictingBreakpointId).toBe('C');
+    expect(staleA.conflictingBreakpointId).toBe('C');
+    expect(staleC.conflictingBreakpointId).toBe('B');
+  });
+
+  it('passes all 625 four-anchor assignments with unique final lines, full coverage, and zero wrong occupants', async () => {
+    const logger = createMockLogger();
+    for (let n = 0; n < 625; n++) {
+      const targets = [0, 1, 2, 3].map((i) => (Math.floor(n / 5 ** i) % 5) + 1);
+      const records: Breakpoint[] = targets.map((_, i) => ({
+        id: `b${i}`,
+        file: FILE_A,
+        line: i + 1,
+        sourceLine: i + 1,
+        verified: false,
+        anchor: { statement: `f${i}();` }
+      }));
+      const lines = [1, 2, 3, 4, 5].map((t) =>
+        records
+          .filter((_, i) => targets[i] === t)
+          .map((r) => r.anchor!.statement)
+          .join(' ')
+      );
+      const session = {
+        language: DebugLanguage.CPP,
+        breakpoints: new Map(records.map((b) => [b.id, b]))
+      };
+      const res = await reresolveAnchors(session, {
+        logger,
+        fileSystem: { readFile: async () => lines.join('\n') },
+        selectPolicy: () => CppAdapterPolicy
+      });
+      expect(new Set(records.map((b) => askedLineOf(b))).size).toBe(4);
+      const reported = [...res!.moved, ...res!.stale];
+      for (let i = 0; i < 4; i++) {
+        expect(reported.filter((x) => x.breakpointId === records[i].id)).toHaveLength(
+          targets[i] !== i + 1 ? 1 : 0
+        );
+      }
+      for (const s of res!.stale) {
+        if (s.conflictingBreakpointId !== undefined) {
+          expect(askedLineOf(session.breakpoints.get(s.conflictingBreakpointId)!)).toBe(s.targetLine);
+        }
+      }
+    }
+  });
+
+  it('judges anchor collisions on asked-for line (sourceLine), not mutated bound line', async () => {
+    // bpFixed asked for line 3 (bound to 4); bpAnchored at 5 resolves to 4 (free asked-for line!)
+    const bpFixed: Breakpoint = { id: 'bp-fixed', file: FILE_A, line: 4, sourceLine: 3, verified: true };
+    const bpAnchored: Breakpoint = {
+      id: 'bp-anchored',
+      file: FILE_A,
+      line: 5,
+      sourceLine: 5,
+      verified: false,
+      anchor: { statement: 'work();' }
+    };
+    const session = {
+      language: DebugLanguage.CPP,
+      breakpoints: new Map<string, Breakpoint>([
+        [bpFixed.id, bpFixed],
+        [bpAnchored.id, bpAnchored]
+      ])
+    };
+    const content = ['// 1', '// 2', '// 3', 'work();', '// 5'].join('\n');
+
+    const res = await reresolveAnchors(session, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: vi.fn().mockResolvedValue(content) },
+      selectPolicy: () => CppAdapterPolicy
+    });
+
+    expect(res!.stale).toEqual([]);
+    expect(res!.moved).toEqual([expect.objectContaining({ breakpointId: 'bp-anchored', from: 5, to: 4 })]);
+    expect(bpAnchored.sourceLine).toBe(4);
+  });
+});
+
+describe('Uniform file identity across set, list, clear, remove, and UNC paths (issue #1593)', () => {
+  it('folds case on Windows UNC paths', () => {
+    expect(samePath('\\\\srv\\share\\a.cpp', '\\\\SRV\\share\\A.cpp')).toBe(true);
+    if (onWindows) {
+      expect(samePath('//srv/share/a.cpp', '//SRV/share/A.cpp')).toBe(true);
+    }
+  });
+
+  it('lists, removes by location, and clears a breakpoint set with another slash/case spelling', async () => {
+    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
+    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
+
+    // listBreakpoints through SessionManagerData uses the same file identity
+    const data = Object.assign(Object.create(SessionManagerData.prototype), {
+      _getSessionById: () => session
+    }) as SessionManagerData;
+    expect(data.listBreakpoints('sess-1593', FILE_A_ALT)).toHaveLength(1);
+    expect(data.listBreakpoints('sess-1593', FILE_A_CASE)).toHaveLength(1);
+
+    // clearBreakpoints with alternate spelling clears it so a subsequent set succeeds
+    const cleared = await controller.clearBreakpoints('sess-1593', FILE_A_ALT);
+    expect(cleared.cleared).toBe(1);
+    expect(session.breakpoints.size).toBe(0);
+
+    // removeBreakpointsByLocation with alternate spelling removes it too
+    await controller.setBreakpoint('sess-1593', { file: FILE_A, line: 7 });
+    const removed = await controller.removeBreakpointsByLocation('sess-1593', FILE_A_ALT, 7);
+    expect(removed.removed).toHaveLength(1);
+    expect(session.breakpoints.size).toBe(0);
   });
 });

@@ -12,9 +12,16 @@
  */
 import { getErrorMessage } from '../../errors/debug-errors.js';
 import { resolveStatement } from '../../utils/breakpoint-resolver.js';
-import type { AdapterPolicy, Breakpoint, DebugLanguage, IFileSystem, ILogger } from '@debugmcp/shared';
+import { breakpointFileKey } from '../../utils/dap-source.js';
+import {
+  askedLineOf,
+  type AdapterPolicy,
+  type Breakpoint,
+  type DebugLanguage,
+  type IFileSystem,
+  type ILogger
+} from '@debugmcp/shared';
 import type { ManagedSession } from '../session-store.js';
-import { samePath } from './hit-verification.js';
 
 /** What re-resolution needs: the file's current text, somewhere to narrate, and optionally the policy. */
 export interface AnchorResolutionDeps {
@@ -42,7 +49,7 @@ export interface AnchorStale {
   reason: string;
   /** Set when the statement resolved to a line already held by another breakpoint on a one-breakpoint-per-line engine (issue #1593). */
   targetLine?: number;
-  /** The id of the breakpoint holding `targetLine` when a move was blocked by a same-line collision (issue #1593). */
+  /** The id of the breakpoint holding `targetLine` in the final layout when a move was blocked by a same-line collision (issue #1593). */
   conflictingBreakpointId?: string;
 }
 
@@ -67,6 +74,7 @@ function isOnePerLineEngine(
 
 interface PendingAnchorMove {
   bp: Breakpoint & { anchor: { statement: string; nearLine?: number } };
+  fromLine: number;
   targetLine: number;
   candidates?: number[];
 }
@@ -74,18 +82,20 @@ interface PendingAnchorMove {
 /**
  * Re-resolve statement-anchored breakpoints against the current file
  * contents (fresh read — deliberately not the server's LineReader cache).
- * The breakpoint's current line doubles as the nearLine hint so duplicate
- * statements re-anchor to the nearest occurrence of where the breakpoint
- * last was. Anchors that no longer match keep their stale line and warn:
- * failing the restart would block the edit-relaunch loop, and dropping the
- * breakpoint would destroy user state (issue #271).
+ * The breakpoint's current asked-for line doubles as the nearLine hint so
+ * duplicate statements re-anchor to the nearest occurrence of where the
+ * breakpoint last was. Anchors that no longer match keep their stale line and
+ * warn: failing the restart would block the edit-relaunch loop, and dropping
+ * the breakpoint would destroy user state (issue #271).
  *
  * On engines that keep one source breakpoint per file and line (issue #1593),
- * a move that would land on a line held by another breakpoint in the same file
- * is blocked rather than colliding or dropping either breakpoint: the blocked
+ * collisions are judged on the durable asked-for line (`askedLineOf`). A move
+ * that would land on a line held by another breakpoint in the same file is
+ * blocked rather than colliding or dropping either breakpoint: the blocked
  * breakpoint keeps its previous line and is reported in `stale` naming the
- * target line and conflicting breakpoint id. Swaps between two anchored
- * breakpoints still succeed cleanly.
+ * final occupant of `targetLine`. Swaps between anchored breakpoints succeed.
+ * Records removed or replaced while file reads are pending are discarded
+ * before collision resolution and mutation.
  *
  * Returns undefined when the session has no anchored breakpoints at all.
  */
@@ -101,8 +111,8 @@ export async function reresolveAnchors(
   }
 
   const moved: AnchorMove[] = [];
-  const stale: AnchorStale[] = [];
-  const pendingMoves: PendingAnchorMove[] = [];
+  const rawStale: Array<{ bp: Breakpoint; entry: AnchorStale }> = [];
+  const rawPendingMoves: PendingAnchorMove[] = [];
 
   const byFile = new Map<string, typeof anchored>();
   for (const bp of anchored) {
@@ -128,36 +138,50 @@ export async function reresolveAnchors(
     }
 
     for (const bp of bps) {
+      const fromLine = askedLineOf(bp);
       if (!lines) {
-        stale.push({
-          breakpointId: bp.id,
-          file,
-          line: bp.line,
-          statement: bp.anchor.statement,
-          reason: 'file unreadable',
+        rawStale.push({
+          bp,
+          entry: {
+            breakpointId: bp.id,
+            file,
+            line: fromLine,
+            statement: bp.anchor.statement,
+            reason: 'file unreadable',
+          }
         });
         continue;
       }
-      const resolution = resolveStatement(lines, bp.anchor.statement, file, bp.line);
+      const resolution = resolveStatement(lines, bp.anchor.statement, file, fromLine);
       if (resolution.ok) {
-        if (resolution.line !== bp.line) {
-          pendingMoves.push({
+        if (resolution.line !== fromLine) {
+          rawPendingMoves.push({
             bp,
+            fromLine,
             targetLine: resolution.line,
             ...(resolution.candidates !== undefined ? { candidates: resolution.candidates } : {}),
           });
         }
       } else {
-        stale.push({
-          breakpointId: bp.id,
-          file,
-          line: bp.line,
-          statement: bp.anchor.statement,
-          reason: 'statement not found',
+        rawStale.push({
+          bp,
+          entry: {
+            breakpointId: bp.id,
+            file,
+            line: fromLine,
+            statement: bp.anchor.statement,
+            reason: 'statement not found',
+          }
         });
       }
     }
   }
+
+  // Discard any record removed or replaced while file reads were pending.
+  // No await follows, so `session.breakpoints` cannot change underneath us.
+  const isCurrent = (bp: Breakpoint): boolean => session.breakpoints.get(bp.id) === bp;
+  const stale: AnchorStale[] = rawStale.filter((item) => isCurrent(item.bp)).map((item) => item.entry);
+  const pendingMoves = rawPendingMoves.filter((m) => isCurrent(m.bp));
 
   let approvedMoves = pendingMoves;
   if (pendingMoves.length > 0 && isOnePerLineEngine(session, ctx)) {
@@ -168,7 +192,7 @@ export async function reresolveAnchors(
     moved.push({
       breakpointId: m.bp.id,
       file: m.bp.file,
-      from: m.bp.line,
+      from: m.fromLine,
       to: m.targetLine,
       statement: m.bp.anchor.statement,
       // The bp's old line doubles as nearLine here, so the ambiguity
@@ -178,9 +202,10 @@ export async function reresolveAnchors(
       ...(m.candidates !== undefined ? { candidates: m.candidates } : {}),
     });
     ctx.logger.info(
-      `[SessionManager] Anchor re-resolved: breakpoint ${m.bp.id} moved ${m.bp.line} -> ${m.targetLine} ("${m.bp.anchor.statement}")`
+      `[SessionManager] Anchor re-resolved: breakpoint ${m.bp.id} moved ${m.fromLine} -> ${m.targetLine} ("${m.bp.anchor.statement}")`
     );
     m.bp.line = m.targetLine;
+    m.bp.sourceLine = m.targetLine;
     m.bp.requestedLine = m.targetLine;
   }
 
@@ -189,12 +214,19 @@ export async function reresolveAnchors(
 
 /**
  * Filter candidate anchor moves for a one-breakpoint-per-line engine so no two
- * breakpoints in the same file end on the same line (issue #1593). Fixed
- * breakpoints (unanchored, unmatched, or staying put) keep their lines; if a
- * mover targets a fixed line or a line already claimed by an earlier mover, it
- * reverts to its previous line (becoming fixed there, which may block another
- * mover targeting that line in the next pass) and records a collision `stale`
- * entry naming the occupant. Pure swaps between movers succeed cleanly.
+ * breakpoints in the same file end on the same asked-for line (issue #1593).
+ *
+ * Ties between two movers targeting the same line go to the earlier record in
+ * session store insertion order. Fixed breakpoints (unanchored, unmatched, or
+ * staying put) keep their lines; if a mover targets a fixed line or a line
+ * claimed by an earlier surviving mover, it leaves the survivor map (becoming
+ * fixed at its own asked-for line for the next pass). Pure swaps, cycles and
+ * non-colliding shifts survive.
+ *
+ * After convergence, every rejected mover's `conflictingBreakpointId` is read
+ * from the final positions of all breakpoints, so it always names the actual
+ * occupant of `targetLine` rather than a provisional claimant that later moved
+ * back.
  */
 function resolveOnePerLineCollisions(
   allBreakpoints: ReadonlyMap<string, Breakpoint>,
@@ -202,64 +234,82 @@ function resolveOnePerLineCollisions(
   stale: AnchorStale[],
   logger: ILogger
 ): PendingAnchorMove[] {
-  // Partition all breakpoints into file-equivalence groups using `samePath`.
-  const fileGroups: Breakpoint[][] = [];
-  const groupOfBp = new Map<string, number>();
-  for (const bp of allBreakpoints.values()) {
-    let groupIdx = fileGroups.findIndex((group) => samePath(group[0].file, bp.file));
-    if (groupIdx === -1) {
-      groupIdx = fileGroups.length;
-      fileGroups.push([]);
-    }
-    fileGroups[groupIdx].push(bp);
-    groupOfBp.set(bp.id, groupIdx);
-  }
-
-  const surviving = new Set<PendingAnchorMove>(pendingMoves);
-  const survivingIds = new Set<string>(pendingMoves.map((m) => m.bp.id));
+  const survivors = new Map<string, PendingAnchorMove>(pendingMoves.map((m) => [m.bp.id, m]));
+  const rejected: PendingAnchorMove[] = [];
 
   let changed = true;
   while (changed) {
     changed = false;
-    // Build per-group fixed-line maps for all non-moving breakpoints.
-    const fixedByGroup = fileGroups.map((group) => {
-      const map = new Map<number, Breakpoint>();
-      for (const bp of group) {
-        if (!survivingIds.has(bp.id)) {
-          map.set(bp.line, bp);
-        }
+    const fixedByKey = new Map<string, Map<number, Breakpoint>>();
+    for (const bp of allBreakpoints.values()) {
+      if (survivors.has(bp.id)) continue;
+      const key = breakpointFileKey(bp.file);
+      let map = fixedByKey.get(key);
+      if (!map) {
+        map = new Map();
+        fixedByKey.set(key, map);
       }
-      return map;
-    });
-    const claimedByGroup = fileGroups.map(() => new Map<number, Breakpoint>());
+      const line = askedLineOf(bp);
+      if (!map.has(line)) {
+        map.set(line, bp);
+      }
+    }
 
-    for (const move of [...surviving]) {
-      const groupIdx = groupOfBp.get(move.bp.id)!;
-      const conflict =
-        fixedByGroup[groupIdx].get(move.targetLine) ??
-        claimedByGroup[groupIdx].get(move.targetLine);
+    const claimedByKey = new Map<string, Map<number, Breakpoint>>();
+    for (const move of [...survivors.values()]) {
+      const key = breakpointFileKey(move.bp.file);
+      let claimed = claimedByKey.get(key);
+      if (!claimed) {
+        claimed = new Map();
+        claimedByKey.set(key, claimed);
+      }
+      const conflict = fixedByKey.get(key)?.get(move.targetLine) ?? claimed.get(move.targetLine);
       if (conflict !== undefined) {
-        surviving.delete(move);
-        survivingIds.delete(move.bp.id);
-        stale.push({
-          breakpointId: move.bp.id,
-          file: move.bp.file,
-          line: move.bp.line,
-          statement: move.bp.anchor.statement,
-          targetLine: move.targetLine,
-          conflictingBreakpointId: conflict.id,
-          reason: `target line ${move.targetLine} is already held by breakpoint ${conflict.id} (this debug engine keeps one breakpoint per line)`,
-        });
-        logger.warn(
-          `[SessionManager] Anchor move blocked: breakpoint ${move.bp.id} resolved to ${move.bp.file}:${move.targetLine}, ` +
-          `already held by ${conflict.id}; kept at line ${move.bp.line}`
-        );
+        survivors.delete(move.bp.id);
+        rejected.push(move);
         changed = true;
         break;
       }
-      claimedByGroup[groupIdx].set(move.targetLine, move.bp);
+      claimed.set(move.targetLine, move.bp);
     }
   }
 
-  return pendingMoves.filter((m) => surviving.has(m));
+  if (rejected.length > 0) {
+    const finalOccupantByKey = new Map<string, Map<number, Breakpoint>>();
+    for (const bp of allBreakpoints.values()) {
+      const key = breakpointFileKey(bp.file);
+      let map = finalOccupantByKey.get(key);
+      if (!map) {
+        map = new Map();
+        finalOccupantByKey.set(key, map);
+      }
+      const finalLine = survivors.get(bp.id)?.targetLine ?? askedLineOf(bp);
+      if (!map.has(finalLine)) {
+        map.set(finalLine, bp);
+      }
+    }
+
+    for (const move of rejected) {
+      const occupant = finalOccupantByKey.get(breakpointFileKey(move.bp.file))?.get(move.targetLine);
+      const occupantId = occupant?.id;
+      stale.push({
+        breakpointId: move.bp.id,
+        file: move.bp.file,
+        line: move.fromLine,
+        statement: move.bp.anchor.statement,
+        targetLine: move.targetLine,
+        ...(occupantId !== undefined ? { conflictingBreakpointId: occupantId } : {}),
+        reason:
+          occupantId !== undefined
+            ? `target line ${move.targetLine} is already held by breakpoint ${occupantId} (this debug engine keeps one breakpoint per line)`
+            : `target line ${move.targetLine} is already held by another breakpoint (this debug engine keeps one breakpoint per line)`,
+      });
+      logger.warn(
+        `[SessionManager] Anchor move blocked: breakpoint ${move.bp.id} resolved to ${move.bp.file}:${move.targetLine}, ` +
+        `already held by ${occupantId ?? 'another breakpoint'}; kept at line ${move.fromLine}`
+      );
+    }
+  }
+
+  return pendingMoves.filter((m) => survivors.has(m.bp.id));
 }

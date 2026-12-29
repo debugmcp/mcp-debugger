@@ -21,10 +21,10 @@ import { ConnectionEnd, disconnectResult, type ChildCloseResult } from './connec
 import type { DisconnectAct } from '../dap-core/types.js';
 import { EventEmitter } from 'events';
 import { randomUUID } from 'node:crypto';
-import { dapSourcePath } from '../utils/dap-source.js';
+import { breakpointFileKey, dapSourcePath } from '../utils/dap-source.js';
 import { ErrorMessages } from '../utils/error-messages.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { resolveExceptionFilters } from '@debugmcp/shared';
+import { partitionUniqueLineBatch, resolveExceptionFilters } from '@debugmcp/shared';
 import type {
   AdapterPolicy,
   ChildAdoptionContract,
@@ -1084,20 +1084,25 @@ export class ChildConnections extends EventEmitter {
     sessionId: string,
     breakpoints: NonNullable<ChildAdoptArgs['breakpoints']>
   ): Promise<void> {
-    const grouped = new Map<string, NonNullable<ChildAdoptArgs['breakpoints']>>();
+    const grouped = new Map<string, { file: string; entries: NonNullable<ChildAdoptArgs['breakpoints']> }>();
     for (const breakpoint of breakpoints) {
-      // The form every route sends a breakpoint's file under (issue #1147).
+      // Group by uniform file identity while keeping the first spelling's
+      // wire path (`dapSourcePath`) for the adapter (issues #1147, #1593).
       const file = dapSourcePath(breakpoint.file);
-      if (!grouped.has(file)) {
-        grouped.set(file, []);
+      const key = breakpointFileKey(breakpoint.file);
+      let group = grouped.get(key);
+      if (!group) {
+        group = { file, entries: [] };
+        grouped.set(key, group);
       }
-      grouped.get(file)!.push(breakpoint);
+      group.entries.push(breakpoint);
     }
     const syncResults: BreakpointSyncResult[] = [];
-    for (const [file, group] of grouped) {
-      const response = await deps.connectionManager.setBreakpoints(client, file, group, deps.policy);
+    for (const { file, entries: group } of grouped.values()) {
+      const { toSend, heldBack } = partitionUniqueLineBatch(group, deps.policy);
+      const response = await deps.connectionManager.setBreakpoints(client, file, toSend, deps.policy);
       const answered = response.body?.breakpoints ?? [];
-      group.forEach((breakpoint, i) => {
+      toSend.forEach((breakpoint, i) => {
         syncResults.push({
           ...(breakpoint.id !== undefined ? { id: breakpoint.id } : {}),
           file: breakpoint.file,
@@ -1108,6 +1113,19 @@ export class ChildConnections extends EventEmitter {
           ...(answered[i]?.message !== undefined ? { message: answered[i].message } : {})
         });
       });
+      for (const conflict of heldBack) {
+        syncResults.push({
+          ...(conflict.entry.id !== undefined ? { id: conflict.entry.id } : {}),
+          file: conflict.entry.file,
+          line: conflict.line,
+          verified: false,
+          message: ErrorMessages.heldBackDuplicateBreakpointOnLine(
+            conflict.entry.file,
+            conflict.line,
+            conflict.existing.id
+          )
+        });
+      }
     }
     if (syncResults.length > 0) {
       const message: StatusMessage = { type: 'status', status: 'breakpoints_synced', sessionId, breakpoints: syncResults };

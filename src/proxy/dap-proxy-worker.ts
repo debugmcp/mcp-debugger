@@ -8,7 +8,7 @@ import { movement, resumesAll, resumeScope, StopOrder } from './stop-order.js';
 import { ChildProcess } from 'child_process';
 import { adapterContext, launchConfigIsAttach } from './proxy-config.js';
 import { adapterSpawnCwd } from './adapter-cwd.js';
-import { dapSourcePath } from '../utils/dap-source.js';
+import { breakpointFileKey, dapSourcePath } from '../utils/dap-source.js';
 import { existsSync } from 'fs';
 import path from 'path';
 import { DebugProtocol } from '@vscode/debugprotocol';
@@ -63,6 +63,7 @@ import type { AdapterPolicy, AdapterSpecificState, BreakpointFields } from '@deb
 import {
   DefaultAdapterPolicy,
   JsDebugAdapterPolicy,
+  partitionUniqueLineBatch,
   PythonAdapterPolicy,
   RustAdapterPolicy,
   GoAdapterPolicy,
@@ -1784,7 +1785,7 @@ export class DapProxyWorker {
     const syncResults: BreakpointSyncResult[] = [];
     try {
       type InitialBreakpointEntry = BreakpointFields & { id?: string; file: string };
-      const groupedBreakpoints = new Map<string, InitialBreakpointEntry[]>();
+      const groupedBreakpoints = new Map<string, { filePath: string; entries: InitialBreakpointEntry[] }>();
       // The entry breakpoint a stopOnEntry launch arms for a policy without a usable native
       // entry stop (issue #790): sent with the program file's breakpoints, never echoed to the
       // session's list, its first hit relabelled 'entry' by the stopped handler.
@@ -1796,17 +1797,20 @@ export class DapProxyWorker {
       if (initPayload.initialBreakpoints?.length) {
         this.logger!.info('[Worker] Initial breakpoints payload:', initPayload.initialBreakpoints);
         for (const breakpoint of initPayload.initialBreakpoints) {
-          // The form both routes send (issue #1147): path.resolve for a
-          // path of this host, as given for one that names a file elsewhere.
+          // Group by uniform file identity while keeping the first spelling's
+          // wire path (`dapSourcePath`) for the adapter (issues #1147, #1593).
           const filePath = dapSourcePath(breakpoint.file);
-          if (!groupedBreakpoints.has(filePath)) {
-            groupedBreakpoints.set(filePath, []);
+          const fileKey = breakpointFileKey(breakpoint.file);
+          let group = groupedBreakpoints.get(fileKey);
+          if (!group) {
+            group = { filePath, entries: [] };
+            groupedBreakpoints.set(fileKey, group);
           }
           // Full per-breakpoint fields — the connection manager maps them via
           // the shared toSourceBreakpoint, so nothing is dropped here (#235).
           // id/file ride along only for the breakpoints_synced echo below;
           // toSourceBreakpoint whitelists what reaches the adapter (#439).
-          groupedBreakpoints.get(filePath)!.push({
+          group.entries.push({
             id: breakpoint.id,
             file: breakpoint.file,
             line: breakpoint.line,
@@ -1821,31 +1825,35 @@ export class DapProxyWorker {
       if (entryLine !== undefined) {
         // Keyed as the user's own breakpoints on the program are, so the two share one set.
         const programPath = dapSourcePath(initPayload.scriptPath);
+        const programKey = breakpointFileKey(initPayload.scriptPath);
         const entry: InitialBreakpointEntry = { file: initPayload.scriptPath, line: entryLine };
         entryEntries.add(entry);
         this.entryBreakpoint = { file: programPath, line: entryLine };
         this.entryHitPending = true;
-        if (!groupedBreakpoints.has(programPath)) {
-          groupedBreakpoints.set(programPath, []);
+        let group = groupedBreakpoints.get(programKey);
+        if (!group) {
+          group = { filePath: programPath, entries: [] };
+          groupedBreakpoints.set(programKey, group);
         }
-        groupedBreakpoints.get(programPath)!.push(entry);
+        group.entries.push(entry);
         this.logger!.info(`[Worker] stopOnEntry: arming an entry breakpoint at ${initPayload.scriptPath}:${entryLine} (policy ${this.adapterPolicy.name})`);
       }
 
       // Set initial breakpoints if provided
       if (groupedBreakpoints.size > 0) {
-        for (const [filePath, breakpoints] of groupedBreakpoints.entries()) {
+        for (const { filePath, entries: breakpoints } of groupedBreakpoints.values()) {
+          const { toSend, heldBack } = partitionUniqueLineBatch(breakpoints, this.adapterPolicy);
           const response = await connectionManager.setBreakpoints(
             dapClient,
             filePath,
-            breakpoints,
+            toSend,
             this.adapterPolicy
           );
           // DAP guarantees the response breakpoints array is positional per
           // request; zip within each group so the echoed id stays attached.
           const resultBps = response?.body?.breakpoints ?? [];
           this.rememberBreakpointFiles(filePath, resultBps);
-          breakpoints.forEach((bp, i) => {
+          toSend.forEach((bp, i) => {
             if (entryEntries.has(bp)) {
               if (typeof resultBps[i]?.id === 'number') {
                 this.entryBreakpointAdapterId = resultBps[i].id;
@@ -1865,6 +1873,22 @@ export class DapProxyWorker {
               ...(uncheckedNoteOf(resultBps[i]) !== undefined ? { uncheckedNote: uncheckedNoteOf(resultBps[i]) } : {})
             });
           });
+          for (const conflict of heldBack) {
+            if (entryEntries.has(conflict.entry)) {
+              continue;
+            }
+            syncResults.push({
+              ...(conflict.entry.id !== undefined ? { id: conflict.entry.id } : {}),
+              file: conflict.entry.file,
+              line: conflict.line,
+              verified: false,
+              message: ErrorMessages.heldBackDuplicateBreakpointOnLine(
+                conflict.entry.file,
+                conflict.line,
+                conflict.existing.id
+              )
+            });
+          }
         }
         // Forward the results to the parent (issue #439): for a launch that
         // never pauses, the post-launch re-sync is gated off (STOPPED), so
