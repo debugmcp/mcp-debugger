@@ -22,7 +22,9 @@ import { DapFrameDecoder, encodeDapMessage } from '@debugmcp/shared';
 import type { ShimLogger } from './logger.js';
 
 export interface OutputSlot {
-  /** Emit `message` in this slot's position; `null` drops the slot (the message is swallowed). */
+  /** Output belongs to the operation, ahead of its eventual response or stop. */
+  output(body: DebugProtocol.OutputEvent['body']): void;
+  /** Finish the operation. A swallowed stop leaves its output intact. */
   resolve(message: DebugProtocol.ProtocolMessage | null): void;
 }
 
@@ -38,7 +40,7 @@ export interface ClientConnectionHandlers {
 
 interface QueueEntry {
   settled: boolean;
-  message: DebugProtocol.ProtocolMessage | null;
+  messages: DebugProtocol.ProtocolMessage[];
 }
 
 export class ClientConnection {
@@ -81,18 +83,24 @@ export class ClientConnection {
     return this.ending || this.closed || this.socket.writableEnded || this.socket.destroyed;
   }
 
-  /** Reserve the next output position; resolve it when the message (or nothing) is ready. */
+  /** Order operations on arrival. Each can stream output while its final message is pending. */
   reserve(): OutputSlot {
-    if (this.isEnding) return { resolve: () => undefined };
-    const entry: QueueEntry = { settled: false, message: null };
+    if (this.isEnding) return { output: () => undefined, resolve: () => undefined };
+    const entry: QueueEntry = { settled: false, messages: [] };
     this.queue.push(entry);
     return {
+      output: (body) => {
+        if (entry.settled || this.isEnding) return;
+        const event: DebugProtocol.OutputEvent = { seq: 0, type: 'event', event: 'output', body };
+        entry.messages.push(event);
+        this.drain();
+      },
       resolve: (message) => {
         if (entry.settled || this.isEnding) {
           return;
         }
         entry.settled = true;
-        entry.message = message;
+        if (message) entry.messages.push(message);
         this.drain();
       }
     };
@@ -124,11 +132,12 @@ export class ClientConnection {
   }
 
   private drain(): void {
-    while (this.queue.length > 0 && this.queue[0].settled) {
-      const entry = this.queue.shift();
-      if (entry?.message) {
-        this.write(entry.message);
-      }
+    while (this.queue.length > 0) {
+      const entry = this.queue[0];
+      for (const message of entry.messages) this.write(message);
+      entry.messages.length = 0;
+      if (!entry.settled) return;
+      this.queue.shift();
     }
   }
 
