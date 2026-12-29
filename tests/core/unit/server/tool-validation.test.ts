@@ -133,6 +133,49 @@ describe('normalizeStartDebuggingArgs', () => {
     expect(result.breakOnExceptions).toBe('uncaught');
     expect(result.warnings[0]).toContain('the top-level value wins');
   });
+
+  it.each([
+    ['stopOnEntry', true, false],
+    ['justMyCode', false, true],
+    ['noDebug', true, false]
+  ] as const)('honors top-level %s as an alias when dapLaunchArgs omits it (#1524)', (key, first, second) => {
+    const fromUndefined = normalizeStartDebuggingArgs(undefined, undefined, { [key]: first });
+    expect(fromUndefined.dapLaunchArgs).toEqual({ [key]: first });
+    expect(fromUndefined.warnings).toHaveLength(1);
+    expect(fromUndefined.warnings[0]).toContain(`${key} is a dapLaunchArgs key on start_debugging`);
+    expect(fromUndefined.warnings[0]).toContain(`honored as ${String(first)}`);
+
+    const fromObject = normalizeStartDebuggingArgs({ cwd: '/work' } as Record<string, unknown>, undefined, { [key]: second });
+    expect(fromObject.dapLaunchArgs).toEqual({ cwd: '/work', [key]: second });
+    expect(fromObject.warnings).toHaveLength(1);
+    expect(fromObject.warnings[0]).toContain(`honored as ${String(second)}`);
+  });
+
+  it.each([
+    ['stopOnEntry', false, true],
+    ['justMyCode', true, false],
+    ['noDebug', false, true]
+  ] as const)('lets dapLaunchArgs.%s win when both placements are given (#1524)', (key, nested, topLevel) => {
+    const result = normalizeStartDebuggingArgs(
+      { [key]: nested } as Record<string, unknown>,
+      undefined,
+      { [key]: topLevel }
+    );
+
+    expect(result.dapLaunchArgs).toEqual({ [key]: nested });
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toContain('dapLaunchArgs value wins');
+    expect(result.warnings[0]).toContain(String(nested));
+    expect(result.warnings[0]).toContain(String(topLevel));
+  });
+
+  it.each(['stopOnEntry', 'justMyCode', 'noDebug'] as const)(
+    'rejects a non-boolean top-level %s (#1524)',
+    (key) => {
+      expect(() => normalizeStartDebuggingArgs(undefined, undefined, { [key]: 'sometimes' }))
+        .toThrow(`${key} must be a boolean when provided (got 'sometimes')`);
+    }
+  );
 });
 
 describe('enforceExplicitNames', () => {

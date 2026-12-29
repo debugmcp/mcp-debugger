@@ -51,6 +51,8 @@ interface ArtifactFileSystem {
   /** Optional in a test double; the real one says whether a file is this account's own plain file that nobody else can change. */
   isOwnFile?(filePath: string): boolean;
   unlink(filePath: string): Promise<unknown>;
+  /** Optional in a test double; removes an empty directory created by this attempt when compilation fails. */
+  rmdir?(directoryPath: string): Promise<unknown>;
 }
 
 const artifactFileSystem: ArtifactFileSystem = {
@@ -59,7 +61,8 @@ const artifactFileSystem: ArtifactFileSystem = {
   rename: (oldPath, newPath) => fs.rename(oldPath, newPath),
   stat: (filePath) => fs.stat(filePath),
   isOwnFile: (filePath) => whyNotOwnFile(filePath) === undefined,
-  unlink: (filePath) => fs.unlink(filePath)
+  unlink: (filePath) => fs.unlink(filePath),
+  rmdir: (directoryPath) => fs.rmdir(directoryPath)
 };
 
 let managedArtifactSequence = 0;
@@ -451,6 +454,7 @@ export async function prepareSourceBinary(
   const environment = { platform, arch, container, sourcePath };
 
   const outputDir = path.dirname(outputPath);
+  const createdOutputDir = await fileSystem.stat(outputDir).then(() => false, () => true);
   try {
     await fileSystem.mkdir(outputDir, { recursive: true });
   } catch (error) {
@@ -463,6 +467,16 @@ export async function prepareSourceBinary(
       }`
     };
   }
+  const removeEmptyOutputDir = async (): Promise<void> => {
+    if (!createdOutputDir || !fileSystem.rmdir) {
+      return;
+    }
+    try {
+      await fileSystem.rmdir(outputDir);
+    } catch {
+      // rmdir only succeeds when the directory is empty; ignore ENOTEMPTY/ENOENT.
+    }
+  };
   const currentOutput = await findNewestCompiledOutput(outputPath, fileSystem);
   if (
     !forceRebuild &&
@@ -486,6 +500,7 @@ export async function prepareSourceBinary(
     } catch {
       // A compiler may not have emitted a file; partial cleanup is best effort.
     }
+    await removeEmptyOutputDir();
     return { success: false, error: result.error };
   }
 
@@ -504,6 +519,7 @@ export async function prepareSourceBinary(
     } catch {
       // Best effort: the unselectable temporary file is safe to leave behind.
     }
+    await removeEmptyOutputDir();
     return { success: false, error: promoted.error ?? 'Could not finalize compiled artifact' };
   }
   const launchPath = promoted.binaryPath;

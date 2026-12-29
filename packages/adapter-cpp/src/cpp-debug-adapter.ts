@@ -58,6 +58,7 @@ import {
   findAnyCompiler,
   prepareSourceBinary,
   chooseOutputPath,
+  getDefaultOutputPath,
   CPP_COMPILER_CANDIDATES,
   C_COMPILER_CANDIDATES
 } from './utils/compile-utils.js';
@@ -543,16 +544,30 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
       if (isCppSourceFile(programPath)) {
         // Convenience path: a lone source file, compiled on demand
         const sourcePath = path.resolve(cwd || process.cwd(), programPath);
+        const defaultDir = path.dirname(getDefaultOutputPath(sourcePath, this.platform));
+        const hadDefaultDir = await fs.lstat(defaultDir).then(() => true, () => false);
         const outputPath = chooseOutputPath(sourcePath, this.platform, { logger: this.dependencies.logger });
+        const createdDefaultDir = !hadDefaultDir && path.dirname(outputPath) === defaultDir;
 
-        const result = await prepareSourceBinary({
-          sourcePath,
-          outputPath,
-          forceRebuild: forceRebuild === true,
-          platform: this.platform,
-          logger: this.dependencies.logger
-        });
+        let result: Awaited<ReturnType<typeof prepareSourceBinary>>;
+        try {
+          result = await prepareSourceBinary({
+            sourcePath,
+            outputPath,
+            forceRebuild: forceRebuild === true,
+            platform: this.platform,
+            logger: this.dependencies.logger
+          });
+        } catch (error) {
+          if (createdDefaultDir) {
+            await fs.rmdir(defaultDir).catch(() => undefined);
+          }
+          throw error;
+        }
         if (!result.success) {
+          if (createdDefaultDir) {
+            await fs.rmdir(defaultDir).catch(() => undefined);
+          }
           throw new Error(`C/C++ compile failed: ${result.error}`);
         }
         launchConfig.program = result.binaryPath!;

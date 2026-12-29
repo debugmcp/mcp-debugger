@@ -705,6 +705,106 @@ describe('Server Control Tools Tests', () => {
       expect(content.warning).toMatch(/'scriptPath' is a top-level start_debugging parameter/);
     });
 
+    it.each([
+      ['stopOnEntry', true, 'true'],
+      ['justMyCode', false, 'false'],
+      ['noDebug', true, 'true']
+    ] as const)('honors top-level %s on start_debugging with a warning, including string coercion (#1524)', async (key, expectedBool, coercedString) => {
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        sessionLifecycle: 'ACTIVE'
+      });
+      mockSessionManager.startDebugging.mockImplementation(
+        async (_id: string, _script: string, _args: unknown, dapLaunchArgs?: Record<string, unknown>) =>
+          dapLaunchArgs?.[key] === expectedBool
+            ? { success: true, state: 'paused', data: { message: `Honored ${key}=${String(expectedBool)}`, reason: 'entry' } }
+            : { success: true, state: 'running', data: { message: `Dropped ${key}` } }
+      );
+
+      for (const rawValue of [expectedBool, coercedString]) {
+        const result = await callToolHandler({
+          method: 'tools/call',
+          params: {
+            name: 'start_debugging',
+            arguments: {
+              sessionId: 'test-session',
+              scriptPath: '/path/to/app',
+              [key]: rawValue
+            }
+          }
+        });
+
+        const content = JSON.parse(result.content[0].text);
+        expect(content.success).toBe(true);
+        expect(content.state).toBe('paused');
+        expect(content.message).toBe(`Honored ${key}=${String(expectedBool)}`);
+        expect(content.warning).toContain(`${key} is a dapLaunchArgs key on start_debugging`);
+        expect(content.warning).toContain(`honored as ${String(expectedBool)}`);
+      }
+    });
+
+    it.each([
+      ['stopOnEntry', false, true],
+      ['justMyCode', true, false],
+      ['noDebug', false, true]
+    ] as const)('prefers dapLaunchArgs.%s when both placements are given (#1524)', async (key, nested, topLevel) => {
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        sessionLifecycle: 'ACTIVE'
+      });
+      mockSessionManager.startDebugging.mockImplementation(
+        async (_id: string, _script: string, _args: unknown, dapLaunchArgs?: Record<string, unknown>) => ({
+          success: true,
+          state: 'running',
+          data: { message: `Effective ${key}=${String(dapLaunchArgs?.[key])}` }
+        })
+      );
+
+      const result = await callToolHandler({
+        method: 'tools/call',
+        params: {
+          name: 'start_debugging',
+          arguments: {
+            sessionId: 'test-session',
+            scriptPath: '/path/to/app',
+            [key]: topLevel,
+            dapLaunchArgs: { [key]: nested }
+          }
+        }
+      });
+
+      const content = JSON.parse(result.content[0].text);
+      expect(content.message).toBe(`Effective ${key}=${String(nested)}`);
+      expect(content.warning).toMatch(/dapLaunchArgs value wins/);
+    });
+
+    it.each(['stopOnEntry', 'justMyCode', 'noDebug'] as const)(
+      'refuses a non-boolean top-level %s on start_debugging (#1524)',
+      async (key) => {
+        mockSessionManager.getSession.mockReturnValue({
+          run: {},
+          id: 'test-session',
+          sessionLifecycle: 'ACTIVE'
+        });
+
+        await expect(callToolHandler({
+          method: 'tools/call',
+          params: {
+            name: 'start_debugging',
+            arguments: {
+              sessionId: 'test-session',
+              scriptPath: '/path/to/app',
+              [key]: 'sometimes'
+            }
+          }
+        })).rejects.toThrow(`${key} must be a boolean when provided`);
+
+        expect(mockSessionManager.startDebugging).not.toHaveBeenCalled();
+      }
+    );
+
     it('passes legitimate DAP launch keys through untouched with no warning', async () => {
       mockSessionManager.getSession.mockReturnValue({
         run: {},

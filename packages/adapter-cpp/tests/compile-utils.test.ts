@@ -30,6 +30,8 @@ import {
   compileSourceFile,
   prepareSourceBinary
 } from '../src/utils/compile-utils.js';
+import { CppDebugAdapter } from '../src/cpp-debug-adapter.js';
+import type { AdapterDependencies } from '@debugmcp/shared';
 import { commandNamed } from '../../../tests/test-utils/helpers/command-name.js';
 
 function fakeProcess(exitCode: number, stderr = '', stdout = ''): EventEmitter & { stdout: EventEmitter; stderr: EventEmitter } {
@@ -912,6 +914,80 @@ describe('compile-utils', () => {
         binaryPath: outputPath,
         compiled: false
       });
+    });
+
+    it('does not leave an empty .debug-mcp directory when prepareSourceBinary fails with no compiler (#1524)', async () => {
+      spawnMock.mockImplementation(() => fakeProcess(1));
+      const freshDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cpp-no-compiler-'));
+      try {
+        const freshSource = path.join(freshDir, 'hello.cpp');
+        const freshOutput = getDefaultOutputPath(freshSource, 'linux');
+        await fs.writeFile(freshSource, 'int main(){}');
+
+        const result = await prepareSourceBinary({
+          sourcePath: freshSource,
+          outputPath: freshOutput,
+          platform: 'linux'
+        });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/no c\+\+ compiler found/i);
+        await expect(fs.lstat(path.join(freshDir, '.debug-mcp'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await fs.rm(freshDir, { recursive: true, force: true });
+      }
+    });
+
+    it('does not leave an empty .debug-mcp directory on a refused source launch with no compiler (#1524)', async () => {
+      spawnMock.mockImplementation(() => fakeProcess(1));
+      const freshDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cpp-launch-no-compiler-'));
+      try {
+        const freshSource = path.join(freshDir, 'hello.cpp');
+        await fs.writeFile(freshSource, 'int main(){}');
+
+        const adapter = new CppDebugAdapter({
+          fileSystem: {} as AdapterDependencies['fileSystem'],
+          logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as AdapterDependencies['logger'],
+          environment: {
+            get: () => undefined,
+            getAll: () => ({}),
+            getCurrentWorkingDirectory: () => freshDir
+          } as unknown as AdapterDependencies['environment']
+        });
+
+        await expect(adapter.transformLaunchConfig({ program: freshSource } as never))
+          .rejects.toThrow(/no c\+\+ compiler found/i);
+        await expect(fs.lstat(path.join(freshDir, '.debug-mcp'))).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await fs.rm(freshDir, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves a pre-existing .debug-mcp directory when a source launch fails (#1524)', async () => {
+      spawnMock.mockImplementation(() => fakeProcess(1));
+      const freshDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cpp-launch-existing-dir-'));
+      try {
+        const freshSource = path.join(freshDir, 'hello.cpp');
+        const existingCacheDir = path.join(freshDir, '.debug-mcp');
+        await fs.writeFile(freshSource, 'int main(){}');
+        await fs.mkdir(existingCacheDir, { mode: 0o700 });
+
+        const adapter = new CppDebugAdapter({
+          fileSystem: {} as AdapterDependencies['fileSystem'],
+          logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } as unknown as AdapterDependencies['logger'],
+          environment: {
+            get: () => undefined,
+            getAll: () => ({}),
+            getCurrentWorkingDirectory: () => freshDir
+          } as unknown as AdapterDependencies['environment']
+        });
+
+        await expect(adapter.transformLaunchConfig({ program: freshSource } as never))
+          .rejects.toThrow(/no c\+\+ compiler found/i);
+        expect((await fs.lstat(existingCacheDir)).isDirectory()).toBe(true);
+      } finally {
+        await fs.rm(freshDir, { recursive: true, force: true });
+      }
     });
   });
 });
