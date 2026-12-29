@@ -276,6 +276,7 @@ describe('DartDebugAdapter attach', () => {
     expect(a.lastRunner?.runner).toBe('flutter');
     const cmd = a.buildAdapterCommand({ sessionId: 's', executablePath: DART_EXE, adapterHost: '127.0.0.1', adapterPort: 2, logDir: 'C:\\logs', scriptPath: 'attach://remote', launchConfig: out as GenericLaunchConfig, attachMode: true });
     expect(cmd.args).toContain('debug-adapter');
+    expect(cmd.args[cmd.args.indexOf('--cwd') + 1]).toBe(dir);
   });
   it('attaches to an app on a device by deviceId alone: flutter attach discovers it (issue #882)', async () => {
     const dir = project('flutter', FLUTTER_PUBSPEC, ['lib/main.dart']);
