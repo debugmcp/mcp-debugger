@@ -41,12 +41,13 @@ import type {
   LanguageSpecificAttachConfig,
   LanguageSpecificLaunchConfig,
   LaunchConfigDiagnostic,
+  LaunchTransformContext,
   ValidationError,
   ValidationResult,
   ValidationWarning,
 } from '@debugmcp/shared';
 import { DART_ATTACH_FORMS_HINT } from './attach-hints.js';
-import { detectRunner, isDartRunner, toolchainProjectRoot, type DartRunner, type RunnerDetection } from './runner.js';
+import { detectRunner, isDartRunner, isTestRunner, toolchainProjectRoot, type DartRunner, type RunnerDetection } from './runner.js';
 import { locateToolchain, realLocatorIo, type DartToolchain } from './utils/sdk-locator.js';
 import { dapCommandFor, flutterWarmCacheFiles } from './utils/flutter-invocation.js';
 import { resolveBridgePath } from './utils/bridge-path.js';
@@ -100,6 +101,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
   private currentThreadId: number | null = null;
   private connected = false;
   private lastToolchain?: DartToolchain;
+  private lastCwd?: string;
   private diagnostics: LaunchConfigDiagnostic[] = [];
   private readonly toolchains = new Map<string, DartToolchain>();
   private readonly hooks: Required<Pick<DartAdapterHooks, 'platform' | 'nodeExe' | 'locate'>> & Pick<DartAdapterHooks, 'bridgePath'>;
@@ -131,6 +133,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
     this.currentThreadId = null;
     this.connected = false;
     this.lastToolchain = undefined;
+    this.lastCwd = undefined;
     this.lastRunner = undefined;
     this.toolchains.clear();
     this.state = AdapterState.UNINITIALIZED;
@@ -198,7 +201,8 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
       flutterToolArgs: this.dependencies.environment.get('FLUTTER_TOOL_ARGS'),
     });
     const bridge = this.hooks.bridgePath ?? resolveBridgePath(path.dirname(fileURLToPath(import.meta.url)), (p) => fs.existsSync(p));
-    const cwd = typeof launch.cwd === 'string' ? launch.cwd : undefined;
+    // The core passes the original config here, before the transform's cwd override.
+    const cwd = this.lastRunner ? this.lastCwd : (typeof launch.cwd === 'string' ? launch.cwd : undefined);
     const args = [bridge, '--port', String(config.adapterPort), '--host', config.adapterHost, ...(cwd ? ['--cwd', cwd] : []), '--', resolveCommand(dap.command), ...dap.args];
     const inherited = this.dependencies.environment.getAll() as Record<string, string | undefined>;
     const env: Record<string, string> = { ...(inherited as Record<string, string>), ...dap.env };
@@ -218,7 +222,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   // ===== Launch =====
 
-  async transformLaunchConfig(config: GenericLaunchConfig): Promise<LanguageSpecificLaunchConfig> {
+  async transformLaunchConfig(config: GenericLaunchConfig, context?: LaunchTransformContext): Promise<LanguageSpecificLaunchConfig> {
     this.diagnostics = [];
     const input = config as Record<string, unknown>;
     const detection = detectRunner({ program: config.program, cwd: config.cwd, explicit: input.runner });
@@ -243,6 +247,15 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
 
     const { runner: _runner, deviceId, flutterMode, console: _console, ...rest } = input;
     const out: Record<string, unknown> = { ...rest, request: 'launch' };
+    // The core fills in the program directory, but test runners resolve packages from cwd.
+    const cwdProvided = context?.cwdProvided ?? Boolean(config.cwd);
+    if (!cwdProvided && isTestRunner(detection.runner) && detection.projectRoot) {
+      if (config.program && !path.isAbsolute(config.program)) {
+        out.program = path.resolve(config.cwd ?? '', config.program);
+      }
+      out.cwd = detection.projectRoot;
+    }
+    this.lastCwd = typeof out.cwd === 'string' ? out.cwd : undefined;
     if (out.evaluateToStringInDebugViews === undefined) out.evaluateToStringInDebugViews = true;
 
     if (isFlutter(detection.runner)) {
@@ -307,6 +320,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
       throw new AdapterError(`The ${detection.runner} runner does not support attach: the SDK test adapters only launch`, AdapterErrorCode.ENVIRONMENT_INVALID);
     }
     this.lastRunner = detection;
+    this.lastCwd = cwd;
     this.lastToolchain = this.toolchain(toolchainProjectRoot(detection.projectRoot, cwd));
 
     // `request: 'attach'` stays: the proxy worker reads it off the transformed config to pick

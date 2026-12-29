@@ -40,6 +40,10 @@ export function isDartRunner(value: unknown): value is DartRunner {
   return typeof value === 'string' && (DART_RUNNERS as readonly string[]).includes(value);
 }
 
+export function isTestRunner(runner: DartRunner): boolean {
+  return runner === 'dart-test' || runner === 'flutter-test';
+}
+
 /**
  * Walk up from `startDir` looking for a pubspec.yaml: to the filesystem root, or as far as other
  * accounts cannot have put one (discovery-walk.ts in the shared package). The fvm pin and
@@ -80,15 +84,21 @@ export function isTestProgram(program: string, projectRoot: string): boolean {
 }
 
 export function detectRunner(options: DetectRunnerOptions): RunnerDetection {
-  const { program, cwd, explicit } = options;
+  const { cwd, explicit } = options;
+  const program = options.program ? path.resolve(cwd ?? '', options.program) : undefined;
   if (explicit !== undefined && explicit !== null) {
     if (!isDartRunner(explicit)) {
       throw new Error(`Unknown Dart runner ${JSON.stringify(explicit)}; valid values: ${DART_RUNNERS.join(', ')}`);
     }
-    return { runner: explicit, explicit: true, reason: `runner ${explicit} requested explicitly` };
+    // A forced test runner still needs the package directory for dependency resolution.
+    const pubspecPath = program && isTestRunner(explicit) ? findPubspec(path.dirname(program)) : undefined;
+    return {
+      runner: explicit, explicit: true, reason: `runner ${explicit} requested explicitly`,
+      ...(pubspecPath && { pubspecPath, projectRoot: path.dirname(pubspecPath) }),
+    };
   }
 
-  const pubspecPath = (program ? findPubspec(path.dirname(path.resolve(program))) : undefined) ?? (cwd ? findPubspec(cwd) : undefined);
+  const pubspecPath = (program ? findPubspec(path.dirname(program)) : undefined) ?? (cwd ? findPubspec(cwd) : undefined);
   if (!pubspecPath) {
     return { runner: 'dart', explicit: false, reason: 'no pubspec.yaml above the program or cwd; plain dart' };
   }
