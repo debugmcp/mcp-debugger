@@ -945,6 +945,19 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     releaseFile = path.join(castDir, 'release');
   }
 
+  /**
+   * The call is out on `t` and its thread runs inside it (suspend count 0).
+   * A call marked out is not yet running: the call thread starts it a moment
+   * later, and a request sent "during the call" on the strength of a sleep
+   * or of the mark can land before it (CI, #1592).
+   */
+  async function callRunning(t: number): Promise<void> {
+    await expect.poll(async () => {
+      const state = await suspensionState();
+      return state.call === t && state.threads.find(thread => thread.id === t)?.suspendCount === 0;
+    }, { timeout: FINISH_MS, interval: 10 }).toBe(true);
+  }
+
   /** Start an evaluate, and say when its answer is back (the request is answered asynchronously). */
   function evaluateLater(expression: string, frameId: number): Promise<DebugProtocol.EvaluateResponse> {
     return client.request('evaluate', { expression, frameId, context: 'repl' }, EVALUATE_BOUND_MS + 8_000) as Promise<DebugProtocol.EvaluateResponse>;
@@ -1015,7 +1028,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     it(`${runMode}: F3: pause, continue and disconnect sent while a call is out each answer within ${ANSWER_MS} ms`, async () => {
       const { a, frame } = await castHoldA(runMode, 'f3', [BPA]);
       const answered = evaluateLater('spin()', frame);
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await callRunning(a);
       const pause = await timed(() => client.request('pause', { threadId: 0 }));
       const cont = await timed(() => client.request('continue', {}));
       const disc = await timed(() => client.request('disconnect', { terminateDebuggee: runMode === 'launch' }));
@@ -1042,7 +1055,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
       const scopes = await client.request('scopes', { frameId: frame }) as DebugProtocol.ScopesResponse;
       const locals = scopes.body.scopes[0].variablesReference;
       const answered = evaluateLater('spin()', frame);
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await callRunning(a);
       const second = await timed(() => evaluate('who', frame));
       expect(second.ms).toBeLessThan(ANSWER_MS);
       expect(second.value.success).toBe(false);
@@ -1088,7 +1101,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
         if (r1.spec !== BPA) specs.push(r1.spec);
         const { a, frame } = await castHoldA('attach', `r1-${r1.name}-${returns}`, specs);
         const answered = evaluateLater('spin()', frame);
-        await new Promise(resolve => setTimeout(resolve, 300));
+        await callRunning(a);
         const beforeContinue = client.frames.length;
         expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
         expect((await suspensionState()).callStop).toBe(a);
@@ -1150,7 +1163,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   it('attach: R2: a continue of a call\'s own all-threads stop lets the others and new threads run; its thread is re-reported alone, and the next continue does not release a kept stop', async () => {
     const { a, frame } = await castHoldA('attach', 'r2', [{ line: BPA, suspendPolicy: 'all' }, BPS, BPW]);
     const answered = evaluateLater('spin()', frame);
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await callRunning(a);
     const beforeContinue = client.frames.length;
     expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
     go('go-spawn');
@@ -1276,7 +1289,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
         { line: BPA, suspendPolicy: policy }, { line: BPS, condition: 'busyMs(3000) == 3000', suspendPolicy: 'thread' }
       ]);
       const answered = evaluateLater('spin()', frame);
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await callRunning(a);
       const beforeContinue = client.frames.length;
       expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
       go('release');
@@ -1418,14 +1431,14 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     it(`attach: B4: a second call on a ${policy}-policy stop that survived a continue is made, and a continue during it refuses the ids read before it`, async () => {
       const { a, frame } = await castHoldA('attach', `b4-${policy}`, [{ line: BPA, suspendPolicy: policy }]);
       const first = evaluateLater('slow(1500)', frame);
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await callRunning(a);
       const beforeContinue = client.frames.length;
       expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
       expect(await first).toMatchObject({ success: true, body: { result: '7' } });
       await expectReReported(a, beforeContinue);
       const frame2 = await frameOf(a);
       const second = evaluateLater('slow(1500)', frame2);
-      await new Promise(resolve => setTimeout(resolve, 300));
+      await callRunning(a);
       expect((await suspensionState()).call).toBe(a);
       const beforeSecond = client.frames.length;
       expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
@@ -1452,7 +1465,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
       go('go-U2');
       const u = await threadNamed('U2');
       if (pauseAll) {
-        await expect.poll(async () => (await suspensionState()).call, { timeout: FINISH_MS, interval: 20 }).toBe(u);
+        await callRunning(u);
         expect(await client.request('pause', { threadId: 0 })).toMatchObject({ success: true });
       }
       let uStop: DebugProtocol.StoppedEvent | undefined;
@@ -1489,7 +1502,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     const { a, frame } = await castHoldA('attach', 'rule-b-pause-in-call', [{ line: BPA, suspendPolicy: 'all' }]);
     expect((await suspensionState()).allStopThreads).toEqual([a]);
     const answered = evaluateLater('spin()', frame);
-    await expect.poll(async () => (await suspensionState()).call, { timeout: FINISH_MS, interval: 20 }).toBe(a);
+    await callRunning(a);
     const beforePause = client.frames.length;
     expect(await client.request('pause', { threadId: 0 })).toMatchObject({ success: true });
     await stopsAfter(beforePause);
@@ -1514,7 +1527,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     const u = await threadNamed('U2');
     await expect.poll(async () => (await suspensionState()).kept, { timeout: FINISH_MS }).toBe(u);
     const answered = evaluateLater('slow(1500)', await frameOf(u));
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await callRunning(u);
     const beforeContinue = client.frames.length;
     expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true, body: { allThreadsContinued: false } });
     await expectSaid(beforeContinue, new RegExp(`Thread ${u} is inside the method call made for slow\\(1500\\)`));
@@ -1561,7 +1574,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     const [stepped] = await stopsAfter(beforeStep);
     expect(stepped.body).toMatchObject({ reason: 'step', threadId: a, allThreadsStopped: true });
     const answered = evaluateLater('slow(1500)', await frameOf(a));
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await callRunning(a);
     const beforeContinue = client.frames.length;
     expect(await client.request('continue', {})).toMatchObject({ success: true, body: { allThreadsContinued: false } });
     expect(await answered).toMatchObject({ success: true, body: { result: '7' } });
@@ -1610,7 +1623,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   it('attach: M10: a method-calling condition declined while another call is out stops its thread and says why', async () => {
     const { a, frame } = await castHoldA('attach', 'm10', [BPA, { line: BPB, condition: 'yes()', suspendPolicy: 'all' }]);
     const answered = evaluateLater('spin()', frame);
-    await new Promise(resolve => setTimeout(resolve, 300));
+    await callRunning(a);
     const before = client.frames.length;
     go('go-b');
     const b = await threadNamed('B');
