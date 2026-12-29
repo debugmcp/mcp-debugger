@@ -111,8 +111,7 @@ export async function reresolveAnchors(
 
   const onePerLine = isOnePerLineEngine(session, ctx);
   const moved: AnchorMove[] = [];
-  const rawStale: Array<{ bp: Breakpoint; entry: AnchorStale }> = [];
-  const rawPendingMoves: PendingAnchorMove[] = [];
+  const stale: AnchorStale[] = [];
 
   const byFile = new Map<string, typeof anchored>();
   for (const bp of anchored) {
@@ -137,27 +136,31 @@ export async function reresolveAnchors(
       );
     }
 
+    // Apply each file right after its read settles (preserving main's
+    // per-file ordering), skipping any record removed or replaced while the
+    // read was pending. No await occurs before this file's moves are applied.
+    const pendingMoves: PendingAnchorMove[] = [];
     for (const bp of bps) {
+      if (session.breakpoints.get(bp.id) !== bp) {
+        continue;
+      }
       // On one-per-line engines, origin and collision checks use the durable
       // asked-for line (issue #1593); other engines keep the previous `bp.line` origin.
       const fromLine = onePerLine ? askedLineOf(bp) : bp.line;
       if (!lines) {
-        rawStale.push({
-          bp,
-          entry: {
-            breakpointId: bp.id,
-            file,
-            line: fromLine,
-            statement: bp.anchor.statement,
-            reason: 'file unreadable',
-          }
+        stale.push({
+          breakpointId: bp.id,
+          file,
+          line: fromLine,
+          statement: bp.anchor.statement,
+          reason: 'file unreadable',
         });
         continue;
       }
       const resolution = resolveStatement(lines, bp.anchor.statement, file, fromLine);
       if (resolution.ok) {
         if (resolution.line !== fromLine) {
-          rawPendingMoves.push({
+          pendingMoves.push({
             bp,
             fromLine,
             targetLine: resolution.line,
@@ -165,50 +168,41 @@ export async function reresolveAnchors(
           });
         }
       } else {
-        rawStale.push({
-          bp,
-          entry: {
-            breakpointId: bp.id,
-            file,
-            line: fromLine,
-            statement: bp.anchor.statement,
-            reason: 'statement not found',
-          }
+        stale.push({
+          breakpointId: bp.id,
+          file,
+          line: fromLine,
+          statement: bp.anchor.statement,
+          reason: 'statement not found',
         });
       }
     }
-  }
 
-  // Discard any record removed or replaced while file reads were pending.
-  // No await follows, so `session.breakpoints` cannot change underneath us.
-  const isCurrent = (bp: Breakpoint): boolean => session.breakpoints.get(bp.id) === bp;
-  const stale: AnchorStale[] = rawStale.filter((item) => isCurrent(item.bp)).map((item) => item.entry);
-  const pendingMoves = rawPendingMoves.filter((m) => isCurrent(m.bp));
+    const approvedMoves =
+      pendingMoves.length > 0 && onePerLine
+        ? resolveOnePerLineCollisions(session.breakpoints, pendingMoves, stale, ctx.logger)
+        : pendingMoves;
 
-  let approvedMoves = pendingMoves;
-  if (pendingMoves.length > 0 && onePerLine) {
-    approvedMoves = resolveOnePerLineCollisions(session.breakpoints, pendingMoves, stale, ctx.logger);
-  }
-
-  for (const m of approvedMoves) {
-    moved.push({
-      breakpointId: m.bp.id,
-      file: m.bp.file,
-      from: m.fromLine,
-      to: m.targetLine,
-      statement: m.bp.anchor.statement,
-      // The bp's old line doubles as nearLine here, so the ambiguity
-      // error can never fire on this path — a multi-match proximity
-      // pick must be flagged instead of passing as unambiguous
-      // (issue #379).
-      ...(m.candidates !== undefined ? { candidates: m.candidates } : {}),
-    });
-    ctx.logger.info(
-      `[SessionManager] Anchor re-resolved: breakpoint ${m.bp.id} moved ${m.fromLine} -> ${m.targetLine} ("${m.bp.anchor.statement}")`
-    );
-    m.bp.line = m.targetLine;
-    m.bp.sourceLine = m.targetLine;
-    m.bp.requestedLine = m.targetLine;
+    for (const m of approvedMoves) {
+      moved.push({
+        breakpointId: m.bp.id,
+        file: m.bp.file,
+        from: m.fromLine,
+        to: m.targetLine,
+        statement: m.bp.anchor.statement,
+        // The bp's old line doubles as nearLine here, so the ambiguity
+        // error can never fire on this path — a multi-match proximity
+        // pick must be flagged instead of passing as unambiguous
+        // (issue #379).
+        ...(m.candidates !== undefined ? { candidates: m.candidates } : {}),
+      });
+      ctx.logger.info(
+        `[SessionManager] Anchor re-resolved: breakpoint ${m.bp.id} moved ${m.fromLine} -> ${m.targetLine} ("${m.bp.anchor.statement}")`
+      );
+      m.bp.line = m.targetLine;
+      m.bp.sourceLine = m.targetLine;
+      m.bp.requestedLine = m.targetLine;
+    }
   }
 
   return { moved, stale };

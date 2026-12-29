@@ -624,6 +624,90 @@ describe('Additional guards — launcher snapshot, removal rule, worker uniquene
     expect(session.breakpoints.size).toBe(0);
   });
 
+  it('removeBreakpointsByLocation falls back to asked-for line only on one-per-line policies (Python removes nothing and sends nothing)', async () => {
+    // Python (no oneSourceBreakpointPerLine): asked 4, bound 5 -> removing line 4 removes nothing and sends nothing
+    const py = makeHarness({ policy: PythonAdapterPolicy, language: DebugLanguage.PYTHON, live: true });
+    const pyBp = await py.controller.setBreakpoint('sess-1593', { file: FILE_A, line: 4 });
+    py.session.breakpoints.get(pyBp.breakpoint.id)!.line = 5;
+    const pyCallsBefore = py.sendDapRequest.mock.calls.length;
+
+    const pyRemoval = await py.controller.removeBreakpointsByLocation('sess-1593', FILE_A, 4);
+    expect(pyRemoval.removed).toEqual([]);
+    expect(py.session.breakpoints.has(pyBp.breakpoint.id)).toBe(true);
+    expect(py.sendDapRequest).toHaveBeenCalledTimes(pyCallsBefore);
+
+    // C++ (oneSourceBreakpointPerLine): same setup -> falls back to asked-for line 4, removes it, and resends
+    const cpp = makeHarness({ policy: CppAdapterPolicy, language: DebugLanguage.CPP, live: true });
+    const cppBp = await cpp.controller.setBreakpoint('sess-1593', { file: FILE_A, line: 4 });
+    cpp.session.breakpoints.get(cppBp.breakpoint.id)!.line = 5;
+    const cppCallsBefore = cpp.sendDapRequest.mock.calls.length;
+
+    const cppRemoval = await cpp.controller.removeBreakpointsByLocation('sess-1593', FILE_A, 4);
+    expect(cppRemoval.removed.map((b) => b.id)).toEqual([cppBp.breakpoint.id]);
+    expect(cpp.session.breakpoints.size).toBe(0);
+    expect(cpp.sendDapRequest).toHaveBeenCalledTimes(cppCallsBefore + 1);
+  });
+
+  it('discards an anchor removed while readFile is pending on non-flag policies (Python) and preserves multi-file move ordering', async () => {
+    // Part 1: non-flag policy (Python) — deleted record during pending read produces no move and no stale entry
+    const pyDeleted: Breakpoint = {
+      id: 'py-del',
+      file: FILE_A,
+      line: 1,
+      sourceLine: 1,
+      verified: false,
+      anchor: { statement: 'f()' }
+    };
+    const pyDelSession = {
+      language: DebugLanguage.PYTHON,
+      breakpoints: new Map<string, Breakpoint>([['py-del', pyDeleted]])
+    };
+    let resolveDelRead!: (content: string) => void;
+    const delReadPromise = new Promise<string>((r) => { resolveDelRead = r; });
+
+    const pending = reresolveAnchors(pyDelSession, {
+      logger: createMockLogger(),
+      fileSystem: { readFile: () => delReadPromise },
+      selectPolicy: () => PythonAdapterPolicy
+    });
+    pyDelSession.breakpoints.delete('py-del');
+    resolveDelRead('# moved\nf()');
+
+    expect(await pending).toEqual({ moved: [], stale: [] });
+
+    // Part 2: multi-file ordering — FILE_A's move is applied before FILE_B's read starts (main's ordering)
+    const bpA: Breakpoint = { id: 'a', file: FILE_A, line: 1, sourceLine: 1, verified: false, anchor: { statement: 'alpha()' } };
+    const bpB: Breakpoint = { id: 'b', file: FILE_B, line: 1, sourceLine: 1, verified: false, anchor: { statement: 'beta()' } };
+    const multiSession = {
+      language: DebugLanguage.PYTHON,
+      breakpoints: new Map<string, Breakpoint>([['a', bpA], ['b', bpB]])
+    };
+    let bpALineWhenReadingB: number | undefined;
+    const resMulti = await reresolveAnchors(multiSession, {
+      logger: createMockLogger(),
+      fileSystem: {
+        readFile: async (file: string) => {
+          if (file === FILE_A) return '# shifted\nalpha()';
+          bpALineWhenReadingB = bpA.line;
+          return '# shifted\nbeta()';
+        }
+      },
+      selectPolicy: () => PythonAdapterPolicy
+    });
+    expect(bpALineWhenReadingB).toBe(2);
+    expect(resMulti!.moved.map((m) => [m.breakpointId, m.from, m.to])).toEqual([
+      ['a', 1, 2],
+      ['b', 1, 2]
+    ]);
+  });
+
+  it('refusal compares resolved paths exactly, so different case spellings pass pre-launch (kills Mutant A)', async () => {
+    const { controller, session } = makeHarness({ policy: CppAdapterPolicy, live: false });
+    await controller.setBreakpoint('sess-1593', { file: 'C:\\proj\\src\\loop.cpp', line: 4 });
+    await controller.setBreakpoint('sess-1593', { file: 'C:\\PROJ\\SRC\\LOOP.CPP', line: 4 });
+    expect(session.breakpoints.size).toBe(2);
+  });
+
   it('uses asked-for line as anchor origin on one-per-line engines (kills Mutant 13) and preserves bound-line origin on other engines (F3)', async () => {
     // CodeLLDB (oneSourceBreakpointPerLine): bp asked on line 4 (bound to 5), file unchanged -> NO move
     const cppBp: Breakpoint = {

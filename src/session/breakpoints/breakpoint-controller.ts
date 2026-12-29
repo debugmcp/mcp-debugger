@@ -1229,15 +1229,19 @@ export class BreakpointController {
   ): Promise<{ removed: Breakpoint[]; warning?: string }> {
     const session = this.ctx.getSession(sessionId);
 
-    // Match breakpoints currently listed at `line` first; only if none are
-    // listed there, fall back to breakpoints originally asked for at `line`
-    // (issue #1593). Never removes two records under mixed notions in one call.
+    // Match breakpoints currently listed at `line` first. On one-per-line
+    // engines (issue #1593), if none are listed there, fall back to
+    // breakpoints originally asked for at `line` (never mixing notions in one
+    // call). Other engines keep listed-line matching only.
     const sameFileBps = Array.from(session.breakpoints.values())
       .filter(bp => bp.file === file);
     const byListedLine = sameFileBps.filter(bp => bp.line === line);
+    const allowAskedFallback = this.wirePolicy(session)?.oneSourceBreakpointPerLine === true;
     const removed = byListedLine.length > 0
       ? byListedLine
-      : sameFileBps.filter(bp => askedLineOf(bp) === line);
+      : allowAskedFallback
+        ? sameFileBps.filter(bp => askedLineOf(bp) === line)
+        : [];
     if (removed.length === 0) {
       return { removed: [] };
     }
