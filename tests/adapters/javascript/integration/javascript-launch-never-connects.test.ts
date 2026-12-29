@@ -127,10 +127,31 @@ function startInspectTarget(scriptPath: string): Promise<{ child: ChildProcess; 
   });
 }
 
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForPidExit(pid: number, timeoutMs = 5_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return !isPidAlive(pid);
+}
+
 describe('JavaScript launch whose program never connects to js-debug (issue #1464) @requires-node', () => {
   let server: StdioClientHandle | undefined;
   let tempDir: string | undefined;
   let inspectChild: ChildProcess | undefined;
+  let fixturePid: number | undefined;
 
   afterEach(async () => {
     await server?.close();
@@ -139,6 +160,14 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
       inspectChild.kill();
     }
     inspectChild = undefined;
+    if (fixturePid !== undefined && isPidAlive(fixturePid)) {
+      try {
+        process.kill(fixturePid, 'SIGKILL');
+      } catch {
+        // Already exited.
+      }
+    }
+    fixturePid = undefined;
     if (tempDir) {
       fs.rmSync(tempDir, { recursive: true, force: true });
       tempDir = undefined;
@@ -334,4 +363,71 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
     const output = await server.call<GetOutputAnswer>('get_output', {});
     expect(output.warning ?? output.note ?? '', JSON.stringify(output)).not.toMatch(/no (?:program )?target.*connect/i);
   }, 60_000);
+
+  it('reports no program target connected yet on start_debugging and wait_for_stop while a never-connecting program stays alive (issue #1585)', async () => {
+    const fixtures = createNoConnectFixtures();
+    tempDir = fixtures.dir;
+    const pidFile = path.join(fixtures.dir, 'fixture.pid');
+    fs.writeFileSync(
+      fixtures.scriptPath,
+      [
+        "const fs = require('node:fs');",
+        `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), 'utf8');`,
+        'const timer = setInterval(() => {}, 1000);',
+        'setTimeout(() => { clearInterval(timer); process.exit(0); }, 120_000);',
+        ''
+      ].join('\n'),
+      'utf8'
+    );
+
+    server = await startStdioClient({ name: 'js-launch-never-connects-live', callTimeoutMs: 60_000 });
+    await server.createSession('javascript', 'js-launch-never-connects-live');
+
+    const bp = await server.call<SetBreakpointAnswer>('set_breakpoint', {
+      file: fixtures.scriptPath,
+      line: 3
+    });
+    expect(bp.success, JSON.stringify(bp)).toBe(true);
+
+    const started = await server.call<LaunchAnswer>('start_debugging', {
+      scriptPath: fixtures.scriptPath,
+      dapLaunchArgs: { stopOnEntry: false },
+      adapterLaunchConfig: {
+        runtimeExecutable: fixtures.runtimeExecutable,
+        runtimeArgs: fixtures.runtimeArgs
+      }
+    });
+    expect(started.success, JSON.stringify(started)).toBe(true);
+    expect(started.state, JSON.stringify(started)).toBe('initializing');
+    expect(started.message, JSON.stringify(started)).toContain(
+      'No program target has connected to the debug adapter yet'
+    );
+    expect(started.message, JSON.stringify(started)).toContain(
+      'so breakpoints, the entry stop and logpoints cannot take effect until one does.'
+    );
+
+    expect(fs.existsSync(pidFile), 'fixture process should have started and written its PID').toBe(true);
+    fixturePid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    expect(Number.isInteger(fixturePid) && fixturePid > 0).toBe(true);
+    expect(isPidAlive(fixturePid), `fixture process ${fixturePid} should still be alive after readiness ceiling`).toBe(true);
+
+    const waited = await server.call<LaunchAnswer>('wait_for_stop', { timeout: 2_000 });
+    expect(waited.success, JSON.stringify(waited)).toBe(true);
+    expect(waited.pending, JSON.stringify(waited)).toBe(true);
+    expect(waited.state, JSON.stringify(waited)).toBe('initializing');
+    expect(waited.message, JSON.stringify(waited)).toContain(
+      'No program target has connected to the debug adapter yet'
+    );
+    expect(waited.message, JSON.stringify(waited)).toContain(
+      'so breakpoints, the entry stop and logpoints cannot take effect until one does.'
+    );
+
+    const closed = await server.call<ToolAnswer>('close_debug_session', {});
+    server.sessionId = undefined;
+    expect(closed.success, JSON.stringify(closed)).toBe(true);
+    expect(
+      await waitForPidExit(fixturePid, 5_000),
+      `fixture process ${fixturePid} should be gone after close_debug_session`
+    ).toBe(true);
+  }, 90_000);
 });

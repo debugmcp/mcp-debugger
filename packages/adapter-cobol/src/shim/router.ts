@@ -3,7 +3,8 @@
  * CodeLLDB untouched, which are forwarded and their responses rewritten, and
  * which the shim answers itself from the manifest and the debuggee's memory.
  *
- * Two ordering rules shape every branch here:
+ * Each slot orders a whole operation. Emit its output through that slot
+ * before resolving it, even when the stop itself will be swallowed.
  *   - a request the shim answers itself reserves its output slot when the
  *     request arrives, so a `stopped` that lands while the answer is being
  *     computed can never overtake it;
@@ -296,10 +297,10 @@ export class Router {
    */
   private serve(
     request: DebugProtocol.Request,
-    decide: () => Promise<DebugProtocol.Response | { forward: DebugProtocol.Request; transform?: ForwardMeta['transform'] }>
+    decide: (slot: OutputSlot) => Promise<DebugProtocol.Response | { forward: DebugProtocol.Request; transform?: ForwardMeta['transform'] }>
   ): void {
     const slot = this.client.reserve();
-    decide()
+    decide(slot)
       .then((outcome) => {
         if (this.inactive) {
           slot.resolve(null);
@@ -594,7 +595,7 @@ export class Router {
     const args = this.argsOf<DebugProtocol.SetFunctionBreakpointsArguments>(request);
     const user = args.breakpoints ?? [];
     if (!this.validConditions(request, user)) return;
-    this.serve(request, async () => {
+    this.serve(request, async (slot) => {
       this.state.ensureManifests();
       const table = this.state.breakpoints;
       const affected = new Set(table.clearFunctionBreakpoints());
@@ -622,12 +623,7 @@ export class Router {
           this.logger.warn(`function breakpoint ${bp.name}: ${resolved.message}`);
           // The policy pins function breakpoints as binding late (a module paragraph binds
           // on load), which also mutes the core's launch warning: say it here instead.
-          this.client.send({
-            seq: 0,
-            type: 'event',
-            event: 'output',
-            body: { category: 'console', output: `COBOL function breakpoint "${bp.name}": ${resolved.message}\n` }
-          } as DebugProtocol.OutputEvent);
+          slot.output({ category: 'console', output: `COBOL function breakpoint "${bp.name}": ${resolved.message}\n` });
         }
       }
       this.state.userFunctionBps = engineNames;
@@ -1261,7 +1257,7 @@ export class Router {
    * client `pause` is the pause's, not a logpoint's: shown as a pause, never resumed.
    * Returns true when the stop was consumed.
    */
-  private async logAndResume(body: StoppedBody, context: StopContext, active: Map<number, SentEntry>): Promise<boolean> {
+  private async logAndResume(slot: OutputSlot, body: StoppedBody, context: StopContext, active: Map<number, SentEntry>): Promise<boolean> {
     const table = this.state.breakpoints;
     const original = body.hitBreakpointIds ?? [];
     const conditional = original.some(id => table.rolesOf(id)?.targets);
@@ -1278,7 +1274,7 @@ export class Router {
     if (conditional && !(await this.filterConditions(body, active))) return false;
     const hits = body.hitBreakpointIds ?? [];
     if (body.threadId === undefined) return false;
-    await this.emitLogpoints(body.threadId, hits, active);
+    await this.emitLogpoints(slot, body.threadId, hits, active);
     if (body.reason !== 'breakpoint' || (hits.length && !table.isLogpointOnlyHit(hits, active))) {
       return false;
     }
@@ -1309,7 +1305,7 @@ export class Router {
   }
 
   /** Emit every logpoint message the hit ids carry, `{…}` interpolated in the COBOL frame of the stop. */
-  private async emitLogpoints(threadId: number, hits: readonly number[], active: Map<number, SentEntry>): Promise<void> {
+  private async emitLogpoints(slot: OutputSlot, threadId: number, hits: readonly number[], active: Map<number, SentEntry>): Promise<void> {
     const messages = this.state.breakpoints.logMessagesOf(hits, active);
     if (messages.length === 0) {
       return;
@@ -1318,7 +1314,7 @@ export class Router {
     for (const { text: message, mcpBreakpointId } of messages) {
       const text = await this.interpolateLogMessage(message, top);
       const body = { category: 'console', output: `${text}\n`, ...(mcpBreakpointId && { data: { mcpBreakpointId } }) };
-      this.client.send({ seq: 0, type: 'event', event: 'output', body } as DebugProtocol.OutputEvent);
+      slot.output(body);
       this.logger.info(`logpoint: ${text}`);
     }
   }
@@ -1618,7 +1614,7 @@ export class Router {
             await surface(event, slot, body);
             return;
           }
-          await this.emitLogpoints(loop.threadId, hits, active);
+          await this.emitLogpoints(slot, loop.threadId, hits, active);
           if (this.state.pausePending) {
             // The pause that arrived meanwhile is answered by the engine's re-reported stop.
             slot.resolve(null);
@@ -1841,7 +1837,7 @@ export class Router {
       return;
     }
     const active = new Map<number, SentEntry>();
-    if (await this.logAndResume(body, context, active)) {
+    if (await this.logAndResume(slot, body, context, active)) {
       slot.resolve(null);
       return;
     }

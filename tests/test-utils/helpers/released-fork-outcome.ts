@@ -31,22 +31,27 @@ function assertDetachCrash(code: number | null, signal: string | null, nodeVersi
 
 /** Issue #1557. Only call after release. A refused connection alone never establishes a crash. */
 export function releasedTargetServingOrEngineCrashed({
-  exit, inspectPort, listening, httpAnswer, nodeVersion = process.version, platform = process.platform
+  exit, inspectPort, listening, httpAnswer, probeError, inspector, nodeVersion = process.version, platform = process.platform
 }: {
-  exit?: { code: number | null; signal: NodeJS.Signals | null };
+  exit?: { code: number | null; signal: NodeJS.Signals | null; at?: string };
+  probeError?: string;
+  inspector?: { actual: string | undefined; expected: string; at?: string };
   inspectPort: number;
   listening: boolean;
   httpAnswer: string;
   nodeVersion?: string;
   platform?: NodeJS.Platform;
 }): 'serving' | 'engine-crash' {
+  const evidence = JSON.stringify({ exit: exit ?? null, tcp: listening ? 'connected' : probeError, httpAnswer, answerAt: inspector?.at });
+  // Keep the exact tool answer mandatory even on a Node susceptible to a detach crash.
+  if (inspector) expect(inspector.actual, evidence).toBe(inspector.expected);
   if (exit) {
     const details = `target exited (code=${exit.code}, signal=${exit.signal})`;
-    assertDetachCrash(exit.code, exit.signal, nodeVersion, platform, details);
-    console.warn(`[released target] Node ${nodeVersion} lacks nodejs/node#64209: engine crashed on detach, ${details}`);
+    assertDetachCrash(exit.code, exit.signal, nodeVersion, platform, `${evidence} ${details}`);
+    console.warn(`[released target] Node ${nodeVersion} lacks nodejs/node#64209: engine crashed on detach, ${details} ${evidence}`);
     return 'engine-crash';
   }
-  expect(listening, `target still alive, 127.0.0.1:${inspectPort} no longer listens (HTTP: ${httpAnswer})`).toBe(true);
+  expect(listening, `target still alive, 127.0.0.1:${inspectPort} no longer listens ${evidence}`).toBe(true);
   expect(httpAnswer, 'target still alive, inspector listening, HTTP /work failed').toMatch(/^work done:/);
   return 'serving';
 }

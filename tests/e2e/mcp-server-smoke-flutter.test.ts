@@ -75,6 +75,21 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
   });
 
   const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  const PROCESS_PRESENCE_TIMEOUT_MS = 15_000;
+  const PROCESS_POLL_INTERVAL_MS = 250;
+
+  async function pollNewPids(
+    listPids: () => Promise<number[]>,
+    before: readonly number[],
+    timeoutMs = PROCESS_PRESENCE_TIMEOUT_MS
+  ): Promise<number[]> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const pids = (await listPids()).filter((pid) => !before.includes(pid));
+      if (pids.length > 0 || Date.now() >= deadline) return pids;
+      await wait(PROCESS_POLL_INTERVAL_MS);
+    }
+  }
 
   async function call(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
     return parseSdkToolResult(await mcpClient!.callTool({ name, arguments: { sessionId, ...args } })) as Record<string, unknown>;
@@ -280,7 +295,7 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       await wait(1500);
       expect((await getSession())?.state).toBe('running');
-      const appPids = (await listPidsByImage('flutter_probe')).filter((pid) => !appsBefore.includes(pid));
+      const appPids = await pollNewPids(() => listPidsByImage('flutter_probe'), appsBefore);
       expect(appPids, 'the desktop app is on the process table while the session runs').not.toEqual([]);
 
       // Closing the session must end the app, not only the session: the SDK adapter's
@@ -340,7 +355,8 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       const first = await firstStop(launched, 180000);
       expect(first.lastStop?.reason).toBe('breakpoint');
       const threadBefore = first.lastStop?.threadId;
-      const appPids = (await listPidsByImage('flutter_probe')).filter((pid) => !appsBefore.includes(pid));
+      const appPids = await pollNewPids(() => listPidsByImage('flutter_probe'), appsBefore);
+      expect(appPids, 'the desktop app is on the process table before hot restart').not.toEqual([]);
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       await wait(500);
 
@@ -359,7 +375,8 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       expect(await evaluate('counter')).toBe('0');
       const bps = (await call('list_breakpoints', {})).breakpoints as Array<{ verified?: boolean }>;
       expect(bps.every((b) => b.verified === true), 'breakpoints re-verified after the restart').toBe(true);
-      expect((await listPidsByImage('flutter_probe')).filter((pid) => !appsBefore.includes(pid)), 'the same app process').toEqual(appPids);
+      const appPidsAfter = await pollNewPids(() => listPidsByImage('flutter_probe'), appsBefore);
+      expect(appPidsAfter, 'the same app process').toEqual(appPids);
 
       expect((await callToolSafely(mcpClient!, 'close_debug_session', { sessionId })).success).toBe(true);
       sessionId = null;
@@ -378,7 +395,8 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       });
       const first = await firstStop(launched, 180000);
       expect(first.lastStop?.reason).toBe('breakpoint');
-      const appPids = (await listPidsByImage('flutter_probe')).filter((pid) => !appsBefore.includes(pid));
+      const appPids = await pollNewPids(() => listPidsByImage('flutter_probe'), appsBefore);
+      expect(appPids, 'the desktop app is on the process table before hot reload').not.toEqual([]);
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       await wait(1200);
 
@@ -394,7 +412,8 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       // have reset it), the counter kept its value.
       expect(Number(await evaluate('ticks'))).toBeGreaterThanOrEqual(1);
       expect(await evaluate('counter')).toBe('0');
-      expect((await listPidsByImage('flutter_probe')).filter((pid) => !appsBefore.includes(pid)), 'the same app process').toEqual(appPids);
+      const appPidsAfter = await pollNewPids(() => listPidsByImage('flutter_probe'), appsBefore);
+      expect(appPidsAfter, 'the same app process').toEqual(appPids);
 
       expect((await callToolSafely(mcpClient!, 'close_debug_session', { sessionId })).success).toBe(true);
       sessionId = null;
@@ -464,7 +483,7 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       await wait(1500);
       expect((await getSession())?.state).toBe('running');
-      const appPids = (await simulatorAppPids()).filter((pid) => !appsBefore.includes(pid));
+      const appPids = await pollNewPids(simulatorAppPids, appsBefore);
       expect(appPids, 'the simulator app is on the process table while the session runs').not.toEqual([]);
 
       // Same contract as the desktop: close sends `terminate` (app.stop) ahead of `disconnect` (issue #885).

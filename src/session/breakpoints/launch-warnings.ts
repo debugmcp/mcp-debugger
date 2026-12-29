@@ -22,13 +22,37 @@ import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
 import type { BufferedOutputEntry, OutputRingBuffer } from '../output-buffer.js';
 import { hasPausingBreakpoint, type LaunchArming } from '../launch/launch-arming.js';
 import {
+  awaitingProgramTargetAfterCeiling,
   endedWithoutProgramTarget,
   NO_PROGRAM_TARGET_CONNECTED_MESSAGE,
+  NO_PROGRAM_TARGET_CONNECTED_YET_MESSAGE,
   type RunFacts
 } from '../run-facts.js';
 import type { ManagedSession } from '../session-store.js';
 
 const DEFAULT_ATTACH_CHILD_DEBUGGING_NOTE = "on an attach, processes the target starts afterwards are not debugged unless requested, so a breakpoint in code only such a process runs is never hit; adapterConfig: { autoAttachChildProcesses: true } on the attach requests it for a target reached through a local endpoint, but it changes the target: each process it starts from then on is made to load a file from this server (through NODE_OPTIONS) and to wait at startup for the debugger, so it can fail to start if the target cannot load this server's file, starts late when the target forks fast, and can be left waiting if it is forked during a detach (#1286)";
+
+function withAdapterLogPointer(sentence: string, proxyLogPath: string | undefined): string {
+  return proxyLogPath ? `${sentence} The adapter's log for this run: ${proxyLogPath}.` : sentence;
+}
+
+/**
+ * Live-run counterpart of the end-of-run no-target explanation (issue #1585):
+ * once the readiness ceiling has passed with no program target connected yet,
+ * `start_debugging`, `restart_debugging` and a timed-out `wait_for_stop` all
+ * read this one live fact and sentence. Returns `undefined` as soon as a
+ * target connects, before the ceiling elapses, on terminal/paused states, or
+ * for runs that do not track a separate program target.
+ */
+export function buildAwaitingProgramTargetNote(
+  state: SessionState | undefined,
+  run: Pick<RunFacts, 'programTargetConnected' | 'launchReadinessCeilingReached' | 'proxyLogPath'> | undefined
+): string | undefined {
+  if (!awaitingProgramTargetAfterCeiling(state, run)) {
+    return undefined;
+  }
+  return withAdapterLogPointer(NO_PROGRAM_TARGET_CONNECTED_YET_MESSAGE, run?.proxyLogPath);
+}
 
 /** A conditional explanation, never a claim about which process runs the code (#1288). */
 export function buildPendingAttachBreakpointClause(
@@ -609,9 +633,11 @@ function summarizeProgramEnd(
   }
 
   if (endedWithoutProgramTarget(SessionState.STOPPED, run)) {
-    const logPointer = run.proxyLogPath ? ` The adapter's log for this run: ${run.proxyLogPath}.` : '';
     return {
-      summary: withOutputTailClause(`${ended}. ${NO_PROGRAM_TARGET_CONNECTED_MESSAGE}${logPointer}`, outputTail),
+      summary: withOutputTailClause(
+        `${ended}. ${withAdapterLogPointer(NO_PROGRAM_TARGET_CONNECTED_MESSAGE, run.proxyLogPath)}`,
+        outputTail
+      ),
       data
     };
   }

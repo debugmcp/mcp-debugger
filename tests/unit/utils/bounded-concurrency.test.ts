@@ -98,7 +98,8 @@ describe('forEachBounded', () => {
     expect(err).toBeInstanceOf(Error);
     // The surviving worker is not cancelled: it drains the remaining items in
     // the background even though the returned promise already rejected.
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(seen).toEqual([2, 3, 4]);
+    // Wait for the drain itself, not for a fixed time: on a loaded runner the
+    // survivor's two setImmediate turns can take longer than any short sleep.
+    await vi.waitFor(() => expect(seen).toEqual([2, 3, 4]), { timeout: 5_000, interval: 5 });
   });
 });
