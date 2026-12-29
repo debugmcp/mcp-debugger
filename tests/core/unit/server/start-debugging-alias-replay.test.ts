@@ -43,7 +43,7 @@ describe('start_debugging top-level dapLaunchArgs aliases end-to-end (#1524)', (
     expect(startReply.success).toBe(true);
     expect(startReply.state).toBe('paused');
     expect(startReply.warning).toBe(
-      'Read top-level stopOnEntry as dapLaunchArgs.stopOnEntry=true. Pass it inside dapLaunchArgs.; ' +
+      'Read top-level stopOnEntry as dapLaunchArgs.stopOnEntry=true. Pass it inside dapLaunchArgs; ' +
       'Read top-level justMyCode as dapLaunchArgs.justMyCode=false. Pass it inside dapLaunchArgs.'
     );
 
@@ -84,7 +84,7 @@ describe('start_debugging top-level dapLaunchArgs aliases end-to-end (#1524)', (
     expect(startReply.success).toBe(true);
     expect(startReply.state).toBe('running');
     expect(startReply.warning).toContain(
-      'Read top-level noDebug as dapLaunchArgs.noDebug=true. Pass it inside dapLaunchArgs.'
+      'Read top-level noDebug as dapLaunchArgs.noDebug=true. Pass it inside dapLaunchArgs; '
     );
     expect(startReply.warning).toMatch(/noDebug/i);
     expect(startReply.message).toMatch(/debugger is off/i);

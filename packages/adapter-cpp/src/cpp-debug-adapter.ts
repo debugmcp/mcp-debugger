@@ -58,7 +58,6 @@ import {
   findAnyCompiler,
   prepareSourceBinary,
   chooseOutputPath,
-  getDefaultOutputPath,
   CPP_COMPILER_CANDIDATES,
   C_COMPILER_CANDIDATES
 } from './utils/compile-utils.js';
@@ -542,15 +541,13 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
       const programPath = String(program);
 
       if (isCppSourceFile(programPath)) {
-        // Convenience path: a lone source file, compiled on demand. Defer
-        // chooseOutputPath until prepareSourceBinary knows a compile will run
-        // and a compiler is available, so a refused no-compiler launch never
-        // creates an empty .debug-mcp/ directory (issue #1524).
+        // Convenience path: a lone source file, compiled on demand
         const sourcePath = path.resolve(cwd || process.cwd(), programPath);
+        const outputPath = chooseOutputPath(sourcePath, this.platform, { logger: this.dependencies.logger });
+
         const result = await prepareSourceBinary({
           sourcePath,
-          outputPath: getDefaultOutputPath(sourcePath, this.platform),
-          resolveOutputPath: () => chooseOutputPath(sourcePath, this.platform, { logger: this.dependencies.logger }),
+          outputPath,
           forceRebuild: forceRebuild === true,
           platform: this.platform,
           logger: this.dependencies.logger

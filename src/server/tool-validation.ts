@@ -133,8 +133,10 @@ export type TopLevelDapLaunchAliasKey = (typeof TOP_LEVEL_DAP_LAUNCH_ALIASES)[nu
  * by mistake used to ride through the launch-config merge as a junk DAP key
  * adapters silently ignore — and top-level `dapLaunchArgs` flags (`stopOnEntry`,
  * `justMyCode`, `noDebug`) used to be silently dropped by `start_debugging`. Now:
- * - `dapLaunchArgs`, when provided, must be a plain object (refused with
- *   `InvalidParams` otherwise so a malformed bag cannot silently discard aliases).
+ * - `dapLaunchArgs`, when provided, must be a plain object (`null` is treated
+ *   as absent for serializer compatibility; arrays, strings and numbers are
+ *   refused with `InvalidParams` so a malformed bag cannot silently discard
+ *   aliases).
  * - dapLaunchArgs.breakOnExceptions is honored as an alias for the
  *   top-level parameter (top-level wins when both are given), stripped from
  *   the forwarded launch args, and reported via a warning.
@@ -157,7 +159,8 @@ export function normalizeStartDebuggingArgs(
   breakOnExceptions: string | undefined;
   warnings: string[];
 } {
-  assertPlainObjectArg(dapLaunchArgs, 'dapLaunchArgs');
+  const launchArgs = dapLaunchArgs === null ? undefined : dapLaunchArgs;
+  assertPlainObjectArg(launchArgs, 'dapLaunchArgs');
   const warnings: string[] = [];
   let breakOnExceptions = topLevelBreakOnExceptions;
   const topLevelAliases: Array<[TopLevelDapLaunchAliasKey, boolean]> = [];
@@ -174,10 +177,10 @@ export function normalizeStartDebuggingArgs(
       topLevelAliases.push([key, value]);
     }
   }
-  if (dapLaunchArgs === undefined && topLevelAliases.length === 0) {
-    return { dapLaunchArgs, breakOnExceptions, warnings };
+  if (launchArgs === undefined && topLevelAliases.length === 0) {
+    return { dapLaunchArgs: launchArgs, breakOnExceptions, warnings };
   }
-  const cleaned: Record<string, unknown> = dapLaunchArgs ? { ...dapLaunchArgs } : {};
+  const cleaned: Record<string, unknown> = launchArgs ? { ...launchArgs } : {};
   if ('breakOnExceptions' in cleaned) {
     const nested = cleaned.breakOnExceptions;
     delete cleaned.breakOnExceptions;

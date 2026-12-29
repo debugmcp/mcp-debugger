@@ -12,7 +12,7 @@ import { resolveCommand } from '@debugmcp/shared';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { ensureOwnDirectoryChain, privateStatePath, runVersionProbe, sanitizeStderrTail, stemForDerivedName, whyNotOwnDirectory, whyNotOwnFile, type OwnershipOptions } from '@debugmcp/shared';
+import { ensureOwnDirectoryChain, privateStatePath, runVersionProbe, sanitizeStderrTail, stemForDerivedName, whyNotOwnFile, type OwnershipOptions } from '@debugmcp/shared';
 
 export type SourceDialect = 'c' | 'cpp';
 
@@ -412,13 +412,6 @@ async function writeBuildRecord(outputPath: string, record: BuildRecord, logger?
 export interface PrepareSourceBinaryOptions {
   sourcePath: string;
   outputPath: string;
-  /**
-   * Optional lazy output-path chooser (e.g. `chooseOutputPath`). Called only
-   * once a compile is actually needed and a compiler is known to exist, so a
-   * refused no-compiler launch never creates a missing `.debug-mcp/` directory
-   * while an existing cache is still checked and reused without a compiler.
-   */
-  resolveOutputPath?: () => string;
   forceRebuild?: boolean;
   platform?: NodeJS.Platform;
   /** The build environment recorded beside the output (issue #1035); this process's by default. */
@@ -433,23 +426,12 @@ export interface PrepareSourceBinaryOptions {
   fileSystem?: ArtifactFileSystem;
 }
 
-function missingCompilerError(dialect: SourceDialect): string {
-  const label = dialect === 'c' ? 'C' : 'C++';
-  return `No ${label} compiler found (tried: ${(dialect === 'c' ? C_COMPILER_CANDIDATES : CPP_COMPILER_CANDIDATES).join(', ')}). Install one (e.g. MSYS2/MinGW-w64 on Windows, build-essential on Debian/Ubuntu, Xcode CLT on macOS) or pass a prebuilt binary as "program".`;
-}
-
 /**
  * Select or safely rebuild a single-source executable. Compilation always
  * targets a unique managed path, so a compiler failure cannot truncate the
  * previous artifact. On Windows, a locked canonical executable leaves the
  * successful managed build in place and that newest artifact is reused by
  * later launches.
- *
- * Cache reuse is checked first without creating directories or probing for a
- * compiler. When a compile is needed, compiler availability is checked before
- * creating any missing output directory so a refused no-compiler launch leaves
- * no empty `.debug-mcp/` behind (issue #1524); the directory is never removed
- * on later failures so concurrent builds in the same folder cannot race.
  */
 export async function prepareSourceBinary(
   options: PrepareSourceBinaryOptions
@@ -457,7 +439,6 @@ export async function prepareSourceBinary(
   const {
     sourcePath,
     outputPath,
-    resolveOutputPath,
     forceRebuild = false,
     platform = process.platform,
     arch = process.arch,
@@ -469,47 +450,7 @@ export async function prepareSourceBinary(
   } = options;
   const environment = { platform, arch, container, sourcePath };
 
-  let probedCompiler: CompilerInfo | null | undefined;
-  const probeCompilerOnce = async (): Promise<CompilerInfo | null> => {
-    if (probedCompiler === undefined) {
-      probedCompiler = await describeCompiler();
-    }
-    return probedCompiler;
-  };
-
-  // When a lazy path chooser is supplied, only read a pre-existing cache beside
-  // the source if that directory is already this account's own (never follow a
-  // link or read another account's cache before chooseOutputPath rejects it).
-  const canReadExistingCache = !resolveOutputPath || whyNotOwnDirectory(path.dirname(outputPath)) === undefined;
-  const currentOutput = canReadExistingCache
-    ? await findNewestCompiledOutput(outputPath, fileSystem)
-    : undefined;
-  if (
-    !forceRebuild &&
-    currentOutput &&
-    !(await needsRecompile(sourcePath, currentOutput)) &&
-    (await buildRecordMatches(outputPath, environment, probeCompilerOnce, logger))
-  ) {
-    await removeOlderManagedOutputs(outputPath, currentOutput, fileSystem, logger);
-    return { success: true, binaryPath: currentOutput, compiled: false };
-  }
-
-  // Decide compiler availability before creating a missing output directory so
-  // a refused no-compiler launch leaves no empty `.debug-mcp/` behind (#1524).
-  let resolvedCompiler: CompilerInfo | undefined;
-  if (compile === compileSourceFile) {
-    const found = await probeCompilerOnce();
-    if (!found) {
-      return {
-        success: false,
-        error: missingCompilerError(dialectForSource(sourcePath))
-      };
-    }
-    resolvedCompiler = found;
-  }
-
-  const targetOutputPath = resolveOutputPath ? resolveOutputPath() : outputPath;
-  const outputDir = path.dirname(targetOutputPath);
+  const outputDir = path.dirname(outputPath);
   try {
     await fileSystem.mkdir(outputDir, { recursive: true });
   } catch (error) {
@@ -522,13 +463,23 @@ export async function prepareSourceBinary(
       }`
     };
   }
+  const currentOutput = await findNewestCompiledOutput(outputPath, fileSystem);
+  if (
+    !forceRebuild &&
+    currentOutput &&
+    !(await needsRecompile(sourcePath, currentOutput)) &&
+    (await buildRecordMatches(outputPath, environment, describeCompiler, logger))
+  ) {
+    await removeOlderManagedOutputs(outputPath, currentOutput, fileSystem, logger);
+    return { success: true, binaryPath: currentOutput, compiled: false };
+  }
 
   // The compiler writes a suffix the selector cannot recognize. Only a
   // successful rename below publishes a reusable managed artifact, so a
   // server/compiler crash can leave at worst an ignored *.tmp file (#560).
-  const managedPath = getManagedOutputPath(targetOutputPath);
+  const managedPath = getManagedOutputPath(outputPath);
   const stagedPath = `${managedPath}.tmp`;
-  const result = await compile({ sourcePath, outputPath: stagedPath, compiler: resolvedCompiler, logger });
+  const result = await compile({ sourcePath, outputPath: stagedPath, logger });
   if (!result.success) {
     try {
       await fileSystem.unlink(stagedPath);
@@ -542,7 +493,7 @@ export async function prepareSourceBinary(
   const promoted = await promoteStagedOutput(
     compiledPath,
     managedPath,
-    targetOutputPath,
+    outputPath,
     platform,
     fileSystem,
     logger
@@ -558,14 +509,14 @@ export async function prepareSourceBinary(
   const launchPath = promoted.binaryPath;
   // Keyed on the deterministic output: a managed sibling (a locked Windows
   // exe) is the same environment's build.
-  await writeBuildRecord(targetOutputPath, {
+  await writeBuildRecord(outputPath, {
     version: 1,
     ...(result.compiler !== undefined ? { compiler: result.compiler } : {}),
     ...(result.compilerVersion !== undefined ? { compilerVersion: result.compilerVersion } : {}),
     ...(result.args !== undefined ? { args: result.args } : {}),
     ...environment
   }, logger);
-  await removeOlderManagedOutputs(targetOutputPath, launchPath, fileSystem, logger);
+  await removeOlderManagedOutputs(outputPath, launchPath, fileSystem, logger);
   return { success: true, binaryPath: launchPath, compiled: true };
 }
 
@@ -590,8 +541,6 @@ export interface CompileOptions {
   outputPath: string;
   /** Defaults to the dialect implied by the source extension. */
   dialect?: SourceDialect;
-  /** Pre-probed compiler info so callers avoid probing twice. */
-  compiler?: CompilerInfo;
   logger?: CompileLogger;
 }
 
@@ -608,12 +557,13 @@ export async function compileSourceFile(options: CompileOptions): Promise<Compil
   const { sourcePath, outputPath, logger } = options;
   const dialect = options.dialect ?? dialectForSource(sourcePath);
 
-  const found = options.compiler ?? await findCompilerWithVersion(dialect);
+  const found = await findCompilerWithVersion(dialect);
   const compiler = found?.command;
   if (!compiler) {
+    const label = dialect === 'c' ? 'C' : 'C++';
     return {
       success: false,
-      error: missingCompilerError(dialect)
+      error: `No ${label} compiler found (tried: ${(dialect === 'c' ? C_COMPILER_CANDIDATES : CPP_COMPILER_CANDIDATES).join(', ')}). Install one (e.g. MSYS2/MinGW-w64 on Windows, build-essential on Debian/Ubuntu, Xcode CLT on macOS) or pass a prebuilt binary as "program".`
     };
   }
 

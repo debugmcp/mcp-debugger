@@ -783,9 +783,60 @@ describe('Server Control Tools Tests', () => {
       );
     });
 
+    it('treats dapLaunchArgs: null as absent and still copies a valid top-level alias (#1524)', async () => {
+      mockSessionManager.getSession.mockReturnValue({
+        run: {},
+        id: 'test-session',
+        sessionLifecycle: 'ACTIVE'
+      });
+      mockSessionManager.startDebugging.mockImplementation(
+        async (_id: string, _script: string, _args: unknown, dapLaunchArgs?: Record<string, unknown>) => ({
+          success: true,
+          state: 'running',
+          data: { message: `Received noDebug=${String(dapLaunchArgs?.noDebug)}` }
+        })
+      );
+
+      const withAlias = await callToolHandler({
+        method: 'tools/call',
+        params: {
+          name: 'start_debugging',
+          arguments: {
+            sessionId: 'test-session',
+            scriptPath: '/path/to/app',
+            noDebug: true,
+            dapLaunchArgs: null
+          }
+        }
+      });
+
+      const content = JSON.parse(withAlias.content[0].text);
+      expect(content.success).toBe(true);
+      expect(content.message).toBe('Received noDebug=true');
+      expect(content.warning).toBe('Read top-level noDebug as dapLaunchArgs.noDebug=true. Pass it inside dapLaunchArgs.');
+
+      const withoutAlias = await callToolHandler({
+        method: 'tools/call',
+        params: {
+          name: 'start_debugging',
+          arguments: {
+            sessionId: 'test-session',
+            scriptPath: '/path/to/app',
+            dapLaunchArgs: null
+          }
+        }
+      });
+
+      const bareContent = JSON.parse(withoutAlias.content[0].text);
+      expect(bareContent.success).toBe(true);
+      expect(bareContent.message).toBe('Received noDebug=undefined');
+      expect(bareContent.warning).toBeUndefined();
+    });
+
     it.each([
-      ['null', null],
-      ['array', []]
+      ['array', []],
+      ['string', 'nope'],
+      ['number', 7]
     ] as const)('refuses malformed dapLaunchArgs (%s) with InvalidParams alongside a valid top-level alias (#1524)', async (_label, badBag) => {
       mockSessionManager.getSession.mockReturnValue({
         run: {},

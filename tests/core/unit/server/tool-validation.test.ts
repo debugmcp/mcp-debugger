@@ -94,12 +94,32 @@ describe('validateBreakOnExceptions', () => {
 });
 
 describe('normalizeStartDebuggingArgs', () => {
-  it('leaves an omitted dapLaunchArgs untouched when no top-level aliases are given', () => {
-    const result = normalizeStartDebuggingArgs(undefined, 'all');
-    expect(result).toEqual({ dapLaunchArgs: undefined, breakOnExceptions: 'all', warnings: [] });
+  it('leaves an omitted or null dapLaunchArgs untouched when no top-level aliases are given', () => {
+    expect(normalizeStartDebuggingArgs(undefined, 'all')).toEqual({
+      dapLaunchArgs: undefined,
+      breakOnExceptions: 'all',
+      warnings: []
+    });
+    expect(normalizeStartDebuggingArgs(null as never, 'all')).toEqual({
+      dapLaunchArgs: undefined,
+      breakOnExceptions: 'all',
+      warnings: []
+    });
   });
 
-  it.each([null, [], 'nope', 7])('rejects a malformed dapLaunchArgs (%j) with InvalidParams even when a valid top-level alias is given (#1524)', (badBag) => {
+  it('treats dapLaunchArgs: null as absent so top-level aliases are still copied (#1524)', () => {
+    const result = normalizeStartDebuggingArgs(null as never, undefined, { noDebug: true });
+    expect(result.dapLaunchArgs).toEqual({ noDebug: true });
+    expect(result.warnings).toEqual([
+      'Read top-level noDebug as dapLaunchArgs.noDebug=true. Pass it inside dapLaunchArgs.'
+    ]);
+  });
+
+  it.each([
+    ['array', []],
+    ['string', 'nope'],
+    ['number', 7]
+  ] as const)('rejects a malformed dapLaunchArgs (%s) with InvalidParams even when a valid top-level alias is given (#1524)', (_label, badBag) => {
     const call = () => normalizeStartDebuggingArgs(badBag as never, undefined, { noDebug: true });
     expect(call).toThrow(ProtocolError);
     let thrown: unknown;
