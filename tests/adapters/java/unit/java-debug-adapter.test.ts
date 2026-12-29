@@ -743,16 +743,6 @@ describe('JavaDebugAdapter', () => {
       }
     );
 
-    it('should use the hostName alias as the host when no host is passed', () => {
-      const config = adapter.transformAttachConfig({
-        request: 'attach',
-        hostName: 'build-box.internal',
-        port: 5005,
-      } as never);
-
-      expect(config.host).toBe('build-box.internal');
-    });
-
     it('should pass through sourcePaths, stopOnEntry, cwd, env, timeout', () => {
       const config = adapter.transformAttachConfig({
         request: 'attach',

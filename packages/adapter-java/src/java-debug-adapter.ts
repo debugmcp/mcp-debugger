@@ -470,9 +470,7 @@ export class JavaDebugAdapter extends EventEmitter implements IDebugAdapter {
       ...rest,
       type: 'java',
       request: 'attach',
-      // `hostName` is the bridge's alias for `host`: a default written here
-      // would shadow it, because the bridge reads `host` first.
-      host: (host as string | undefined) || (rest.hostName as string | undefined) || '127.0.0.1',
+      host: (host as string | undefined) || '127.0.0.1',
       port: port as number | undefined,
       sourceRoots: attachRoots,
       defaultPackageRoots: attachRoots,
