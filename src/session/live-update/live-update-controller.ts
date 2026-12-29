@@ -31,10 +31,13 @@ import { arrival } from '../inspection/arrival.js';
 export type LiveUpdateContext = LaunchContext;
 
 /**
- * The `hot_reload` answer. The adapter's own response body is spread in (Java: `redefined`,
- * `redefinedCount`, `skippedNotLoaded`, `failedCount`, `failed`, `scannedFiles`,
- * `newestTimestamp`, `replantedBreakpoints` — the former `redefine_classes` answer, unchanged),
- * beside the fields every update answers.
+ * The `hot_reload` answer. The adapter's own response body is spread in (Java: `redefined` —
+ * the classes every loaded copy of which was redefined — and `redefinedCount`; `copies` (each
+ * loaded copy with its class loader, whether it was redefined, and `replantError` when its
+ * breakpoints could not be planted again), `copiesRedefined`,
+ * `partiallyRedefined` (classes some copies of which refused, issue #1562); `skippedNotLoaded`,
+ * `failedCount` and `failed` (an unreadable class file, or a refused copy with its loader), `scannedFiles`,
+ * `newestTimestamp`, `replantedBreakpoints`), beside the fields every update answers.
  */
 export interface HotReloadResult {
   success: boolean;
@@ -171,10 +174,7 @@ export class LiveUpdateController {
     live: LiveUpdatePolicy,
     response: DebugProtocol.Response | undefined
   ): Promise<Pick<HotReloadResult, 'anchorResolution' | 'warning'>> {
-    if (!live.changed(response)) {
-      return {};
-    }
-    const anchorResolution = await reresolveAnchors(session, this.ctx);
+    const anchorResolution = live.changed(response) ? await reresolveAnchors(session, this.ctx) : undefined;
     const warnings: string[] = [];
     if (anchorResolution && anchorResolution.moved.length > 0) {
       const movedFiles = [...new Set(anchorResolution.moved.map((m) => m.file))];
@@ -190,6 +190,11 @@ export class LiveUpdateController {
         `${anchorResolution.stale.length} statement-anchored breakpoint(s) could not be re-resolved ` +
         'against the new source and keep their previous line — see anchorResolution.stale'
       );
+    }
+    const copies = response?.body?.copies as { fqcn: string; replantError?: string }[] | undefined;
+    const affected = new Set(copies?.filter(copy => copy.replantError !== undefined).map(copy => copy.fqcn));
+    if (affected.size > 0) {
+      warnings.push(`Breakpoints in ${[...affected].join(', ')} may no longer be set. Set them again.`);
     }
     return {
       ...(anchorResolution ? { anchorResolution } : {}),

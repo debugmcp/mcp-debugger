@@ -394,3 +394,70 @@ describe('JDI bridge: what is said about a call after the fact reads one predica
     expect(decided, 'before the answer reads the predicate').toBeGreaterThan(set);
   });
 });
+
+/**
+ * Every DAP message leaves at once, in one write, on a socket with Nagle off
+ * (#1582): a second write behind an unacknowledged one waited for the peer's
+ * delayed ACK, about 40 ms a message on Linux.
+ */
+describe('JDI bridge DAP socket (#1582)', () => {
+  const text = code(fs.readFileSync(SOURCE, 'utf8'));
+
+  it('turns Nagle off on the client socket it accepts', () => {
+    const [start, end] = bodyOf(text, 'run');
+    const body = text.slice(start, end);
+    const accepted = /(\w+)\s*=\s*serverSocket\.accept\s*\(\s*\)/.exec(body);
+    expect(accepted, 'the client socket is accepted in run').not.toBeNull();
+    // On the socket that accept() answered, not on any socket.
+    const noDelay = body.search(new RegExp(`\\b${accepted![1]}\\.setTcpNoDelay\\s*\\(\\s*true\\s*\\)`));
+    expect(noDelay, `${accepted![1]}.setTcpNoDelay(true) after accept`).toBeGreaterThan(accepted!.index);
+  });
+
+  it('writes each DAP message once: header and body together', () => {
+    const [start, end] = bodyOf(text, 'sendDapMessage');
+    const writes = text.slice(start, end).match(/clientOut\.write\s*\(/g) ?? [];
+    expect(writes).toHaveLength(1);
+    const elsewhere = [...text.matchAll(/clientOut\.write\s*\(/g)].filter(match => match.index! < start || match.index! >= end);
+    expect(elsewhere.map(match => `line ${lineAt(text, match.index!)}`)).toEqual([]);
+  });
+});
+
+/**
+ * A hot reload re-plants a copy's breakpoints only after its redefine
+ * succeeded, outside the redefine's try (the #1562 review): a re-plant that
+ * fails cannot mark a redefined copy as not redefined. A VM that went away
+ * ends the whole answer; any other re-plant failure is said on the copy.
+ */
+describe('JDI bridge hot reload re-plant (#1562)', () => {
+  const source = fs.readFileSync(SOURCE, 'utf8');
+  const text = code(source);
+
+  it('re-plants after the redefine\'s try, rethrows a disconnect, and puts any other failure on the copy', () => {
+    const [start, end] = bodyOf(text, 'handleRedefineClasses');
+    const body = text.slice(start, end);
+    const redefine = body.search(/vm\.redefineClasses\s*\(/);
+    const replant = body.search(/replantBreakpointsAfterRedefine\s*\(/);
+    expect(redefine, 'handleRedefineClasses calls vm.redefineClasses').toBeGreaterThanOrEqual(0);
+    expect(replant, 'the re-plant comes after the redefine').toBeGreaterThan(redefine);
+    // A disconnect must escape before the per-copy refusal handler.
+    expect(body.slice(redefine, replant), 'a disconnect during redefine is rethrown').toMatch(
+      /\}\s*catch\s*\(\s*VMDisconnectedException\s+(\w+)\s*\)\s*\{\s*throw\s+\1\s*;\s*\}\s*catch\s*\(\s*Exception\s+\w+\s*\)/
+    );
+    // The re-plant's own try: the next catches are a rethrown disconnect, then the copy's error.
+    const after = body.slice(replant);
+    const disconnect = /\}\s*catch\s*\(\s*VMDisconnectedException\s+(\w+)\s*\)\s*\{\s*throw\s+\1\s*;/.exec(after);
+    expect(disconnect, 'a disconnect during the re-plant is rethrown').not.toBeNull();
+    const other = /\}\s*catch\s*\(\s*RuntimeException\s+(\w+)\s*\)\s*\{\s*copy\.put\s*\(/.exec(after);
+    expect(other, 'any other re-plant failure is put on the copy').not.toBeNull();
+    expect(other!.index).toBeGreaterThan(disconnect!.index);
+    // Before the next copy starts: the catch belongs to this re-plant.
+    expect(other!.index).toBeLessThan(after.search(/copies\.add\s*\(/));
+    const argsStart = other!.index + other![0].length;
+    const argsEnd = after.indexOf(';', argsStart);
+    const args = source.slice(start + replant + argsStart, start + replant + argsEnd);
+    expect(args).toMatch(/^\s*"replantError"\s*,/);
+    // Check the masked expression so a string or comment cannot stand in for the exception.
+    expect(after.slice(argsStart, argsEnd), 'replantError includes the caught exception')
+      .toMatch(new RegExp('\\b' + other![1] + '\\b'));
+  });
+});

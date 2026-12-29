@@ -51,6 +51,11 @@ describe('AdapterPolicy.liveUpdate (issue #876)', () => {
     it('counts a redefine as a code change only when something was redefined, and never stops the program', () => {
       expect(lu.changed({ body: { redefinedCount: 0 } } as never)).toBe(false);
       expect(lu.changed({ body: { redefinedCount: 2 } } as never)).toBe(true);
+      // Issue #1562: a class with one copy redefined and one refusing is not in `redefined`
+      // (redefinedCount 0), but code did change: copiesRedefined decides.
+      expect(lu.changed({ body: { redefinedCount: 0, copiesRedefined: 1 } } as never)).toBe(true);
+      expect(lu.changed({ body: { redefinedCount: 0, copiesRedefined: 0 } } as never)).toBe(false);
+      expect(lu.changed({ body: { redefinedCount: 1, copiesRedefined: 2 } } as never)).toBe(true);
       expect(lu.mayStopDuringUpdate ?? false).toBe(false);
       expect(lu.events ?? []).toEqual([]);
     });
