@@ -1398,7 +1398,7 @@ export class Router {
         await this.disarmReturnStop();
       }
       const ids = body.hitBreakpointIds ?? [];
-      if (failed && body.reason === 'breakpoint' && this.state.breakpoints.isLogpointOnlyHit(ids, active)) {
+      if (failed && loop && body.reason === 'breakpoint' && this.state.breakpoints.isLogpointOnlyHit(ids, active)) {
         body.reason = 'step';
         delete body.hitBreakpointIds;
       }
