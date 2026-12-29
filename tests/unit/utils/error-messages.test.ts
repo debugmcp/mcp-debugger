@@ -355,6 +355,24 @@ describe('ErrorMessages', () => {
       expect(message).toMatch(/still starting after 2s/);
       expect(message).not.toMatch(/stay armed/);
     });
+
+    it('wait_for_stop includes noProgramTargetYetClause when provided (issue #1585)', () => {
+      const clause =
+        'No program target has connected to the debug adapter yet, so breakpoints, the entry stop and logpoints cannot take effect until one does.';
+      const initializing = ErrorMessages.waitForStopPending(5, 'initializing', {
+        noProgramTargetYetClause: clause
+      });
+      expect(initializing).toMatch(/still starting after 5s/);
+      expect(initializing).toContain(clause);
+      expect(initializing).toMatch(/Call wait_for_stop again to keep waiting\./);
+
+      const running = ErrorMessages.waitForStopPending(5, 'running', {
+        armedSummary: '1 breakpoint(s)',
+        noProgramTargetYetClause: clause
+      });
+      expect(running).toContain(clause);
+      expect(running).not.toMatch(/stays? armed/);
+    });
   });
 });
 

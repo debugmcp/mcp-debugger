@@ -26,13 +26,19 @@ import type { ManagedSession, Run } from './session-store.js';
 export const NO_PROGRAM_TARGET_CONNECTED_MESSAGE =
   'No program target ever connected to the debug adapter, so no breakpoint, entry stop or logpoint could take effect in this run.';
 
+export const NO_PROGRAM_TARGET_CONNECTED_YET_MESSAGE =
+  'No program target has connected to the debug adapter yet, so breakpoints, the entry stop and logpoints cannot take effect until one does.';
+
 export const NO_PROGRAM_TARGET_ENDED_SET_BREAKPOINT_WARNING =
   `The session's last run has ended. ${NO_PROGRAM_TARGET_CONNECTED_MESSAGE} Breakpoint stored for the next launch.`;
 
-/** Clear per-run program-target tracking at each launch/attach start (issue #1464). */
-export function resetProgramTargetTracking(run: Pick<Run, 'expectsProgramTarget' | 'programTargetConnected'>): void {
+/** Clear per-run program-target tracking at each launch/attach start (issues #1464, #1585). */
+export function resetProgramTargetTracking(
+  run: Pick<Run, 'expectsProgramTarget' | 'programTargetConnected' | 'launchReadinessCeilingReached'>
+): void {
   run.expectsProgramTarget = undefined;
   run.programTargetConnected = undefined;
+  run.launchReadinessCeilingReached = undefined;
 }
 
 /** Single exclusion predicate for program-target tracking: excludes attaches (incl. attach-shaped launches) and noDebug. */
@@ -64,6 +70,11 @@ export interface RunFacts {
    * adapters: `true` once connected, `false` while none has connected.
    */
   programTargetConnected?: boolean;
+  /**
+   * True once this run's launch readiness wait hit its ceiling without leaving
+   * `INITIALIZING` (issue #1585).
+   */
+  launchReadinessCeilingReached?: boolean;
   /** Where an attach's target lives; undefined for a launch. */
   targetLocality: Run['attachLocality'];
   /**
@@ -164,6 +175,7 @@ export function runFactsOf(session: RunFactsSource, get: (sessionId: string) => 
     ...(run.childDebuggingOptedOut ? { childDebuggingOptedOut: run.childDebuggingOptedOut } : {}),
     ...(run.breakpointStopOccurred ? { breakpointStopOccurred: true } : {}),
     ...(programTargetConnected !== undefined ? { programTargetConnected } : {}),
+    ...(run.launchReadinessCeilingReached ? { launchReadinessCeilingReached: true } : {}),
     targetLocality: run.attachLocality,
     launch: attached ? undefined : run.transformedLaunch,
     request: attached ? undefined : run.lastLaunch,
@@ -182,4 +194,24 @@ export function endedWithoutProgramTarget(
   run: Pick<RunFacts, 'programTargetConnected'> | undefined
 ): boolean {
   return state === SessionState.STOPPED && run?.programTargetConnected === false;
+}
+
+/**
+ * True when a launch that expected a separate program target has passed its
+ * readiness ceiling while still live (`INITIALIZING` or `RUNNING`) and no
+ * program target has connected yet (issue #1585). Reads the live
+ * `programTargetConnected` fact (never latched), so it turns false immediately
+ * once a target connects. Excludes terminal states, `CREATED`, `PAUSED`,
+ * attaches, `noDebug` launches, and adapters that do not adopt a separate
+ * program target.
+ */
+export function awaitingProgramTargetAfterCeiling(
+  state: SessionState | undefined,
+  run: Pick<RunFacts, 'programTargetConnected' | 'launchReadinessCeilingReached'> | undefined
+): boolean {
+  return (
+    (state === SessionState.INITIALIZING || state === SessionState.RUNNING) &&
+    run?.launchReadinessCeilingReached === true &&
+    run.programTargetConnected === false
+  );
 }

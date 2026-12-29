@@ -44,6 +44,7 @@ import type { BreakpointController, ResyncOutcome } from '../breakpoints/breakpo
 import { reresolveAnchors, type AnchorResolution } from '../breakpoints/anchor-resolution.js';
 import { logpointChecksField } from '../breakpoints/logpoint-checks.js';
 import {
+  buildAwaitingProgramTargetNote,
   buildDryRunWithheldBreakpointWarning,
   buildLogpointDowngradeLaunchWarning,
   buildNoDebugFailureNote,
@@ -680,6 +681,14 @@ export class DebugLauncher {
         }
       });
 
+      if (readiness === 'not-launched') {
+        try {
+          this.ctx.getSession(sessionId).run.launchReadinessCeilingReached = true;
+        } catch {
+          // Session was removed during readiness wait; getSession below handles it.
+        }
+      }
+
       // Ensure any child-release confirmations initiated during the launch hold
       // have settled before reading released/unconfirmed counts or exit warnings (#1221).
       await this.ctx.settleInFlightChildReleases(sessionId);
@@ -861,6 +870,8 @@ export class DebugLauncher {
         );
       }
 
+      const noProgramTargetYet = buildAwaitingProgramTargetNote(finalState, finalRunFacts);
+
       return {
         success: true,
         state: finalState,
@@ -874,7 +885,8 @@ export class DebugLauncher {
             (runToCompletion ? `. ${runToCompletion.summary}` : '') +
             (finalState === SessionState.PAUSED && rootDescription
               ? '. ' + rootDescription : '') +
-            (stillRunning ? `. ${stillRunning}` : ''),
+            (stillRunning ? `. ${stillRunning}` : '') +
+            (noProgramTargetYet ? `. ${noProgramTargetYet}` : ''),
             describeReleasedChildren(finalSession)
           ),
           ...(stillRunning ? { pending: true } : {}),
@@ -1213,11 +1225,16 @@ export class DebugLauncher {
       holdMs: this.ctx.tunables.launchHoldMs,
     });
     const finalSession = this.ctx.getSession(sessionId);
+    if (readiness === 'not-launched') {
+      finalSession.run.launchReadinessCeilingReached = true;
+    }
     const { landing, snapshot, pausedChild, childMessage, rootReason } = await this.describeLaunchStop(finalSession, readiness === 'running');
     const finalState = finalSession.state;
+    const finalRunFacts = runFactsOf(finalSession, this.ctx.getSession);
     const runToCompletion = finalState === SessionState.STOPPED
-      ? buildRunToCompletionSummary(finalSession, runFactsOf(finalSession, this.ctx.getSession))
+      ? buildRunToCompletionSummary(finalSession, finalRunFacts)
       : undefined;
+    const noProgramTargetYet = buildAwaitingProgramTargetNote(finalState, finalRunFacts);
     let stillRunning = childMessage;
     if (!stillRunning && readiness === 'running' && finalState === SessionState.RUNNING) {
       const requestedEntry = finalSession.run.lastLaunch?.dapLaunchArgs?.stopOnEntry;
@@ -1243,7 +1260,8 @@ export class DebugLauncher {
         message: withReleasedChildren(
           `Restarted ${target} in place (the adapter's hot restart). Current state: ${finalState}` +
           (runToCompletion ? `. ${runToCompletion.summary}` : '') +
-          (stillRunning ? `. ${stillRunning}` : ''),
+          (stillRunning ? `. ${stillRunning}` : '') +
+          (noProgramTargetYet ? `. ${noProgramTargetYet}` : ''),
           describeReleasedChildren(finalSession)
         ),
         hotRestart: true,
