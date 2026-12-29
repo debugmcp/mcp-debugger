@@ -23,7 +23,7 @@ import type {
   StackFrame,
   StopTopFrameLine
 } from '@debugmcp/shared';
-import { toInitialBreakpoint, uncheckedNoteField } from '@debugmcp/shared';
+import { isBreakpointId, toInitialBreakpoint, uncheckedNoteField } from '@debugmcp/shared';
 import { USER_BREAK_REASONS, BREAKPOINT_STOP_REASONS, privateStateNotice, privateStatePath } from '@debugmcp/shared';
 import { stopProvesDebuggerOn } from './debugger-off.js';
 import { StateShadow, shadowMode } from './machine/shadow.js';
@@ -3347,6 +3347,11 @@ export abstract class SessionManagerCore extends EventEmitter {
       // the get_output tool and the debug:// output resource. The original
       // text is deliberately not retained.
       const { text, redacted } = this.redactForBuffer(body.output);
+      // Neither a binding payload nor an engine's DAP data proves issuance.
+      const producer: unknown = policy?.logpoints?.toWire && category === 'console' && body.data?.mcpBreakpointId;
+      const breakpointId = isBreakpointId(producer) &&
+        (session.breakpoints.get(producer)?.logMessage !== undefined || outputBuffer.wasLogpoint(producer))
+        ? producer : undefined;
       // Push to the closure-captured buffer, NOT session.outputBuffer — see
       // the buffer construction above (issue #358).
       const entry: SessionOutputEntry | undefined = outputBuffer.push(
@@ -3355,6 +3360,7 @@ export abstract class SessionManagerCore extends EventEmitter {
         undefined,
         {
           ...(redacted ? { redacted: true } : {}),
+          breakpointId,
           ...(body.category === undefined ? { categoryOmitted: true } : {})
         }
       );

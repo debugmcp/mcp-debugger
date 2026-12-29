@@ -7,6 +7,7 @@
  */
 import { describe, expect, it, afterEach } from 'vitest';
 import path from 'node:path';
+import { CobolAdapterPolicy, toWireSourceBreakpoint } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { MAX_STEP_ITERATIONS } from '../../../src/shim/router.js';
 import { installMemory } from './fake-engine.js';
@@ -611,7 +612,9 @@ describe('cobol shim logpoints', () => {
     const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
     const set = await h.client.request('setBreakpoints', {
       source: { path: HELLO_COB },
-      breakpoints: [{ line: 32, logMessage: 'scaled={WS-SCALED} id={WS-ID OF WS-GROUP} status={WS-STATUS-ACTIVE} raw={/nat 1+1}' }]
+      breakpoints: [toWireSourceBreakpoint({
+        id: 'scaled', line: 32, logMessage: 'scaled={WS-SCALED} id={WS-ID OF WS-GROUP} status={WS-STATUS-ACTIVE} raw={/nat 1+1}'
+      }, CobolAdapterPolicy)]
     });
     expect((set.body as DebugProtocol.SetBreakpointsResponse['body']).breakpoints).toEqual([{ id: 1, line: 32, verified: true }]);
     expect(r.sends[0].breakpoints).toEqual([{ line: 32 }]);
@@ -626,13 +629,28 @@ describe('cobol shim logpoints', () => {
     });
     h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, allThreadsStopped: true, hitBreakpointIds: [1] });
     const output = await h.client.nextEvent('output');
-    expect(output.body).toEqual({ category: 'console', output: 'scaled=-123.45 id=42 status=true raw=2\n' });
+    expect(output.body).toEqual({ category: 'console', output: 'scaled=-123.45 id=42 status=true raw=2\n', data: { mcpBreakpointId: 'scaled' } });
     await waitFor(() => r.commands.length > 0 || h!.client.events('stopped').length > 0);
     // Drain the engine's continued event before checking that the shim suppressed it.
     await h.client.request('threads');
     expect(h.client.events('stopped')).toHaveLength(0);
     expect(h.client.events('continued')).toHaveLength(0);
     expect(r.commands).toEqual(['continue']);
+  });
+
+  it.each([undefined, 'WS-IDX <= 2'])('keeps both ids on one line with condition %s', async condition => {
+    h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: engine => installMemory(engine, helloMemory()) });
+    await bringUp(h);
+    rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    const ids = ['first', 'second'];
+    await h.client.request('setBreakpoints', {
+      source: { path: HELLO_COB },
+      breakpoints: ids.map(id => toWireSourceBreakpoint({ id, line: 32, condition, logMessage: id }, CobolAdapterPolicy))
+    });
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] });
+    await waitFor(() => h!.client.events('output').length === 2);
+    expect(h.client.events('output').map(e => e.body)).toEqual(ids.map(id =>
+      ({ category: 'console', output: id + '\n', data: { mcpBreakpointId: id } })));
   });
 
   it('a pausing breakpoint on the same stop logs and pauses, reporting only the pausing id', async () => {
@@ -690,7 +708,7 @@ describe('cobol shim logpoints', () => {
       return {};
     });
     await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [
-      { line: 33, logMessage: 'passing 33', condition: 'WS-IDX <= 2' },
+      toWireSourceBreakpoint({ id: 'passed', line: 33, logMessage: 'passing 33', condition: 'WS-IDX <= 2' }, CobolAdapterPolicy),
       { line: 33, condition: 'WS-IDX < 2' }
     ] });
 
@@ -700,6 +718,7 @@ describe('cobol shim logpoints', () => {
     expect(stopped.body).not.toHaveProperty('hitBreakpointIds');
     await waitFor(() => h!.client.events('output').length > 0);
     expect(h.client.events('output').map((e) => (e.body as DebugProtocol.OutputEvent['body']).output)).toEqual(['passing 33\n']);
+    expect(h.client.events('output')[0].body).toHaveProperty('data.mcpBreakpointId', 'passed');
     expect(commands).toEqual(['next', 'next']);
     const frames = ((await h.client.request('stackTrace', { threadId: 1 })).body as DebugProtocol.StackTraceResponse['body']).stackFrames;
     expect(frames[0].line).toBe(33);

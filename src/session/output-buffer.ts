@@ -35,6 +35,20 @@ export interface OutputReadResult {
 }
 
 export class OutputRingBuffer {
+  // A late hit can follow removal. This history expires with the launch buffer.
+  private readonly removedLogpoints = new Set<string>();
+
+  rememberRemovedLogpoint(id: string): void {
+    this.removedLogpoints.add(id);
+    if (this.removedLogpoints.size > 256) {
+      this.removedLogpoints.delete(this.removedLogpoints.values().next().value!);
+    }
+  }
+
+  wasLogpoint(id: string): boolean {
+    return this.removedLogpoints.has(id);
+  }
+
   private entries: BufferedOutputEntry[] = [];
   private nextSeq = 1;
   private droppedCount = 0;
@@ -45,11 +59,12 @@ export class OutputRingBuffer {
     category: string,
     output: string,
     timestamp: number = Date.now(),
-    flags?: { redacted?: boolean; categoryOmitted?: boolean }
+    flags?: { redacted?: boolean; categoryOmitted?: boolean; breakpointId?: string }
   ): SessionOutputEntry {
     const truncated = output.length > MAX_OUTPUT_ENTRY_CHARS;
     const publicEntry: SessionOutputEntry = {
       seq: this.nextSeq++,
+      ...(flags?.breakpointId && { breakpointId: flags.breakpointId }),
       category,
       output: truncated ? output.slice(0, MAX_OUTPUT_ENTRY_CHARS) : output,
       timestamp,
