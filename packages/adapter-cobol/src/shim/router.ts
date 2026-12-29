@@ -61,8 +61,6 @@ type MaybePromise<T> = T | Promise<T>;
 
 /** What travels with a forwarded client request and comes back with its response. */
 export interface ForwardMeta {
-  /** A slot reserved when the request arrived (shim-decided requests); otherwise one is reserved on arrival. */
-  slot?: OutputSlot;
   transform?: (response: DebugProtocol.Response) => MaybePromise<DebugProtocol.ProtocolMessage | null>;
 }
 
@@ -78,8 +76,17 @@ export interface RouterEnv {
   arch: string;
 }
 
+type EmitOutput = OutputSlot['output'];
+type StepDecision = 'surface' | 'consume' | 'unhandled';
+
 type StepSignal =
-  | { kind: 'stopped'; event: DebugProtocol.Event; slot: OutputSlot; /** A client `pause` was in flight when the stop arrived. */ pausePending: boolean }
+  | {
+      kind: 'stopped';
+      event: DebugProtocol.Event;
+      output: EmitOutput;
+      finish(decision: StepDecision): void;
+      pausePending: boolean;
+    }
   | { kind: 'aborted' };
 
 /**
@@ -138,6 +145,7 @@ interface StepLoop {
   command: string;
   /** Where the step started; a landing on the very same statement is not a completed step. */
   origin?: { path?: string; line: number; name: string; below: string[] };
+  aborted: boolean;
   queued: StepSignal[];
   waiter?: (signal: StepSignal) => void;
   /** Wakes the loop while it still waits for the initial step's response. */
@@ -237,18 +245,16 @@ export class Router {
   }
 
   onEngineMessage(message: EngineInbound<ForwardMeta>): void {
-    if (message.kind === 'response') {
-      const slot = message.meta.slot ?? this.client.reserve();
-      const transform = message.meta.transform;
-      this.settle(slot, transform ? () => transform(message.response) : () => message.response, message.response);
-      return;
-    }
-    const slot = this.client.reserve();
     if (message.kind === 'request') {
-      slot.resolve(message.request);
-      return;
+      this.client.send(message.request);
+    } else if (message.kind === 'response') {
+      const { response, meta } = message;
+      void this.withSlot(() => meta.transform ? meta.transform(response) : response, () => response);
+    } else {
+      const { event } = message;
+      void this.withSlot(output => this.onEngineEvent(event, output),
+        () => event.event === 'stopped' ? this.presentStop(event, { loop: this.stepLoop, failed: true }) : event);
     }
-    this.onEngineEvent(message.event, slot);
   }
 
   /** The engine socket went away: nothing else will arrive, so a waiting step loop must let go. */
@@ -258,64 +264,44 @@ export class Router {
 
   // ---------------------------------------------------------------- plumbing
 
-  private settle(
-    slot: OutputSlot,
-    produce: () => MaybePromise<DebugProtocol.ProtocolMessage | null>,
-    fallback: DebugProtocol.ProtocolMessage | null
-  ): void {
-    let value: MaybePromise<DebugProtocol.ProtocolMessage | null>;
+  /** Own the position through every exit. Handlers can emit output but cannot close it. */
+  private async withSlot(
+    produce: (output: EmitOutput) => MaybePromise<DebugProtocol.ProtocolMessage | null>,
+    fallback: (error: unknown) => MaybePromise<DebugProtocol.ProtocolMessage | null>
+  ): Promise<void> {
+    const slot = this.client.reserve();
+    let message: DebugProtocol.ProtocolMessage | null = null;
     try {
-      value = produce();
+      const result = produce(slot.output);
+      message = result instanceof Promise ? await result : result;
     } catch (error) {
-      this.logger.error('transform threw; forwarding the engine message as is', error);
-      slot.resolve(fallback);
-      return;
+      this.logger.error('COBOL shim message handler failed', error);
+      message = await fallback(error);
+    } finally {
+      slot.resolve(message);
     }
-    Promise.resolve(value)
-      .then((message) => slot.resolve(message))
-      .catch((error: unknown) => {
-        this.logger.error('transform failed; forwarding the engine message as is', error);
-        slot.resolve(fallback);
-      });
   }
 
   private forward(request: DebugProtocol.Request, meta: ForwardMeta = {}): void {
     if (!this.engine.forward(request, meta)) {
-      const failure = errorResponse(request, 'engine connection closed');
-      if (meta.slot) {
-        meta.slot.resolve(failure);
-      } else {
-        this.client.send(failure);
-      }
+      this.client.send(errorResponse(request, 'engine connection closed'));
     }
   }
 
-  /**
-   * A request the shim decides: the slot is reserved now. `decide` either returns a
-   * complete response or asks for the (possibly rewritten) request to be forwarded
-   * into that same slot.
-   */
+  /** Order the shim's work on arrival. A forwarded reply gets its own position when it arrives. */
   private serve(
     request: DebugProtocol.Request,
-    decide: (slot: OutputSlot) => Promise<DebugProtocol.Response | { forward: DebugProtocol.Request; transform?: ForwardMeta['transform'] }>
+    decide: (output: EmitOutput) => Promise<DebugProtocol.Response | { forward: DebugProtocol.Request; transform?: ForwardMeta['transform'] }>
   ): void {
-    const slot = this.client.reserve();
-    decide(slot)
-      .then((outcome) => {
-        if (this.inactive) {
-          slot.resolve(null);
-          return;
-        }
-        if ('forward' in outcome) {
-          this.forward(outcome.forward, { slot, transform: outcome.transform });
-        } else {
-          slot.resolve(outcome);
-        }
-      })
-      .catch((error: unknown) => {
-        this.logger.error(`${request.command} failed in the shim`, error);
-        slot.resolve(errorResponse(request, `COBOL shim: ${errorMessage(error)}`));
-      });
+    void this.withSlot(async output => {
+      const outcome = await decide(output);
+      if (this.inactive) return null;
+      if ('forward' in outcome) {
+        this.forward(outcome.forward, { transform: outcome.transform });
+        return null;
+      }
+      return outcome;
+    }, error => errorResponse(request, 'COBOL shim: ' + errorMessage(error)));
   }
 
   private argsOf<T>(request: DebugProtocol.Request): T {
@@ -595,7 +581,7 @@ export class Router {
     const args = this.argsOf<DebugProtocol.SetFunctionBreakpointsArguments>(request);
     const user = args.breakpoints ?? [];
     if (!this.validConditions(request, user)) return;
-    this.serve(request, async (slot) => {
+    this.serve(request, async (output) => {
       this.state.ensureManifests();
       const table = this.state.breakpoints;
       const affected = new Set(table.clearFunctionBreakpoints());
@@ -623,7 +609,7 @@ export class Router {
           this.logger.warn(`function breakpoint ${bp.name}: ${resolved.message}`);
           // The policy pins function breakpoints as binding late (a module paragraph binds
           // on load), which also mutes the core's launch warning: say it here instead.
-          slot.output({ category: 'console', output: `COBOL function breakpoint "${bp.name}": ${resolved.message}\n` });
+          output({ category: 'console', output: `COBOL function breakpoint "${bp.name}": ${resolved.message}\n` });
         }
       }
       this.state.userFunctionBps = engineNames;
@@ -1021,16 +1007,34 @@ export class Router {
       this.resumeAfterDisarming(request);
       return;
     }
-    const loop: StepLoop = { threadId: args.threadId, command: request.command, queued: [] };
+    const loop: StepLoop = { threadId: args.threadId, command: request.command, aborted: false, queued: [] };
     this.stepLoop = loop;
     void this.startStepLoop(loop, request);
   }
 
   private async startStepLoop(loop: StepLoop, request: DebugProtocol.Request): Promise<void> {
+    try {
+      await this.planAndRunStep(loop, request);
+    } catch (error) {
+      this.logger.error('COBOL step failed', error);
+    } finally {
+      this.stepLoop = undefined;
+      // Stops still awaiting a decision go back to ordinary stop handling.
+      for (const signal of loop.queued) {
+        if (signal.kind === 'stopped') signal.finish('unhandled');
+      }
+      loop.queued.length = 0;
+      if (loop.plan && !loop.plan.finished) {
+        await this.disarmReturnStop();
+      }
+    }
+  }
+
+  private async planAndRunStep(loop: StepLoop, request: DebugProtocol.Request): Promise<void> {
     const originStack = await this.fetchStack(loop.threadId, 4);
     const origin = originStack?.[0];
-    if (this.inactive) { this.stepLoop = undefined; return; }
-    if (origin) {
+    if (this.inactive) return;
+    if (origin && !loop.aborted) {
       loop.origin = { path: origin.source?.path, line: origin.line, name: origin.name, below: namesBelow(originStack!) };
       try {
         loop.plan = await this.planPerformStep(loop, origin.id);
@@ -1039,7 +1043,11 @@ export class Router {
         await this.disarmReturnStop();
       }
     }
-    if (this.inactive) { this.stepLoop = undefined; return; }
+    if (this.inactive) return;
+    if (loop.aborted) {
+      this.client.send(errorResponse(request, 'Step cancelled before execution'));
+      return;
+    }
     if (loop.plan?.kind === 'out') {
       // The range's return is armed: the engine gets a `continue`, and the client's response
       // is the shim's (a `stepOut` answered with a `continue` response would be a protocol error).
@@ -1150,13 +1158,25 @@ export class Router {
    * when the address or the breakpoint is unavailable — the step then lands where it is.
    */
   private async armReturnStop(frameId: number, depth: number): Promise<{ id: number; address: bigint } | undefined> {
-    const address = await readReturnAddress(this.engine, frameId, depth);
-    if (this.inactive) return undefined;
-    if (address === undefined) {
-      this.logger.warn(`PERFORM return address of frame_stack[${depth}] unavailable`);
+    let address: bigint | undefined;
+    let response: DebugProtocol.Response;
+    try {
+      address = await readReturnAddress(this.engine, frameId, depth);
+      if (this.inactive) return undefined;
+      if (address === undefined) {
+        this.logger.warn(`PERFORM return address of frame_stack[${depth}] unavailable`);
+        return undefined;
+      }
+      response = await this.engine.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: hexAddress(address) }] });
+    } catch (error) {
+      this.logger.warn('PERFORM return breakpoint unavailable', error);
+      // A timed-out request may still have installed the breakpoint.
+      if (address !== undefined) {
+        this.instructionBreakpointArmed = true;
+        await this.disarmReturnStop();
+      }
       return undefined;
     }
-    const response = await this.engine.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: hexAddress(address) }] });
     this.instructionBreakpointArmed = response.success;
     const body = response.body as DebugProtocol.SetInstructionBreakpointsResponse['body'] | undefined;
     const bp = response.success ? body?.breakpoints?.[0] : undefined;
@@ -1257,7 +1277,7 @@ export class Router {
    * client `pause` is the pause's, not a logpoint's: shown as a pause, never resumed.
    * Returns true when the stop was consumed.
    */
-  private async logAndResume(slot: OutputSlot, body: StoppedBody, context: StopContext, active: Map<number, SentEntry>): Promise<boolean> {
+  private async logAndResume(output: EmitOutput, body: StoppedBody, context: StopContext, active: Map<number, SentEntry>): Promise<boolean> {
     const table = this.state.breakpoints;
     const original = body.hitBreakpointIds ?? [];
     const conditional = original.some(id => table.rolesOf(id)?.targets);
@@ -1274,7 +1294,7 @@ export class Router {
     if (conditional && !(await this.filterConditions(body, active))) return false;
     const hits = body.hitBreakpointIds ?? [];
     if (body.threadId === undefined) return false;
-    await this.emitLogpoints(slot, body.threadId, hits, active);
+    await this.emitLogpoints(output, body.threadId, hits, active);
     if (body.reason !== 'breakpoint' || (hits.length && !table.isLogpointOnlyHit(hits, active))) {
       return false;
     }
@@ -1305,17 +1325,22 @@ export class Router {
   }
 
   /** Emit every logpoint message the hit ids carry, `{…}` interpolated in the COBOL frame of the stop. */
-  private async emitLogpoints(slot: OutputSlot, threadId: number, hits: readonly number[], active: Map<number, SentEntry>): Promise<void> {
-    const messages = this.state.breakpoints.logMessagesOf(hits, active);
-    if (messages.length === 0) {
-      return;
-    }
-    const top = (await this.fetchStack(threadId, 1))?.[0];
-    for (const { text: message, mcpBreakpointId } of messages) {
-      const text = await this.interpolateLogMessage(message, top);
-      const body = { category: 'console', output: `${text}\n`, ...(mcpBreakpointId && { data: { mcpBreakpointId } }) };
-      slot.output(body);
-      this.logger.info(`logpoint: ${text}`);
+  private async emitLogpoints(output: EmitOutput, threadId: number, hits: readonly number[], active: Map<number, SentEntry>): Promise<void> {
+    try {
+      const messages = this.state.breakpoints.logMessagesOf(hits, active);
+      if (messages.length === 0) {
+        return;
+      }
+      const top = (await this.fetchStack(threadId, 1))?.[0];
+      for (const { text: message, mcpBreakpointId } of messages) {
+        const text = await this.interpolateLogMessage(message, top);
+        const body = { category: 'console', output: `${text}\n`, ...(mcpBreakpointId && { data: { mcpBreakpointId } }) };
+        output(body);
+        this.logger.info(`logpoint: ${text}`);
+      }
+    } catch (error) {
+      // Logging is best effort. The caller must still resume or continue the step.
+      this.logger.warn('logpoint output failed', error);
     }
   }
 
@@ -1358,6 +1383,31 @@ export class Router {
         return result.startsWith('<unavailable:') ? `<unavailable: ${outcome.reason}>` : result;
       }
     }
+  }
+
+  /** Present a stop once, even on handler failure. Never fall back to engine-private ids. */
+  private async presentStop(
+    event: DebugProtocol.Event,
+    { loop, active, failed }: { loop?: StepLoop; active?: Map<number, SentEntry>; failed?: boolean }
+  ): Promise<DebugProtocol.Event | null> {
+    if (this.inactive) return null;
+    const body = (event.body ?? {}) as StoppedBody;
+    try {
+      if (loop?.plan && !loop.plan.finished) {
+        loop.plan.finished = true;
+        await this.disarmReturnStop();
+      }
+      const ids = body.hitBreakpointIds ?? [];
+      if (failed && loop && body.reason === 'breakpoint' && this.state.breakpoints.isLogpointOnlyHit(ids, active)) {
+        body.reason = 'step';
+        delete body.hitBreakpointIds;
+      }
+      this.presentHits(body, active);
+    } catch (error) {
+      delete body.hitBreakpointIds;
+      this.logger.warn('stop hit translation failed', error);
+    }
+    return this.inactive ? null : event;
   }
 
   /**
@@ -1437,6 +1487,7 @@ export class Router {
       return;
     }
     if (signal.kind === 'aborted') {
+      loop.aborted = true;
       loop.abort?.();
     }
     const waiter = loop.waiter;
@@ -1551,45 +1602,37 @@ export class Router {
     const owed: IssuedStep[] = [];
     let recoverySend = false;
     const active = new Map<number, SentEntry>();
-    const surface = async (event: DebugProtocol.Event, slot: OutputSlot, body: StoppedBody): Promise<void> => {
-      if (this.inactive) { slot.resolve(null); return; }
-      if (loop.plan && !loop.plan.finished) {
-        loop.plan.finished = true;
-        await this.disarmReturnStop();
-      }
-      this.presentHits(body, active);
-      slot.resolve(event);
-    };
-    try {
-      const aborted = new Promise<undefined>((resolve) => {
-        loop.abort = () => resolve(undefined);
-      });
-      const response = await Promise.race([responded, aborted]);
-      if (this.inactive || !response || !response.success) {
-        return;
-      }
-      let walk = 0;
-      for (;;) {
-        const signal = await this.nextStepSignal(loop);
-        if (this.inactive || signal.kind !== 'stopped') {
-          return;
-        }
-        const { event, slot, pausePending } = signal;
+    const aborted = new Promise<undefined>((resolve) => {
+      loop.abort = () => resolve(undefined);
+    });
+    if (loop.aborted) return;
+    const response = await Promise.race([responded, aborted]);
+    if (this.inactive || loop.aborted || !response || !response.success) return;
+    let walk = 0;
+    for (;;) {
+      const signal = await this.nextStepSignal(loop);
+      if (signal.kind === 'aborted') return;
+      let decision: StepDecision = 'consume';
+      try {
+        if (this.inactive) return;
+        const { event, output, pausePending } = signal;
         const body = event.body as StoppedBody;
+        const surface = async (): Promise<void> => {
+          if (await this.presentStop(event, { loop, active })) decision = 'surface';
+        };
         active.clear();
         const before = body.hitBreakpointIds ?? [];
         if (pausePending && before.some(id => this.state.breakpoints.rolesOf(id)?.targets)) {
           body.reason = 'pause';
           delete body.hitBreakpointIds;
-          await surface(event, slot, body);
+          await surface();
           return;
         }
         if (!pausePending && !(await this.filterConditions(body, active))) {
-          await surface(event, slot, body);
+          await surface();
           return;
         }
         if (active.size && this.state.pausePending) {
-          slot.resolve(null);
           continue;
         }
         const hits = body.hitBreakpointIds ?? [];
@@ -1611,20 +1654,19 @@ export class Router {
             body.reason = 'pause';
             delete body.hitBreakpointIds;
             body.description = 'Paused (on a logpoint line)';
-            await surface(event, slot, body);
+            await surface();
             return;
           }
-          await this.emitLogpoints(slot, loop.threadId, hits, active);
+          await this.emitLogpoints(output, loop.threadId, hits, active);
           if (this.state.pausePending) {
             // The pause that arrived meanwhile is answered by the engine's re-reported stop.
-            slot.resolve(null);
             continue;
           }
         }
         if (!returnHit && !logpointOnly) {
           const foreign = body.reason !== 'step' || hits.length > 0 || !onThread;
           if (foreign) {
-            await surface(event, slot, body);
+            await surface();
             return;
           }
         }
@@ -1632,7 +1674,7 @@ export class Router {
         // where the hit was: the step goes on as the command it was (see `recoverStep`).
         const consumed = before.length > 0 && (!hits.length || logpointOnly);
         const raw = await this.fetchStack(loop.threadId, consumed || owed.length > 0 ? WALK_UP_STACK_LEVELS : 4);
-        if (this.inactive) { slot.resolve(null); return; }
+        if (this.inactive) return;
         const top = raw?.[0];
         const recovery = consumed || owed.length > 0 ? this.recoverStep(consumed, issued, owed, raw ?? []) : { kind: 'judge' as const };
         let continuation: 'next' | 'stepIn' | 'stepOut' | 'continue' = loop.command === 'stepIn' ? 'stepIn' : 'next';
@@ -1644,7 +1686,7 @@ export class Router {
           body.reason = 'breakpoint';
           delete body.hitBreakpointIds;
           body.description = `Step interrupted by a logpoint or a false breakpoint condition; it could not be resumed (${why}). Stopped at ${where}.`;
-          await surface(event, slot, body);
+          await surface();
           return;
         }
         if (recovery.kind === 'send') {
@@ -1662,7 +1704,7 @@ export class Router {
           await this.disarmReturnStop();
           if (plan.cycles >= MAX_PERFORM_CYCLES) {
             body.description = PERFORM_BOUND_DESCRIPTION;
-            await surface(event, slot, body);
+            await surface();
             return;
           }
         } else if (!top || this.stepLanded(loop, top, raw) || (plan?.escapeWatch && isLandedCobolFrame(this.state, top))) {
@@ -1716,7 +1758,7 @@ export class Router {
             if (plan) {
               await this.finishPlan(loop, body, top);
             }
-            await surface(event, slot, body);
+            await surface();
             return;
           }
           if (!plan!.escapeWatch) plan!.returning = false;
@@ -1725,96 +1767,80 @@ export class Router {
           walk += 1;
           if (walk >= MAX_STEP_ITERATIONS) {
             body.description = STEP_BOUND_DESCRIPTION;
-            await surface(event, slot, body);
+            await surface();
             return;
           }
         }
         // `stepIn` must keep stepping in, or the CALL it started on is stepped over; LLDB
         // skips libcob (no debug info) by itself. `stepOut` continues with `next`.
         let next: DebugProtocol.Response;
-        if (this.inactive) { slot.resolve(null); return; }
+        if (this.inactive) return;
         issued = { command: continuation, frame: top?.name, below: raw ? namesBelow(raw) : undefined, recovery: recoverySend };
         try {
           next = await this.engine.request(continuation, { threadId: loop.threadId });
         } catch (error) {
           body.description = `step loop stopped early: ${errorMessage(error)}`;
-          await surface(event, slot, body);
+          await surface();
           return;
         }
         if (!next.success) {
           body.description = `step loop stopped early: ${next.message ?? `${continuation} refused`}`;
-          await surface(event, slot, body);
+          await surface();
           return;
         }
-        slot.resolve(null);
-      }
-    } finally {
-      // Anything still queued belongs to the client: a stop the loop did not get to judge.
-      for (const signal of loop.queued) {
-        if (signal.kind === 'stopped') {
-          this.presentHits((signal.event.body ?? {}) as StoppedBody);
-          signal.slot.resolve(this.inactive ? null : signal.event);
-        }
-      }
-      loop.queued.length = 0;
-      this.stepLoop = undefined;
-      if (loop.plan && !loop.plan.finished) {
-        void this.disarmReturnStop();
+      } catch (error) {
+        // The engine is stopped. Keep that stop visible if the walk cannot proceed.
+        if (await this.presentStop(signal.event, { loop, active, failed: true })) decision = 'surface';
+        throw error;
+      } finally {
+        signal.finish(decision);
       }
     }
   }
 
   // ---------------------------------------------------------------- events
 
-  private onEngineEvent(event: DebugProtocol.Event, slot: OutputSlot): void {
+  private onEngineEvent(event: DebugProtocol.Event, output: EmitOutput): MaybePromise<DebugProtocol.Event | null> {
     switch (event.event) {
       case 'stopped':
-        void this.onStopped(event, slot);
-        return;
+        return this.onStopped(event, output);
       case 'continued':
         this.state.bumpGeneration('continued');
         this.state.pausePending = false;
         if (this.swallowContinued > 0) {
           this.swallowContinued -= 1;
-          slot.resolve(null);
-          return;
+          return null;
         }
-        slot.resolve(this.stepLoop ? null : event);
-        return;
+        return this.stepLoop ? null : event;
       case 'breakpoint': {
-        // A line the client asked for passes; a function breakpoint's line is mirrored under
-        // its shim id; the shim's own return stops (instruction breakpoints) are its business.
+        // Mirror function breakpoints under their shim ids and hide internal return stops.
         const raw = (event.body ?? {}) as DebugProtocol.BreakpointEvent['body'];
         if (typeof raw.breakpoint?.id === 'number' && this.instructionBreakpointIds.has(raw.breakpoint.id)) {
-          slot.resolve(null);
-          return;
+          return null;
         }
         const bodies = this.state.breakpoints.translateBreakpointEvent(raw);
         const mirrored: DebugProtocol.Event[] = bodies.map((body) => ({ ...event, body }));
-        slot.resolve(mirrored.length > 0 ? mirrored[0] : null);
         for (const extra of mirrored.slice(1)) {
           this.client.send(extra);
         }
-        return;
+        return mirrored[0] ?? null;
       }
       case 'process':
       case 'module':
         this.state.invalidateProcess(event.event);
-        slot.resolve(event);
-        return;
+        return event;
       case 'terminated':
       case 'exited':
         this.state.invalidateProcess(event.event);
         this.abortStepLoop();
-        slot.resolve(event);
-        return;
+        return event;
       default:
-        slot.resolve(event);
+        return event;
     }
   }
 
-  private async onStopped(event: DebugProtocol.Event, slot: OutputSlot): Promise<void> {
-    if (this.inactive) { slot.resolve(null); return; }
+  private async onStopped(event: DebugProtocol.Event, output: EmitOutput): Promise<DebugProtocol.Event | null> {
+    if (this.inactive) return null;
     this.state.bumpGeneration('stopped');
     const body = (event.body ?? {}) as StoppedBody;
     if (body.threadId !== undefined) {
@@ -1831,25 +1857,31 @@ export class Router {
     } catch (error) {
       this.logger.warn('runtime-error relabel failed', error);
     }
-    if (this.inactive) { slot.resolve(null); return; }
+    if (this.inactive) return null;
     if (this.stepLoop) {
-      this.deliverStepSignal({ kind: 'stopped', event, slot, pausePending: context.pausePending });
-      return;
+      const decision = await new Promise<StepDecision>(finish => {
+        this.deliverStepSignal({ kind: 'stopped', event, output, finish, pausePending: context.pausePending });
+      });
+      if (this.inactive || decision === 'consume') return null;
+      if (decision === 'surface') return event;
     }
     const active = new Map<number, SentEntry>();
-    if (await this.logAndResume(slot, body, context, active)) {
-      slot.resolve(null);
-      return;
+    if (await this.logAndResume(output, body, context, active)) {
+      return null;
     }
     const entryHit = this.entryStop?.engineId !== undefined && (body.hitBreakpointIds ?? []).includes(this.entryStop.engineId);
-    this.presentHits(body, active);
-    await this.finishEntryStop(body, entryHit);
+    if (!(await this.presentStop(event, { active }))) return null;
+    try {
+      await this.finishEntryStop(body, entryHit);
+    } catch (error) {
+      this.logger.warn('entry stop cleanup failed', error);
+    }
     try {
       await this.retargetToCobolThread(body, context);
     } catch (error) {
       this.logger.warn('stop retarget failed', error);
     }
-    slot.resolve(this.inactive ? null : event);
+    return this.inactive ? null : event;
   }
 
   /**
