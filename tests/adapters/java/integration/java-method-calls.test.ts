@@ -1863,6 +1863,39 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     await expectNoUnreportedSuspension();
   }, TEST_TIMEOUT_MS);
 
+  // #1582: a DAP round trip to the bridge carries no Nagle wait. On Linux a
+  // message the bridge wrote as header then body waited, before the fix, for
+  // the client's delayed ACK (about 40 ms per message).
+  it('attach: #1582: a request to the bridge is answered without a Nagle wait', async () => {
+    await castHoldA('attach', 'round-trip', [BPA]);
+    const times: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const { value, ms } = await timed(() => client.request('threads'));
+      expect(value.success).toBe(true);
+      times.push(ms);
+    }
+    times.sort((x, y) => x - y);
+    const median = times[Math.floor(times.length / 2)];
+    console.log(`[method-calls] #1582 threads round trip over 50: median ${median.toFixed(1)} ms, max ${times[times.length - 1].toFixed(1)} ms`);
+    expect(median).toBeLessThan(20);
+    // Two messages back to back (a pause's stopped event, then its answer):
+    // the second must not wait behind the first's ACK either.
+    const pauses: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const { value, ms } = await timed(() => client.request('pause', { threadId: 0 }));
+      expect(value.success).toBe(true);
+      pauses.push(ms);
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+    }
+    pauses.sort((x, y) => x - y);
+    const pauseMedian = pauses[Math.floor(pauses.length / 2)];
+    console.log(`[method-calls] #1582 pause round trip over 20: median ${pauseMedian.toFixed(1)} ms, max ${pauses[pauses.length - 1].toFixed(1)} ms`);
+    expect(pauseMedian).toBeLessThan(20);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
   // M10: a DECLINED condition (busy worker) stops; it is never passed.
   it('attach: M10: a method-calling condition declined while another call is out stops its thread and says why', async () => {
     const { a, frame } = await castHoldA('attach', 'm10', [BPA, { line: BPB, condition: 'yes()', suspendPolicy: 'all' }]);

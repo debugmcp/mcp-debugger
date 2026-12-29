@@ -394,3 +394,29 @@ describe('JDI bridge: what is said about a call after the fact reads one predica
     expect(decided, 'before the answer reads the predicate').toBeGreaterThan(set);
   });
 });
+
+/**
+ * Every DAP message leaves at once, in one write, on a socket with Nagle off
+ * (#1582): a second write behind an unacknowledged one waited for the peer's
+ * delayed ACK, about 40 ms a message on Linux.
+ */
+describe('JDI bridge DAP socket (#1582)', () => {
+  const text = code(fs.readFileSync(SOURCE, 'utf8'));
+
+  it('turns Nagle off on the client socket it accepts', () => {
+    const [start, end] = bodyOf(text, 'run');
+    const body = text.slice(start, end);
+    const accept = body.search(/(\w+)\s*=\s*serverSocket\.accept\s*\(\s*\)/);
+    const noDelay = body.search(/\w+\.setTcpNoDelay\s*\(\s*true\s*\)/);
+    expect(accept).toBeGreaterThanOrEqual(0);
+    expect(noDelay, 'setTcpNoDelay(true) after accept').toBeGreaterThan(accept);
+  });
+
+  it('writes each DAP message once: header and body together', () => {
+    const [start, end] = bodyOf(text, 'sendDapMessage');
+    const writes = text.slice(start, end).match(/clientOut\.write\s*\(/g) ?? [];
+    expect(writes).toHaveLength(1);
+    const elsewhere = [...text.matchAll(/clientOut\.write\s*\(/g)].filter(match => match.index! < start || match.index! >= end);
+    expect(elsewhere.map(match => `line ${lineAt(text, match.index!)}`)).toEqual([]);
+  });
+});

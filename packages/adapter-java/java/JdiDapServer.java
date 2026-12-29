@@ -387,6 +387,11 @@ public class JdiDapServer {
         try (ServerSocket serverSocket = new ServerSocket(port, 1, InetAddress.getLoopbackAddress())) {
             log("JdiDapServer listening on port " + port);
             Socket client = serverSocket.accept();
+            // Every DAP message is sent as it is made: with Nagle on, a message
+            // written while an earlier one is unacknowledged waits for the
+            // peer's delayed ACK (about 40 ms on Linux, measured: 300 stops
+            // took 28.4 s, 1.8 s with no delay; #1582).
+            client.setTcpNoDelay(true);
             log("Client connected");
 
             try {
@@ -464,9 +469,12 @@ public class JdiDapServer {
             if (clientOut == null) return;
             String json = toJson(msg);
             byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-            String header = "Content-Length: " + bytes.length + "\r\n\r\n";
-            clientOut.write(header.getBytes(StandardCharsets.UTF_8));
-            clientOut.write(bytes);
+            byte[] header = ("Content-Length: " + bytes.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8);
+            // One write per message: header and body leave in one segment (#1582).
+            byte[] frame = new byte[header.length + bytes.length];
+            System.arraycopy(header, 0, frame, 0, header.length);
+            System.arraycopy(bytes, 0, frame, header.length, bytes.length);
+            clientOut.write(frame);
             clientOut.flush();
             logVerbose(">>> " + json);
         } catch (IOException e) {
@@ -3128,6 +3136,12 @@ public class JdiDapServer {
             // 2. Match against loaded classes and redefine
             List<String> redefined = new ArrayList<>();
             List<Map<String, Object>> failed = new ArrayList<>();
+            // Every loaded copy of a class (one per class loader that loaded
+            // it), each redefined on its own: a copy the JVM refuses leaves the
+            // others redefined, and the answer says so copy by copy (#1562).
+            List<Map<String, Object>> copies = new ArrayList<>();
+            List<Map<String, Object>> partiallyRedefined = new ArrayList<>();
+            int copiesRedefined = 0;
             int skippedNotLoaded = 0;
             int replantedBreakpoints = 0;
 
@@ -3146,20 +3160,52 @@ public class JdiDapServer {
                     continue;
                 }
 
+                byte[] bytes;
                 try {
-                    byte[] bytes = java.nio.file.Files.readAllBytes(classFile);
-                    Map<ReferenceType, byte[]> redefMap = new HashMap<>();
-                    redefMap.put(types.get(0), bytes);
-                    vm.redefineClasses(redefMap);
-                    redefined.add(fqcn);
-                    // Issue #370: redefineClasses cancels every BreakpointRequest
-                    // in the redefined class (JDI spec) — re-plant them.
-                    replantedBreakpoints += replantBreakpointsAfterRedefine(types.get(0));
+                    bytes = java.nio.file.Files.readAllBytes(classFile);
                 } catch (Exception e) {
                     Map<String, Object> entry = new HashMap<>();
                     entry.put("fqcn", fqcn);
                     entry.put("error", e.getClass().getSimpleName() + ": " + e.getMessage());
                     failed.add(entry);
+                    continue;
+                }
+                int done = 0;
+                for (ReferenceType type : types) {
+                    Map<String, Object> copy = new HashMap<>();
+                    copy.put("fqcn", fqcn);
+                    copy.put("loader", loaderLabel(type));
+                    try {
+                        Map<ReferenceType, byte[]> redefMap = new HashMap<>();
+                        redefMap.put(type, bytes);
+                        vm.redefineClasses(redefMap);
+                        copy.put("redefined", true);
+                        done++;
+                        // Issue #370: redefineClasses cancels every BreakpointRequest
+                        // in the redefined class (JDI spec) — re-plant them.
+                        replantedBreakpoints += replantBreakpointsAfterRedefine(type);
+                    } catch (Exception e) {
+                        String error = e.getClass().getSimpleName() + ": " + e.getMessage();
+                        copy.put("redefined", false);
+                        copy.put("error", error);
+                        Map<String, Object> entry = new HashMap<>();
+                        entry.put("fqcn", fqcn);
+                        entry.put("loader", copy.get("loader"));
+                        entry.put("error", error);
+                        failed.add(entry);
+                    }
+                    copies.add(copy);
+                }
+                copiesRedefined += done;
+                if (done == types.size()) {
+                    redefined.add(fqcn);
+                } else if (done > 0) {
+                    // Some copies run the new code and some the old: said, never silent.
+                    Map<String, Object> partial = new HashMap<>();
+                    partial.put("fqcn", fqcn);
+                    partial.put("redefinedCopies", done);
+                    partial.put("loadedCopies", types.size());
+                    partiallyRedefined.add(partial);
                 }
             }
 
@@ -3167,6 +3213,9 @@ public class JdiDapServer {
             Map<String, Object> body = new HashMap<>();
             body.put("redefined", redefined);
             body.put("redefinedCount", redefined.size());
+            body.put("copies", copies);
+            body.put("copiesRedefined", copiesRedefined);
+            if (!partiallyRedefined.isEmpty()) body.put("partiallyRedefined", partiallyRedefined);
             body.put("skippedNotLoaded", skippedNotLoaded);
             body.put("failedCount", failed.size());
             if (!failed.isEmpty()) body.put("failed", failed);
@@ -3199,6 +3248,16 @@ public class JdiDapServer {
      * @return number of line breakpoints re-planted (verified against the
      *         redefined type)
      */
+    /** The class loader of a loaded copy, as the state probe names it: its object id, or "boot". */
+    private static String loaderLabel(ReferenceType type) {
+        try {
+            ClassLoaderReference loader = type.classLoader();
+            return loader == null ? "boot" : loader.referenceType().name() + "@" + loader.uniqueID();
+        } catch (RuntimeException e) {
+            return "unknown";
+        }
+    }
+
     private int replantBreakpointsAfterRedefine(ReferenceType refType) {
         if (vm == null) return 0;
         String fqcn = refType.name();
