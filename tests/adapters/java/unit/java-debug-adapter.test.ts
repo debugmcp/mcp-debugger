@@ -721,13 +721,36 @@ describe('JavaDebugAdapter', () => {
       expect(config.port).toBe(5005);
     });
 
-    it('should default host to localhost when not provided', () => {
+    it('should default host to 127.0.0.1 when not provided', () => {
       const config = adapter.transformAttachConfig({
         request: 'attach',
         port: 5005,
       });
 
-      expect(config.host).toBe('localhost');
+      expect(config.host).toBe('127.0.0.1');
+    });
+
+    it.each(['localhost', '::1', '127.0.0.1', '192.168.1.10'])(
+      'should preserve an explicitly passed host (%s) verbatim',
+      (explicitHost) => {
+        const config = adapter.transformAttachConfig({
+          request: 'attach',
+          host: explicitHost,
+          port: 5005,
+        });
+
+        expect(config.host).toBe(explicitHost);
+      }
+    );
+
+    it('should use the hostName alias as the host when no host is passed', () => {
+      const config = adapter.transformAttachConfig({
+        request: 'attach',
+        hostName: 'build-box.internal',
+        port: 5005,
+      } as never);
+
+      expect(config.host).toBe('build-box.internal');
     });
 
     it('should pass through sourcePaths, stopOnEntry, cwd, env, timeout', () => {

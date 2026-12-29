@@ -148,13 +148,13 @@ const ALLOWED: AllowedOccurrence[] = [
   },
   {
     "file": "packages/adapter-java/java/JdiDapServer.java",
-    "line": "        try (ServerSocket serverSocket = new ServerSocket(port, 1, InetAddress.getLoopbackAddress())) {",
-    "reason": "The Java bridge's DAP socket for the proxy: binds the JVM's loopback address, one client (#1394 covers a JVM that prefers IPv6)."
+    "line": "        try (ServerSocket serverSocket = new ServerSocket(port, 1, ipv4Loopback())) {",
+    "reason": "The Java bridge's DAP socket for the proxy: binds literal 127.0.0.1, one client (#1394)."
   },
   {
     "file": "packages/adapter-java/java/JdiDapServer.java",
-    "line": "        try (ServerSocket ss = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {",
-    "reason": "The Java bridge's free-port probe for the launched JVM's JDWP port: binds the loopback address and closes at once."
+    "line": "        try (ServerSocket ss = new ServerSocket(0, 1, ipv4Loopback())) {",
+    "reason": "The Java bridge's free-port probe for the launched JVM's JDWP port: binds literal 127.0.0.1 and closes at once."
   },
   {
     "file": "src/implementations/network-manager-impl.ts",
