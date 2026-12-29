@@ -314,6 +314,14 @@ export interface Breakpoint {
   /** Breakpoint id assigned by the debug adapter (from setBreakpoints responses / breakpoint events) */
   adapterId?: number;
   /**
+   * Set when the debug engine assigned this breakpoint the same numeric
+   * `adapterId` as another stored breakpoint of the same session (issue #1593):
+   * one sentence naming the other breakpoint id(s). Reconciled on every
+   * `setBreakpoints` response merge and launch-time `breakpoints_synced` merge,
+   * and cleared on binding reset or once no other stored breakpoint holds the id.
+   */
+  sharedAdapterIdNote?: string;
+  /**
    * Source file the adapter actually bound the breakpoint in when that is a
    * different file from the request — a source-mapped `.ts` request that
    * js-debug verifies under its generated `dist/*.js` (issue #673). `file`

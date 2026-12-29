@@ -412,6 +412,8 @@ Pass `logMessage` to `set_breakpoint` to log interpolated values to `get_output`
 
 CodeLLDB uses its own `{expr}` and `{expr,fmt}` field syntax (valid format letters: `c`, `h`, `x`, `o`, `d`, `b`, `f`, `p`, `u`, `s`, `y`, `Y`, plus optional `[N]` array length and `/py ` Python expressions; `/nat ` invokes LLDB's native C-family parser, which answers `"Expression evaluation in Rust not supported"` on Rust). Rust `std::fmt` specifiers such as `{result:?}`, `{x:#x}`, or `{{escaped}}` — as well as `[N]` array lengths or `.N` tuple indices exceeding `u32::MAX` (including `.N` overflows in breakpoint `condition` expressions) — are not accepted by CodeLLDB 1.12.3 and would make the adapter panic and abort; whenever the resolved CodeLLDB engine's version is `1.12.3`, `set_breakpoint` refuses them up front and suggests a working Rust form (`{result}`, `{x,x}`, `{numbers}`, `{numbers[0]}`, issue #1358). When the resolved CodeLLDB binary reports another version or no readable version metadata, messages pass through as written with a disclosure note naming the version found.
 
+CodeLLDB also keeps at most one source breakpoint per file and line, so `set_breakpoint` refuses a second source breakpoint (logpoint, conditional, or plain) on a line that already holds one, returning `existingBreakpointId` before changing session state; remove that breakpoint with `remove_breakpoint` first, or combine both outputs into one `logMessage` (issue #1593). Function breakpoints are unaffected.
+
 ### Expression Evaluation
 
 Evaluate Rust expressions in the current debug context. Note that CodeLLDB evaluates expressions through LLDB, so some Rust-specific syntax (e.g., closures, trait methods) may not be supported:

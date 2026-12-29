@@ -15,7 +15,7 @@
  * only a RUNNING or PAUSED session with a live proxy triggers a re-send
  * (issues #793, #806).
  */
-import { getErrorMessage } from '../../errors/debug-errors.js';
+import { DuplicateBreakpointOnLineError, getErrorMessage } from '../../errors/debug-errors.js';
 import { dapSourcePath, toDapSource } from '../../utils/dap-source.js';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -48,7 +48,9 @@ import {
   normalizeBreakpointAnswer,
   keepPendingAnswer,
   mirrorsBreakpointsToChild,
+  reconcileSharedAdapterIds,
   recordTreeVerifiedBreakpoint,
+  samePath,
   setAdapterMessage,
   stampRefusalMessage
 } from './hit-verification.js';
@@ -158,6 +160,7 @@ export class BreakpointController {
   private deleteLineBreakpoint(session: ManagedSession, bp: Breakpoint): void {
     if (bp.logMessage !== undefined) session.outputBuffer?.rememberRemovedLogpoint(bp.id);
     session.breakpoints.delete(bp.id);
+    reconcileSharedAdapterIds(session);
   }
 
   /**
@@ -196,6 +199,26 @@ export class BreakpointController {
     }
   ): Promise<{ breakpoint: Breakpoint; warning?: string }> {
     const session = this.ctx.getSession(sessionId);
+
+    // Engines whose source-breakpoint table keeps one slot per file and line
+    // (issue #1593: CodeLLDB): refuse a second source breakpoint on the same
+    // file and line before mutating the store or sending anything on the wire,
+    // pre-launch and live alike.
+    const policy = this.wirePolicy(session);
+    if (policy?.oneSourceBreakpointPerLine === true && session.breakpoints) {
+      const existing = Array.from(session.breakpoints.values()).find(
+        (existingBp) => existingBp.line === bp.line && samePath(existingBp.file, bp.file)
+      );
+      if (existing) {
+        throw new DuplicateBreakpointOnLineError(
+          sessionId,
+          existing.id,
+          bp.file,
+          bp.line,
+          ErrorMessages.duplicateBreakpointOnLine(bp.file, bp.line, existing.id)
+        );
+      }
+    }
 
     const bpId = uuidv4();
 
@@ -242,11 +265,13 @@ export class BreakpointController {
     );
 
     const sync = await this.syncBreakpointsForFile(session, bp.file);
-    const warning =
+    const baseWarning =
       sync.warning ??
       (!newBreakpoint.verified && adapterWordsOf(newBreakpoint) !== undefined
         ? this.unboundBreakpointHint(session, 'unverified', adapterWordsOf(newBreakpoint)!, sync.located?.has(bpId)) || undefined
         : undefined);
+    const warningParts = [baseWarning, newBreakpoint.sharedAdapterIdNote].filter(Boolean);
+    const warning = warningParts.length > 0 ? warningParts.join('; ') : undefined;
     // A refused re-send has marked the new record (messageOrigin 'refusal');
     // the handler reads that to say the adapter's words once.
     return { breakpoint: newBreakpoint, warning };
@@ -430,6 +455,7 @@ export class BreakpointController {
             });
           }
         }
+        reconcileSharedAdapterIds(session);
       }
       return targetUnanswered
         ? { synced: true, unanswered: true, warning: ErrorMessages.breakpointTargetUnanswered(fileLabel(file)) }

@@ -1046,6 +1046,33 @@ export const ErrorMessages = {
     `Use the parent's id, or close_debug_session on the child.`,
 
   /**
+   * Refusal of a second source breakpoint on a file and line the session
+   * already holds one on, for an engine whose breakpoint table keeps one
+   * breakpoint per line (issue #1593: CodeLLDB). Refused before the store
+   * changes and before anything is sent, pre-launch and live alike.
+   * Used in: src/session/breakpoints/breakpoint-controller.ts
+   * @param file - The source file path
+   * @param line - The 1-based line number
+   * @param existingBreakpointId - The id of the breakpoint already on that line
+   */
+  duplicateBreakpointOnLine: (file: string, line: number, existingBreakpointId: string) =>
+    `A breakpoint (${existingBreakpointId}) is already set at ${file}:${line}, and this debug engine ` +
+    `keeps only one breakpoint per line (a second entry on the same line overwrites or orphans the first). ` +
+    `Remove ${existingBreakpointId} with remove_breakpoint first, or combine both outputs into one logMessage.`,
+
+  /**
+   * One-sentence note when the debug engine assigns a breakpoint an `adapterId`
+   * that another stored breakpoint of the same session already holds (issue #1593).
+   * Used in: src/session/breakpoints/hit-verification.ts
+   * @param adapterId - The shared numeric adapter id
+   * @param otherBreakpointIds - The id(s) of the other stored breakpoint(s) holding the same id
+   */
+  sharedAdapterBreakpointId: (adapterId: number, otherBreakpointIds: readonly string[]) =>
+    `The debug engine assigned adapter id ${adapterId}, which is already held by ` +
+    `${otherBreakpointIds.length === 1 ? `breakpoint ${otherBreakpointIds[0]}` : `breakpoints ${otherBreakpointIds.join(', ')}`} ` +
+    `(the two breakpoints share one engine breakpoint).`,
+
+  /**
    * Synchronous `set_breakpoint` refusal when a policy's `logpoints.validate`
    * rejects a `logMessage` (or compiled logpoint `condition`) up front —
    * JavaScript's logpoint compiler (issue #853) and CodeLLDB 1.12.3's

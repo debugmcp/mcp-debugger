@@ -688,6 +688,19 @@ export interface AdapterPolicy {
   logpoints?: LogpointPolicy;
 
   /**
+   * True when the debug engine keeps at most one source breakpoint per file and
+   * line (issue #1593: CodeLLDB's `set_source_breakpoints` indexes a file's
+   * breakpoints in a `HashMap` keyed by line number, so a second entry on the
+   * same line overwrites the first or permanently orphans an untrackable engine
+   * breakpoint). When set, `set_breakpoint` refuses a second source breakpoint
+   * on the same file and line before mutating the store or sending anything on
+   * the wire, pre-launch and live alike, and anchor re-resolution refuses a
+   * move onto an occupied line rather than dropping or colliding. Function
+   * breakpoints are unaffected.
+   */
+  oneSourceBreakpointPerLine?: boolean;
+
+  /**
    * Static pre-launch knowledge of function-breakpoint support (issue #271
    * phase 3). Unlike logpoints.supported, an explicit policy verdict here wins
    * over live adapter capabilities: the policy also encodes what OUR plumbing

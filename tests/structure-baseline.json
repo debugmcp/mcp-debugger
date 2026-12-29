@@ -1,6 +1,6 @@
 {
   "policyMembers": {
-    "count": 113,
+    "count": 114,
     "items": [
       "annotateOutputEvent",
       "buildChildStartArgs",
@@ -92,6 +92,7 @@
       "normalizeFunctionBreakpointName",
       "normalizeStackFrames",
       "normalizeStopReason",
+      "oneSourceBreakpointPerLine",
       "pauseWakeExpression",
       "performHandshake",
       "processQueuedCommands",
@@ -160,6 +161,10 @@
       {
         "item": "normalizeBreakpointAnswer",
         "reason": "normalizeBreakpointAnswer: one member shared by the three CodeLLDB policies (cpp, rust, cobol) so a breakpoint CodeLLDB answers with zero resolved locations is not reported as verified; it replaces a debug-adapter type check in the core (#1514)"
+      },
+      {
+        "item": "oneSourceBreakpointPerLine",
+        "reason": "oneSourceBreakpointPerLine: one boolean member shared by the direct CodeLLDB policies (cpp, rust) because CodeLLDB indexes source breakpoints in a line-keyed map and corrupts or orphans earlier entries when two share a line (#1593)"
       },
       {
         "item": "programOutput.causeLast",

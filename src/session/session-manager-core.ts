@@ -82,6 +82,7 @@ import {
   keepHitProven,
   normalizeBreakpointAnswer,
   mirrorsBreakpointsToChild,
+  reconcileSharedAdapterIds,
   recordTreeVerifiedBreakpoint,
   resetBinding,
   samePath,
@@ -2844,6 +2845,7 @@ export abstract class SessionManagerCore extends EventEmitter {
       // that names the id, reach this record (issue #673).
       if (typeof eventBp.id === 'number' && (!mirrorsToChild || fromChild)) {
         target.adapterId = eventBp.id;
+        reconcileSharedAdapterIds(session);
       }
       this.logger.info('debug:breakpoint', {
         event: 'changed',
@@ -3198,6 +3200,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           timestamp: Date.now(),
         });
       }
+      reconcileSharedAdapterIds(session);
     };
     proxyManager.on('breakpoints-synced', handleBreakpointsSynced);
     handlers.set('breakpoints-synced', handleBreakpointsSynced);

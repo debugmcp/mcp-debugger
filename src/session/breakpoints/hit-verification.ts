@@ -22,6 +22,7 @@
 import type { AdapterPolicy, Breakpoint, DapClientBehavior, FunctionBreakpoint } from '@debugmcp/shared';
 import { normalizeBreakpointMessage } from '../../utils/breakpoint-message.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
+import { ErrorMessages } from '../../utils/error-messages.js';
 import type { ManagedSession } from '../session-store.js';
 
 /** Apply the same connection-specific verdict to live answers, startup echoes and events. */
@@ -102,6 +103,7 @@ export function resetBinding(record: Breakpoint | FunctionBreakpoint): void {
   record.messageOrigin = undefined;
   record.uncheckedNote = undefined;
   record.adapterId = undefined;
+  delete (record as Breakpoint).sharedAdapterIdNote;
   record.boundFile = undefined;
   record.boundLine = undefined;
 }
@@ -268,6 +270,40 @@ export function mirrorsBreakpointsToChild(
 export function soleHolderOf<T extends { adapterId?: number }>(records: readonly T[], adapterId: number): T | undefined {
   const holders = records.filter((record) => record.adapterId === adapterId);
   return holders.length === 1 ? holders[0] : undefined;
+}
+
+/**
+ * Reconcile `sharedAdapterIdNote` across every stored source breakpoint in the
+ * session (issue #1593). Whenever two or more stored breakpoints hold the same
+ * numeric `adapterId`, each receives one sentence naming the other breakpoint
+ * id(s); any breakpoint that is now the sole holder (or has no `adapterId`)
+ * has the property removed.
+ */
+export function reconcileSharedAdapterIds(
+  session: Pick<ManagedSession, 'breakpoints'>
+): void {
+  const byAdapterId = new Map<number, Breakpoint[]>();
+  for (const bp of session.breakpoints.values()) {
+    if (typeof bp.adapterId === 'number') {
+      const group = byAdapterId.get(bp.adapterId);
+      if (group) {
+        group.push(bp);
+      } else {
+        byAdapterId.set(bp.adapterId, [bp]);
+      }
+    }
+  }
+  for (const bp of session.breakpoints.values()) {
+    if (typeof bp.adapterId === 'number') {
+      const group = byAdapterId.get(bp.adapterId);
+      if (group && group.length > 1) {
+        const otherIds = group.filter((other) => other.id !== bp.id).map((other) => other.id);
+        bp.sharedAdapterIdNote = ErrorMessages.sharedAdapterBreakpointId(bp.adapterId, otherIds);
+        continue;
+      }
+    }
+    delete bp.sharedAdapterIdNote;
+  }
 }
 
 /**
