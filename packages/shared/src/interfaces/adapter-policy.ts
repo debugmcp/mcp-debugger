@@ -1487,7 +1487,8 @@ export interface AdapterPolicy {
    * pauseAllThreads: send the pause with threadId 0 (pause-all) instead of
    * the discovered thread's id. The JDI bridge suspends the whole VM on a
    * pause-all and re-anchors its stopped event to a thread that can actually
-   * report frames (issue #465).
+   * report frames (issue #465). A user's pause that names no thread reads
+   * the same decision (issue #1597).
    * resumeBeforeDetach: have the worker send a DAP 'continue' on the last
    * stopped thread before any attach-mode 'disconnect' — the session's
    * detach, close_debug_session's auto-detach and the shutdown path alike —

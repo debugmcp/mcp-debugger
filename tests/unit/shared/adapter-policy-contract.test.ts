@@ -149,7 +149,7 @@ interface PinnedCapabilities {
     category: string;
     honoursCondition: boolean;
     hold: string;
-    wire: 'native' | 'condition';
+    wire: 'native' | 'condition' | 'shim';
     check: 'none' | 'checker' | 'compile' | 'guard' | 'condition-guard';
   };
   /** Out-of-band function-breakpoint delivery; `undefined` means the standard DAP request. */
@@ -399,7 +399,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.COBOL]: {
     policyName: 'cobol',
     supportsFunctionBreakpoints: true,
-    logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'native', check: 'condition-guard' }, // #759 shim interpolates logMessage; #1358 native conditions reach CodeLLDB
+    logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'shim', check: 'condition-guard' }, // #759 shim interpolates logMessage; #1358 native conditions reach CodeLLDB
     functionBreakpointsVia: undefined,
     functionBreakpointsBindLate: true,
     describeUnboundBreakpoint: true,
@@ -629,7 +629,7 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
     }
     const { wire, check, ...facts } = expected;
     expect(actual).toMatchObject(facts);
-    expect(typeof actual?.toWire === 'function').toBe(wire === 'condition');
+    expect(typeof actual?.toWire === 'function').toBe(wire !== 'native');
     const bp = { line: 3, condition: 'x > 1', logMessage: 'x={x}' };
     expect(toWireSourceBreakpoint({ ...bp }, policy)).toEqual(wire === 'condition'
       ? { line: 3, condition: expect.stringContaining('x > 1') }

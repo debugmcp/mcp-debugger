@@ -4,7 +4,7 @@
  * and locate `// BP-NAME` marker lines so moving a line never breaks an assertion.
  */
 import { spawn, spawnSync, type ChildProcess } from 'child_process';
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import which from 'which';
@@ -58,6 +58,12 @@ export function dartEnv(): NodeJS.ProcessEnv {
   return { ...process.env, PATH: `${bin}${sep}${process.env.PATH ?? ''}` };
 }
 
+function needsPubGet(dir: string): boolean {
+  const lock = statSync(path.join(dir, 'pubspec.lock'), { throwIfNoEntry: false });
+  return !lock || statSync(path.join(dir, 'pubspec.yaml')).mtimeMs > lock.mtimeMs
+    || !existsSync(path.join(dir, '.dart_tool', 'package_config.json'));
+}
+
 let pubGetDone = false;
 
 /** `dart pub get` for examples/dart/dart_probe, once per test process. */
@@ -65,7 +71,7 @@ export function prepareDartProbe(): void {
   if (pubGetDone) return;
   const dart = findDartSync();
   if (!dart) throw new Error('No Dart SDK found for the examples');
-  if (!existsSync(path.join(DART_PROBE_DIR, '.dart_tool', 'package_config.json'))) {
+  if (needsPubGet(DART_PROBE_DIR)) {
     const r = spawnSync(dart, ['pub', 'get'], { cwd: DART_PROBE_DIR, encoding: 'utf8', env: dartEnv(), windowsHide: true });
     if (r.status !== 0) throw new Error(`dart pub get failed: ${r.stderr || r.stdout}`);
   }
@@ -242,7 +248,7 @@ export function prepareFlutterProbe(): void {
     const r = runFlutter(root, ['create', `--platforms=${missing.join(',')}`, '--project-name', 'flutter_probe', '.'], FLUTTER_PROBE_DIR);
     if (r.status !== 0) throw new Error(`flutter create --platforms=${missing.join(',')} failed: ${r.out}`);
   }
-  if (!existsSync(path.join(FLUTTER_PROBE_DIR, '.dart_tool', 'package_config.json'))) {
+  if (needsPubGet(FLUTTER_PROBE_DIR)) {
     const r = runFlutter(root, ['pub', 'get'], FLUTTER_PROBE_DIR);
     if (r.status !== 0) throw new Error(`flutter pub get failed: ${r.out}`);
   }

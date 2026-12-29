@@ -319,7 +319,7 @@ export const JsDebugAdapterPolicy = {
       if (bp.logMessage === undefined) {
         return plain;
       }
-      const compiled = compileJsLogpoint({ logMessage: bp.logMessage, condition: bp.condition });
+      const compiled = compileJsLogpoint({ id: bp.id, logMessage: bp.logMessage, condition: bp.condition });
       if (!compiled.ok) {
         return plain;
       }
