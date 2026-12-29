@@ -1683,6 +1683,12 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     { name: 'an evaluate whose call returned a reference, read after the VM died', boundMs: NO_BOUND_MS, condition: false,
       continueFirst: true, pastBound: false, expression: 'who.toUpperCase()', returnedFirst: true,
       props: ['-Djdibridge.callProcessDelayMs=2000', '-Djdibridge.vmEndDelayMs=5000'] },
+    // j4 review Minor 1: the call returned a primitive; the knob holds its
+    // processing 3 s; the VM dies; the evaluate's bound (1.5 s) finds it gone
+    // and answers. The late processing must then say nothing either.
+    { name: 'an evaluate whose bound found the VM gone before its return was processed', boundMs: 1_500, condition: false,
+      continueFirst: false, pastBound: false, expression: 'yes()', returnedFirst: true,
+      props: ['-Djdibridge.callProcessDelayMs=3000', '-Djdibridge.vmEndDelayMs=6000'] },
     // j3 review finding 1: the condition's bound passed; its stop is recorded
     // 3 s later (the knob); the VM dies in between, and the failed call is
     // processed before the record.

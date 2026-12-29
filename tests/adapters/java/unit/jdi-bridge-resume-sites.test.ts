@@ -271,8 +271,12 @@ describe('JDI bridge: what is said about a call after the fact reads one predica
   /** Every method: name, parameter list, body. */
   function methods(): Array<{ name: string; params: string; body: string; start: number; end: number }> {
     const out: Array<{ name: string; params: string; body: string; start: number; end: number }> = [];
-    const declaration = /(?:private|static|public)[\w<>[\], ]*\s+(\w+)\s*\(([^)]*)\)[^{;]*\{/g;
+    // Any access, package-private included (j4 review, Note 2): a line that
+    // opens with modifiers and a return type, then a name and its parameters.
+    const declaration = /^[ \t]*(?:(?:private|protected|public|static|final|synchronized|abstract)\s+)*[\w<>[\], .]+?\s+(\w+)\s*\(([^)]*)\)\s*(?:throws\s[^{;]*)?\{/gm;
+    const keywords = new Set(['if', 'for', 'while', 'switch', 'catch', 'synchronized', 'return', 'new', 'else', 'try', 'do']);
     for (const match of text.matchAll(declaration)) {
+      if (keywords.has(match[1])) continue;
       const open = text.indexOf('{', match.index! + match[0].length - 1);
       let depth = 0;
       for (let i = open; i < text.length; i++) {
@@ -326,11 +330,57 @@ describe('JDI bridge: what is said about a call after the fact reads one predica
       const isWrite = /^(?:sessionEpoch\s*\+\+|vmGone\s*=(?!=))/.test(tail) // advanced, or set
         || /new\s+Call\s*\([^)]*$/.test(before)           // the call's epoch, taken when it is made
         || /(?:boolean|int)\s+$/.test(before)                // the declarations
-        || /call\.vmGone\s*=\s*$/.test(before)              // callReturned stores its parameter
+        || /if\s*\(\s*$/.test(before) && /^vmGone\s*\)\s*call\.vmGone\s*=\s*true/.test(tail) // callReturned sets it, monotone
         || /,\s*$/.test(before) && /^vmGone\s*\)/.test(tail);
       if (!isWrite) reads.push(`line ${lineAt(text, at)}: ${text.slice(Math.max(0, at - 30), at + 20).replace(/\s+/g, ' ')}`);
     }
     expect(reads, 'the epoch or vmGone read outside callEnded').toEqual([]);
+  });
+
+  it('vmGone is monotone: nothing assigns it anything but true', () => {
+    const writes = [...text.matchAll(/\.vmGone\s*=(?!=)\s*([^;]*);/g)];
+    expect(writes.length).toBeGreaterThan(0);
+    expect(writes.filter(match => match[1].trim() !== 'true').map(match => `line ${lineAt(text, match.index!)}: ${match[0]}`)).toEqual([]);
+  });
+
+  it('a catch that can see the VM going away, with a call in hand, sets vmGone, rethrows, or hands it on (j4 review, Minor 1)', () => {
+    // A call is in hand where a Call parameter or local is in scope. A catch
+    // there of a type the disconnect can arrive as must decide about it: set
+    // vmGone (call.vmGone = true), rethrow, or hand the failure to
+    // callReturned through vmDisconnected(...).
+    const disconnectTypes = /\b(?:VMDisconnectedException|RuntimeException|Exception|Throwable|ExecutionException)\b/;
+    const undecided: string[] = [];
+    for (const method of methods()) {
+      const scopes: Array<[number, number]> = [];
+      if (/\bCall\s+\w+\s*(?:,|$)/.test(method.params)) scopes.push([0, method.body.length]);
+      for (const local of method.body.matchAll(/\bCall\s+\w+\s*[;=]/g)) {
+        // The local's block: from the declaration to the brace that closes its enclosing block.
+        let depth = 0;
+        let end = method.body.length;
+        for (let i = local.index!; i < method.body.length; i++) {
+          if (method.body[i] === '{') depth++;
+          if (method.body[i] === '}' && --depth < 0) { end = i; break; }
+        }
+        scopes.push([local.index!, end]);
+      }
+      if (scopes.length === 0) continue;
+      for (const clause of method.body.matchAll(/catch\s*\(([^)]*)\)\s*\{/g)) {
+        const at = clause.index!;
+        if (!scopes.some(([from, to]) => at >= from && at < to) || !disconnectTypes.test(clause[1])) continue;
+        let depth = 0;
+        let close = method.body.length;
+        const open = at + clause[0].length - 1;
+        for (let i = open; i < method.body.length; i++) {
+          if (method.body[i] === '{') depth++;
+          if (method.body[i] === '}' && --depth === 0) { close = i; break; }
+        }
+        const block = method.body.slice(open, close);
+        const decided = /\.vmGone\s*=\s*true|\bthrow\b/.test(block)
+          || (/\b(\w+)\s*=\s*\w+\s*;/.test(block) && /callReturned\s*\([^;]*vmDisconnected\s*\(/.test(method.body));
+        if (!decided) undecided.push(`${method.name} (line ${lineAt(text, method.start + at)}): catch (${clause[1].trim()})`);
+      }
+    }
+    expect(undecided, 'a catch with a call in hand that neither sets vmGone, rethrows, nor hands the failure on').toEqual([]);
   });
 
   it('a VMDisconnectedException met while the answer is formatted sets vmGone before the answer is decided', () => {

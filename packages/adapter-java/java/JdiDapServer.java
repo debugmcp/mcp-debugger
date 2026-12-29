@@ -2473,7 +2473,9 @@ public class JdiDapServer {
     private void callReturned(Call call, Value value, Throwable error, CallDone done, boolean vmGone) {
         synchronized (holdLock) {
             if (outstanding == call) outstanding = null;
-            call.vmGone = vmGone;
+            // Monotone: whoever saw the VM go (the bound, the answer) set it;
+            // this return never clears it (j4 review, Minor 1).
+            if (vmGone) call.vmGone = true;
             if (done != null) done.done(value, error);
             // The session or the VM ended: nothing to say. A call that failed
             // because the VM went away may be processed before the event loop
@@ -2954,6 +2956,9 @@ public class JdiDapServer {
                     + call.threadId + " stays at its stop until it returns; a continue releases the other threads meanwhile."
                     + " Until then no other method call can be made, and nothing on that thread can be read.";
             } catch (RuntimeException gone) {
+                // The bound saw the VM go: the call's session is over for the
+                // processing of its return too (j4 review, Minor 1).
+                if (vmDisconnected(gone)) call.vmGone = true;
                 answer = "Not evaluated: the session ended during the call.";
             }
             call.answered = true;
