@@ -135,6 +135,26 @@ describe('cobol shim PERFORM-aware stepping', () => {
     h = undefined;
   });
 
+  it('releases later events when arming the PERFORM return times out', async () => {
+    let rig!: Rig;
+    h = await startShim({
+      manifests: [helloWithStatements()],
+      timing: { engineRequestTimeoutMs: 200 },
+      engineSetup: engine => {
+        rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 32), 0);
+        engine.on('setInstructionBreakpoints', () => new Promise(() => {}));
+      }
+    });
+    await bringUp(h);
+    rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_COB, 37), depth: 1 });
+    const arming = h.engine.waitForRequest('setInstructionBreakpoints');
+    await h.client.request('next', { threadId: 1 });
+    await arming;
+    h.engine.emit('thread', { reason: 'started', threadId: 2 });
+    await h.client.nextEvent('thread', 1500);
+    expect(h.client.events('stopped')).toHaveLength(1);
+  });
+
   it('next on a PERFORM: the walk lands deeper, the range runs to its armed return, the walk goes on to the next statement', async () => {
     let rig!: Rig;
     h = await startShim({ manifests: [helloWithStatements()], engineSetup: (engine) => { rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 32), 0); } });
