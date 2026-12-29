@@ -101,6 +101,22 @@ describe('releasedTargetServingOrEngineCrashed (issue #1557)', () => {
   const fixed = { ...affected, nodeVersion: 'v24.19.0' };
   const dead = { ...affected, listening: false, httpAnswer: 'failed: ECONNREFUSED' };
 
+  it('reports the exit and TCP error even when the tool answer fails first', () => {
+    const observation = {
+      ...dead,
+      exit: { code: 3221225477, signal: null, at: '12:34:56.123Z' },
+      probeError: 'ECONNREFUSED',
+      inspector: { actual: 'not listening', expected: 'listening' }
+    };
+    expect(() => releasedTargetServingOrEngineCrashed(observation))
+      .toThrow(/3221225477.*12:34:56.123Z.*ECONNREFUSED/);
+  });
+
+  it('keeps the raw TCP error for an attach by port', () => {
+    const observation = { ...affected, listening: false, probeError: 'ECONNRESET' };
+    expect(() => releasedTargetServingOrEngineCrashed(observation)).toThrow(/ECONNRESET/);
+  });
+
   it.each([affected, fixed])('requires both services on live Node $nodeVersion', (input) => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     expect(releasedTargetServingOrEngineCrashed(input)).toBe('serving');
