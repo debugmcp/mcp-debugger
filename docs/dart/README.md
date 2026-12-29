@@ -44,6 +44,7 @@ The adapter picks the SDK adapter from the project and the program:
 
 Set `runner` explicitly in `adapterLaunchConfig` (or `dapLaunchArgs`) to override. The launch
 response names the runner and the pubspec it was derived from.
+Unless you set `cwd`, `dart-test` and `flutter-test` run from the directory containing the nearest `pubspec.yaml` above the test file.
 
 On Windows the Flutter adapter is started without `flutter.bat` (Node cannot spawn a batch file
 without a shell): the adapter runs Flutter's bundled `dart.exe` on the tool snapshot exactly the way

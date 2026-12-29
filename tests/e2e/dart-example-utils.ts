@@ -4,7 +4,7 @@
  * and locate `// BP-NAME` marker lines so moving a line never breaks an assertion.
  */
 import { spawn, spawnSync, type ChildProcess } from 'child_process';
-import { existsSync, readFileSync, readdirSync, realpathSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import which from 'which';
@@ -65,7 +65,9 @@ export function prepareDartProbe(): void {
   if (pubGetDone) return;
   const dart = findDartSync();
   if (!dart) throw new Error('No Dart SDK found for the examples');
-  if (!existsSync(path.join(DART_PROBE_DIR, '.dart_tool', 'package_config.json'))) {
+  const lock = statSync(path.join(DART_PROBE_DIR, 'pubspec.lock'), { throwIfNoEntry: false });
+  if (!lock || statSync(path.join(DART_PROBE_DIR, 'pubspec.yaml')).mtimeMs > lock.mtimeMs
+    || !existsSync(path.join(DART_PROBE_DIR, '.dart_tool', 'package_config.json'))) {
     const r = spawnSync(dart, ['pub', 'get'], { cwd: DART_PROBE_DIR, encoding: 'utf8', env: dartEnv(), windowsHide: true });
     if (r.status !== 0) throw new Error(`dart pub get failed: ${r.stderr || r.stdout}`);
   }

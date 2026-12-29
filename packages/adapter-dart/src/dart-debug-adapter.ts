@@ -41,12 +41,13 @@ import type {
   LanguageSpecificAttachConfig,
   LanguageSpecificLaunchConfig,
   LaunchConfigDiagnostic,
+  LaunchTransformContext,
   ValidationError,
   ValidationResult,
   ValidationWarning,
 } from '@debugmcp/shared';
 import { DART_ATTACH_FORMS_HINT } from './attach-hints.js';
-import { detectRunner, isDartRunner, toolchainProjectRoot, type DartRunner, type RunnerDetection } from './runner.js';
+import { detectRunner, isDartRunner, isTestRunner, toolchainProjectRoot, type DartRunner, type RunnerDetection } from './runner.js';
 import { locateToolchain, realLocatorIo, type DartToolchain } from './utils/sdk-locator.js';
 import { dapCommandFor, flutterWarmCacheFiles } from './utils/flutter-invocation.js';
 import { resolveBridgePath } from './utils/bridge-path.js';
@@ -218,7 +219,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   // ===== Launch =====
 
-  async transformLaunchConfig(config: GenericLaunchConfig): Promise<LanguageSpecificLaunchConfig> {
+  async transformLaunchConfig(config: GenericLaunchConfig, context?: LaunchTransformContext): Promise<LanguageSpecificLaunchConfig> {
     this.diagnostics = [];
     const input = config as Record<string, unknown>;
     const detection = detectRunner({ program: config.program, cwd: config.cwd, explicit: input.runner });
@@ -243,6 +244,11 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
 
     const { runner: _runner, deviceId, flutterMode, console: _console, ...rest } = input;
     const out: Record<string, unknown> = { ...rest, request: 'launch' };
+    // The core fills in the program directory, but test runners resolve packages from cwd.
+    const cwdProvided = context?.cwdProvided ?? Boolean(config.cwd);
+    if (!cwdProvided && isTestRunner(detection.runner) && detection.projectRoot) {
+      out.cwd = detection.projectRoot;
+    }
     if (out.evaluateToStringInDebugViews === undefined) out.evaluateToStringInDebugViews = true;
 
     if (isFlutter(detection.runner)) {

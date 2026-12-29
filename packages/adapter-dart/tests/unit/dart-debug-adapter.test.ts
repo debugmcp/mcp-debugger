@@ -56,6 +56,38 @@ beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-dart-adapte
 afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('DartDebugAdapter launch', () => {
+  describe.each([
+    ['dart', DART_PUBSPEC, 'bin/app.dart', false],
+    ['flutter', FLUTTER_PUBSPEC, 'lib/main.dart', false],
+    ['dart-test', DART_PUBSPEC, 'test/math_test.dart', true],
+    ['flutter-test', FLUTTER_PUBSPEC, 'test/widget_test.dart', true],
+  ] as const)('%s working directory', (runner, pubspec, file, isTest) => {
+    it('uses the runner default when the core supplied the program directory', async () => {
+      const dir = project(runner, pubspec, [file]);
+      const program = path.join(dir, file);
+      const a = new DartDebugAdapter(deps(), hooks());
+      const out = await a.transformLaunchConfig(launch({ program, cwd: path.dirname(program) }), { cwdProvided: false });
+      expect(a.lastRunner?.runner).toBe(runner);
+      expect(out.cwd).toBe(isTest ? dir : path.dirname(program));
+    });
+
+    it('keeps an explicit cwd even when it matches the core default', async () => {
+      const program = path.join(project(runner, pubspec, [file]), file);
+      const cwd = path.dirname(program);
+      const a = new DartDebugAdapter(deps(), hooks());
+      const out = await a.transformLaunchConfig(launch({ program, cwd }), { cwdProvided: true });
+      expect(out.cwd).toBe(cwd);
+    });
+  });
+
+  it.each(['dart-test', 'flutter-test'])('finds the root for a forced %s without a core cwd', async (runner) => {
+    const dir = project('custom', DART_PUBSPEC, ['spec/example.dart']);
+    const program = path.join(dir, 'spec/example.dart');
+    const a = new DartDebugAdapter(deps(), hooks());
+    const out = await a.transformLaunchConfig(launch({ program, runner }));
+    expect(out.cwd).toBe(dir);
+  });
+
   it('forwards generic keys, drops console, defaults evaluateToStringInDebugViews, and disables the exit pause for Dart runners', async () => {
     const dir = project('dart', DART_PUBSPEC, ['bin/app.dart']);
     const program = path.join(dir, 'bin', 'app.dart');
