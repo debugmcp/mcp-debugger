@@ -1225,16 +1225,12 @@ export class DebugLauncher {
       holdMs: this.ctx.tunables.launchHoldMs,
     });
     const finalSession = this.ctx.getSession(sessionId);
-    if (readiness === 'not-launched') {
-      finalSession.run.launchReadinessCeilingReached = true;
-    }
     const { landing, snapshot, pausedChild, childMessage, rootReason } = await this.describeLaunchStop(finalSession, readiness === 'running');
     const finalState = finalSession.state;
-    const finalRunFacts = runFactsOf(finalSession, this.ctx.getSession);
+    // Native hot restart stays in place on an existing target; no adapter combines restartViaDapRequest with pending-target tracking.
     const runToCompletion = finalState === SessionState.STOPPED
-      ? buildRunToCompletionSummary(finalSession, finalRunFacts)
+      ? buildRunToCompletionSummary(finalSession, runFactsOf(finalSession, this.ctx.getSession))
       : undefined;
-    const noProgramTargetYet = buildAwaitingProgramTargetNote(finalState, finalRunFacts);
     let stillRunning = childMessage;
     if (!stillRunning && readiness === 'running' && finalState === SessionState.RUNNING) {
       const requestedEntry = finalSession.run.lastLaunch?.dapLaunchArgs?.stopOnEntry;
@@ -1260,8 +1256,7 @@ export class DebugLauncher {
         message: withReleasedChildren(
           `Restarted ${target} in place (the adapter's hot restart). Current state: ${finalState}` +
           (runToCompletion ? `. ${runToCompletion.summary}` : '') +
-          (stillRunning ? `. ${stillRunning}` : '') +
-          (noProgramTargetYet ? `. ${noProgramTargetYet}` : ''),
+          (stillRunning ? `. ${stillRunning}` : ''),
           describeReleasedChildren(finalSession)
         ),
         hotRestart: true,

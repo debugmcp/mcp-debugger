@@ -258,8 +258,8 @@ While such a program is still running past the launch readiness ceiling without 
 connecting, `start_debugging` / `restart_debugging` (answering `state: "initializing"`) and a
 timed-out `wait_for_stop` (`pending: true`) state in `message` that no program target has
 connected to the debug adapter yet, so breakpoints, the entry stop and logpoints cannot take
-effect until one does, and append `The adapter's log for this run: <proxyLogPath>.`; the
-sentence stops appearing as soon as a target connects (#1585).
+effect until one does, and append `The adapter's log for this run: <proxyLogPath>.` when the
+run has a log path; the sentence stops appearing as soon as a target connects (#1585).
 If the launch ends (`stopped`) without any target ever connecting (for example, because a
 wrapper stripped js-debug's bootloader environment or a sandbox prevented the bootloader from
 reaching js-debug's pipe), the end answer (`start_debugging` / `restart_debugging` or
