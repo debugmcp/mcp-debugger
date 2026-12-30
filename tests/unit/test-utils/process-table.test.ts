@@ -1,13 +1,12 @@
 /**
  * The process-table helper the close e2e assertions stand on (issue #885):
  * driven against a real child process, because its whole point is what the
- * OS says. The image check is what makes a "survivor" safe to kill — a pid
- * is reused within seconds, so without it the kill-on-failure path could hit
- * a stranger.
+ * OS says. A matching image alone never establishes ownership.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'child_process';
 import {
+  captureProcesses,
   isProcessAlive,
   listPidsByImage,
   listProcessesByImage,
@@ -52,7 +51,7 @@ describe('process-table helper (issue #885)', () => {
       listed,
       sawSelf
         ? `the scanner lists this worker but never the child ${pid}`
-        : `the scanner never listed even this worker (${process.pid}): PowerShell/CIM not answering on this runner`
+        : `the scanner never listed even this worker (${process.pid}): process listing unavailable on this runner`
     ).toContain(pid);
   }
 
@@ -77,12 +76,36 @@ describe('process-table helper (issue #885)', () => {
 
     expect(await waitForProcessesToExit([proc.pid!], { timeoutMs: 300, image: 'node' })).toEqual([proc.pid]);
     // Alive, but not what the caller is looking for: a reused pid must not
-    // be reported (and later killed) as the caller's process.
+    // be reported as the caller's process.
     expect(await waitForProcessesToExit([proc.pid!], { timeoutMs: 300, image: 'no-such-image-885' })).toEqual([]);
 
+    const captured = await captureProcesses([proc.pid!]);
+    expect(await captured.waitForExit(undefined, 0)).toEqual([proc.pid]);
     proc.kill('SIGKILL');
+    expect(await captured.waitForExit()).toEqual([]);
     expect(await waitForProcessesToExit([proc.pid!], { timeoutMs: 5000, image: 'node' })).toEqual([]);
   }, CASE_TIMEOUT_MS);
+
+  it('checks creation times only for the requested Windows PIDs and rejects same-image reuse', async () => {
+    const pid = process.pid;
+    const execFile = vi.fn()
+      .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:134500000000000001`]) })
+      .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:134500000000000001`]) })
+      .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:134500000000000002`]) });
+    const snapshot = await captureProcesses([pid], { platform: 'win32', execFile });
+    expect(await snapshot.waitForExit('node', 0)).toEqual([pid]);
+    expect(await snapshot.waitForExit('node', 0)).toEqual([]);
+    for (const [, args] of execFile.mock.calls) {
+      expect(args.at(-1)).toContain('GetProcessById');
+      expect(args.at(-1)).not.toMatch(/CimInstance|GetProcessesByName/i);
+    }
+  });
+
+  it('fails if a Windows PID disappeared before capture or the result is malformed', async () => {
+    for (const stdout of ['[]', 'null', '["123:"]', '["999:1"]', '']) {
+      await expect(captureProcesses([123], { platform: 'win32', execFile: async () => ({ stdout }) })).rejects.toThrow();
+    }
+  });
 
   describe('distinguishing query failures from empty results and retrying transient errors (issue #1602)', () => {
     beforeEach(() => {
@@ -116,20 +139,6 @@ describe('process-table helper (issue #885)', () => {
       );
       expect(result).toEqual({ ok: true, value: [100, 200] });
       expect(calls).toBe(3);
-
-      let procCalls = 0;
-      const procResult = await settleWithTimers(
-        listProcessesByImage('flutter_probe', {
-          platform: 'win32',
-          execFile: async () => {
-            procCalls++;
-            if (procCalls <= 2) throw new Error(`Call cancelled ${procCalls}`);
-            return { stdout: JSON.stringify({ ProcessId: 77, CommandLine: 'flutter_probe.exe' }) };
-          },
-        })
-      );
-      expect(procResult).toEqual({ ok: true, value: [{ pid: 77, args: ['flutter_probe.exe'] }] });
-      expect(procCalls).toBe(3);
     });
 
     it('throws after four calls with the attempt count in the message and the last error as cause', async () => {
@@ -137,11 +146,11 @@ describe('process-table helper (issue #885)', () => {
         new Error('fail 1'),
         new Error('fail 2'),
         new Error('fail 3'),
-        Object.assign(new Error('fail 4'), { code: 1, stderr: 'Get-CimInstance : Call cancelled' }),
+        Object.assign(new Error('fail 4'), { code: 1, stderr: 'listing failed' }),
       ];
       let calls = 0;
       const outcome = await settleWithTimers(
-        listProcessesByImage('flutter_probe', {
+        listPidsByImage('flutter_probe', {
           platform: 'win32',
           execFile: async () => {
             throw errors[calls++];
@@ -152,7 +161,7 @@ describe('process-table helper (issue #885)', () => {
       expect(outcome.ok).toBe(false);
       if (!outcome.ok) {
         const err = outcome.error as Error;
-        expect(err.message).toMatch(/code=1.*fail 4.*Get-CimInstance : Call cancelled.*after 4 attempts/s);
+        expect(err.message).toMatch(/code=1.*fail 4.*listing failed.*after 4 attempts/s);
         expect(err.cause).toBe(errors[3]);
       }
     });
@@ -169,18 +178,6 @@ describe('process-table helper (issue #885)', () => {
         })
       ).toEqual([]);
       expect(pidCalls).toBe(1);
-
-      let procCalls = 0;
-      expect(
-        await listProcessesByImage('flutter_probe', {
-          platform: 'win32',
-          execFile: async () => {
-            procCalls++;
-            return { stdout: '' };
-          },
-        })
-      ).toEqual([]);
-      expect(procCalls).toBe(1);
     });
 
     it('stops retrying once the per-query time cap is exhausted', async () => {
@@ -243,39 +240,11 @@ describe('process-table helper (issue #885)', () => {
       }
     });
 
-    it('win32 listProcessesByImage: throws on malformed JSON and parses single, array, and null CommandLine', async () => {
-      const malformedOutcome = await settleWithTimers(
-        listProcessesByImage('flutter_probe', {
-          platform: 'win32',
-          execFile: async () => ({ stdout: '{"ProcessId": 123' }),
-        })
-      );
-      expect(malformedOutcome.ok).toBe(false);
-      if (!malformedOutcome.ok) {
-        expect((malformedOutcome.error as Error).message).toMatch(/invalid JSON.*after 4 attempts/);
-      }
-
-      const single = await listProcessesByImage('flutter_probe', {
-        platform: 'win32',
-        execFile: async () => ({
-          stdout: JSON.stringify({ ProcessId: 42, CommandLine: null }),
-        }),
-      });
-      expect(single).toEqual([{ pid: 42, args: [] }]);
-
-      const multi = await listProcessesByImage('flutter_probe', {
-        platform: 'win32',
-        execFile: async () => ({
-          stdout: JSON.stringify([
-            { ProcessId: 100, CommandLine: 'C:\\app\\flutter_probe.exe --flag' },
-            { ProcessId: 200, CommandLine: null },
-          ]),
-        }),
-      });
-      expect(multi).toEqual([
-        { pid: 100, args: ['C:\\app\\flutter_probe.exe', '--flag'] },
-        { pid: 200, args: [] },
-      ]);
+    it('rejects Windows argv searches without invoking a shell', async () => {
+      const execFile = vi.fn();
+      await expect(listProcessesByImage('node', { platform: 'win32', execFile }))
+        .rejects.toThrow(/command lines are unsupported/);
+      expect(execFile).not.toHaveBeenCalled();
     });
 
     it('darwin: returns [] on empty match (one call) and throws after retries on ps error', async () => {

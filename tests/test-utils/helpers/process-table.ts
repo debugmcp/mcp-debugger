@@ -114,48 +114,6 @@ async function queryProcessesOnce(
     options.execFile ??
     ((file, args, opts) => execFileAsync(file, [...args], opts));
 
-  if (platform === 'win32') {
-    const exeName = `${image}.exe`.replace(/'/g, "''");
-    const ps = `Get-CimInstance Win32_Process -Filter "Name='${exeName}'" -ErrorAction Stop | Select-Object ProcessId, CommandLine | ConvertTo-Json -Compress`;
-    let stdout: string;
-    try {
-      const r = await runExecFile(
-        resolveCommand('powershell.exe'),
-        ['-NoProfile', '-Command', ps],
-        { timeout: timeoutMs, maxBuffer: LIST_MAX_BUFFER, windowsHide: true }
-      );
-      stdout = r.stdout;
-    } catch (error) {
-      throw formatQueryError(image, 'powershell.exe Get-CimInstance', error);
-    }
-    const trimmed = stdout.trim();
-    if (!trimmed) return [];
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch (error) {
-      throw new Error(
-        `Process table query (powershell.exe Get-CimInstance) returned invalid JSON for "${image}": ${
-          error instanceof Error ? error.message : String(error)
-        } (output: ${trimmed.slice(0, 200)})`,
-        { cause: error }
-      );
-    }
-    const items = Array.isArray(parsed) ? parsed : [parsed];
-    const result: ScannedProcess[] = [];
-    for (const item of items) {
-      if (!item || typeof item !== 'object') continue;
-      const obj = item as { ProcessId?: number; CommandLine?: string | null };
-      if (typeof obj.ProcessId !== 'number') continue;
-      const args =
-        typeof obj.CommandLine === 'string'
-          ? obj.CommandLine.split(/\s+/).filter(Boolean)
-          : [];
-      result.push({ pid: obj.ProcessId, args });
-    }
-    return result;
-  }
-
   if (platform === 'darwin') {
     let stdout: string;
     try {
@@ -264,7 +222,7 @@ async function queryWindowsPidsOnce(
 }
 
 /**
- * Live processes whose image is `<image>` (`<image>.exe` on Windows), with
+ * Linux and macOS processes whose image is `<image>`, with
  * their argv. Retries failed queries up to 4 attempts within `SCAN_TIMEOUT_MS`
  * before throwing with the underlying command's error; returns `[]` only when
  * the query succeeded and found no matching processes.
@@ -273,6 +231,9 @@ export async function listProcessesByImage(
   image: string,
   options: ProcessQueryOptions = {}
 ): Promise<ScannedProcess[]> {
+  if ((options.platform ?? process.platform) === 'win32') {
+    throw new Error('Windows process command lines are unsupported. Use fixture PIDs or listPidsByImage.');
+  }
   return withQueryRetry((timeoutMs) => queryProcessesOnce(image, options, timeoutMs));
 }
 
@@ -297,15 +258,60 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
+/** Windows FILETIME exceeds Number.MAX_SAFE_INTEGER. Keep all 100 ns digits. */
+async function windowsIdentities(pids: readonly number[], options: ProcessQueryOptions) {
+  if (!pids.length) return [];
+  if (pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)) {
+    throw new Error('Expected positive integer process IDs');
+  }
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $times = foreach ($id in @(${pids.join(',')})) {
+      try { $p = [System.Diagnostics.Process]::GetProcessById($id) }
+      catch [ArgumentException] { continue }
+      try {
+        [string]$id + ':' + $p.StartTime.ToFileTimeUtc().ToString()
+      } finally { $p.Dispose() }
+    }
+    ConvertTo-Json -InputObject @($times) -Compress`;
+  const run = options.execFile ?? ((file, args, opts) => execFileAsync(file, [...args], opts));
+  const { stdout } = await run(
+    resolveCommand('powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { timeout: SCAN_TIMEOUT_MS, maxBuffer: LIST_MAX_BUFFER, windowsHide: true }
+  );
+  const result: unknown = JSON.parse(stdout);
+  if (!Array.isArray(result)) throw new Error('Expected an array of process creation times');
+  const remaining = new Set(pids);
+  return result.map((id: unknown) => {
+    if (typeof id !== 'string' || !/^\d+:\d+$/.test(id) || !remaining.delete(Number(id.split(':')[0]))) {
+      throw new Error('Invalid process identity returned by GetProcessById');
+    }
+    return id;
+  });
+}
+
+/** Snapshot before the action under test. A reused Windows PID is not a survivor. */
+export async function captureProcesses(pids: readonly number[], options: ProcessQueryOptions = {}) {
+  const windows = (options.platform ?? process.platform) === 'win32';
+  const identities = windows ? await windowsIdentities(pids, options) : pids.map(String);
+  if (identities.length !== pids.length) throw new Error(`Process exited before capture: ${pids}`);
+  return {
+    pids,
+    identities,
+    async waitForExit(image?: string, timeoutMs = 5000): Promise<number[]> {
+      const live = await waitForProcessesToExit(pids, { timeoutMs, image: windows ? undefined : image });
+      if (!windows || !live.length) return live;
+      const current = await windowsIdentities(live, options);
+      return current.filter(id => identities.includes(id)).map(id => Number(id.split(':')[0]));
+    },
+  };
+}
+
 /**
  * Poll until every pid is gone or the timeout expires; answers the survivors.
- * With `image`, a survivor is only a pid that is still a process of that
- * image: a pid is reused within seconds (Windows especially), so liveness
- * alone can name a stranger — and a caller that goes on to kill survivors
- * must pass the image. The image check presumes the process has been
- * running long enough to be in the table: a query right after `spawn()` is
- * a race (seconds on a cold Windows runner), and a live-but-unlisted pid is
- * answered as not ours. The e2e callers query seconds after the app started.
+ * An image filter can rule out some reused PIDs. It cannot establish ownership.
+ * Use captureProcesses before disconnect to distinguish reused Windows PIDs.
  */
 export async function waitForProcessesToExit(
   pids: readonly number[],
@@ -318,27 +324,8 @@ export async function waitForProcessesToExit(
     survivors = survivors.filter(isProcessAlive);
   }
   if (image !== undefined && survivors.length > 0) {
-    const stillOurs = new Set(await listPidsByImage(image));
-    survivors = survivors.filter((pid) => stillOurs.has(pid));
+    const matching = new Set(await listPidsByImage(image));
+    survivors = survivors.filter((pid) => matching.has(pid));
   }
   return survivors;
-}
-
-/**
- * Last resort after a failed assertion, so a leftover never locks the next
- * case's build output. Never part of the assertion itself, and only ever on
- * survivors `waitForProcessesToExit` verified by image.
- */
-export async function killProcesses(pids: readonly number[]): Promise<void> {
-  for (const pid of pids) {
-    try {
-      if (process.platform === 'win32') {
-        await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true });
-      } else {
-        process.kill(pid, 'SIGKILL');
-      }
-    } catch {
-      // already gone
-    }
-  }
 }
