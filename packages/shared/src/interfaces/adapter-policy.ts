@@ -207,7 +207,9 @@ export interface HandshakeContext {
   /**
    * Resolves a stored breakpoint file path to the DAP `source.path` wire form
    * shared with live `setBreakpoints` (`dapSourcePath`, issues #1147, #1619).
-   * Optional so embedders and unit tests that omit it send stored paths as given.
+   * The single wire-form guarantee holds for callers that pass this resolver
+   * (the server's `DebugLauncher` and `AttachController` both pass it);
+   * without it, the handshake groups and sends stored paths as given.
    */
   resolveSourcePath?: (file: string) => string;
 }

@@ -409,6 +409,38 @@ describeWindows('JavaScript Debugging - Breakpoints under two path spellings on 
     expect(await waitForState(sessionId, ['paused', 'stopped', 'error'])).toBe('stopped');
   }, 60000);
 
+  it('scoped list and remove by location under the clean path find and remove a breakpoint stored only under an uncollapsed .. path', async () => {
+    const created = await call('create_debug_session', { language: 'javascript', name: 'js-1619-dotdot-scoped-clean' });
+    sessionId = created.sessionId as string;
+
+    const bp1 = await call('set_breakpoint', { sessionId, file: dotDotSpelling, line: 2 });
+    expect(bp1.success, JSON.stringify(bp1)).toBe(true);
+
+    const start = await call('start_debugging', {
+      sessionId,
+      scriptPath: spelling1,
+      dapLaunchArgs: { stopOnEntry: true }
+    });
+    expect(start.success, JSON.stringify(start)).toBe(true);
+    expect(await waitForState(sessionId, ['paused'])).toBe('paused');
+
+    const listedBefore = await call('list_breakpoints', { sessionId, file: spelling1 });
+    const beforeBps = (listedBefore.breakpoints as Array<{ file: string; line: number; verified: boolean }>) ?? [];
+    expect(listedBefore.count, JSON.stringify(listedBefore)).toBe(1);
+    expect(beforeBps).toEqual([expect.objectContaining({ file: dotDotSpelling, line: 2, verified: true })]);
+
+    const rem = await call('remove_breakpoint', { sessionId, file: spelling1, line: 2 });
+    expect(rem.success, JSON.stringify(rem)).toBe(true);
+
+    const listedAfter = await call('list_breakpoints', { sessionId });
+    expect(listedAfter.count, JSON.stringify(listedAfter)).toBe(0);
+    const listedScopedAfter = await call('list_breakpoints', { sessionId, file: spelling1 });
+    expect(listedScopedAfter.count, JSON.stringify(listedScopedAfter)).toBe(0);
+
+    await call('continue_execution', { sessionId });
+    expect(await waitForState(sessionId, ['paused', 'stopped', 'error'])).toBe('stopped');
+  }, 60000);
+
   it('restart_debugging re-applies breakpoints stored under two spellings so both fire again', async () => {
     const created = await call('create_debug_session', { language: 'javascript', name: 'js-1619-restart' });
     sessionId = created.sessionId as string;

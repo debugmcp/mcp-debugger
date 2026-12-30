@@ -1270,7 +1270,7 @@ export class BreakpointController {
     // call). Other engines keep listed-line matching only.
     const policy = this.wirePolicy(session);
     const sameFileBps = Array.from(session.breakpoints.values())
-      .filter(bp => sameBreakpointFile(bp.file, file, policy));
+      .filter(bp => sameBreakpointFile(bp.file, file, policy, undefined, dapSourcePath));
     const byListedLine = sameFileBps.filter(bp => bp.line === line);
     const allowAskedFallback = policy?.oneSourceBreakpointPerLine === true;
     const removed = byListedLine.length > 0
@@ -1313,7 +1313,7 @@ export class BreakpointController {
 
     const policy = this.wirePolicy(session);
     const toClear = Array.from(session.breakpoints.values())
-      .filter(bp => file === undefined || sameBreakpointFile(bp.file, file, policy));
+      .filter(bp => file === undefined || sameBreakpointFile(bp.file, file, policy, undefined, dapSourcePath));
     const files = [...new Set(toClear.map(bp => bp.file))];
 
     // Function breakpoints are not file-scoped: only an unscoped clear

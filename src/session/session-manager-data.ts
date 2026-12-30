@@ -18,6 +18,7 @@ import {
   extractionFromScope
 } from '@debugmcp/shared';
 import { SessionManagerCore } from './session-manager-core.js';
+import { dapSourcePath } from '../utils/dap-source.js';
 import { DapResponseError } from '../proxy/dap-response-error.js';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import {
@@ -153,7 +154,7 @@ export abstract class SessionManagerData extends SessionManagerCore {
       }
     }
     const breakpoints = Array.from(session.breakpoints.values())
-      .filter(bp => file === undefined || sameBreakpointFile(bp.file, file, policy));
+      .filter(bp => file === undefined || sameBreakpointFile(bp.file, file, policy, undefined, dapSourcePath));
     breakpoints.sort((a, b) =>
       a.file === b.file ? a.line - b.line : a.file.localeCompare(b.file)
     );

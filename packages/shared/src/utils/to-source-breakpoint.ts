@@ -120,13 +120,16 @@ export function breakpointFileKeyOf(
 /**
  * Whether two breakpoint file paths name the same file for this debug engine
  * (issue #1619). Exact string equality when the policy declares no
- * `breakpointFileKey`; otherwise compares the engine's canonical file keys.
+ * `breakpointFileKey`; otherwise resolves both paths through `resolveFile`
+ * (when provided, e.g. `dapSourcePath`) and compares the engine's canonical
+ * file keys of those wire paths.
  */
 export function sameBreakpointFile(
   a: string,
   b: string,
   policy?: Pick<AdapterPolicy, 'breakpointFileKey'> | null,
-  platform?: NodeJS.Platform
+  platform?: NodeJS.Platform,
+  resolveFile?: (file: string) => string
 ): boolean {
   if (a === b) {
     return true;
@@ -134,7 +137,9 @@ export function sameBreakpointFile(
   if (!policy?.breakpointFileKey) {
     return false;
   }
-  return policy.breakpointFileKey(a, platform) === policy.breakpointFileKey(b, platform);
+  const wireA = resolveFile ? resolveFile(a) : a;
+  const wireB = resolveFile ? resolveFile(b) : b;
+  return policy.breakpointFileKey(wireA, platform) === policy.breakpointFileKey(wireB, platform);
 }
 
 /**

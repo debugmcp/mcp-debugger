@@ -30,6 +30,7 @@ import {
   JsDebugAdapterPolicy,
   PythonAdapterPolicy,
   sameBreakpointFile,
+  SessionLifecycleState,
   SessionState,
   type AdapterPolicy,
   type Breakpoint,
@@ -37,10 +38,23 @@ import {
 } from '@debugmcp/shared';
 import { BreakpointController } from '../../../../../src/session/breakpoints/breakpoint-controller.js';
 import type { BreakpointContext } from '../../../../../src/session/operations-context.js';
-import type { ManagedSession } from '../../../../../src/session/session-store.js';
+import type { ManagedSession, SessionStore } from '../../../../../src/session/session-store.js';
 import { SessionManagerData } from '../../../../../src/session/session-manager-data.js';
+import { SessionManagerOperations } from '../../../../../src/session/session-manager-operations.js';
+import type { SessionManagerDependencies } from '../../../../../src/session/session-manager-core.js';
+import { MockProxyManagerFactory } from '../../../../../src/factories/proxy-manager-factory.js';
+import type { IProxyManager } from '../../../../../src/proxy/proxy-manager.js';
 import { armPauseIntent, clearPauseIntent } from '../../../../../src/session/execution/pause-intent.js';
 import { ChildSessionManager } from '../../../../../src/proxy/child-session-manager.js';
+import {
+  createMockEnvironment,
+  createMockLogger,
+  createMockNetworkManager
+} from '../../../../test-utils/helpers/test-dependencies.js';
+import { createMockFileSystem } from '../../../../test-utils/helpers/test-utils.js';
+import { createMockAdapterRegistry } from '../../../../test-utils/mocks/mock-adapter-registry.js';
+import { createPartialSessionStore } from '../../../../test-utils/mocks/session-doubles.js';
+import { FakeDebugAdapter } from '../../../../test-utils/fakes/fake-debug-adapter.js';
 
 async function withPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T> | T): Promise<T> {
   const original = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -123,6 +137,50 @@ describe('shared breakpoint file seam helpers (issue #1619)', () => {
     expect(groups[0].breakpoints.map((b) => b.id)).toEqual(['1', '2']);
     expect(groups[1].file).toBe('C:\\proj\\tmp\\x\\other.cjs');
     expect(groups[1].breakpoints.map((b) => b.id)).toEqual(['3']);
+  });
+
+  it('groups an uncollapsed .. spelling and a clean second spelling into one [2, 3] group after resolving', () => {
+    const bpsWin = [
+      { id: '1', file: 'C:\\proj\\sub\\x\\..\\x\\test.cjs', line: 2 },
+      { id: '2', file: 'C:\\proj\\sub\\x\\test.cjs', line: 3 }
+    ];
+    const winGroups = groupBreakpointsByFile(
+      bpsWin,
+      JsDebugAdapterPolicy,
+      (f) => nodePath.win32.resolve(f),
+      'win32'
+    );
+    expect(winGroups).toHaveLength(1);
+    expect(winGroups[0].file).toBe('C:\\proj\\sub\\x\\test.cjs');
+    expect(winGroups[0].breakpoints.map((b) => b.line)).toEqual([2, 3]);
+
+    // Also when the clean second spelling differs in case.
+    const winMixedGroups = groupBreakpointsByFile(
+      [
+        { id: '1', file: 'C:\\proj\\sub\\x\\..\\x\\test.cjs', line: 2 },
+        { id: '2', file: 'C:\\proj\\SUB\\X\\test.cjs', line: 3 }
+      ],
+      JsDebugAdapterPolicy,
+      (f) => nodePath.win32.resolve(f),
+      'win32'
+    );
+    expect(winMixedGroups).toHaveLength(1);
+    expect(winMixedGroups[0].file).toBe('C:\\proj\\sub\\x\\test.cjs');
+    expect(winMixedGroups[0].breakpoints.map((b) => b.line)).toEqual([2, 3]);
+
+    // And on POSIX (linux): resolving before keying merges .. and clean forms.
+    const posixGroups = groupBreakpointsByFile(
+      [
+        { id: '1', file: '/proj/sub/x/../x/test.cjs', line: 2 },
+        { id: '2', file: '/proj/sub/x/test.cjs', line: 3 }
+      ],
+      JsDebugAdapterPolicy,
+      (f) => nodePath.posix.resolve(f),
+      'linux'
+    );
+    expect(posixGroups).toHaveLength(1);
+    expect(posixGroups[0].file).toBe('/proj/sub/x/test.cjs');
+    expect(posixGroups[0].breakpoints.map((b) => b.line)).toEqual([2, 3]);
   });
 
   it('keeps two spellings separate on Linux for js-debug', () => {
@@ -210,6 +268,23 @@ describe('JsDebugAdapterPolicy.performHandshake grouping (issue #1619)', () => {
     const bps: Breakpoint[] = [
       { id: 'bp-1', file: 'C:\\proj\\sub\\x\\..\\x\\test.cjs', line: 2, verified: false },
       { id: 'bp-2', file: 'C:\\proj\\SUB\\x\\..\\x\\test.cjs', line: 3, verified: false }
+    ];
+    const { context, calls } = makeHandshakeHarness(bps);
+    context.resolveSourcePath = (f) => nodePath.win32.resolve(f);
+
+    await withPlatform('win32', () => JsDebugAdapterPolicy.performHandshake!(context));
+
+    const setBpCalls = calls.filter((c) => c.command === 'setBreakpoints');
+    expect(setBpCalls).toHaveLength(1);
+    const args = setBpCalls[0].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
+    expect(args.source.path).toBe('C:\\proj\\sub\\x\\test.cjs');
+    expect(args.breakpoints.map((b) => b.line)).toEqual([2, 3]);
+  });
+
+  it('groups an uncollapsed .. spelling and a clean second spelling into one [2, 3] handshake request', async () => {
+    const bps: Breakpoint[] = [
+      { id: 'bp-1', file: 'C:\\proj\\sub\\x\\..\\x\\test.cjs', line: 2, verified: false },
+      { id: 'bp-2', file: 'C:\\proj\\sub\\x\\test.cjs', line: 3, verified: false }
     ];
     const { context, calls } = makeHandshakeHarness(bps);
     context.resolveSourcePath = (f) => nodePath.win32.resolve(f);
@@ -445,6 +520,58 @@ describe('BreakpointController with JsDebugAdapterPolicy (win32 key) vs non-JS p
     expect(session.breakpoints.size).toBe(1);
     expect(sent).toHaveLength(0);
   });
+
+  it('scoped remove and clear with clean path find a record stored under an uncollapsed .. path for JS, while Python stays exact', async () => {
+    const isWin = process.platform === 'win32';
+    const dotDotFile = isWin ? 'C:\\proj\\sub\\x\\..\\x\\test.cjs' : '/proj/sub/x/../x/test.cjs';
+    const cleanFile = isWin ? 'C:\\proj\\sub\\x\\test.cjs' : '/proj/sub/x/test.cjs';
+    const jsPolicy = isWin ? JsDebugAdapterPolicy : { ...JsDebugAdapterPolicy, breakpointFileKey: (f: string) => f };
+
+    // Remove by location using the clean path finds and removes the uncollapsed record.
+    {
+      const { controller, session, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, jsPolicy);
+      session.breakpoints.set('bp-1', { id: 'bp-1', file: dotDotFile, line: 2, sourceLine: 2, verified: true });
+
+      const rem = await controller.removeBreakpointsByLocation('sess-1', cleanFile, 2);
+      expect(rem.removed.map((b) => ({ id: b.id, file: b.file }))).toEqual([{ id: 'bp-1', file: dotDotFile }]);
+      expect(session.breakpoints.size).toBe(0);
+      expect(sent).toHaveLength(1);
+      const args = sent[0].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
+      expect(args.source.path).toBe(cleanFile);
+      expect(args.breakpoints).toEqual([]);
+    }
+
+    // Clear scoped to the clean path finds and clears the uncollapsed record while preserving its stored file field.
+    {
+      const { controller, session, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, jsPolicy);
+      session.breakpoints.set('bp-1', { id: 'bp-1', file: dotDotFile, line: 2, sourceLine: 2, verified: true });
+
+      const clr = await controller.clearBreakpoints('sess-1', cleanFile);
+      expect(clr.cleared).toBe(1);
+      expect(clr.files).toEqual([dotDotFile]);
+      expect(session.breakpoints.size).toBe(0);
+      expect(sent).toHaveLength(1);
+      const args = sent[0].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
+      expect(args.source.path).toBe(cleanFile);
+      expect(args.breakpoints).toEqual([]);
+    }
+
+    // Python control (no breakpointFileKey): clean path must NOT match uncollapsed .. record.
+    {
+      const { controller, session, sent } = makeControllerHarness(DebugLanguage.PYTHON, PythonAdapterPolicy);
+      session.breakpoints.set('bp-1', { id: 'bp-1', file: dotDotFile, line: 2, sourceLine: 2, verified: true });
+
+      const rem = await controller.removeBreakpointsByLocation('sess-1', cleanFile, 2);
+      expect(rem.removed).toEqual([]);
+      expect(session.breakpoints.size).toBe(1);
+      expect(sent).toHaveLength(0);
+
+      const clr = await controller.clearBreakpoints('sess-1', cleanFile);
+      expect(clr.cleared).toBe(0);
+      expect(session.breakpoints.size).toBe(1);
+      expect(sent).toHaveLength(0);
+    }
+  });
 });
 
 describe('SessionManagerData.listBreakpoints file-scoped filtering (issue #1619)', () => {
@@ -488,6 +615,37 @@ describe('SessionManagerData.listBreakpoints file-scoped filtering (issue #1619)
 
     expect(byA.map((b) => b.id)).toEqual(['bp-1']);
     expect(byB.map((b) => b.id)).toEqual(['bp-2']);
+  });
+
+  it('clean path filter finds a record stored under an uncollapsed .. spelling for js-debug while preserving stored file, and Python stays exact', () => {
+    const isWin = process.platform === 'win32';
+    const dotDotFile = isWin ? 'C:\\proj\\sub\\x\\..\\x\\test.cjs' : '/proj/sub/x/../x/test.cjs';
+    const cleanFile = isWin ? 'C:\\proj\\sub\\x\\test.cjs' : '/proj/sub/x/test.cjs';
+    const jsPolicy = isWin ? JsDebugAdapterPolicy : { ...JsDebugAdapterPolicy, breakpointFileKey: (f: string) => f };
+
+    const session = {
+      id: 'sess-list-dotdot',
+      language: DebugLanguage.JAVASCRIPT,
+      breakpoints: new Map<string, Breakpoint>([
+        ['bp-1', { id: 'bp-1', file: dotDotFile, line: 2, sourceLine: 2, verified: true }]
+      ])
+    } as unknown as ManagedSession;
+
+    const listedJs = SessionManagerData.prototype.listBreakpoints.call(
+      { _getSessionById: () => session, selectPolicy: () => jsPolicy },
+      'sess-list-dotdot',
+      cleanFile
+    );
+    expect(listedJs.map((b) => ({ id: b.id, file: b.file, line: b.line }))).toEqual([
+      { id: 'bp-1', file: dotDotFile, line: 2 }
+    ]);
+
+    const listedPython = SessionManagerData.prototype.listBreakpoints.call(
+      { _getSessionById: () => session, selectPolicy: () => PythonAdapterPolicy },
+      'sess-list-dotdot',
+      cleanFile
+    );
+    expect(listedPython).toEqual([]);
   });
 });
 
@@ -569,4 +727,147 @@ describe('ChildSessionManager.storeBreakpoints deduplication (issue #1619)', () 
       expect(stored.size).toBe(0);
     }
   );
+});
+
+describe('DebugLauncher and AttachController handshake wire path (issue #1619)', () => {
+  class TestableJsSessionManagerOperations extends SessionManagerOperations {
+    protected attachVerifyIntervalMs = 5;
+    protected attachPauseStopTimeoutMs = 10;
+    protected async handleAutoContinue(_sessionId: string): Promise<void> {
+      // no-op for unit tests
+    }
+  }
+
+  function makeOperationsHarness(queuedBp: Breakpoint) {
+    const emitter = new EventEmitter();
+    const sentRequests: Array<{ command: string; args: unknown }> = [];
+
+    const mockProxyManager = Object.assign(emitter, {
+      isRunning: vi.fn().mockReturnValue(true),
+      getCurrentThreadId: vi.fn().mockReturnValue(1),
+      getPreDetachResume: vi.fn().mockReturnValue(undefined),
+      getDetachResult: vi.fn().mockReturnValue(undefined),
+      setCurrentThreadId: vi.fn(),
+      sendDapRequest: vi.fn(async (command: string, args?: unknown) => {
+        sentRequests.push({ command, args });
+        if (command === 'initialize') {
+          queueMicrotask(() => emitter.emit('dap-event', 'initialized', {}));
+          return { success: true, body: {} };
+        }
+        if (command === 'setBreakpoints') {
+          const bps = ((args as { breakpoints?: Array<{ line: number }> })?.breakpoints ?? []);
+          return {
+            success: true,
+            body: {
+              breakpoints: bps.map((bp, idx) => ({ id: idx + 1, verified: true, line: bp.line }))
+            }
+          };
+        }
+        if (command === 'launch') {
+          queueMicrotask(() => emitter.emit('terminated'));
+          return { success: true, body: {} };
+        }
+        if (command === 'threads') {
+          return { success: true, body: { threads: [{ id: 1, name: 'main' }] } };
+        }
+        return { success: true, body: {} };
+      }),
+      stop: vi.fn().mockResolvedValue(undefined),
+      start: vi.fn().mockResolvedValue(undefined)
+    });
+
+    const mockSession: ManagedSession = {
+      run: {},
+      id: 'js-handshake-session',
+      name: 'JS Handshake Session',
+      language: DebugLanguage.JAVASCRIPT,
+      state: SessionState.CREATED,
+      sessionLifecycle: SessionLifecycleState.CREATED,
+      proxyManager: undefined,
+      breakpoints: new Map([[queuedBp.id, queuedBp]]),
+      functionBreakpoints: new Map(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      executablePath: undefined
+    };
+
+    const mockSessionStore = createPartialSessionStore(mockSession);
+    const fileSystem = createMockFileSystem();
+    const networkManager = createMockNetworkManager();
+    vi.mocked(networkManager.findFreePort).mockResolvedValue(9000);
+    const proxyManagerFactory = new MockProxyManagerFactory();
+    proxyManagerFactory.createFn = () => mockProxyManager as unknown as IProxyManager;
+
+    const adapter = new FakeDebugAdapter({
+      language: DebugLanguage.JAVASCRIPT,
+      resolveExecutablePath: async () => 'node',
+      buildAdapterCommand: () => ({ command: 'node', args: ['js-debug.js'] })
+    }).withAttachSupport({
+      transform: () => ({ request: 'attach', host: '127.0.0.1', port: 9229 })
+    });
+
+    const adapterRegistry = createMockAdapterRegistry();
+    vi.mocked(adapterRegistry.create).mockResolvedValue(adapter);
+
+    const dependencies: SessionManagerDependencies = {
+      logger: createMockLogger(),
+      fileSystem,
+      networkManager,
+      environment: createMockEnvironment(),
+      adapterRegistry,
+      proxyManagerFactory,
+      sessionStoreFactory: { create: vi.fn(() => mockSessionStore as unknown as SessionStore) }
+    };
+
+    const operations = new TestableJsSessionManagerOperations(
+      { logDirBase: '/tmp/logs' },
+      dependencies
+    );
+    return { operations, mockSession, sentRequests };
+  }
+
+  it('launcher: first parent setBreakpoints of a launch carries the resolved path for a queued dot-segment breakpoint', async () => {
+    const isWin = process.platform === 'win32';
+    const dotDotFile = isWin ? 'C:\\proj\\sub\\x\\..\\x\\test.cjs' : '/proj/sub/x/../x/test.cjs';
+    const cleanFile = isWin ? 'C:\\proj\\sub\\x\\test.cjs' : '/proj/sub/x/test.cjs';
+
+    const { operations, mockSession, sentRequests } = makeOperationsHarness({
+      id: 'bp-1',
+      file: dotDotFile,
+      line: 2,
+      sourceLine: 2,
+      verified: false
+    });
+
+    await operations.startDebugging(mockSession.id, cleanFile, undefined, { stopOnEntry: false });
+
+    const setBpCalls = sentRequests.filter((c) => c.command === 'setBreakpoints');
+    expect(setBpCalls.length).toBeGreaterThanOrEqual(1);
+    const firstArgs = setBpCalls[0].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
+    expect(firstArgs.source.path).toBe(cleanFile);
+    expect(firstArgs.breakpoints.map((b) => b.line)).toEqual([2]);
+  });
+
+  it('attach controller: first parent setBreakpoints of an attach carries the resolved path for a queued dot-segment breakpoint', async () => {
+    const isWin = process.platform === 'win32';
+    const dotDotFile = isWin ? 'C:\\proj\\sub\\x\\..\\x\\test.cjs' : '/proj/sub/x/../x/test.cjs';
+    const cleanFile = isWin ? 'C:\\proj\\sub\\x\\test.cjs' : '/proj/sub/x/test.cjs';
+
+    const { operations, mockSession, sentRequests } = makeOperationsHarness({
+      id: 'bp-1',
+      file: dotDotFile,
+      line: 2,
+      sourceLine: 2,
+      verified: false
+    });
+
+    const result = await operations.attachToProcess(mockSession.id, { port: 9229, stopOnEntry: false });
+    expect(result.success, result.error).toBe(true);
+
+    const setBpCalls = sentRequests.filter((c) => c.command === 'setBreakpoints');
+    expect(setBpCalls.length).toBeGreaterThanOrEqual(1);
+    const firstArgs = setBpCalls[0].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
+    expect(firstArgs.source.path).toBe(cleanFile);
+    expect(firstArgs.breakpoints.map((b) => b.line)).toEqual([2]);
+  });
 });
