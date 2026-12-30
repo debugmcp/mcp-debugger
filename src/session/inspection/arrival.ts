@@ -67,22 +67,24 @@ export function publishRecord(reader: BoundStopReader, session: ManagedSession, 
 }
 
 export async function prepareArrival(ctx: Context, rootId: string, session: ManagedSession,
-  tag: string, reader = bindStop(ctx, rootId, session), threadId?: number, settle = true) {
+  tag: string, reader = bindStop(ctx, rootId, session), threadId?: number, settle = true,
+  omitException?: boolean) {
   if (!reader) return;
   const landing = await describeStopLocation(ctx, session.id, tag, reader, threadId, settle);
-  const snapshot = await snapshotFor(ctx, session, reader, landing.stackResult, tag);
+  const snapshot = await snapshotFor(ctx, session, reader, landing.stackResult, tag, omitException);
   return { reader, landing, snapshot };
 }
 
 export async function snapshotFor(ctx: Context, session: ManagedSession, reader: BoundStopReader,
-  stack: Parameters<typeof composeStopSnapshot>[2], tag: string) {
+  stack: Parameters<typeof composeStopSnapshot>[2], tag: string,
+  omitException = tag === 'waitForStop') {
   if (!reader.current() || !stack) return;
   // Locals are optional. A refused or timed-out read with no values
   // contributes only its omission note, never effects or unverified data.
   const locals = bindStop(ctx, session.id, session, 'optionalLocals');
   if (!locals) return;
   const snapshot = await composeStopSnapshot(ctx, session.id, stack, tag,
-    { reader: locals, omitException: tag === 'waitForStop' });
+    { reader: locals, omitException });
   if (snapshot?.locals || snapshot?.changedVariables) {
     if (!locals.ready()) reader.skip();
     else reader.defer(() => locals.finalize());

@@ -250,14 +250,16 @@ export type StopAnswerFields = StopLandingFields & { snapshot?: StopSnapshot };
 
 /**
  * What a step operation returns: `message` is always set, plus where it
- * landed. `stopReason`/`rawStopReason` are present only when the stop that
- * ended the step was recorded and was not the step itself (issue #678) — a
- * breakpoint or exception that fired first, or a pause from elsewhere.
+ * landed. `stopReason`/`rawStopReason` and `lastStop` (redacted, matching
+ * `wait_for_stop` and `continue_execution`, issue #1614) are present only when
+ * the stop that ended the step was recorded and was not the step itself (issue
+ * #678) — a breakpoint or exception that fired first, or a pause from elsewhere.
  */
 export type StepResultData = DebugResultData & StopAnswerFields & {
   message: string;
   stopReason?: string;
   rawStopReason?: string;
+  lastStop?: import('./inspection/arrival.js').PublishedStop;
 };
 
 /**
