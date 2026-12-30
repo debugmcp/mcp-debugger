@@ -203,9 +203,8 @@ export class AttachController {
 
     // Update to INITIALIZING state and set lifecycle to ACTIVE
     const previousEnding = session.ending;
-    const previousLocality = session.run.attachLocality;
-    let proxyStarted = false;
-    const portAttach = attachConfig.port !== undefined && !attachConfig.processId;
+    // The addressing verdict already accounts for a PID supplied alongside a port.
+    const portAttach = attachConfig.port !== undefined && attachLocality !== 'pid';
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'attach', event: 'start' });
     session.run.attachMode = true;
     // A breakpoint can arrive during adapter acquisition. A bare port does
@@ -266,7 +265,6 @@ export class AttachController {
             : 'unknown';
         }
       });
-      proxyStarted = true;
       const portHost = attachPortHost(addressing, attachConfigData);
       const port = parseAttachUri(attachConfigData.vmServiceUri)?.port || attachConfig.port;
       // What the mode arms on this policy, and whether an uncaught exception
@@ -589,7 +587,6 @@ export class AttachController {
         await closing.over;
       }
       const diagnosticData = await failProxySetup(this.ctx, session, error, 'attachToProcess');
-      if (!proxyStarted) session.run.attachLocality = previousLocality;
       session.failureDiagnostics = Object.keys(diagnosticData).length > 0
         ? diagnosticData
         : undefined;

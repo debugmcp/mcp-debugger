@@ -545,8 +545,9 @@ export class ProxyLauncher {
    * transform the configuration, record which attach keys the transform
    * dropped, settle the toolchain verdict, resolve the executable, then
    * assemble the proxy configuration. Runs inside the lease, so any step here
-   * may throw without stranding the adapter's registry slot. Writes into the
-   * record, never the session.
+   * may throw without stranding the adapter's registry slot. Preparation
+   * writes to the record. A live attach also calls the controller's observer
+   * after the transform to publish locality on the session.
    */
   private async prepareAdapterLaunch(
     session: ManagedSession,

@@ -12,7 +12,7 @@ import { SessionStore, type ManagedSession } from '../../../../src/session/sessi
 import { scriptedStops } from '../../../test-utils/helpers/numbered-stop.js';
 import { MockProxyManagerFactory } from '../../../../src/factories/proxy-manager-factory.js';
 import type { IProxyManager } from '../../../../src/proxy/proxy-manager.js';
-import { DebugLanguage, SessionLifecycleState, SessionState, type AttachFootprint } from '@debugmcp/shared';
+import { DebugLanguage, JsDebugAdapterPolicy, SessionLifecycleState, SessionState, type AttachFootprint } from '@debugmcp/shared';
 import { DebugSessionCreationError } from '../../../../src/errors/debug-errors.js';
 import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import {
@@ -283,18 +283,54 @@ describe('SessionManagerOperations attach modes', () => {
     expect(duringStart).toMatchObject({ attached: true, targetLocality: 'remote' });
   });
 
-  it.each(['acquire', 'start'])('restores prior locality when %s rejects (#1623)', async stage => {
+  it.each([
+    ['acquire', 'unknown'],
+    ['start', 'remote'],
+    ['verification', 'remote']
+  ])('keeps this attempt’s locality when %s fails after a PID attach (#1623)', async (stage, expected) => {
+    mockSession.run.attachMode = true;
     mockSession.run.attachLocality = 'pid';
     const failure = new Error('startup failed');
     if (stage === 'acquire') {
       vi.mocked(mockDependencies.adapterRegistry.create).mockRejectedValue(failure);
     } else {
-      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter());
-      mockProxyManager.start.mockRejectedValue(failure);
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter({
+        transform: () => ({ request: 'attach', host: 'remote.example' })
+      }));
+      if (stage === 'start') mockProxyManager.start.mockRejectedValue(failure);
+      else mockProxyManager.sendDapRequest.mockResolvedValue({ body: { threads: [] } });
     }
-    const result = await operations.attachToProcess(mockSession.id, { port: 8181, host: 'remote.example' });
-    expect(result.error).toContain(failure.message);
-    expect(mockSession.run.attachLocality).toBe('pid');
+    const result = await operations.attachToProcess(mockSession.id, { port: 8181, verifyTimeout: 30 });
+    expect(result).toMatchObject({ success: false, state: SessionState.ERROR });
+    expect(result.error).toContain(stage === 'verification' ? 'zero threads' : failure.message);
+    expect(runFactsOf(mockSession, () => undefined)).toMatchObject({ attached: true, targetLocality: expected });
+  });
+
+  it.each([4242, 0])('keeps PID %i local throughout an attach with a port (#1623)', async processId => {
+    mockSession.language = DebugLanguage.JAVASCRIPT;
+    const read = () => runFactsOf(mockSession, () => undefined).targetLocality;
+    const observed: ReturnType<typeof read>[] = [];
+    const adapter = new FakeDebugAdapter({
+      language: DebugLanguage.JAVASCRIPT,
+      resolveExecutablePath: async () => {
+        observed.push(read());
+        return 'node';
+      }
+    }).withAttachSupport({ transform: () => ({ request: 'attach', host: 'localhost', port: 9229 }) });
+    vi.mocked(mockDependencies.adapterRegistry.create).mockImplementation(async () => {
+      observed.push(read());
+      return adapter;
+    });
+    mockProxyManager.start.mockImplementation(async () => { observed.push(read()); });
+
+    const handshake = vi.spyOn(JsDebugAdapterPolicy, 'performHandshake').mockResolvedValue(undefined);
+    try {
+      const result = await operations.attachToProcess(mockSession.id, { processId, port: 9229 });
+      expect(result.success, result.error).toBe(true);
+      expect([...observed, read()]).toEqual(['pid', 'pid', 'pid', 'pid']);
+    } finally {
+      handshake.mockRestore();
+    }
   });
 
   it('names the VM service URI port instead of the requested port', async () => {
