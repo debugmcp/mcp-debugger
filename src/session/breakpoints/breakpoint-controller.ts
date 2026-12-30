@@ -21,8 +21,11 @@ import { v4 as uuidv4 } from 'uuid';
 import {
   askedLineOf,
   Breakpoint,
+  breakpointFileKeyOf,
   FunctionBreakpoint,
+  groupBreakpointsByFile,
   partitionUniqueLineBatch,
+  sameBreakpointFile,
   SessionState,
   toFunctionBreakpoint,
   toWireSourceBreakpoint,
@@ -206,7 +209,7 @@ export class BreakpointController {
    * the files whose sets changed, whether the function set did, and the
    * state subscription that releases them.
    */
-  private readonly held = new Map<string, { files: Set<string>; functions: boolean; unsubscribe: () => void }>();
+  private readonly held = new Map<string, { files: Map<string, string>; functions: boolean; unsubscribe: () => void }>();
   /**
    * The tail of each session's queue of held work (issue #1146). A session
    * has one only while requests are held or on their way out: the send of
@@ -324,7 +327,7 @@ export class BreakpointController {
       // What the flush sent is this file's current set, this request's
       // change included: its answer is this request's answer, whatever was
       // armed since, and a second send would tell the adapter nothing new.
-      return flushed.files.get(file) ?? this.sendOrHoldFile(session, file, options);
+      return flushed.files.get(this.heldFileKey(session, file)) ?? this.sendOrHoldFile(session, file, options);
     });
   }
 
@@ -359,12 +362,24 @@ export class BreakpointController {
     }
 
     // Collect ALL breakpoints for this source file (DAP setBreakpoints is
-    // replace-all), by the form the file is sent under (issue #1147): a file
-    // named under two spellings is one set to the adapter, and a request per
-    // spelling would wipe the other's breakpoints there.
+    // replace-all), by the form the file is sent under (issue #1147) and, when
+    // the adapter policy declares engine-level file identity (js-debug on
+    // Windows, issue #1619), by that key as well: a file named under two
+    // spellings is one set to the adapter, sent under one consistent spelling.
+    const policy = this.wirePolicy(session);
     const source = toDapSource(file);
+    const targetKey = breakpointFileKeyOf(source.path, policy);
     const allBpsForFile = Array.from(session.breakpoints.values())
-      .filter(bp => bp.file === file || dapSourcePath(bp.file) === source.path);
+      .filter(bp =>
+        bp.file === file ||
+        dapSourcePath(bp.file) === source.path ||
+        (policy?.breakpointFileKey !== undefined &&
+          breakpointFileKeyOf(dapSourcePath(bp.file), policy) === targetKey)
+      );
+    const sendSource =
+      policy?.breakpointFileKey !== undefined && allBpsForFile.length > 0
+        ? toDapSource(allBpsForFile[0].file)
+        : source;
     // For child-mirroring adapters (js-debug), setBreakpoints responses
     // come from the parent session, which owns no runtime: its verified
     // flags are pessimistic and its ids belong to a different id space
@@ -374,7 +389,6 @@ export class BreakpointController {
     const childAuthoritative = this.mirrorsToChild(session);
     // The adapter's wire form (js-debug compiles logpoints into conditions,
     // issue #850; one-per-line engines send the durable asked-for line, #1593).
-    const policy = this.wirePolicy(session);
     const { toSend, heldBack } = partitionUniqueLineBatch(allBpsForFile, policy);
 
     const heldBackWarnings: string[] = [];
@@ -401,8 +415,9 @@ export class BreakpointController {
         await session.proxyManager.sendDapRequest<DebugProtocol.SetBreakpointsResponse>(
           'setBreakpoints',
           {
-            // The same `source` the launch route sends (issue #1147).
-            source,
+            // The same `source` the launch route sends (issue #1147), under one
+            // spelling when the policy folds spellings (issue #1619).
+            source: sendSource,
             breakpoints: toSend.map((bp) => toWireSourceBreakpoint(bp, policy)),
             // Reserved key, stripped by the proxy before the adapter sees
             // it: asks a child-mirroring proxy for an authoritative echo
@@ -554,11 +569,14 @@ export class BreakpointController {
           void this.queueFlush(sessionId);
         });
       });
-      entry = { files: new Set(), functions: false, unsubscribe };
+      entry = { files: new Map(), functions: false, unsubscribe };
       this.held.set(sessionId, entry);
     }
     if (what.file !== undefined) {
-      entry.files.add(what.file);
+      const key = this.heldFileKey(session, what.file);
+      if (!entry.files.has(key)) {
+        entry.files.set(key, what.file);
+      }
     }
     if (what.functions) {
       entry.functions = true;
@@ -664,10 +682,11 @@ export class BreakpointController {
     this.ctx.logger.info(
       `[SessionManager] Sending the breakpoint requests held for session ${sessionId}: ${entry.files.size} file(s)${entry.functions ? ' and the function breakpoints' : ''}.`
     );
-    const files = [...entry.files];
-    for (let index = 0; index < files.length; index++) {
+    const entries = [...entry.files.entries()];
+    for (let index = 0; index < entries.length; index++) {
+      const [key, heldFile] = entries[index];
       if (this.pauseArmed(session)) {
-        for (const rest of files.slice(index)) {
+        for (const [, rest] of entries.slice(index)) {
           this.hold(session, { file: rest });
         }
         if (entry.functions) {
@@ -675,7 +694,7 @@ export class BreakpointController {
         }
         return flushed;
       }
-      flushed.files.set(files[index], await this.sendFile(session, files[index], { forceFreshEcho: true }));
+      flushed.files.set(key, await this.sendFile(session, heldFile, { forceFreshEcho: true }));
     }
     if (entry.functions) {
       if (this.pauseArmed(session)) {
@@ -707,6 +726,16 @@ export class BreakpointController {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Key for deduplicating held per-file sends under an armed pause (issues
+   * #1146, #1619): uses the policy's engine-level file key when declared,
+   * otherwise keeps the exact file string.
+   */
+  private heldFileKey(session: ManagedSession, file: string): string {
+    const policy = this.wirePolicy(session);
+    return policy?.breakpointFileKey ? policy.breakpointFileKey(dapSourcePath(file)) : file;
   }
 
   /**
@@ -920,7 +949,13 @@ export class BreakpointController {
     const unansweredFiles: string[] = [];
     let held = false;
     if (session.breakpoints.size > 0) {
-      const files = [...new Set(Array.from(session.breakpoints.values()).map((bp) => bp.file))];
+      const policy = this.wirePolicy(session);
+      // Key by the wire form (`dapSourcePath`) that `sendFile` sends when the
+      // policy folds spellings (issue #1619); without `breakpointFileKey`,
+      // visit the exact unique `bp.file` sequence as before.
+      const files = policy?.breakpointFileKey
+        ? groupBreakpointsByFile(session.breakpoints.values(), policy, dapSourcePath).map((group) => group.file)
+        : [...new Set(Array.from(session.breakpoints.values()).map((bp) => bp.file))];
       for (const file of files) {
         const outcome = await this.syncBreakpointsForFile(session, file, options);
         held ||= outcome.held === true;
@@ -1233,10 +1268,11 @@ export class BreakpointController {
     // engines (issue #1593), if none are listed there, fall back to
     // breakpoints originally asked for at `line` (never mixing notions in one
     // call). Other engines keep listed-line matching only.
+    const policy = this.wirePolicy(session);
     const sameFileBps = Array.from(session.breakpoints.values())
-      .filter(bp => bp.file === file);
+      .filter(bp => sameBreakpointFile(bp.file, file, policy, undefined, dapSourcePath));
     const byListedLine = sameFileBps.filter(bp => bp.line === line);
-    const allowAskedFallback = this.wirePolicy(session)?.oneSourceBreakpointPerLine === true;
+    const allowAskedFallback = policy?.oneSourceBreakpointPerLine === true;
     const removed = byListedLine.length > 0
       ? byListedLine
       : allowAskedFallback
@@ -1259,7 +1295,7 @@ export class BreakpointController {
       });
     }
 
-    const { warning } = await this.syncBreakpointsForFile(session, file);
+    const { warning } = await this.syncBreakpointsForFile(session, removed[0].file);
     return { removed, warning };
   }
 
@@ -1275,8 +1311,9 @@ export class BreakpointController {
   ): Promise<{ cleared: number; files: string[]; warning?: string }> {
     const session = this.ctx.getSession(sessionId);
 
+    const policy = this.wirePolicy(session);
     const toClear = Array.from(session.breakpoints.values())
-      .filter(bp => file === undefined || bp.file === file);
+      .filter(bp => file === undefined || sameBreakpointFile(bp.file, file, policy, undefined, dapSourcePath));
     const files = [...new Set(toClear.map(bp => bp.file))];
 
     // Function breakpoints are not file-scoped: only an unscoped clear
@@ -1303,8 +1340,11 @@ export class BreakpointController {
       });
     }
 
+    const syncFiles = policy?.breakpointFileKey
+      ? groupBreakpointsByFile(toClear, policy, dapSourcePath).map((group) => group.file)
+      : files;
     const warnings: string[] = [];
-    for (const clearedFile of files) {
+    for (const clearedFile of syncFiles) {
       const { warning } = await this.syncBreakpointsForFile(session, clearedFile);
       if (warning) warnings.push(warning);
     }

@@ -571,7 +571,8 @@ crashing state costs zero extra tool calls:
   (secret-redacted), topped up with whatever DAP `exceptionInfo` had merged by the time the answer
   was built — never awaited, and never its adapter-side stack trace (`frames` covers the stack). An
   adapter that reported nothing (e.g. a CodeLLDB panic relabel) gets no `exception` key — the
-  answer's stop reason already says it was one. `wait_for_stop` omits the key by design: its answer
+  answer's stop reason already says it was one. `wait_for_stop` (and a step answer that carries `lastStop`,
+  issue #1614) omits the key by design: its answer
   carries the full (redacted) `lastStop`, and the same message never ships twice.
 - **`frames`** are the top ≤3 frames of the same policy-filtered stack the answer's `location` was
   read from (no second stack fetch).
@@ -835,7 +836,10 @@ token position (Dart), the snapshot is composed once, from the final landing of 
 
 When the stop that ended the step was recorded as something other than the step — a breakpoint on the landing
 line, or a breakpoint or exception hit before the step completed — the response also carries `stopReason` (and
-`rawStopReason` when the adapter's raw reason was normalized, as for [pause_execution](#pause_execution)), and the
+`rawStopReason` when the adapter's raw reason was normalized, as for [pause_execution](#pause_execution)), plus
+`lastStop` (the same redacted stop record `wait_for_stop` and `continue_execution` carry, including any adapter
+`description` and `text`, issue #1614; when `lastStop` is present, `snapshot` carries no `exception` key —
+`lastStop.description`/`text` already are the exception), and the
 message reads `Stepped over; stopped on 'breakpoint' rather than on the step itself (see stopReason)`. When that stop
 is on the very line the step was issued from — a lost step whose breakpoint fired again, or a single-line loop — the
 message adds `The program is back at the line the step was issued from.` A `pause` reason is reported in
@@ -1275,7 +1279,7 @@ in native code or idle, where it stops inside the server's wake evaluation at `r
 
 ### Secret redaction
 
-Debuggers see everything in scope — including credentials — and when the debugging driver is an AI agent, variable values flow into model context and transcripts. By default, mcp-debugger masks credential-shaped values in every value-bearing surface: `get_variables`, `get_local_variables`, `evaluate_expression` results, captured output (`get_output` and the `debug://sessions/{id}/output` resource), the [stop snapshot](#the-stop-snapshot)'s locals and exception, and the stop record (`lastStop` as `wait_for_stop`, `get_stack_trace` and `list_debug_sessions` emit it — an exception message can carry a token too, issue #982).
+Debuggers see everything in scope — including credentials — and when the debugging driver is an AI agent, variable values flow into model context and transcripts. By default, mcp-debugger masks credential-shaped values in every value-bearing surface: `get_variables`, `get_local_variables`, `evaluate_expression` results, captured output (`get_output` and the `debug://sessions/{id}/output` resource), the [stop snapshot](#the-stop-snapshot)'s locals and exception, and the stop record (`lastStop` as `wait_for_stop`, `continue_execution`, `step_*` on non-step stops, `get_stack_trace` and `list_debug_sessions` emit it — an exception message can carry a token too, issues #982, #1614).
 
 Masking is per-token and labeled, so the rest of the value stays legible:
 

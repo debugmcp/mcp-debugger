@@ -45,7 +45,7 @@ import { SimpleFileChecker, createSimpleFileChecker, FileExistenceResult } from 
 import { LineReader, createLineReader } from './utils/line-reader.js';
 import { BuildStalenessChecker, createBuildStalenessChecker } from './session/breakpoints/build-staleness.js';
 import { isForeignAttach } from './server/handlers/shared.js';
-import { runFactsOf } from './session/run-facts.js';
+import { runFactsOf, type RunFacts } from './session/run-facts.js';
 import { isLanguageDisabled } from './utils/language-config.js';
 import { ValidationResultCache, resolveBackendVersion } from './utils/language-availability.js';
 import { isContainerMode, isContainerRuntime, getWorkspaceRoot } from './utils/container-path-utils.js';
@@ -456,7 +456,13 @@ export class DebugMcpServer implements ToolContext {
     sessionId: string,
     file: string,
     options?: { requireExists?: boolean }
-  ): Promise<{ path: string; contentAddressable: boolean; nonAddressableReason?: 'non-file-identifier' | 'attach'; detail?: string }> {
+  ): Promise<{
+    path: string;
+    contentAddressable: boolean;
+    nonAddressableReason?: 'non-file-identifier' | 'attach';
+    locality?: RunFacts['targetLocality'];
+    detail?: string;
+  }> {
     // Check if the adapter handles non-file source identifiers (e.g. Java FQCNs)
     const policy = this.sessionManager.getSessionPolicy(sessionId);
     if (policy.isNonFileSourceIdentifier?.(file)) {
@@ -492,7 +498,10 @@ export class DebugMcpServer implements ToolContext {
       this.logger.info(
         `[DebugMcpServer.resolveBreakpointFile] ${local ? 'Local attach, file not usable on this host' : 'Attach session'}: skipping host file check for ${file}`
       );
-      return { path: file, contentAddressable: false, nonAddressableReason: 'attach', ...(detail ? { detail } : {}) };
+      return {
+        path: file, contentAddressable: false, nonAddressableReason: 'attach',
+        locality: run.targetLocality, ...(detail ? { detail } : {})
+      };
     }
 
     const fileCheck = await this.fileChecker.checkExists(file);
@@ -563,11 +572,7 @@ export class DebugMcpServer implements ToolContext {
 
     const contentUncheckableSource = () => {
       if (resolved.nonAddressableReason === 'attach') {
-        const asked = this.sessionManager.getSession(req.sessionId);
-        const locality = asked
-          ? runFactsOf(asked, (id) => this.sessionManager.getSession(id)).targetLocality
-          : undefined;
-        return { reason: 'attach' as const, locality, file: req.file, detail: resolved.detail };
+        return { reason: 'attach' as const, locality: resolved.locality, file: req.file, detail: resolved.detail };
       }
       return { reason: 'non-file-identifier' as const, file: req.file };
     };

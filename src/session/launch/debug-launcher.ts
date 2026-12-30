@@ -26,6 +26,7 @@ import {
   type AdapterPolicy,
   type ExceptionBreakMode
 } from '@debugmcp/shared';
+import { dapSourcePath } from '../../utils/dap-source.js';
 import { ProtocolError } from '@modelcontextprotocol/server';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { stopOrder } from '../../proxy/stop-order.js';
@@ -624,7 +625,8 @@ export class DebugLauncher {
             scriptArgs,
             breakpoints: session.breakpoints,
             launchConfig: launchConfigData,
-            breakOnExceptions: effectiveBreakOnExceptions
+            breakOnExceptions: effectiveBreakOnExceptions,
+            resolveSourcePath: dapSourcePath
           });
         } catch (handshakeErr) {
           this.ctx.logger.warn(
@@ -670,8 +672,18 @@ export class DebugLauncher {
           earlyResync = await this.breakpoints.resyncAll(launched, { forceFreshEcho: true });
           // What the adapter was handed at start and the store no longer
           // holds: an empty replace-all is the only thing that clears it.
+          // Compare and deduplicate through the policy's key of the wire form
+          // (`dapSourcePath`, issue #1619) so removing one spelling of a file
+          // does not clear a surviving sibling spelling or send two empty
+          // clears for one file.
+          const fileKey = (f: string): string =>
+            policy.breakpointFileKey ? policy.breakpointFileKey(dapSourcePath(f)) : f;
+          const nowFileKeys = new Set([...now.files].map(fileKey));
+          const clearedKeys = new Set<string>();
           for (const file of breakpointsAtStart.files) {
-            if (!now.files.has(file)) {
+            const key = fileKey(file);
+            if (!nowFileKeys.has(key) && !clearedKeys.has(key)) {
+              clearedKeys.add(key);
               await this.breakpoints.syncBreakpointsForFile(launched, file);
             }
           }

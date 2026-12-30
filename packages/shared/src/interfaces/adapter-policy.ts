@@ -204,6 +204,14 @@ export interface HandshakeContext {
   launchConfig?: LanguageSpecificLaunchConfig;
   /** Abstract break-on-exception mode requested by the user (issue #220) */
   breakOnExceptions?: ExceptionBreakMode;
+  /**
+   * Resolves a stored breakpoint file path to the DAP `source.path` wire form
+   * shared with live `setBreakpoints` (`dapSourcePath`, issues #1147, #1619).
+   * The single wire-form guarantee holds for callers that pass this resolver
+   * (the server's `DebugLauncher` and `AttachController` both pass it);
+   * without it, the handshake groups and sends stored paths as given.
+   */
+  resolveSourcePath?: (file: string) => string;
 }
 
 /**
@@ -699,6 +707,31 @@ export interface AdapterPolicy {
    * breakpoints are unaffected.
    */
   oneSourceBreakpointPerLine?: boolean;
+
+  /**
+   * Canonical key identifying which breakpoint wire paths refer to the same
+   * file inside this debug engine (issue #1619).
+   *
+   * Must be a pure projection of the wire path string it is given (no
+   * `path.resolve`, no `cwd`, no `..` collapsing). All JavaScript routes send,
+   * store and key the same DAP wire form (`dapSourcePath`). Two paths with the
+   * same key share one replace-all `setBreakpoints` slot in the engine (and
+   * name the same file for location-scoped remove/clear/list). Absent means
+   * exact path identity — every other engine keeps exact-string matching
+   * byte-for-byte.
+   *
+   * Only `JsDebugAdapterPolicy` declares this, narrowed to drive-rooted
+   * Windows paths (`^[A-Za-z]:[\\/]`) on `win32` (slashed to `\` and
+   * lowercased, matching js-debug's `BreakpointManager._byPath` while staying
+   * aligned with `hit-verification.ts`'s `samePath`, which folds case only for
+   * drive-rooted Windows paths). UNC paths, `file:` URIs, drive-relative,
+   * relative and POSIX-looking paths — and every path off Windows — stay
+   * exact identity.
+   *
+   * @param file The wire breakpoint file path
+   * @param platform Platform override for tests; implementations default to `process.platform`
+   */
+  breakpointFileKey?(file: string, platform?: NodeJS.Platform): string;
 
   /**
    * Static pre-launch knowledge of function-breakpoint support (issue #271

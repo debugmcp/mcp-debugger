@@ -34,6 +34,7 @@ import type {
 import { DEFAULT_DAP_REQUEST_TIMEOUT_MS, requestClockMs } from './dap-proxy-request-tracker.js';
 import { DapRequestFailure, DapResponseError } from './dap-response-error.js';
 import { THROWAWAY_RELEASE_TIMEOUT_MS } from './throwaway-release.js';
+import { TASKKILL_TIMEOUT_MS } from './dap-proxy-adapter-manager.js';
 import { disposeAdapterQuietly } from '../adapters/adapter-disposal.js';
 import type { DecodeEvidence } from './ending-latch.js';
 import { ErrorMessages, ProxyInitProgress } from '../utils/error-messages.js';
@@ -564,8 +565,8 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
 
     this.sessionId = config.sessionId;
     // A js-debug release can need its full attach deadline before the worker
-    // disconnects the root. Killing the worker at the ordinary 5s deadline
-    // would strand that child; leave the normal cleanup grace after release.
+    // disconnects the root. Reserve cleanup time after release, adding the
+    // Windows tree-kill allowance when the worker reports a spawned adapter.
     const policy = getPolicyForLanguage(config.language);
     this.resumeCommands = policy.liveUpdate?.resumeCommands ?? [];
     this.stopTimeoutMs = policy.childAdoption?.releaseLever === 'throwaway-attach'
@@ -2153,8 +2154,11 @@ export class ProxyManager extends EventEmitter implements IProxyManager {
         break;
 
       case 'adapter_spawned':
-        // Progress fact for the init-timeout diagnosis (issue #493) — no
-        // event to emit.
+        // Both launch and attach tree-kill a spawned adapter. Direct connects
+        // have no process to kill. Count the helper once per worker.
+        if (process.platform === 'win32' && this.initProgress.adapterPid === undefined && typeof message.pid === 'number') {
+          this.stopTimeoutMs += TASKKILL_TIMEOUT_MS;
+        }
         this.initProgress.adapterPid = typeof message.pid === 'number' ? message.pid : undefined;
         this.logger.info(`[ProxyManager] Adapter process spawned (PID ${message.pid ?? 'unknown'})`);
         break;

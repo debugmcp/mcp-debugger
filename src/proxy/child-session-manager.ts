@@ -11,7 +11,7 @@ import { EventEmitter } from 'events';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import type { AdapterPolicy, ChildReport, ExceptionBreakMode, LogpointGateContext } from '@debugmcp/shared';
 import type { DapClientBehavior, ChildSessionConfig, ParentStart } from '@debugmcp/shared';
-import { resolveExceptionFilters } from '@debugmcp/shared';
+import { breakpointFileKeyOf, resolveExceptionFilters } from '@debugmcp/shared';
 import { createLogger } from '../utils/logger.js';
 import { createChildSafePolicy } from './child-safe-policy.js';
 import type { RequestExpiry } from './dap-proxy-interfaces.js';
@@ -21,7 +21,7 @@ import type { CdpProxyClient } from './cdp-proxy-client.js';
 import type { JsStepper } from './js-stepper.js';
 import { JsTargetServices } from './js-target-services.js';
 import { sendSetBreakpointsStamping, watchConditionSyntaxErrors, matchStoredBreakpoint } from './breakpoint-condition-errors.js';
-import path from 'path';
+import { dapSourcePath } from '../utils/dap-source.js';
 
 // redirectable: the proxy worker re-points this logger into the per-session
 // proxy-<sessionId>.log at init so routing decisions are visible there (#519)
@@ -139,8 +139,11 @@ export class ChildSessionManager extends EventEmitter {
   private childSessions = new Map<string, MinimalDapClient>();
   private activeChild: MinimalDapClient | null = null;
 
-  // Breakpoint mirroring
+  // Breakpoint mirroring: `storedBreakpointPaths` maps the policy's file key
+  // to the single representative path stored in `storedBreakpoints` (issue
+  // #1619) so two spellings of one file never create two replay entries.
   private storedBreakpoints = new Map<string, DebugProtocol.SourceBreakpoint[]>();
+  private storedBreakpointPaths = new Map<string, string>();
 
   // Break-on-exception mode for child sessions (issue #220); resolved to
   // concrete filters via the adapter policy when configuring a child
@@ -466,29 +469,33 @@ export class ChildSessionManager extends EventEmitter {
       return Promise.resolve(null);
     }
 
-    const absolutePath = path.isAbsolute(sourcePath) ? sourcePath : path.resolve(sourcePath);
+    const wirePath = dapSourcePath(sourcePath);
+    const fileKey = breakpointFileKeyOf(wirePath, this.policy);
+    const canonicalPath = this.storedBreakpointPaths.get(fileKey) ?? wirePath;
     if (breakpoints.length === 0) {
       // A fresh child never saw this file's breakpoints, so replaying an
       // empty set is a no-op — drop the key instead of retaining every file
       // that ever had a breakpoint (issue #405).
-      this.storedBreakpoints.delete(absolutePath);
+      this.storedBreakpoints.delete(canonicalPath);
+      this.storedBreakpointPaths.delete(fileKey);
     } else {
-      this.storedBreakpoints.set(absolutePath, breakpoints);
+      this.storedBreakpointPaths.set(fileKey, canonicalPath);
+      this.storedBreakpoints.set(canonicalPath, breakpoints);
     }
 
     // Mirror to active child if present
     const child = this.activeChild;
     if (!child) {
       logger.info(
-        `[ChildSessionManager:${this.instanceId}] No active child to mirror ${breakpoints.length} breakpoint(s) for ${absolutePath} (adoptionInProgress=${this.adoptionInProgress}); stored for replay`
+        `[ChildSessionManager:${this.instanceId}] No active child to mirror ${breakpoints.length} breakpoint(s) for ${canonicalPath} (adoptionInProgress=${this.adoptionInProgress}); stored for replay`
       );
       return Promise.resolve(null);
     }
     logger.info(
-      `[ChildSessionManager:${this.instanceId}] Mirroring ${breakpoints.length} breakpoint(s) for ${absolutePath} to active child`
+      `[ChildSessionManager:${this.instanceId}] Mirroring ${breakpoints.length} breakpoint(s) for ${canonicalPath} to active child`
     );
     const send = (): Promise<DebugProtocol.SetBreakpointsResponse> =>
-      this.sendChildSetBreakpoints(child, absolutePath, breakpoints, options);
+      this.sendChildSetBreakpoints(child, canonicalPath, breakpoints, options);
     return send().then(async resp => {
       if (options?.expiry?.expired()) return null;
       let effective = resp;
@@ -508,14 +515,14 @@ export class ChildSessionManager extends EventEmitter {
         // which runs against a paused or freshly-attached debuggee), clear
         // the path and set again so the child must answer with real records.
         logger.info(
-          `[ChildSessionManager:${this.instanceId}] Child echoed ${echoed.length}/${breakpoints.length} breakpoint(s) for ${absolutePath} (no-change short echo); clearing and re-setting for a fresh echo`
+          `[ChildSessionManager:${this.instanceId}] Child echoed ${echoed.length}/${breakpoints.length} breakpoint(s) for ${canonicalPath} (no-change short echo); clearing and re-setting for a fresh echo`
         );
         try {
-          await this.sendChildSetBreakpoints(child, absolutePath, [], options);
+          await this.sendChildSetBreakpoints(child, canonicalPath, [], options);
           effective = await send();
         } catch (err: unknown) {
           logger.warn(
-            `[ChildSessionManager:${this.instanceId}] Fresh-echo re-set FAILED for ${absolutePath}: ${err instanceof Error ? err.message : String(err)}`
+            `[ChildSessionManager:${this.instanceId}] Fresh-echo re-set FAILED for ${canonicalPath}: ${err instanceof Error ? err.message : String(err)}`
           );
         }
       }
@@ -524,13 +531,13 @@ export class ChildSessionManager extends EventEmitter {
         .map(bp => `id=${bp.id} verified=${bp.verified} line=${bp.line}`)
         .join('; ');
       logger.info(
-        `[ChildSessionManager:${this.instanceId}] Child setBreakpoints response for ${absolutePath}: [${summary}]`
+        `[ChildSessionManager:${this.instanceId}] Child setBreakpoints response for ${canonicalPath}: [${summary}]`
       );
-      this.emitBreakpointResults(absolutePath, breakpoints, effective);
+      this.emitBreakpointResults(canonicalPath, breakpoints, effective);
       return effective;
     }).catch((err: unknown) => {
       logger.warn(
-        `[ChildSessionManager:${this.instanceId}] Child setBreakpoints mirror FAILED for ${absolutePath}: ${err instanceof Error ? err.message : String(err)}`
+        `[ChildSessionManager:${this.instanceId}] Child setBreakpoints mirror FAILED for ${canonicalPath}: ${err instanceof Error ? err.message : String(err)}`
       );
       return null;
     });
@@ -1210,5 +1217,6 @@ export class ChildSessionManager extends EventEmitter {
     this.adoptionFailedByClose = false;
     this.adoptedTargets.clear();
     this.storedBreakpoints.clear();
+    this.storedBreakpointPaths.clear();
   }
 }

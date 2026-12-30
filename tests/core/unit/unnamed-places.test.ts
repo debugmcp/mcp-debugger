@@ -117,7 +117,7 @@ describe('places nobody named', () => {
     const START = /\b(?:spawn|spawnSync|execFile|execFileSync|execFileAsync|nodeSpawn|spawnFn|crossSpawn|spawnCobc)\(\s*([^,)\s][^,)]*)/;
     const allowed: Recorded[] = [
       { file: 'src/proxy/dap-proxy-adapter-manager.ts', line: "    const adapterProcess = this.processSpawner.spawn(command, args, spawnOptions);", reason: 'The proxy\'s spawner, which resolves the command (dap-proxy-dependencies.ts).' },
-      { file: 'src/proxy/dap-proxy-adapter-manager.ts', line: "            this.processSpawner.spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {", reason: 'The same spawner.' },
+      { file: 'src/proxy/dap-proxy-adapter-manager.ts', line: "            const killer = this.processSpawner.spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {", reason: 'The same spawner.' },
       { file: 'src/proxy/dap-proxy-worker.ts', line: '      const spawnResult = await this.processManager!.spawn({', reason: 'The adapter manager above, by its options object.' },
       // windows-hide-exempt: recorded source text, not a call
       { file: 'src/session/log-message-checkers.ts', line: '      child = spawn(runtime.command, spec.args, { cwd: runtime.cwd, env: runtime.env });', reason: 'The production CheckerSpawn is defaultSpawn, which resolves against the runtime environment.' },

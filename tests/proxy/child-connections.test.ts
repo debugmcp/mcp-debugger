@@ -538,6 +538,47 @@ describe('ChildConnections: adopting a reported child', () => {
     ]);
   });
 
+  it('groups two Windows spellings into one setBreakpoints request during child adoption when the policy declares breakpointFileKey (issue #1619)', async () => {
+    adoptionDeps.policy = {
+      ...adoptionDeps.policy,
+      breakpointFileKey: (file: string) => JsDebugAdapterPolicy.breakpointFileKey!(file, 'win32')
+    };
+    connectionManager.setBreakpoints.mockResolvedValueOnce({
+      body: {
+        breakpoints: [
+          { verified: true, id: 10, line: 2 },
+          { verified: true, id: 11, line: 3 }
+        ]
+      }
+    });
+    const adopting = connections.adopt('child-1', {
+      reportId: reportAChild(),
+      breakpoints: [
+        { id: 'bp-1', file: 'C:\\proj\\tmp\\x\\child.cjs', line: 2 },
+        { id: 'bp-2', file: 'C:\\proj\\TMP\\X\\child.cjs', line: 3 }
+      ]
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    childClient.emit('initialized');
+    await adopting;
+
+    expect(connectionManager.setBreakpoints).toHaveBeenCalledTimes(1);
+    expect(connectionManager.setBreakpoints.mock.calls[0][1]).toBe('C:\\proj\\tmp\\x\\child.cjs');
+    expect(connectionManager.setBreakpoints.mock.calls[0][2]).toEqual([
+      { id: 'bp-1', file: 'C:\\proj\\tmp\\x\\child.cjs', line: 2 },
+      { id: 'bp-2', file: 'C:\\proj\\TMP\\X\\child.cjs', line: 3 }
+    ]);
+    expect(sentOf('status', (m) => m.status === 'breakpoints_synced')).toEqual([
+      expect.objectContaining({
+        sessionId: 'child-1',
+        breakpoints: [
+          { id: 'bp-1', file: 'C:\\proj\\tmp\\x\\child.cjs', line: 2, verified: true, adapterId: 10, boundLine: 2 },
+          { id: 'bp-2', file: 'C:\\proj\\TMP\\X\\child.cjs', line: 3, verified: true, adapterId: 11, boundLine: 3 }
+        ]
+      })
+    ]);
+  });
+
   it('a debugpy attach refused after configurationDone still refuses the held request: that is what unblocks the child (issue #1219)', async () => {
     // debugpy answers the attach only after configurationDone, so every
     // attach failure it reports arrives with configurationDone already

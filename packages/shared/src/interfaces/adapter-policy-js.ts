@@ -19,7 +19,7 @@ import {
 } from './js-launch-defaults.js';
 import { emptyLocalVariableExtraction, extractionFromScope, resolveExceptionFilters } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
-import { toSourceBreakpoint, type BreakpointFields } from '../utils/to-source-breakpoint.js';
+import { groupBreakpointsByFile, toSourceBreakpoint, type BreakpointFields } from '../utils/to-source-breakpoint.js';
 import { compileJsLogpoint, validateJsLogpoint } from '../utils/js-logpoint.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import type { ChildAdoptionContract, ChildReport } from './child-adoption.js';
@@ -295,8 +295,37 @@ function isJsBreakpointSyntaxErrorLine(line: string): boolean {
   return /^\d+: \S[\s\S]*$/.test(rest.slice(marker + JS_BP_SYNTAX_ERROR_INFIX.length));
 }
 
+const WINDOWS_DRIVE_ROOTED = /^[A-Za-z]:[\\/]/;
+
+/**
+ * Pure projection of the wire path js-debug receives into its
+ * `BreakpointManager._byPath` slot key (issue #1619).
+ *
+ * Taken from the vendored js-debug bundle (`vsDebugServer.js`, v1.151.0):
+ *   - `Kf = process.platform !== "win32"`, `Ai = r => Kf ? r : r.toLowerCase()`,
+ *     `this._byPath = Kf ? new Map() : new MapUsingProjection(Ai)`.
+ *   - `setBreakpoints` normalizes `source.path` through `Le(path, true)` (drive
+ *     letter case + `/` -> `\` without collapsing `..`) before indexing `_byPath`.
+ *
+ * Narrowed to drive-rooted Windows paths (`^[A-Za-z]:[\\/]`) on `win32`:
+ * forward slashes become `\` and the string is lowercased, with no
+ * `path.resolve`, no `cwd`, and no `..` collapsing. Everything else (UNC
+ * paths, `file:` URIs, drive-relative, relative, and POSIX-looking paths) and
+ * every path off Windows (Linux, macOS) returns `file` unchanged, keeping
+ * grouping aligned with `hit-verification.ts`'s `samePath` (which folds case
+ * only for drive-rooted Windows paths) so grouped child replays never lose
+ * record IDs.
+ */
+function jsBreakpointFileKey(file: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== 'win32' || !WINDOWS_DRIVE_ROOTED.test(file)) {
+    return file;
+  }
+  return file.replace(/\//g, '\\').toLowerCase();
+}
+
 export const JsDebugAdapterPolicy = {
   name: 'js-debug',
+  breakpointFileKey: jsBreakpointFileKey,
   programOutput: {
     isAdapterLine: (category: 'stdout' | 'stderr', line: string): boolean =>
       category === 'stderr' && (JS_INSPECTOR_STDERR_LINE.test(line) || isJsBreakpointSyntaxErrorLine(line)),
@@ -958,7 +987,7 @@ export const JsDebugAdapterPolicy = {
    * This includes the strict initialization sequence required by js-debug.
    */
   performHandshake: async (context) => {
-    const { proxyManager: pm, sessionId, dapLaunchArgs, scriptPath, scriptArgs, breakpoints, launchConfig, breakOnExceptions } = context;
+    const { proxyManager: pm, sessionId, dapLaunchArgs, scriptPath, scriptArgs, breakpoints, launchConfig, breakOnExceptions, resolveSourcePath } = context;
 
     if (!pm || !pm.isRunning()) {
       console.warn(
@@ -1032,16 +1061,16 @@ export const JsDebugAdapterPolicy = {
     }
     
     try {
-      // Group queued breakpoints by file, mapping via this policy's wire
-      // form (logpoints compiled, #850) over the shared toSourceBreakpoint so
-      // no per-breakpoint field is dropped (#235)
-      const grouped: Map<string, DebugProtocol.SourceBreakpoint[]> = new Map();
-      for (const breakpoint of breakpoints.values()) {
-        const arr = grouped.get(breakpoint.file) || [];
-        arr.push(JsDebugAdapterPolicy.logpoints.toWire(breakpoint));
-        grouped.set(breakpoint.file, arr);
-      }
-      for (const [file, bps] of grouped) {
+      // Group and send queued breakpoints under the same DAP wire form
+      // (`resolveSourcePath`, i.e. `dapSourcePath`) that live sync, resync,
+      // the in-session child mirror and adopted forks use (issues #1147,
+      // #1619), keyed by `breakpointFileKey` so every Windows drive-rooted
+      // spelling of one file occupies a single js-debug `_byPath` slot.
+      // Each entry is mapped via this policy's wire form (logpoints compiled,
+      // #850) over the shared toSourceBreakpoint so no field is dropped (#235).
+      const grouped = groupBreakpointsByFile(breakpoints.values(), JsDebugAdapterPolicy, resolveSourcePath);
+      for (const { file, breakpoints: groupBps } of grouped) {
+        const bps = groupBps.map((breakpoint) => JsDebugAdapterPolicy.logpoints.toWire(breakpoint));
         console.info(
           `[JsDebugAdapterPolicy] [JS] Sending 'setBreakpoints' for ${file} (${bps.length})`
         );
