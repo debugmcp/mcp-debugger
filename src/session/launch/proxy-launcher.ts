@@ -13,8 +13,8 @@
  * exists, `AdapterLaunchPlan` once one does) so each can be tested on its own.
  *
  * Preparation and commitment are kept apart (issue #812): `prepareLaunchInputs`
- * and `prepareAdapter` compute everything and write nothing to the session,
- * handing back a `LaunchPreparationRecord`; `start()` commits that record and
+ * and `prepareAdapter` return a `LaunchPreparationRecord`. A live attach
+ * observes the transform to publish locality. `start()` commits the record and
  * starts the proxy, and a dry run answers with it and leaves the session as it
  * found it.
  */
@@ -68,6 +68,8 @@ export interface ProxyLaunchRequest {
   scriptArgs?: string[];
   dapLaunchArgs?: Partial<CustomLaunchRequestArguments>;
   adapterLaunchConfig?: Record<string, unknown>;
+  /** Let the attach controller publish the dialled endpoint before executable resolution. */
+  onAttachConfig?: (config: LanguageSpecificLaunchConfig) => void;
   breakOnExceptions?: ExceptionBreakMode;
   /** The launcher's decision that this launch runs with the debugger off (issues #710, #746). */
   debuggerOff?: boolean;
@@ -465,8 +467,8 @@ export class ProxyLauncher {
   }
 
   /**
-   * Everything that needs an adapter, on one lease, writing nothing to the
-   * session: acquire it, transform the configuration, settle the toolchain
+   * Everything that needs an adapter, on one lease. Acquire the adapter,
+   * transform the configuration, settle the toolchain
    * verdict, resolve the executable, assemble the plan. The caller decides
    * what the record becomes — `start()` commits it and transfers the lease to
    * the ProxyManager; a dry run answers with it and releases the lease (issue
@@ -556,6 +558,7 @@ export class ProxyLauncher {
     let transformedLaunchConfig: LanguageSpecificLaunchConfig | undefined;
     try {
       transformedLaunchConfig = await this.transformAdapterConfig(session, adapter, inputs, record);
+      if (inputs.isAttachMode) request.onAttachConfig?.(transformedLaunchConfig);
     } finally {
       if (!inputs.isAttachMode) {
         // Notices name caller keys. Redact them here, the same way the output

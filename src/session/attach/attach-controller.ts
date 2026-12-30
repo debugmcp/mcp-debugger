@@ -203,9 +203,14 @@ export class AttachController {
 
     // Update to INITIALIZING state and set lifecycle to ACTIVE
     const previousEnding = session.ending;
+    const previousLocality = session.run.attachLocality;
+    let proxyStarted = false;
+    const portAttach = attachConfig.port !== undefined && !attachConfig.processId;
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'attach', event: 'start' });
     session.run.attachMode = true;
-    session.run.attachLocality = attachLocality;
+    // A breakpoint can arrive during adapter acquisition. A bare port does
+    // not establish loopback until the transform tells us what it dials.
+    session.run.attachLocality = portAttach ? 'unknown' : attachLocality;
     this.ctx.updateSession(sessionId, {
       sessionLifecycle: SessionLifecycleState.ACTIVE,
     });
@@ -253,14 +258,17 @@ export class AttachController {
         // merged over the attach config before transformAttachConfig (issue #336)
         adapterLaunchConfig: adapterConfig,
         breakOnExceptions,
+        onAttachConfig: config => {
+          if (!portAttach) return;
+          const host = attachPortHost(addressing, config);
+          session.run.attachLocality = host
+            ? attachLocalityOf({ port: attachConfig.port, host })
+            : 'unknown';
+        }
       });
+      proxyStarted = true;
       const portHost = attachPortHost(addressing, attachConfigData);
       const port = parseAttachUri(attachConfigData.vmServiceUri)?.port || attachConfig.port;
-      if (attachConfig.port !== undefined && !attachConfig.processId) {
-        session.run.attachLocality = portHost
-          ? attachLocalityOf({ port: attachConfig.port, host: portHost })
-          : 'unknown';
-      }
       // What the mode arms on this policy, and whether an uncaught exception
       // will stop the target at all (issue #1032) — the same record a launch
       // keeps, so a wait_for_stop on an attached target reads one truth: with
@@ -581,6 +589,7 @@ export class AttachController {
         await closing.over;
       }
       const diagnosticData = await failProxySetup(this.ctx, session, error, 'attachToProcess');
+      if (!proxyStarted) session.run.attachLocality = previousLocality;
       session.failureDiagnostics = Object.keys(diagnosticData).length > 0
         ? diagnosticData
         : undefined;

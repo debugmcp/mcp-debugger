@@ -41,6 +41,8 @@ import type {
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
+import { DartDebugAdapter } from '@debugmcp/adapter-dart';
+import { runFactsOf } from '../../../../src/session/run-facts.js';
 import { isForeignAttach } from '../../../../src/server/handlers/shared.js';
 import { createMockAdapterDependencies } from '../../../test-utils/helpers/adapter-dependencies.js';
 
@@ -253,6 +255,48 @@ describe('SessionManagerOperations attach modes', () => {
     expect(mockSession.run.attachLocality).toBe('remote');
   });
 
+  it('keeps a remote Dart VM foreign throughout proxy startup (#1623)', async () => {
+    mockSession.language = DebugLanguage.DART;
+    const dart = new DartDebugAdapter(createMockAdapterDependencies());
+    vi.spyOn(dart, 'buildAdapterCommand').mockReturnValue({ command: 'dart', args: [] });
+    const read = () => runFactsOf(mockSession, () => undefined);
+    let duringAcquisition, duringResolution, duringStart;
+    vi.mocked(mockDependencies.adapterRegistry.create).mockImplementation(async () => {
+      duringAcquisition = read();
+      return dart;
+    });
+    vi.spyOn(dart, 'resolveExecutablePath').mockImplementation(async () => {
+      duringResolution = read();
+      return 'dart';
+    });
+    mockProxyManager.start.mockImplementation(async () => {
+      duringStart = read();
+    });
+
+    const result = await operations.attachToProcess(mockSession.id, {
+      port: 8181, adapterConfig: { vmServiceUri: 'ws://remote.example:9999/tok=/ws' }, stopOnEntry: false
+    });
+
+    expect(result.success, result.error).toBe(true);
+    expect(duringAcquisition).toMatchObject({ attached: true, targetLocality: 'unknown' });
+    expect(duringResolution).toMatchObject({ attached: true, targetLocality: 'remote' });
+    expect(duringStart).toMatchObject({ attached: true, targetLocality: 'remote' });
+  });
+
+  it.each(['acquire', 'start'])('restores prior locality when %s rejects (#1623)', async stage => {
+    mockSession.run.attachLocality = 'pid';
+    const failure = new Error('startup failed');
+    if (stage === 'acquire') {
+      vi.mocked(mockDependencies.adapterRegistry.create).mockRejectedValue(failure);
+    } else {
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter());
+      mockProxyManager.start.mockRejectedValue(failure);
+    }
+    const result = await operations.attachToProcess(mockSession.id, { port: 8181, host: 'remote.example' });
+    expect(result.error).toContain(failure.message);
+    expect(mockSession.run.attachLocality).toBe('pid');
+  });
+
   it('names the VM service URI port instead of the requested port', async () => {
     const vmServiceUri = 'ws://remote.example:9999/tok=/ws';
     vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(
@@ -443,7 +487,7 @@ describe('SessionManagerOperations attach modes', () => {
 
     it.each([
       ['pid', { processId: 4242 }, pidOnly],
-      ['loopback', { port: 12345 }, portOnly],
+      ['unknown', { port: 12345 }, portOnly],
       ['loopback', { host: '[::1]', port: 12345 }, portOnly],
       ['remote', { host: '10.0.0.5', port: 12345 }, portOnly]
     ] as const)('records attachLocality %s on the session as the attach starts', async (locality, request, metadata) => {
@@ -452,11 +496,14 @@ describe('SessionManagerOperations attach modes', () => {
         transform: (cfg) => ({ request: 'attach', pid: cfg.processId, host: cfg.host, port: cfg.port })
       });
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapterStub);
-      mockProxyManager.start.mockRejectedValue(new Error('stop here'));
+      let atStart;
+      mockProxyManager.start.mockImplementation(async () => {
+        atStart = runFactsOf(mockSession, () => undefined);
+      });
 
-      await operations.attachToProcess('test-session', request);
+      await operations.attachToProcess('test-session', { ...request, stopOnEntry: false });
 
-      expect(mockSession.run).toMatchObject({ attachMode: true, attachLocality: locality });
+      expect(atStart).toMatchObject({ attached: true, targetLocality: locality });
     });
   });
 
