@@ -7,6 +7,7 @@
  */
 import { execFile } from 'child_process';
 import * as fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'path';
 import { promisify } from 'util';
 import { resolveCommand } from '@debugmcp/shared';
@@ -255,18 +256,29 @@ export async function listPidsByImage(
   return (await listProcessesByImage(image, options)).map((proc) => proc.pid);
 }
 
-/** Existence only (`kill(pid, 0)`); EPERM means it exists but is not ours. */
+/**
+ * Cheap existence probe. A Linux zombie has stopped executing even if its
+ * parent never reaps it. On Windows use the async wait for exit assertions:
+ * signal zero alone cannot establish that an existing process is running.
+ */
 export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
+    return process.platform !== 'linux' ||
+      !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH' || code === 'ENOENT') return false;
+    if (code === 'EPERM' || code === 'EACCES') return true;
+    throw error;
   }
 }
 
 /** Windows FILETIME exceeds Number.MAX_SAFE_INTEGER. Keep all 100 ns digits. */
-async function windowsIdentities(pids: readonly number[], options: ProcessQueryOptions) {
+async function windowsIdentities(pids: readonly number[], options: ProcessQueryOptions, deadline = 0) {
+  if (!Number.isSafeInteger(deadline) || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)) {
+    throw new Error('Expected integer deadline and positive integer process IDs');
+  }
   // Call the getter explicitly so PowerShell propagates exceptions instead
   // of returning null for a failed property read.
   const script = `
@@ -275,7 +287,11 @@ async function windowsIdentities(pids: readonly number[], options: ProcessQueryO
       $p = $null
       try {
         $p = [System.Diagnostics.Process]::GetProcessById($id)
-        [string]$id + ':' + $p.get_StartTime().ToFileTimeUtc().ToString()
+        if ($p.get_HasExited()) { continue }
+        $started = $p.get_StartTime().ToFileTimeUtc().ToString()
+        $remaining = ${deadline} - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        if ($remaining -gt 0 -and $p.WaitForExit([int]$remaining)) { continue }
+        if (!$p.get_HasExited()) { [string]$id + ':' + $started }
       } catch {
         $cause = $_.Exception.GetBaseException()
         if ($cause -is [ArgumentException] -or $cause -is [InvalidOperationException]) { continue }
@@ -299,6 +315,24 @@ async function windowsIdentities(pids: readonly number[], options: ProcessQueryO
   });
 }
 
+// #1076: under two concurrent suites the median PowerShell lookup took
+// 665 ms. Give quick exits a 500 ms head start, then use one batched lookup.
+// WaitForExit wakes on termination. All PIDs and retries share the deadline.
+async function waitWindows(
+  pids: readonly number[], options: ProcessQueryOptions, timeoutMs: number, identities?: readonly string[]
+): Promise<number[]> {
+  const deadline = Date.now() + timeoutMs;
+  let live = [...new Set(pids)].filter(isProcessAlive);
+  if (live.length && timeoutMs > 0) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(500, timeoutMs)));
+    live = live.filter(isProcessAlive);
+  }
+  if (!live.length) return [];
+  const current = await windowsIdentities(live, options, deadline);
+  // Without a prior capture, access denied is not proof of exit.
+  return current.filter(id => !identities || identities.includes(id)).map(id => Number(id.split(':')[0]));
+}
+
 /** Snapshot before the action under test. POSIX only checks liveness and image. */
 export async function captureProcesses(input: readonly number[], options: ProcessQueryOptions = {}) {
   const pids = [...new Set(input)];
@@ -312,24 +346,19 @@ export async function captureProcesses(input: readonly number[], options: Proces
     if (!identities.some(id => Number(id.split(':')[0]) === pid)) throw new Error(`Process exited before capture: ${pid}`);
   }
 
-  // An inaccessible PID cannot match a previously readable creation time.
-  async function matchingWindowsPids(live: readonly number[]) {
-    const current = await windowsIdentities(live, options);
-    return current.filter(id => identities.includes(id)).map(id => Number(id.split(':')[0]));
-  }
-
   return {
     pids: Object.freeze(pids),
     identities: Object.freeze(identities),
     async waitForExit(image?: string, timeoutMs = 5000): Promise<number[]> {
-      const live = await waitForProcessesToExit(pids, { ...options, timeoutMs, image: windows ? undefined : image });
-      return windows && live.length ? matchingWindowsPids(live) : live;
+      return windows
+        ? waitWindows(pids, options, timeoutMs, identities)
+        : waitForProcessesToExit(pids, { ...options, timeoutMs, image });
     },
     /** Last resort only. Recheck each captured PID immediately before signalling it. */
     async endSurvivors(image: string, listMatching = () => listPidsByImage(image, options)): Promise<void> {
       for (const pid of pids) {
         if (!isProcessAlive(pid)) continue;
-        const matches = windows ? await matchingWindowsPids([pid]) : await listMatching();
+        const matches = windows ? await waitWindows([pid], options, 0, identities) : await listMatching();
         if (!matches.includes(pid)) continue;
         try {
           process.kill(pid, 'SIGKILL');
@@ -351,8 +380,9 @@ export async function waitForProcessesToExit(
   { timeoutMs = 5000, intervalMs = 250, image, ...options }: ProcessQueryOptions & { timeoutMs?: number; intervalMs?: number; image?: string } = {}
 ): Promise<number[]> {
   const deadline = Date.now() + timeoutMs;
-  let survivors = pids.filter(isProcessAlive);
-  while (survivors.length > 0 && Date.now() < deadline) {
+  const windows = (options.platform ?? process.platform) === 'win32';
+  let survivors = windows ? await waitWindows(pids, options, timeoutMs) : pids.filter(isProcessAlive);
+  while (!windows && survivors.length > 0 && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
     survivors = survivors.filter(isProcessAlive);
   }

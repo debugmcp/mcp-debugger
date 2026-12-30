@@ -4,6 +4,7 @@
  * OS says. A matching image alone never establishes ownership.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { spawn, type ChildProcess } from 'child_process';
 import {
@@ -139,6 +140,47 @@ describe('process-table helper (issue #885)', () => {
     // A fresh capture forces GetProcessById even when signal zero would fail.
     await expect(captureProcesses([pid])).rejects.toThrow(`Process exited before capture: ${pid}`);
   }, CASE_TIMEOUT_MS);
+
+  it.skipIf(process.platform !== 'win32')('reports exit while another process still holds the child handle', async () => {
+    const proc = spawnIdleNode();
+    const pid = proc.pid!;
+    const app = await captureProcesses([pid]);
+    const holder = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $p = [Diagnostics.Process]::GetProcessById(${pid})
+      try {
+        $null = $p.Handle
+        'ready'
+        if ($p.WaitForExit(30000) -and $p.HasExited) { 'exited' }
+        $null = [Console]::ReadLine()
+      } finally { $p.Dispose() }
+    `], { windowsHide: true });
+    const closed = once(holder, 'close');
+    const lines = createInterface({ input: holder.stdout })[Symbol.asyncIterator]();
+    try {
+      expect((await lines.next()).value).toBe('ready');
+      const exited = once(proc, 'exit');
+      proc.kill();
+      await exited;
+      expect((await lines.next()).value).toBe('exited');
+      expect(await app.waitForExit()).toEqual([]);
+      await expect(captureProcesses([pid])).rejects.toThrow(`Process exited before capture: ${pid}`);
+      expect(holder.exitCode).toBeNull();
+    } finally {
+      holder.stdin.end();
+      await closed;
+    }
+  }, CASE_TIMEOUT_MS);
+
+  it('checks Windows exit before exhausting a live signal-zero probe', async () => {
+    const execFile = vi.fn().mockResolvedValue({ stdout: '[]' });
+    const waiting = waitForProcessesToExit([process.pid], { platform: 'win32', execFile, timeoutMs: 5000 });
+    expect(await waiting).toEqual([]);
+    expect(execFile).toHaveBeenCalledOnce();
+    const script = execFile.mock.calls[0][1].at(-1);
+    expect(script).toContain('get_HasExited');
+    expect(script).toContain('WaitForExit');
+  });
 
   it('refuses a changed creation time and ends only the matching live child', async () => {
     const proc = spawnIdleNode();

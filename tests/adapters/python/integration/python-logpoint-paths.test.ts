@@ -22,6 +22,7 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PYTHON_LOGPOINT_CHECKER } from '@debugmcp/shared';
+import { isProcessAlive, waitForProcessesToExit } from '../../../test-utils/helpers/process-table.js';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
 import { interpretersUnderTest } from './logpoint-interpreters.js';
 
@@ -104,26 +105,6 @@ function startedCheckers(name: string): number[] {
 async function checkersOf(name: string, count = 1): Promise<number[]> {
   await until(() => startedCheckers(name).length >= count, 5_000);
   return startedCheckers(name);
-}
-
-/**
- * Whether the process still runs. One that exited and that nobody has reaped
- * yet is not running: an orphan's exit waits for its new parent to reap it,
- * and in a container whose first process reaps nothing it stays a zombie.
- */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  try {
-    // /proc/<pid>/stat: "pid (comm) state ..."; the command may hold spaces and parentheses.
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
-  } catch {
-    return true;
-  }
 }
 
 /** Every process a test here started, killed after each test if it still runs. */
@@ -220,7 +201,7 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
     await server?.close();
     server = undefined;
     for (const child of started.splice(0)) {
-      if (child.pid !== undefined && alive(child.pid)) child.kill();
+      if (child.pid !== undefined && isProcessAlive(child.pid)) child.kill();
     }
     if (scratch) fs.rmSync(scratch, { recursive: true, force: true });
   });
@@ -268,11 +249,11 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
 
     const checkers = await checkersOf('logpoint-path-live');
     expect(checkers.length).toBeGreaterThan(0);
-    expect(checkers.filter(alive)).toEqual(checkers);
+    expect(checkers.filter(isProcessAlive)).toEqual(checkers);
     await s.call('close_debug_session');
     s.sessionId = undefined;
     // Gone when the close answered: the close awaits the checker's stop.
-    expect(checkers.filter(alive)).toEqual([]);
+    expect(await waitForProcessesToExit(checkers, { timeoutMs: 0 })).toEqual([]);
   }, 120_000);
 
   it('path 3, a child session: its adoption carries the wire its own check produced; the checker ends with the run', async () => {
@@ -296,7 +277,7 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
     // The run ended: no checker of it is left (it was stopped when the root's state went terminal).
     const checkers = await checkersOf('logpoint-path-child');
     expect(checkers.length).toBeGreaterThan(0);
-    expect(await until(() => checkers.every((pid) => !alive(pid)), 5_000)).toBe(true);
+    expect(await waitForProcessesToExit(checkers)).toEqual([]);
   }, 120_000);
 
   it.skipIf(!other)('a child on another interpreter gets the message as written, and says why', async () => {
@@ -329,8 +310,8 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
     expect(restarted.data?.logMessageChecks?.[0]).toMatchObject({ logMessage: '{x!r}', logMessageSent: WIRE, status: 'rewritten' });
     const second = (await checkersOf('logpoint-path-restart', first.length + 1)).filter((pid) => !first.includes(pid));
     expect(second.length).toBeGreaterThan(0);
-    expect(second.filter(alive)).toEqual(second);
-    expect(first.filter(alive)).toEqual([]);
+    expect(second.filter(isProcessAlive)).toEqual(second);
+    expect(await waitForProcessesToExit(first, { timeoutMs: 0 })).toEqual([]);
     const sent = sentLogMessages(trace, fixture).filter((r) => r.conn === 'parent');
     expect(sent.length).toBeGreaterThanOrEqual(2);
     expect(sent.at(-1)?.messages).toEqual([WIRE]);
@@ -338,7 +319,7 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
     const ended = await s.call('wait_for_stop', { timeout: 60_000 });
     expect(ended.state).toBe('stopped');
     // The run ended: its checker stops with it (stdin closed; killed after 1 s at most).
-    expect(await until(() => second.every((pid) => !alive(pid)), 5_000)).toBe(true);
+    expect(await waitForProcessesToExit(second)).toEqual([]);
   }, 120_000);
 
   it.each([
@@ -399,12 +380,12 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
         }
       });
     });
-    expect(alive(checkerPid)).toBe(true);
+    expect(isProcessAlive(checkerPid)).toBe(true);
     const killedAt = Date.now();
     // Outright: SIGKILL, TerminateProcess on Windows. Nothing of the owner runs, so only the pipe's close tells the checker.
     owner.kill('SIGKILL');
-    expect(await until(() => !alive(owner.pid!), 5_000)).toBe(true);
-    expect(await until(() => !alive(checkerPid), 5_000)).toBe(true);
+    expect(await waitForProcessesToExit([owner.pid!])).toEqual([]);
+    expect(await waitForProcessesToExit([checkerPid])).toEqual([]);
     console.log(`[logpoint paths] the checker exited ${Date.now() - killedAt} ms after its owner was killed`);
   }, 60_000);
 });

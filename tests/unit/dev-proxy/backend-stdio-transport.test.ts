@@ -17,30 +17,22 @@ import { getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { captureProcesses } from '../../test-utils/helpers/process-table.js';
 import { BackendStdioTransport } from '../../../tools/dev-proxy/backend-stdio-transport.mjs';
 
 // A backend that never answers: what a shutdown finds while a start is still negotiating.
 const SILENT = { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'] };
 
-const isAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe('dev-proxy backend stdio transport', () => {
-  const pids: number[] = [];
+  let backend: Awaited<ReturnType<typeof captureProcesses>> | undefined;
   const transports: BackendStdioTransport[] = [];
 
   afterEach(async () => {
     for (const transport of transports.splice(0)) await transport.close().catch(() => undefined);
-    for (const pid of pids.splice(0)) {
-      try { process.kill(pid); } catch { /* already gone */ }
-    }
+    await backend?.endSurvivors('node');
+    backend = undefined;
   });
 
   function negotiating(signal: AbortSignal) {
@@ -49,7 +41,6 @@ describe('dev-proxy backend stdio transport', () => {
     const client = new Client({ name: 'backend-transport-test', version: '0.0.0' }, { versionNegotiation: { mode: 'auto' } });
     const connecting = client.connect(transport, { signal }).then(() => 'connected' as const, () => 'rejected' as const);
     const pid = transport.pid!;
-    pids.push(pid);
     return { transport, connecting, pid };
   }
 
@@ -63,13 +54,13 @@ describe('dev-proxy backend stdio transport', () => {
   it('ends a start that is still negotiating when the proxy shuts down: the connect settles and the backend is gone', async () => {
     const shutdown = new AbortController();
     const { connecting, pid } = negotiating(shutdown.signal);
-    expect(isAlive(pid)).toBe(true);
+    backend = await captureProcesses([pid]);
 
     shutdown.abort();
 
     // Without the transport's own close the SDK leaves this pending past the abort.
     expect(await Promise.race([connecting, delay(4000).then(() => 'still pending' as const)])).toBe('rejected');
-    await expect.poll(() => isAlive(pid), { timeout: 8000 }).toBe(false);
+    expect(await backend.waitForExit('node', 8000)).toEqual([]);
   }, 20_000);
 
   it('lets go of the shutdown signal once it is closed, so restarts do not pile listeners onto it', async () => {

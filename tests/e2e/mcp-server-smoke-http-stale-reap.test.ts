@@ -20,6 +20,7 @@ import * as net from 'net';
 import { existsSync, readFileSync, rmSync, mkdtempSync } from 'fs';
 import { spawn, ChildProcess } from 'child_process';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { captureProcesses } from '../test-utils/helpers/process-table.js';
 import { parseSdkToolResult, waitForHealthEndpoint, pollUntil } from './smoke-test-utils.js';
 
 const TEST_TIMEOUT = 90000;
@@ -30,15 +31,6 @@ const MOCK_SCRIPT = path.join(projectRoot, 'examples', 'python', 'simple_test.py
 let serverProcess: ChildProcess | null = null;
 let mcpClient: Client | null = null;
 let tmpDir: string | null = null;
-
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function findAvailablePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -176,7 +168,7 @@ describe('MCP Server E2E HTTP stale-session reap (issue #502)', () => {
       }
     }, 10000, 100);
     expect(workerPid).toBeDefined();
-    expect(pidAlive(workerPid!)).toBe(true);
+    const worker = await captureProcesses([workerPid!]);
 
     // Run the debuggee to natural termination: continue to the breakpoint,
     // then past it (the mock adapter terminates after the last breakpoint).
@@ -223,12 +215,7 @@ describe('MCP Server E2E HTTP stale-session reap (issue #502)', () => {
     expect(idleClosed).toBe(true);
 
     // …and the worker OS process must actually die.
-    const workerGone = await pollUntil(
-      async () => (pidAlive(workerPid!) ? undefined : true),
-      20000,
-      250
-    );
-    expect(workerGone).toBe(true);
+    expect(await worker.waitForExit('node', 20000)).toEqual([]);
 
     // The teardown must have been graceful: no 5s force-kill escalation
     // (the only thing that reaped the stranded worker on unfixed code), and

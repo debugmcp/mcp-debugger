@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { captureProcesses } from '../../../test-utils/helpers/process-table.js';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
 
 type LaunchAnswer = ToolAnswer & {
@@ -127,31 +128,11 @@ function startInspectTarget(scriptPath: string): Promise<{ child: ChildProcess; 
   });
 }
 
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function waitForPidExit(pid: number, timeoutMs = 5_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) {
-      return true;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return !isPidAlive(pid);
-}
-
 describe('JavaScript launch whose program never connects to js-debug (issue #1464) @requires-node', () => {
   let server: StdioClientHandle | undefined;
   let tempDir: string | undefined;
   let inspectChild: ChildProcess | undefined;
-  let fixturePid: number | undefined;
+  let fixture: Awaited<ReturnType<typeof captureProcesses>> | undefined;
 
   afterEach(async () => {
     await server?.close();
@@ -160,16 +141,10 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
       inspectChild.kill();
     }
     inspectChild = undefined;
-    if (fixturePid !== undefined && isPidAlive(fixturePid)) {
-      try {
-        process.kill(fixturePid, 'SIGKILL');
-      } catch {
-        // Already exited.
-      }
-    }
-    fixturePid = undefined;
+    await fixture?.endSurvivors('node');
+    fixture = undefined;
     if (tempDir) {
-      fs.rmSync(tempDir, { recursive: true, force: true });
+      await fs.promises.rm(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       tempDir = undefined;
     }
   });
@@ -407,9 +382,9 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
     );
 
     expect(fs.existsSync(pidFile), 'fixture process should have started and written its PID').toBe(true);
-    fixturePid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+    const fixturePid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     expect(Number.isInteger(fixturePid) && fixturePid > 0).toBe(true);
-    expect(isPidAlive(fixturePid), `fixture process ${fixturePid} should still be alive after readiness ceiling`).toBe(true);
+    fixture = await captureProcesses([fixturePid]);
 
     const waited = await server.call<LaunchAnswer>('wait_for_stop', { timeout: 2_000 });
     expect(waited.success, JSON.stringify(waited)).toBe(true);
@@ -426,8 +401,8 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
     server.sessionId = undefined;
     expect(closed.success, JSON.stringify(closed)).toBe(true);
     expect(
-      await waitForPidExit(fixturePid, 5_000),
+      await fixture.waitForExit('node'),
       `fixture process ${fixturePid} should be gone after close_debug_session`
-    ).toBe(true);
+    ).toEqual([]);
   }, 90_000);
 });
