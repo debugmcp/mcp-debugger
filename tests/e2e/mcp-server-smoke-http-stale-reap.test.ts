@@ -21,7 +21,6 @@ import { existsSync, readFileSync, rmSync, mkdtempSync } from 'fs';
 import { spawn, ChildProcess } from 'child_process';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, waitForHealthEndpoint, pollUntil } from './smoke-test-utils.js';
-import { listTaggedProxies } from '../../src/utils/proxy-orphan-reaper.js';
 
 const TEST_TIMEOUT = 90000;
 
@@ -122,8 +121,6 @@ describe('MCP Server E2E HTTP stale-session reap (issue #502)', () => {
         MCP_DEBUG_SESSION_IDLE_SWEEP_MS: '1000'
       }
     });
-    const serverPid = serverProcess.pid!;
-
     await waitForHealthEndpoint(port, 15000);
 
     const transport = new StreamableHTTPClientTransport(
@@ -131,6 +128,22 @@ describe('MCP Server E2E HTTP stale-session reap (issue #502)', () => {
     );
     mcpClient = new Client({ name: 'stale-reap-502', version: '1.0.0' });
     await mcpClient.connect(transport);
+
+    // StreamableHTTPClientTransport opens its standalone GET SSE stream
+    // asynchronously after notifications/initialized returns 202. Confirm
+    // /health reports attended before creating the debug session so the idle
+    // policy cannot fire before the intentional abandonment below.
+    const attended = await pollUntil(async () => {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/health`);
+        if (!res.ok) return undefined;
+        const body = (await res.json()) as { attended?: boolean };
+        return body.attended === true ? true : undefined;
+      } catch {
+        return undefined;
+      }
+    }, 10000, 100);
+    expect(attended).toBe(true);
 
     const created = parseSdkToolResult(await mcpClient.callTool({
       name: 'create_debug_session',
@@ -150,11 +163,18 @@ describe('MCP Server E2E HTTP stale-session reap (issue #502)', () => {
     }));
     expect(started.success).toBe(true);
 
-    // Capture the worker pid via its argv tags while it is alive.
+    // Read the worker pid directly from the server log (ProxyManager logs it
+    // right after spawn) instead of shelling out to listTaggedProxies(), whose
+    // 5s PowerShell/CIM cap silently returns [] under Windows load or WMI
+    // contention (issue #1620).
     const workerPid = await pollUntil(async () => {
-      const workers = (await listTaggedProxies()).filter(w => w.ownerPid === serverPid);
-      return workers.length > 0 ? workers[0].pid : undefined;
-    }, 10000, 200);
+      try {
+        const match = readFileSync(logFile, 'utf8').match(/\[ProxyManager\] Proxy spawned with PID: (\d+)/);
+        return match ? Number(match[1]) : undefined;
+      } catch {
+        return undefined;
+      }
+    }, 10000, 100);
     expect(workerPid).toBeDefined();
     expect(pidAlive(workerPid!)).toBe(true);
 
