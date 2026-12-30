@@ -544,6 +544,59 @@ describe('execution tool handlers', () => {
       expect(payload.pending).toBeUndefined();
     });
 
+    it.each([
+      [
+        'breakpoint',
+        {
+          reason: 'breakpoint',
+          threadId: 1,
+          timestamp: 1_700_000_000_000,
+          description:
+            'Condition x == 2 was not evaluated: evaluating it in this frame failed (x). Stopped here instead of passing the breakpoint.'
+        }
+      ],
+      [
+        'exception',
+        {
+          reason: 'exception',
+          threadId: 1,
+          timestamp: 1_700_000_000_000,
+          description: 'java.lang.IllegalStateException: boom',
+          text: 'java.lang.IllegalStateException'
+        }
+      ]
+    ] as const)(
+      'hoists lastStop on a step ending in %s under the same field as wait_for_stop (issue #1614)',
+      async (reason, lastStop) => {
+        ctx.sessionManager.getSession.mockReturnValue({
+          run: {},
+          id: 'test-session',
+          sessionLifecycle: SessionLifecycleState.ACTIVE
+        });
+        const location = { file: '/app/Lambdas.java', line: 7, column: 1 };
+        const message = `Stepped over; stopped on '${reason}' rather than on the step itself (see stopReason).`;
+        ctx.sessionManager.stepOver.mockResolvedValue({
+          success: true,
+          state: 'paused',
+          data: { message, stopReason: reason, lastStop, location }
+        });
+        ctx.sessionManager.waitForStop.mockResolvedValue({
+          success: true,
+          state: 'paused',
+          data: { sessionId: 'test-session', message: `Paused (${reason}) at /app/Lambdas.java:7`, lastStop, location }
+        });
+
+        const stepPayload = JSON.parse((await stepTool(ctx, { sessionId: 'test-session' }, 'step_over')).content[0].text);
+        const waitPayload = JSON.parse((await waitForStopTool(ctx, { sessionId: 'test-session' }, 'wait_for_stop')).content[0].text);
+
+        expect(stepPayload.message).toBe(message);
+        expect(stepPayload.stopReason).toBe(reason);
+        expect(stepPayload.lastStop).toEqual(lastStop);
+        expect(stepPayload.lastStop).toEqual(waitPayload.lastStop);
+        expect(stepPayload.message).not.toContain(lastStop.description);
+      }
+    );
+
     it('passes the controller wording through alongside a non-interrupting stopReason (issue #678)', async () => {
       ctx.sessionManager.getSession.mockReturnValue({
         run: {},

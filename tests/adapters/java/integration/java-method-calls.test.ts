@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { BRIDGE_READY, JDWP_PORT, JVM_STARTUP_TIMEOUT_MS, StartupExitError, useJvmStartup } from '../../../test-utils/helpers/java-startup.js';
 import { TcpDapClient } from '../../../test-utils/helpers/dap-test-client.js';
+import { startStdioClient, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
 
 const startJvm = useJvmStartup();
 const TEST_TIMEOUT_MS = 4 * JVM_STARTUP_TIMEOUT_MS + 30_000;
@@ -2664,4 +2665,56 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
       await expectNoUnreportedSuspension();
     }, TEST_TIMEOUT_MS);
   }
+
+  // #1614: stepping onto a breakpoint whose condition cannot be evaluated must
+  // carry the same lastStop.description through step_over as through wait_for_stop.
+  it('launch (MCP): #1614: step_over onto a breakpoint with an unevaluable condition carries lastStop.description matching wait_for_stop', async () => {
+    type StepOrWaitAnswer = ToolAnswer & {
+      pending?: boolean;
+      stopReason?: string;
+      lastStop?: { reason?: string; description?: string; threadId?: number };
+      location?: { file: string; line: number };
+    };
+    const instanceLine = lineOf('Lambdas', 'INSTANCE');
+    const beforeInstanceLine = instanceLine - 1;
+    const condition = 'x == 2 && bump == 5 && base == 10';
+    const lambdasSource = path.join(work, 'Lambdas.java');
+    const mcp = await startStdioClient({ name: 'java-step-unevaluable-condition-1614' });
+    try {
+      await mcp.createSession('java', 'java-step-1614');
+      expect(await mcp.call('set_breakpoint', { file: lambdasSource, line: beforeInstanceLine })).toMatchObject({ success: true });
+      expect(await mcp.call('set_breakpoint', { file: lambdasSource, line: instanceLine, condition })).toMatchObject({ success: true });
+      let started = await mcp.call<StepOrWaitAnswer>('start_debugging', {
+        scriptPath: lambdasSource,
+        adapterLaunchConfig: { program: 'Lambdas', classpath: work, cwd: work },
+        dapLaunchArgs: { stopOnEntry: false }
+      });
+      if (started.pending) {
+        started = await mcp.call<StepOrWaitAnswer>('wait_for_stop', { timeout: 20_000 });
+      }
+      expect(started, JSON.stringify(started)).toMatchObject({
+        success: true,
+        state: 'paused',
+        location: { line: beforeInstanceLine }
+      });
+
+      const stepped = await mcp.call<StepOrWaitAnswer>('step_over', {});
+      expect(stepped, JSON.stringify(stepped)).toMatchObject({
+        success: true,
+        state: 'paused',
+        stopReason: 'breakpoint',
+        location: { line: instanceLine }
+      });
+      expect(stepped.message).toMatch(/stopped on 'breakpoint' rather than on the step itself/);
+
+      const waited = await mcp.call<StepOrWaitAnswer>('wait_for_stop', { timeout: 5_000 });
+      expect(waited, JSON.stringify(waited)).toMatchObject({ success: true, state: 'paused' });
+      expect(stepped.lastStop, JSON.stringify({ stepped, waited })).toEqual(waited.lastStop);
+      expect(stepped.lastStop?.description ?? '').toMatch(
+        /^Condition x == 2 && bump == 5 && base == 10 was not evaluated: evaluating it in this frame failed \(.*x.*\)\. Stopped here instead of passing the breakpoint\.$/
+      );
+    } finally {
+      await mcp.close();
+    }
+  }, TEST_TIMEOUT_MS);
 });

@@ -2848,8 +2848,48 @@ it('review5b stale same-line landing cannot trigger a token step repeat', async 
     stackFrames: [...stack('A', 2).stackFrames, ...stack('caller', 3).stackFrames]
   });
   s.dap.send(response(read, stack('A', 1)));
-  expect(today(await answer).location).toMatchObject({ line: 21 });
+  const reply = today(await answer);
+  expect(reply.location).toMatchObject({ line: 21 });
+  expect(reply.lastStop).toBeUndefined();
   expect(s.dap.requests.slice(before).filter(r => r.command === 'stackTrace')).toHaveLength(2);
+});
+
+it('#1614 step retry after held variables redacts lastStop and omits snapshot.exception', async () => {
+  const secret = 'ghp_' + 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123';
+  await s.open();
+  await s.launch();
+  const next = s.dap.hold('next');
+  const answer = s.call('step_over');
+  const motion = await next;
+  const vars = s.dap.hold('variables');
+  s.dap.send(response(motion), stopped('step'));
+  const varsReq = await vars;
+  s.dap.name = 'B';
+  const seen = once(s.proxy, 'stopped');
+  s.dap.send(event('stopped', {
+    reason: 'exception',
+    threadId: 2,
+    text: `AuthError(${secret})`,
+    description: `token ${secret} rejected`
+  }));
+  await seen;
+  s.dap.send(response(varsReq, { variables: [{ name: 'who', value: 'A', variablesReference: 0 }] }));
+  const stepReply = JSON.parse(await answer);
+  const waitReply = JSON.parse(await s.call('wait_for_stop'));
+
+  expect(stepReply.message).toBe('Paused (exception)');
+  expect(stepReply.stopReason).toBe('exception');
+  expect(stepReply.lastStop).toBeDefined();
+  expect(stepReply.lastStop).toEqual(waitReply.lastStop);
+  expect(stepReply.lastStop.description).toContain('<redacted:github-pat>');
+  expect(stepReply.lastStop.description).not.toContain(secret);
+  expect(stepReply.lastStop.text).toContain('<redacted:github-pat>');
+  expect(stepReply.lastStop.text).not.toContain(secret);
+  expect(stepReply.snapshot?.frames).toEqual([{ name: 'B', file: 'app.mock', line: 32 }]);
+  expect(stepReply.snapshot?.exception).toBeUndefined();
+  expect(waitReply.snapshot?.exception).toBeUndefined();
+  expect(s.manager.getSession(s.id)?.lastStop?.description).toContain(secret);
+  expect(s.manager.getSession(s.id)?.lastStop?.text).toContain(secret);
 });
 
 it('review5b a skipped second scope cannot publish partial locals or seed the diff', async () => {
