@@ -376,6 +376,11 @@ export class BreakpointController {
         (policy?.breakpointFileKey !== undefined &&
           breakpointFileKeyOf(dapSourcePath(bp.file), policy) === targetKey)
       );
+    // Representative spelling: first surviving record's wire form. Parent
+    // sends, the in-session child mirror and adopted forks may pick different
+    // spellings of a folded group; that is safe because every member of a
+    // folded group is a case or slash variant of one drive-rooted Windows path
+    // (issue #1619).
     const sendSource =
       policy?.breakpointFileKey !== undefined && allBpsForFile.length > 0
         ? toDapSource(allBpsForFile[0].file)
@@ -950,7 +955,12 @@ export class BreakpointController {
     let held = false;
     if (session.breakpoints.size > 0) {
       const policy = this.wirePolicy(session);
-      const files = groupBreakpointsByFile(session.breakpoints.values(), policy).map((group) => group.file);
+      // Key by the wire form (`dapSourcePath`) that `sendFile` sends when the
+      // policy folds spellings (issue #1619); without `breakpointFileKey`,
+      // visit the exact unique `bp.file` sequence as before.
+      const files = policy?.breakpointFileKey
+        ? groupBreakpointsByFile(session.breakpoints.values(), policy, dapSourcePath).map((group) => group.file)
+        : [...new Set(Array.from(session.breakpoints.values()).map((bp) => bp.file))];
       for (const file of files) {
         const outcome = await this.syncBreakpointsForFile(session, file, options);
         held ||= outcome.held === true;
@@ -1335,7 +1345,9 @@ export class BreakpointController {
       });
     }
 
-    const syncFiles = groupBreakpointsByFile(toClear, policy).map((group) => group.file);
+    const syncFiles = policy?.breakpointFileKey
+      ? groupBreakpointsByFile(toClear, policy, dapSourcePath).map((group) => group.file)
+      : files;
     const warnings: string[] = [];
     for (const clearedFile of syncFiles) {
       const { warning } = await this.syncBreakpointsForFile(session, clearedFile);

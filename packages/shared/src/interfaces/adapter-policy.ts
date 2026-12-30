@@ -701,20 +701,27 @@ export interface AdapterPolicy {
   oneSourceBreakpointPerLine?: boolean;
 
   /**
-   * Canonical key identifying which breakpoint file paths refer to the same
+   * Canonical key identifying which breakpoint wire paths refer to the same
    * file inside this debug engine (issue #1619).
    *
-   * Two paths with the same key share one replace-all `setBreakpoints` slot in
-   * the engine (and name the same file for location-scoped remove/clear/list).
-   * Absent means exact path identity — every other engine keeps exact-string
-   * matching byte-for-byte.
+   * Must be a pure projection of the wire path string it is given (no
+   * `path.resolve`, no `cwd`, no `..` collapsing). Each route passes the path
+   * it actually puts on the wire (handshake: stored path as given; live sync,
+   * resync and adopted forks: `dapSourcePath`; in-session child mirror: stored
+   * absolute path). Two paths with the same key share one replace-all
+   * `setBreakpoints` slot in the engine (and name the same file for
+   * location-scoped remove/clear/list). Absent means exact path identity —
+   * every other engine keeps exact-string matching byte-for-byte.
    *
-   * Only engines whose own breakpoint table folds path spellings declare this
-   * (js-debug on Windows: `BreakpointManager._byPath` is a case-insensitive
-   * map keyed by `Le(source.path, true).toLowerCase()` when
-   * `process.platform === 'win32'`, and a case-sensitive `Map` elsewhere).
+   * Only `JsDebugAdapterPolicy` declares this, narrowed to drive-rooted
+   * Windows paths (`^[A-Za-z]:[\\/]`) on `win32` (slashed to `\` and
+   * lowercased, matching js-debug's `BreakpointManager._byPath` while staying
+   * aligned with `hit-verification.ts`'s `samePath`, which folds case only for
+   * drive-rooted Windows paths). UNC paths, `file:` URIs, drive-relative,
+   * relative and POSIX-looking paths — and every path off Windows — stay
+   * exact identity.
    *
-   * @param file The breakpoint file path
+   * @param file The wire breakpoint file path
    * @param platform Platform override for tests; implementations default to `process.platform`
    */
   breakpointFileKey?(file: string, platform?: NodeJS.Platform): string;

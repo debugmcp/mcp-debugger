@@ -6,8 +6,8 @@
  * DAP setBreakpoints is replace-all per file, grouping or matching breakpoints
  * by exact path string caused two spellings of one file (differing only in
  * directory letter case) to send separate requests where the second wiped the
- * first, and caused location-scoped remove/clear under an alternate spelling
- * to miss the stored breakpoint.
+ * first, and caused location-scoped remove/clear/list under an alternate
+ * spelling to miss the stored breakpoint.
  *
  * Windows-only: on Linux/macOS js-debug keeps a case-sensitive _byPath map,
  * so different-cased paths are distinct files there.
@@ -35,6 +35,7 @@ describeWindows('JavaScript Debugging - Breakpoints under two path spellings on 
   let tempRoot = '';
   let spelling1 = '';
   let spelling2 = '';
+  let dotDotSpelling = '';
 
   async function call(name: string, args: Record<string, unknown>) {
     return parseSdkToolResult(await mcpClient!.callTool({ name, arguments: args }));
@@ -61,6 +62,8 @@ describeWindows('JavaScript Debugging - Breakpoints under two path spellings on 
     fs.mkdirSync(nested, { recursive: true });
     spelling1 = path.join(tempRoot, 'sub', 'x', 'test.cjs');
     spelling2 = path.join(tempRoot, 'SUB', 'X', 'test.cjs');
+    // Uncollapsed `..` segment (string-concatenated because path.join collapses `..`).
+    dotDotSpelling = `${nested}${path.sep}..${path.sep}x${path.sep}test.cjs`;
     fs.writeFileSync(
       spelling1,
       [
@@ -148,61 +151,54 @@ describeWindows('JavaScript Debugging - Breakpoints under two path spellings on 
     expect(output).toContain('B-line3');
   }, 60000);
 
-  it('case (c): live logpoints and pausing breakpoints set under two spellings while paused at entry both take effect', async () => {
-    // Subcase 1: live logpoints
-    {
-      const created = await call('create_debug_session', { language: 'javascript', name: 'js-1619-case-c-logpoints' });
-      sessionId = created.sessionId as string;
+  it('case (c-logpoints): live logpoints set under two spellings while paused at entry both print', async () => {
+    const created = await call('create_debug_session', { language: 'javascript', name: 'js-1619-case-c-logpoints' });
+    sessionId = created.sessionId as string;
 
-      await call('start_debugging', {
-        sessionId,
-        scriptPath: spelling1,
-        dapLaunchArgs: { stopOnEntry: true }
-      });
-      expect(await waitForState(sessionId, ['paused'])).toBe('paused');
+    await call('start_debugging', {
+      sessionId,
+      scriptPath: spelling1,
+      dapLaunchArgs: { stopOnEntry: true }
+    });
+    expect(await waitForState(sessionId, ['paused'])).toBe('paused');
 
-      const bp1 = await call('set_breakpoint', { sessionId, file: spelling1, line: 2, logMessage: 'A-line2' });
-      const bp2 = await call('set_breakpoint', { sessionId, file: spelling2, line: 3, logMessage: 'B-line3' });
-      expect(bp1.success, JSON.stringify(bp1)).toBe(true);
-      expect(bp2.success, JSON.stringify(bp2)).toBe(true);
+    const bp1 = await call('set_breakpoint', { sessionId, file: spelling1, line: 2, logMessage: 'A-line2' });
+    const bp2 = await call('set_breakpoint', { sessionId, file: spelling2, line: 3, logMessage: 'B-line3' });
+    expect(bp1.success, JSON.stringify(bp1)).toBe(true);
+    expect(bp2.success, JSON.stringify(bp2)).toBe(true);
 
+    await call('continue_execution', { sessionId });
+    expect(await waitForState(sessionId, ['stopped', 'error'])).toBe('stopped');
+
+    const output = await readConsoleOutput(sessionId);
+    expect(output).toContain('A-line2');
+    expect(output).toContain('B-line3');
+  }, 60000);
+
+  it('case (c-stops): live pausing breakpoints set under two spellings while paused at entry both stop', async () => {
+    const created = await call('create_debug_session', { language: 'javascript', name: 'js-1619-case-c-stops' });
+    sessionId = created.sessionId as string;
+
+    await call('start_debugging', {
+      sessionId,
+      scriptPath: spelling1,
+      dapLaunchArgs: { stopOnEntry: true }
+    });
+    expect(await waitForState(sessionId, ['paused'])).toBe('paused');
+
+    await call('set_breakpoint', { sessionId, file: spelling1, line: 2 });
+    await call('set_breakpoint', { sessionId, file: spelling2, line: 3 });
+
+    const stoppedLines: number[] = [];
+    for (let i = 0; i < 3; i++) {
       await call('continue_execution', { sessionId });
-      expect(await waitForState(sessionId, ['stopped', 'error'])).toBe('stopped');
-
-      const output = await readConsoleOutput(sessionId);
-      expect(output).toContain('A-line2');
-      expect(output).toContain('B-line3');
-
-      await call('close_debug_session', { sessionId });
-      sessionId = null;
+      const st = await waitForState(sessionId, ['paused', 'stopped', 'error']);
+      if (st !== 'paused') break;
+      const stack = await call('get_stack_trace', { sessionId });
+      const top = ((stack.stackFrames as Array<{ line?: number }>) ?? [])[0];
+      if (typeof top?.line === 'number') stoppedLines.push(top.line);
     }
-
-    // Subcase 2: live pausing breakpoints
-    {
-      const created = await call('create_debug_session', { language: 'javascript', name: 'js-1619-case-c-stops' });
-      sessionId = created.sessionId as string;
-
-      await call('start_debugging', {
-        sessionId,
-        scriptPath: spelling1,
-        dapLaunchArgs: { stopOnEntry: true }
-      });
-      expect(await waitForState(sessionId, ['paused'])).toBe('paused');
-
-      await call('set_breakpoint', { sessionId, file: spelling1, line: 2 });
-      await call('set_breakpoint', { sessionId, file: spelling2, line: 3 });
-
-      const stoppedLines: number[] = [];
-      for (let i = 0; i < 3; i++) {
-        await call('continue_execution', { sessionId });
-        const st = await waitForState(sessionId, ['paused', 'stopped', 'error']);
-        if (st !== 'paused') break;
-        const stack = await call('get_stack_trace', { sessionId });
-        const top = ((stack.stackFrames as Array<{ line?: number }>) ?? [])[0];
-        if (typeof top?.line === 'number') stoppedLines.push(top.line);
-      }
-      expect(stoppedLines).toEqual([2, 3]);
-    }
+    expect(stoppedLines).toEqual([2, 3]);
   }, 60000);
 
   it('case (c-remove-by-id): removing one breakpoint by id keeps a sibling breakpoint stored under another spelling', async () => {
@@ -229,6 +225,31 @@ describeWindows('JavaScript Debugging - Breakpoints under two path spellings on 
     const stack = await call('get_stack_trace', { sessionId });
     const top = ((stack.stackFrames as Array<{ line?: number }>) ?? [])[0];
     expect(top?.line).toBe(3);
+  }, 60000);
+
+  it('file-scoped list_breakpoints returns both records under either spelling with original file fields preserved', async () => {
+    const created = await call('create_debug_session', { language: 'javascript', name: 'js-1619-list-scoped' });
+    sessionId = created.sessionId as string;
+
+    await call('start_debugging', {
+      sessionId,
+      scriptPath: spelling1,
+      dapLaunchArgs: { stopOnEntry: true }
+    });
+    expect(await waitForState(sessionId, ['paused'])).toBe('paused');
+
+    await call('set_breakpoint', { sessionId, file: spelling1, line: 2 });
+    await call('set_breakpoint', { sessionId, file: spelling2, line: 3 });
+
+    for (const filterFile of [spelling1, spelling2]) {
+      const listed = await call('list_breakpoints', { sessionId, file: filterFile });
+      const bps = (listed.breakpoints as Array<{ file: string; line: number; verified: boolean }>) ?? [];
+      expect(listed.count, JSON.stringify(listed)).toBe(2);
+      expect(bps.map((b) => ({ file: b.file, line: b.line, verified: b.verified }))).toEqual([
+        { file: spelling1, line: 2, verified: true },
+        { file: spelling2, line: 3, verified: true }
+      ]);
+    }
   }, 60000);
 
   it('case (d): live remove_breakpoint by file and line under spelling 2 removes a breakpoint set under spelling 1', async () => {
@@ -278,6 +299,40 @@ describeWindows('JavaScript Debugging - Breakpoints under two path spellings on 
 
     await call('continue_execution', { sessionId });
     expect(await waitForState(sessionId, ['paused', 'stopped', 'error'])).toBe('stopped');
+  }, 60000);
+
+  it('handshake with uncollapsed .. spelling and clean spelling verifies both at entry and hits both stops', async () => {
+    const created = await call('create_debug_session', { language: 'javascript', name: 'js-1619-dotdot-handshake' });
+    sessionId = created.sessionId as string;
+
+    const bp1 = await call('set_breakpoint', { sessionId, file: dotDotSpelling, line: 2 });
+    const bp2 = await call('set_breakpoint', { sessionId, file: spelling1, line: 3 });
+    expect(bp1.success, JSON.stringify(bp1)).toBe(true);
+    expect(bp2.success, JSON.stringify(bp2)).toBe(true);
+
+    const start = await call('start_debugging', {
+      sessionId,
+      scriptPath: spelling1,
+      dapLaunchArgs: { stopOnEntry: true }
+    });
+    expect(start.success, JSON.stringify(start)).toBe(true);
+    expect(await waitForState(sessionId, ['paused'])).toBe('paused');
+
+    const listed = await call('list_breakpoints', { sessionId });
+    const bps = (listed.breakpoints as Array<{ line: number; verified: boolean }>) ?? [];
+    expect(listed.count, JSON.stringify(listed)).toBe(2);
+    expect(bps.every((b) => b.verified), JSON.stringify(listed)).toBe(true);
+
+    const stoppedLines: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      await call('continue_execution', { sessionId });
+      const st = await waitForState(sessionId, ['paused', 'stopped', 'error']);
+      if (st !== 'paused') break;
+      const stack = await call('get_stack_trace', { sessionId });
+      const top = ((stack.stackFrames as Array<{ line?: number }>) ?? [])[0];
+      if (typeof top?.line === 'number') stoppedLines.push(top.line);
+    }
+    expect(stoppedLines).toEqual([2, 3]);
   }, 60000);
 
   it('restart_debugging re-applies breakpoints stored under two spellings so both fire again', async () => {

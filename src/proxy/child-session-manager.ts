@@ -471,6 +471,10 @@ export class ChildSessionManager extends EventEmitter {
 
     const absolutePath = path.isAbsolute(sourcePath) ? sourcePath : path.resolve(sourcePath);
     const fileKey = breakpointFileKeyOf(absolutePath, this.policy);
+    // Representative spelling: first absolute path stored since the last clear.
+    // Parent sends, this mirror and adopted forks may pick different spellings
+    // of a folded group; that is safe because every member of a folded group is
+    // a case or slash variant of one drive-rooted Windows path (issue #1619).
     const canonicalPath = this.storedBreakpointPaths.get(fileKey) ?? absolutePath;
     if (breakpoints.length === 0) {
       // A fresh child never saw this file's breakpoints, so replaying an

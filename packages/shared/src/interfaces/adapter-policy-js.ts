@@ -296,44 +296,31 @@ function isJsBreakpointSyntaxErrorLine(line: string): boolean {
 }
 
 const WINDOWS_DRIVE_ROOTED = /^[A-Za-z]:[\\/]/;
-const WINDOWS_UNC_PATH = /^[\\/]{2}[^\\/]/;
-const WINDOWS_FILE_URI = /^file:\/\/\/[A-Za-z]:/i;
-const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:/;
 
 /**
- * The file key js-debug's `BreakpointManager._byPath` uses for `setBreakpoints`
- * (issue #1619).
+ * Pure projection of the wire path js-debug receives into its
+ * `BreakpointManager._byPath` slot key (issue #1619).
  *
  * Taken from the vendored js-debug bundle (`vsDebugServer.js`, v1.151.0):
  *   - `Kf = process.platform !== "win32"`, `Ai = r => Kf ? r : r.toLowerCase()`,
  *     `this._byPath = Kf ? new Map() : new MapUsingProjection(Ai)`.
  *   - `setBreakpoints` normalizes `source.path` through `Le(path, true)` (drive
- *     letter case + `/` -> `\` for Windows drive/UNC paths and `file:///X:`
- *     URIs) before indexing `this._byPath`.
+ *     letter case + `/` -> `\` without collapsing `..`) before indexing `_byPath`.
  *
- * Off Windows (`platform !== 'win32'`, including Linux and macOS), js-debug
- * keeps a plain case-sensitive `Map`, so the path is returned unchanged.
- * On Windows (`platform === 'win32'`), Windows-rooted/UNC paths are resolved
- * with `path.win32.resolve` (normalizing slashes and `.`/`..` without reading
- * host `process.cwd()`), `file:///X:` URIs and drive-relative paths normalize
- * slashes as `Le` does, and the result is lowercased to match `Ai`.
+ * Narrowed to drive-rooted Windows paths (`^[A-Za-z]:[\\/]`) on `win32`:
+ * forward slashes become `\` and the string is lowercased, with no
+ * `path.resolve`, no `cwd`, and no `..` collapsing. Everything else (UNC
+ * paths, `file:` URIs, drive-relative, relative, and POSIX-looking paths) and
+ * every path off Windows (Linux, macOS) returns `file` unchanged, keeping
+ * grouping aligned with `hit-verification.ts`'s `samePath` (which folds case
+ * only for drive-rooted Windows paths) so grouped child replays never lose
+ * record IDs.
  */
 function jsBreakpointFileKey(file: string, platform: NodeJS.Platform = process.platform): string {
-  if (platform !== 'win32' || file.length === 0) {
+  if (platform !== 'win32' || !WINDOWS_DRIVE_ROOTED.test(file)) {
     return file;
   }
-  if (WINDOWS_DRIVE_ROOTED.test(file) || WINDOWS_UNC_PATH.test(file)) {
-    return path.win32.resolve(file).toLowerCase();
-  }
-  if (WINDOWS_FILE_URI.test(file)) {
-    // Preserve `file:///X` prefix and turn subsequent `/` into `\` as js-debug's `Le` does.
-    const prefixLen = 'file:///'.length + 1;
-    return (file.slice(0, prefixLen) + file.slice(prefixLen).replace(/\//g, '\\')).toLowerCase();
-  }
-  if (WINDOWS_DRIVE_PREFIX.test(file)) {
-    return file.replace(/\//g, '\\').toLowerCase();
-  }
-  return file.toLowerCase();
+  return file.replace(/\//g, '\\').toLowerCase();
 }
 
 export const JsDebugAdapterPolicy = {
@@ -1074,11 +1061,15 @@ export const JsDebugAdapterPolicy = {
     }
     
     try {
-      // Group queued breakpoints by the file identity key js-debug uses
-      // (issue #1619) so two Windows case spellings of one file go out in one
-      // replace-all `setBreakpoints` request under one spelling, mapping each
-      // entry via this policy's wire form (logpoints compiled, #850) over the
-      // shared toSourceBreakpoint so no per-breakpoint field is dropped (#235).
+      // Group queued breakpoints by js-debug's key of the path this route
+      // actually sends (the stored path as given, issue #1619) so two Windows
+      // case/slash spellings of one drive-rooted path go out in one replace-all
+      // `setBreakpoints` request under the first spelling seen. Parent sends,
+      // the in-session child mirror and adopted forks may pick different
+      // spellings of a group; that is safe because every member of a folded
+      // group is a case or slash variant of one drive-rooted Windows path.
+      // Each entry is mapped via this policy's wire form (logpoints compiled,
+      // #850) over the shared toSourceBreakpoint so no field is dropped (#235).
       const grouped = groupBreakpointsByFile(breakpoints.values(), JsDebugAdapterPolicy);
       for (const { file, breakpoints: groupBps } of grouped) {
         const bps = groupBps.map((breakpoint) => JsDebugAdapterPolicy.logpoints.toWire(breakpoint));

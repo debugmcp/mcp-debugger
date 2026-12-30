@@ -1,11 +1,21 @@
 /**
  * Unit tests for per-engine breakpoint file identity (issue #1619):
- * - JsDebugAdapterPolicy.breakpointFileKey on Windows vs Linux/macOS
+ * - Table-driven JsDebugAdapterPolicy.breakpointFileKey comparison against
+ *   js-debug's BreakpointManager._byPath (drive-rooted Windows folding only,
+ *   Linux/macOS identity)
  * - Shared seam helpers (breakpointFileKeyOf, sameBreakpointFile, groupBreakpointsByFile)
- * - JsDebugAdapterPolicy.performHandshake grouping on Windows vs Linux
- * - BreakpointController live sync, resyncAll, remove by id/location, clear, and pause-hold flush
+ * - JsDebugAdapterPolicy.performHandshake grouping (win32, `..` separation, linux)
+ * - BreakpointController live sync, resyncAll, remove by location, clear, and
+ *   armed-pause held-send flush
+ * - SessionManagerData.listBreakpoints file-scoped filtering under both spellings
  * - ChildSessionManager.storeBreakpoints deduplication across spellings
  * - Non-JS policies keep exact path identity byte-for-byte
+ *
+ * Host portability: no test depends on Node's host `path` being `path.win32`.
+ * Pure key tests pass an explicit `platform`; controller/list tests bind the
+ * Windows key on a test policy without mutating `process.platform`; the
+ * cross-platform ChildSessionManager test uses slash-rooted paths that are
+ * absolute under both `path.posix` and `path.win32`.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
@@ -27,6 +37,8 @@ import {
 import { BreakpointController } from '../../../../../src/session/breakpoints/breakpoint-controller.js';
 import type { BreakpointContext } from '../../../../../src/session/operations-context.js';
 import type { ManagedSession } from '../../../../../src/session/session-store.js';
+import { SessionManagerData } from '../../../../../src/session/session-manager-data.js';
+import { armPauseIntent, clearPauseIntent } from '../../../../../src/session/execution/pause-intent.js';
 import { ChildSessionManager } from '../../../../../src/proxy/child-session-manager.js';
 
 async function withPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T> | T): Promise<T> {
@@ -41,49 +53,63 @@ async function withPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T> |
   }
 }
 
-describe('JsDebugAdapterPolicy.breakpointFileKey (issue #1619)', () => {
-  it('folds Windows drive, directory, filename case, slashes and relative segments on win32', () => {
-    const key = JsDebugAdapterPolicy.breakpointFileKey!;
-    const a = key('C:\\Users\\dev\\tmp\\x\\test.cjs', 'win32');
-    const b = key('C:\\Users\\dev\\TMP\\X\\test.cjs', 'win32');
-    const c = key('c:/users/dev/tmp/./y/../x/TEST.CJS', 'win32');
+/**
+ * JsDebugAdapterPolicy with `breakpointFileKey` pinned to `'win32'`, so
+ * controller and session-list tests exercise Windows folding without mutating
+ * `process.platform` (leaving `dapSourcePath` consistent with the host's
+ * `path` module on Linux/macOS CI).
+ */
+const jsWin32Policy: AdapterPolicy = {
+  ...JsDebugAdapterPolicy,
+  breakpointFileKey: (file: string) => JsDebugAdapterPolicy.breakpointFileKey!(file, 'win32')
+};
 
-    expect(a).toBe('c:\\users\\dev\\tmp\\x\\test.cjs');
-    expect(b).toBe(a);
-    expect(c).toBe(a);
-  });
+describe('JsDebugAdapterPolicy.breakpointFileKey table (issue #1619)', () => {
+  // Comparison table from the adversarial review: drive-rooted Windows pairs
+  // match js-debug's pure Le(path, true) + toLowerCase() projection; every
+  // non-drive-rooted pair stays distinct (narrowed to align with samePath).
+  const COMPARISON_PAIRS: ReadonlyArray<[label: string, a: string, b: string, sameOnWin32: boolean]> = [
+    ['drive-rooted case and slash variant', 'C:\\foo\\a.js', 'c:/FOO/a.js', true],
+    ['drive-rooted with uncollapsed ..', 'C:\\foo\\a.js', 'C:/d/../foo/a.js', false],
+    ['UNC backslash vs forward-slash', '\\\\srv\\share\\A', '//srv/share/a', false],
+    ['UNC case/slash variant (narrowed: distinct)', '\\\\srv\\share\\A', '\\\\SRV/share/a', false],
+    ['file:/// drive URI case/slash (narrowed: distinct)', 'file:///C:/a', 'file:///c:\\a', false],
+    ['FILE:/// uppercase scheme vs lowercase', 'FILE:///C:/a', 'file:///c:/a', false],
+    ['file:/// non-letter prefix', 'file:///1:/a', 'file:///1:\\a', false],
+    ['drive-relative path (narrowed: distinct)', 'C:X/Y', 'c:x\\y', false],
+    ['relative mixed slashes', 'X/Y', 'x\\y', false],
+    ['relative case variant (narrowed: distinct)', 'X/Y', 'x/y', false],
+    ['POSIX path case variant (narrowed: distinct)', '/APP/a', '/app/a', false],
+    ['drive-rooted trailing dot', 'C:/x', 'C:/x.', false],
+    ['drive-rooted trailing space', 'C:/x', 'C:/x ', false],
+    ['drive-rooted Unicode sharp S (U+1E9E -> U+00DF)', 'C:/\u1E9E', 'C:/\u00DF', true],
+    ['drive-rooted sharp S vs ss (no full Unicode fold)', 'C:/\u00DF', 'C:/ss', false]
+  ];
 
-  it('folds UNC paths, file:/// drive URIs, drive-relative and non-Windows paths on win32', () => {
-    const key = JsDebugAdapterPolicy.breakpointFileKey!;
-
-    expect(key('\\\\Server\\Share\\Tmp\\a.cjs', 'win32')).toBe(
-      key('//server/share/TMP/a.cjs', 'win32')
-    );
-    expect(key('file:///C:/dir/Tmp/a.cjs', 'win32')).toBe(
-      key('file:///c:\\DIR\\tmp\\a.cjs', 'win32')
-    );
-    expect(key('C:dir/Sub/a.cjs', 'win32')).toBe(
-      key('c:DIR\\sub\\a.cjs', 'win32')
-    );
-    expect(key('/app/Src/a.cjs', 'win32')).toBe('/app/src/a.cjs');
-    expect(key('', 'win32')).toBe('');
-  });
-
-  it('preserves exact path identity off Windows (linux and darwin)', () => {
-    const key = JsDebugAdapterPolicy.breakpointFileKey!;
-
-    for (const platform of ['linux', 'darwin'] as const) {
-      expect(key('/dir/tmp/x/test.cjs', platform)).toBe('/dir/tmp/x/test.cjs');
-      expect(key('/dir/TMP/X/test.cjs', platform)).toBe('/dir/TMP/X/test.cjs');
-      expect(key('/dir/tmp/x/test.cjs', platform)).not.toBe(key('/dir/TMP/X/test.cjs', platform));
-      expect(key('C:\\dir\\tmp\\x\\test.cjs', platform)).toBe('C:\\dir\\tmp\\x\\test.cjs');
-      expect(key('C:\\dir\\TMP\\X\\test.cjs', platform)).toBe('C:\\dir\\TMP\\X\\test.cjs');
+  it.each(COMPARISON_PAIRS)(
+    'win32: %s (%s vs %s -> same=%s)',
+    (_label, a, b, expectedSame) => {
+      const key = JsDebugAdapterPolicy.breakpointFileKey!;
+      expect(key(a, 'win32') === key(b, 'win32')).toBe(expectedSame);
+      expect(sameBreakpointFile(a, b, JsDebugAdapterPolicy, 'win32')).toBe(expectedSame);
     }
-  });
+  );
+
+  it.each(['linux', 'darwin'] as const)(
+    '%s: returns identity (no folding) for every pair in the table',
+    (platform) => {
+      const key = JsDebugAdapterPolicy.breakpointFileKey!;
+      for (const [, a, b] of COMPARISON_PAIRS) {
+        expect(key(a, platform)).toBe(a);
+        expect(key(b, platform)).toBe(b);
+        expect(sameBreakpointFile(a, b, JsDebugAdapterPolicy, platform)).toBe(false);
+      }
+    }
+  );
 });
 
 describe('shared breakpoint file seam helpers (issue #1619)', () => {
-  it('groups two Windows spellings into one group for js-debug and preserves the first spelling', () => {
+  it('groups two Windows drive-rooted spellings into one group for js-debug and preserves the first spelling', () => {
     const bps = [
       { id: '1', file: 'C:\\proj\\tmp\\x\\test.cjs', line: 2 },
       { id: '2', file: 'C:\\proj\\TMP\\X\\test.cjs', line: 3 },
@@ -179,6 +205,21 @@ describe('JsDebugAdapterPolicy.performHandshake grouping (issue #1619)', () => {
     expect(args.breakpoints.map((b) => b.line)).toEqual([2, 3]);
   });
 
+  it('keeps an uncollapsed .. spelling separate from the clean spelling in handshake on win32', async () => {
+    const bps: Breakpoint[] = [
+      { id: 'bp-1', file: 'C:\\proj\\sub\\x\\..\\x\\test.cjs', line: 2, verified: false },
+      { id: 'bp-2', file: 'C:\\proj\\sub\\x\\test.cjs', line: 3, verified: false }
+    ];
+    const { context, calls } = makeHandshakeHarness(bps);
+
+    await withPlatform('win32', () => JsDebugAdapterPolicy.performHandshake!(context));
+
+    const setBpCalls = calls.filter((c) => c.command === 'setBreakpoints');
+    expect(setBpCalls).toHaveLength(2);
+    expect((setBpCalls[0].args as { source: { path: string } }).source.path).toBe('C:\\proj\\sub\\x\\..\\x\\test.cjs');
+    expect((setBpCalls[1].args as { source: { path: string } }).source.path).toBe('C:\\proj\\sub\\x\\test.cjs');
+  });
+
   it('keeps two setBreakpoints requests for distinct-cased paths on linux', async () => {
     const bps: Breakpoint[] = [
       { id: 'bp-1', file: '/proj/tmp/x/test.cjs', line: 2, logMessage: 'A-line2', verified: false },
@@ -193,13 +234,18 @@ describe('JsDebugAdapterPolicy.performHandshake grouping (issue #1619)', () => {
   });
 });
 
-describe('BreakpointController with JsDebugAdapterPolicy on win32 vs non-JS policies (issue #1619)', () => {
+describe('BreakpointController with JsDebugAdapterPolicy (win32 key) vs non-JS policies (issue #1619)', () => {
   const SPELLING_1 = 'C:\\proj\\tmp\\x\\test.cjs';
   const SPELLING_2 = 'C:\\proj\\TMP\\X\\test.cjs';
 
-  function makeControllerHarness(language: DebugLanguage, policy: AdapterPolicy) {
+  function makeControllerHarness(
+    language: DebugLanguage,
+    policy: AdapterPolicy,
+    initialState: SessionState = SessionState.PAUSED
+  ) {
     const sent: Array<{ command: string; args: unknown }> = [];
-    let nextAdapterId = 10;
+    const stateListeners: Array<() => void> = [];
+    let nextAdapterId = 100;
     const proxyManager = {
       isRunning: () => true,
       sendDapRequest: vi.fn(async (command: string, args: unknown) => {
@@ -225,7 +271,7 @@ describe('BreakpointController with JsDebugAdapterPolicy on win32 vs non-JS poli
       id: 'sess-1',
       name: 'test-session',
       language,
-      state: SessionState.PAUSED,
+      state: initialState,
       breakpoints: new Map<string, Breakpoint>(),
       functionBreakpoints: new Map(),
       proxyManager,
@@ -239,25 +285,32 @@ describe('BreakpointController with JsDebugAdapterPolicy on win32 vs non-JS poli
       selectPolicy: () => policy,
       selectStorePolicy: () => policy,
       clientBehaviorOf: () => policy.getDapClientBehavior(),
-      onStateChange: () => () => undefined,
+      onStateChange: (_sid, listener) => {
+        stateListeners.push(listener);
+        return () => {
+          const idx = stateListeners.indexOf(listener);
+          if (idx >= 0) stateListeners.splice(idx, 1);
+        };
+      },
       logpointChecker: () => undefined
     };
 
     const controller = new BreakpointController(ctx);
-    return { controller, session, sent };
+    const notifyStateChange = () => {
+      for (const listener of [...stateListeners]) listener();
+    };
+    return { controller, session, sent, notifyStateChange };
   }
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('live set under spelling 2 sends both breakpoints under spelling 1 on win32 for js-debug', async () => {
-    const { controller, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, JsDebugAdapterPolicy);
+  it('live set under spelling 2 sends both breakpoints under spelling 1', async () => {
+    const { controller, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, jsWin32Policy);
 
-    await withPlatform('win32', async () => {
-      await controller.setBreakpoint('sess-1', { file: SPELLING_1, line: 2, logMessage: 'A-line2' });
-      await controller.setBreakpoint('sess-1', { file: SPELLING_2, line: 3, logMessage: 'B-line3' });
-    });
+    await controller.setBreakpoint('sess-1', { file: SPELLING_1, line: 2, logMessage: 'A-line2' });
+    await controller.setBreakpoint('sess-1', { file: SPELLING_2, line: 3, logMessage: 'B-line3' });
 
     expect(sent).toHaveLength(2);
     const secondArgs = sent[1].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
@@ -265,12 +318,12 @@ describe('BreakpointController with JsDebugAdapterPolicy on win32 vs non-JS poli
     expect(secondArgs.breakpoints.map((b) => b.line)).toEqual([2, 3]);
   });
 
-  it('resyncAll deduplicates two spellings into one setBreakpoints call on win32 for js-debug', async () => {
-    const { controller, session, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, JsDebugAdapterPolicy);
+  it('resyncAll deduplicates two spellings into one setBreakpoints call', async () => {
+    const { controller, session, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, jsWin32Policy);
     session.breakpoints.set('bp-1', { id: 'bp-1', file: SPELLING_1, line: 2, sourceLine: 2, verified: false });
     session.breakpoints.set('bp-2', { id: 'bp-2', file: SPELLING_2, line: 3, sourceLine: 3, verified: false });
 
-    await withPlatform('win32', () => controller.resyncAll(session));
+    await controller.resyncAll(session);
 
     expect(sent).toHaveLength(1);
     const args = sent[0].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
@@ -278,12 +331,12 @@ describe('BreakpointController with JsDebugAdapterPolicy on win32 vs non-JS poli
     expect(args.breakpoints.map((b) => b.line)).toEqual([2, 3]);
   });
 
-  it('removeBreakpointsByLocation under spelling 2 removes spelling 1 and re-sends surviving sibling on win32', async () => {
-    const { controller, session, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, JsDebugAdapterPolicy);
+  it('removeBreakpointsByLocation under spelling 2 removes spelling 1 and re-sends surviving sibling', async () => {
+    const { controller, session, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, jsWin32Policy);
     session.breakpoints.set('bp-1', { id: 'bp-1', file: SPELLING_1, line: 2, sourceLine: 2, verified: true });
     session.breakpoints.set('bp-2', { id: 'bp-2', file: SPELLING_1, line: 3, sourceLine: 3, verified: true });
 
-    const res = await withPlatform('win32', () => controller.removeBreakpointsByLocation('sess-1', SPELLING_2, 2));
+    const res = await controller.removeBreakpointsByLocation('sess-1', SPELLING_2, 2);
 
     expect(res.removed.map((b) => b.id)).toEqual(['bp-1']);
     expect(session.breakpoints.size).toBe(1);
@@ -293,12 +346,12 @@ describe('BreakpointController with JsDebugAdapterPolicy on win32 vs non-JS poli
     expect(args.breakpoints.map((b) => b.line)).toEqual([3]);
   });
 
-  it('clearBreakpoints scoped to spelling 2 clears breakpoints under spelling 1 and sends one empty list on win32', async () => {
-    const { controller, session, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, JsDebugAdapterPolicy);
+  it('clearBreakpoints scoped to spelling 2 clears breakpoints under spelling 1 and sends one empty list', async () => {
+    const { controller, session, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, jsWin32Policy);
     session.breakpoints.set('bp-1', { id: 'bp-1', file: SPELLING_1, line: 2, sourceLine: 2, verified: true });
     session.breakpoints.set('bp-2', { id: 'bp-2', file: SPELLING_2, line: 3, sourceLine: 3, verified: true });
 
-    const res = await withPlatform('win32', () => controller.clearBreakpoints('sess-1', SPELLING_2));
+    const res = await controller.clearBreakpoints('sess-1', SPELLING_2);
 
     expect(res.cleared).toBe(2);
     expect(session.breakpoints.size).toBe(0);
@@ -307,40 +360,143 @@ describe('BreakpointController with JsDebugAdapterPolicy on win32 vs non-JS poli
     expect(args.breakpoints).toEqual([]);
   });
 
-  it('does NOT fold case for non-JS adapters (Python) even on win32', async () => {
+  it('held-send sequence under armed pause flushes A:2 and B:3 in one request carrying both lines', async () => {
+    const { controller, session, sent, notifyStateChange } = makeControllerHarness(
+      DebugLanguage.JAVASCRIPT,
+      jsWin32Policy,
+      SessionState.RUNNING
+    );
+    armPauseIntent(session, 'user');
+
+    const resA = await controller.setBreakpoint('sess-1', { file: SPELLING_1, line: 2 });
+    const resB = await controller.setBreakpoint('sess-1', { file: SPELLING_2, line: 3 });
+
+    // Nothing sent while the pause is still armed.
+    expect(sent).toHaveLength(0);
+    expect(resA.warning).toBeDefined();
+    expect(resB.warning).toBeDefined();
+
+    // Pause lands: disarm pause intent, move to PAUSED, notify state change, and await the flush.
+    clearPauseIntent(session);
+    (session as { state: SessionState }).state = SessionState.PAUSED;
+    notifyStateChange();
+    await controller.heldInFlight('sess-1');
+
+    expect(sent).toHaveLength(1);
+    const args = sent[0].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
+    expect(args.source.path).toBe(SPELLING_1);
+    expect(args.breakpoints.map((b) => b.line)).toEqual([2, 3]);
+    expect(resA.breakpoint.verified).toBe(true);
+    expect(resB.breakpoint.verified).toBe(true);
+  });
+
+  it('does NOT fold case for non-JS adapters (Python)', async () => {
     const { controller, session, sent } = makeControllerHarness(DebugLanguage.PYTHON, PythonAdapterPolicy);
     session.breakpoints.set('bp-1', { id: 'bp-1', file: SPELLING_1, line: 2, sourceLine: 2, verified: true });
 
-    const rem = await withPlatform('win32', () => controller.removeBreakpointsByLocation('sess-1', SPELLING_2, 2));
+    const rem = await controller.removeBreakpointsByLocation('sess-1', SPELLING_2, 2);
     expect(rem.removed).toEqual([]);
     expect(session.breakpoints.size).toBe(1);
     expect(sent).toHaveLength(0);
 
-    const clr = await withPlatform('win32', () => controller.clearBreakpoints('sess-1', SPELLING_2));
+    const clr = await controller.clearBreakpoints('sess-1', SPELLING_2);
     expect(clr.cleared).toBe(0);
     expect(session.breakpoints.size).toBe(1);
     expect(sent).toHaveLength(0);
   });
 });
 
+describe('SessionManagerData.listBreakpoints file-scoped filtering (issue #1619)', () => {
+  const SPELLING_1 = 'C:\\proj\\tmp\\x\\test.cjs';
+  const SPELLING_2 = 'C:\\proj\\TMP\\X\\test.cjs';
+
+  function runListBreakpoints(policy: AdapterPolicy, filterFile?: string): Breakpoint[] {
+    const session = {
+      id: 'sess-list',
+      language: DebugLanguage.JAVASCRIPT,
+      breakpoints: new Map<string, Breakpoint>([
+        ['bp-1', { id: 'bp-1', file: SPELLING_1, line: 2, sourceLine: 2, verified: true }],
+        ['bp-2', { id: 'bp-2', file: SPELLING_2, line: 3, sourceLine: 3, verified: true }]
+      ])
+    } as unknown as ManagedSession;
+
+    const fakeThis = {
+      _getSessionById: () => session,
+      selectPolicy: () => policy
+    };
+    return SessionManagerData.prototype.listBreakpoints.call(fakeThis, 'sess-list', filterFile);
+  }
+
+  it('returns both records (preserving original file fields) when filtering by spelling A or spelling B for js-debug', () => {
+    const byA = runListBreakpoints(jsWin32Policy, SPELLING_1);
+    const byB = runListBreakpoints(jsWin32Policy, SPELLING_2);
+
+    expect(byA.map((b) => ({ id: b.id, file: b.file, line: b.line }))).toEqual([
+      { id: 'bp-1', file: SPELLING_1, line: 2 },
+      { id: 'bp-2', file: SPELLING_2, line: 3 }
+    ]);
+    expect(byB.map((b) => ({ id: b.id, file: b.file, line: b.line }))).toEqual([
+      { id: 'bp-1', file: SPELLING_1, line: 2 },
+      { id: 'bp-2', file: SPELLING_2, line: 3 }
+    ]);
+  });
+
+  it('returns only the exact-matching spelling for adapters without breakpointFileKey', () => {
+    const byA = runListBreakpoints(PythonAdapterPolicy, SPELLING_1);
+    const byB = runListBreakpoints(PythonAdapterPolicy, SPELLING_2);
+
+    expect(byA.map((b) => b.id)).toEqual(['bp-1']);
+    expect(byB.map((b) => b.id)).toEqual(['bp-2']);
+  });
+});
+
 describe('ChildSessionManager.storeBreakpoints deduplication (issue #1619)', () => {
-  it('replaces and clears one stored entry across two Windows spellings for js-debug', async () => {
+  it('replaces and clears one stored entry across two spellings on any host (slash-rooted fixtures)', async () => {
+    // Slash-rooted paths are absolute on both path.posix and path.win32, so
+    // ChildSessionManager.storeBreakpoints never rewrites them through cwd.
+    const foldingPolicy: AdapterPolicy = {
+      ...JsDebugAdapterPolicy,
+      breakpointFileKey: (file: string) => file.toLowerCase()
+    };
     const manager = new ChildSessionManager({
-      policy: JsDebugAdapterPolicy,
+      policy: foldingPolicy,
       host: '127.0.0.1',
       port: 9229
     });
 
-    await withPlatform('win32', async () => {
+    await manager.storeBreakpoints('/proj/tmp/x/test.cjs', [{ line: 2 }]);
+    await manager.storeBreakpoints('/proj/TMP/X/test.cjs', [{ line: 2 }, { line: 3 }]);
+
+    const stored = (manager as unknown as { storedBreakpoints: Map<string, Array<{ line: number }>> }).storedBreakpoints;
+    expect(stored.size).toBe(1);
+    expect(stored.get('/proj/tmp/x/test.cjs')).toEqual([{ line: 2 }, { line: 3 }]);
+
+    await manager.storeBreakpoints('/proj/TMP/X/test.cjs', []);
+    expect(stored.size).toBe(0);
+  });
+
+  it.skipIf(process.platform !== 'win32')(
+    'on win32: deduplicates drive-rooted spellings and keeps uncollapsed .. separate under JsDebugAdapterPolicy',
+    async () => {
+      const manager = new ChildSessionManager({
+        policy: JsDebugAdapterPolicy,
+        host: '127.0.0.1',
+        port: 9229
+      });
+      const stored = (manager as unknown as { storedBreakpoints: Map<string, Array<{ line: number }>> }).storedBreakpoints;
+
       await manager.storeBreakpoints('C:\\proj\\tmp\\x\\test.cjs', [{ line: 2 }]);
       await manager.storeBreakpoints('C:\\proj\\TMP\\X\\test.cjs', [{ line: 2 }, { line: 3 }]);
-
-      const stored = (manager as unknown as { storedBreakpoints: Map<string, Array<{ line: number }>> }).storedBreakpoints;
       expect(stored.size).toBe(1);
       expect(stored.get('C:\\proj\\tmp\\x\\test.cjs')).toEqual([{ line: 2 }, { line: 3 }]);
 
+      // Uncollapsed .. is a distinct key in js-debug's _byPath.
+      await manager.storeBreakpoints('C:\\proj\\sub\\x\\..\\x\\test.cjs', [{ line: 2 }]);
+      expect(stored.size).toBe(2);
+
       await manager.storeBreakpoints('C:\\proj\\TMP\\X\\test.cjs', []);
-      expect(stored.size).toBe(0);
-    });
-  });
+      expect(stored.size).toBe(1);
+      expect(stored.has('C:\\proj\\sub\\x\\..\\x\\test.cjs')).toBe(true);
+    }
+  );
 });
