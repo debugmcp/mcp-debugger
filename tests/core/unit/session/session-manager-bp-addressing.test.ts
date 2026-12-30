@@ -6,8 +6,8 @@
 import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
-import { DebugLanguage, ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD, ENGINE_GUARD_UNCHECKED_FIELD } from '@debugmcp/shared';
-import { createMockDependencies } from './session-manager-test-utils.js';
+import { DebugLanguage, ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD, ENGINE_GUARD_UNCHECKED_FIELD, MockAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
+import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
 
 describe('SessionManager - breakpoint addressing (#271)', () => {
   let sessionManager: SessionManager;
@@ -198,6 +198,44 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
       expect(String(result.data?.warning)).toContain(
         'The debugger refused the re-send of the breakpoints for test.py: Server is not available'
       );
+    });
+
+    it('stamps collision notes and returns a collision warning when a restart anchor collides on a one-per-line policy (issue #1593)', async () => {
+      overridePolicy(sessionManager, { oneSourceBreakpointPerLine: true });
+      vi.spyOn(sessionManager as unknown as { selectPolicy: (l: string) => AdapterPolicy }, 'selectPolicy')
+        .mockReturnValue({ ...MockAdapterPolicy, oneSourceBreakpointPerLine: true } as AdapterPolicy);
+
+      const session = await createLaunchedSession();
+      const fixed = await sessionManager.setBreakpoint(session.id, { file: 'test.py', line: 5 });
+      const anchored = await sessionManager.setBreakpoint(session.id, {
+        file: 'test.py',
+        line: 3,
+        requestedLine: 3,
+        anchor: { statement: 'total = sum(prices)' }
+      });
+      await terminate();
+
+      // Move the anchored statement onto line 5, which is already held by `fixed`.
+      stubFileContent('import x\nimport y\ndef f():\n    prices = load()\n    total = sum(prices)\n');
+      const result = await restart(session.id);
+
+      expect(result.success).toBe(true);
+      const storedAnchored = sessionManager.listBreakpoints(session.id).find((b) => b.id === anchored.breakpoint.id)!;
+      expect(storedAnchored.line).toBe(3);
+      expect(storedAnchored.messageOrigin).toBe('curated');
+      expect(storedAnchored.message).toContain(`line 5, which is already held by breakpoint ${fixed.breakpoint.id}`);
+      const data = result.data as {
+        anchorResolution?: { stale: Array<{ breakpointId: string; targetLine?: number; conflictingBreakpointId?: string }> };
+        warning?: string;
+      };
+      expect(data.anchorResolution?.stale).toEqual([
+        expect.objectContaining({
+          breakpointId: anchored.breakpoint.id,
+          targetLine: 5,
+          conflictingBreakpointId: fixed.breakpoint.id
+        })
+      ]);
+      expect(String(data.warning)).toContain('resolved to a line already held by another breakpoint');
     });
 
     it('disambiguates duplicate statements toward the breakpoint\'s previous line', async () => {

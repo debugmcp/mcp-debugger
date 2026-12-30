@@ -66,6 +66,18 @@ export function describeLldbUnboundBreakpoint(info: UnboundBreakpointContext): s
   return explanation + (info.attachMode ? " This can mean the debugger cannot read the process's memory." : '');
 }
 
+/**
+ * CodeLLDB keeps one source breakpoint per file and line (issue #1593):
+ * `set_source_breakpoints` (`src/codelldb/src/debug_session/breakpoints.rs`)
+ * indexes a file's breakpoints in a `HashMap` keyed by line number, so a second
+ * entry on the same line either overwrites the first or permanently orphans an
+ * untrackable LLDB breakpoint. Shared by `CppAdapterPolicy` and
+ * `RustAdapterPolicy`; omitted from `CobolAdapterPolicy` because the COBOL shim
+ * collapses same-line entries into one engine breakpoint and dispatches every
+ * logpoint and condition itself.
+ */
+export const LLDB_ONE_SOURCE_BREAKPOINT_PER_LINE = true as const;
+
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */
 export const LLDB_LOCAL_SCOPE_NAMES = ['Local', 'Locals'] as const;
 
