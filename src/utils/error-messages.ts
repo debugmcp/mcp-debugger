@@ -989,7 +989,7 @@ export const ErrorMessages = {
    */
   attachAddressingNotAccepted: (
     language: string,
-    form: 'processId' | 'port' | 'host',
+    form: 'processId' | 'port' | 'host' | `adapterConfig.${string}`,
     accepted: readonly AttachForm[],
     hint?: string
   ) =>

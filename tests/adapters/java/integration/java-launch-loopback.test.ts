@@ -1,7 +1,7 @@
 /** The bridge's real launch keeps the debuggee's JDWP endpoint on loopback. */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, type ChildProcess } from 'node:child_process';
-import { BRIDGE_READY, JVM_STARTUP_TIMEOUT_MS, StartupExitError, useJvmStartup } from '../../../test-utils/helpers/java-startup.js';
+import { BRIDGE_READY, JDWP_PORT, JVM_STARTUP_TIMEOUT_MS, StartupExitError, useJvmStartup } from '../../../test-utils/helpers/java-startup.js';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -73,6 +73,32 @@ describe('Java launch JDWP address @requires-java', () => {
   afterAll(() => {
     if (work) fs.rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
+
+  it.each([
+    { host: '', hostName: 'localhost', expected: 'localhost' },
+    { host: '127.0.0.1', hostName: 'invalid.invalid', expected: '127.0.0.1' }
+  ])('raw DAP attach selects $expected for host "$host" and hostName "$hostName"', async ({ host, hostName, expected }) => {
+    const client = new TcpDapClient();
+    const target = startJvm([
+      '-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0',
+      '-cp', work, 'LaunchLoopback'
+    ], JDWP_PORT);
+    let bridge: ChildProcess | undefined;
+    try {
+      const port = Number((await target.ready)[1]);
+      const started = await startBridge(work);
+      bridge = started.child;
+      await client.connect(started.port);
+      await client.request('initialize', { adapterID: 'java' });
+      const attached = await client.request('attach', { host, hostName, port });
+      await expect.poll(started.stderr).toContain(`Attaching to ${expected}:${port}`);
+      // localhost can resolve to IPv6 while the target listens only on IPv4.
+      if (host) expect(attached.success).toBe(true);
+    } finally {
+      client.close();
+      await Promise.all([stopChild(bridge), stopChild(target.child)]);
+    }
+  }, TEST_TIMEOUT_MS);
 
   it('launches the JVM with JDWP bound to 127.0.0.1 and connects successfully', async () => {
     const client = new TcpDapClient();

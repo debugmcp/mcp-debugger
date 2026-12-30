@@ -336,7 +336,7 @@ export class DartDebugAdapter extends EventEmitter implements IDebugAdapter {
     }
     if (out.vmServiceUri === undefined && out.vmServiceInfoFile === undefined && port !== undefined) {
       // A bare port means this host, as on every other adapter (issue #903).
-      const vmHost = host ?? '127.0.0.1';
+      const vmHost = host || '127.0.0.1';
       out.vmServiceUri = `ws://${String(vmHost)}:${String(port)}/ws`;
       this.note('port', `attaching to ws://${String(vmHost)}:${String(port)}/ws — a host:port only works for a VM started with --disable-service-auth-codes; otherwise pass the full vmServiceUri with its token`);
     }
