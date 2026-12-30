@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { captureProcesses, isProcessAlive, waitForProcessesToExit } from '../test-utils/helpers/process-table.js';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -35,22 +35,6 @@ function observe<T>(promise: Promise<T>) {
   return promise.then(result => ({ result, error: undefined }), (error: unknown) => ({ result: undefined, error }));
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    // Containers may not reap adopted children promptly. A zombie has stopped
-    // executing and closed its handles; it is not a surviving build process.
-    if (process.platform === 'linux') {
-      return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'));
-    }
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ESRCH' || code === 'ENOENT') return false;
-    throw error; // A denied/failed liveness probe is not proof of death.
-  }
-}
-
 const clients: Client[] = [];
 const directories: string[] = [];
 const ownedPids = new Set<number>();
@@ -74,23 +58,20 @@ afterEach(async () => {
     try {
       for (const event of await readEvents(directory)) {
         ownedPids.add(event.pid);
-        // build-start is the Node child of the owned command shell. This also
-        // cleans the shell, which never writes its own fixture event.
-        if (event.kind === 'build-start' && event.ppid) ownedPids.add(event.ppid);
+        // Release a stranded controlled build through its own fixture protocol.
+        // Never signal a historical event PID or its shell parent.
+        if (event.kind === 'build-start' && event.index !== undefined) {
+          if (event.ppid) ownedPids.add(event.ppid);
+          await writeFile(path.join(directory, `release-${event.index}`), '0', { flag: 'wx' })
+            .catch(error => { if (error.code !== 'EEXIST') throw error; });
+        }
       }
     } catch (error) { failures.push(error); }
   }
   const pids = [...ownedPids];
   ownedPids.clear();
-  for (const pid of pids) {
-    try {
-      if (isAlive(pid)) process.kill(pid, 'SIGKILL');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failures.push(error);
-    }
-  }
   try {
-    await expect.poll(() => pids.filter(isAlive), { timeout: 5000 }).toEqual([]);
+    expect(await waitForProcessesToExit(pids)).toEqual([]);
   } catch (error) { failures.push(error); }
   for (const directory of cleanupDirectories) {
     try { await rm(directory, { recursive: true, force: true }); }
@@ -171,7 +152,7 @@ async function connect(extraEnv: Record<string, string> = {}, options: ConnectOp
   );
   const diagnostics = async (pids: number[]) => {
     const events = await readEvents(directory);
-    const survivors = [...new Set(pids)].filter(isAlive);
+    const survivors = await waitForProcessesToExit([...new Set(pids)], { timeoutMs: 0 });
     return `at=${new Date().toISOString()} proxy=${transport.pid} survivors=${JSON.stringify(survivors)}\n` +
       `events=${JSON.stringify(events)}\nidentities=${await processIdentities(survivors)}\nstderr:\n${stderr}`;
   };
@@ -195,7 +176,7 @@ async function connect(extraEnv: Record<string, string> = {}, options: ConnectOp
       `${String(error)}\n${await diagnostics(pids)}`, { cause: error }
     ),
     assertDead: async (pids: number[], context = '') => {
-      try { await expect.poll(() => [...new Set(pids)].filter(isAlive), { timeout: 5000 }).toEqual([]); }
+      try { expect(await waitForProcessesToExit([...new Set(pids)])).toEqual([]); }
       catch (error) { throw new Error(`${String(error)}\n${context}\n${await diagnostics(pids)}`, { cause: error }); }
     },
     status: async () => {
@@ -363,7 +344,8 @@ describe('dev-proxy responsive rebuilds (#748, #756, #757)', () => {
   it('does not tell a caller to restart a crashed backend that a queued rebuild will replace', async () => {
     const h = await connect({ DEV_PROXY_DISCOVERY_WAIT_MS: '200' });
     const before = await h.status();
-    process.kill(before.pid!, 'SIGKILL');
+    const backend = await captureProcesses([before.pid!]);
+    await backend.endSurvivors('node');
     await expect.poll(async () => (await h.status()).state, { timeout: 5000 }).toBe('stopped');
     const rebuild = observe(h.call('dev_rebuild_and_restart'));
     await h.waitFor('build-start', 1);
@@ -480,7 +462,7 @@ describe('dev-proxy responsive rebuilds (#748, #756, #757)', () => {
     // Keep the real process alive beyond the SDK's 2 s grace. Dispatch is gated
     // by a file, so scheduler differences cannot make it happen before release.
     await delay(2200);
-    expect(isAlive(proxyPid)).toBe(true);
+    expect(isProcessAlive(proxyPid)).toBe(true);
     expect((await h.events()).some(event => ['tree-kill-dispatched', 'tree-kill-expired'].includes(event.kind))).toBe(false);
     await writeFile(path.join(h.directory, 'release-tree-kill'), 'ready');
     expect((await shutdown).error).toBeUndefined();
@@ -508,8 +490,8 @@ describe('dev-proxy responsive rebuilds (#748, #756, #757)', () => {
     expect(events.some(event => ['tree-kill-dispatched', 'tree-kill-expired'].includes(event.kind))).toBe(false);
     expect(h.stderr()).not.toContain('Shutdown complete');
     // This is intentionally the harness failure mode, not successful cleanup.
-    // afterEach owns these exact fixture PIDs and reaps them before removing logs.
-    expect(buildPids.some(isAlive)).toBe(true);
+    // afterEach releases the controlled build before removing logs.
+    expect(buildPids.some(isProcessAlive)).toBe(true);
   });
 
 });
