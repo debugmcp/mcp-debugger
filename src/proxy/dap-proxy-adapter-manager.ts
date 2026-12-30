@@ -4,6 +4,7 @@
  */
 
 import { ChildProcess } from 'child_process';
+import { once } from 'node:events';
 import type { Readable } from 'stream';
 import { LineBuffer, sanitizeStderr } from '@debugmcp/shared';
 import {
@@ -23,6 +24,10 @@ export type AdapterStdioSource = 'stdout' | 'stderr';
  */
 export const RECENT_STDERR_LINES = 20;
 export const RECENT_STDERR_LINE_CHARS = 400;
+
+// ProxyManager adds this helper timeout to its 5 s cleanup budget for a
+// spawned Windows adapter. The 300 ms exit grace fits in the base budget.
+export const TASKKILL_TIMEOUT_MS = 3000;
 
 /**
  * How a forwarded line ended. Only the fragment handed over by
@@ -358,18 +363,38 @@ export class GenericAdapterManager {
       if (!process.killed) {
         // Track actual termination via exit event (process.killed only indicates signal was sent)
         let exited = false;
-        const onExit = () => { exited = true; };
+        let finishGrace: (() => void) | undefined;
+        const onExit = () => {
+          exited = true;
+          finishGrace?.();
+        };
         process.once('exit', onExit);
 
         if (treeKillFirst) {
           this.logger.info(`[AdapterManager] Killing adapter process tree via taskkill /T /F for PID: ${pid}`);
           try {
-            this.processSpawner.spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+            const killer = this.processSpawner.spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
               stdio: 'ignore',
-              windowsHide: true
+              windowsHide: true,
+              timeout: TASKKILL_TIMEOUT_MS
             });
+            // Keep the parent discoverable until /T finishes. The spawn timeout
+            // ends a stuck helper, so it cannot race the fallback either.
+            const [code, signal] = await once(killer, 'exit');
+            if (code !== 0 || signal) {
+              this.logger.warn(`[AdapterManager] Cannot confirm tree termination for PID ${pid}. taskkill exited with code ${code}, signal ${signal} (timeout ${TASKKILL_TIMEOUT_MS}ms).`);
+            } else if (!exited) {
+              // The two child processes can deliver their exit events in either order.
+              await new Promise<void>(resolve => {
+                const timer = setTimeout(resolve, 300);
+                finishGrace = () => {
+                  clearTimeout(timer);
+                  resolve();
+                };
+              });
+            }
           } catch (tkErr) {
-            this.logger.error('[AdapterManager] taskkill tree-kill failed to spawn:', tkErr as Error);
+            this.logger.error('[AdapterManager] taskkill tree-kill failed:', tkErr as Error);
           }
         } else if (posixGroupKill) {
           this.logger.info(`[AdapterManager] Sending SIGTERM to adapter process group -${pid}`);
@@ -385,8 +410,9 @@ export class GenericAdapterManager {
           process.kill('SIGTERM');
         }
 
-        // Wait a short period for graceful exit
-        await new Promise(resolve => setTimeout(resolve, 300));
+        // Preserve the SIGTERM grace before escalating or sweeping the group.
+        if (!treeKillFirst) await new Promise(resolve => setTimeout(resolve, 300));
+        process.removeListener('exit', onExit);
 
         if (!exited) {
           this.logger.warn(`[AdapterManager] Adapter process PID: ${pid} did not exit after ${treeKillFirst ? 'taskkill' : 'SIGTERM'}. Sending SIGKILL.`);
