@@ -94,6 +94,83 @@ export function partitionUniqueLineBatch<
   return { toSend, heldBack };
 }
 
+export interface BreakpointFileGroup<T> {
+  /** Engine-level file identity key (`policy.breakpointFileKey` when declared, else the resolved file). */
+  key: string;
+  /** The single representative wire path sent for every breakpoint in this group. */
+  file: string;
+  /** All breakpoints belonging to this file in insertion order. */
+  breakpoints: T[];
+}
+
+/**
+ * The engine-level file identity key for a breakpoint path (issue #1619).
+ * Delegates to `policy.breakpointFileKey` when the policy declares one;
+ * otherwise returns `file` unchanged so every other adapter keeps exact
+ * path identity byte-for-byte.
+ */
+export function breakpointFileKeyOf(
+  file: string,
+  policy?: Pick<AdapterPolicy, 'breakpointFileKey'> | null,
+  platform?: NodeJS.Platform
+): string {
+  return policy?.breakpointFileKey ? policy.breakpointFileKey(file, platform) : file;
+}
+
+/**
+ * Whether two breakpoint file paths name the same file for this debug engine
+ * (issue #1619). Exact string equality when the policy declares no
+ * `breakpointFileKey`; otherwise resolves both paths through `resolveFile`
+ * (when provided, e.g. `dapSourcePath`) and compares the engine's canonical
+ * file keys of those wire paths.
+ */
+export function sameBreakpointFile(
+  a: string,
+  b: string,
+  policy?: Pick<AdapterPolicy, 'breakpointFileKey'> | null,
+  platform?: NodeJS.Platform,
+  resolveFile?: (file: string) => string
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!policy?.breakpointFileKey) {
+    return false;
+  }
+  const wireA = resolveFile ? resolveFile(a) : a;
+  const wireB = resolveFile ? resolveFile(b) : b;
+  return policy.breakpointFileKey(wireA, platform) === policy.breakpointFileKey(wireB, platform);
+}
+
+/**
+ * Group breakpoints by the engine-level key of their wire path (issue #1619):
+ * `resolveFile` produces the wire path (`dapSourcePath` on every JS route), and
+ * `policy.breakpointFileKey` projects that wire path into the engine's
+ * replace-all slot key. Every breakpoint in a group shares one `setBreakpoints`
+ * call under the first wire path seen in insertion order. When
+ * `policy?.breakpointFileKey` is absent, groups by `resolveFile(bp.file)`
+ * verbatim.
+ */
+export function groupBreakpointsByFile<T extends { file: string }>(
+  breakpoints: Iterable<T>,
+  policy?: Pick<AdapterPolicy, 'breakpointFileKey'> | null,
+  resolveFile: (file: string) => string = (f) => f,
+  platform?: NodeJS.Platform
+): BreakpointFileGroup<T>[] {
+  const groups = new Map<string, BreakpointFileGroup<T>>();
+  for (const bp of breakpoints) {
+    const wireFile = resolveFile(bp.file);
+    const key = policy?.breakpointFileKey ? policy.breakpointFileKey(wireFile, platform) : wireFile;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, file: wireFile, breakpoints: [] };
+      groups.set(key, group);
+    }
+    group.breakpoints.push(bp);
+  }
+  return [...groups.values()];
+}
+
 export function toSourceBreakpoint(bp: BreakpointFields): DebugProtocol.SourceBreakpoint {
   const logMessage = bp.wireLogMessage ?? bp.logMessage;
   return {

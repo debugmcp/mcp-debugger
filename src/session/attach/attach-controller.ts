@@ -28,6 +28,7 @@ import {
 import type { AttachLocality } from '@debugmcp/shared';
 import { attachLocalityOf, attachPortHost, classifyAttachAddressing, parseAttachUri } from './attach-addressing.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
+import { dapSourcePath } from '../../utils/dap-source.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
 import type {
   AttachResultData,
@@ -289,7 +290,8 @@ export class AttachController {
             scriptArgs: undefined,
             breakpoints: session.breakpoints,
             launchConfig: attachConfigData,
-            breakOnExceptions
+            breakOnExceptions,
+            resolveSourcePath: dapSourcePath
           });
         } catch (handshakeErr) {
           // The adapter's own answer to the attach request is final (issue

@@ -11,7 +11,7 @@ import { DEFAULT_DAP_REQUEST_TIMEOUT_MS, requestClockMs } from './dap-proxy-requ
 import { DEFAULT_DAP_FAILURE_MESSAGE, DapRequestFailure, DapResponseError, dapResponseErrorText } from './dap-response-error.js';
 import { createLogger } from '../utils/logger.js';
 import fs from 'fs';
-import path from 'path';
+import { dapSourcePath } from '../utils/dap-source.js';
 import {
   AdapterPolicy,
   DefaultAdapterPolicy,
@@ -940,12 +940,12 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
         const sp: string | undefined = a?.source?.path;
         const bps: DebugProtocol.SourceBreakpoint[] | undefined = a?.breakpoints;
         if (typeof sp === 'string' && Array.isArray(bps)) {
-          const absolutePath = path.isAbsolute(sp) ? sp : path.resolve(sp);
+          const wirePath = dapSourcePath(sp);
           mirroredCount = bps.length;
           // Store breakpoints in ChildSessionManager for mirroring; the
           // promise carries the child's response (or null) for the
           // child-authoritative merge below (issue #500).
-          childMirror = this.childSessionManager.storeBreakpoints(absolutePath, bps, {
+          childMirror = this.childSessionManager.storeBreakpoints(wirePath, bps, {
             forceFreshEcho, ...(expiry && { timeoutMs, expiry })
           });
         }

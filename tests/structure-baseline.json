@@ -1,8 +1,9 @@
 {
   "policyMembers": {
-    "count": 114,
+    "count": 115,
     "items": [
       "annotateOutputEvent",
+      "breakpointFileKey",
       "buildChildStartArgs",
       "childAdoption",
       "childAdoption.attachLeavesTargetChanged",
@@ -119,6 +120,10 @@
     ],
     "accepted": [
       {
+        "item": "breakpointFileKey",
+        "reason": "breakpointFileKey: per-engine file identity for replace-all setBreakpoints and location-scoped breakpoint operations; only js-debug sets it (case-folding Windows paths to match BreakpointManager._byPath) so every other engine keeps exact path identity (#1619)"
+      },
+      {
         "item": "childAdoption.attachLeavesTargetChanged",
         "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
       },
@@ -185,9 +190,10 @@
     ]
   },
   "oneAdapterMembers": {
-    "count": 52,
+    "count": 53,
     "items": [
       "annotateOutputEvent [rust]",
+      "breakpointFileKey [js-debug]",
       "childAdoption.attachLeavesTargetChanged [js-debug]",
       "debuggeeExitCodeFromOutput [go]",
       "describeEmptyPausedStack [dart]",
@@ -241,6 +247,10 @@
       "updateStateOnResponse [js-debug]"
     ],
     "accepted": [
+      {
+        "item": "breakpointFileKey [js-debug]",
+        "reason": "breakpointFileKey: per-engine file identity for replace-all setBreakpoints and location-scoped breakpoint operations; only js-debug sets it (case-folding Windows paths to match BreakpointManager._byPath) so every other engine keeps exact path identity (#1619)"
+      },
       {
         "item": "childAdoption.attachLeavesTargetChanged [js-debug]",
         "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
