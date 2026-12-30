@@ -138,16 +138,13 @@ export function sameBreakpointFile(
 }
 
 /**
- * Group breakpoints by the engine-level key of the wire path each route
- * actually sends (issue #1619): `resolveFile` produces the wire path for the
- * calling route, and `policy.breakpointFileKey` projects that wire path into
- * the engine's replace-all slot key. Every breakpoint in a group shares one
- * `setBreakpoints` call under the first wire path seen in insertion order.
- * Different routes (handshake, live sync, child mirror, adopted forks) may
- * pick different representative spellings of a folded group; that is safe
- * because every member of a folded group is a case or slash variant of one
- * drive-rooted Windows path. When `policy?.breakpointFileKey` is absent, groups
- * by `resolveFile(bp.file)` verbatim.
+ * Group breakpoints by the engine-level key of their wire path (issue #1619):
+ * `resolveFile` produces the wire path (`dapSourcePath` on every JS route), and
+ * `policy.breakpointFileKey` projects that wire path into the engine's
+ * replace-all slot key. Every breakpoint in a group shares one `setBreakpoints`
+ * call under the first wire path seen in insertion order. When
+ * `policy?.breakpointFileKey` is absent, groups by `resolveFile(bp.file)`
+ * verbatim.
  */
 export function groupBreakpointsByFile<T extends { file: string }>(
   breakpoints: Iterable<T>,

@@ -987,7 +987,7 @@ export const JsDebugAdapterPolicy = {
    * This includes the strict initialization sequence required by js-debug.
    */
   performHandshake: async (context) => {
-    const { proxyManager: pm, sessionId, dapLaunchArgs, scriptPath, scriptArgs, breakpoints, launchConfig, breakOnExceptions } = context;
+    const { proxyManager: pm, sessionId, dapLaunchArgs, scriptPath, scriptArgs, breakpoints, launchConfig, breakOnExceptions, resolveSourcePath } = context;
 
     if (!pm || !pm.isRunning()) {
       console.warn(
@@ -1061,16 +1061,14 @@ export const JsDebugAdapterPolicy = {
     }
     
     try {
-      // Group queued breakpoints by js-debug's key of the path this route
-      // actually sends (the stored path as given, issue #1619) so two Windows
-      // case/slash spellings of one drive-rooted path go out in one replace-all
-      // `setBreakpoints` request under the first spelling seen. Parent sends,
-      // the in-session child mirror and adopted forks may pick different
-      // spellings of a group; that is safe because every member of a folded
-      // group is a case or slash variant of one drive-rooted Windows path.
+      // Group and send queued breakpoints under the same DAP wire form
+      // (`resolveSourcePath`, i.e. `dapSourcePath`) that live sync, resync,
+      // the in-session child mirror and adopted forks use (issues #1147,
+      // #1619), keyed by `breakpointFileKey` so every Windows drive-rooted
+      // spelling of one file occupies a single js-debug `_byPath` slot.
       // Each entry is mapped via this policy's wire form (logpoints compiled,
       // #850) over the shared toSourceBreakpoint so no field is dropped (#235).
-      const grouped = groupBreakpointsByFile(breakpoints.values(), JsDebugAdapterPolicy);
+      const grouped = groupBreakpointsByFile(breakpoints.values(), JsDebugAdapterPolicy, resolveSourcePath);
       for (const { file, breakpoints: groupBps } of grouped) {
         const bps = groupBps.map((breakpoint) => JsDebugAdapterPolicy.logpoints.toWire(breakpoint));
         console.info(

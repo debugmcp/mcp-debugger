@@ -1084,13 +1084,9 @@ export class ChildConnections extends EventEmitter {
     sessionId: string,
     breakpoints: NonNullable<ChildAdoptArgs['breakpoints']>
   ): Promise<void> {
-    // Group by the form every route sends a breakpoint's file under (issue
-    // #1147) and, when the policy folds spellings (js-debug on Windows, issue
-    // #1619), by its engine file key of that wire form so two spellings share
-    // one request under the first spelling seen. Parent sends, the in-session
-    // child mirror and adopted forks may pick different spellings of a folded
-    // group; that is safe because every member of a folded group is a case or
-    // slash variant of one drive-rooted Windows path.
+    // Group by the shared DAP wire form (`dapSourcePath`, issue #1147) and,
+    // when the policy folds spellings (js-debug on Windows, issue #1619), by
+    // its engine file key so two spellings share one request.
     const grouped = groupBreakpointsByFile(breakpoints, deps.policy, dapSourcePath);
     const syncResults: BreakpointSyncResult[] = [];
     for (const { file, breakpoints: group } of grouped) {

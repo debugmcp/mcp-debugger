@@ -204,6 +204,12 @@ export interface HandshakeContext {
   launchConfig?: LanguageSpecificLaunchConfig;
   /** Abstract break-on-exception mode requested by the user (issue #220) */
   breakOnExceptions?: ExceptionBreakMode;
+  /**
+   * Resolves a stored breakpoint file path to the DAP `source.path` wire form
+   * shared with live `setBreakpoints` (`dapSourcePath`, issues #1147, #1619).
+   * Optional so embedders and unit tests that omit it send stored paths as given.
+   */
+  resolveSourcePath?: (file: string) => string;
 }
 
 /**
@@ -705,13 +711,12 @@ export interface AdapterPolicy {
    * file inside this debug engine (issue #1619).
    *
    * Must be a pure projection of the wire path string it is given (no
-   * `path.resolve`, no `cwd`, no `..` collapsing). Each route passes the path
-   * it actually puts on the wire (handshake: stored path as given; live sync,
-   * resync and adopted forks: `dapSourcePath`; in-session child mirror: stored
-   * absolute path). Two paths with the same key share one replace-all
-   * `setBreakpoints` slot in the engine (and name the same file for
-   * location-scoped remove/clear/list). Absent means exact path identity —
-   * every other engine keeps exact-string matching byte-for-byte.
+   * `path.resolve`, no `cwd`, no `..` collapsing). All JavaScript routes send,
+   * store and key the same DAP wire form (`dapSourcePath`). Two paths with the
+   * same key share one replace-all `setBreakpoints` slot in the engine (and
+   * name the same file for location-scoped remove/clear/list). Absent means
+   * exact path identity — every other engine keeps exact-string matching
+   * byte-for-byte.
    *
    * Only `JsDebugAdapterPolicy` declares this, narrowed to drive-rooted
    * Windows paths (`^[A-Za-z]:[\\/]`) on `win32` (slashed to `\` and

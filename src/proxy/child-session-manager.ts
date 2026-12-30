@@ -21,7 +21,7 @@ import type { CdpProxyClient } from './cdp-proxy-client.js';
 import type { JsStepper } from './js-stepper.js';
 import { JsTargetServices } from './js-target-services.js';
 import { sendSetBreakpointsStamping, watchConditionSyntaxErrors, matchStoredBreakpoint } from './breakpoint-condition-errors.js';
-import path from 'path';
+import { dapSourcePath } from '../utils/dap-source.js';
 
 // redirectable: the proxy worker re-points this logger into the per-session
 // proxy-<sessionId>.log at init so routing decisions are visible there (#519)
@@ -469,13 +469,9 @@ export class ChildSessionManager extends EventEmitter {
       return Promise.resolve(null);
     }
 
-    const absolutePath = path.isAbsolute(sourcePath) ? sourcePath : path.resolve(sourcePath);
-    const fileKey = breakpointFileKeyOf(absolutePath, this.policy);
-    // Representative spelling: first absolute path stored since the last clear.
-    // Parent sends, this mirror and adopted forks may pick different spellings
-    // of a folded group; that is safe because every member of a folded group is
-    // a case or slash variant of one drive-rooted Windows path (issue #1619).
-    const canonicalPath = this.storedBreakpointPaths.get(fileKey) ?? absolutePath;
+    const wirePath = dapSourcePath(sourcePath);
+    const fileKey = breakpointFileKeyOf(wirePath, this.policy);
+    const canonicalPath = this.storedBreakpointPaths.get(fileKey) ?? wirePath;
     if (breakpoints.length === 0) {
       // A fresh child never saw this file's breakpoints, so replaying an
       // empty set is a no-op — drop the key instead of retaining every file

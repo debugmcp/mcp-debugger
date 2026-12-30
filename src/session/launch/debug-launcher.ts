@@ -625,7 +625,8 @@ export class DebugLauncher {
             scriptArgs,
             breakpoints: session.breakpoints,
             launchConfig: launchConfigData,
-            breakOnExceptions: effectiveBreakOnExceptions
+            breakOnExceptions: effectiveBreakOnExceptions,
+            resolveSourcePath: dapSourcePath
           });
         } catch (handshakeErr) {
           this.ctx.logger.warn(

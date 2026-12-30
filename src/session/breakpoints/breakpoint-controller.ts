@@ -376,11 +376,6 @@ export class BreakpointController {
         (policy?.breakpointFileKey !== undefined &&
           breakpointFileKeyOf(dapSourcePath(bp.file), policy) === targetKey)
       );
-    // Representative spelling: first surviving record's wire form. Parent
-    // sends, the in-session child mirror and adopted forks may pick different
-    // spellings of a folded group; that is safe because every member of a
-    // folded group is a case or slash variant of one drive-rooted Windows path
-    // (issue #1619).
     const sendSource =
       policy?.breakpointFileKey !== undefined && allBpsForFile.length > 0
         ? toDapSource(allBpsForFile[0].file)

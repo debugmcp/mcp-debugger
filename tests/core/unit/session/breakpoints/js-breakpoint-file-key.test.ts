@@ -19,6 +19,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'events';
+import * as nodePath from 'node:path';
 import {
   breakpointFileKeyOf,
   CppAdapterPolicy,
@@ -205,7 +206,24 @@ describe('JsDebugAdapterPolicy.performHandshake grouping (issue #1619)', () => {
     expect(args.breakpoints.map((b) => b.line)).toEqual([2, 3]);
   });
 
-  it('keeps an uncollapsed .. spelling separate from the clean spelling in handshake on win32', async () => {
+  it('groups uncollapsed .. and case-variant spellings into one clean wire request when resolveSourcePath is provided', async () => {
+    const bps: Breakpoint[] = [
+      { id: 'bp-1', file: 'C:\\proj\\sub\\x\\..\\x\\test.cjs', line: 2, verified: false },
+      { id: 'bp-2', file: 'C:\\proj\\SUB\\x\\..\\x\\test.cjs', line: 3, verified: false }
+    ];
+    const { context, calls } = makeHandshakeHarness(bps);
+    context.resolveSourcePath = (f) => nodePath.win32.resolve(f);
+
+    await withPlatform('win32', () => JsDebugAdapterPolicy.performHandshake!(context));
+
+    const setBpCalls = calls.filter((c) => c.command === 'setBreakpoints');
+    expect(setBpCalls).toHaveLength(1);
+    const args = setBpCalls[0].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
+    expect(args.source.path).toBe('C:\\proj\\sub\\x\\test.cjs');
+    expect(args.breakpoints.map((b) => b.line)).toEqual([2, 3]);
+  });
+
+  it('keeps an uncollapsed .. spelling separate from the clean spelling when resolveSourcePath is omitted', async () => {
     const bps: Breakpoint[] = [
       { id: 'bp-1', file: 'C:\\proj\\sub\\x\\..\\x\\test.cjs', line: 2, verified: false },
       { id: 'bp-2', file: 'C:\\proj\\sub\\x\\test.cjs', line: 3, verified: false }
@@ -315,6 +333,29 @@ describe('BreakpointController with JsDebugAdapterPolicy (win32 key) vs non-JS p
     expect(sent).toHaveLength(2);
     const secondArgs = sent[1].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
     expect(secondArgs.source.path).toBe(SPELLING_1);
+    expect(secondArgs.breakpoints.map((b) => b.line)).toEqual([2, 3]);
+  });
+
+  it('live mixed pair (uncollapsed .. then uppercase clean spelling) sends one list [2, 3]', async () => {
+    // Uses host-native absolute paths so dapSourcePath collapses `..` on both
+    // Windows and POSIX hosts, verifying sendFile keys dapSourcePath(bp.file)
+    // rather than raw bp.file.
+    const isWin = process.platform === 'win32';
+    const mixedPolicy: AdapterPolicy = isWin
+      ? JsDebugAdapterPolicy
+      : { ...JsDebugAdapterPolicy, breakpointFileKey: (file: string) => file.toLowerCase() };
+    const dotDotFile = isWin ? 'C:\\sub\\x\\..\\x\\f.js' : '/sub/x/../x/f.js';
+    const upperCleanFile = isWin ? 'C:\\SUB\\X\\f.js' : '/SUB/X/f.js';
+    const expectedWirePath = isWin ? 'C:\\sub\\x\\f.js' : '/sub/x/f.js';
+
+    const { controller, sent } = makeControllerHarness(DebugLanguage.JAVASCRIPT, mixedPolicy);
+
+    await controller.setBreakpoint('sess-1', { file: dotDotFile, line: 2 });
+    await controller.setBreakpoint('sess-1', { file: upperCleanFile, line: 3 });
+
+    expect(sent).toHaveLength(2);
+    const secondArgs = sent[1].args as { source: { path: string }; breakpoints: Array<{ line: number }> };
+    expect(secondArgs.source.path).toBe(expectedWirePath);
     expect(secondArgs.breakpoints.map((b) => b.line)).toEqual([2, 3]);
   });
 
@@ -475,8 +516,36 @@ describe('ChildSessionManager.storeBreakpoints deduplication (issue #1619)', () 
     expect(stored.size).toBe(0);
   });
 
+  it('does NOT fold relative or drive-relative paths that the parent keeps apart', async () => {
+    const manager = new ChildSessionManager({
+      policy: jsWin32Policy,
+      host: '127.0.0.1',
+      port: 9229
+    });
+    const stored = (manager as unknown as { storedBreakpoints: Map<string, Array<{ line: number }>> }).storedBreakpoints;
+
+    // Relative-path pair: dapSourcePath leaves both untouched, so they never
+    // become drive-rooted and stay separate in the mirror.
+    await manager.storeBreakpoints('foo/a', [{ line: 2 }]);
+    await manager.storeBreakpoints('FOO/a', [{ line: 3 }]);
+    expect(stored.size).toBe(2);
+    expect(stored.get('foo/a')).toEqual([{ line: 2 }]);
+    expect(stored.get('FOO/a')).toEqual([{ line: 3 }]);
+
+    await manager.storeBreakpoints('FOO/a', []);
+    expect(stored.size).toBe(1);
+    expect(stored.get('foo/a')).toEqual([{ line: 2 }]);
+
+    // Drive-relative pair: likewise not drive-rooted, so never folded.
+    await manager.storeBreakpoints('C:X/Y', [{ line: 4 }]);
+    await manager.storeBreakpoints('c:x\\y', [{ line: 5 }]);
+    expect(stored.size).toBe(3);
+    expect(stored.get('C:X/Y')).toEqual([{ line: 4 }]);
+    expect(stored.get('c:x\\y')).toEqual([{ line: 5 }]);
+  });
+
   it.skipIf(process.platform !== 'win32')(
-    'on win32: deduplicates drive-rooted spellings and keeps uncollapsed .. separate under JsDebugAdapterPolicy',
+    'on win32: shares one wire-form slot across drive-rooted case and .. spellings under JsDebugAdapterPolicy',
     async () => {
       const manager = new ChildSessionManager({
         policy: JsDebugAdapterPolicy,
@@ -490,13 +559,14 @@ describe('ChildSessionManager.storeBreakpoints deduplication (issue #1619)', () 
       expect(stored.size).toBe(1);
       expect(stored.get('C:\\proj\\tmp\\x\\test.cjs')).toEqual([{ line: 2 }, { line: 3 }]);
 
-      // Uncollapsed .. is a distinct key in js-debug's _byPath.
-      await manager.storeBreakpoints('C:\\proj\\sub\\x\\..\\x\\test.cjs', [{ line: 2 }]);
-      expect(stored.size).toBe(2);
+      // With dapSourcePath as the single wire form, an uncollapsed .. path
+      // resolves to the same wire slot and clears cleanly with its siblings.
+      await manager.storeBreakpoints('C:\\proj\\tmp\\x\\..\\x\\test.cjs', [{ line: 3 }]);
+      expect(stored.size).toBe(1);
+      expect(stored.get('C:\\proj\\tmp\\x\\test.cjs')).toEqual([{ line: 3 }]);
 
       await manager.storeBreakpoints('C:\\proj\\TMP\\X\\test.cjs', []);
-      expect(stored.size).toBe(1);
-      expect(stored.has('C:\\proj\\sub\\x\\..\\x\\test.cjs')).toBe(true);
+      expect(stored.size).toBe(0);
     }
   );
 });
