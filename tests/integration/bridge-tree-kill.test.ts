@@ -27,7 +27,7 @@ async function fixture() {
   const directory = await mkdtemp(path.join(tmpdir(), 'bridge-937-'));
   // Release even a detached POSIX grandchild or a late starter after a failed
   // assertion. No signal is sent to a remembered (possibly reused) PID.
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
   return {
     args: [fileURLToPath(new URL('../fixtures/bridge-tree.mjs', import.meta.url)), directory, 'child'],
     async disconnect(port: number) {

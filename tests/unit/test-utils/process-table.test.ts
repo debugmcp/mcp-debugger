@@ -4,6 +4,7 @@
  * OS says. A matching image alone never establishes ownership.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { once } from 'node:events';
 import { spawn, type ChildProcess } from 'child_process';
 import {
   captureProcesses,
@@ -17,7 +18,7 @@ describe('process-table helper (issue #885)', () => {
   let child: ChildProcess | undefined;
 
   afterEach(async () => {
-    if (child && child.exitCode === null && !child.killed) {
+    if (child && child.exitCode === null && child.signalCode === null && !child.killed) {
       child.kill('SIGKILL');
       await new Promise((resolve) => child!.once('exit', resolve));
     }
@@ -95,15 +96,82 @@ describe('process-table helper (issue #885)', () => {
     const snapshot = await captureProcesses([pid], { platform: 'win32', execFile });
     expect(await snapshot.waitForExit('node', 0)).toEqual([pid]);
     expect(await snapshot.waitForExit('node', 0)).toEqual([]);
+    expect(execFile).toHaveBeenCalledTimes(3);
     for (const [, args] of execFile.mock.calls) {
       expect(args.at(-1)).toContain('GetProcessById');
       expect(args.at(-1)).not.toMatch(/CimInstance|GetProcessesByName/i);
     }
   });
 
-  it('fails if a Windows PID disappeared before capture or the result is malformed', async () => {
-    for (const stdout of ['[]', 'null', '["123:"]', '["999:1"]', '']) {
-      await expect(captureProcesses([123], { platform: 'win32', execFile: async () => ({ stdout }) })).rejects.toThrow();
+  it('validates input before probing on every platform', async () => {
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      for (const pids of [[], [0], [-1], [1.5]]) {
+        await expect(captureProcesses(pids, { platform })).rejects.toThrow('positive integer process IDs');
+      }
+    }
+  });
+
+  it('checks POSIX liveness at capture and forwards the injected image lookup', async () => {
+    const proc = spawnIdleNode();
+    const pid = proc.pid!;
+    const execFile = vi.fn().mockResolvedValue({ stdout: '' });
+    const app = await captureProcesses([pid], { platform: 'darwin', execFile });
+    expect(await app.waitForExit('Runner', 0)).toEqual([]);
+    await app.endSurvivors('Runner');
+    expect(execFile).toHaveBeenCalledTimes(2);
+    const simulator = vi.fn().mockResolvedValue([]);
+    await app.endSurvivors('Runner', simulator);
+    expect(simulator).toHaveBeenCalledOnce();
+    expect(isProcessAlive(pid)).toBe(true);
+    const exited = once(proc, 'exit');
+    proc.kill();
+    await exited;
+    await expect(captureProcesses([pid], { platform: 'linux' })).rejects.toThrow(`Process exited before capture: ${pid}`);
+  });
+
+  it.skipIf(process.platform !== 'win32')('reads a live PID then sees it absent through real PowerShell', async () => {
+    const proc = spawnIdleNode();
+    const pid = proc.pid!;
+    await captureProcesses([pid]);
+    const exited = once(proc, 'exit');
+    proc.kill();
+    await exited;
+    // A fresh capture forces GetProcessById even when signal zero would fail.
+    await expect(captureProcesses([pid])).rejects.toThrow(`Process exited before capture: ${pid}`);
+  }, CASE_TIMEOUT_MS);
+
+  it('refuses a changed creation time and ends only the matching live child', async () => {
+    const proc = spawnIdleNode();
+    const pid = proc.pid!;
+    const execFile = vi.fn()
+      .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
+      .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:101`]) });
+    const stale = await captureProcesses([pid], { platform: 'win32', execFile });
+    await stale.endSurvivors('node');
+    expect(execFile).toHaveBeenCalledTimes(2);
+    expect(isProcessAlive(pid)).toBe(true);
+
+    const app = await captureProcesses([pid]);
+    const exited = once(proc, 'exit');
+    await app.endSurvivors('node');
+    await exited;
+    expect(isProcessAlive(pid)).toBe(false);
+  }, CASE_TIMEOUT_MS);
+
+  it('distinguishes missing and denied PIDs at capture and excludes both at exit', async () => {
+    const pid = process.pid;
+    for (const [stdout, message] of [
+      ['[]', `Process exited before capture: ${pid}`],
+      [JSON.stringify([`${pid}:denied`]), `Access denied capturing PID ${pid}`],
+    ]) {
+      const execFile = vi.fn()
+        .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:123`]) })
+        .mockResolvedValue({ stdout });
+      const options = { platform: 'win32' as const, execFile };
+      const app = await captureProcesses([pid], options);
+      expect(await app.waitForExit('node', 0)).toEqual([]);
+      await expect(captureProcesses([pid], options)).rejects.toThrow(message);
+      expect(execFile).toHaveBeenCalledTimes(3);
     }
   });
 
@@ -124,6 +192,30 @@ describe('process-table helper (issue #885)', () => {
       await vi.runAllTimersAsync();
       return settled;
     }
+
+    it.each([
+      ['null', 'non-array JSON'],
+      ['["123:"]', 'Invalid process identity'],
+      ['["999:1"]', 'Invalid process identity'],
+      ['', 'empty output'],
+      ['broken JSON', 'output: broken JSON'],
+    ])('diagnoses invalid identity output %j', async (stdout, message) => {
+      const execFile = vi.fn().mockResolvedValue({ stdout });
+      const result = await settleWithTimers(captureProcesses([123], { platform: 'win32', execFile }));
+      expect(result).toMatchObject({ ok: false, error: { message: expect.stringContaining(message) } });
+      expect(execFile).toHaveBeenCalledTimes(4);
+    });
+
+    it('retries identity command failures and reports the last command error', async () => {
+      const cause = Object.assign(new Error('spawn failed'), { code: 1, stderr: 'command detail' });
+      const execFile = vi.fn().mockRejectedValue(cause);
+      const result = await settleWithTimers(captureProcesses([123], { platform: 'win32', execFile }));
+      expect(execFile).toHaveBeenCalledTimes(4);
+      expect(result).toMatchObject({
+        ok: false,
+        error: { cause, message: expect.stringMatching(/GetProcessById.*123.*code=1.*spawn failed.*command detail.*after 4 attempts/) },
+      });
+    });
 
     it('retries a failing query twice then returns the result on the third call', async () => {
       let calls = 0;

@@ -16,4 +16,4 @@ writeFileSync(path.join(directory, role + '-' + process.pid), '');
 setInterval(() => {
   if (!existsSync(directory)) process.exit(0);
 }, 100);
-setTimeout(() => process.exit(1), 60_000).unref();
+setTimeout(() => process.exit(1), 180_000).unref();

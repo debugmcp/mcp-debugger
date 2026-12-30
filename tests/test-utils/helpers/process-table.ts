@@ -171,35 +171,27 @@ async function queryProcessesOnce(
   throw new Error(`Process table query is not supported on platform "${platform}"`);
 }
 
-async function queryWindowsPidsOnce(
-  image: string,
-  options: ProcessQueryOptions,
-  timeoutMs: number
-): Promise<number[]> {
+async function windowsQuery(
+  image: string, command: string, ps: string, options: ProcessQueryOptions, timeoutMs: number
+): Promise<unknown[]> {
   const runExecFile =
     options.execFile ??
     ((file, args, opts) => execFileAsync(file, [...args], opts));
-  // Use .NET Process.GetProcessesByName (NtQuerySystemInformation) rather
-  // than WMI/CIM (`Get-CimInstance` or `tasklist.exe`), both of which fail
-  // with `Call cancelled` (WBEM_E_CALL_CANCELLED / 0x80041032) when the WMI
-  // provider host is contended on a loaded Windows machine (issue #1602).
-  const baseName = image.replace(/\.exe$/i, '').replace(/'/g, "''");
-  const ps = `$ErrorActionPreference = 'Stop'; $ids = @([System.Diagnostics.Process]::GetProcessesByName('${baseName}') | ForEach-Object { $_.Id }); ConvertTo-Json -InputObject $ids -Compress`;
   let stdout: string;
   try {
     const r = await runExecFile(
       resolveCommand('powershell.exe'),
-      ['-NoProfile', '-Command', ps],
+      ['-NoProfile', '-NonInteractive', '-Command', ps],
       { timeout: timeoutMs, maxBuffer: LIST_MAX_BUFFER, windowsHide: true }
     );
     stdout = r.stdout;
   } catch (error) {
-    throw formatQueryError(image, 'powershell.exe GetProcessesByName', error);
+    throw formatQueryError(image, command, error);
   }
   const trimmed = stdout.trim();
   if (!trimmed) {
     throw new Error(
-      `Process table query (powershell.exe GetProcessesByName) returned empty output for "${image}"`
+      `Process table query (${command}) returned empty output for "${image}"`
     );
   }
   let parsed: unknown;
@@ -207,7 +199,7 @@ async function queryWindowsPidsOnce(
     parsed = JSON.parse(trimmed);
   } catch (error) {
     throw new Error(
-      `Process table query (powershell.exe GetProcessesByName) returned invalid JSON for "${image}": ${
+      `Process table query (${command}) returned invalid JSON for "${image}": ${
         error instanceof Error ? error.message : String(error)
       } (output: ${trimmed.slice(0, 200)})`,
       { cause: error }
@@ -215,9 +207,24 @@ async function queryWindowsPidsOnce(
   }
   if (!Array.isArray(parsed)) {
     throw new Error(
-      `Process table query (powershell.exe GetProcessesByName) returned non-array JSON for "${image}": ${trimmed.slice(0, 200)}`
+      `Process table query (${command}) returned non-array JSON for "${image}": ${trimmed.slice(0, 200)}`
     );
   }
+  return parsed;
+}
+
+async function queryWindowsPidsOnce(
+  image: string,
+  options: ProcessQueryOptions,
+  timeoutMs: number
+): Promise<number[]> {
+  // Use .NET Process.GetProcessesByName (NtQuerySystemInformation) rather
+  // than WMI/CIM (`Get-CimInstance` or `tasklist.exe`), both of which fail
+  // with `Call cancelled` (WBEM_E_CALL_CANCELLED / 0x80041032) when the WMI
+  // provider host is contended on a loaded Windows machine (issue #1602).
+  const baseName = image.replace(/\.exe$/i, '').replace(/'/g, "''");
+  const ps = `$ErrorActionPreference = 'Stop'; $ids = @([System.Diagnostics.Process]::GetProcessesByName('${baseName}') | ForEach-Object { $_.Id }); ConvertTo-Json -InputObject $ids -Compress`;
+  const parsed = await windowsQuery(image, 'powershell.exe GetProcessesByName', ps, options, timeoutMs);
   return parsed.filter((pid): pid is number => typeof pid === 'number');
 }
 
@@ -260,50 +267,76 @@ export function isProcessAlive(pid: number): boolean {
 
 /** Windows FILETIME exceeds Number.MAX_SAFE_INTEGER. Keep all 100 ns digits. */
 async function windowsIdentities(pids: readonly number[], options: ProcessQueryOptions) {
-  if (!pids.length) return [];
-  if (pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)) {
-    throw new Error('Expected positive integer process IDs');
-  }
+  // Call the getter explicitly so PowerShell propagates exceptions instead
+  // of returning null for a failed property read.
   const script = `
     $ErrorActionPreference = 'Stop'
     $times = foreach ($id in @(${pids.join(',')})) {
-      try { $p = [System.Diagnostics.Process]::GetProcessById($id) }
-      catch [ArgumentException] { continue }
+      $p = $null
       try {
-        [string]$id + ':' + $p.StartTime.ToFileTimeUtc().ToString()
-      } finally { $p.Dispose() }
+        $p = [System.Diagnostics.Process]::GetProcessById($id)
+        [string]$id + ':' + $p.get_StartTime().ToFileTimeUtc().ToString()
+      } catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [ArgumentException] -or $cause -is [InvalidOperationException]) { continue }
+        if ($cause -is [ComponentModel.Win32Exception]) {
+          if ($cause.NativeErrorCode -eq 5) { [string]$id + ':denied'; continue }
+          if ($cause.NativeErrorCode -in 6,87,1168) { continue }
+        }
+        throw
+      } finally { if ($p) { $p.Dispose() } }
     }
     ConvertTo-Json -InputObject @($times) -Compress`;
-  const run = options.execFile ?? ((file, args, opts) => execFileAsync(file, [...args], opts));
-  const { stdout } = await run(
-    resolveCommand('powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { timeout: SCAN_TIMEOUT_MS, maxBuffer: LIST_MAX_BUFFER, windowsHide: true }
-  );
-  const result: unknown = JSON.parse(stdout);
-  if (!Array.isArray(result)) throw new Error('Expected an array of process creation times');
-  const remaining = new Set(pids);
-  return result.map((id: unknown) => {
-    if (typeof id !== 'string' || !/^\d+:\d+$/.test(id) || !remaining.delete(Number(id.split(':')[0]))) {
-      throw new Error('Invalid process identity returned by GetProcessById');
-    }
-    return id;
+  return withQueryRetry(async timeoutMs => {
+    const result = await windowsQuery(pids.join(','), 'powershell.exe GetProcessById', script, options, timeoutMs);
+    const remaining = new Set(pids);
+    return result.map(id => {
+      if (typeof id !== 'string' || !/^\d+:(?:\d+|denied)$/.test(id) || !remaining.delete(Number(id.split(':')[0]))) {
+        throw new Error('Invalid process identity returned by GetProcessById');
+      }
+      return id;
+    });
   });
 }
 
-/** Snapshot before the action under test. A reused Windows PID is not a survivor. */
-export async function captureProcesses(pids: readonly number[], options: ProcessQueryOptions = {}) {
+/** Snapshot before the action under test. POSIX only checks liveness and image. */
+export async function captureProcesses(input: readonly number[], options: ProcessQueryOptions = {}) {
+  const pids = [...new Set(input)];
+  if (!pids.length || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff)) {
+    throw new Error('Expected one or more positive integer process IDs');
+  }
   const windows = (options.platform ?? process.platform) === 'win32';
-  const identities = windows ? await windowsIdentities(pids, options) : pids.map(String);
-  if (identities.length !== pids.length) throw new Error(`Process exited before capture: ${pids}`);
+  const identities = windows ? await windowsIdentities(pids, options) : pids.filter(isProcessAlive).map(String);
+  for (const pid of pids) {
+    if (identities.includes(`${pid}:denied`)) throw new Error(`Access denied capturing PID ${pid}`);
+    if (!identities.some(id => Number(id.split(':')[0]) === pid)) throw new Error(`Process exited before capture: ${pid}`);
+  }
+
+  // An inaccessible PID cannot match a previously readable creation time.
+  async function matchingWindowsPids(live: readonly number[]) {
+    const current = await windowsIdentities(live, options);
+    return current.filter(id => identities.includes(id)).map(id => Number(id.split(':')[0]));
+  }
+
   return {
-    pids,
-    identities,
+    pids: Object.freeze(pids),
+    identities: Object.freeze(identities),
     async waitForExit(image?: string, timeoutMs = 5000): Promise<number[]> {
-      const live = await waitForProcessesToExit(pids, { timeoutMs, image: windows ? undefined : image });
-      if (!windows || !live.length) return live;
-      const current = await windowsIdentities(live, options);
-      return current.filter(id => identities.includes(id)).map(id => Number(id.split(':')[0]));
+      const live = await waitForProcessesToExit(pids, { ...options, timeoutMs, image: windows ? undefined : image });
+      return windows && live.length ? matchingWindowsPids(live) : live;
+    },
+    /** Last resort only. Recheck each captured PID immediately before signalling it. */
+    async endSurvivors(image: string, listMatching = () => listPidsByImage(image, options)): Promise<void> {
+      for (const pid of pids) {
+        if (!isProcessAlive(pid)) continue;
+        const matches = windows ? await matchingWindowsPids([pid]) : await listMatching();
+        if (!matches.includes(pid)) continue;
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        }
+      }
     },
   };
 }
@@ -315,7 +348,7 @@ export async function captureProcesses(pids: readonly number[], options: Process
  */
 export async function waitForProcessesToExit(
   pids: readonly number[],
-  { timeoutMs = 5000, intervalMs = 250, image }: { timeoutMs?: number; intervalMs?: number; image?: string } = {}
+  { timeoutMs = 5000, intervalMs = 250, image, ...options }: ProcessQueryOptions & { timeoutMs?: number; intervalMs?: number; image?: string } = {}
 ): Promise<number[]> {
   const deadline = Date.now() + timeoutMs;
   let survivors = pids.filter(isProcessAlive);
@@ -324,7 +357,7 @@ export async function waitForProcessesToExit(
     survivors = survivors.filter(isProcessAlive);
   }
   if (image !== undefined && survivors.length > 0) {
-    const matching = new Set(await listPidsByImage(image));
+    const matching = new Set(await listPidsByImage(image, options));
     survivors = survivors.filter((pid) => matching.has(pid));
   }
   return survivors;

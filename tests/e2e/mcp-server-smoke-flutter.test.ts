@@ -13,7 +13,7 @@
  * (macOS, a booted simulator that `flutter devices` lists, `MCP_SKIP_FLUTTER_IOS` unset); no CI
  * lane runs them.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, onTestFailed } from 'vitest';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
@@ -21,7 +21,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
-import { captureProcesses, listPidsByImage, listProcessesByImage, waitForProcessesToExit } from '../test-utils/helpers/process-table.js';
+import { captureProcesses, listPidsByImage, listProcessesByImage } from '../test-utils/helpers/process-table.js';
 import {
   FLUTTER_EXAMPLES, FLUTTER_PROBE_DIR, bpLine, findFlutterRootSync, flutterDesktopDeviceId, flutterRunMachine, flutterWebDeviceId, hasFlutterToolchain, iosSimulatorDeviceId,
   prepareFlutterIosSimulator, prepareFlutterProbe,
@@ -91,10 +91,14 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
     }
   }
 
-  // The example does not announce a PID. Image differences are evidence for
-  // assertions only, never authority to kill another launch of this example.
-  async function desktopApp(before: number[]) {
-    return captureProcesses(await pollNewPids(() => listPidsByImage('flutter_probe'), before));
+  const desktopPids = () => listPidsByImage('flutter_probe');
+
+  // The example does not announce a PID. Refuse ambiguous launches and
+  // retain only the original capture for cleanup, never a later replacement.
+  async function captureApp(before: number[], listPids = desktopPids) {
+    const pids = await pollNewPids(listPids, before);
+    expect(pids, 'one new Flutter app').toHaveLength(1);
+    return captureProcesses(pids);
   }
 
   async function call(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -301,7 +305,8 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       await wait(1500);
       expect((await getSession())?.state).toBe('running');
-      const app = await desktopApp(appsBefore);
+      const app = await captureApp(appsBefore);
+      onTestFailed(() => app.endSurvivors('flutter_probe'));
       expect(app.pids, 'the desktop app is on the process table while the session runs').not.toEqual([]);
 
       // Closing the session must end the app, not only the session: the SDK adapter's
@@ -317,10 +322,13 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
 
     it('attach: an app another flutter run started, by its app.debugPort URI — the timer breakpoint hits, detach leaves it running (issue #882)', async (ctx) => {
       const line = bpLine(FLUTTER_EXAMPLES.main, 'TICK');
+      const appsBefore = await desktopPids();
+      let app: Awaited<ReturnType<typeof captureApp>> | undefined;
       const external = flutterRunMachine(DESKTOP!);
       try {
         expect(await external.waitFor('app.debugPort', 180000), 'app.debugPort from flutter run --machine').not.toBeNull();
         await external.waitFor('app.started', 60000);
+        app = await captureApp(appsBefore, desktopPids);
         await createSession('flutter-desktop-attach');
         expect((await call('set_breakpoint', { file: FLUTTER_EXAMPLES.main, line })).success).toBe(true);
         const attached = await call('attach_to_process', {
@@ -342,7 +350,11 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
         await wait(1000);
         expect(external.alive, 'the app keeps running after detach').toBe(true);
       } finally {
-        await external.stop();
+        try {
+          await external.stop();
+        } finally {
+          await app?.endSurvivors('flutter_probe');
+        }
       }
     }, 300000);
 
@@ -357,7 +369,8 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       const first = await firstStop(launched, 180000);
       expect(first.lastStop?.reason).toBe('breakpoint');
       const threadBefore = first.lastStop?.threadId;
-      const app = await desktopApp(appsBefore);
+      const app = await captureApp(appsBefore);
+      onTestFailed(() => app.endSurvivors('flutter_probe'));
       expect(app.pids, 'the desktop app is on the process table before hot restart').not.toEqual([]);
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       await wait(500);
@@ -377,7 +390,7 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       expect(await evaluate('counter')).toBe('0');
       const bps = (await call('list_breakpoints', {})).breakpoints as Array<{ verified?: boolean }>;
       expect(bps.every((b) => b.verified === true), 'breakpoints re-verified after the restart').toBe(true);
-      const after = await desktopApp(appsBefore);
+      const after = await captureApp(appsBefore);
       expect(after.identities, 'the same app process').toEqual(app.identities);
 
       expect((await callToolSafely(mcpClient!, 'close_debug_session', { sessionId })).success).toBe(true);
@@ -396,7 +409,8 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       });
       const first = await firstStop(launched, 180000);
       expect(first.lastStop?.reason).toBe('breakpoint');
-      const app = await desktopApp(appsBefore);
+      const app = await captureApp(appsBefore);
+      onTestFailed(() => app.endSurvivors('flutter_probe'));
       expect(app.pids, 'the desktop app is on the process table before hot reload').not.toEqual([]);
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       await wait(1200);
@@ -413,7 +427,7 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       // have reset it), the counter kept its value.
       expect(Number(await evaluate('ticks'))).toBeGreaterThanOrEqual(1);
       expect(await evaluate('counter')).toBe('0');
-      const after = await desktopApp(appsBefore);
+      const after = await captureApp(appsBefore);
       expect(after.identities, 'the same app process').toEqual(app.identities);
 
       expect((await callToolSafely(mcpClient!, 'close_debug_session', { sessionId })).success).toBe(true);
@@ -483,22 +497,26 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
       await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
       await wait(1500);
       expect((await getSession())?.state).toBe('running');
-      const appPids = await pollNewPids(simulatorAppPids, appsBefore);
-      expect(appPids, 'the simulator app is on the process table while the session runs').not.toEqual([]);
+      const app = await captureApp(appsBefore, simulatorAppPids);
+      onTestFailed(() => app.endSurvivors('Runner', simulatorAppPids));
+      expect(app.pids, 'the simulator app is on the process table while the session runs').not.toEqual([]);
 
       // Same contract as the desktop: close sends `terminate` (app.stop) ahead of `disconnect` (issue #885).
       expect((await callToolSafely(mcpClient!, 'close_debug_session', { sessionId })).success).toBe(true);
       sessionId = null;
-      const survivors = await waitForProcessesToExit(appPids, { timeoutMs: 5000, image: 'Runner' });
+      const survivors = await app.waitForExit('Runner');
       expect(survivors, 'the simulator app survived close_debug_session').toEqual([]);
     }, 600000);
 
     it('attach: an app another flutter run started on the simulator, by its app.debugPort URI — the timer breakpoint hits, detach leaves it running (issue #882)', async (ctx) => {
       const line = bpLine(FLUTTER_EXAMPLES.main, 'TICK');
+      const appsBefore = await simulatorAppPids();
+      let app: Awaited<ReturnType<typeof captureApp>> | undefined;
       const external = flutterRunMachine(IOS_SIM!);
       try {
         expect(await external.waitFor('app.debugPort', 300000), 'app.debugPort from flutter run --machine').not.toBeNull();
         await external.waitFor('app.started', 60000);
+        app = await captureApp(appsBefore, simulatorAppPids);
         await createSession('flutter-ios-simulator-attach');
         expect((await call('set_breakpoint', { file: FLUTTER_EXAMPLES.main, line })).success).toBe(true);
         const attached = await call('attach_to_process', {
@@ -519,7 +537,11 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
         await wait(1000);
         expect(external.alive, 'the app keeps running after detach').toBe(true);
       } finally {
-        await external.stop();
+        try {
+          await external.stop();
+        } finally {
+          await app?.endSurvivors('Runner', simulatorAppPids);
+        }
       }
     }, 600000);
   });
