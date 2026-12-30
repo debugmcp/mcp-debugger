@@ -122,10 +122,8 @@ export const INITIALIZE_RESPONSE_GRACE_MS = 2000;
 const ADAPTER_STDIO_QUIET_MS = 100;
 /**
  * How long the pre-detach resume (issue #763) may wait for the adapter's
- * continue response before the disconnect goes out regardless. Budgeted
- * against the parent's 5 s stop deadline (ProxyManager.stop force-kills the
- * worker after it): resume 2 s + the attach disconnect's 1 s cap + the 500 ms
- * post-detach wait leaves room for the adapter tree-kill. Measured answers
+ * continue response before the disconnect goes out regardless. It shares
+ * the launch terminate budget below. Measured answers
  * arrive in milliseconds; the cap only matters for a wedged adapter.
  */
 const PRE_DETACH_RESUME_TIMEOUT_MS = 2000;
@@ -133,10 +131,10 @@ const PRE_DETACH_RESUME_TIMEOUT_MS = 2000;
 /**
  * How long the launch-mode terminate that precedes the disconnect (issue
  * #885) may wait for the adapter's response before the disconnect goes out
- * regardless. Budgeted against the same 5 s stop deadline, which starts when
- * the parent sends the IPC terminate: terminate 2 s + the disconnect's 1 s
- * cap + the 500 ms post-disconnect wait + the adapter tree-kill (~300 ms on
- * Windows, nothing once the adapter has exited) ≈ 3.8 s. Measured: the
+ * regardless. Of ProxyManager.stop's 5 s cleanup budget, terminate or resume
+ * takes up to 2 s, disconnect 1 s, settling 500 ms and exit grace 300 ms.
+ * For a spawned Windows adapter the parent adds TASKKILL_TIMEOUT_MS on top.
+ * The js-debug child release has its own additional allowance. Measured: the
  * Flutter adapter answers in 118 ms for a running desktop app and ~1.0 s for
  * one paused at a breakpoint (app.stop, SIGTERM, tool exit), the Dart CLI
  * adapter in ~320 ms; the cap only matters for a wedged tool — a close
