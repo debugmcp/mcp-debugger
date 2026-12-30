@@ -83,7 +83,7 @@ import { debuggerOffWhy, isDebuggerOff, type DebuggerOffView } from '../debugger
 import { samePath } from '../breakpoints/hit-verification.js';
 import type { ExecutionContext } from '../operations-context.js';
 import { runFactsOf, type RunFacts } from '../run-facts.js';
-import { arrival, prepareArrival, publish, publishRecord, emitStop, terminalHistory, snapshotFor, changedMessage, unreadStop } from '../inspection/arrival.js';
+import { arrival, prepareArrival, publish, publishRecord, emitStop, terminalHistory, snapshotFor, changedMessage, unreadStop, type PublishedStop } from '../inspection/arrival.js';
 import { bindStop, type BoundStopReader, stepAt, recordDeliveredStepFilterHint, recordStepProvenance } from '../inspection/bound-stop-reader.js';
 import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
@@ -446,15 +446,37 @@ export class ExecutionController {
       if (result.success && result.data && !result.data.pending && finalLanding && !isTerminalSessionState(result.state)) {
         if (finalReader) {
           const snapshot = await snapshotFor(this.ctx, session, finalReader, finalLanding.stackResult, logTag);
-          if (publish(finalReader, session)) {
-            return snapshot ? { ...result, data: { ...result.data, snapshot } } : result;
+          const published = publish(finalReader, session);
+          if (published) {
+            // A step that ended on another stop carries that stop's record
+            // under the same field, filtering and redaction as wait_for_stop
+            // and continue_execution (issue #1614).
+            const lastStop = result.data.stopReason
+              ? emitStop(published, this.ctx.redactionEnabled())
+              : undefined;
+            if (snapshot || lastStop) {
+              return {
+                ...result,
+                data: {
+                  ...result.data,
+                  ...(lastStop ? { lastStop } : {}),
+                  ...(snapshot ? { snapshot } : {})
+                }
+              };
+            }
+            return result;
           }
           if (!rebound && !finalReader.current()) {
             const retry = await prepareArrival(this.ctx, sessionId, session, logTag, undefined, undefined, false);
-            if (retry && publish(retry.reader, session)) {
-              const reason = retry.reader.stop.reason;
+            const retryPublished = retry && publish(retry.reader, session);
+            if (retry && retryPublished) {
+              const reason = retryPublished.reason;
               return { success: true, state: session.state, data: {
-                message: `Paused (${reason})`, stopReason: reason, ...landingFields(retry.landing),
+                message: `Paused (${reason})`,
+                stopReason: reason,
+                ...(retryPublished.rawReason ? { rawStopReason: retryPublished.rawReason } : {}),
+                lastStop: emitStop(retryPublished, this.ctx.redactionEnabled()),
+                ...landingFields(retry.landing),
                 ...(retry.snapshot && { snapshot: retry.snapshot })
               } };
             }
@@ -575,13 +597,25 @@ export class ExecutionController {
       const success = (
         message: string,
         landing?: StopLanding,
-        extra?: Pick<StepResultData, 'stopReason' | 'rawStopReason' | 'exitCode' | 'outputTail'>
+        extra?: Pick<StepResultData, 'stopReason' | 'rawStopReason' | 'lastStop' | 'exitCode' | 'outputTail'>
       ) => {
         this.ctx.logger.info(`[SM ${options.logTag} ${sessionId}] ${message} Current state: ${session.state}`);
-        if (!options.onLanding && landing && directReader && !publish(directReader, session)) {
-          return settle({ success: true, state: session.state, data: { message: changedMessage(session.state) } });
+        let lastStop: PublishedStop | undefined;
+        if (!options.onLanding && landing && directReader) {
+          const published = publish(directReader, session);
+          if (!published) {
+            return settle({ success: true, state: session.state, data: { message: changedMessage(session.state) } });
+          }
+          if (extra?.stopReason) {
+            lastStop = emitStop(published, this.ctx.redactionEnabled());
+          }
         }
-        const data: StepResultData = { message, ...extra, ...(landing ? landingFields(landing) : {}) };
+        const data: StepResultData = {
+          message,
+          ...extra,
+          ...(lastStop ? { lastStop } : {}),
+          ...(landing ? landingFields(landing) : {})
+        };
         settle({
           success: true,
           state: session.state,

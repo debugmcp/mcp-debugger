@@ -87,6 +87,11 @@ export const stepTool: ToolHandler = async (ctx, args, toolName) => {
         response.rawStopReason = resultData.rawStopReason;
       }
     }
+    if (resultData?.lastStop) {
+      // The stop record when a non-step stop ended the step (issue #1614):
+      // same redacted shape as wait_for_stop and continue_execution.
+      response.lastStop = resultData.lastStop;
+    }
     // A step whose debuggee exited before pausing carries the recorded exit
     // code (issue #1177) and, on a non-zero exit, outputTail (issue #1254).
     hoistProgramEnd(response, resultData);

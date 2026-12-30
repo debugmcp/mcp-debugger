@@ -14,7 +14,7 @@ exports[`#1348 one landing across replacement: pause_execution 1`] = `"{"success
 
 exports[`#1348 one landing across replacement: start_debugging 1`] = `"{"success":true,"state":"paused","message":"Debugging started for <program>. Current state: paused","data":{"message":"Debugging started for <program>. Current state: paused","reason":"exception","stopOnEntrySuccessful":true,"location":{"file":"app.mock","line":22,"column":1}},"snapshot":{"exception":{"type":"BError","message":"B failure"},"frames":[{"name":"B","file":"app.mock","line":22}],"locals":{"who":"B","origin":"stop 2 ref 221"}},"location":{"file":"app.mock","line":22,"column":1}}"`;
 
-exports[`#1348 one landing across replacement: step_over 1`] = `"{"success":true,"message":"Stepped over","state":"paused","stopReason":"exception","snapshot":{"exception":{"type":"BError","message":"B failure"},"frames":[{"name":"B","file":"app.mock","line":32}],"locals":{"who":"B","origin":"stop 3 ref 321"}},"location":{"file":"app.mock","line":32,"column":1}}"`;
+exports[`#1348 one landing across replacement: step_over 1`] = `"{"success":true,"message":"Stepped over","state":"paused","stopReason":"exception","lastStop":{"reason":"exception","threadId":2,"timestamp":0,"description":"B failure","text":"BError"},"snapshot":{"exception":{"type":"BError","message":"B failure"},"frames":[{"name":"B","file":"app.mock","line":32}],"locals":{"who":"B","origin":"stop 3 ref 321"}},"location":{"file":"app.mock","line":32,"column":1}}"`;
 
 exports[`#1348 one landing across replacement: wait_for_stop 1`] = `"{"success":true,"state":"paused","message":"Paused (exception) at app.mock:22","sessionId":"session-0","lastStop":{"reason":"exception","threadId":2,"timestamp":0,"description":"B failure","text":"BError"},"snapshot":{"frames":[{"name":"B","file":"app.mock","line":22}],"locals":{"who":"B","origin":"stop 2 ref 221"}},"location":{"file":"app.mock","line":22,"column":1}}"`;
 
@@ -2008,6 +2008,11 @@ exports[`step_into rebinds after movement across a stack read 1`] = `
       "name": "B",
     },
   ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 2,
+    "timestamp": 0,
+  },
   "locals": {
     "origin": "stop 3 ref 321",
     "who": "B",
@@ -2033,6 +2038,11 @@ exports[`step_out rebinds after movement across a stack read 1`] = `
       "name": "B",
     },
   ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 2,
+    "timestamp": 0,
+  },
   "locals": {
     "origin": "stop 3 ref 321",
     "who": "B",
@@ -2058,6 +2068,11 @@ exports[`step_over rebinds after movement across a stack read 1`] = `
       "name": "B",
     },
   ],
+  "lastStop": {
+    "reason": "breakpoint",
+    "threadId": 2,
+    "timestamp": 0,
+  },
   "locals": {
     "origin": "stop 3 ref 321",
     "who": "B",

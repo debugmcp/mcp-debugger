@@ -229,14 +229,15 @@ it('inventories stop reads, moving DAP and engine request sites, including child
     server: { publish: 1, stopAtRead: 3 },
     'server/handlers/execution-tools': {
       'session.lastStop': 1, 'current.lastStop': 2, 'data?.lastStop': 3, 'data.lastStop': 2,
-      'response.lastStop': 1, lastStop: 2, publishRecord: 1, stop: 1
+      'response.lastStop': 2, 'resultData.lastStop': 1, 'resultData?.lastStop': 1,
+      lastStop: 2, publishRecord: 1, stop: 1
     },
     'server/handlers/inspection-tools': { lastStop: 3, stopAtRead: 1 },
     'server/handlers/session-tools': { 'session.lastStop': 2, 'mappedSession.lastStop': 1 },
     'server/tool-dispatch': { finish: 1 },
     'session/attach/attach-controller': { lastStop: 3 },
     'session/breakpoints/launch-warnings': { lastStop: 4 },
-    'session/execution/execution-controller': { lastStop: 24, stopRef: 1, publish: 4, publishRecord: 1, stop: 8 },
+    'session/execution/execution-controller': { lastStop: 34, stopRef: 1, publish: 4, publishRecord: 1, stop: 7 },
     'session/execution/pause-coordinator': { lastStop: 4 },
     'session/inspection/arrival': { finalize: 3, lastStop: 2, publish: 1, stop: 7 },
     'session/inspection/bound-stop-reader': { lastStop: 3, stopRef: 2 },
@@ -248,7 +249,7 @@ it('inventories stop reads, moving DAP and engine request sites, including child
     'session/live-update/live-update-controller': { stop: 2 },
     'session/machine/shadow': { lastStop: 3, stop: 2 },
     'session/machine/transition-table': { stop: 3 },
-    'session/session-manager-core': { finalize: 1, lastStop: 12 },
+    'session/session-manager-core': { finalize: 1, lastStop: 13 },
     'session/session-manager-data': { publish: 1, resolveDirect: 2 },
     'session/session-store': { lastStop: 5 }
   });
