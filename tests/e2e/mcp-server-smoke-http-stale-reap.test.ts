@@ -215,7 +215,7 @@ describe('MCP Server E2E HTTP stale-session reap (issue #502)', () => {
     expect(idleClosed).toBe(true);
 
     // …and the worker OS process must actually die.
-    expect(await worker.waitForExit('node', 20000)).toEqual([]);
+    expect(await worker.waitForExit(undefined, 20000)).toEqual([]);
 
     // The teardown must have been graceful: no 5s force-kill escalation
     // (the only thing that reaped the stranded worker on unfixed code), and

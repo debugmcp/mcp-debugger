@@ -253,7 +253,8 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
     await s.call('close_debug_session');
     s.sessionId = undefined;
     // Gone when the close answered: the close awaits the checker's stop.
-    expect(await waitForProcessesToExit(checkers, { timeoutMs: 0 })).toEqual([]);
+    // Read at once, with no lookup in between: a slower probe would give an unawaited stop time to finish.
+    expect(checkers.filter(isProcessAlive)).toEqual([]);
   }, 120_000);
 
   it('path 3, a child session: its adoption carries the wire its own check produced; the checker ends with the run', async () => {
@@ -311,7 +312,7 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
     const second = (await checkersOf('logpoint-path-restart', first.length + 1)).filter((pid) => !first.includes(pid));
     expect(second.length).toBeGreaterThan(0);
     expect(second.filter(isProcessAlive)).toEqual(second);
-    expect(await waitForProcessesToExit(first, { timeoutMs: 0 })).toEqual([]);
+    expect(first.filter(isProcessAlive)).toEqual([]);
     const sent = sentLogMessages(trace, fixture).filter((r) => r.conn === 'parent');
     expect(sent.length).toBeGreaterThanOrEqual(2);
     expect(sent.at(-1)?.messages).toEqual([WIRE]);

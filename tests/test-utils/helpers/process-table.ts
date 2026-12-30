@@ -78,9 +78,12 @@ function formatQueryError(image: string, command: string, error: unknown): Error
  * `cause`. A successful result (including `[]`) is never retried.
  */
 async function withQueryRetry<T>(
-  runAttempt: (timeoutMs: number) => Promise<T>
+  runAttempt: (timeoutMs: number) => Promise<T>,
+  waitBudgetMs = 0
 ): Promise<T> {
-  const deadline = Date.now() + SCAN_TIMEOUT_MS;
+  // A query that itself waits (WaitForExit) gets that wait on top of the cap,
+  // so the command is never cut off while it is still inside its own window.
+  const deadline = Date.now() + SCAN_TIMEOUT_MS + waitBudgetMs;
   let lastError: unknown;
   let attempts = 0;
   for (let i = 0; i <= QUERY_RETRY_DELAYS_MS.length; i++) {
@@ -312,7 +315,7 @@ async function windowsIdentities(pids: readonly number[], options: ProcessQueryO
       }
       return id;
     });
-  });
+  }, Math.max(0, deadline - Date.now()));
 }
 
 // #1076: under two concurrent suites the median PowerShell lookup took
@@ -321,7 +324,8 @@ async function windowsIdentities(pids: readonly number[], options: ProcessQueryO
 async function waitWindows(
   pids: readonly number[], options: ProcessQueryOptions, timeoutMs: number, identities?: readonly string[]
 ): Promise<number[]> {
-  const deadline = Date.now() + timeoutMs;
+  // Zero means "no wait at all", whatever the two clocks say.
+  const deadline = timeoutMs > 0 ? Date.now() + Math.ceil(timeoutMs) : 0;
   let live = [...new Set(pids)].filter(isProcessAlive);
   if (live.length && timeoutMs > 0) {
     await new Promise(resolve => setTimeout(resolve, Math.min(500, timeoutMs)));

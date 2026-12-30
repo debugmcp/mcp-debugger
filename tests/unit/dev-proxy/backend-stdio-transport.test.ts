@@ -60,7 +60,7 @@ describe('dev-proxy backend stdio transport', () => {
 
     // Without the transport's own close the SDK leaves this pending past the abort.
     expect(await Promise.race([connecting, delay(4000).then(() => 'still pending' as const)])).toBe('rejected');
-    expect(await backend.waitForExit('node', 8000)).toEqual([]);
+    expect(await backend.waitForExit(undefined, 8000)).toEqual([]);
   }, 20_000);
 
   it('lets go of the shutdown signal once it is closed, so restarts do not pile listeners onto it', async () => {

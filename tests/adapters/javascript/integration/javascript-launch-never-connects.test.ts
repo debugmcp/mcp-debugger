@@ -401,7 +401,7 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
     server.sessionId = undefined;
     expect(closed.success, JSON.stringify(closed)).toBe(true);
     expect(
-      await fixture.waitForExit('node'),
+      await fixture.waitForExit(),
       `fixture process ${fixturePid} should be gone after close_debug_session`
     ).toEqual([]);
   }, 90_000);
