@@ -148,6 +148,38 @@ export class ContentAddressingNotSupportedError extends DebugError {
 }
 
 /**
+ * A second source breakpoint was requested on a file and line that already
+ * holds one on an engine that keeps only one source breakpoint per line
+ * (issue #1593). State-dependent, so the breakpoint handler reports it as an
+ * ordinary `{success: false}` tool error carrying `existingBreakpointId`.
+ */
+export class DuplicateBreakpointOnLineError extends DebugError {
+  public readonly sessionId: string;
+  public readonly existingBreakpointId: string;
+  public readonly file: string;
+  public readonly line: number;
+
+  constructor(
+    sessionId: string,
+    existingBreakpointId: string,
+    file: string,
+    line: number,
+    detail: string
+  ) {
+    super(ProtocolErrorCode.InvalidParams, detail, {
+      sessionId,
+      existingBreakpointId,
+      file,
+      line
+    });
+    this.sessionId = sessionId;
+    this.existingBreakpointId = existingBreakpointId;
+    this.file = file;
+    this.line = line;
+  }
+}
+
+/**
  * Proxy not running error
  */
 export class ProxyNotRunningError extends DebugError {

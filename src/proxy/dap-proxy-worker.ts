@@ -63,6 +63,7 @@ import type { AdapterPolicy, AdapterSpecificState, BreakpointFields } from '@deb
 import {
   DefaultAdapterPolicy,
   JsDebugAdapterPolicy,
+  partitionUniqueLineBatch,
   PythonAdapterPolicy,
   RustAdapterPolicy,
   GoAdapterPolicy,
@@ -1834,18 +1835,19 @@ export class DapProxyWorker {
 
       // Set initial breakpoints if provided
       if (groupedBreakpoints.size > 0) {
-        for (const [filePath, breakpoints] of groupedBreakpoints.entries()) {
+        for (const [filePath, breakpoints] of groupedBreakpoints) {
+          const { toSend, heldBack } = partitionUniqueLineBatch(breakpoints, this.adapterPolicy);
           const response = await connectionManager.setBreakpoints(
             dapClient,
             filePath,
-            breakpoints,
+            toSend,
             this.adapterPolicy
           );
           // DAP guarantees the response breakpoints array is positional per
           // request; zip within each group so the echoed id stays attached.
           const resultBps = response?.body?.breakpoints ?? [];
           this.rememberBreakpointFiles(filePath, resultBps);
-          breakpoints.forEach((bp, i) => {
+          toSend.forEach((bp, i) => {
             if (entryEntries.has(bp)) {
               if (typeof resultBps[i]?.id === 'number') {
                 this.entryBreakpointAdapterId = resultBps[i].id;
@@ -1865,6 +1867,22 @@ export class DapProxyWorker {
               ...(uncheckedNoteOf(resultBps[i]) !== undefined ? { uncheckedNote: uncheckedNoteOf(resultBps[i]) } : {})
             });
           });
+          for (const conflict of heldBack) {
+            if (entryEntries.has(conflict.entry)) {
+              continue;
+            }
+            syncResults.push({
+              ...(conflict.entry.id !== undefined ? { id: conflict.entry.id } : {}),
+              file: conflict.entry.file,
+              line: conflict.line,
+              verified: false,
+              message: ErrorMessages.heldBackDuplicateBreakpointOnLine(
+                conflict.entry.file,
+                conflict.line,
+                conflict.existing.id
+              )
+            });
+          }
         }
         // Forward the results to the parent (issue #439): for a launch that
         // never pauses, the post-launch re-sync is gated off (STOPPED), so

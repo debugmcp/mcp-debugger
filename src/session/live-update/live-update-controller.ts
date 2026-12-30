@@ -186,10 +186,20 @@ export class LiveUpdateController {
       }
     }
     if (anchorResolution && anchorResolution.stale.length > 0) {
-      warnings.push(
-        `${anchorResolution.stale.length} statement-anchored breakpoint(s) could not be re-resolved ` +
-        'against the new source and keep their previous line — see anchorResolution.stale'
-      );
+      const collisionCount = anchorResolution.stale.filter((s) => s.conflictingBreakpointId !== undefined).length;
+      const unmatchedCount = anchorResolution.stale.length - collisionCount;
+      if (unmatchedCount > 0) {
+        warnings.push(
+          `${unmatchedCount} statement-anchored breakpoint(s) could not be re-resolved ` +
+          'against the new source and keep their previous line — see anchorResolution.stale'
+        );
+      }
+      if (collisionCount > 0) {
+        warnings.push(
+          `${collisionCount} statement-anchored breakpoint(s) resolved to a line already held by another breakpoint ` +
+          '(this debug engine keeps one breakpoint per line) and keep their previous line — see anchorResolution.stale'
+        );
+      }
     }
     const copies = response?.body?.copies as { fqcn: string; replantError?: string }[] | undefined;
     const affected = new Set(copies?.filter(copy => copy.replantError !== undefined).map(copy => copy.fqcn));

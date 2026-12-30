@@ -256,7 +256,8 @@ export class ProxyLauncher {
       // The worker's initial set, read from the store after the check with no
       // await in between: each logpoint goes as this run's check left it
       // (issue #1334). Breakpoints set meanwhile are in it too.
-      plan.proxyConfig.initialBreakpoints = Array.from(session.breakpoints.values()).map(toInitialBreakpoint);
+      const policy = this.ctx.selectPolicy(session.language);
+      plan.proxyConfig.initialBreakpoints = Array.from(session.breakpoints.values()).map((bp) => toInitialBreakpoint(bp, policy));
       plan.proxyConfig.initialFunctionBreakpoints = Array.from(session.functionBreakpoints?.values() ?? []).map((bp) => ({
         name: bp.functionName,
         condition: bp.condition
@@ -353,7 +354,8 @@ export class ProxyLauncher {
     // echoes for exact store matching (issue #439). A real launch reads the
     // set again after its logpoint check (`start`, issue #1334); this one is
     // the dry run's.
-    const initialBreakpoints = Array.from(session.breakpoints.values()).map(toInitialBreakpoint);
+    const policy = this.ctx.selectPolicy(session.language);
+    const initialBreakpoints = Array.from(session.breakpoints.values()).map((bp) => toInitialBreakpoint(bp, policy));
 
     const initialFunctionBreakpoints = Array.from(session.functionBreakpoints?.values() ?? []).map((bp) => ({
       name: bp.functionName,

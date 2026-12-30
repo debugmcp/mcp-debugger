@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { dapSourcePath } from '../utils/dap-source.js';
 import { ErrorMessages } from '../utils/error-messages.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { resolveExceptionFilters } from '@debugmcp/shared';
+import { partitionUniqueLineBatch, resolveExceptionFilters } from '@debugmcp/shared';
 import type {
   AdapterPolicy,
   ChildAdoptionContract,
@@ -1095,9 +1095,13 @@ export class ChildConnections extends EventEmitter {
     }
     const syncResults: BreakpointSyncResult[] = [];
     for (const [file, group] of grouped) {
-      const response = await deps.connectionManager.setBreakpoints(client, file, group, deps.policy);
+      // No child-adopting adapter declares `oneSourceBreakpointPerLine` today
+      // (only Python and JavaScript adopt children); kept here for defensive
+      // consistency with the controller and launch worker (issue #1593).
+      const { toSend, heldBack } = partitionUniqueLineBatch(group, deps.policy);
+      const response = await deps.connectionManager.setBreakpoints(client, file, toSend, deps.policy);
       const answered = response.body?.breakpoints ?? [];
-      group.forEach((breakpoint, i) => {
+      toSend.forEach((breakpoint, i) => {
         syncResults.push({
           ...(breakpoint.id !== undefined ? { id: breakpoint.id } : {}),
           file: breakpoint.file,
@@ -1108,6 +1112,19 @@ export class ChildConnections extends EventEmitter {
           ...(answered[i]?.message !== undefined ? { message: answered[i].message } : {})
         });
       });
+      for (const conflict of heldBack) {
+        syncResults.push({
+          ...(conflict.entry.id !== undefined ? { id: conflict.entry.id } : {}),
+          file: conflict.entry.file,
+          line: conflict.line,
+          verified: false,
+          message: ErrorMessages.heldBackDuplicateBreakpointOnLine(
+            conflict.entry.file,
+            conflict.line,
+            conflict.existing.id
+          )
+        });
+      }
     }
     if (syncResults.length > 0) {
       const message: StatusMessage = { type: 'status', status: 'breakpoints_synced', sessionId, breakpoints: syncResults };
