@@ -64,9 +64,26 @@ function given(value: unknown): boolean {
   return value !== undefined && value !== null && value !== '';
 }
 
-function hostnameOf(uri: string): string | undefined {
+function mergedHost(request: AttachAddressingRequest): string | undefined {
+  const { host } = { host: request.host, ...request.adapterConfig };
+  return typeof host === 'string' && host !== '' ? host : undefined;
+}
+
+/** Port attaches use a flat host, debugpy's connect object or a VM service URI. */
+export function attachPortHost(request: AttachAddressingRequest, config: Record<string, unknown>): string | undefined {
+  const { host, connect, vmServiceUri } = config;
+  if (typeof host === 'string' && host) return host;
+  if (connect && typeof connect === 'object' && 'host' in connect && typeof connect.host === 'string' && connect.host) {
+    return connect.host;
+  }
+  if (typeof vmServiceUri === 'string') return parseAttachUri(vmServiceUri)?.hostname;
+  return mergedHost(request);
+}
+
+export function parseAttachUri(uri: unknown): URL | undefined {
+  if (typeof uri !== 'string') return undefined;
   try {
-    return new URL(uri).hostname;
+    return new URL(uri);
   } catch {
     return undefined;
   }
@@ -83,13 +100,12 @@ export function attachLocalityOf(request: AttachAddressingRequest): AttachLocali
   }
   if (given(request.port)) {
     // Match ProxyLauncher: adapterConfig keys override the top-level attach arguments.
-    const { host } = { host: request.host, ...request.adapterConfig };
-    return isLoopbackHost(typeof host === 'string' ? host : 'localhost') ? 'loopback' : 'remote';
+    return isLoopbackHost(mergedHost(request) ?? 'localhost') ? 'loopback' : 'remote';
   }
   for (const key of URI_KEYS) {
     const uri = request.adapterConfig?.[key];
     if (typeof uri === 'string' && uri !== '') {
-      const hostname = hostnameOf(uri);
+      const hostname = parseAttachUri(uri)?.hostname;
       if (hostname === undefined) {
         return 'unknown';
       }
@@ -116,6 +132,13 @@ export function classifyAttachAddressing(
   }
   const accepts = (form: AttachAddressing): boolean => accepted.includes(form);
   const hints = modes?.attachHints ?? {};
+  const key = modes?.unsupportedAttachHostKey;
+  if (key && given(request.adapterConfig?.[key]) && !mergedHost(request)) {
+    return {
+      ok: false,
+      error: ErrorMessages.attachAddressingNotAccepted(language, `adapterConfig.${key}`, accepted, 'pass host')
+    };
+  }
 
   if (given(request.processId) && !accepts('processId')) {
     return {

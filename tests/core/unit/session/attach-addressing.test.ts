@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import type { AdapterModes } from '@debugmcp/shared';
-import { attachLocalityOf, classifyAttachAddressing, namesAttachTarget } from '../../../../src/session/attach/attach-addressing.js';
+import { attachLocalityOf, attachPortHost, classifyAttachAddressing, namesAttachTarget } from '../../../../src/session/attach/attach-addressing.js';
 
 const PORT_ONLY: AdapterModes = {
   launch: true,
@@ -26,6 +26,37 @@ const PORT_URI: AdapterModes = {
   attachHints: { processId: 'pass adapterConfig.vmServiceUri' }
 };
 const UNDECLARED: AdapterModes = { launch: true, attach: 'spawn' };
+
+describe('attach host precedence (#1617)', () => {
+  const modes = { ...PORT_ONLY, unsupportedAttachHostKey: 'hostName' };
+  const hostName = 'ignored.example';
+
+  it.each([
+    { host: 'target.example', adapterConfig: { hostName } },
+    { adapterConfig: { host: 'target.example', hostName } }
+  ])('accepts an explicit host beside hostName in %j', request => {
+    expect(classifyAttachAddressing('java', { port: 5005, ...request }, modes).ok).toBe(true);
+  });
+
+  it.each(['', null, undefined])('accepts an absent hostName value %j', value => {
+    expect(classifyAttachAddressing('java', { port: 5005, adapterConfig: { hostName: value } }, modes).ok).toBe(true);
+  });
+
+  it.each([{ host: '' }, { adapterConfig: { host: '' } }])('treats an empty host as absent in %j', input => {
+    const request = { port: 5005, ...input, adapterConfig: { ...input.adapterConfig, hostName } };
+    expect(classifyAttachAddressing('java', request, modes).ok).toBe(false);
+    expect(attachLocalityOf(request)).toBe('loopback');
+    expect(attachPortHost(request, {})).toBeUndefined();
+  });
+
+  it.each([
+    { host: 'dialled.example' },
+    { connect: { host: 'dialled.example' } },
+    { vmServiceUri: 'ws://dialled.example:8181/ws' }
+  ])('prefers the transformed host in %j over the request host', config => {
+    expect(attachPortHost({ host: 'requested.example', port: 8181 }, config)).toBe('dialled.example');
+  });
+});
 
 describe('classifyAttachAddressing', () => {
   it('accepts the forms the language declares and records locality', () => {

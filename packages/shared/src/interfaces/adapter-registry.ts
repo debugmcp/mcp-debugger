@@ -217,6 +217,9 @@ export interface AdapterModes {
    */
   attachBy?: readonly AttachAddressing[];
 
+  /** Raw adapter option to refuse when supplied in place of the tool's host. */
+  unsupportedAttachHostKey?: string;
+
   /**
    * One-line remedies the core quotes when a request uses a top-level form
    * this adapter does not accept: `processId` for a port-only language

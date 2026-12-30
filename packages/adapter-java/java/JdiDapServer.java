@@ -592,7 +592,7 @@ public class JdiDapServer {
         forgetHolds(); // a new VM: no hold of an earlier one applies
         terminatedSent.set(false);
         readSourceRoots(args);
-        String host = strOr(args, "host", strOr(args, "hostName", "127.0.0.1"));
+        String host = java.util.stream.Stream.of(str(args, "host"), str(args, "hostName")).filter(h -> h != null && !h.isEmpty()).findFirst().orElse("127.0.0.1");
         int port = intVal(args, "port");
         if (port == 0) {
             sendErrorResponse(reqSeq, "attach", "Port is required for attach");
