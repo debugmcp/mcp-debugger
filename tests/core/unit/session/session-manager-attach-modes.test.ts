@@ -12,7 +12,7 @@ import { SessionStore, type ManagedSession } from '../../../../src/session/sessi
 import { scriptedStops } from '../../../test-utils/helpers/numbered-stop.js';
 import { MockProxyManagerFactory } from '../../../../src/factories/proxy-manager-factory.js';
 import type { IProxyManager } from '../../../../src/proxy/proxy-manager.js';
-import { DebugLanguage, SessionLifecycleState, SessionState, type AttachFootprint } from '@debugmcp/shared';
+import { DebugLanguage, JsDebugAdapterPolicy, SessionLifecycleState, SessionState, type AttachFootprint } from '@debugmcp/shared';
 import { DebugSessionCreationError } from '../../../../src/errors/debug-errors.js';
 import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import {
@@ -41,6 +41,8 @@ import type {
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
+import { DartDebugAdapter } from '@debugmcp/adapter-dart';
+import { runFactsOf } from '../../../../src/session/run-facts.js';
 import { isForeignAttach } from '../../../../src/server/handlers/shared.js';
 import { createMockAdapterDependencies } from '../../../test-utils/helpers/adapter-dependencies.js';
 
@@ -253,6 +255,84 @@ describe('SessionManagerOperations attach modes', () => {
     expect(mockSession.run.attachLocality).toBe('remote');
   });
 
+  it('keeps a remote Dart VM foreign throughout proxy startup (#1623)', async () => {
+    mockSession.language = DebugLanguage.DART;
+    const dart = new DartDebugAdapter(createMockAdapterDependencies());
+    vi.spyOn(dart, 'buildAdapterCommand').mockReturnValue({ command: 'dart', args: [] });
+    const read = () => runFactsOf(mockSession, () => undefined);
+    let duringAcquisition, duringResolution, duringStart;
+    vi.mocked(mockDependencies.adapterRegistry.create).mockImplementation(async () => {
+      duringAcquisition = read();
+      return dart;
+    });
+    vi.spyOn(dart, 'resolveExecutablePath').mockImplementation(async () => {
+      duringResolution = read();
+      return 'dart';
+    });
+    mockProxyManager.start.mockImplementation(async () => {
+      duringStart = read();
+    });
+
+    const result = await operations.attachToProcess(mockSession.id, {
+      port: 8181, adapterConfig: { vmServiceUri: 'ws://remote.example:9999/tok=/ws' }, stopOnEntry: false
+    });
+
+    expect(result.success, result.error).toBe(true);
+    expect(duringAcquisition).toMatchObject({ attached: true, targetLocality: 'unknown' });
+    expect(duringResolution).toMatchObject({ attached: true, targetLocality: 'remote' });
+    expect(duringStart).toMatchObject({ attached: true, targetLocality: 'remote' });
+  });
+
+  it.each([
+    ['acquire', 'unknown'],
+    ['start', 'remote'],
+    ['verification', 'remote']
+  ])('keeps this attempt’s locality when %s fails after a PID attach (#1623)', async (stage, expected) => {
+    mockSession.run.attachMode = true;
+    mockSession.run.attachLocality = 'pid';
+    const failure = new Error('startup failed');
+    if (stage === 'acquire') {
+      vi.mocked(mockDependencies.adapterRegistry.create).mockRejectedValue(failure);
+    } else {
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter({
+        transform: () => ({ request: 'attach', host: 'remote.example' })
+      }));
+      if (stage === 'start') mockProxyManager.start.mockRejectedValue(failure);
+      else mockProxyManager.sendDapRequest.mockResolvedValue({ body: { threads: [] } });
+    }
+    const result = await operations.attachToProcess(mockSession.id, { port: 8181, verifyTimeout: 30 });
+    expect(result).toMatchObject({ success: false, state: SessionState.ERROR });
+    expect(result.error).toContain(stage === 'verification' ? 'zero threads' : failure.message);
+    expect(runFactsOf(mockSession, () => undefined)).toMatchObject({ attached: true, targetLocality: expected });
+  });
+
+  it.each([4242, 0])('keeps PID %i local throughout an attach with a port (#1623)', async processId => {
+    mockSession.language = DebugLanguage.JAVASCRIPT;
+    const read = () => runFactsOf(mockSession, () => undefined).targetLocality;
+    const observed: ReturnType<typeof read>[] = [];
+    const adapter = new FakeDebugAdapter({
+      language: DebugLanguage.JAVASCRIPT,
+      resolveExecutablePath: async () => {
+        observed.push(read());
+        return 'node';
+      }
+    }).withAttachSupport({ transform: () => ({ request: 'attach', host: 'localhost', port: 9229 }) });
+    vi.mocked(mockDependencies.adapterRegistry.create).mockImplementation(async () => {
+      observed.push(read());
+      return adapter;
+    });
+    mockProxyManager.start.mockImplementation(async () => { observed.push(read()); });
+
+    const handshake = vi.spyOn(JsDebugAdapterPolicy, 'performHandshake').mockResolvedValue(undefined);
+    try {
+      const result = await operations.attachToProcess(mockSession.id, { processId, port: 9229 });
+      expect(result.success, result.error).toBe(true);
+      expect([...observed, read()]).toEqual(['pid', 'pid', 'pid', 'pid']);
+    } finally {
+      handshake.mockRestore();
+    }
+  });
+
   it('names the VM service URI port instead of the requested port', async () => {
     const vmServiceUri = 'ws://remote.example:9999/tok=/ws';
     vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(
@@ -443,7 +523,7 @@ describe('SessionManagerOperations attach modes', () => {
 
     it.each([
       ['pid', { processId: 4242 }, pidOnly],
-      ['loopback', { port: 12345 }, portOnly],
+      ['unknown', { port: 12345 }, portOnly],
       ['loopback', { host: '[::1]', port: 12345 }, portOnly],
       ['remote', { host: '10.0.0.5', port: 12345 }, portOnly]
     ] as const)('records attachLocality %s on the session as the attach starts', async (locality, request, metadata) => {
@@ -452,11 +532,14 @@ describe('SessionManagerOperations attach modes', () => {
         transform: (cfg) => ({ request: 'attach', pid: cfg.processId, host: cfg.host, port: cfg.port })
       });
       vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapterStub);
-      mockProxyManager.start.mockRejectedValue(new Error('stop here'));
+      let atStart;
+      mockProxyManager.start.mockImplementation(async () => {
+        atStart = runFactsOf(mockSession, () => undefined);
+      });
 
-      await operations.attachToProcess('test-session', request);
+      await operations.attachToProcess('test-session', { ...request, stopOnEntry: false });
 
-      expect(mockSession.run).toMatchObject({ attachMode: true, attachLocality: locality });
+      expect(atStart).toMatchObject({ attached: true, targetLocality: locality });
     });
   });
 
