@@ -177,6 +177,11 @@ describe('step arrival stop description parity with wait_for_stop (issue #1614)'
     expect(stepResult.data?.lastStop).toEqual(waitResult.data?.lastStop);
     expect(stepResult.data?.lastStop?.description).toContain('<redacted:github-pat>');
     expect(stepResult.data?.lastStop?.description).not.toContain(SECRET);
+    // One copy of the exception: when lastStop is carried, snapshot omits exception (matching wait_for_stop).
+    expect(stepResult.data?.snapshot?.frames).toHaveLength(1);
+    expect(waitResult.data?.snapshot?.frames).toHaveLength(1);
+    expect(stepResult.data?.snapshot?.exception).toBeUndefined();
+    expect(waitResult.data?.snapshot?.exception).toBeUndefined();
     // Stored stop record on the session stays untouched (identity & merge guards).
     expect(sessionManager.getSession(session.id)?.lastStop?.description).toContain(SECRET);
   });
@@ -282,6 +287,53 @@ describe('step arrival stop description parity with wait_for_stop (issue #1614)'
     expect(stepResult.data?.lastStop).toBeUndefined();
     expect(stepResult.data?.message).toBe('Stepped over. Walk finished.');
     expect(stepResult.data?.note).toBe('returned from BUMP-PARA to VIA-TIMES');
+  });
+
+  it('redacts both description and text on an own step stop with default settings', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createPausedSession(sessionManager, dependencies);
+
+    stubStepLanding(dependencies, 'next', {
+      reason: 'step',
+      threadId: 1,
+      description: `returned with token ${SECRET}`,
+      text: `walk stopped near ${SECRET}`
+    });
+
+    const stepPromise = sessionManager.stepOver(session.id);
+    await vi.runAllTimersAsync();
+    const stepResult = await stepPromise;
+
+    expect(stepResult.success).toBe(true);
+    expect(stepResult.data?.stopReason).toBeUndefined();
+    expect(stepResult.data?.lastStop).toBeUndefined();
+    expect(stepResult.data?.note).toContain('<redacted:github-pat>');
+    expect(stepResult.data?.note).not.toContain(SECRET);
+    expect(stepResult.data?.message).toContain('<redacted:github-pat>');
+    expect(stepResult.data?.message).not.toContain(SECRET);
+    // Stored stop record stays untouched.
+    expect(sessionManager.getSession(session.id)?.lastStop?.text).toContain(SECRET);
+    expect(sessionManager.getSession(session.id)?.lastStop?.description).toContain(SECRET);
+  });
+
+  it('keeps unredacted description and text on an own step stop when DEBUG_MCP_NO_REDACT=1', async () => {
+    const { sessionManager, dependencies } = makeManager({ DEBUG_MCP_NO_REDACT: '1' });
+    const session = await createPausedSession(sessionManager, dependencies);
+
+    stubStepLanding(dependencies, 'next', {
+      reason: 'step',
+      threadId: 1,
+      description: `returned with token ${SECRET}`,
+      text: `walk stopped near ${SECRET}`
+    });
+
+    const stepPromise = sessionManager.stepOver(session.id);
+    await vi.runAllTimersAsync();
+    const stepResult = await stepPromise;
+
+    expect(stepResult.success).toBe(true);
+    expect(stepResult.data?.note).toContain(SECRET);
+    expect(stepResult.data?.message).toContain(SECRET);
   });
 
   it('direct executeStep without onLanding also carries redacted lastStop on a non-step stop', async () => {

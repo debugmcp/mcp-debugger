@@ -445,13 +445,19 @@ export class ExecutionController {
       }
       if (result.success && result.data && !result.data.pending && finalLanding && !isTerminalSessionState(result.state)) {
         if (finalReader) {
-          const snapshot = await snapshotFor(this.ctx, session, finalReader, finalLanding.stackResult, logTag);
+          // When this step answer will carry `lastStop` (non-step stop), omit
+          // `snapshot.exception` so the exception never ships twice — the same
+          // contract as `wait_for_stop` (issues #982, #1614).
+          const carriesLastStop = Boolean(result.data.stopReason);
+          const snapshot = await snapshotFor(
+            this.ctx, session, finalReader, finalLanding.stackResult, logTag, carriesLastStop
+          );
           const published = publish(finalReader, session);
           if (published) {
             // A step that ended on another stop carries that stop's record
             // under the same field, filtering and redaction as wait_for_stop
             // and continue_execution (issue #1614).
-            const lastStop = result.data.stopReason
+            const lastStop = carriesLastStop
               ? emitStop(published, this.ctx.redactionEnabled())
               : undefined;
             if (snapshot || lastStop) {
@@ -467,7 +473,9 @@ export class ExecutionController {
             return result;
           }
           if (!rebound && !finalReader.current()) {
-            const retry = await prepareArrival(this.ctx, sessionId, session, logTag, undefined, undefined, false);
+            // A replacement exception stop always has reason !== 'step' and
+            // carries `lastStop`, so omit `snapshot.exception` here too.
+            const retry = await prepareArrival(this.ctx, sessionId, session, logTag, undefined, undefined, false, true);
             const retryPublished = retry && publish(retry.reader, session);
             if (retry && retryPublished) {
               const reason = retryPublished.reason;
@@ -475,7 +483,7 @@ export class ExecutionController {
                 message: `Paused (${reason})`,
                 stopReason: reason,
                 ...(retryPublished.rawReason ? { rawStopReason: retryPublished.rawReason } : {}),
-                lastStop: emitStop(retryPublished, this.ctx.redactionEnabled()),
+                ...(reason !== 'step' ? { lastStop: emitStop(retryPublished, this.ctx.redactionEnabled()) } : {}),
                 ...landingFields(retry.landing),
                 ...(retry.snapshot && { snapshot: retry.snapshot })
               } };
@@ -714,12 +722,12 @@ export class ExecutionController {
         // What the step itself has to say about how it landed (the JavaScript
         // stepper: how far a step-in walked without reaching the program's
         // code, or that every command it may send was spent there; issue #1130).
-        const stepNote = ownStop?.reason === 'step' ? ownStop.text : undefined;
+        let stepNote: string | undefined;
         let enrichedLanding = landing;
         if (ownStop?.reason === 'step') {
-          const rawDescription =
-            this.ctx.redactionEnabled() ? redactStopInfo(ownStop).description : ownStop.description;
-          const adapterDescription = meaningfulStepStopDescription(rawDescription);
+          const redactedOwnStop = this.ctx.redactionEnabled() ? redactStopInfo(ownStop) : ownStop;
+          stepNote = redactedOwnStop.text;
+          const adapterDescription = meaningfulStepStopDescription(redactedOwnStop.description);
           const candidateHint = this.undeliveredStepFilterHint(session, options.stepFilterHint);
           const provenanceNote = !certified ? undefined : compareStepOriginAndLanding(
             flavor,

@@ -571,7 +571,8 @@ crashing state costs zero extra tool calls:
   (secret-redacted), topped up with whatever DAP `exceptionInfo` had merged by the time the answer
   was built — never awaited, and never its adapter-side stack trace (`frames` covers the stack). An
   adapter that reported nothing (e.g. a CodeLLDB panic relabel) gets no `exception` key — the
-  answer's stop reason already says it was one. `wait_for_stop` omits the key by design: its answer
+  answer's stop reason already says it was one. `wait_for_stop` (and a step answer that carries `lastStop`,
+  issue #1614) omits the key by design: its answer
   carries the full (redacted) `lastStop`, and the same message never ships twice.
 - **`frames`** are the top ≤3 frames of the same policy-filtered stack the answer's `location` was
   read from (no second stack fetch).
@@ -837,7 +838,8 @@ When the stop that ended the step was recorded as something other than the step 
 line, or a breakpoint or exception hit before the step completed — the response also carries `stopReason` (and
 `rawStopReason` when the adapter's raw reason was normalized, as for [pause_execution](#pause_execution)), plus
 `lastStop` (the same redacted stop record `wait_for_stop` and `continue_execution` carry, including any adapter
-`description` and `text`, issue #1614), and the
+`description` and `text`, issue #1614; when `lastStop` is present, `snapshot` carries no `exception` key —
+`lastStop.description`/`text` already are the exception), and the
 message reads `Stepped over; stopped on 'breakpoint' rather than on the step itself (see stopReason)`. When that stop
 is on the very line the step was issued from — a lost step whose breakpoint fired again, or a single-line loop — the
 message adds `The program is back at the line the step was issued from.` A `pause` reason is reported in
