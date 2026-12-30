@@ -173,6 +173,43 @@ const FIXTURES: Record<string, Fixture> = {
       '}'
     ]
   },
+  // #1563 round 2: two files of one key (Foo.java) with a line that has code
+  // in two methods, value() and its lambda.
+  FooLam1: {
+    file: 'u1/Foo.java',
+    lines: [
+      'public class Foo {',
+      '    public static int value() {',
+      '        java.util.function.IntUnaryOperator op = k -> k + 1; // LAMBDA',
+      '        return op.applyAsInt(1);',
+      '    }',
+      '}'
+    ]
+  },
+  FooLam2: {
+    file: 'u2/Foo.java',
+    lines: [
+      'public class Foo {',
+      '    public static int value() {',
+      '        java.util.function.IntUnaryOperator op = k -> k + 2; // LAMBDA',
+      '        return op.applyAsInt(2);',
+      '    }',
+      '}'
+    ]
+  },
+  // Foo with a method more: a class file of Foo.java (t1) cannot replace it.
+  FooWide: {
+    file: 't3/Foo.java',
+    lines: [
+      'public class Foo {',
+      '    public static int value() {',
+      '        int three = 3; // FOO',
+      '        return three;',
+      '    }',
+      '    public static int extra() { return 4; }',
+      '}'
+    ]
+  },
   TwoLoaders: {
     file: 't0/TwoLoaders.java',
     lines: [
@@ -408,6 +445,14 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
     javac(['-g'], 't1-out', ['Foo1']);
     javac(['-g'], 't2-out', ['Foo2']);
     javac(['-g'], 't0-out', ['TwoLoaders']);
+    javac(['-g'], 't3-out', ['FooWide']);
+    javac(['-g'], 'u1-out', ['FooLam1']);
+    javac(['-g'], 'u2-out', ['FooLam2']);
+    // Foo.java (t1), changed: the same lines, another value (#1562).
+    fs.mkdirSync(at('t1-v2-src'), { recursive: true });
+    fs.writeFileSync(at('t1-v2-src/Foo.java'), FIXTURES.Foo1.lines.join('\n').replace('int one = 1;', 'int one = 11;') + '\n');
+    fs.mkdirSync(at('t1-v2'), { recursive: true });
+    execFileSync('javac', ['-g', '-d', at('t1-v2'), at('t1-v2-src/Foo.java')], { windowsHide: true });
     javac(['-g'], 'e-out', ['SegAbc', 'SegZabc', 'SegBc', 'SegMain']);
     javac(['-g:lines'], 'g-lines-out', ['Lines']);
     javac(['-g:none'], 'g-none-out', ['Bare']);
@@ -685,6 +730,22 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
       expect(first).toMatchObject({ verified: true });
       expect(placed(await state(), src('Foo1'))).toEqual([`Foo:${line}`, `Foo:${line}`]);
       await setBreakpoints(src('Foo2'), [line]);
+      await expect.poll(() => latest(first).verified, { timeout: 10_000 }).toBe(false);
+      expect((await state()).lineRequests).toEqual([]);
+    }, TEST_TIMEOUT_MS);
+
+    // #1563 round 2: a line with code in two methods is two requests per
+    // class; unsetting the file releases every one of them.
+    it('a file bound on a line with code in two methods is unset with every request when a second file with its key gets breakpoints', async () => {
+      const lambda = lineOf('FooLam1', 'LAMBDA');
+      await connect();
+      const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('u1-out'), at('u2-out'), flag]);
+      await ready(flag);
+      const [first] = await setBreakpoints(src('FooLam1'), [lambda]);
+      expect(first).toMatchObject({ verified: true });
+      // Two loaders' Foo, two methods each: value() and its lambda.
+      expect(placed(await state(), src('FooLam1'))).toEqual(Array(4).fill(`Foo:${lambda}`));
+      await setBreakpoints(src('FooLam2'), [lambda]);
       await expect.poll(() => latest(first).verified, { timeout: 10_000 }).toBe(false);
       expect((await state()).lineRequests).toEqual([]);
     }, TEST_TIMEOUT_MS);
@@ -991,6 +1052,23 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
       expect(placed(await state(), dotted)).toEqual([`demo.Svc:${check}`]);
     }, TEST_TIMEOUT_MS);
 
+    // #1563 round 2: the requests the two spellings share are every method's.
+    it('two spellings of a line with code in two methods share both requests, and the second keeps both when the first is cleared', async () => {
+      const lambda = lineOf('FooLam1', 'LAMBDA');
+      await connect();
+      const dotted = [work, 'u1', '.', 'Foo.java'].join('/');
+      const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('u1-out'), at('u1-out'), flag]);
+      await ready(flag);
+      const [plain] = await setBreakpoints(src('FooLam1'), [lambda]);
+      const [other] = await setBreakpoints(dotted, [lambda]);
+      await expect.poll(() => latest(plain).verified && latest(other).verified, { timeout: 15_000 }).toBe(true);
+      // One request per method of each loader's Foo, shared by the two spellings.
+      expect((await state()).lineRequests).toHaveLength(4);
+      await setBreakpoints(src('FooLam1'), []);
+      expect(latest(other)).toMatchObject({ verified: true });
+      expect(placed(await state(), dotted)).toEqual(Array(4).fill(`Foo:${lambda}`));
+    }, TEST_TIMEOUT_MS);
+
     it.runIf(process.platform === 'win32' || process.platform === 'darwin')(
       'a file name typed in another case binds by the name the file system holds', async () => {
         await connect();
@@ -1107,6 +1185,83 @@ describe('Java line breakpoints bind to the classes of their file (#1548, #1158)
     const stops = await stopsAt([outer, inner]);
     expect(stops.length).toBeGreaterThanOrEqual(2);
   }, TEST_TIMEOUT_MS);
+
+  // #1562: hot reload redefines every loaded copy of a class, each on its
+  // own, and says what happened to each.
+  describe('hot reload of a class two class loaders loaded (#1562)', () => {
+    type Copy = { fqcn: string; loader: string; redefined: boolean; error?: string };
+    type Reloaded = Omit<DebugProtocol.Response, 'body'> & { body: {
+      redefinedCount: number; copiesRedefined: number; copies: Copy[]; replantedBreakpoints: number;
+      failed?: Array<{ fqcn: string; loader: string; error: string }>;
+      partiallyRedefined?: Array<{ fqcn: string; redefinedCopies: number; loadedCopies: number }>;
+    } };
+
+    /** The local `one` at the next stops, one per copy: the loop calls each copy in turn. */
+    async function nextValues(count: number): Promise<string[]> {
+      const values: string[] = [];
+      for (let i = 0; i < count; i++) {
+        await expect.poll(() => client.frames.slice(consumed).some(isStopped), { timeout: 15_000 }).toBe(true);
+        const stop = client.frames.slice(consumed).find(isStopped) as DebugProtocol.StoppedEvent;
+        consumed = client.frames.indexOf(stop) + 1;
+        const stack = await client.request('stackTrace', { threadId: stop.body.threadId }) as DebugProtocol.StackTraceResponse;
+        const scopes = await client.request('scopes', { frameId: stack.body.stackFrames[0].id }) as DebugProtocol.ScopesResponse;
+        const vars = await client.request('variables', { variablesReference: scopes.body.scopes[0].variablesReference }) as DebugProtocol.VariablesResponse;
+        values.push(vars.body.variables.find(variable => variable.name === 'one')?.value ?? 'none');
+        expect(await client.request('continue', { threadId: stop.body.threadId })).toMatchObject({ success: true });
+      }
+      return values;
+    }
+
+    /** The line's requests, one entry per request: its loader. */
+    async function loadersAt(line: number): Promise<string[]> {
+      return (await state()).lineRequests.filter(request => request.line === line).map(request => request.loader).sort();
+    }
+
+    it('the same class file in two loaders: both copies are redefined, the breakpoint set before is planted again in both, and both run the new code', async () => {
+      await connect();
+      const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('t1-out'), at('t1-out'), flag]);
+      await ready(flag);
+      const line = lineOf('Foo1', 'FOO') + 1;
+      await setBreakpoints(src('Foo1'), [line]);
+      const before = await loadersAt(line);
+      expect(new Set(before).size).toBe(2);
+      // The breakpoint is set while the loop runs: let the stops it makes before the reload go.
+      await expect.poll(() => client.frames.slice(consumed).some(isStopped), { timeout: 15_000 }).toBe(true);
+      const reloaded = await client.request('redefineClasses', { classesDir: at('t1-v2'), sinceTimestamp: 0 }) as Reloaded;
+      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true, body: { redefinedCount: 1, copiesRedefined: 2, replantedBreakpoints: 2 } });
+      expect(reloaded.body.copies.map(copy => copy.redefined)).toEqual([true, true]);
+      expect(reloaded.body.copies.map(copy => copy.fqcn)).toEqual(['Foo', 'Foo']);
+      expect(new Set(reloaded.body.copies.map(copy => copy.loader)).size).toBe(2);
+      expect(reloaded.body.partiallyRedefined).toBeUndefined();
+      expect(reloaded.body.failed).toBeUndefined();
+      // One request per copy again, in the same two loaders: none lost, none doubled.
+      expect(await loadersAt(line)).toEqual(before);
+      // Past the stops taken before the reload: the next two, one per copy, run the new code.
+      consumed = client.frames.length;
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+      expect(await nextValues(2)).toEqual(['11', '11']);
+    }, TEST_TIMEOUT_MS);
+
+    it('a copy the JVM refuses is named with its loader and error; the other copy is redefined and the answer says the class is part-done', async () => {
+      await connect();
+      const flag = await attach(['t0-out'], 'TwoLoaders', flag => [at('t1-out'), at('t3-out'), flag]);
+      await ready(flag);
+      // A breakpoint set before: both copies hold a request; after, still one each.
+      const line = lineOf('Foo1', 'FOO') + 1;
+      await setBreakpoints(src('Foo1'), [line]);
+      const before = await loadersAt(line);
+      expect(new Set(before).size).toBe(2);
+      const reloaded = await client.request('redefineClasses', { classesDir: at('t1-v2'), sinceTimestamp: 0 }) as Reloaded;
+      expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true, body: { redefinedCount: 0, copiesRedefined: 1, replantedBreakpoints: 1 } });
+      expect(reloaded.body.copies.map(copy => copy.redefined).sort()).toEqual([false, true]);
+      expect(reloaded.body.copies.map(copy => copy.fqcn)).toEqual(['Foo', 'Foo']);
+      expect(await loadersAt(line)).toEqual(before);
+      const refused = reloaded.body.copies.find(copy => !copy.redefined)!;
+      expect(refused.error ?? '', JSON.stringify(refused)).toMatch(/Unsupported/);
+      expect(reloaded.body.failed).toEqual([{ fqcn: 'Foo', loader: refused.loader, error: refused.error }]);
+      expect(reloaded.body.partiallyRedefined).toEqual([{ fqcn: 'Foo', redefinedCopies: 1, loadedCopies: 2 }]);
+    }, TEST_TIMEOUT_MS);
+  });
 
   it('a class discovered twice gets one request per breakpoint, and the watch goes with the last breakpoint that needs it (case 10)', async () => {
     await connect();

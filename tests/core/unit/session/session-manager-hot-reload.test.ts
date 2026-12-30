@@ -117,6 +117,46 @@ describe('SessionManager - hot_reload (issue #876)', () => {
       expect(result.failed).toEqual([{ fqcn: 'com.example.Bar', error: 'UnsupportedOperationException: schema change' }]);
     });
 
+    it('re-resolves anchors when only some copies of a class were redefined', async () => {
+      const session = await createRunningSession();
+      await sessionManager.setBreakpoint(session.id, {
+        file: 'Foo.java', line: 1, requestedLine: 1, anchor: { statement: 'run();' }
+      });
+      vi.mocked(dependencies.mockFileSystem.readFile).mockResolvedValue('\nrun();');
+      dependencies.mockProxyManager.setDapRequestHandler(async (command) => command === 'redefineClasses'
+        ? { success: true, body: { redefinedCount: 0, copiesRedefined: 1 } }
+        : { success: true });
+
+      const result = await sessionManager.hotReload(session.id, { classesDir: '/classes' });
+      expect(result.anchorResolution?.moved).toMatchObject([{ from: 1, to: 2 }]);
+      expect(sessionManager.listBreakpoints(session.id)[0].line).toBe(2);
+    });
+
+    it('warns once per affected class alongside a stale anchor after a successful reload', async () => {
+      const session = await createRunningSession();
+      await sessionManager.setBreakpoint(session.id, {
+        file: 'Foo.java', line: 1, requestedLine: 1, anchor: { statement: 'run();' }
+      });
+      vi.mocked(dependencies.mockFileSystem.readFile).mockResolvedValue('stop();');
+      const copies = [
+        { fqcn: 'example.Foo', loader: 'A', replantError: 'failed' },
+        { fqcn: 'example.Foo', loader: 'B', replantError: 'failed' },
+        { fqcn: 'example.Bar', loader: 'A', replantError: 'failed' },
+        { fqcn: 'example.Baz', loader: 'A' }
+      ];
+      dependencies.mockProxyManager.setDapRequestHandler(async () => ({
+        success: true, body: { copiesRedefined: 4, copies, failedCount: 0 }
+      }));
+
+      const result = await sessionManager.hotReload(session.id, { classesDir: '/classes' });
+      expect(result).toMatchObject({ success: true, copies, failedCount: 0 });
+      expect(result.warning).toContain('anchorResolution.stale');
+      expect(result.warning).toMatch(/breakpoints .*may no longer be set.*set them again/i);
+      expect(result.warning?.match(/example\.Foo/g)).toHaveLength(1);
+      expect(result.warning).toContain('example.Bar');
+      expect(result.warning).not.toContain('example.Baz');
+    });
+
     it('defaults sinceTimestamp to 0', async () => {
       const session = await createRunningSession();
       dependencies.mockProxyManager.setDapRequestHandler(async (command: string) => (

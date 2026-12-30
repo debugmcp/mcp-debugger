@@ -470,7 +470,7 @@ export class JavaDebugAdapter extends EventEmitter implements IDebugAdapter {
       ...rest,
       type: 'java',
       request: 'attach',
-      host: (host as string | undefined) || 'localhost',
+      host: (host as string | undefined) || '127.0.0.1',
       port: port as number | undefined,
       sourceRoots: attachRoots,
       defaultPackageRoots: attachRoots,

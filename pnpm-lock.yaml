@@ -262,8 +262,8 @@ importers:
         specifier: ^10.17.0
         version: 10.17.0(supports-color@7.2.0)
       fast-check:
-        specifier: ^4.11.1
-        version: 4.11.1
+        specifier: ^5.0.1
+        version: 5.0.1
       glob:
         specifier: ^14.0.9
         version: 14.0.9
@@ -724,8 +724,8 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(supports-color@7.2.0)(vitest@4.1.12)
       fast-check:
-        specifier: ^4.11.1
-        version: 4.11.1
+        specifier: ^5.0.1
+        version: 5.0.1
       rimraf:
         specifier: ^6.1.6
         version: 6.1.6
@@ -1911,9 +1911,9 @@ packages:
     resolution: {integrity: sha512-qCqy1xSoaugxOD4IVHb1ZWdkvCF2W3aE2okKouWj8VwJ+ztskSiXoBnCSJqfKT+cVPJhuJqe9YLbY425+Zh00g==}
     engines: {node: '>= 18'}
 
-  fast-check@4.11.1:
-    resolution: {integrity: sha512-Kj5b8mS4aSm19XLX0jMewF+uixh57G8Uw2kE5vhjXETUuJzAQ6r3j3c3intUplKjbw4q8nq9UkBHeSHw4gw5tA==}
-    engines: {node: '>=12.17.0'}
+  fast-check@5.0.1:
+    resolution: {integrity: sha512-QhqzI5HwDBlYie0+RelgFvb/M8vadSaq23nAGsVU8KDYrVAog+2xMJ7OOLLhQEsCR4hjQ+UMSNMXaBBnKjZ7fA==}
+    engines: {node: '>=22.12.0'}
 
   fast-deep-equal@3.1.3:
     resolution: {integrity: sha512-f3qQ9oQy9j2AhBe/H9VC91wLmKBCCU/gDOnKNAYG5hswO7BLKj09Hc5HYNz9cGI++xlpDCIgDaitVs03ATR84Q==}
@@ -3933,7 +3933,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  fast-check@4.11.1:
+  fast-check@5.0.1:
     dependencies:
       pure-rand: 8.4.1
 

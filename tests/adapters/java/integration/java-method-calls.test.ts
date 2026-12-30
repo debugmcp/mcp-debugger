@@ -318,6 +318,168 @@ const SOURCES: Record<string, string[]> = {
     '    }',
     '}'
   ],
+  // #1563: lines with code in more than one method. A one-line lambda (its
+  // body is a method of its own), an anonymous class on one line (its
+  // constructor and run), a loop header (two locations in one method), and
+  // a lambda in an instance method that captures a local and `this`.
+  Lambdas: [
+    'import java.util.*;',
+    'public class Lambdas {',
+    '    static int f(int x) { return x * 2; }',
+    '    int base = 10;',
+    '    int viaInstance(List<Integer> list) {',
+    '        int bump = 5;',
+    '        list.forEach(x -> f(x + base + bump)); // INSTANCE',
+    '        return bump;',
+    '    }',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        List<Integer> list = Arrays.asList(1, 2, 3);',
+    '        list.forEach(x -> f(x)); // LAMBDA',
+    '        Runnable r = new Runnable() { public void run() { f(1); } }; r.run(); // ANON',
+    '        int k = 0;',
+    '        for (int j = 0;',
+    '             j < 3; j++) { // HEADER',
+    '            k += j;',
+    '        }',
+    '        new Lambdas().viaInstance(list);',
+    '        System.out.println("done " + k);',
+    '        Thread.sleep(60_000);',
+    '    }',
+    '}'
+  ],
+  // #1563 hot reload: a one-line method whose lambda is on the same line,
+  // called again and again, so both methods run fresh after a reload.
+  LambdaLoop: [
+    'import java.util.*;',
+    'public class LambdaLoop {',
+    '    static int f(int x) { return x * 2; }',
+    '    static void pass(List<Integer> l) { l.forEach(x -> f(x)); } // LOOP',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        List<Integer> list = Arrays.asList(1);',
+    '        while (true) { pass(list); Thread.sleep(50); }',
+    '    }',
+    '}'
+  ],
+  // #1563 round 2: stepping across a line's other stops. A one-line lambda,
+  // a call whose body has a breakpoint, a slow call to pause or to step
+  // over while another thread stops.
+  Steps: [
+    'import java.util.*;',
+    'public class Steps {',
+    '    static volatile boolean inSlow = false;',
+    '    static int f(int x) { return x * 2; }',
+    '    static int g(int x) {',
+    '        int y = x + 1; // INSIDE',
+    '        return y; // INSIDE2',
+    '    }',
+    '    static int slow() throws InterruptedException {',
+    '        inSlow = true;',
+    '        Thread.sleep(1500);',
+    '        return 1;',
+    '    }',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        Thread w = new Thread(() -> {',
+    '            try { while (!inSlow) Thread.sleep(5); } catch (InterruptedException e) { return; }',
+    '            int seen = 1; // WORKER',
+    '            System.out.println("worker " + seen);',
+    '        }, "W");',
+    '        w.setDaemon(true);',
+    '        w.start();',
+    '        List<Integer> list = Arrays.asList(1, 2, 3);',
+    '        int before = 0; // BEFORE',
+    '        list.forEach(x -> f(x)); // LAMBDA',
+    '        int after = g(before); // CALL',
+    '        int s = slow(); // SLOW',
+    '        int done = after + s; // AFTER',
+    '        System.out.println("done " + done);',
+    '        Thread.sleep(60_000);',
+    '    }',
+    '}'
+  ],
+  // #1563 round 2: generic classes. A one-line class whose put() has a
+  // bridge on the same line; a class whose declaration line holds only a
+  // bridge (its constructor and put() are on lines of their own).
+  Bridges: [
+    'public class Bridges {',
+    '    interface Box<T> { void put(T v); }',
+    '    static class OneLine implements Box<String> { String c = "a"; public void put(String v) { c = v; } } // ONELINE',
+    '    static class Late implements Box<String> { // LATE',
+    '        String c;',
+    '        Late() { c = "b"; }',
+    '        public void put(String v) {',
+    '            c = v;',
+    '        }',
+    '    }',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        Box<String> a = new OneLine();',
+    '        a.put("hi");',
+    '        Box<String> b = new Late();',
+    '        b.put("yo");',
+    '        System.out.println("done");',
+    '        Thread.sleep(60_000);',
+    '    }',
+    '}'
+  ],
+  // #1563 round 2: a condition whose method call throws.
+  Booms: [
+    'public class Booms {',
+    '    static int boom() { throw new IllegalStateException("no"); }',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        int k = 1; // COND',
+    '        System.out.println("passed " + k);',
+    '        Thread.sleep(60_000);',
+    '    }',
+    '}'
+  ],
+  // #1563 round 2: Relay with the job an anonymous class on one line: its
+  // constructor and run are methods of another class (RelayAnon$1).
+  RelayAnon: [
+    'import java.io.File;',
+    'public class RelayAnon {',
+    '    static int f(int x) { return x * 2; }',
+    '    static void work() { Runnable job = new Runnable() { public void run() { f(7); } }; job.run(); } // JOB',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        File go = new File(args[0]);',
+    '        Thread a = new Thread(() -> { work(); System.out.println("A passed"); }, "A");',
+    '        Thread b = new Thread(() -> {',
+    '            while (!go.exists()) { try { Thread.sleep(10); } catch (InterruptedException e) { return; } }',
+    '            work();',
+    '            System.out.println("B passed");',
+    '        }, "B");',
+    '        a.start();',
+    '        b.start();',
+    '        while (true) { System.out.println("tick"); Thread.sleep(100); }',
+    '    }',
+    '}'
+  ],
+  // #1563 holds: one line where a thread creates and runs a lambda; A holds
+  // at its enclosing location, B passes both of its locations.
+  Relay: [
+    'import java.io.File;',
+    'public class Relay {',
+    '    static int f(int x) { return x * 2; }',
+    '    static void work() { Runnable job = () -> f(7); job.run(); } // JOB',
+    '    public static void main(String[] args) throws Exception {',
+    '        Watchdog.start();',
+    '        File go = new File(args[0]);',
+    '        Thread a = new Thread(() -> { work(); System.out.println("A passed"); }, "A");',
+    '        Thread b = new Thread(() -> {',
+    '            while (!go.exists()) { try { Thread.sleep(10); } catch (InterruptedException e) { return; } }',
+    '            work();',
+    '            System.out.println("B passed");',
+    '        }, "B");',
+    '        a.start();',
+    '        b.start();',
+    '        while (true) { System.out.println("tick"); Thread.sleep(100); }',
+    '    }',
+    '}'
+  ],
   Reads: [
     'public class Reads {',
     '    public static void main(String[] args) throws Exception {',
@@ -553,6 +715,11 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     }
   }
 
+  /** Attach `mainClass` with these breakpoints set before it runs. */
+  async function setBreakpointsBeforeRun(mainClass: string, specs: Spec[]): Promise<void> {
+    await run('attach', mainClass, specs, []);
+  }
+
   /** A line, thread policy; or a breakpoint spelled out. */
   type Spec = number | { line: number; condition?: string; suspendPolicy?: string };
 
@@ -590,6 +757,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     type State = {
       threads: Array<{ id: number; name: string; suspendCount: number }>;
       owedAll: number; held: number; kept: number; paused: number[]; call: number; callStop: number; allStopThreads: number[];
+      stepRequests?: number[];
     };
     await expect.poll(async () => {
       const response = await client.request('jdiSuspensionState');
@@ -608,6 +776,8 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
         if (state.call !== 0) left.push(`call outstanding on ${state.call}`);
         if (state.callStop !== 0) left.push(`callStop ${state.callStop}`);
         if ((state.allStopThreads ?? []).length > 0) left.push(`allStopThreads ${state.allStopThreads.join(',')}`);
+        // #1563 round 2: a step request outlives no reported stop.
+        if ((state.stepRequests ?? []).length > 0) left.push(`step requests on ${state.stepRequests!.join(',')}`);
       }
       return left;
     }, { timeout: 5_000, interval: 100 }).toEqual([]);
@@ -694,7 +864,7 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
   type SuspensionState = {
     threads: Array<{ id: number; name: string; suspendCount: number }>;
     calls: number; call: number; callStop: number; held: number; kept: number; owedAll: number;
-    paused: number[]; allStopThreads: number[]; callBoundPassed: boolean;
+    paused: number[]; allStopThreads: number[]; callBoundPassed: boolean; stepRequests: number[];
   };
   async function suspensionState(): Promise<SuspensionState> {
     const response = await client.request('jdiSuspensionState');
@@ -1859,6 +2029,425 @@ describe('Java method calls for conditions and evaluations: one worker, one boun
     expect(await answered).toMatchObject({ success: true, body: { result: '42' } });
     await expectReReported(a, beforeContinue);
     expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // #1582: a DAP round trip to the bridge carries no Nagle wait. On Linux a
+  // message the bridge wrote as header then body waited, before the fix, for
+  // the client's delayed ACK (about 40 ms per message).
+  it('attach: #1582: a request to the bridge is answered without a Nagle wait', async () => {
+    await castHoldA('attach', 'round-trip', [BPA]);
+    const times: number[] = [];
+    for (let i = 0; i < 50; i++) {
+      const { value, ms } = await timed(() => client.request('threads'));
+      expect(value.success).toBe(true);
+      times.push(ms);
+    }
+    times.sort((x, y) => x - y);
+    const median = times[Math.floor(times.length / 2)];
+    console.log(`[method-calls] #1582 threads round trip over 50: median ${median.toFixed(1)} ms, max ${times[times.length - 1].toFixed(1)} ms`);
+    expect(median).toBeLessThan(20);
+    // Two messages back to back (a pause's stopped event, then its answer):
+    // the second must not wait behind the first's ACK either.
+    const pauses: number[] = [];
+    for (let i = 0; i < 20; i++) {
+      const { value, ms } = await timed(() => client.request('pause', { threadId: 0 }));
+      expect(value.success).toBe(true);
+      pauses.push(ms);
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+    }
+    pauses.sort((x, y) => x - y);
+    const pauseMedian = pauses[Math.floor(pauses.length / 2)];
+    console.log(`[method-calls] #1582 pause round trip over 20: median ${pauseMedian.toFixed(1)} ms, max ${pauses[pauses.length - 1].toFixed(1)} ms`);
+    expect(pauseMedian).toBeLessThan(20);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // ---- #1563: a line breakpoint stops at the line in every method that has code on it ----
+
+  /** Every stop until the program has been quiet for `quietMs`: "<top frame name>" each, continuing each. */
+  async function everyStop(quietMs = 2_000, limit = 20): Promise<Array<{ name: string; line: number; description?: string; frame: number }>> {
+    const seen: Array<{ name: string; line: number; description?: string; frame: number }> = [];
+    let consumed = 0;
+    for (let i = 0; i < limit; i++) {
+      const arrived = await expect.poll(() => eventsSince(client, consumed, 'stopped').length, { timeout: quietMs, interval: 20 })
+        .toBeGreaterThan(0).then(() => true, () => false);
+      if (!arrived) break;
+      const stop = eventsSince<DebugProtocol.StoppedEvent>(client, consumed, 'stopped')[0];
+      consumed = client.frames.indexOf(stop) + 1;
+      const top = await topFrame(stop.body.threadId!);
+      seen.push({ name: top.name, line: top.line, description: stop.body.description, frame: top.id });
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+    }
+    return seen;
+  }
+
+  type LineRequest = { source: string; id: number | null; type: string; line: number; loader: string; enabled: boolean };
+  async function lineRequests(): Promise<LineRequest[]> {
+    const response = await client.request('jdiBreakpointState') as DebugProtocol.Response;
+    expect(response, JSON.stringify(response)).toMatchObject({ success: true });
+    return (response.body as { lineRequests: LineRequest[] }).lineRequests;
+  }
+
+  it('attach: #1563: a one-line lambda stops in the enclosing method and in the lambda body on each call, under one breakpoint', async () => {
+    const line = lineOf('Lambdas', 'LAMBDA');
+    await setBreakpointsBeforeRun('Lambdas', [{ line, suspendPolicy: 'all' }]);
+    const stops = await everyStop();
+    expect(stops.map(stop => stop.name)).toEqual([
+      'Lambdas.main', expect.stringMatching(/^Lambdas\.lambda\$main\$\d+$/), expect.stringMatching(/^Lambdas\.lambda\$main\$\d+$/),
+      expect.stringMatching(/^Lambdas\.lambda\$main\$\d+$/)
+    ]);
+    expect(new Set(stops.map(stop => stop.line))).toEqual(new Set([line]));
+    // One breakpoint: one id on each of its requests, one per method.
+    const requests = (await lineRequests()).filter(request => request.line === line);
+    expect(requests).toHaveLength(2);
+    expect(new Set(requests.map(request => request.id)).size).toBe(1);
+    // A hot reload plants it again per method (#1562's per-copy re-plant).
+    const reloaded = await client.request('redefineClasses', { classesDir: work, sinceTimestamp: 0 });
+    expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true });
+    const again = (await lineRequests()).filter(request => request.line === line);
+    expect(again).toHaveLength(2);
+    expect(new Set(again.map(request => request.id))).toEqual(new Set(requests.map(request => request.id)));
+    // Removing the breakpoint removes every request.
+    await setBreakpoints('Lambdas', []);
+    expect((await lineRequests()).filter(request => request.line === line)).toEqual([]);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a hot reload plants a lambda line\'s breakpoint again in each method: one request per method, both stop after it, counted as one breakpoint', async () => {
+    const line = lineOf('LambdaLoop', 'LOOP');
+    await setBreakpointsBeforeRun('LambdaLoop', [{ line, suspendPolicy: 'all' }]);
+    let at = 0;
+    /** The next `n` stops' top frame names; continues each but the last when `holdLast`. */
+    const nextStops = async (n: number, holdLast: boolean): Promise<string[]> => {
+      const names: string[] = [];
+      for (let i = 0; i < n; i++) {
+        await expect.poll(() => eventsSince(client, at, 'stopped').length, { timeout: 15_000, interval: 20 }).toBeGreaterThan(0);
+        const stop = eventsSince<DebugProtocol.StoppedEvent>(client, at, 'stopped')[0];
+        at = client.frames.indexOf(stop) + 1;
+        const top = await topFrame(stop.body.threadId!);
+        expect(top.line).toBe(line);
+        names.push(top.name);
+        if (!(holdLast && i === n - 1)) expect(await client.request('continue', {})).toMatchObject({ success: true });
+      }
+      return names;
+    };
+    const lambda = expect.stringMatching(/^LambdaLoop\.lambda\$pass\$\d+$/);
+    expect(await nextStops(2, true)).toEqual(['LambdaLoop.pass', lambda]);
+    const requests = (await lineRequests()).filter(request => request.line === line);
+    expect(requests).toHaveLength(2);
+    // Paused in the lambda: the reload makes this call's frames obsolete; the next call runs the new code.
+    const reloaded = await client.request('redefineClasses', { classesDir: work, sinceTimestamp: 0 }) as DebugProtocol.Response;
+    expect(reloaded, JSON.stringify(reloaded)).toMatchObject({ success: true });
+    // replantedBreakpoints counts breakpoints planted again on a redefined copy, not requests:
+    // this line's one breakpoint, planted in its two methods, is 1.
+    expect((reloaded.body as { replantedBreakpoints: number }).replantedBreakpoints).toBe(1);
+    const again = (await lineRequests()).filter(request => request.line === line);
+    expect(again).toHaveLength(2);
+    expect(new Set(again.map(request => request.id))).toEqual(new Set(requests.map(request => request.id)));
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    // The obsolete call finishes without a stop; the next call stops in both methods again.
+    expect(await nextStops(2, false)).toEqual(['LambdaLoop.pass', lambda]);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: an anonymous class on one line stops in the enclosing method, the class\'s constructor and its run', async () => {
+    await setBreakpointsBeforeRun('Lambdas', [{ line: lineOf('Lambdas', 'ANON'), suspendPolicy: 'all' }]);
+    expect((await everyStop()).map(stop => stop.name)).toEqual(['Lambdas.main', 'Lambdas$1.<init>', 'Lambdas$1.run']);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a loop header, two locations in one method, stops once per pass', async () => {
+    const line = lineOf('Lambdas', 'HEADER');
+    await setBreakpointsBeforeRun('Lambdas', [{ line, suspendPolicy: 'all' }]);
+    // Three passes and the exit test: the condition, four times; the update's location is not planted.
+    const stops = await everyStop();
+    expect(stops.map(stop => `${stop.name}@${stop.line}`)).toEqual(Array(4).fill(`Lambdas.main@${line}`));
+    expect((await lineRequests()).filter(request => request.line === line)).toHaveLength(1);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a condition at a lambda location runs in the lambda\'s frame: its parameter, the captured local and this', async () => {
+    const line = lineOf('Lambdas', 'INSTANCE');
+    await setBreakpointsBeforeRun('Lambdas', [{ line, condition: 'x == 2 && bump == 5 && base == 10', suspendPolicy: 'all' }]);
+    const stops = await everyStop();
+    // The enclosing method has no `x`: the condition is not evaluated there,
+    // and that stop says so; in the lambda it is true once, for x == 2.
+    expect(stops.map(stop => stop.name)).toEqual(['Lambdas.viaInstance', expect.stringMatching(/^Lambdas\.lambda\$viaInstance\$\d+$/)]);
+    expect(stops[0].description ?? '').toMatch(/^Condition x == 2 && bump == 5 && base == 10 was not evaluated: evaluating it in this frame failed \(.*x.*\)\. Stopped here instead of passing the breakpoint\.$/);
+    expect(stops[1].description).toBeUndefined();
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: what a lambda frame holds: the parameter, the captured local, and this (the enclosing instance)', async () => {
+    const line = lineOf('Lambdas', 'INSTANCE');
+    await setBreakpointsBeforeRun('Lambdas', [{ line, condition: 'x == 3', suspendPolicy: 'all' }]);
+    // The enclosing stop (condition not evaluated there), then the lambda at x == 3: read it before continuing.
+    await expect.poll(() => eventsSince(client, 0, 'stopped').length, { timeout: FINISH_MS }).toBeGreaterThan(0);
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await expect.poll(() => eventsSince(client, 0, 'stopped').length, { timeout: FINISH_MS }).toBeGreaterThan(1);
+    const stop = eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped')[1];
+    const top = await topFrame(stop.body.threadId!);
+    expect(top.name).toMatch(/^Lambdas\.lambda\$viaInstance\$\d+$/);
+    const names = await localNames(top.id);
+    console.log(`[method-calls] #1563 lambda frame locals: ${JSON.stringify(names)}`);
+    expect(names).toEqual(expect.arrayContaining(['x', 'bump']));
+    expect(await evaluate('x + bump', top.id)).toMatchObject({ success: true, body: { result: '8' } });
+    expect(await evaluate('this.base', top.id)).toMatchObject({ success: true, body: { result: '10' } });
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: while a thread-policy stop is held at a line\'s enclosing location, another thread at its lambda location is an arrival, not another breakpoint', async () => {
+    const goFile = path.join(work, `relay-go-${Date.now()}`);
+    await run('attach', 'Relay', [lineOf('Relay', 'JOB')], [goFile]);
+    const [held] = await stopsAfter(0);
+    const a = await threadNamed('A');
+    expect(held.body.threadId).toBe(a);
+    expect((await topFrame(a)).name).toBe('Relay.work');
+    fs.writeFileSync(goFile, '');
+    await waitForOut(/^B passed$/m);
+    // B reached the line at both locations, the enclosing one and the lambda's: both counted, none kept.
+    const state = await suspensionState();
+    expect(state.kept).toBe(0);
+    expect(eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped').filter(stop => stop.body.threadId !== a)).toEqual([]);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await expectSaid(beforeContinue, /2 other arrivals at it were observed and let run/);
+    // A goes on into its own lambda: a stop of its own, on the same breakpoint.
+    const [inLambda] = await stopsAfter(beforeContinue);
+    expect(inLambda.body.threadId).toBe(a);
+    expect((await topFrame(a)).name).toMatch(/^Relay\.lambda\$work\$\d+$/);
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  // ---- #1563 round 2: a reported stop ends every pending step ----
+
+  /** Send a step and answer the stop it ends on. */
+  async function stepAndStop(command: 'next' | 'stepIn' | 'stepOut', threadId: number): Promise<DebugProtocol.StoppedEvent> {
+    const before = client.frames.length;
+    const answer = await client.request(command, { threadId });
+    expect(answer, JSON.stringify(answer)).toMatchObject({ success: true });
+    const [stop] = await stopsAfter(before);
+    return stop;
+  }
+
+  /** No step request is left in the VM (the --debug probe reads the VM's own list). */
+  async function expectNoStepRequest(): Promise<void> {
+    expect((await suspensionState()).stepRequests).toEqual([]);
+  }
+
+  /** Clear the file's breakpoints, continue, and see the program end its run with no stop. */
+  async function expectRunsToDone(mainClass: string, done: RegExp): Promise<void> {
+    await setBreakpoints(mainClass, []);
+    const before = client.frames.length;
+    expect(await client.request('continue', {})).toMatchObject({ success: true });
+    await waitForOut(done);
+    expect(eventsSince(client, before, 'stopped')).toEqual([]);
+  }
+
+  it('attach: #1563: step_over from a breakpointed one-line lambda ends on the lambda\'s stop, and the next step_over is a step of its own', async () => {
+    await setBreakpointsBeforeRun('Steps', [{ line: lineOf('Steps', 'LAMBDA'), suspendPolicy: 'all' }]);
+    const [first] = await stopsAfter(0);
+    const main = first.body.threadId!;
+    expect((await topFrame(main)).name).toBe('Steps.main');
+    const inLambda = await stepAndStop('next', main);
+    expect(inLambda.body.reason).toBe('breakpoint');
+    expect((await topFrame(main)).name).toMatch(/^Steps\.lambda\$main\$\d+$/);
+    // The step ended on the breakpoint: its request is gone, and the next step is accepted.
+    await expectNoStepRequest();
+    const next = await stepAndStop('next', main);
+    expect(['step', 'breakpoint']).toContain(next.body.reason);
+    await expectRunsToDone('Steps', /^done 2$/m);
+    await expectNoStepRequest();
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: step_over that ends on the lambda\'s breakpoint, then continue: the program runs on, with no step stop later', async () => {
+    await setBreakpointsBeforeRun('Steps', [{ line: lineOf('Steps', 'LAMBDA'), suspendPolicy: 'all' }]);
+    const [first] = await stopsAfter(0);
+    const main = first.body.threadId!;
+    expect((await stepAndStop('next', main)).body.reason).toBe('breakpoint');
+    await expectNoStepRequest();
+    await expectRunsToDone('Steps', /^done 2$/m);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: step_over across a call that stops at a breakpoint inside it, then step again: a step from the inner stop', async () => {
+    await setBreakpointsBeforeRun('Steps', [{ line: lineOf('Steps', 'CALL'), suspendPolicy: 'all' }]);
+    const [first] = await stopsAfter(0);
+    const main = first.body.threadId!;
+    await setBreakpoints('Steps', [
+      { line: lineOf('Steps', 'CALL'), suspendPolicy: 'all' }, { line: lineOf('Steps', 'INSIDE'), suspendPolicy: 'all' }
+    ]);
+    const inside = await stepAndStop('next', main);
+    expect(inside.body.reason).toBe('breakpoint');
+    expect((await topFrame(main))).toMatchObject({ name: 'Steps.g', line: lineOf('Steps', 'INSIDE') });
+    await expectNoStepRequest();
+    const stepped = await stepAndStop('next', main);
+    expect(stepped.body.reason).toBe('step');
+    expect((await topFrame(main))).toMatchObject({ name: 'Steps.g', line: lineOf('Steps', 'INSIDE2') });
+    await expectRunsToDone('Steps', /^done 2$/m);
+    await expectNoStepRequest();
+  }, TEST_TIMEOUT_MS);
+
+  // The Java bridge has no logpoints (supportsLogPoints: false): a hit passed
+  // without a stop is a breakpoint whose condition is false.
+  it('attach: #1563: a hit passed without a stop during a step (its condition is false) leaves the step armed: it lands where it was going', async () => {
+    await setBreakpointsBeforeRun('Steps', [{ line: lineOf('Steps', 'CALL'), suspendPolicy: 'all' }]);
+    const [first] = await stopsAfter(0);
+    const main = first.body.threadId!;
+    await setBreakpoints('Steps', [
+      { line: lineOf('Steps', 'CALL'), suspendPolicy: 'all' },
+      { line: lineOf('Steps', 'INSIDE'), condition: 'x == 99', suspendPolicy: 'all' }
+    ]);
+    const landed = await stepAndStop('next', main);
+    expect(landed.body.reason).toBe('step');
+    expect((await topFrame(main))).toMatchObject({ name: 'Steps.main', line: lineOf('Steps', 'SLOW') });
+    await expectNoStepRequest();
+    await expectRunsToDone('Steps', /^done 2$/m);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a pause during a step_over ends the step: the continue after it runs the program on, with no step stop', async () => {
+    await setBreakpointsBeforeRun('Steps', [{ line: lineOf('Steps', 'SLOW'), suspendPolicy: 'all' }]);
+    const [first] = await stopsAfter(0);
+    const main = first.body.threadId!;
+    expect(await client.request('next', { threadId: main })).toMatchObject({ success: true });
+    const beforePause = client.frames.length;
+    expect(await client.request('pause', { threadId: main })).toMatchObject({ success: true });
+    const [paused] = await stopsAfter(beforePause);
+    expect(paused.body.reason).toBe('pause');
+    await expectNoStepRequest();
+    await expectRunsToDone('Steps', /^done 2$/m);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a thread-policy stop of another thread during a step_over ends the step: the stepping thread runs on and never stops for it', async () => {
+    await setBreakpointsBeforeRun('Steps', [{ line: lineOf('Steps', 'SLOW'), suspendPolicy: 'all' }]);
+    const [first] = await stopsAfter(0);
+    const main = first.body.threadId!;
+    await setBreakpoints('Steps', [
+      { line: lineOf('Steps', 'SLOW'), suspendPolicy: 'all' }, { line: lineOf('Steps', 'WORKER'), suspendPolicy: 'thread' }
+    ]);
+    const worker = await stepAndStop('next', main);
+    expect(worker.body).toMatchObject({ reason: 'breakpoint', allThreadsStopped: false });
+    expect(worker.body.threadId).not.toBe(main);
+    // The step was answered by this stop: it is over, and main runs on as after a continue.
+    await expectNoStepRequest();
+    await setBreakpoints('Steps', []);
+    const before = client.frames.length;
+    expect(await client.request('continue', { threadId: worker.body.threadId })).toMatchObject({ success: true });
+    await waitForOut(/^done 2$/m);
+    expect(eventsSince(client, before, 'stopped')).toEqual([]);
+  }, TEST_TIMEOUT_MS);
+
+  // ---- #1563 round 2: bridge methods ----
+
+  /** Every stop until quiet, with the top frame's local names read at the stop. */
+  async function everyStopWithLocals(quietMs = 2_000, limit = 10): Promise<Array<{ name: string; locals: string[] }>> {
+    const seen: Array<{ name: string; locals: string[] }> = [];
+    let consumed = 0;
+    for (let i = 0; i < limit; i++) {
+      const arrived = await expect.poll(() => eventsSince(client, consumed, 'stopped').length, { timeout: quietMs, interval: 20 })
+        .toBeGreaterThan(0).then(() => true, () => false);
+      if (!arrived) break;
+      const stop = eventsSince<DebugProtocol.StoppedEvent>(client, consumed, 'stopped')[0];
+      consumed = client.frames.indexOf(stop) + 1;
+      const top = await topFrame(stop.body.threadId!);
+      seen.push({ name: top.name, locals: await localNames(top.id) });
+      expect(await client.request('continue', {})).toMatchObject({ success: true });
+    }
+    return seen;
+  }
+
+  it('attach: #1563: a one-line generic class stops in its constructor and its real put, never in the bridge put the compiler added on the line', async () => {
+    const line = lineOf('Bridges', 'ONELINE');
+    await setBreakpointsBeforeRun('Bridges', [{ line, suspendPolicy: 'all' }]);
+    const stops = await everyStopWithLocals();
+    expect(stops.map(stop => stop.name)).toEqual(['Bridges$OneLine.<init>', 'Bridges$OneLine.put']);
+    // The real put(String): its parameter is there (the bridge put(Object) has none by that name).
+    expect(stops[1].locals).toContain('v');
+    expect((await lineRequests()).filter(request => request.line === line)).toHaveLength(2);
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a class declaration line whose only code is a bridge still binds: in the bridge, its one method with code there', async () => {
+    const line = lineOf('Bridges', 'LATE');
+    await setBreakpointsBeforeRun('Bridges', [{ line, suspendPolicy: 'all' }]);
+    const stops = await everyStopWithLocals();
+    expect(stops.map(stop => stop.name)).toEqual(['Bridges$Late.put']);
+    expect((await lineRequests()).filter(request => request.line === line)).toHaveLength(1);
+  }, TEST_TIMEOUT_MS);
+
+  // ---- #1563 round 2: the review's test gaps ----
+
+  it('attach: #1563: a condition whose method call throws stops, and the stop says the call failed and how', async () => {
+    await setBreakpointsBeforeRun('Booms', [{ line: lineOf('Booms', 'COND'), condition: 'boom() == 1', suspendPolicy: 'all' }]);
+    const [stop] = await stopsAfter(0);
+    expect(stop.body.description).toMatch(
+      /^Condition boom\(\) == 1 was not evaluated: evaluating it in this frame failed \((Static method|Method) 'boom' threw java\.lang\.IllegalStateException/);
+    await expectRunsToDone('Booms', /^passed 1$/m);
+  }, TEST_TIMEOUT_MS);
+
+  it('#1563: a condition that failed with an exception that has no message names the exception\'s class, not "null"', () => {
+    const dir = path.join(work, 'condition-probe');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'ConditionProbe.java'), [
+      'public class ConditionProbe {',
+      '    public static void main(String[] args) {',
+      '        System.out.println(JdiDapServer.conditionFailed(new NullPointerException()));',
+      '        System.out.println(JdiDapServer.conditionFailed(new IllegalStateException("no such name")));',
+      '    }',
+      '}'
+    ].join('\n'));
+    execFileSync('javac', ['-cp', work, '-d', dir, path.join(dir, 'ConditionProbe.java')], { windowsHide: true });
+    const out = execFileSync('java', ['-cp', [dir, work].join(path.delimiter), 'ConditionProbe'],
+      { windowsHide: true, encoding: 'utf8' }).trim().split(/\r?\n/);
+    expect(out).toEqual([
+      'evaluating it in this frame failed (NullPointerException)',
+      'evaluating it in this frame failed (no such name)'
+    ]);
+  });
+
+  it('attach: #1563: a conditional thread-policy lambda line: another thread\'s arrivals at both its locations are counted before their condition is evaluated', async () => {
+    const goFile = path.join(work, `relay-cond-go-${Date.now()}`);
+    await run('attach', 'Relay', [{ line: lineOf('Relay', 'JOB'), condition: '1 == 1', suspendPolicy: 'thread' }], [goFile]);
+    const [held] = await stopsAfter(0);
+    const a = await threadNamed('A');
+    expect(held.body.threadId).toBe(a);
+    expect((await topFrame(a)).name).toBe('Relay.work');
+    fs.writeFileSync(goFile, '');
+    await waitForOut(/^B passed$/m);
+    expect((await suspensionState()).kept).toBe(0);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await expectSaid(beforeContinue, /2 other arrivals at it were observed and let run \(their condition was not evaluated\)/);
+    const [inLambda] = await stopsAfter(beforeContinue);
+    expect(inLambda.body.threadId).toBe(a);
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await waitForOut(/^A passed$/m);
+    await expectNoUnreportedSuspension();
+  }, TEST_TIMEOUT_MS);
+
+  it('attach: #1563: a thread-policy hold on a one-line anonymous class: another thread at the class\'s constructor and run is an arrival, not another breakpoint', async () => {
+    const goFile = path.join(work, `relay-anon-go-${Date.now()}`);
+    await run('attach', 'RelayAnon', [lineOf('RelayAnon', 'JOB')], [goFile]);
+    const [held] = await stopsAfter(0);
+    const a = await threadNamed('A');
+    expect(held.body.threadId).toBe(a);
+    expect((await topFrame(a)).name).toBe('RelayAnon.work');
+    fs.writeFileSync(goFile, '');
+    await waitForOut(/^B passed$/m);
+    expect((await suspensionState()).kept).toBe(0);
+    expect(eventsSince<DebugProtocol.StoppedEvent>(client, 0, 'stopped').filter(stop => stop.body.threadId !== a)).toEqual([]);
+    const beforeContinue = client.frames.length;
+    expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    await expectSaid(beforeContinue, /3 other arrivals at it were observed and let run/);
+    // A goes on into the class's constructor and run: stops of its own, on the same breakpoint.
+    let at = beforeContinue;
+    for (const name of ['RelayAnon$1.<init>', 'RelayAnon$1.run']) {
+      const [next] = await stopsAfter(at);
+      at = client.frames.indexOf(next) + 1;
+      expect(next.body.threadId).toBe(a);
+      expect((await topFrame(a)).name).toBe(name);
+      expect(await client.request('continue', { threadId: a })).toMatchObject({ success: true });
+    }
     await waitForOut(/^A passed$/m);
     await expectNoUnreportedSuspension();
   }, TEST_TIMEOUT_MS);

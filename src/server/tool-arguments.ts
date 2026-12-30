@@ -46,6 +46,7 @@ export interface ToolArguments {
   sourcePaths?: string[];
   stopOnEntry?: boolean;
   justMyCode?: boolean;
+  noDebug?: boolean;
   adapterConfig?: Record<string, unknown>;
   terminateProcess?: boolean;
   suspendPolicy?: 'all' | 'thread';
@@ -75,7 +76,7 @@ export const TOOL_ARG_EXPECTED_TYPES: Record<string, 'number' | 'boolean' | 'obj
   sinceTimestamp: 'number', nearLine: 'number',
   // booleans
   includeInternals: 'boolean', includeSpecial: 'boolean',
-  stopOnEntry: 'boolean', justMyCode: 'boolean',
+  stopOnEntry: 'boolean', justMyCode: 'boolean', noDebug: 'boolean',
   dryRunSpawn: 'boolean', terminateProcess: 'boolean',
   // objects
   dapLaunchArgs: 'object', adapterLaunchConfig: 'object', adapterConfig: 'object',

@@ -59,7 +59,7 @@ java -agentlib:jdwp=transport=dt_socket,server=y,address=127.0.0.1:5005,suspend=
 ```json
 create_debug_session  {"language": "java"}
 set_breakpoint        {"sessionId": "<id>", "file": "com.example.MyServer", "line": 42}
-attach_to_process     {"sessionId": "<id>", "port": 5005, "host": "localhost", "sourcePaths": ["/abs/path/src"]}
+attach_to_process     {"sessionId": "<id>", "port": 5005, "host": "127.0.0.1", "sourcePaths": ["/abs/path/src"]}
 continue_execution    {"sessionId": "<id>"}   // required with suspend=y to let the JVM run to your breakpoint
 ```
 
@@ -68,7 +68,7 @@ continue_execution    {"sessionId": "<id>"}   // required with suspend=y to let 
 
 ## Quirks
 
-- **`hot_reload` hot-swap (JDI class redefinition; `redefine_classes` is its deprecated alias):** edit → recompile with `javac -g` → call `hot_reload {"sessionId": "<id>", "classesDir": "/proj/build/classes/java/main", "sinceTimestamp": 0}`. Pass the returned `newestTimestamp` as `sinceTimestamp` next time for incremental swaps. Limits: no schema changes (adding/removing methods/fields fails per class, others still succeed), only already-loaded classes (others land in `skippedNotLoaded`), works paused or running.
+- **`hot_reload` hot-swap (JDI class redefinition; `redefine_classes` is its deprecated alias):** edit → recompile with `javac -g` → call `hot_reload {"sessionId": "<id>", "classesDir": "/proj/build/classes/java/main", "sinceTimestamp": 0}`. Pass the returned `newestTimestamp` as `sinceTimestamp` next time for incremental swaps. Paused or running, each loaded copy (one per class loader) is redefined independently. `copies` lists them, `copiesRedefined` counts successes, and `partiallyRedefined` names classes where some copies were redefined and others refused. No schema changes. Unloaded classes count toward `skippedNotLoaded`.
 - Empty variables almost always mean the class was compiled without `-g`, or the source no longer matches the compiled class — recompile.
 - Breakpoints must sit on executable lines (assignments, calls, conditionals) — not blank lines, comments, imports, or bare declarations. Conditional breakpoints (`condition`) and exception breakpoints are supported. Exception stops carry `lastStop.description` ("FQCN: message") and, a moment after the pause, best-effort `lastStop.exceptionInfo` (exceptionId, breakMode, message, adapter-side stack trace).
 - `set_breakpoint` accepts a Java-only `suspendPolicy`: `"all"` (default) suspends every thread; `"thread"` suspends only the hitting thread.

@@ -56,7 +56,7 @@ Creates a new debugging session.
 - `language` (string, required): The programming language to debug. Languages are discovered dynamically from installed adapters. The default fallback languages (when dynamic discovery is unavailable) are `"python"` and `"mock"`. When all adapters are available, the full list is: `"python"`, `"ruby"`, `"javascript"`, `"rust"`, `"go"`, `"java"`, `"dotnet"`, `"cpp"`, `"cobol"`, `"dart"`, `"mock"`. The actual list depends on which `@debugmcp/adapter-*` packages are discoverable at runtime. A language may be usable in one mode only — e.g. in the Docker container Ruby is attach-only (the adapter ships without a Ruby runtime; attach connects directly to a remote rdbg socket). Check `list_supported_languages` `modes` for per-mode availability; creating a session for an attach-only language is allowed, and only `start_debugging` will fail.
 - `name` (string, optional): A descriptive name for the debug session. Defaults to `"<language>-debug-<timestamp>"` (e.g., `"python-debug-1711500000000"`), built from the session language and `Date.now()`.
 - `executablePath` (string, optional): Path to the language interpreter/executable (e.g., Python interpreter path).
-- `host` (string, optional): Attach mode only — host to attach to; the adapter defaults it (`127.0.0.1` for every adapter but Java, which uses `localhost`). Does not trigger attach mode by itself.
+- `host` (string, optional): Attach mode only — host to attach to; the adapter defaults it (`127.0.0.1`). Does not trigger attach mode by itself.
 - `port` (number, optional): Debug port to attach to. **Passing `port`, `processId` or an `adapterConfig` that names a target — a debugger URI (`vmServiceUri`, `websocketAddress`, `vmServiceInfoFile`), or a Flutter `deviceId` for an app running on an Android device — switches the call into attach mode** — the session is created and immediately attached with the same request `attach_to_process` would send (see [attach_to_process](#attach_to_process) for the full attach contract; issue #905). `host` alone does not trigger it.
 - `processId` (number or string, optional): Attach mode only — same as [attach_to_process](#attach_to_process)'s `processId`; triggers attach mode.
 - `sourcePaths` (string[], optional): Attach mode only — same as `attach_to_process`.
@@ -1864,7 +1864,7 @@ Attaches the debugger to a running process. The target is verified after the han
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
 - `port` (number, optional): Debug port to attach to. Refused by name on a PID-only language (C/C++, COBOL, .NET) — see [Addressing by language](#addressing-by-language).
-- `host` (string, optional): Host to attach to; the adapter defaults it (`127.0.0.1` for every adapter but Java, which uses `localhost`). A non-loopback host on a PID-only language is refused the same way.
+- `host` (string, optional): Host to attach to; the adapter defaults it (`127.0.0.1`). A non-loopback host on a PID-only language is refused the same way.
 - `processId` (number or string, optional): The PID of a process on this host, for the languages whose attach is local — see [Addressing by language](#addressing-by-language). For JavaScript (issue #871) the inspector of the running Node.js process is activated for you (`SIGUSR1` / `process._debugProcess`), confirmed to belong to that PID, and attached on `port` — `9229`, Node's default, unless the target was started with `--inspect-port=<n>` (then pass that port; without it the attach fails, saying the signal was sent and that an inspector may now be open on another port, #1310); a PID that is not a Node.js process, or a port held by another inspector, is refused by name. This server does not close the inspector: it is left listening, unauthenticated, when the session ends (#1261), and the attach, detach and close answers say what the attach observed in `inspector` (see the JavaScript guide for the texts). See the [JavaScript guide](javascript/README.md#attaching-to-a-running-nodejs-process).
 - `timeout` (number, optional): Connection timeout in milliseconds, forwarded as-is: js-debug honours it (its own default is 10 s) and COBOL uses it as its manifest-build budget; the other adapters ignore it. A value longer than `verifyTimeout` means the verify deadline is what you hit.
 - `verifyTimeout` (number, optional): How long to wait (ms) for the debugger to report at least one thread after attaching before failing the attach (default: `20000`, max: `600000`). Decrease for fast failure-by-design probes; increase for targets that are exceptionally slow to become debuggable.
@@ -2106,7 +2106,7 @@ Closes the mirror endpoint and disconnects any attached IDE clients (they receiv
 Apply changed code to the running program and keep its state — the adapter's own live update. Two adapters have one today; the tool is refused by name on the others.
 
 - **Flutter** (a `flutter run` / `flutter attach` session): the SDK adapter's **hot reload**. The reassemble runs `build()`, so a breakpoint there is reported by this call as the stop, with its `location` and `snapshot` (measured: ~150 ms after the request on desktop; on web the adapter holds its response until the paused isolate resumes, which is why the call answers the stop rather than waiting for the response). Widget state, counters and timers survive. A reload sent to a *paused* program answers at once and lands when the program resumes (`note` says so). Before the app has reported `appStarted`, and on a plain Dart program, the call is refused by name.
-- **Java**: class redefinition (JDI `VirtualMachine.redefineClasses()`, HotSwap) — the former `redefine_classes` tool, whose answer is unchanged.
+- **Java**: class redefinition (JDI `VirtualMachine.redefineClasses()`, HotSwap) — the former `redefine_classes` tool. Every loaded copy of a class (one per class loader that loaded it) is redefined on its own (issue #1562): `redefined` lists the classes every copy of which was redefined, `copies` lists each copy with its loader, whether it was redefined, and `replantError` when its breakpoints could not be planted again, `copiesRedefined` counts the copies redefined, and `partiallyRedefined` lists the classes some copies of which refused. `failed` names what was not redefined with its error: a class file that could not be read, or a refused copy with its loader. If any copy reports `replantError`, the top-level `warning` names the affected classes and tells you to set their breakpoints again. A reload that redefined any copy re-resolves statement-anchored breakpoints.
 
 `redefine_classes` is a **deprecated alias** of this tool: still accepted, answered with a `warning`, not advertised by `tools/list`, removed at 1.0.
 
@@ -2135,11 +2135,18 @@ A reload whose program is still running when the hold elapses answers `state: "r
   "state": "paused",
   "redefined": ["com.example.Foo", "com.example.Bar"],
   "redefinedCount": 2,
+  "copies": [
+    { "fqcn": "com.example.Foo", "loader": "jdk.internal.loader.ClassLoaders$AppClassLoader@1", "redefined": true },
+    { "fqcn": "com.example.Bar", "loader": "jdk.internal.loader.ClassLoaders$AppClassLoader@1", "redefined": true },
+    { "fqcn": "com.example.Baz", "loader": "jdk.internal.loader.ClassLoaders$AppClassLoader@1", "redefined": false, "error": "UnsupportedOperationException: class redefinition failed: attempted to add a method" }
+  ],
+  "copiesRedefined": 2,
   "skippedNotLoaded": 3,
   "failedCount": 1,
   "failed": [
-    { "fqcn": "com.example.Baz", "error": "UnsupportedOperationException: class redefinition failed: attempted to add a method" }
+    { "fqcn": "com.example.Baz", "loader": "jdk.internal.loader.ClassLoaders$AppClassLoader@1", "error": "UnsupportedOperationException: class redefinition failed: attempted to add a method" }
   ],
+  "replantedBreakpoints": 1,
   "scannedFiles": 6,
   "newestTimestamp": 1711500000000
 }
@@ -2169,7 +2176,7 @@ A reload whose program is still running when the hold elapses answers `state: "r
 
 **Notes:**
 - Statement-anchored breakpoints are re-resolved against the new source after the update (`anchorResolution` reports moved/stale, as `restart_debugging` does); moved ones are re-sent so they bind against the new line table.
-- Java: classes must already be loaded in the target JVM — unloaded classes are skipped (`skippedNotLoaded`); schema changes (adding/removing methods or fields) fail for individual classes without blocking others; the `newestTimestamp` in the response enables incremental workflows.
+- Java: classes must already be loaded in the target JVM — unloaded classes are skipped (`skippedNotLoaded`); schema changes (adding/removing methods or fields) fail for that copy of the class without blocking others; the `newestTimestamp` in the response enables incremental workflows.
 - Java: the session can be paused or running when calling this tool. Flutter: the app must have started.
 - Hot *restart* (re-run `main()` in the same process) is `restart_debugging` on a Flutter session.
 
