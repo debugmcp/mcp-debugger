@@ -1302,12 +1302,21 @@ describe('ProxyManager.start', () => {
 
   describe('stop and cleanup behavior', () => {
     it.each([
-      { language: DebugLanguage.JAVASCRIPT, timeoutMs: 25000 },
-      { language: DebugLanguage.PYTHON, timeoutMs: 5000 }
-    ])('allows $language its child-release and cleanup grace before force killing', async ({ language, timeoutMs }) => {
-      await completeStart({ ...baseConfig, language });
-      vi.useFakeTimers();
+      { platform: 'linux', language: DebugLanguage.JAVASCRIPT, spawned: true, timeoutMs: 25000 },
+      { platform: 'linux', language: DebugLanguage.PYTHON, spawned: true, timeoutMs: 5000 },
+      { platform: 'win32', language: DebugLanguage.PYTHON, spawned: false, timeoutMs: 5000 },
+      { platform: 'win32', language: DebugLanguage.PYTHON, spawned: true, timeoutMs: 8000 },
+      { platform: 'win32', language: DebugLanguage.JAVASCRIPT, spawned: true, timeoutMs: 28000 }
+    ])('allows $language cleanup on $platform (spawned=$spawned) until $timeoutMs ms', async ({ platform, language, spawned, timeoutMs }) => {
+      const original = process.platform;
       try {
+        Object.defineProperty(process, 'platform', { value: platform });
+        await completeStart({ ...baseConfig, language });
+        fakeProcess.emit('message', {
+          type: 'status', sessionId: baseConfig.sessionId,
+          ...(spawned ? { status: 'adapter_spawned', pid: 123 } : { status: 'direct_connect', host: 'localhost', port: 5678 })
+        });
+        vi.useFakeTimers();
         let stopped = false;
         const stopping = proxyManager.stop().then(() => { stopped = true; });
 
@@ -1320,6 +1329,7 @@ describe('ProxyManager.start', () => {
         await stopping;
         expect(fakeProcess.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
       } finally {
+        Object.defineProperty(process, 'platform', { value: original });
         vi.useRealTimers();
       }
     });

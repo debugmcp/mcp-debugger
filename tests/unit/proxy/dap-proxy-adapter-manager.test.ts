@@ -474,15 +474,13 @@ describe('GenericAdapterManager', () => {
       vi.useFakeTimers();
 
       const proc = createMockProcess(999);
-      // taskkill takes the tree down: simulate the adapter exiting right after
-      (spawner.spawn as any).mockImplementation(() => {
-        process.nextTick(() => proc.emit('exit', 1, null));
-        return createMockProcess(555);
-      });
-
       const shutdownPromise = manager.shutdown(proc, { killProcessTree: true });
-      await vi.advanceTimersByTimeAsync(300);
+      proc.emit('exit', 1, null);
+      mockProcess.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
       await shutdownPromise;
+      expect(logger.warn).not.toHaveBeenCalled();
 
       expect(spawner.spawn).toHaveBeenCalledWith(
         'taskkill',
@@ -494,6 +492,35 @@ describe('GenericAdapterManager', () => {
       // would be orphaned (issue #156). The tree-kill must be the first strike.
       expect(proc.kill).not.toHaveBeenCalledWith('SIGTERM');
       expect(proc.kill).not.toHaveBeenCalledWith('SIGKILL');
+    });
+
+    it('finishes as soon as the adapter exit follows successful taskkill', async () => {
+      manager = makeManager('win32');
+      vi.useFakeTimers();
+      const proc = createMockProcess(999);
+      const shutdown = manager.shutdown(proc, { killProcessTree: true });
+      mockProcess.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(proc.kill).not.toHaveBeenCalled();
+      proc.emit('exit', 1, null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      await shutdown;
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(proc.kill).not.toHaveBeenCalled();
+    });
+
+    it('falls back 300 ms after successful taskkill if the adapter never exits', async () => {
+      manager = makeManager('win32');
+      vi.useFakeTimers();
+      const proc = createMockProcess(999);
+      const shutdown = manager.shutdown(proc, { killProcessTree: true });
+      mockProcess.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(299);
+      expect(proc.kill).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(proc.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+      await shutdown;
     });
 
     it('does not kill anything when the adapter already exited (PID may be recycled)', async () => {
@@ -513,18 +540,55 @@ describe('GenericAdapterManager', () => {
       );
     });
 
-    it('escalates to SIGKILL when taskkill does not terminate the adapter', async () => {
+    it('keeps the adapter alive past 300 ms until a slow taskkill exits', async () => {
       manager = makeManager('win32');
       vi.useFakeTimers();
 
       const proc = createMockProcess(999);
-      // spawner.spawn succeeds but the adapter never exits
-
       const shutdownPromise = manager.shutdown(proc, { killProcessTree: true });
-      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(proc.kill).not.toHaveBeenCalled();
+      mockProcess.emit('exit', 128, null);
       await shutdownPromise;
 
       expect(proc.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('128'));
+    });
+
+    it('bounds taskkill and falls back after its timeout signal', async () => {
+      manager = makeManager('win32');
+      const proc = createMockProcess(999);
+      const shutdown = manager.shutdown(proc, { killProcessTree: true });
+      expect(spawner.spawn).toHaveBeenCalledWith('taskkill', expect.any(Array),
+        expect.objectContaining({ timeout: 3000 }));
+      expect(proc.kill).not.toHaveBeenCalled();
+      mockProcess.emit('exit', null, 'SIGTERM');
+      await shutdown;
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('SIGTERM'));
+      expect(proc.kill).toHaveBeenCalledWith('SIGKILL');
+    });
+
+    it('falls back on an asynchronous taskkill spawn error', async () => {
+      manager = makeManager('win32');
+      const proc = createMockProcess(999);
+      const shutdown = manager.shutdown(proc, { killProcessTree: true });
+      expect(proc.kill).not.toHaveBeenCalled();
+      mockProcess.emit('error', new Error('ENOENT'));
+      await shutdown;
+      expect(logger.error).toHaveBeenCalledWith('[AdapterManager] taskkill tree-kill failed:', expect.any(Error));
+      expect(proc.kill).toHaveBeenCalledWith('SIGKILL');
+    });
+
+    it.each(['throws', 'returns a non-emitter'])('falls back when the taskkill spawner %s', async failure => {
+      manager = makeManager('win32');
+      const proc = createMockProcess(999);
+      (spawner.spawn as Mock).mockImplementation(() => {
+        if (failure === 'throws') throw new Error('spawn failed');
+        return {};
+      });
+      await expect(manager.shutdown(proc, { killProcessTree: true })).resolves.toBeUndefined();
+      expect(proc.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(logger.error).toHaveBeenCalledWith('[AdapterManager] taskkill tree-kill failed:', expect.any(Error));
     });
 
     it('keeps the SIGTERM-first path on win32 without killProcessTree', async () => {
