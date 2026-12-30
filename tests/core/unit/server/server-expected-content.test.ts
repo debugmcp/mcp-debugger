@@ -235,6 +235,20 @@ describe('set_breakpoint expectedContent (#271)', () => {
     });
   });
 
+  it('explains the locality observed before setBreakpoint completed (#1623)', async () => {
+    const run = { attachMode: true, attachLocality: 'unknown' };
+    mockSessionManager.getSession.mockReturnValue({ id: 'test-session', sessionLifecycle: 'active', run });
+    mockSessionManager.setBreakpoint.mockImplementationOnce(async () => {
+      run.attachLocality = 'loopback';
+      return { breakpoint: { id: 'bp-1', file: '/path/to/test.py', line: 3, verified: false } };
+    });
+
+    const result = await callSetBreakpoint({ line: 3, expectedContent: 'total = sum(prices)' });
+    expect(JSON.parse(result.content[0].text).warning).toContain(
+      "expectedContent was not checked: the attach target's host is not known."
+    );
+  });
+
   it('requests the breakpoint at line with a warning when expectedContent cannot be checked on a remote attach (#1326)', async () => {
     mockSessionManager.getSession.mockReturnValue({
       id: 'test-session',
