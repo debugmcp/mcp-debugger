@@ -15,12 +15,14 @@
  * only a RUNNING or PAUSED session with a live proxy triggers a re-send
  * (issues #793, #806).
  */
-import { getErrorMessage } from '../../errors/debug-errors.js';
+import { DuplicateBreakpointOnLineError, getErrorMessage } from '../../errors/debug-errors.js';
 import { dapSourcePath, toDapSource } from '../../utils/dap-source.js';
 import { v4 as uuidv4 } from 'uuid';
 import {
+  askedLineOf,
   Breakpoint,
   FunctionBreakpoint,
+  partitionUniqueLineBatch,
   SessionState,
   toFunctionBreakpoint,
   toWireSourceBreakpoint,
@@ -50,6 +52,7 @@ import {
   mirrorsBreakpointsToChild,
   recordTreeVerifiedBreakpoint,
   setAdapterMessage,
+  setCuratedMessage,
   stampRefusalMessage
 } from './hit-verification.js';
 
@@ -161,6 +164,44 @@ export class BreakpointController {
   }
 
   /**
+   * Check whether adding `candidate` would violate `oneSourceBreakpointPerLine`
+   * using the shared batch-uniqueness function (`partitionUniqueLineBatch`).
+   * Throws `DuplicateBreakpointOnLineError` naming the existing occupant.
+   */
+  private assertLineAvailable(
+    session: ManagedSession,
+    policy: AdapterPolicy | undefined,
+    candidate: { file: string; line: number; sourceLine: number }
+  ): void {
+    if (policy?.oneSourceBreakpointPerLine !== true) {
+      return;
+    }
+    const sameFile = Array.from(session.breakpoints.values()).filter(
+      (existingBp) => existingBp.file === candidate.file
+    );
+    const { heldBack } = partitionUniqueLineBatch<Pick<Breakpoint, 'file' | 'line' | 'sourceLine' | 'requestedLine'> & { id?: string }>(
+      [...sameFile, candidate],
+      policy
+    );
+    const conflict = heldBack.find((c) => c.entry === candidate);
+    if (conflict !== undefined && conflict.existing.id !== undefined) {
+      const existingId = conflict.existing.id;
+      throw new DuplicateBreakpointOnLineError(
+        session.id,
+        existingId,
+        candidate.file,
+        candidate.sourceLine,
+        ErrorMessages.duplicateBreakpointOnLine(
+          candidate.file,
+          candidate.sourceLine,
+          existingId,
+          conflict.existing.line
+        )
+      );
+    }
+  }
+
+  /**
    * What is waiting for an armed pause to land, per session (issue #1146):
    * the files whose sets changed, whether the function set did, and the
    * state subscription that releases them.
@@ -197,6 +238,14 @@ export class BreakpointController {
   ): Promise<{ breakpoint: Breakpoint; warning?: string }> {
     const session = this.ctx.getSession(sessionId);
 
+    // Engines whose source-breakpoint table keeps one slot per file and line
+    // (issue #1593): fast-fail before async logpoint validation, then re-check
+    // synchronously immediately before insertion so concurrent calls cannot
+    // race past the guard.
+    const policy = this.wirePolicy(session);
+    const candidate = { file: bp.file, line: bp.line, sourceLine: bp.line };
+    this.assertLineAvailable(session, policy, candidate);
+
     const bpId = uuidv4();
 
     this.ctx.logger.info(
@@ -207,6 +256,7 @@ export class BreakpointController {
       id: bpId,
       file: bp.file,
       line: bp.line,
+      sourceLine: bp.line,
       condition: bp.condition,
       suspendPolicy: bp.suspendPolicy,
       logMessage: bp.logMessage,
@@ -227,7 +277,7 @@ export class BreakpointController {
     if (bp.logMessage !== undefined) {
       const checking = this.ctx.logpointChecker(session);
       if (checking) {
-        const verdict = await verdictFor(this.wirePolicy(session), bp.logMessage, bp.condition, checking.checker);
+        const verdict = await verdictFor(policy, bp.logMessage, bp.condition, checking.checker);
         applyLogMessageVerdict(
           newBreakpoint,
           checking.isCurrent() || verdict === undefined || verdict.status === 'refused' ? verdict : RUN_CHANGED_VERDICT
@@ -235,7 +285,8 @@ export class BreakpointController {
       }
     }
 
-    if (!session.breakpoints) session.breakpoints = new Map();
+    // Atomic check-and-insert: no await between this final check and `.set(...)`.
+    this.assertLineAvailable(session, policy, candidate);
     session.breakpoints.set(bpId, newBreakpoint);
     this.ctx.logger.info(
       `[SessionManager] Breakpoint ${bpId} queued for ${bp.file}:${bp.line} in session ${sessionId}.`
@@ -322,12 +373,29 @@ export class BreakpointController {
     // verified state or clobber child adapter ids.
     const childAuthoritative = this.mirrorsToChild(session);
     // The adapter's wire form (js-debug compiles logpoints into conditions,
-    // issue #850); the stored records keep the user's fields.
+    // issue #850; one-per-line engines send the durable asked-for line, #1593).
     const policy = this.wirePolicy(session);
+    const { toSend, heldBack } = partitionUniqueLineBatch(allBpsForFile, policy);
+
+    const heldBackWarnings: string[] = [];
+    for (const conflict of heldBack) {
+      const heldMessage = ErrorMessages.heldBackDuplicateBreakpointOnLine(
+        conflict.entry.file,
+        conflict.line,
+        conflict.existing.id
+      );
+      conflict.entry.verified = false;
+      conflict.entry.verifiedBy = undefined;
+      conflict.entry.adapterId = undefined;
+      conflict.entry.boundFile = undefined;
+      conflict.entry.boundLine = undefined;
+      setCuratedMessage(conflict.entry, heldMessage);
+      heldBackWarnings.push(heldMessage);
+    }
 
     try {
       this.ctx.logger.info(
-        `[SessionManager] Active proxy for session ${sessionId}, sending ${allBpsForFile.length} breakpoint(s) for ${file}.`
+        `[SessionManager] Active proxy for session ${sessionId}, sending ${toSend.length} breakpoint(s) for ${file}.`
       );
       const response =
         await session.proxyManager.sendDapRequest<DebugProtocol.SetBreakpointsResponse>(
@@ -335,7 +403,7 @@ export class BreakpointController {
           {
             // The same `source` the launch route sends (issue #1147).
             source,
-            breakpoints: allBpsForFile.map((bp) => toWireSourceBreakpoint(bp, policy)),
+            breakpoints: toSend.map((bp) => toWireSourceBreakpoint(bp, policy)),
             // Reserved key, stripped by the proxy before the adapter sees
             // it: asks a child-mirroring proxy for an authoritative echo
             // even when the set is unchanged (issue #500).
@@ -356,10 +424,10 @@ export class BreakpointController {
         // child session's own answer — the authoritative one — so it stamps
         // fully instead of upgrade-only.
         const childSourced = consumeChildSourced(response);
-        // Update ALL breakpoints from response (positional match)
-        for (let i = 0; i < Math.min(responseBps.length, allBpsForFile.length); i++) {
+        // Update sent breakpoints from response (positional match)
+        for (let i = 0; i < Math.min(responseBps.length, toSend.length); i++) {
           const bpInfo = normalizeBreakpointAnswer(responseBps[i], () => this.ctx.selectStorePolicy(session.language));
-          const record = allBpsForFile[i];
+          const record = toSend[i];
           if (bpInfo.locationFound) (outcome.located ??= new Set()).add(record.id);
           // The parent's answer for a mirroring policy is not authoritative;
           // a child-sourced one, or any non-mirroring adapter's, is.
@@ -401,45 +469,54 @@ export class BreakpointController {
             // keys like js-debug's "breakpoint.provisionalBreakpoint" must
             // never sit in the store, a provisional note must not survive
             // verification, and it displaces a stamped refusal (#754).
-            setAdapterMessage(allBpsForFile[i], bpInfo.message, allBpsForFile[i].verified, { unchecked: uncheckedNoteOf(bpInfo) });
+            setAdapterMessage(record, bpInfo.message, record.verified, { unchecked: uncheckedNoteOf(bpInfo) });
           }
           // Enhance "no symbols" message for .NET with PDB format guidance
           // eslint-disable-next-line structure/language-branch -- netcoredbg's "no symbols" gets the Portable PDB hint; dotnet's describeUnboundBreakpoint could carry it
           if (bpInfo.message && session.language === 'dotnet' &&
               bpInfo.message.toLowerCase().includes('no symbols')) {
-            allBpsForFile[i].message += ' (Hint: netcoredbg requires Portable PDB format. Compile with /debug:portable or convert with Pdb2Pdb.)';
+            record.message += ' (Hint: netcoredbg requires Portable PDB format. Compile with /debug:portable or convert with Pdb2Pdb.)';
           }
           this.ctx.logger.info(
-            `[SessionManager] Breakpoint ${allBpsForFile[i].id} response received. Verified: ${allBpsForFile[i].verified}${
+            `[SessionManager] Breakpoint ${record.id} response received. Verified: ${record.verified}${
               bpInfo.message ? `, Message: ${bpInfo.message}` : ''
             }`
           );
 
           // Log breakpoint verification with structured logging
-          if (allBpsForFile[i].verified) {
-            recordTreeVerifiedBreakpoint(session, allBpsForFile[i]);
+          if (record.verified) {
+            recordTreeVerifiedBreakpoint(session, record);
             this.ctx.logger.info('debug:breakpoint', {
               event: 'verified',
               sessionId: sessionId,
               sessionName: session.name,
-              breakpointId: allBpsForFile[i].id,
-              file: allBpsForFile[i].file,
-              line: allBpsForFile[i].line,
+              breakpointId: record.id,
+              file: record.file,
+              line: record.line,
               verified: true,
               timestamp: Date.now(),
             });
           }
         }
       }
-      return targetUnanswered
-        ? { synced: true, unanswered: true, warning: ErrorMessages.breakpointTargetUnanswered(fileLabel(file)) }
-        : outcome;
+      if (heldBackWarnings.length > 0) {
+        outcome.warning = heldBackWarnings.join('; ');
+      }
+      if (targetUnanswered) {
+        const unansweredWarning = ErrorMessages.breakpointTargetUnanswered(fileLabel(file));
+        return {
+          synced: true,
+          unanswered: true,
+          warning: outcome.warning ? `${unansweredWarning}; ${outcome.warning}` : unansweredWarning
+        };
+      }
+      return outcome;
     } catch (error) {
       this.ctx.logger.error(
         `[SessionManager] Error sending setBreakpoints to proxy for session ${sessionId}:`,
         error
       );
-      return this.failedSync(session, error, allBpsForFile, childAuthoritative);
+      return this.failedSync(session, error, toSend, childAuthoritative);
     }
   }
 
@@ -1152,8 +1229,19 @@ export class BreakpointController {
   ): Promise<{ removed: Breakpoint[]; warning?: string }> {
     const session = this.ctx.getSession(sessionId);
 
-    const removed = Array.from(session.breakpoints.values())
-      .filter(bp => bp.file === file && bp.line === line);
+    // Match breakpoints currently listed at `line` first. On one-per-line
+    // engines (issue #1593), if none are listed there, fall back to
+    // breakpoints originally asked for at `line` (never mixing notions in one
+    // call). Other engines keep listed-line matching only.
+    const sameFileBps = Array.from(session.breakpoints.values())
+      .filter(bp => bp.file === file);
+    const byListedLine = sameFileBps.filter(bp => bp.line === line);
+    const allowAskedFallback = this.wirePolicy(session)?.oneSourceBreakpointPerLine === true;
+    const removed = byListedLine.length > 0
+      ? byListedLine
+      : allowAskedFallback
+        ? sameFileBps.filter(bp => askedLineOf(bp) === line)
+        : [];
     if (removed.length === 0) {
       return { removed: [] };
     }

@@ -12,6 +12,7 @@ import {
   extractLldbLocalVariables,
   lldbGeneratedFileCandidates,
   LLDB_LOCAL_SCOPE_NAMES,
+  LLDB_ONE_SOURCE_BREAKPOINT_PER_LINE,
   validateCodeLLDBExecutable,
   matchesLldbAdapterCommand,
   buildLldbSpawnConfig,
@@ -86,6 +87,7 @@ export const RustAdapterPolicy = {
     withholdExpressionFromWire: (request, gate) =>
       withholdLldbExpressionFromWire(request, gate, { allowsExpressionsOverride: false }),
   },
+  oneSourceBreakpointPerLine: LLDB_ONE_SOURCE_BREAKPOINT_PER_LINE,
   supportsFunctionBreakpoints: true,
   /**
    * A bare 'main' resolves to the C runtime's main trampoline, not the

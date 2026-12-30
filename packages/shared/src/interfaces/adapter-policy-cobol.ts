@@ -273,6 +273,10 @@ export const CobolAdapterPolicy = {
     withholdExpressionFromWire: (request, gate) =>
       withholdLldbExpressionFromWire(request, gate, { allowsExpressionsOverride: true }),
   },
+  // Intentionally omits `oneSourceBreakpointPerLine` (issue #1593): unlike direct
+  // CodeLLDB consumers (cpp, rust), the COBOL shim's `BreakpointTable` deduplicates
+  // same-line client entries into one engine breakpoint per line and evaluates every
+  // logpoint and COBOL condition itself, preventing CodeLLDB's collapse/orphan bug.
   // Paragraph, section and PROGRAM-ID names are resolved by the shim to a
   // source breakpoint on the range's first statement (cobc emits them as C
   // labels, which LLDB cannot bind by name); a C symbol still binds natively.

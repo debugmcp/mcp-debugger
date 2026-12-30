@@ -1287,10 +1287,11 @@ export class DebugLauncher {
     for (const staleEntry of anchorResolution.stale) {
       const bp = session.breakpoints.get(staleEntry.breakpointId);
       if (bp && (bp.message === undefined || bp.messageOrigin === 'refusal')) {
-        setCuratedMessage(
-          bp,
-          `Anchor "${staleEntry.statement}" not found at restart; breakpoint kept at last known line ${staleEntry.line}`
-        );
+        const note =
+          staleEntry.conflictingBreakpointId !== undefined && staleEntry.targetLine !== undefined
+            ? `Anchor "${staleEntry.statement}" resolved to line ${staleEntry.targetLine}, which is already held by breakpoint ${staleEntry.conflictingBreakpointId} (this debug engine keeps one breakpoint per line); breakpoint kept at previous line ${staleEntry.line}`
+            : `Anchor "${staleEntry.statement}" not found at restart; breakpoint kept at last known line ${staleEntry.line}`;
+        setCuratedMessage(bp, note);
       }
     }
   }
@@ -1301,11 +1302,15 @@ function anchorWarnings(anchorResolution: AnchorResolution | undefined): string 
   if (!anchorResolution) {
     return undefined;
   }
-  const staleCount = anchorResolution.stale.length;
+  const collisionCount = anchorResolution.stale.filter((s) => s.conflictingBreakpointId !== undefined).length;
+  const staleCount = anchorResolution.stale.length - collisionCount;
   const ambiguousCount = anchorResolution.moved.filter((m) => m.candidates !== undefined).length;
   const parts = [
     staleCount > 0
       ? `${staleCount} statement anchor(s) no longer match the current file; those breakpoints kept their previous lines — re-set them if the target moved.`
+      : undefined,
+    collisionCount > 0
+      ? `${collisionCount} statement anchor(s) resolved to a line already held by another breakpoint (this debug engine keeps one breakpoint per line); those breakpoints kept their previous lines — remove the conflicting breakpoint or re-set them (see anchorResolution.stale).`
       : undefined,
     ambiguousCount > 0
       ? `${ambiguousCount} statement anchor(s) matched multiple lines and re-anchored to the nearest match — check anchorResolution.moved (candidates listed) and re-set any that landed wrong.`

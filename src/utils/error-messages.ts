@@ -1046,6 +1046,44 @@ export const ErrorMessages = {
     `Use the parent's id, or close_debug_session on the child.`,
 
   /**
+   * Refusal of a second source breakpoint on a file and line the session
+   * already holds one on, for an engine that keeps one source breakpoint per
+   * file and line (issue #1593). Refused before the store changes and before
+   * anything is sent, pre-launch and live alike. When the existing breakpoint
+   * bound to a different line than it was asked for, names the bound line too
+   * so `line`-mode callers can match it to `list_breakpoints`.
+   * Used in: src/session/breakpoints/breakpoint-controller.ts
+   * @param file - The source file path
+   * @param line - The 1-based asked-for line number
+   * @param existingBreakpointId - The id of the breakpoint already on that line
+   * @param boundLine - Optional 1-based bound line currently held by the existing breakpoint
+   */
+  duplicateBreakpointOnLine: (
+    file: string,
+    line: number,
+    existingBreakpointId: string,
+    boundLine?: number
+  ) => {
+    const boundNote = boundLine !== undefined && boundLine !== line ? ` (bound at line ${boundLine})` : '';
+    return `A source breakpoint already exists at ${file}:${line}${boundNote}. Remove ${existingBreakpointId} with remove_breakpoint before setting a replacement.`;
+  },
+
+  /**
+   * Message stamped on a later breakpoint held back from a per-file wire batch
+   * when a non-unique batch is encountered on a one-breakpoint-per-line engine
+   * (issue #1593). Never silently drops the entry.
+   * Used in: src/session/breakpoints/breakpoint-controller.ts,
+   *   src/proxy/dap-proxy-worker.ts, src/proxy/child-connections.ts
+   * @param file - The source file path
+   * @param line - The 1-based asked-for line number
+   * @param existingBreakpointId - The id of the earlier breakpoint occupying that line, when known
+   */
+  heldBackDuplicateBreakpointOnLine: (file: string, line: number, existingBreakpointId?: string) =>
+    existingBreakpointId !== undefined
+      ? `Not sent to the debug engine: ${file}:${line} is already held by breakpoint ${existingBreakpointId}. Remove ${existingBreakpointId} with remove_breakpoint first.`
+      : `Not sent to the debug engine: ${file}:${line} is already held by an earlier breakpoint in this file.`,
+
+  /**
    * Synchronous `set_breakpoint` refusal when a policy's `logpoints.validate`
    * rejects a `logMessage` (or compiled logpoint `condition`) up front —
    * JavaScript's logpoint compiler (issue #853) and CodeLLDB 1.12.3's

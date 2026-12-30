@@ -314,6 +314,14 @@ export interface Breakpoint {
   /** Breakpoint id assigned by the debug adapter (from setBreakpoints responses / breakpoint events) */
   adapterId?: number;
   /**
+   * Durable 1-based line the breakpoint was requested at in every addressing
+   * mode (issue #1593). Unlike `line`, which binding responses and events may
+   * overwrite with the bound line, `sourceLine` changes only on an approved
+   * statement-anchor move. Omitted from public tool answers by
+   * `publicBreakpoint`; `requestedLine` keeps its loud-snapping contract.
+   */
+  sourceLine?: number;
+  /**
    * Source file the adapter actually bound the breakpoint in when that is a
    * different file from the request — a source-mapped `.ts` request that
    * js-debug verifies under its generated `dist/*.js` (issue #673). `file`

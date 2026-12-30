@@ -140,11 +140,11 @@ export function logpointChecksField(records: Iterable<Breakpoint>): { logMessage
  * else, and the check's sentence when it has one. The record's own bookkeeping
  * (`wireLogMessage`, `logMessageVerdict`) is not part of the answer.
  */
-export function publicBreakpoint(bp: Breakpoint): Omit<Breakpoint, 'wireLogMessage' | 'logMessageVerdict'> & {
+export function publicBreakpoint(bp: Breakpoint): Omit<Breakpoint, 'sourceLine' | 'wireLogMessage' | 'logMessageVerdict'> & {
   logMessageSent?: string;
   logMessageCheck?: string;
 } {
-  const { wireLogMessage, logMessageVerdict, ...rest } = bp;
+  const { sourceLine: _sourceLine, wireLogMessage, logMessageVerdict, ...rest } = bp;
   const note = logMessageVerdict !== undefined && logMessageVerdict.status !== 'refused' ? logMessageVerdict.note : undefined;
   return {
     ...rest,

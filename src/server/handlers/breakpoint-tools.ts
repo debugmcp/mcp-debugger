@@ -3,7 +3,7 @@
  * list_breakpoints, remove_breakpoint, clear_breakpoints.
  */
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { ContentAddressingNotSupportedError } from '../../errors/debug-errors.js';
+import { ContentAddressingNotSupportedError, DuplicateBreakpointOnLineError } from '../../errors/debug-errors.js';
 import { attachChildBreakpointHint, buildAttachBreakpointScopeWarning } from '../../session/breakpoints/launch-warnings.js';
 import { publicBreakpoint } from '../../session/breakpoints/logpoint-checks.js';
 import { Breakpoint, FunctionBreakpoint, SessionState, isWithheldBreakpointMessage } from '@debugmcp/shared';
@@ -313,6 +313,9 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
     });
     return result;
   } catch (error) {
+    if (error instanceof DuplicateBreakpointOnLineError) {
+      return failureResult(error.detail, { existingBreakpointId: error.existingBreakpointId });
+    }
     if (error instanceof ContentAddressingNotSupportedError) {
       const session = ctx.sessionManager.getSession(error.sessionId);
       return failureResult(
