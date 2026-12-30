@@ -370,7 +370,8 @@ describe('scripts/sync-versions.cjs (issue #1273)', () => {
         .map((line, i) => ({ line: i + 1, before: beforeLines[i], after: line }))
         .filter((d) => d.before !== d.after);
       expect(diffs).toEqual([
-        { line: 4, before: 'version = "0.27.0"', after: 'version = "9.9.9-beta.1"' }
+        // The real file's version moves at every cut: pin the shape, not the number.
+        { line: 4, before: expect.stringMatching(/^version = "[^"]+"$/), after: 'version = "9.9.9-beta.1"' }
       ]);
     });
   });
