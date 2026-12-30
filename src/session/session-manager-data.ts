@@ -13,6 +13,7 @@ import {
   DebugLanguage,
   Breakpoint,
   FunctionBreakpoint,
+  sameBreakpointFile,
   redactVariableValue,
   extractionFromScope
 } from '@debugmcp/shared';
@@ -143,8 +144,16 @@ export abstract class SessionManagerData extends SessionManagerCore {
    */
   listBreakpoints(sessionId: string, file?: string): Breakpoint[] {
     const session = this._getSessionById(sessionId);
+    let policy: AdapterPolicy | undefined;
+    if (file !== undefined) {
+      try {
+        policy = this.selectPolicy(session.language);
+      } catch {
+        policy = undefined;
+      }
+    }
     const breakpoints = Array.from(session.breakpoints.values())
-      .filter(bp => file === undefined || bp.file === file);
+      .filter(bp => file === undefined || sameBreakpointFile(bp.file, file, policy));
     breakpoints.sort((a, b) =>
       a.file === b.file ? a.line - b.line : a.file.localeCompare(b.file)
     );

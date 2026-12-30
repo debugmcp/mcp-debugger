@@ -94,6 +94,76 @@ export function partitionUniqueLineBatch<
   return { toSend, heldBack };
 }
 
+export interface BreakpointFileGroup<T> {
+  /** Engine-level file identity key (`policy.breakpointFileKey` when declared, else the resolved file). */
+  key: string;
+  /** The single representative wire path sent for every breakpoint in this group. */
+  file: string;
+  /** All breakpoints belonging to this file in insertion order. */
+  breakpoints: T[];
+}
+
+/**
+ * The engine-level file identity key for a breakpoint path (issue #1619).
+ * Delegates to `policy.breakpointFileKey` when the policy declares one;
+ * otherwise returns `file` unchanged so every other adapter keeps exact
+ * path identity byte-for-byte.
+ */
+export function breakpointFileKeyOf(
+  file: string,
+  policy?: Pick<AdapterPolicy, 'breakpointFileKey'> | null,
+  platform?: NodeJS.Platform
+): string {
+  return policy?.breakpointFileKey ? policy.breakpointFileKey(file, platform) : file;
+}
+
+/**
+ * Whether two breakpoint file paths name the same file for this debug engine
+ * (issue #1619). Exact string equality when the policy declares no
+ * `breakpointFileKey`; otherwise compares the engine's canonical file keys.
+ */
+export function sameBreakpointFile(
+  a: string,
+  b: string,
+  policy?: Pick<AdapterPolicy, 'breakpointFileKey'> | null,
+  platform?: NodeJS.Platform
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!policy?.breakpointFileKey) {
+    return false;
+  }
+  return policy.breakpointFileKey(a, platform) === policy.breakpointFileKey(b, platform);
+}
+
+/**
+ * Group breakpoints by the file identity key the engine uses for replace-all
+ * `setBreakpoints` (issue #1619). Every breakpoint in a group shares one
+ * `setBreakpoints` call under one representative path (the first seen in
+ * insertion order). When `policy?.breakpointFileKey` is absent, groups by
+ * `resolveFile(bp.file)` verbatim.
+ */
+export function groupBreakpointsByFile<T extends { file: string }>(
+  breakpoints: Iterable<T>,
+  policy?: Pick<AdapterPolicy, 'breakpointFileKey'> | null,
+  resolveFile: (file: string) => string = (f) => f,
+  platform?: NodeJS.Platform
+): BreakpointFileGroup<T>[] {
+  const groups = new Map<string, BreakpointFileGroup<T>>();
+  for (const bp of breakpoints) {
+    const wireFile = resolveFile(bp.file);
+    const key = policy?.breakpointFileKey ? policy.breakpointFileKey(wireFile, platform) : wireFile;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, file: wireFile, breakpoints: [] };
+      groups.set(key, group);
+    }
+    group.breakpoints.push(bp);
+  }
+  return [...groups.values()];
+}
+
 export function toSourceBreakpoint(bp: BreakpointFields): DebugProtocol.SourceBreakpoint {
   const logMessage = bp.wireLogMessage ?? bp.logMessage;
   return {

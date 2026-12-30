@@ -701,6 +701,25 @@ export interface AdapterPolicy {
   oneSourceBreakpointPerLine?: boolean;
 
   /**
+   * Canonical key identifying which breakpoint file paths refer to the same
+   * file inside this debug engine (issue #1619).
+   *
+   * Two paths with the same key share one replace-all `setBreakpoints` slot in
+   * the engine (and name the same file for location-scoped remove/clear/list).
+   * Absent means exact path identity — every other engine keeps exact-string
+   * matching byte-for-byte.
+   *
+   * Only engines whose own breakpoint table folds path spellings declare this
+   * (js-debug on Windows: `BreakpointManager._byPath` is a case-insensitive
+   * map keyed by `Le(source.path, true).toLowerCase()` when
+   * `process.platform === 'win32'`, and a case-sensitive `Map` elsewhere).
+   *
+   * @param file The breakpoint file path
+   * @param platform Platform override for tests; implementations default to `process.platform`
+   */
+  breakpointFileKey?(file: string, platform?: NodeJS.Platform): string;
+
+  /**
    * Static pre-launch knowledge of function-breakpoint support (issue #271
    * phase 3). Unlike logpoints.supported, an explicit policy verdict here wins
    * over live adapter capabilities: the policy also encodes what OUR plumbing

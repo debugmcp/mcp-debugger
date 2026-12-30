@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { dapSourcePath } from '../utils/dap-source.js';
 import { ErrorMessages } from '../utils/error-messages.js';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { partitionUniqueLineBatch, resolveExceptionFilters } from '@debugmcp/shared';
+import { groupBreakpointsByFile, partitionUniqueLineBatch, resolveExceptionFilters } from '@debugmcp/shared';
 import type {
   AdapterPolicy,
   ChildAdoptionContract,
@@ -1084,17 +1084,12 @@ export class ChildConnections extends EventEmitter {
     sessionId: string,
     breakpoints: NonNullable<ChildAdoptArgs['breakpoints']>
   ): Promise<void> {
-    const grouped = new Map<string, NonNullable<ChildAdoptArgs['breakpoints']>>();
-    for (const breakpoint of breakpoints) {
-      // The form every route sends a breakpoint's file under (issue #1147).
-      const file = dapSourcePath(breakpoint.file);
-      if (!grouped.has(file)) {
-        grouped.set(file, []);
-      }
-      grouped.get(file)!.push(breakpoint);
-    }
+    // Group by the form every route sends a breakpoint's file under (issue
+    // #1147) and, when the policy folds spellings (js-debug on Windows, issue
+    // #1619), by its engine file key so two spellings share one request.
+    const grouped = groupBreakpointsByFile(breakpoints, deps.policy, dapSourcePath);
     const syncResults: BreakpointSyncResult[] = [];
-    for (const [file, group] of grouped) {
+    for (const { file, breakpoints: group } of grouped) {
       // No child-adopting adapter declares `oneSourceBreakpointPerLine` today
       // (only Python and JavaScript adopt children); kept here for defensive
       // consistency with the controller and launch worker (issue #1593).

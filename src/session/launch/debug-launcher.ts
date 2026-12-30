@@ -20,6 +20,7 @@
  */
 import { endingFor } from '../endings/composer.js';
 import {
+  breakpointFileKeyOf,
   SessionState,
   SessionLifecycleState,
   sanitizePayloadForLogging,
@@ -670,8 +671,15 @@ export class DebugLauncher {
           earlyResync = await this.breakpoints.resyncAll(launched, { forceFreshEcho: true });
           // What the adapter was handed at start and the store no longer
           // holds: an empty replace-all is the only thing that clears it.
+          // Compare and deduplicate through the policy's file key (issue #1619)
+          // so removing one spelling of a file does not clear a surviving
+          // sibling spelling or send two empty clears for one file.
+          const nowFileKeys = new Set([...now.files].map((f) => breakpointFileKeyOf(f, policy)));
+          const clearedKeys = new Set<string>();
           for (const file of breakpointsAtStart.files) {
-            if (!now.files.has(file)) {
+            const key = breakpointFileKeyOf(file, policy);
+            if (!nowFileKeys.has(key) && !clearedKeys.has(key)) {
+              clearedKeys.add(key);
               await this.breakpoints.syncBreakpointsForFile(launched, file);
             }
           }
