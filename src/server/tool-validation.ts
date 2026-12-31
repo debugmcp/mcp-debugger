@@ -7,6 +7,7 @@
 import { ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
 import { ExceptionBreakMode, IEnvironment } from '@debugmcp/shared';
 import { DebugProtocol } from '@vscode/debugprotocol';
+import { didYouMean } from '../utils/did-you-mean.js';
 import { getVariableAccessMode, requiresExplicitNames } from '../utils/variable-access.js';
 import type { ToolArguments } from './tool-arguments.js';
 import type { ToolDefinition } from './tool-schemas.js';
@@ -126,6 +127,34 @@ export const TOP_LEVEL_DAP_LAUNCH_ALIASES = [
 ] as const;
 
 export type TopLevelDapLaunchAliasKey = (typeof TOP_LEVEL_DAP_LAUNCH_ALIASES)[number];
+
+/** Only inspect the outer argument names. Launch intake owns its accepted aliases. */
+export function undeclaredArgumentWarning(definition: ToolDefinition, keys: string[]): string | undefined {
+  const properties = definition.inputSchema.properties ?? {};
+  const unused = keys.filter(key =>
+    !Object.prototype.hasOwnProperty.call(properties, key) &&
+    !(definition.name === 'start_debugging' && TOP_LEVEL_DAP_LAUNCH_ALIASES.some(alias => alias === key))
+  );
+  if (!unused.length) return undefined;
+
+  const declared = Object.keys(properties);
+  const names = unused.map(key => JSON.stringify(key)).join(', ');
+  const message = unused.length === 1
+    ? `${definition.name} has no argument ${names}; it was not used.`
+    : `${definition.name} has no arguments named ${names}; they were not used.`;
+  if (!declared.length) return `${message} This tool takes no arguments.`;
+
+  const hints: string[] = [];
+  for (const key of unused) {
+    // Avoid building a distance matrix for arbitrarily long caller-supplied names.
+    const suggestion = didYouMean(key, declared.filter(name => Math.abs(name.length - key.length) <= 2));
+    if (suggestion) {
+      const prefix = unused.length > 1 ? `For ${JSON.stringify(key)}: ` : '';
+      hints.push(`${prefix}Did you mean "${suggestion}"?`);
+    }
+  }
+  return [message, ...hints, `Its arguments are: ${declared.join(', ')}.`].join(' ');
+}
 
 /**
  * Intake normalization for start_debugging (issues #305, #1524). dapLaunchArgs

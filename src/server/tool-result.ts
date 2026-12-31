@@ -27,6 +27,15 @@ export function prettyJsonResult(payload: unknown): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
 }
 
+/** Append to the same top-level warning on successful and failed JSON answers. */
+export function withToolWarning(result: ToolResult, warning: string | undefined): ToolResult {
+  if (!warning) return result;
+  const text = result.content[0].text;
+  const payload = JSON.parse(text) as { warning?: string };
+  payload.warning = payload.warning ? `${payload.warning} ${warning}` : warning;
+  return text.includes('\n') ? prettyJsonResult(payload) : jsonResult(payload);
+}
+
 /**
  * The standard failure payload: {success: false, error} plus any tool-specific
  * fields, which follow `error` so key order matches the hand-written literals

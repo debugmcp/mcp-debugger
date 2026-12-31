@@ -118,7 +118,10 @@ it.each(['close', 'detach', 'idle', 'single'])('E19/E21 refusal via %s', async m
       id: 'session-' + index, language: 'mock', state: 'stopped', createdAt: expect.any(String), updatedAt: expect.any(String),
       lastStop: { reason, threadId: 1, timestamp: 0 }, idleMs: expect.any(Number)
     });
-    expect(JSON.parse(await s.call('list_debug_sessions'))).toEqual({ success: true, count: 2, sessions: [
+    // StopSchedule.call supplies sessionId even to this session-independent listing.
+    const { warning, ...listing } = JSON.parse(await s.call('list_debug_sessions'));
+    expect(warning).toContain('list_debug_sessions has no argument "sessionId"');
+    expect(listing).toEqual({ success: true, count: 2, sessions: [
       { ...row(0, 'entry'), name: expect.any(String), message: confirmed, released: true },
       { ...row(1, 'breakpoint'), name: 'Child', parentSessionId: 'session-0', ...fields }
     ] });
