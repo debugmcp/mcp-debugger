@@ -507,6 +507,24 @@ describe('cobol shim logpoints', () => {
     expect(r.commands).toEqual([]);
   });
 
+  it("evaluates COBOL's infix NOT = / NOT < / NOT > at the hit (issue #1526)", async () => {
+    h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: engine => installMemory(engine, helloMemory()) });
+    await bringUp(h);
+    const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [
+      { line: 32, condition: 'WS-IDX NOT = 2' },
+      { line: 33, condition: "WS-NAME NOT = 'BOB'" },
+      { line: 34, condition: 'WS-IDX NOT > 2 AND WS-IDX NOT < 2' },
+      { line: 35, condition: "NOT WS-STATUS NOT = 'A'" },
+      { line: 36, condition: 'WS-IDX not < 3' }
+    ] });
+    // No condition reaches the engine: the shim decides each one at the hit.
+    expect(r.sends[0].breakpoints).toEqual([{ line: 32 }, { line: 33 }, { line: 34 }, { line: 35 }, { line: 36 }]);
+    h.engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1, 2, 3, 4, 5] });
+    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ hitBreakpointIds: [2, 3, 4] });
+    expect(r.commands).toEqual([]);
+  });
+
   it.each([false, true])('lets a pause take over during condition evaluation (stepping=%s)', async stepping => {
     h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: e => installMemory(e, helloMemory()) });
     await bringUp(h);

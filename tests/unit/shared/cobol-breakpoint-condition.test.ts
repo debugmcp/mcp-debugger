@@ -44,7 +44,9 @@ describe('COBOL breakpoint operands', () => {
   it('preserves the diagnostic for a dangling connective after a figurative constant', () => {
     expect(parseCobolBreakpointCondition('X=SPACE AND')).toEqual({
       kind: 'invalid',
-      reason: 'Unsupported COBOL breakpoint condition "X=SPACE AND". Compare a data name with a literal or another name, or use /nat for C (e.g. /nat b_19[0] > 15).'
+      reason: 'Unsupported COBOL breakpoint condition "X=SPACE AND". Write a data name, an operator and a number, a quoted text or another data name;'
+        + ' the operators are = or NOT =, <>, <, NOT <, >, NOT >, <= and >=; join comparisons with AND or OR, and put NOT before one to negate it.'
+        + ' A level-88 condition name is not a condition here: compare its parent item. Or use /nat for C (e.g. /nat b_19[0] > 15).'
     });
   });
 
@@ -62,6 +64,46 @@ describe('COBOL breakpoint operands', () => {
     expect(validate('b_19[0] > 15')).toMatchObject({ status: 'unchecked', note: expect.stringContaining('/nat') });
     expect(validate('b_19[0] > 15', undefined, gate)).toMatchObject({ status: 'refused' });
     expect(validate('/nat b_19[0] > 15', undefined, gate)).toEqual({ status: 'runs' });
+  });
+
+  it.each([
+    ['RX NOT = 5', true, '='],
+    ['RX not < 5', true, '<'],
+    ['RX NOT\t> 5', true, '>'],
+    ['RX NOT= 5', true, '='],
+    ['NOT RX NOT = 5', false, '='],
+    ["WS-REC-TYPE NOT = 'R' AND RX > 1", true, '='],
+  ])('reads COBOL\'s infix NOT in %s as a negated comparison (issue #1526)', (input, negate, operator) => {
+    const parsed = parseCobolBreakpointCondition(input);
+    expect(parsed.kind).toBe('cobol');
+    const first = parsed.kind === 'cobol' ? parsed.groups[0][0] : undefined;
+    expect(first).toMatchObject({ negate, operator, left: { source: input.split(/\s+/)[input.startsWith('NOT ') ? 1 : 0] } });
+    expect(first?.right).toBeDefined();
+  });
+
+  it('keeps an infix NOT apart from names that start with NOT and from the operands', () => {
+    expect(parseCobolBreakpointCondition('NOT-FOUND NOT = 1')).toMatchObject({
+      kind: 'cobol', groups: [[{ negate: true, left: { source: 'NOT-FOUND' }, operator: '=' }]]
+    });
+    expect(parseCobolBreakpointCondition('X = Y NOT = Z').kind).toBe('invalid');
+    expect(parseCobolBreakpointCondition('X NOT NOT = 1').kind).toBe('invalid');
+    expect(parseCobolBreakpointCondition('X NOT').kind).toBe('invalid');
+  });
+
+  it.each(['RX NOT <> 5', 'RX NOT <= 5', 'RX NOT >= 5', 'RX NOT == 5'])('refuses %s: COBOL has no NOT form of that operator', input => {
+    expect(parseCobolBreakpointCondition(input)).toMatchObject({ kind: 'invalid', reason: expect.stringContaining('. NOT before an operator goes only with =, < or >.') });
+  });
+
+  it('names the accepted forms when it refuses a condition', () => {
+    const parsed = parseCobolBreakpointCondition('WS-MODE-A');
+    expect(parsed.kind).toBe('invalid');
+    const reason = parsed.kind === 'invalid' ? parsed.reason : '';
+    expect(reason).toContain('"WS-MODE-A"');
+    // The forms, read after the quoted condition so the quote cannot satisfy them.
+    const forms = reason.slice(reason.indexOf('"WS-MODE-A"') + '"WS-MODE-A"'.length);
+    for (const form of ['NOT =', '<>', '<=', '>=', 'AND', 'OR', 'level-88', '/nat']) {
+      expect(forms).toContain(form);
+    }
   });
 
   it('keeps embedded operators, doubled quotes and qualified names intact across whitespace', () => {

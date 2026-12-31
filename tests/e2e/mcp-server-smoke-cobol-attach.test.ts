@@ -198,6 +198,33 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
   );
 
   it(
+    'stops an attached job only where a COBOL-named condition holds (issue #1526)',
+    async (ctx) => {
+      const { sourcePath, binaryPath, pid } = spawnPauseExample();
+      await wait(1200);
+      sessionId = (await call('create_debug_session', { language: 'cobol', name: 'cobol-attach-condition' })).sessionId as string;
+      await attachOrSkip(ctx, pid, { program: binaryPath, sources: [sourcePath] });
+
+      // One tick a second; the CALL on line 12 runs once per tick. The next hit is false
+      // (WS-TICK = tick + 1) and resumes; the one after it holds.
+      const tick = await readTick();
+      const target = tick + 2;
+      const set = await call('set_breakpoint', { file: sourcePath, line: 12, condition: `WS-TICK NOT < ${target}` });
+      expect(set.success, JSON.stringify(set)).toBe(true);
+      expect((await call('continue_execution', {})).success).toBe(true);
+      expect(await pollState('paused', 15000), 'the job should stop once WS-TICK reaches the target').toBe(true);
+      expect(await readTick()).toBe(target);
+
+      expect((await call('detach_from_process', {})).success).toBe(true);
+      sessionId = null;
+      await wait(700);
+      expect(debuggee!.exitCode).toBeNull();
+      debuggee!.kill('SIGKILL');
+    },
+    120000
+  );
+
+  it(
     'attaches with manifestDirs from an earlier regeneration, without touching cobc',
     async (ctx) => {
       const { binaryPath, pid } = spawnPauseExample();

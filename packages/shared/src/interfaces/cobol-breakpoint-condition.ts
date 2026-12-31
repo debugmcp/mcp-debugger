@@ -24,6 +24,12 @@ const FIGURATIVE = new Set([
   'LOW-VALUE', 'LOW-VALUES', 'QUOTE', 'QUOTES', 'NULL', 'NULLS'
 ]);
 const OPERATORS = ['<>', '<=', '>=', '==', '=', '<', '>'];
+/** The operators COBOL negates in place (`X NOT = Y`); it has no NOT form of the others. */
+const NEGATABLE = new Set(['=', '<', '>']);
+const ACCEPTED_FORMS = 'Write a data name, an operator and a number, a quoted text or another data name;'
+  + ' the operators are = or NOT =, <>, <, NOT <, >, NOT >, <= and >=; join comparisons with AND or OR, and put NOT before one to negate it.'
+  + ' A level-88 condition name is not a condition here: compare its parent item.'
+  + ' Or use /nat for C (e.g. /nat b_19[0] > 15).';
 
 export function parseCobolBreakpointCondition(source: string, native = false): CobolBreakpointCondition {
   // ECMAScript's trim, spelled out (`engine-text.ts`): the shim forwards a native condition trimmed the same way.
@@ -33,7 +39,7 @@ export function parseCobolBreakpointCondition(source: string, native = false): C
   const invalid = (): CobolBreakpointCondition => ({
     kind: 'invalid',
     // The condition is quoted bounded: the reason becomes a stored breakpoint message (issue #1487).
-    reason: 'Unsupported COBOL breakpoint condition "' + (source.length > QUOTE_LIMIT ? clipUtf16(source, QUOTE_LIMIT) + '…' : source) + '". ' + detail + 'Compare a data name with a literal or another name, or use /nat for C (e.g. /nat b_19[0] > 15).'
+    reason: 'Unsupported COBOL breakpoint condition "' + (source.length > QUOTE_LIMIT ? clipUtf16(source, QUOTE_LIMIT) + '…' : source) + '". ' + detail + ACCEPTED_FORMS
   });
   // Engine prefixes require literal spaces before the first non-whitespace character.
   if (input.startsWith('/nat ') || input.startsWith('/py ')) {
@@ -59,6 +65,19 @@ export function parseCobolBreakpointCondition(source: string, native = false): C
     return end === input.length || isCobolWhitespace(input.charCodeAt(end));
   }
 
+  /** COBOL's infix NOT (`X NOT = Y`): NOT, then an operator, with or without a space between. */
+  function infixNot(): boolean {
+    for (let i = 0; i < 3; i++) {
+      const code = input.charCodeAt(offset + i);
+      const upper = 'NOT'.charCodeAt(i);
+      if (code !== upper && code !== upper + 32) return false;
+    }
+    let next = offset + 3;
+    while (isCobolWhitespace(input.charCodeAt(next))) next++;
+    const ch = input[next];
+    return ch === '<' || ch === '>' || ch === '=';
+  }
+
   function separator(): boolean {
     // A dangling connective is part of the malformed operand for diagnostics.
     return (offset + 3 < input.length && keyword('AND')) || (offset + 2 < input.length && keyword('OR'));
@@ -70,7 +89,7 @@ export function parseCobolBreakpointCondition(source: string, native = false): C
     let end = offset;
     while (offset < input.length) {
       if (skipWhitespace()) {
-        if (separator()) break;
+        if (separator() || infixNot()) break;
       } else {
         const ch = input[offset];
         if (ch === '<' || ch === '>' || ch === '=') break;
@@ -137,13 +156,24 @@ export function parseCobolBreakpointCondition(source: string, native = false): C
       skipWhitespace();
     }
     const left = reference();
+    // The reference stops before an infix NOT only when an operator follows it.
+    const infix = left !== undefined && infixNot();
+    if (infix) {
+      offset += 3;
+      skipWhitespace();
+    }
     const operator = OPERATORS.find(op => input.startsWith(op, offset));
     if (!left || !operator) return invalid();
+    if (infix && !NEGATABLE.has(operator)) {
+      detail = 'NOT before an operator goes only with =, < or >. ';
+      return invalid();
+    }
     offset += operator.length;
     skipWhitespace();
     const right = operand();
     if (right === undefined) return invalid();
-    groups[groups.length - 1].push({ negate, left, operator, right });
+    // A leading NOT and an infix NOT cancel (`NOT X NOT = Y` is X = Y).
+    groups[groups.length - 1].push({ negate: negate !== infix, left, operator, right });
     if (offset === input.length) return { kind: 'cobol', groups };
     if (keyword('OR')) {
       groups.push([]);
