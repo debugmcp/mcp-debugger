@@ -8,6 +8,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { JsDebugAdapterPolicy } from '@debugmcp/shared';
 import { releaseByThrowawayAttach, releaseByThrowawayAttachWithOutcome } from '../../../src/proxy/throwaway-release.js';
 import { DapResponseError } from '../../../src/proxy/dap-response-error.js';
+import { EndingLatch } from '../../../src/proxy/ending-latch.js';
 import { createMockDapClient } from '../../test-utils/mocks/dap-client.js';
 
 const logger = { info: vi.fn(), error: vi.fn(), debug: vi.fn(), warn: vi.fn() };
@@ -223,6 +224,21 @@ describe('releaseByThrowawayAttach', () => {
         released: true,
         disconnect: { status: 'answered', response: disconnectReply }
       });
+    });
+
+    it('keeps a decoded disconnect reply when the outer deadline interrupts the pending request', async () => {
+      vi.useFakeTimers();
+      const ending = new EndingLatch();
+      const client = Object.assign(createMockDapClient(), { ending });
+      client.sendRequest.mockImplementation(async command => {
+        if (command !== 'disconnect') return { success: true };
+        ending.submitted({ type: 'request', command, seq: 4 });
+        ending.response({ type: 'response', command, seq: 5, request_seq: 4, success: true });
+        return new Promise(() => {});
+      });
+      const releasing = releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger, timeoutMs: 2_000 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect((await releasing).released).toBe(true);
     });
 
     it('does not confirm a disconnect that times out inside the outer deadline', async () => {

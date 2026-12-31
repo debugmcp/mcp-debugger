@@ -1165,6 +1165,17 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
       return ending;
     }
 
+    it('confirms a throwaway release acknowledged only by terminated after the disconnect write', async () => {
+      const ending = wireReleaseEnding(releaseClient, async () => {
+        ending.event('terminated', {});
+        throw new Error('socket closed');
+      });
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const result = connections.releaseWithConfirmation(reported()[0].reportId as string, 'cap');
+      await throwawayRan(releaseClient);
+      expect((await result).released).toBe(true);
+    });
+
     it('close() before configurationDone releases via throwaway instead of sending disconnect on the unbound adoption socket (issue #1543)', async () => {
       // Before configurationDone, js-debug has not bound the target or
       // registered a disconnect handler on the adoption socket.
