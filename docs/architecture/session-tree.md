@@ -284,11 +284,15 @@ Two measured effects the answers name:
 - `detach_from_process` on an attach root requests detach on each child connection deepest first
   (`disconnect(terminateDebuggee: false)`), then on the parent. Acknowledgement means the debugger
   no longer follows the child. Whether its process continues running is unknown. The child rows
-  stay listed as `stopped`. Only completed stops with acknowledged detaches get `released: true` and count toward
-  `childrenReleased` (omitted at zero). If a child stop throws, its row reports the failure in
-  `message`, `warning` and `endNote`. The note includes the error text from `detail` (up to 200 characters).
-  The parent still attempts detach. Its `warning` names the child and `detail` carries the diagnostic,
-  both at top level and in `data`. The parent's `released` describes its own detach (#1381).
+  stay listed as `stopped`. An acknowledged child detach sets `released: true` and counts toward
+  `childrenReleased` (omitted at zero), even if stopping the child connection or the parent later throws.
+  With a confirmed detach, the child keeps its confirmation in `message` and reports any subsequent
+  stop error in `warning`. Without confirmation, a thrown stop produces the same text in both fields,
+  "Release not confirmed: stopping the child connection failed." In either case the retained child's
+  `endNote` includes the warning and the error text from `detail` (up to 200 characters). An observed
+  child exit takes precedence. The parent still attempts detach. Its `warning` names the child and
+  `detail` carries the diagnostic, both at top level and in `data`. The parent's `released` describes
+  its own detach (#1381).
   The children's connections live in the parent's worker, so they cannot outlive the detach; the
   parent-side order with several children is the one step here the spikes did not measure, and the
   M1 suite does.
@@ -341,7 +345,7 @@ Two bounds keep that sane:
   proxy that cannot host children, a failed adoption whose fallback release the adapter confirmed),
   and every launch, restart and wait answer that carries the number ends its message with one
   sentence built from the same record (`describeReleasedChildren`,
-  `src/session/execution/tree-settle.ts`): how many, that the debugger no longer follows them, why — naming
+  `src/session/execution/tree-settle.ts`): how many, that the debugger does not follow them, why — naming
   `DEBUG_MCP_MAX_CHILD_SESSIONS` when it decided — and that a breakpoint only such a child reaches
   will not hit. When a failed adoption's fallback release is **not** confirmed by the debug adapter
   (issue #1221), it is not counted in `childrenReleased` and not called "released"; `describeReleasedChildren` discloses that the child could not be adopted and whether
@@ -633,7 +637,7 @@ One row per measured fact; the "answer" column is what this design adds on top o
 | explicit `close_debug_session` on a child of a launched tree | `disconnect(terminateDebuggee: true)`: the child ends, exit 0 reported to the parent (row 4) | `disconnect` with either flag left the child running in the spike (row 3) | close descendants deepest-first, then the child. Return `processEnded: true` only on an observed exit and `released: true` only on an acknowledged detach. Ancestors, siblings and the shared worker stay open |
 | explicit `close_debug_session` on a child of an attached tree (issue #1343) | `disconnect(terminateDebuggee: false)`: the child resumed in the spike (row 3) | same (row 3) | request detach deepest-first, then on the child. Return `released: true` on acknowledgement. Ancestors, siblings and the shared worker stay open |
 | `close_debug_session` on a launch root | `disconnect(terminateDebuggee: true)` on the root ends the tree (row 6) | only the root's `disconnect` ends the tree, and it never answers (row 6); `terminate` or `disconnect` on a program or child session leave the processes alive (rows 4–5) | children closed deepest-first, then the root; the worker's timeout-then-tree-kill stays the backstop |
-| close or idle expiry of an attach root | `disconnect(terminateDebuggee: false)` releases each child (row 3) | the child kept running in the spike (row 3) | request detach deepest-first and remove the rows. Each idle result describes its own connection. No target-killing escalation |
+| close or idle expiry of an attach root | `disconnect(terminateDebuggee: false)` released each child in the spike (row 3) | the child kept running in the spike (row 3) | request detach deepest-first and remove the rows. Each idle result describes its own connection. No target-killing escalation |
 | `detach_from_process` on an attach root with children | each child's `disconnect(terminateDebuggee: false)` resumed it in the spike (row 3) | the child kept running in the spike (row 3) | request detach deepest-first, then on the parent. `childrenReleased` counts acknowledged child detaches |
 | `restart_debugging` on a parent | the relaunch ends the previous run's processes (row 6) | same (row 6) | the previous run's children are closed and removed; `childrenClosed: n` |
 | grandchildren | reported on the child's connection, adopted there, `terminated` cascades bottom-up (row 7) | same (row 7) | `parentSessionId` = the child; the cap counts the whole tree |

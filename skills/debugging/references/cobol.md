@@ -36,7 +36,7 @@ attach_to_process {"sessionId": "<id>", "processId": 4242, "adapterConfig": {"so
 attach_to_process {"sessionId": "<id>", "processId": 4242, "adapterConfig": {"manifestDirs": ["C:/proj/src/.debug-mcp/cobol/win32-x64/PAYROLL/<buildKey>"]}}
 ```
 
-- Numeric `processId` only (no host/port). Target held **paused** after attach (`stopOnEntry: false` to resume). `detach_from_process` leaves it running.
+- Numeric `processId` only (no host/port). Target held **paused** after attach (`stopOnEntry: false` to resume). By default, `detach_from_process` requests detach without asking the adapter to end the process. Check `released` for confirmation.
 - `sources` (+ the `dialect`/`format`/`copybookDirs`/`runtimeChecks` the binary was built with) regenerates the symbol manifest by a translate-only `cobc -C`, beside `program` if you name the binary; `manifestDirs` = directories holding ready `*.cobol-symbols.json` (an earlier source launch's artifact directory) and needs no cobc. With neither, the session shows the engine's C view.
 - Attach usually lands inside libcob / `C$SLEEP` (no COBOL source at the top): scopes, locals and `evaluate_expression` serve the nearest COBOL program up the stack, named in the scope (`WORKING-STORAGE of PAYROLL (0000-MAIN, 3 frames up)`).
 - Linux: `kernel.yama.ptrace_scope=1` limits attach to child processes (`sudo sysctl kernel.yama.ptrace_scope=0`).

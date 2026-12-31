@@ -72,14 +72,14 @@ describe('buildUnboundBreakpointExitWarning', () => {
     expect(warning).not.toMatch(/z\.rs/);
   });
 
-  it('explains that the debugger no longer follows released children (I3, singular and plural)', () => {
+  it('explains that released children are not followed (I3, singular and plural)', () => {
     const bp = new Map([['a', { id: 'a', file: '/w/child.py', line: 12, verified: false }]]);
     const single = build({ breakpoints: bp, releasedChildReports: 1 });
     expect(single).toContain('1 breakpoint(s) never bound in the debugged process during this run: child.py:12.');
-    expect(single).toContain('1 child process was released and the debugger no longer follows it, so breakpoints in code only it loads could not bind');
+    expect(single).toContain('1 child process was released and is not followed by the debugger. Breakpoints in code loaded only by that child could not bind');
 
     const plural = build({ breakpoints: bp, releasedChildReports: 2 });
-    expect(plural).toContain('2 child processes were released and the debugger no longer follows them, so breakpoints in code only they load could not bind');
+    expect(plural).toContain('2 child processes were released and are not followed by the debugger. Breakpoints in code loaded only by those children could not bind');
   });
 
   it('explains when child processes could not be adopted (I3, unconfirmed tail, singular and plural)', () => {

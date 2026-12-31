@@ -910,7 +910,8 @@ export class AttachController {
       return answered({
         success: false,
         state: session.state,
-        ...(record?.acts.length || data.detail || data.warning ? { data } : {}),
+        ...(record?.acts.length || data.detail || data.warning || childrenReleased
+          ? { data: childrenReleased ? { ...data, childrenReleased } : data } : {}),
         error: data.message
       }, observed);
     } finally {

@@ -427,7 +427,7 @@ export function buildUnboundBreakpointExitWarning(
         ? DEFAULT_ATTACH_CHILD_DEBUGGING_NOTE
         : `child-process debugging was off (${optedOut}), so breakpoints in code only a child process loads could not bind`
       : released > 0
-        ? `${releasedChildren(released)}, so breakpoints in code only ${released === 1 ? 'it loads' : 'they load'} could not bind`
+        ? `${releasedChildren(released)}. Breakpoints in code loaded only by ${released === 1 ? 'that child' : 'those children'} could not bind`
         : `${unconfirmed} child process${unconfirmed === 1 ? ' could' : 'es could'} not be adopted, so breakpoints in code only ${unconfirmed === 1 ? 'it loads' : 'they load'} could not bind`;
     return (
       `${noun} never bound in the debugged process during this run: ${parts.join('; ')}. ` +

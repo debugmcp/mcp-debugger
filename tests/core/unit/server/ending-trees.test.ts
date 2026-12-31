@@ -387,10 +387,10 @@ it.each(['close_debug_session', 'detach_from_process'])('E19 child stop fails be
   if (tool === 'detach_from_process') {
     const row = JSON.parse(await s.call('list_debug_sessions')).sessions[1];
     expect(row.released).toBeUndefined();
-    expect(row).toMatchObject({ state: 'stopped', endNote: 'Child release failed. blocked',
-      message: 'Child release failed.', detail: 'blocked' });
+    expect(row).toMatchObject({ state: 'stopped', endNote: 'Release not confirmed: stopping the child connection failed. blocked',
+      message: 'Release not confirmed: stopping the child connection failed.', detail: 'blocked' });
   }
-  const warning = 'Child session session-1. Child release failed.';
+  const warning = 'Child session session-1. Release not confirmed: stopping the child connection failed.';
   const fields = { message: confirmed, released: true, detail: 'blocked', warning };
   expect(answer).toEqual(tool === 'detach_from_process'
     ? { success: true, state: 'stopped', ...fields, data: fields }
@@ -552,8 +552,8 @@ it('unbound throwaway slower than the childClose backstop returns stop-failed wa
     expect(answer).toEqual({
       success: false,
       detail: expect.stringContaining("Debug adapter did not respond to 'childClose' request within"),
-      warning: 'Child release failed. Stopping the debugger failed: the session was removed all the same, and whether its connection to the adapter was closed is not known',
-      message: 'Closed debug session: session-1. Child release failed.'
+      warning: 'Release not confirmed: stopping the child connection failed. Stopping the debugger failed: the session was removed all the same, and whether its connection to the adapter was closed is not known',
+      message: 'Closed debug session: session-1. Release not confirmed: stopping the child connection failed.'
     });
     expect(answer.released).toBeUndefined();
   } finally {

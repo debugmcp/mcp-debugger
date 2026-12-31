@@ -367,7 +367,7 @@ The program's own process gains from the same change: a logpoint on its first st
 go out through its `console.log` (measured on an ES module: the line arrived as `stdout` in 12
 of 12 runs, the binding not yet in), and is now delivered on the debugger's channel.
 
-The debugger no longer follows a released child. A child beyond
+The debugger does not follow a released child. A child beyond
 `DEBUG_MCP_MAX_CHILD_SESSIONS` is released by a throwaway attach followed immediately by a detach.
 `close_debug_session` on a child session requests detach on its existing connection. Acknowledgement does not establish whether the child continues running.
 On an attached root, `detach_from_process` without `terminateProcess: true` releases the tree's
