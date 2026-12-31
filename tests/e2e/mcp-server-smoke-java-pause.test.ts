@@ -16,9 +16,11 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
@@ -217,4 +219,172 @@ describe('MCP Server Java PauseTest Smoke Test @requires-java', () => {
 
     console.log('[Java Pause #352] TEST PASSED — pause reported a usable thread');
   }, 60000);
+
+  it('pause_execution without threadId suspends running threads at a thread-policy breakpoint and answers Already paused at an all-threads stop (issue #1599)', async () => {
+    try {
+      execSync('java -version', { stdio: 'ignore' });
+      execSync('javac -version', { stdio: 'ignore' });
+    } catch {
+      console.log('[Java Pause #1599] Skipping — JDK not installed');
+      return;
+    }
+
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'java-pause-1599-'));
+    const sourcePath = path.join(workDir, 'ThreadPolicyPause.java');
+    const sourceLines = [
+      'public class ThreadPolicyPause {',
+      '    static volatile boolean spinnerReady = false;',
+      '    static volatile int ticks = 0;',
+      '    static void spinLoop() {',
+      '        spinnerReady = true;',
+      '        while (true) {',
+      '            ticks++;',
+      '            try { Thread.sleep(50); } catch (InterruptedException e) { return; }',
+      '        }',
+      '    }',
+      '    static int hitLine(int x) {',
+      '        int y = x + 1;',
+      '        return y;',
+      '    }',
+      '    public static void main(String[] args) throws Exception {',
+      '        Thread spinner = new Thread(ThreadPolicyPause::spinLoop, "spinner");',
+      '        spinner.setDaemon(true);',
+      '        spinner.start();',
+      '        while (!spinnerReady) Thread.sleep(5);',
+      '        int r = hitLine(41);',
+      '        System.out.println("done " + r);',
+      '    }',
+      '}',
+      ''
+    ];
+    fs.writeFileSync(sourcePath, sourceLines.join('\n'), 'utf8');
+    execFileSync('javac', ['-g', '-d', workDir, sourcePath], { windowsHide: true });
+
+    try {
+      // Part A: suspendPolicy "thread" — spinner keeps running until pause_execution freezes the VM.
+      const create1 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'create_debug_session',
+        arguments: { language: 'java', name: 'java-pause-1599-thread' }
+      }));
+      sessionId = create1.sessionId as string;
+
+      const bp1 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'set_breakpoint',
+        arguments: { sessionId, file: sourcePath, line: 13, suspendPolicy: 'thread' }
+      }));
+      expect(bp1.success).toBe(true);
+
+      const start1 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'start_debugging',
+        arguments: {
+          sessionId,
+          scriptPath: sourcePath,
+          args: [],
+          adapterLaunchConfig: { classpath: workDir, cwd: workDir },
+          dapLaunchArgs: { stopOnEntry: false }
+        }
+      }));
+      expect(start1.success).toBe(true);
+      if (start1.state !== 'paused') {
+        const waited = parseSdkToolResult(await mcpClient!.callTool({
+          name: 'wait_for_stop',
+          arguments: { sessionId, timeout: 20000 }
+        }));
+        expect(waited.state).toBe('paused');
+      }
+
+      const threads1 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'list_threads',
+        arguments: { sessionId }
+      })) as { threads?: Array<{ id: number; name: string }> };
+      const spinner = threads1.threads?.find(t => t.name === 'spinner');
+      expect(spinner).toBeDefined();
+
+      // Before pause_execution, spinner is still running.
+      const spinnerBefore = await callToolSafely(mcpClient!, 'get_stack_trace', {
+        sessionId,
+        threadId: spinner!.id
+      });
+      expect(spinnerBefore.success).toBe(false);
+      expect(String(spinnerBefore.error ?? spinnerBefore.message)).toMatch(/not suspended|running/i);
+
+      // Pause with no threadId: must be sent to the bridge and freeze spinner.
+      const pause1 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'pause_execution',
+        arguments: { sessionId }
+      }));
+      expect(pause1.success).toBe(true);
+      expect(pause1.state).toBe('paused');
+      expect(pause1.message).toBe('Paused');
+      expect(pause1.stopReason).toBe('pause');
+
+      const spinnerAfter = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'get_stack_trace',
+        arguments: { sessionId, threadId: spinner!.id }
+      })) as { success?: boolean; stackFrames?: Array<{ name?: string }> };
+      expect(spinnerAfter.success).toBe(true);
+      expect(spinnerAfter.stackFrames?.some(f => (f.name ?? '').includes('spinLoop'))).toBe(true);
+
+      // Now that all threads are stopped, a second pause_execution answers Already paused.
+      const pause2 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'pause_execution',
+        arguments: { sessionId }
+      }));
+      expect(pause2.success).toBe(true);
+      expect(pause2.message).toBe('Already paused');
+
+      await callToolSafely(mcpClient!, 'close_debug_session', { sessionId });
+      sessionId = null;
+
+      // Part B: ordinary all-threads breakpoint — pause_execution still answers Already paused.
+      const create2 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'create_debug_session',
+        arguments: { language: 'java', name: 'java-pause-1599-all' }
+      }));
+      sessionId = create2.sessionId as string;
+
+      const bp2 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'set_breakpoint',
+        arguments: { sessionId, file: sourcePath, line: 13 }
+      }));
+      expect(bp2.success).toBe(true);
+
+      const start2 = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'start_debugging',
+        arguments: {
+          sessionId,
+          scriptPath: sourcePath,
+          args: [],
+          adapterLaunchConfig: { classpath: workDir, cwd: workDir },
+          dapLaunchArgs: { stopOnEntry: false }
+        }
+      }));
+      expect(start2.success).toBe(true);
+      if (start2.state !== 'paused') {
+        const waited = parseSdkToolResult(await mcpClient!.callTool({
+          name: 'wait_for_stop',
+          arguments: { sessionId, timeout: 20000 }
+        }));
+        expect(waited.state).toBe('paused');
+      }
+
+      const pauseAll = parseSdkToolResult(await mcpClient!.callTool({
+        name: 'pause_execution',
+        arguments: { sessionId }
+      }));
+      expect(pauseAll.success).toBe(true);
+      expect(pauseAll.message).toBe('Already paused');
+      expect(pauseAll.stopReason).toBe('breakpoint');
+    } finally {
+      if (sessionId && mcpClient) {
+        try {
+          await callToolSafely(mcpClient, 'close_debug_session', { sessionId });
+        } catch {
+          // Session may already be closed
+        }
+        sessionId = null;
+      }
+      fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 90000);
 });
