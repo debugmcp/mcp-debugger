@@ -14,6 +14,8 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { AdapterPolicy } from '@debugmcp/shared';
 import type { IDapClient, ILogger } from './dap-proxy-interfaces.js';
 import { DapResponseError } from './dap-response-error.js';
+import { disconnectResult } from './connection-end.js';
+import type { DisconnectAct } from '../dap-core/types.js';
 
 /** The whole sequence, connect to detach. */
 export const THROWAWAY_RELEASE_TIMEOUT_MS = 20_000;
@@ -42,12 +44,34 @@ export interface ThrowawayReleaseOutcome {
   attached: boolean;
   /** Whether the adapter confirmed the disconnect after attach. */
   released: boolean;
+  act: DisconnectAct;
   /** What happened to the throwaway connection's own disconnect request. */
   disconnect:
     | { status: 'answered'; response: DebugProtocol.Response }
     | { status: 'refused'; error: DapResponseError }
     | { status: 'no-answer'; error: unknown }
     | { status: 'not-sent'; error?: unknown };
+}
+
+function releaseOutcome(
+  client: IDapClient, attached: boolean, disconnect: ThrowawayReleaseOutcome['disconnect']
+): ThrowawayReleaseOutcome {
+  // Decode runs synchronously. Socket close can interrupt the request promise
+  // even after the adapter's answer is on the physical connection's latch.
+  const reply = (client.disconnectEnding ?? client.ending)?.disconnectResponse;
+  if (reply) {
+    disconnect = reply.success === true
+      ? { status: 'answered', response: reply }
+      : { status: 'refused', error: new DapResponseError(reply) };
+  }
+  // Clients without a latch may resolve even an unsuccessful response.
+  let response: DebugProtocol.Response | undefined;
+  let failure: unknown;
+  if (disconnect.status !== 'answered') failure = disconnect.error;
+  else if (disconnect.response.success === true) response = disconnect.response;
+  else failure = new DapResponseError(disconnect.response);
+  const { disconnect: act, acknowledged } = disconnectResult(client, false, true, response, failure, true);
+  return { attached, released: acknowledged, disconnect, act };
 }
 
 /** Attach to the pending target and detach again, returning whether the adapter confirmed detach. */
@@ -133,15 +157,10 @@ export async function releaseByThrowawayAttachWithOutcome(options: ThrowawayRele
         ? { status: 'refused', error }
         : { status: 'no-answer', error };
     }
-    const released = disconnect.status === 'answered' && disconnect.response.success === true;
-    return { attached: true, released, disconnect };
+    return releaseOutcome(client, attached, disconnect);
   } catch (error) {
     logger.error(`[release:${label}] Failed to release the pending target: ${error instanceof Error ? error.message : String(error)}`);
-    return {
-      attached,
-      released: false,
-      disconnect: disconnect ?? { status: 'not-sent', error }
-    };
+    return releaseOutcome(client, attached, disconnect ?? { status: 'not-sent', error });
   } finally {
     clearTimeout(deadline);
     clearTimeout(readyTimer);

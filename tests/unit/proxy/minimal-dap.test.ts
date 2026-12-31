@@ -4,6 +4,7 @@ import fs from 'fs';
 import { EventEmitter } from 'events';
 import { ERR_DAP_SELF_CONNECT, MinimalDapClient } from '../../../src/proxy/minimal-dap.js';
 import { createChildSafePolicy } from '../../../src/proxy/child-safe-policy.js';
+import { releaseByThrowawayAttachWithOutcome } from '../../../src/proxy/throwaway-release.js';
 import {
   ChildSessionManager,
   type ChildSessionOptions
@@ -148,6 +149,51 @@ describe('MinimalDapClient', () => {
       client.shutdown();
     }
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['same tick', true, 'answered'],
+    ['nextTick', true, 'answered'],
+    ['microtask', true, 'answered'],
+    ['terminated only', true, 'no-answer'],
+    ['close only', false, 'no-answer'],
+    ['refusal then terminated', false, 'refused']
+  ] as const)('throwaway disconnect followed by close: %s', async (scenario, released, status) => {
+    const policy = createChildSafePolicy(JsDebugAdapterPolicy);
+    client = new MinimalDapClient('localhost', 5678, policy);
+    const emit = (message: object) => mockSocket.emit('data', createDapMessage(message));
+    const close = () => mockSocket.emit('close');
+    mockSocket.write.mockImplementation((frame: Buffer) => {
+      const { command, seq } = JSON.parse(frame.toString().split('\r\n\r\n')[1]);
+      setImmediate(() => {
+        const reply = { type: 'response', seq: seq + 10, request_seq: seq, command, success: true };
+        if (command !== 'disconnect') {
+          emit(reply);
+          if (command === 'attach') emit({ type: 'event', seq: 20, event: 'thread', body: { reason: 'started', threadId: 1 } });
+          return;
+        }
+        if (scenario === 'refusal then terminated') emit({ ...reply, success: false, message: 'busy' });
+        if (status === 'answered') emit(reply);
+        if (scenario.includes('terminated')) emit({ type: 'event', seq: 21, event: 'terminated', body: {} });
+        if (scenario === 'nextTick') process.nextTick(close);
+        else if (scenario === 'microtask') queueMicrotask(close);
+        else close();
+      });
+      return true;
+    });
+
+    const outcome = await releaseByThrowawayAttachWithOutcome({
+      client, policy, attachArguments: { __pendingTargetId: 'fork' }, label: 'fork',
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
+    });
+    expect(client.ending.disconnect?.seq).toBeDefined();
+    expect(outcome.attached).toBe(true);
+    expect(outcome.released).toBe(released);
+    expect(outcome.disconnect.status).toBe(status);
+    expect(outcome.act).toMatchObject({
+      written: true, outcome: status,
+      by: status !== 'no-answer' ? 'response' : released ? 'terminated' : undefined
+    });
   });
 
   describe('Connection Management', () => {

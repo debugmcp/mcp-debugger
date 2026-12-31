@@ -878,10 +878,7 @@ export class ChildConnections extends EventEmitter {
         `[ChildConnections] Child ${held.report.targetId} (${held.report.name}) released to run UNDEBUGGED (${reason}) — breakpoints will not bind in that process`
       );
     }
-    const response = outcome.disconnect.status === 'answered' ? outcome.disconnect.response : undefined;
-    const failure = outcome.disconnect.status === 'answered' ? undefined : outcome.disconnect.error;
-    const { disconnect } = disconnectResult(client, false, true, response, failure, true);
-    return { released: outcome.released, disconnect };
+    return { released: outcome.released, disconnect: outcome.act };
   }
 
   private takeHeld(reportId: string): HeldReport | undefined {

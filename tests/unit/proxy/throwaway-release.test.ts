@@ -195,6 +195,16 @@ describe('releaseByThrowawayAttach', () => {
   });
 
   describe('releaseByThrowawayAttachWithOutcome (issue #1543)', () => {
+    it.each([{ body: {} }, { success: false, body: {} }])('does not confirm a resolved disconnect with %j', async reply => {
+      const client = createMockDapClient();
+      client.sendRequest.mockImplementation(async command => {
+        if (command === 'attach') client.emit('event', { event: 'thread', body: { reason: 'started', threadId: 1 } });
+        return command === 'disconnect' ? reply : { success: true };
+      });
+      const outcome = await releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
+      expect(outcome).toMatchObject({ attached: true, released: false, disconnect: { status: 'answered', response: reply } });
+    });
+
     it('reports attached and disconnect answered on a normal throwaway release', async () => {
       const client = createMockDapClient();
       const disconnectReply = { seq: 4, type: 'response', request_seq: 4, command: 'disconnect', success: true, body: {} };
@@ -208,6 +218,7 @@ describe('releaseByThrowawayAttach', () => {
       const outcome = await releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
 
       expect(outcome).toEqual({
+        act: expect.objectContaining({ outcome: 'answered', by: 'response' }),
         attached: true,
         released: true,
         disconnect: { status: 'answered', response: disconnectReply }
@@ -239,6 +250,7 @@ describe('releaseByThrowawayAttach', () => {
       const outcome = await releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
 
       expect(outcome).toEqual({
+        act: expect.objectContaining({ outcome: 'not-sent' }),
         attached: false,
         released: false,
         disconnect: { status: 'not-sent', error: connectError }
@@ -284,6 +296,7 @@ describe('releaseByThrowawayAttach', () => {
       const outcome = await releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
 
       expect(outcome).toEqual({
+        act: expect.objectContaining({ outcome: 'refused' }),
         attached: true,
         released: false,
         disconnect: { status: 'refused', error: refusal }

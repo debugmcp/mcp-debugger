@@ -142,6 +142,7 @@ describe('DapProxyWorker child sessions (issue #1081)', () => {
 
   it('childRelease answers the held request success:false and the command success:true', async () => {
     await connectUnder(PythonAdapterPolicy);
+    rootClient.respondToReverseRequest.mockReturnValueOnce(true);
     rootClient.emit('child-report', { request: startDebugging, report });
     const reportId = statuses('child_reported')[0].reportId as string;
 
