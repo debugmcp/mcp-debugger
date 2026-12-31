@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { IProxyManager } from '../../../../src/proxy/proxy-manager.js';
 import { PauseCoordinator } from '../../../../src/session/execution/pause-coordinator.js';
+import { recordStopScope } from '../../../../src/session/execution/stop-scope.js';
 import type { ManagedSession } from '../../../../src/session/session-store.js';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 
@@ -422,6 +423,187 @@ describe('PauseCoordinator', () => {
       await expect(coordinator.requestPause(request(session, proxy))).resolves.toEqual({ status: 'rejected', error });
 
       expect(session.pauseIntent).toBeUndefined();
+    });
+  });
+
+  describe('pausing from a partial stop (previousStop, issue #1599)', () => {
+    it('sends pause instead of short-circuiting on previousStop, and skips wakeBeforePause', async () => {
+      const { proxy, session, coordinator } = fixture({ pauseWakeExpression: WAKE });
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      session.lastStop = previousStop;
+      setSessionStateForTest(session, SessionState.PAUSED);
+
+      proxy.sendDapRequest.mockImplementation((command: string) => {
+        if (command === 'pause') {
+          const nextStop = { reason: 'pause', threadId: 1, timestamp: 2 };
+          recordStopScope(nextStop, true);
+          session.lastStop = nextStop;
+          proxy.emit('stopped', 1, 'pause', { reason: 'pause', threadId: 1, allThreadsStopped: true });
+        }
+        return Promise.resolve({ success: true });
+      });
+
+      await expect(coordinator.requestPause({
+        ...request(session, proxy),
+        threadId: 0,
+        previousStop
+      })).resolves.toEqual({ status: 'observed' });
+
+      expect(commands(proxy)).toEqual(['pause']);
+      expect(session.pauseIntent).toBeUndefined();
+    });
+
+    it('returns observed without sending pause when a newer all-threads stop replaced previousStop before dispatch', async () => {
+      const { proxy, session, coordinator } = fixture();
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      const allStop = { reason: 'breakpoint', threadId: 2, timestamp: 2 };
+      recordStopScope(allStop, true);
+      session.lastStop = allStop;
+      setSessionStateForTest(session, SessionState.PAUSED);
+
+      await expect(coordinator.requestPause({
+        ...request(session, proxy),
+        threadId: 0,
+        previousStop
+      })).resolves.toEqual({ status: 'observed' });
+
+      expect(commands(proxy)).toEqual([]);
+    });
+
+    it('rebases previousStop onto a newer partial stop for an unnamed pause and sends its own pause (Major 1)', async () => {
+      const { proxy, session, coordinator } = fixture();
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      const otherPartial = { reason: 'pause', threadId: 9, timestamp: 2 };
+      recordStopScope(otherPartial, false);
+      session.lastStop = otherPartial;
+      setSessionStateForTest(session, SessionState.PAUSED);
+
+      proxy.sendDapRequest.mockImplementation((command: string) => {
+        if (command === 'pause') {
+          const allStop = { reason: 'pause', threadId: 1, timestamp: 3 };
+          recordStopScope(allStop, true);
+          session.lastStop = allStop;
+          proxy.emit('stopped', 1, 'pause', { reason: 'pause', threadId: 1, allThreadsStopped: true });
+        }
+        return Promise.resolve({ success: true });
+      });
+
+      await expect(coordinator.requestPause({
+        ...request(session, proxy),
+        threadId: 0,
+        previousStop
+      })).resolves.toEqual({ status: 'observed' });
+
+      expect(commands(proxy)).toEqual(['pause']);
+      expect(proxy.sendDapRequest).toHaveBeenCalledWith('pause', { threadId: 0 });
+    });
+
+    it('returns unconfirmed (not observed) when a rebased partial-stop pause gets no new stop (kills mutant 3)', async () => {
+      vi.useFakeTimers();
+      const { proxy, session, coordinator } = fixture();
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      const otherPartial = { reason: 'pause', threadId: 9, timestamp: 2 };
+      recordStopScope(otherPartial, false);
+      session.lastStop = otherPartial;
+      setSessionStateForTest(session, SessionState.PAUSED);
+      proxy.sendDapRequest.mockResolvedValue({ success: true });
+
+      const result = coordinator.requestPause({
+        ...request(session, proxy, 25),
+        threadId: 0,
+        previousStop
+      });
+      await vi.advanceTimersByTimeAsync(25);
+
+      await expect(result).resolves.toEqual({ status: 'unconfirmed' });
+      expect(commands(proxy)).toEqual(['pause']);
+      expect(proxy.sendDapRequest).toHaveBeenCalledWith('pause', { threadId: 0 });
+      expect(session.pauseIntent).toBeUndefined();
+    });
+
+    it('reuses a newer partial stop without sending when threadId matches the stopped thread (Major 1)', async () => {
+      const { proxy, session, coordinator } = fixture();
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      const matchingPartial = { reason: 'pause', threadId: 9, timestamp: 2 };
+      recordStopScope(matchingPartial, false);
+      session.lastStop = matchingPartial;
+      setSessionStateForTest(session, SessionState.PAUSED);
+
+      await expect(coordinator.requestPause({
+        ...request(session, proxy),
+        threadId: 9,
+        previousStop
+      })).resolves.toEqual({ status: 'observed' });
+
+      expect(commands(proxy)).toEqual([]);
+    });
+
+    it('returns unconfirmed and clears intent when no new stopped event arrives after pause from previousStop', async () => {
+      vi.useFakeTimers();
+      const { proxy, session, coordinator } = fixture();
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      session.lastStop = previousStop;
+      setSessionStateForTest(session, SessionState.PAUSED);
+      proxy.sendDapRequest.mockResolvedValue({ success: true });
+
+      const result = coordinator.requestPause({
+        ...request(session, proxy, 25),
+        previousStop
+      });
+      await vi.advanceTimersByTimeAsync(25);
+
+      await expect(result).resolves.toEqual({ status: 'unconfirmed' });
+      expect(commands(proxy)).toEqual(['pause']);
+      expect(session.pauseIntent).toBeUndefined();
+    });
+
+    it('returns rejected (not observed) when pause from previousStop is rejected with no new stop', async () => {
+      const { proxy, session, coordinator } = fixture();
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      session.lastStop = previousStop;
+      setSessionStateForTest(session, SessionState.PAUSED);
+      const error = new Error('pause refused');
+      proxy.sendDapRequest.mockRejectedValue(error);
+
+      await expect(coordinator.requestPause({
+        ...request(session, proxy),
+        previousStop
+      })).resolves.toEqual({ status: 'rejected', error });
+      expect(session.pauseIntent).toBeUndefined();
+    });
+
+    it('does not dispatch a queued pause when the session ended during the earlier pause', async () => {
+      const { proxy, session, coordinator } = fixture();
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      session.lastStop = previousStop;
+      setSessionStateForTest(session, SessionState.PAUSED);
+      proxy.sendDapRequest.mockResolvedValue({ success: true });
+
+      const first = coordinator.requestPause({
+        ...request(session, proxy, 50),
+        threadId: 0,
+        previousStop
+      });
+      const second = coordinator.requestPause({
+        ...request(session, proxy, 50),
+        threadId: 0,
+        previousStop
+      });
+
+      setSessionStateForTest(session, SessionState.STOPPED);
+      proxy.emit('exited');
+
+      await expect(first).resolves.toMatchObject({ status: 'rejected', ended: true });
+      await expect(second).resolves.toMatchObject({ status: 'rejected', ended: true });
+      expect(commands(proxy)).toEqual(['pause']);
     });
   });
 });

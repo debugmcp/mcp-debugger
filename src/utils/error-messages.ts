@@ -488,6 +488,26 @@ export const ErrorMessages = {
     `the session will report 'paused' once the stop lands. Call wait_for_stop to block until then.`,
 
   /**
+   * Informational message when a pause sent from an already-paused partial stop
+   * (`allThreadsStopped: false`) is accepted by the engine, but no new `stopped`
+   * event arrives within the grace window (issue #1599). The session is still
+   * paused on the earlier stop (`wait_for_stop` returns it immediately), so the
+   * wording must not claim the session will become paused or advise waiting.
+   */
+  pausePartialUnconfirmed: (graceSeconds: number, stop?: { reason?: string; threadId?: number }) => {
+    const earlier = stop?.reason
+      ? typeof stop.threadId === 'number'
+        ? `The earlier ${stop.reason} stop on thread ${stop.threadId} is still the current stop`
+        : `The earlier ${stop.reason} stop is still the current stop`
+      : 'The earlier stop is still the current stop';
+    return (
+      `Pause accepted, but the engine reported no new stop within ${graceSeconds}s. ` +
+      `${earlier} (wait_for_stop returns it immediately), and other threads may still be running. ` +
+      'Call pause_execution again to retry.'
+    );
+  },
+
+  /**
    * The compiled file a location binds through — the generated `.js` a
    * source map names, or the class file, DLL or binary the launch runs — is
    * older than the source the caller named (issues #938/#950). Hedged on
