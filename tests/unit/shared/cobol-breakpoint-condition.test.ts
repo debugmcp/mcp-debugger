@@ -45,7 +45,7 @@ describe('COBOL breakpoint operands', () => {
     expect(parseCobolBreakpointCondition('X=SPACE AND')).toEqual({
       kind: 'invalid',
       reason: 'Unsupported COBOL breakpoint condition "X=SPACE AND". Write a data name, an operator and a number, a quoted text or another data name;'
-        + ' the operators are = or NOT =, <>, <, NOT <, >, NOT >, <= and >=; join comparisons with AND or OR, and put NOT before one to negate it.'
+        + ' the operators are = (or ==), NOT =, <>, <, NOT <, >, NOT >, <= and >=; join comparisons with AND or OR, and put NOT before one to negate it.'
         + ' A level-88 condition name is not a condition here: compare its parent item. Or use /nat for C (e.g. /nat b_19[0] > 15).'
     });
   });
@@ -87,6 +87,12 @@ describe('COBOL breakpoint operands', () => {
     });
     expect(parseCobolBreakpointCondition('X = Y NOT = Z').kind).toBe('invalid');
     expect(parseCobolBreakpointCondition('X NOT NOT = 1').kind).toBe('invalid');
+    // Only the word NOT, whole, followed by an operator, ends the left operand (review of #1526).
+    for (const valid of ['A OF NOT-FOUND = 1', 'A OF NOW = 1', 'A OF TOT = 1', 'T(1, NOT-I) = 1', 'A OF NOTE = 1']) {
+      expect(parseCobolBreakpointCondition(valid), valid).toMatchObject({ kind: 'cobol', groups: [[{ negate: false, operator: '=' }]] });
+    }
+    expect(parseCobolBreakpointCondition('X NOW = 1').kind).toBe('invalid');
+    expect(parseCobolBreakpointCondition('X TOT = 1').kind).toBe('invalid');
     expect(parseCobolBreakpointCondition('X NOT').kind).toBe('invalid');
   });
 

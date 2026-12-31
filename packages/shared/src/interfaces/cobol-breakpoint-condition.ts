@@ -27,7 +27,7 @@ const OPERATORS = ['<>', '<=', '>=', '==', '=', '<', '>'];
 /** The operators COBOL negates in place (`X NOT = Y`); it has no NOT form of the others. */
 const NEGATABLE = new Set(['=', '<', '>']);
 const ACCEPTED_FORMS = 'Write a data name, an operator and a number, a quoted text or another data name;'
-  + ' the operators are = or NOT =, <>, <, NOT <, >, NOT >, <= and >=; join comparisons with AND or OR, and put NOT before one to negate it.'
+  + ' the operators are = (or ==), NOT =, <>, <, NOT <, >, NOT >, <= and >=; join comparisons with AND or OR, and put NOT before one to negate it.'
   + ' A level-88 condition name is not a condition here: compare its parent item.'
   + ' Or use /nat for C (e.g. /nat b_19[0] > 15).';
 
@@ -156,14 +156,15 @@ export function parseCobolBreakpointCondition(source: string, native = false): C
       skipWhitespace();
     }
     const left = reference();
+    if (!left) return invalid();
     // The reference stops before an infix NOT only when an operator follows it.
-    const infix = left !== undefined && infixNot();
+    const infix = infixNot();
     if (infix) {
       offset += 3;
       skipWhitespace();
     }
     const operator = OPERATORS.find(op => input.startsWith(op, offset));
-    if (!left || !operator) return invalid();
+    if (!operator) return invalid();
     if (infix && !NEGATABLE.has(operator)) {
       detail = 'NOT before an operator goes only with =, < or >. ';
       return invalid();
