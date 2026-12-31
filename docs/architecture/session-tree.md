@@ -249,13 +249,11 @@ Two measured effects the answers name:
 - Explicitly closing a **child** follows how its tree was started, which is the run record's and
   the same for every session of the tree (issue #1343). In a **launched** tree it uses the adapter's
   measured child-close semantics for its selected subtree: debugpy terminates it (exit 0 reported
-  to its parent, Python spike, row 4); js-debug cannot end a child it adopted and releases it to
-  run undebugged (JavaScript spike, row 3). In an **attached** tree the child and its descendants
-  are released, deepest first, with `disconnect(terminateDebuggee: false)` on each connection, as
-  the root's close releases them: debugpy resumes the child and it runs undebugged (Python spike,
-  row 3). A terminating detach on the root requests termination. A child's close
-  still reports `processEnded` or `released` from the adapter's close policy
-  because it has no account of the reply (issue #1350). A failed child stop reports a warning and
+  to its parent, Python spike, row 4); js-debug requests detach for an adopted child
+  (JavaScript spike, row 3). In an **attached** tree the debugger requests detach for the child
+  and its descendants, deepest first, with `disconnect(terminateDebuggee: false)` on each connection.
+  A terminating detach on the root requests termination. A child's close reports `processEnded`
+  on an observed exit or `released` on an acknowledged detach. A failed child stop reports a warning and
   `success: false` (issue #1325). Closing a non-root subtree never shuts down the shared worker or adapter.
 - Closing or idle-reaping an **attach root** preserves the external targets: every descendant is
   detached deepest-first with `disconnect(terminateDebuggee: false)` and the adapter's existing
@@ -273,8 +271,7 @@ Two measured effects the answers name:
   idle policy. The descendants' closes come first, one at a time, each under its child close's
   1 s cap, so a tree's close is bounded by about N × 1 s + 10 s before the worker is stopped,
   not by 10 s (about 42 s at the default cap of 32 children; the server-side timers allow about
-  10N + 21 s, 10N + 41 s for js-debug), and a child's release is not confirmed before the root's
-  starts. A `close_debug_session` and a `detach_from_process` of one root never both send a
+  10N + 21 s, 10N + 41 s for js-debug), and the root's detach proceeds even if a child's release failed. A `close_debug_session` and a `detach_from_process` of one root never both send a
   confirmed release: `InFlightGuard` holds the session's ending in flight and a later close or
   plain detach joins it, a close that joins a detach whose release was confirmed and whose cleanup
   then failed included; after a detach whose release was not confirmed the close sends its own
@@ -284,11 +281,15 @@ Two measured effects the answers name:
   the external targets.
 - A session that ended stays listed until it is closed, as today, so an agent can still read a
   child's `programEnd` and its output. Closing the parent removes its ended children with it.
-- `detach_from_process` on an attach root with children cascades as a detach: every child is
-  detached first, deepest first (`disconnect(terminateDebuggee: false)` on its connection: a
-  debugpy child resumes and runs undebugged, Python spike row 3; a js-debug child keeps running,
-  JavaScript spike row 3), then the parent. The child rows go `stopped`, with `released: true` only on acknowledgement. The
-  children's connections live in the parent's worker, so they cannot outlive the detach; the
+- `detach_from_process` on an attach root requests detach on each child connection deepest first
+  (`disconnect(terminateDebuggee: false)`), then on the parent. Acknowledgement means the debugger
+  no longer follows the child. Whether its process continues running is unknown. The child rows
+  stay listed as `stopped`. Only completed stops with acknowledged detaches get `released: true` and count toward
+  `childrenReleased` (omitted at zero). If a child stop throws, its row reports the failure in
+  `message`, `warning` and `endNote`. The note includes the error text from `detail` (up to 200 characters).
+  The parent still attempts detach. Its `warning` names the child and `detail` carries the diagnostic,
+  both at top level and in `data`. The parent's `released` describes its own detach (#1381).
+  The children's connections live in the parent's worker, so they cannot outlive the detach; the
   parent-side order with several children is the one step here the spikes did not measure, and the
   M1 suite does.
 - When a launch or attach replaces a run on the same root, it removes the previous run's child
@@ -333,18 +334,17 @@ Two bounds keep that sane:
 - A per-tree cap on live child sessions (`DEBUG_MCP_MAX_CHILD_SESSIONS`, default 32; `0` disables
   child-session adoption). It excludes js-debug's mandatory first target, which implements the
   root session and must still be adopted for launch to complete. Beyond the cap the release lever
-  runs (the child runs undebugged) and the parent's and every ancestor's next answer says so
+  runs and the parent's and every ancestor's next answer says so
   (`childrenReleased: n`, subtree-scoped so grandchild releases count on the root as well as on the
   child, issue #1150). The count is never left unexplained (issue #1137): the cause of each
   confirmed release is recorded with it (`releasedChildCauses`: child sessions off, the cap, a
   proxy that cannot host children, a failed adoption whose fallback release the adapter confirmed),
   and every launch, restart and wait answer that carries the number ends its message with one
   sentence built from the same record (`describeReleasedChildren`,
-  `src/session/execution/tree-settle.ts`): how many, that they run undebugged, why — naming
+  `src/session/execution/tree-settle.ts`): how many, that the debugger no longer follows them, why — naming
   `DEBUG_MCP_MAX_CHILD_SESSIONS` when it decided — and that a breakpoint only such a child reaches
   will not hit. When a failed adoption's fallback release is **not** confirmed by the debug adapter
-  (issue #1221), it is not counted in `childrenReleased` and not called "released to run
-  undebugged"; `describeReleasedChildren` discloses that the child could not be adopted and whether
+  (issue #1221), it is not counted in `childrenReleased` and not called "released"; `describeReleasedChildren` discloses that the child could not be adopted and whether
   it continued running is not known. Before a launch or `wait_for_stop` answer is built, releases
   still in flight are waited for at most 1,500 ms, never past the caller's remaining deadline, and
   not at all once the request is cancelled. A `wait_for_stop` that reaches its own timeout therefore
@@ -630,11 +630,11 @@ One row per measured fact; the "answer" column is what this design adds on top o
 |---|---|---|---|
 | child exits while the parent is paused | child `terminated`; the parent, once continued, sees the exit and ends normally (row 1) | same (row 1) | the child row goes `stopped`; the parent's wait still reports the paused parent (rule 1), with the ended child in `children`; after the parent resumes, the child's end alone does not complete that wait (rule 4) |
 | parent exits with a child live | the parent's `exited` is held until the child ends (inherited stdout pipe, #993); the child stays debuggable (row 2) | the program's exit kills unreported children within 300 ms (row 2) and ends an adopted, paused child at the same moment — its `terminated` arrives with the parent's exit, no exit code (measured in M2) | Python: the parent row stays `running` and its wait reports the child; the child row carries `parentSessionId` of a parent that is gone when it finally ends. js-debug: the child row goes `stopped` with no exit code and the root ends with its own; every adopted child stays listed and follows its own terminal events |
-| explicit `close_debug_session` on a child of a launched tree | `disconnect(terminateDebuggee: true)`: the child ends, exit 0 reported to the parent (row 4) | `disconnect` with either flag leaves the child running (row 3) | close descendants deepest-first, then the child. Return `processEnded: true` only on an observed exit and `released: true` only on an acknowledged detach. Ancestors, siblings and the shared worker stay open |
-| explicit `close_debug_session` on a child of an attached tree (issue #1343) | `disconnect(terminateDebuggee: false)`: the child resumes and runs undebugged (row 3) | same (row 3) | request detach deepest-first, then on the child. Return `released: true` on acknowledgement. Ancestors, siblings and the shared worker stay open |
+| explicit `close_debug_session` on a child of a launched tree | `disconnect(terminateDebuggee: true)`: the child ends, exit 0 reported to the parent (row 4) | `disconnect` with either flag left the child running in the spike (row 3) | close descendants deepest-first, then the child. Return `processEnded: true` only on an observed exit and `released: true` only on an acknowledged detach. Ancestors, siblings and the shared worker stay open |
+| explicit `close_debug_session` on a child of an attached tree (issue #1343) | `disconnect(terminateDebuggee: false)`: the child resumed in the spike (row 3) | same (row 3) | request detach deepest-first, then on the child. Return `released: true` on acknowledgement. Ancestors, siblings and the shared worker stay open |
 | `close_debug_session` on a launch root | `disconnect(terminateDebuggee: true)` on the root ends the tree (row 6) | only the root's `disconnect` ends the tree, and it never answers (row 6); `terminate` or `disconnect` on a program or child session leave the processes alive (rows 4–5) | children closed deepest-first, then the root; the worker's timeout-then-tree-kill stays the backstop |
-| close or idle expiry of an attach root | `disconnect(terminateDebuggee: false)` releases each child (row 3) | each child keeps running (row 3) | request detach deepest-first and remove the rows. Each idle result describes its own connection. No target-killing escalation |
-| `detach_from_process` on an attach root with children | each child's `disconnect(terminateDebuggee: false)` resumes it undebugged (row 3) | each child keeps running (row 3) | request detach deepest-first, then on the parent. `childrenReleased` counts acknowledged child detaches |
+| close or idle expiry of an attach root | `disconnect(terminateDebuggee: false)` releases each child (row 3) | the child kept running in the spike (row 3) | request detach deepest-first and remove the rows. Each idle result describes its own connection. No target-killing escalation |
+| `detach_from_process` on an attach root with children | each child's `disconnect(terminateDebuggee: false)` resumed it in the spike (row 3) | the child kept running in the spike (row 3) | request detach deepest-first, then on the parent. `childrenReleased` counts acknowledged child detaches |
 | `restart_debugging` on a parent | the relaunch ends the previous run's processes (row 6) | same (row 6) | the previous run's children are closed and removed; `childrenClosed: n` |
 | grandchildren | reported on the child's connection, adopted there, `terminated` cascades bottom-up (row 7) | same (row 7) | `parentSessionId` = the child; the cap counts the whole tree |
 | the HTTP client's MCP session ends (stale, stream lost, `DELETE /mcp`) | — | — | that client's SDK Server facade closes; its debug sessions, trees included, live on in the one core until they are closed, their program ends, or the server exits — or, where the operator set it, until the idle policy closes them (`MCP_DEBUG_SESSION_IDLE_MS`, off by default; #1025 step 2) |
@@ -788,11 +788,11 @@ Taken by the author of this document, marked so they can be overturned:
 - In a launched tree, the root's terminating disconnect and the request to shut down the adapter
   process tree do not establish whether any child survived.
 - The answer field names: `sessionId`, `children`, `outputOn`, `processEnded`, `released`,
-  `childrenReleased`.
+  `childrenReleased`, `childrenClosed`, `warning`, `detail` and the retained row's `endNote`.
 - The launch-shaped tools refuse a child id by name rather than operating on its parent, and so
   does `expose_session` (the mirror follows the root; a per-connection mirror is a follow-up).
 - The wait stays level-triggered with the four-rule priority above: no settle log, no cursors.
-- Detach cascades as a detach (children released); restart closes and removes the previous run's
+- Detach requests child detaches deepest first; restart closes and removes the previous run's
   children; neither classifies children as `error`.
 - The Python attach default flips in M1 only on its own measurement; js-debug launches default
   child debugging on, while JavaScript attach injects no bootloader for future children

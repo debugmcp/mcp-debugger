@@ -827,8 +827,7 @@ export class AttachController {
     let resumedBeforeDetach: boolean | undefined;
     let resumeFailure: { error?: string; reason?: string } | undefined;
     // The session tree (issue #1081): a terminating detach closes the
-    // subtree; a plain one releases the children first, deepest first, so
-    // each runs on undebugged, then detaches the parent.
+    // subtree. A plain detach requests child detaches deepest first, then detaches the parent.
     let childrenClosed = 0;
     let childrenReleased = 0;
     const answers = new Map<string, EndingFields>();
@@ -905,13 +904,13 @@ export class AttachController {
       this.ctx.logger.error(`[SessionManager] Failed to detach from process for session ${sessionId}:`, error);
 
       const message = error instanceof Error ? error.message : String(error);
-      const data = record?.acts.length ? endingFor(record, {
+      const data = withChildWarnings(record?.acts.length ? endingFor(record, {
         tool: 'detach', terminate: terminateProcess, borrowed: session.run.attachMode, detachFailure: message
-      }) : failedDetach(message);
+      }) : failedDetach(message), answers);
       return answered({
         success: false,
         state: session.state,
-        ...(record?.acts.length || data.detail ? { data } : {}),
+        ...(record?.acts.length || data.detail || data.warning ? { data } : {}),
         error: data.message
       }, observed);
     } finally {

@@ -900,8 +900,45 @@ describe('SessionManager child sessions (issue #1081)', () => {
         expect(row.ending?.acts).toContainEqual(expect.objectContaining({ kind: 'detach', outcome: 'answered' }));
       }
       expect(sessionManager.getAllSessions().find((s) => s.id === childId)?.programEnd?.data)
-        .toEqual({ released: true, message: endingMessages.detachReleased('response') });
+        .toEqual({ released: true, message: 'The debug adapter confirmed the detach in its response. The debugger no longer follows the child.' });
       expect(sessionManager.getSession(rootId)!.state).toBe(SessionState.STOPPED);
+    });
+
+    it('keeps the failed release diagnostic and counts only the acknowledged child (#1381)', async () => {
+      const { rootId, grandchildId, grandchildView } = await attachTree();
+      const stop = vi.spyOn(grandchildView, 'stop').mockRejectedValueOnce(new Error('child unavailable'));
+      const detached = await sessionManager.detachFromProcess(rootId);
+      expect(detached.success).toBe(true);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(detached.data).toMatchObject({ released: true, childrenReleased: 1, detail: 'child unavailable' });
+      const end = sessionManager.getAllSessions().find(row => row.id === grandchildId)?.programEnd;
+      expect(end?.data?.released).toBeUndefined();
+      expect(end?.note).toBe('Child release failed. child unavailable');
+    });
+
+    it('preserves the child warning if the parent stop also fails (#1381)', async () => {
+      const { rootId, childId, childView } = await attachTree();
+      vi.spyOn(childView, 'stop').mockRejectedValueOnce(new Error('child unavailable'));
+      vi.spyOn(dependencies.mockProxyManager, 'stop').mockRejectedValueOnce(new Error('root unavailable'));
+      const detached = await sessionManager.detachFromProcess(rootId);
+      expect(detached.success).toBe(false);
+      expect(detached.data?.warning).toContain(`Child session ${childId}. Child release failed.`);
+      expect(detached.data?.detail).toContain('root unavailable');
+      expect(detached.data?.detail).toContain('child unavailable');
+    });
+
+    it('does not count a child whose stop throws after recording a reply (#1381)', async () => {
+      const { rootId, childId, childView } = await attachTree();
+      const stop = childView.stop.bind(childView);
+      vi.spyOn(childView, 'stop').mockImplementationOnce(async options => {
+        await stop(options);
+        throw new Error('child cleanup failed');
+      });
+      const detached = await sessionManager.detachFromProcess(rootId);
+      expect(detached.data?.childrenReleased).toBe(1);
+      const end = sessionManager.getAllSessions().find(row => row.id === childId)?.programEnd;
+      expect(end?.data?.released).toBeUndefined();
+      expect(end?.note).toContain('child cleanup failed');
     });
 
     it('a terminating detach closes the subtree and counts what it closed', async () => {
@@ -1114,7 +1151,7 @@ describe('SessionManager child sessions (issue #1081)', () => {
     // promised a pause only the released child could reach.
     describe('a released child is explained wherever it is counted (issue #1137)', () => {
       const OFF =
-        '1 child process was released to run undebugged (child sessions are off: DEBUG_MCP_MAX_CHILD_SESSIONS=0): ' +
+        '1 child process was released and the debugger no longer follows it (child sessions are off: DEBUG_MCP_MAX_CHILD_SESSIONS=0): ' +
         'a breakpoint only it reaches will not hit.';
 
       it('records why: child sessions off', async () => {
@@ -1201,7 +1238,7 @@ describe('SessionManager child sessions (issue #1081)', () => {
         expect(answer.data?.childrenReleased).toBe(1);
         expect(answer.data?.message?.startsWith('Paused (breakpoint)')).toBe(true);
         expect(answer.data?.message?.endsWith(
-          '1 child process was released to run undebugged (the tree was at its child-session cap of 1, ' +
+          '1 child process was released and the debugger no longer follows it (the tree was at its child-session cap of 1, ' +
           'which DEBUG_MCP_MAX_CHILD_SESSIONS raises): a breakpoint only it reaches will not hit.'
         )).toBe(true);
       });
@@ -2324,11 +2361,11 @@ describe('session-tree truthfulness, turn reduction & release confirmation (issu
     const rootWait = await sessionManager.waitForStop(root.id, 50);
     const childWait = await sessionManager.waitForStop(child.id, 50);
     expect(rootWait.data?.childrenReleased).toBe(1);
-    expect(rootWait.data?.message).toContain('1 child process was released to run undebugged');
+    expect(rootWait.data?.message).toContain('1 child process was released and the debugger no longer follows it');
     expect(childWait.data?.childrenReleased).toBe(1);
   });
 
-  it('does not count or claim released to run undebugged when the adapter does not confirm a failed adoption release (#1221)', async () => {
+  it('does not claim or count a release when the adapter does not confirm a failed adoption release (#1221)', async () => {
     dependencies.mockProxyManager.childReleaseConfirmed = false;
     const origCreateChildView = dependencies.mockProxyManager.createChildView.bind(dependencies.mockProxyManager);
     vi.spyOn(dependencies.mockProxyManager, 'createChildView').mockImplementation((id) => {
@@ -2346,7 +2383,7 @@ describe('session-tree truthfulness, turn reduction & release confirmation (issu
 
     const started = await starting;
     expect(started.data?.childrenReleased).toBeUndefined();
-    expect(started.data?.message).not.toContain('released to run undebugged');
+    expect(started.data?.message).not.toContain('released and the debugger no longer follows');
     expect(started.data?.message).toContain(
       '1 child process could not be adopted, and the debug adapter did not confirm releasing it; whether it continued running is not known.'
     );

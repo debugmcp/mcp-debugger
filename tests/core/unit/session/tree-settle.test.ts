@@ -81,14 +81,14 @@ describe('describeReleasedChildren (issue #1137)', () => {
 
   it('names the setting when child sessions are off', () => {
     expect(describeReleasedChildren({ releasedChildReports: 1, releasedChildCauses: { 'adoption-off': 1 } })).toBe(
-      '1 child process was released to run undebugged (child sessions are off: DEBUG_MCP_MAX_CHILD_SESSIONS=0): ' +
+      '1 child process was released and the debugger no longer follows it (child sessions are off: DEBUG_MCP_MAX_CHILD_SESSIONS=0): ' +
       'a breakpoint only it reaches will not hit.'
     );
   });
 
   it('names the cap that was reached, as a limit rather than as a variable somebody set', () => {
     expect(describeReleasedChildren({ releasedChildReports: 8, releasedChildCauses: { cap: 8 }, releasedChildCap: 32 })).toBe(
-      '8 child processes were released to run undebugged (the tree was at its child-session cap of 32, ' +
+      '8 child processes were released and the debugger no longer follows them (the tree was at its child-session cap of 32, ' +
       'which DEBUG_MCP_MAX_CHILD_SESSIONS raises): a breakpoint only they reach will not hit.'
     );
   });
@@ -108,7 +108,7 @@ describe('describeReleasedChildren (issue #1137)', () => {
         releasedChildCap: 4
       })
     ).toBe(
-      '3 child processes were released to run undebugged (2: the tree was at its child-session cap of 4, ' +
+      '3 child processes were released and the debugger no longer follows them (2: the tree was at its child-session cap of 4, ' +
       "which DEBUG_MCP_MAX_CHILD_SESSIONS raises; 1: adoption failed, and the server log has the adapter's error): " +
       'a breakpoint only they reach will not hit.'
     );
@@ -116,13 +116,13 @@ describe('describeReleasedChildren (issue #1137)', () => {
 
   it('still explains a count whose cause was not recorded', () => {
     expect(describeReleasedChildren({ releasedChildReports: 2 })).toBe(
-      '2 child processes were released to run undebugged: a breakpoint only they reach will not hit.'
+      '2 child processes were released and the debugger no longer follows them: a breakpoint only they reach will not hit.'
     );
   });
 });
 
 describe('withReleasedChildren', () => {
-  const note = '1 child process was released to run undebugged: a breakpoint only it reaches will not hit.';
+  const note = '1 child process was released and the debugger no longer follows it: a breakpoint only it reaches will not hit.';
 
   it('leaves a message alone when there is nothing to add', () => {
     expect(withReleasedChildren('Paused (breakpoint) at /w/a.py:3', undefined)).toBe('Paused (breakpoint) at /w/a.py:3');

@@ -1,6 +1,6 @@
 /**
  * The session tree with real js-debug (issue #1082): a Node program's forks
- * used to be released to run undebugged after the program's own target (#501).
+ * used to be released and the debugger no longer follows after the program's own target (#501).
  * With `autoAttachChildProcesses` on, js-debug reports each fork on the
  * program's connection and the server adopts it as a child debug session on a
  * connection of its own — the M1 mechanism (#1081) under js-debug's measured
@@ -371,10 +371,8 @@ describe('JavaScript forks as child sessions (the session tree, issue #1082)', (
     // that the fork was released, and which setting decided it — so "without
     // hitting any breakpoint" no longer reads as a wrong breakpoint.
     const RELEASED =
-      '1 child process was released to run undebugged (child sessions are off: DEBUG_MCP_MAX_CHILD_SESSIONS=0): ' +
+      '1 child process was released and the debugger no longer follows it (child sessions are off: DEBUG_MCP_MAX_CHILD_SESSIONS=0): ' +
       'a breakpoint only it reaches will not hit.';
-    // "to run undebugged" describes the release's intent, not proof the child
-    // survived the engine's detach. Keep checking the server's exact wording.
     expect(JSON.stringify(ended)).toContain(RELEASED);
     // A launch that answered while the program was still running promised a
     // pause at the breakpoint; once the fork has been released, the same answer

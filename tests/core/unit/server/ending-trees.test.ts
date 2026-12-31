@@ -57,6 +57,7 @@ async function tree(borrowed = true, js = false) {
 const connections = () => (s.worker as unknown as { childConnections: ChildConnections }).childConnections;
 const frames = (peer = s.dap) => peer.requests.filter(r => r.command === 'disconnect').map(r => r.arguments.terminateDebuggee);
 const confirmed = 'The debug adapter confirmed the detach in its response; the server did not ask it to end the process.';
+const childConfirmed = 'The debug adapter confirmed the detach in its response. The debugger no longer follows the child.';
 const refusal = 'Release not confirmed: the debug adapter refused the request.';
 
 it.each([true, false])('trace 6 child terminated, borrowed=%s', async borrowed => {
@@ -95,7 +96,7 @@ it.each([true, false])('A2 cancel during attach, throwaway=%s', async js => {
   expect(s.dap.connections).toHaveLength(js ? 3 : 2);
   expect(frames(child)).toEqual(js ? [] : [false]);
   expect(frames()).toEqual([]);
-  expect(JSON.parse(answer)).toEqual({ success: true, released: true, message: 'Closed debug session: session-1. ' + confirmed });
+  expect(JSON.parse(answer)).toEqual({ success: true, released: true, message: 'Closed debug session: session-1. ' + childConfirmed });
 });
 
 it.each(['close', 'detach', 'idle', 'single'])('E19/E21 refusal via %s', async mode => {
@@ -254,7 +255,7 @@ it.each(['terminated', 'silence', 'exit'])('child disconnect on its own socket, 
       message: 'Closed debug session: session-1. The server requested termination. The program exited with code 7. The debug adapter answered the request. Whether the program exited because of this request or on its own was not observed.' });
   } else if (mode === 'terminated') {
     expect(result).toEqual({ success: true, released: true, connectionClosedBy: 'server',
-      message: 'Closed debug session: session-1. ' + confirmed.replace('in its response', 'by ending the session (terminated)') });
+      message: 'Closed debug session: session-1. ' + childConfirmed.replace('in its response', 'by ending the session (terminated)') });
   } else {
     const warning = 'Release not confirmed: no answer (the server closed the connection).';
     expect(result).toEqual({ success: true, connectionClosedBy: 'server', warning, message: 'Closed debug session: session-1. ' + warning });
@@ -322,13 +323,13 @@ it('a child response followed by terminated in the same read still confirms the 
   const held = child.hold('disconnect');
   const result = s.call('close_debug_session', { sessionId: id });
   child.send(response(await held), event('terminated'));
-  expect(JSON.parse(await result)).toEqual({ success: true, message: 'Closed debug session: session-1. ' + confirmed, released: true });
+  expect(JSON.parse(await result)).toEqual({ success: true, message: 'Closed debug session: session-1. ' + childConfirmed, released: true });
 });
 
 it('a launched child with release policy records a release intent', async () => {
   const { ending, id } = await tree(false, true);
   expect(JSON.parse(await s.call('close_debug_session', { sessionId: id }))).toEqual({
-    success: true, released: true, message: 'Closed debug session: session-1. ' + confirmed
+    success: true, released: true, message: 'Closed debug session: session-1. ' + childConfirmed
   });
   expect(ending.stopRequest?.kind).toBe('release');
 });
@@ -345,7 +346,7 @@ it('E19 acknowledged and refused siblings retain distinct outcomes through detac
     detail: 'busy', warning: 'Child session session-1. ' + refusal };
   expect(JSON.parse(await result)).toEqual({ success: true, state: 'stopped', ...data, data });
   expect(JSON.parse(await s.call('wait_for_stop', { sessionId: second }))).toEqual({
-    success: true, state: 'stopped', sessionId: 'session-2', released: true, message: confirmed
+    success: true, state: 'stopped', sessionId: 'session-2', released: true, message: childConfirmed
   });
   const closed = await s.manager.closeSessionReporting(s.id);
   expect(closed.releasedSessionIds).toContain(second);
@@ -383,7 +384,13 @@ it.each(['close_debug_session', 'detach_from_process'])('E19 child stop fails be
   const { member } = await tree();
   vi.spyOn(member.proxyManager!, 'stop').mockRejectedValueOnce(Error('blocked'));
   const answer = JSON.parse(await s.call(tool));
-  const warning = 'Child session session-1. Release not confirmed: stopping the child connection failed.';
+  if (tool === 'detach_from_process') {
+    const row = JSON.parse(await s.call('list_debug_sessions')).sessions[1];
+    expect(row.released).toBeUndefined();
+    expect(row).toMatchObject({ state: 'stopped', endNote: 'Child release failed. blocked',
+      message: 'Child release failed.', detail: 'blocked' });
+  }
+  const warning = 'Child session session-1. Child release failed.';
   const fields = { message: confirmed, released: true, detail: 'blocked', warning };
   expect(answer).toEqual(tool === 'detach_from_process'
     ? { success: true, state: 'stopped', ...fields, data: fields }
@@ -545,8 +552,8 @@ it('unbound throwaway slower than the childClose backstop returns stop-failed wa
     expect(answer).toEqual({
       success: false,
       detail: expect.stringContaining("Debug adapter did not respond to 'childClose' request within"),
-      warning: 'Release not confirmed: stopping the child connection failed. Stopping the debugger failed: the session was removed all the same, and whether its connection to the adapter was closed is not known',
-      message: 'Closed debug session: session-1. Release not confirmed: stopping the child connection failed.'
+      warning: 'Child release failed. Stopping the debugger failed: the session was removed all the same, and whether its connection to the adapter was closed is not known',
+      message: 'Closed debug session: session-1. Child release failed.'
     });
     expect(answer.released).toBeUndefined();
   } finally {

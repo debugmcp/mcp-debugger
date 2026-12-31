@@ -255,8 +255,7 @@ export function hasOpenableSourcePath(file: string): boolean {
 /**
  * Hoist the session tree's answer fields (issue #1081) beside `pending`:
  * `children` (every descendant with its state), `childrenClosed` (what a
- * relaunch or a close took with it) and `childrenReleased` (children that run
- * undebugged this run) — copied whenever the session layer set them, so a
+ * relaunch or a close took with it) and `childrenReleased` (confirmed child releases) — copied whenever the session layer set them, so a
  * session with no tree keeps exactly the fields it had.
  */
 export function hoistTreeFields(response: Record<string, unknown>, data: TreeAnswerFields | undefined): void {

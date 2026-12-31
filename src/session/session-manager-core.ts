@@ -330,7 +330,7 @@ export interface TreeAnswerFields {
   /** Every descendant with its state; absent when the session has none. */
   children?: ChildSessionSummary[];
   /**
-   * Reports released to run undebugged in this session's subtree during
+   * Reports released without adoption in this session's subtree during
    * this run (beyond the cap, or a failed adoption whose release the adapter
    * confirmed): a running total, never consumed, so concurrent waiters read
    * the same number.
@@ -374,7 +374,7 @@ export type LaunchResultData = DebugResultData & StopAnswerFields & TreeAnswerFi
 
 /**
  * What a detach returns on top of the common fields (the session tree, issue
- * #1081): the children a plain detach released to run undebugged, or a
+ * #1081): the children whose detach was acknowledged, or a
  * terminating detach closed.
  */
 export type DetachResultData = DebugResultData & Pick<TreeAnswerFields, 'childrenReleased' | 'childrenClosed'> & {
@@ -1472,7 +1472,7 @@ export abstract class SessionManagerCore extends EventEmitter {
 
   /**
    * Close one session: its own proxy (a root's worker, a child's connection
-   * — ended, or released to run on when `releaseChild` is set), its row, its
+   * — ended, or asked to detach when `releaseChild` is set), its row, its
    * waiters.
    */
   protected async closeSingleSession(sessionId: string, options: { releaseChild?: boolean } = {}): Promise<boolean> {
@@ -1856,8 +1856,7 @@ export abstract class SessionManagerCore extends EventEmitter {
    * breakpoints, a proxy view over the same worker, wired like a root. The
    * child is `running` from the moment the adoption is sent — its first stop
    * can land before the adoption's answer and must not be clobbered. Beyond
-   * the cap, or when the adoption fails, the child is released to run
-   * undebugged and no row remains.
+   * the cap, or when the adoption fails, the server requests release and no row remains.
    */
   protected async adoptReportedChild(
     parent: ManagedSession,
