@@ -61,6 +61,44 @@ describe('undeclared tool arguments', () => {
   });
 
   const bp = { sessionId: 's', file: 'main.py', line: 1 };
+  async function breakpointWarning(extra: Record<string, unknown>): Promise<string> {
+    vi.mocked(TOOL_HANDLERS.set_breakpoint).mockResolvedValueOnce(jsonResult({ success: true }));
+    const answer = await call('set_breakpoint', { ...bp, ...extra });
+    expect(answer.success).toBe(true);
+    return answer.warning;
+  }
+
+  it('truncates a megabyte name before echoing it', async () => {
+    const warning = await breakpointWarning({ ['x'.repeat(1024 * 1024)]: true });
+    expect(warning.length).toBeLessThan(500);
+    expect(warning).toContain('"' + 'x'.repeat(63) + '…"');
+  });
+
+  it('quotes and escapes control characters even at the truncation boundary', async () => {
+    const prefix = '"\n\t' + '\x01'.repeat(60);
+    const warning = await breakpointWarning({ [prefix + 'suffix']: true });
+    expect(warning).toContain(JSON.stringify(prefix + '…'));
+  });
+
+  it('lists and suggests only the first ten of 5000 unused keys', async () => {
+    const keys = Array.from({ length: 5000 }, (_, i) => 'condition' + i);
+    const warning = await breakpointWarning(Object.fromEntries(keys.map(key => [key, 1])));
+    expect(warning.length).toBeLessThan(1200);
+    expect(warning).toContain('"condition9" and 4990 more');
+    expect(warning).not.toContain('"condition10"');
+    expect(warning.match(/Did you mean/g)).toHaveLength(10);
+  });
+
+  it('suggests a spelling two characters longer', async () => {
+    expect(await breakpointWarning({ conditn: 1 })).toContain('Did you mean "condition"?');
+  });
+
+  it('lists all declared names in schema order', async () => {
+    const schema = tools.find(tool => tool.name === 'set_breakpoint')!.inputSchema;
+    const names = Object.keys(schema.properties ?? {}).join(', ');
+    expect(await breakpointWarning({ other: 1 })).toContain(`Its arguments are: ${names}.`);
+  });
+
   it('groups unused keys and suggests the closest declared spelling', async () => {
     vi.mocked(TOOL_HANDLERS.set_breakpoint).mockResolvedValueOnce(jsonResult({ success: true, warning: 'Moved.' }));
     const { warning } = await call('set_breakpoint', { ...bp, hitCondition: '4', conditon: false });
@@ -69,6 +107,8 @@ describe('undeclared tool arguments', () => {
     expect(warning).toContain('Did you mean "condition"?');
     expect(warning).toContain('Moved.');
     expect(warning.match(/set_breakpoint/g)).toHaveLength(1);
+    expect(warning).toContain('has no arguments named "hitCondition", "conditon"; they were not used.');
+    expect(warning).toContain('For "conditon": Did you mean "condition"?');
   });
 
   it('keeps the error and its existing warning', async () => {

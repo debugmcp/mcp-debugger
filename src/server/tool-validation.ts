@@ -128,17 +128,28 @@ export const TOP_LEVEL_DAP_LAUNCH_ALIASES = [
 
 export type TopLevelDapLaunchAliasKey = (typeof TOP_LEVEL_DAP_LAUNCH_ALIASES)[number];
 
+const MAX_UNUSED_KEYS = 10;
+const MAX_KEY_LENGTH = 64;
+
+function quotedKey(key: string): string {
+  return JSON.stringify(key.length > MAX_KEY_LENGTH ? key.slice(0, MAX_KEY_LENGTH - 1) + '…' : key);
+}
+
 /** Only inspect the outer argument names. Launch intake owns its accepted aliases. */
 export function undeclaredArgumentWarning(definition: ToolDefinition, keys: string[]): string | undefined {
   const properties = definition.inputSchema.properties ?? {};
-  const unused = keys.filter(key =>
-    !Object.prototype.hasOwnProperty.call(properties, key) &&
-    !(definition.name === 'start_debugging' && TOP_LEVEL_DAP_LAUNCH_ALIASES.some(alias => alias === key))
-  );
+  const unused: string[] = [];
+  let omitted = 0;
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(properties, key)) continue;
+    if (definition.name === 'start_debugging' && TOP_LEVEL_DAP_LAUNCH_ALIASES.some(alias => alias === key)) continue;
+    if (unused.length < MAX_UNUSED_KEYS) unused.push(key);
+    else omitted++;
+  }
   if (!unused.length) return undefined;
 
   const declared = Object.keys(properties);
-  const names = unused.map(key => JSON.stringify(key)).join(', ');
+  const names = unused.map(quotedKey).join(', ') + (omitted ? ` and ${omitted} more` : '');
   const message = unused.length === 1
     ? `${definition.name} has no argument ${names}; it was not used.`
     : `${definition.name} has no arguments named ${names}; they were not used.`;
@@ -149,7 +160,7 @@ export function undeclaredArgumentWarning(definition: ToolDefinition, keys: stri
     // Avoid building a distance matrix for arbitrarily long caller-supplied names.
     const suggestion = didYouMean(key, declared.filter(name => Math.abs(name.length - key.length) <= 2));
     if (suggestion) {
-      const prefix = unused.length > 1 ? `For ${JSON.stringify(key)}: ` : '';
+      const prefix = unused.length > 1 ? `For ${quotedKey(key)}: ` : '';
       hints.push(`${prefix}Did you mean "${suggestion}"?`);
     }
   }

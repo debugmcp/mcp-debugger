@@ -5,7 +5,7 @@
  * CallTool dispatch (request sanitizing for logs, payload-success extraction
  * for the tool:response log line).
  */
-import { ProtocolError, ServerResult, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { ProtocolError, ServerResult, ProtocolErrorCode, type CallToolResult } from '@modelcontextprotocol/server';
 import path from 'path';
 import {
   getErrorMessage,
@@ -28,12 +28,23 @@ export function prettyJsonResult(payload: unknown): ToolResult {
 }
 
 /** Append to the same top-level warning on successful and failed JSON answers. */
-export function withToolWarning(result: ToolResult, warning: string | undefined): ToolResult {
-  if (!warning) return result;
-  const text = result.content[0].text;
-  const payload = JSON.parse(text) as { warning?: string };
-  payload.warning = payload.warning ? `${payload.warning} ${warning}` : warning;
-  return text.includes('\n') ? prettyJsonResult(payload) : jsonResult(payload);
+export function withToolWarning(result: CallToolResult, warning: string | undefined): CallToolResult {
+  // Never change just one representation of a structured answer.
+  if (!warning || result.structuredContent !== undefined) return result;
+  const first = result.content?.[0];
+  if (first?.type !== 'text' || typeof first.text !== 'string') return result;
+  try {
+    const payload = JSON.parse(first.text) as unknown;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return result;
+    const prior = 'warning' in payload ? payload.warning : undefined;
+    if (prior !== undefined && typeof prior !== 'string') return result;
+    const joined = prior ? `${/[.!?]$/.test(prior) ? prior : `${prior}.`} ${warning}` : warning;
+    const text = JSON.stringify({ ...payload, warning: joined }, null, first.text.includes('\n') ? 2 : undefined);
+    return { ...result, content: [{ ...first, text }, ...result.content.slice(1)] };
+  } catch {
+    // An optional warning must never turn a completed call into a failure.
+    return result;
+  }
 }
 
 /**
