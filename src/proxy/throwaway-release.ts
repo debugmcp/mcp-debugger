@@ -38,9 +38,9 @@ export interface ThrowawayReleaseOptions {
 }
 
 export interface ThrowawayReleaseOutcome {
-  /** Whether the pending target was attached (and therefore resumed). */
+  /** Whether the attach succeeded. */
   attached: boolean;
-  /** Whether the throwaway sequence unparked the pending target before its deadline. */
+  /** Whether the adapter confirmed the disconnect after attach. */
   released: boolean;
   /** What happened to the throwaway connection's own disconnect request. */
   disconnect:
@@ -50,7 +50,7 @@ export interface ThrowawayReleaseOutcome {
     | { status: 'not-sent'; error?: unknown };
 }
 
-/** Attach to the pending target and detach again; true when the target was resumed. */
+/** Attach to the pending target and detach again, returning whether the adapter confirmed detach. */
 export async function releaseByThrowawayAttach(options: ThrowawayReleaseOptions): Promise<boolean> {
   return (await releaseByThrowawayAttachWithOutcome(options)).released;
 }
@@ -133,7 +133,8 @@ export async function releaseByThrowawayAttachWithOutcome(options: ThrowawayRele
         ? { status: 'refused', error }
         : { status: 'no-answer', error };
     }
-    return { attached: true, released: true, disconnect };
+    const released = disconnect.status === 'answered' && disconnect.response.success === true;
+    return { attached: true, released, disconnect };
   } catch (error) {
     logger.error(`[release:${label}] Failed to release the pending target: ${error instanceof Error ? error.message : String(error)}`);
     return {

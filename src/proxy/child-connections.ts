@@ -619,7 +619,7 @@ export class ChildConnections extends EventEmitter {
         outcomePromise = Promise.resolve('unconfirmed');
       } else {
         const sent = responder.call(held.client, held.request, {}, false, reason);
-        outcomePromise = Promise.resolve(sent === false ? 'unconfirmed' : 'confirmed');
+        outcomePromise = Promise.resolve(sent === true ? 'confirmed' : 'unconfirmed');
       }
     } catch {
       outcomePromise = Promise.resolve('unconfirmed');

@@ -1158,6 +1158,29 @@ describe('SessionManager child sessions (issue #1081)', () => {
   });
 
   describe('the tree answers (issue #1081, the designed flow)', () => {
+    it.each([
+      { body: { held: true }, count: undefined },
+      { body: { held: true, released: true }, count: 1 }
+    ])('counts only explicit release confirmation for $body', async ({ body, count }) => {
+      build({ DEBUG_MCP_MAX_CHILD_SESSIONS: '0' });
+      const rootId = await startRoot();
+      vi.spyOn(dependencies.mockProxyManager, 'sendDapRequest').mockResolvedValueOnce({
+        seq: 1, type: 'response', request_seq: 1, command: 'childRelease', success: true, body
+      });
+      dependencies.mockProxyManager.simulateEvent('child-reported', report('r1'));
+      await vi.runAllTimersAsync();
+
+      const { data } = await sessionManager.waitForStop(rootId, 100);
+      expect(data?.childrenReleased).toBe(count);
+      if (count === undefined) {
+        expect(sessionManager.getSession(rootId)?.unconfirmedChildReleases).toBe(1);
+        expect(data?.message).toContain('whether it continued running is not known');
+        expect(data?.message).not.toContain('was released');
+      } else {
+        expect(data?.message).toContain('1 child process was released');
+      }
+    });
+
     it("a child released beyond the cap is counted on the parent's next wait answer as childrenReleased", async () => {
       build({ DEBUG_MCP_MAX_CHILD_SESSIONS: '0' });
       const rootId = await startRoot();

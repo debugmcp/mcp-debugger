@@ -26,7 +26,7 @@ describe('releaseByThrowawayAttach', () => {
         // js-debug posts `thread` once the target runs: the ready signal.
         setImmediate(() => client.emit('event', { event: 'thread', body: { reason: 'started', threadId: 1 } }));
       }
-      return { body: {} };
+      return { success: true, body: {} };
     });
 
     const released = await releaseByThrowawayAttach({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
@@ -47,7 +47,7 @@ describe('releaseByThrowawayAttach', () => {
       if (command === 'configurationDone') {
         throw new Error('not required');
       }
-      return { body: {} };
+      return { success: true, body: {} };
     });
 
     const releasing = releaseByThrowawayAttach({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
@@ -147,7 +147,7 @@ describe('releaseByThrowawayAttach', () => {
       if (command === 'attach') {
         client.emit('event', { event: 'thread', body: { reason: 'started', threadId: 1 } });
       }
-      return { body: {} };
+      return { success: true, body: {} };
     });
     const releasing = releaseByThrowawayAttach({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
     await vi.advanceTimersByTimeAsync(0);
@@ -188,7 +188,7 @@ describe('releaseByThrowawayAttach', () => {
       return { body: {} };
     });
 
-    expect(await releaseByThrowawayAttach({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger })).toBe(true);
+    expect(await releaseByThrowawayAttach({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger })).toBe(false);
     expect(client.shutdown).toHaveBeenCalledTimes(1);
     expect(client.listenerCount('error')).toBe(0);
     expect(client.listenerCount('close')).toBe(0);
@@ -212,6 +212,23 @@ describe('releaseByThrowawayAttach', () => {
         released: true,
         disconnect: { status: 'answered', response: disconnectReply }
       });
+    });
+
+    it('does not confirm a disconnect that times out inside the outer deadline', async () => {
+      vi.useFakeTimers();
+      const client = createMockDapClient();
+      client.sendRequest.mockImplementation(async (command, _args, timeoutMs) => {
+        if (command === 'disconnect') {
+          await new Promise((_, reject) => setTimeout(() => reject(new Error('disconnect timed out')), timeoutMs));
+        }
+        return { success: true };
+      });
+
+      const releasing = releaseByThrowawayAttachWithOutcome({ client, policy: JsDebugAdapterPolicy, attachArguments, label: 'fork-1', logger });
+      await vi.advanceTimersByTimeAsync(1_500 + 3_000);
+
+      expect(await releasing).toMatchObject({ attached: true, released: false, disconnect: { status: 'no-answer' } });
+      expect(client.shutdown).toHaveBeenCalledTimes(1);
     });
 
     it('reports not attached and disconnect not-sent when connect fails', async () => {
@@ -245,7 +262,7 @@ describe('releaseByThrowawayAttach', () => {
 
       expect(outcome).toMatchObject({
         attached: true,
-        released: true,
+        released: false,
         disconnect: { status: 'no-answer', error: expect.any(Error) }
       });
     });
@@ -268,7 +285,7 @@ describe('releaseByThrowawayAttach', () => {
 
       expect(outcome).toEqual({
         attached: true,
-        released: true,
+        released: false,
         disconnect: { status: 'refused', error: refusal }
       });
     });
