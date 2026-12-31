@@ -2451,6 +2451,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           reason,
           ...(reason !== rawReason ? { rawReason } : {}),
           threadId,
+          ...(typeof body?.allThreadsStopped === 'boolean' ? { allThreadsStopped: body.allThreadsStopped } : {}),
           timestamp: Date.now(),
           ...(body?.description ? { description: body.description } : {}),
           ...(body?.text ? { text: body.text } : {})
@@ -2512,6 +2513,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           reason,
           ...(reason !== rawReason ? { rawReason } : {}),
           threadId,
+          ...(typeof body?.allThreadsStopped === 'boolean' ? { allThreadsStopped: body.allThreadsStopped } : {}),
           timestamp: Date.now(),
           ...(body?.description ? { description: exceptionName(body.description) } : {}),
           ...(body?.text ? { text: exceptionName(body.text) } : {})

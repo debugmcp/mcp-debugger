@@ -1058,7 +1058,18 @@ export class ExecutionController {
       throw new ProxyNotRunningError(sessionId, 'pause', proxyStoppedReason(session));
     }
 
-    if (session.state === SessionState.PAUSED) {
+    // A stop that reported allThreadsStopped: false left other threads running
+    // (e.g. a Java thread-policy breakpoint). Only bypass "Already paused" when
+    // the policy pins pauseAllThreads: true (meaning a pause on this engine
+    // stops every thread without discovery) and the caller did not name the
+    // single thread already at this stop (issue #1599).
+    const partialStop =
+      session.state === SessionState.PAUSED &&
+      session.lastStop?.allThreadsStopped === false &&
+      (!threadId || threadId !== session.lastStop.threadId) &&
+      pauseAllThreadId(this.ctx.selectPolicy(session.language).getAttachBehavior?.()) !== undefined;
+
+    if (session.state === SessionState.PAUSED && !partialStop) {
       const stop = bindStop(this.ctx, sessionId, session)?.stop;
       return {
         success: true,
@@ -1071,7 +1082,7 @@ export class ExecutionController {
       };
     }
 
-    if (session.state !== SessionState.RUNNING && !unknownState(session)) {
+    if (session.state !== SessionState.RUNNING && !unknownState(session) && !partialStop) {
       // With the why while the launch is still initializing with the
       // debugger off (issue #749) — every other surface carries it in that
       // state.
@@ -1142,7 +1153,8 @@ export class ExecutionController {
       proxyManager,
       threadId: effectiveThreadId,
       timeoutMs: this.ctx.tunables.pauseGraceMs,
-      source: 'user'
+      source: 'user',
+      ...(partialStop ? { previousStop: lastStopBefore } : {})
     });
     // The await above lets asynchronous proxy events mutate session.state;
     // keeping this behind a function also prevents TypeScript from retaining

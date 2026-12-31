@@ -28,6 +28,12 @@ export interface CoordinatePauseInput {
   threadId: number;
   timeoutMs: number;
   source: 'user' | 'attach';
+  /**
+   * When pausing from an already-PAUSED partial stop (`allThreadsStopped: false`),
+   * the stop that was already on record before this request; it must not satisfy
+   * this pause on its own (issue #1599).
+   */
+  previousStop?: ManagedSession['lastStop'];
 }
 
 export interface PauseCoordinatorContext {
@@ -76,14 +82,16 @@ export class PauseCoordinator {
   }
 
   private async pauseOnce(input: CoordinatePauseInput): Promise<PauseOutcome> {
-    const { session, proxyManager, threadId, timeoutMs, source } = input;
+    const { session, proxyManager, threadId, timeoutMs, source, previousStop } = input;
+    const sessionPaused = () =>
+      session.state === SessionState.PAUSED &&
+      (previousStop === undefined || session.lastStop !== previousStop);
 
     // A stop may have landed while the caller was discovering a thread.
-    if (session.state === SessionState.PAUSED) {
+    if (sessionPaused()) {
       clearPauseIntent(session);
       return { status: 'observed' };
     }
-    const sessionPaused = () => session.state === SessionState.PAUSED;
 
     let stoppedSeen = false;
     let endedSeen = false;
@@ -149,7 +157,9 @@ export class PauseCoordinator {
     try {
       // An intent that is still armed is a pause waiting in the target, and
       // the wake is itself an evaluation: exactly what that pause fires in.
-      if (getCurrentPauseIntent(session) === undefined) {
+      // When pausing from an already-paused partial stop, do not evaluate a
+      // wake expression on the paused thread.
+      if (previousStop === undefined && getCurrentPauseIntent(session) === undefined) {
         await this.wakeBeforePause(session, proxyManager);
         if (sessionPaused() && session.lastStop) {
           return observed();
