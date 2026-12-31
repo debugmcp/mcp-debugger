@@ -1,7 +1,7 @@
 [project]
 name = "debug-mcp-server-launcher"
 # Kept tidy by scripts/sync-versions.cjs; release.yml stamps the published value from the git tag.
-version = "0.28.0-beta.1"
+version = "0.28.0"
 description = "Launcher for debug-mcp-server. This package ensures debugpy is installed and provides instructions to run the main server (Node.js or Docker)."
 readme = "README.md"
 requires-python = ">=3.8"
