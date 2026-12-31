@@ -894,6 +894,42 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
   );
 
   it(
+    'stops only where a COBOL-named condition holds, NOT = included, and refuses a condition outside the grammar by name (issue #1526)',
+    async (ctx) => {
+      const sourcePath = cobolSourcePath('perform');
+      sessionId = (await call('create_debug_session', { language: 'cobol', name: 'cobol-smoke-conditions' })).sessionId as string;
+      // 6000-VARY runs with WS-V = 1, 2, 3: the condition holds on the first and the last.
+      expect((await call('set_breakpoint', { file: sourcePath, line: PF_VARY_BODY_LINE, condition: 'WS-V NOT = 2' })).success).toBe(true);
+      // WS-FLAG stays "Y": the three 2000-BUMP hits are false and resume without a stop.
+      expect((await call('set_breakpoint', { file: sourcePath, line: PF_BUMP_BODY_LINE, condition: "WS-FLAG = 'N'" })).success).toBe(true);
+      const refused = await callToolSafely(mcpClient!, 'set_breakpoint', { sessionId, file: sourcePath, line: PF_INNER_BODY_LINE, condition: 'WS-V NOT >= 2' });
+      expect(refused.success).toBe(false);
+      expect(String(refused.message)).toContain('"WS-V NOT >= 2"');
+      expect(String(refused.message)).toContain('NOT =');
+
+      await startOrSkip(ctx, { scriptPath: sourcePath, dapLaunchArgs: { stopOnEntry: false } }, 'conditions');
+      const seen: string[] = [];
+      for (const expected of ['1', '3']) {
+        const paused = await pollState('paused', 30000);
+        expect(paused?.lastStop?.reason).toBe('breakpoint');
+        const top = (await fetchStackTrace()).find(isCobolFrame);
+        expect(top?.line).toBe(PF_VARY_BODY_LINE);
+        seen.push(String((await call('evaluate_expression', { expression: 'WS-V' })).result));
+        expect(seen.at(-1)).toBe(expected);
+        await callToolSafely(mcpClient!, 'continue_execution', { sessionId });
+      }
+      expect((await pollState('stopped', 20000))?.exitCode).toBe(0);
+      expect(seen).toEqual(['1', '3']);
+
+      const listed = await call('list_breakpoints', {}) as { breakpoints?: Array<{ line?: number; condition?: string; verified?: boolean }> };
+      // The refused one was never stored; the two kept carry their conditions as written.
+      expect(listed.breakpoints?.map(b => [b.line, b.condition]).sort((x, y) => Number(x[0]) - Number(y[0])))
+        .toEqual([[PF_BUMP_BODY_LINE, "WS-FLAG = 'N'"], [PF_VARY_BODY_LINE, 'WS-V NOT = 2']]);
+    },
+    120000
+  );
+
+  it(
     'completes a noDebug launch through the shim (issue #746 behaviour preserved)',
     async (ctx) => {
       const { sourcePath, binaryPath } = prepareCobolExample('hello');
