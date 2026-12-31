@@ -175,7 +175,7 @@ describe('pause_execution at a partial stop (issue #1599)', () => {
     expect(result.data?.stopReason).toBe('pause');
     expect(result.data?.location).toEqual({ file: '/app/Main.java', line: 19, column: 0 });
     expect(result.data?.note).toContain(
-      'The earlier breakpoint stop was on thread 7; use get_stack_trace with threadId 7 to read it.'
+      'The earlier breakpoint stop was on thread 7. If it is still stopped, get_stack_trace with threadId 7 reads its current stack.'
     );
     expect(sessionManager.getSession(session.id)?.lastStop).toMatchObject({
       reason: 'pause',
@@ -272,7 +272,7 @@ describe('pause_execution at a partial stop (issue #1599)', () => {
       const result = await sessionManager.pause(session.id);
       expect(result.data?.note).toContain('java.lang.Thread.sleep0');
       expect(result.data?.note).toContain(
-        'The earlier breakpoint stop was on thread 612; use get_stack_trace with threadId 612 to read it.'
+        'The earlier breakpoint stop was on thread 612. If it is still stopped, get_stack_trace with threadId 612 reads its current stack.'
       );
     }
 
@@ -720,5 +720,171 @@ describe('pause_execution at a partial stop (issue #1599)', () => {
     const waited = await sessionManager.waitForStop(session.id, 30000);
     expect(waited.state).toBe(SessionState.PAUSED);
     expect(waited.data?.lastStop).toMatchObject({ reason: 'breakpoint', threadId: 7 });
+  });
+
+  it('omits the earlier-stop note when a continue during the landing read rebinds both overlapping pauses to a later unrelated breakpoint', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createStoppedSession(
+      sessionManager,
+      dependencies,
+      { reason: 'breakpoint', threadId: 7, allThreadsStopped: false },
+      { getAttachBehavior: JavaAdapterPolicy.getAttachBehavior }
+    );
+
+    const pendingFirstStacks: Array<() => void> = [];
+    let firstWave = true;
+    dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string, args?: { threadId?: number }) => {
+      if (command === 'pause') {
+        return { success: true };
+      }
+      if (command === 'continue') {
+        return { success: true, body: { allThreadsContinued: true } };
+      }
+      if (command === 'stackTrace') {
+        if (firstWave && args?.threadId === 1) {
+          await new Promise<void>(resolve => { pendingFirstStacks.push(resolve); });
+        }
+        return {
+          success: true,
+          body: {
+            stackFrames: [{ id: 20, name: 'Main.other', source: { path: '/app/Main.java' }, line: 40, column: 0 }],
+            totalFrames: 1
+          }
+        };
+      }
+      if (command === 'scopes') return { success: true, body: { scopes: [] } };
+      return { success: true };
+    });
+
+    const a = sessionManager.pause(session.id);
+    const b = sessionManager.pause(session.id);
+    dependencies.mockProxyManager.simulateStopped(1, 'pause', {
+      reason: 'pause',
+      threadId: 1,
+      allThreadsStopped: true
+    });
+    // Wait until both overlapping pauses have observed stop 1 and entered arrival's stack read.
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pendingFirstStacks.length).toBe(2);
+
+    // Continue during the landing read, then hit an unrelated all-threads breakpoint on thread 4.
+    firstWave = false;
+    await sessionManager.continue(session.id);
+    dependencies.mockProxyManager.simulateStopped(4, 'breakpoint', {
+      reason: 'breakpoint',
+      threadId: 4,
+      allThreadsStopped: true
+    });
+    for (const release of pendingFirstStacks) release();
+
+    const [rA, rB] = await Promise.all([a, b]);
+    expect(rA.data?.stopReason).toBe('breakpoint');
+    expect(rB.data?.stopReason).toBe('breakpoint');
+    expect(rA.data?.note ?? '').not.toContain('The earlier');
+    expect(rB.data?.note ?? '').not.toContain('The earlier');
+    expect(rA.data?.note ?? '').not.toContain('threadId 7');
+    expect(rB.data?.note ?? '').not.toContain('threadId 7');
+  });
+
+  it('rebased queued pause that times out names the rebased stop (not the original) and clears intent (kills mutant 3)', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createStoppedSession(
+      sessionManager,
+      dependencies,
+      { reason: 'breakpoint', threadId: 7, allThreadsStopped: false },
+      { getAttachBehavior: JavaAdapterPolicy.getAttachBehavior }
+    );
+
+    const pauses: number[] = [];
+    dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string, args?: { threadId?: number }) => {
+      if (command === 'pause') {
+        const target = args?.threadId ?? -1;
+        pauses.push(target);
+        if (target === 9) {
+          process.nextTick(() => {
+            dependencies.mockProxyManager.simulateStopped(9, 'pause', {
+              reason: 'pause',
+              threadId: 9,
+              allThreadsStopped: false
+            });
+          });
+        }
+        // target === 0 gets no stopped event and times out.
+        return { success: true };
+      }
+      if (command === 'stackTrace') {
+        return {
+          success: true,
+          body: {
+            stackFrames: [{ id: 11, name: 'Main.spin', source: { path: '/app/Main.java' }, line: 22, column: 0 }],
+            totalFrames: 1
+          }
+        };
+      }
+      if (command === 'scopes') return { success: true, body: { scopes: [] } };
+      return { success: true };
+    });
+
+    const p9 = sessionManager.pause(session.id, 9);
+    const pAll = sessionManager.pause(session.id);
+    await vi.advanceTimersByTimeAsync(6000);
+    const [r9, rAll] = await Promise.all([p9, pAll]);
+
+    expect(pauses).toEqual([9, 0]);
+    expect(r9.data?.message).toBe('Paused');
+    expect(rAll.success).toBe(true);
+    expect(rAll.state).toBe(SessionState.PAUSED);
+    expect(rAll.data?.pending).toBeUndefined();
+    expect(rAll.data?.stopReason).toBeUndefined();
+    expect(rAll.data?.message).toMatch(/accepted.*no new stop/i);
+    expect(rAll.data?.message).toContain('pause stop on thread 9');
+    expect(rAll.data?.message).not.toContain('thread 7');
+    expect(sessionManager.getSession(session.id)?.pauseIntent).toBeUndefined();
+  });
+
+  it('two overlapping pauses naming the same thread send only one pause request', async () => {
+    const { sessionManager, dependencies } = makeManager();
+    const session = await createStoppedSession(
+      sessionManager,
+      dependencies,
+      { reason: 'breakpoint', threadId: 7, allThreadsStopped: false },
+      { getAttachBehavior: JavaAdapterPolicy.getAttachBehavior }
+    );
+
+    const pauses: number[] = [];
+    dependencies.mockProxyManager.sendDapRequest = vi.fn().mockImplementation(async (command: string, args?: { threadId?: number }) => {
+      if (command === 'pause') {
+        pauses.push(args?.threadId ?? -1);
+        process.nextTick(() => {
+          dependencies.mockProxyManager.simulateStopped(9, 'pause', {
+            reason: 'pause',
+            threadId: 9,
+            allThreadsStopped: false
+          });
+        });
+        return { success: true };
+      }
+      if (command === 'stackTrace') {
+        return {
+          success: true,
+          body: {
+            stackFrames: [{ id: 11, name: 'Main.spin', source: { path: '/app/Main.java' }, line: 22, column: 0 }],
+            totalFrames: 1
+          }
+        };
+      }
+      if (command === 'scopes') return { success: true, body: { scopes: [] } };
+      return { success: true };
+    });
+
+    const [a, b] = await Promise.all([
+      sessionManager.pause(session.id, 9),
+      sessionManager.pause(session.id, 9)
+    ]);
+
+    expect(pauses).toEqual([9]);
+    expect(a.data?.message).toBe('Paused');
+    expect(b.data?.message).toBe('Paused');
+    expect(sessionManager.getSession(session.id)?.pauseIntent).toBeUndefined();
   });
 });

@@ -26,3 +26,15 @@ export function isPartialStop(stop: SessionStopInfo | undefined): boolean {
 export function isAllThreadsStop(stop: SessionStopInfo | undefined): boolean {
   return stop !== undefined && stopScopes.get(stop) === true;
 }
+
+/**
+ * Whether a paused stop with `allThreadsStopped: false` still requires sending
+ * a pause request for `threadId` (`0` or `undefined` means pause all threads;
+ * a nonzero id means pause that specific thread) (issue #1599).
+ */
+export function partialStopRequiresPause(
+  stop: SessionStopInfo | undefined,
+  threadId: number | undefined
+): boolean {
+  return isPartialStop(stop) && (!threadId || threadId !== stop?.threadId);
+}

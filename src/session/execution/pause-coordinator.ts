@@ -10,7 +10,7 @@ import type { IProxyManager } from '../../proxy/proxy-manager.js';
 import type { ManagedSession } from '../session-store.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
 import { armPauseIntent, clearPauseIntent, getCurrentPauseIntent, type PauseIntent } from './pause-intent.js';
-import { isPartialStop } from './stop-scope.js';
+import { partialStopRequiresPause } from './stop-scope.js';
 
 /**
  * How long the wake evaluation may take before the pause is requested without
@@ -39,16 +39,10 @@ export interface CoordinatePauseInput {
   /**
    * When pausing from an already-PAUSED partial stop (`allThreadsStopped: false`),
    * the stop that was already on record before this request; it must not satisfy
-   * this pause on its own (issue #1599).
+   * this pause on its own. On this path `threadId` is either `0` (pause all
+   * threads) or the explicit target thread id (issue #1599).
    */
   previousStop?: ManagedSession['lastStop'];
-  /**
-   * Explicit thread ID requested by the caller when pausing from a partial stop,
-   * or `undefined` for an unnamed / pause-all request. Used when a queued pause
-   * reaches the front to decide whether a stop produced by an earlier queued
-   * pause satisfies this request's scope (issue #1599).
-   */
-  requestedThreadId?: number;
 }
 
 export interface PauseCoordinatorContext {
@@ -103,7 +97,7 @@ export class PauseCoordinator {
     input: CoordinatePauseInput,
     generationAtEnqueue: number | undefined
   ): Promise<PauseOutcome> {
-    const { session, proxyManager, threadId, timeoutMs, source, requestedThreadId } = input;
+    const { session, proxyManager, threadId, timeoutMs, source } = input;
     let effectivePreviousStop = input.previousStop;
 
     // A queued pause must not dispatch to a proxy/session that ended or was
@@ -131,12 +125,11 @@ export class PauseCoordinator {
         return { status: 'observed' };
       }
       const currentStop = session.lastStop;
-      const satisfiesScope =
+      if (
         currentStop !== undefined &&
         currentStop !== effectivePreviousStop &&
-        (!isPartialStop(currentStop) ||
-          (requestedThreadId !== undefined && currentStop.threadId === requestedThreadId));
-      if (satisfiesScope) {
+        !partialStopRequiresPause(currentStop, threadId)
+      ) {
         clearPauseIntent(session);
         return { status: 'observed' };
       }

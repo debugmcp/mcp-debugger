@@ -501,7 +501,31 @@ describe('PauseCoordinator', () => {
       expect(proxy.sendDapRequest).toHaveBeenCalledWith('pause', { threadId: 0 });
     });
 
-    it('reuses a newer partial stop without sending when requestedThreadId matches the stopped thread (Major 1)', async () => {
+    it('returns unconfirmed (not observed) when a rebased partial-stop pause gets no new stop (kills mutant 3)', async () => {
+      vi.useFakeTimers();
+      const { proxy, session, coordinator } = fixture();
+      const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
+      recordStopScope(previousStop, false);
+      const otherPartial = { reason: 'pause', threadId: 9, timestamp: 2 };
+      recordStopScope(otherPartial, false);
+      session.lastStop = otherPartial;
+      setSessionStateForTest(session, SessionState.PAUSED);
+      proxy.sendDapRequest.mockResolvedValue({ success: true });
+
+      const result = coordinator.requestPause({
+        ...request(session, proxy, 25),
+        threadId: 0,
+        previousStop
+      });
+      await vi.advanceTimersByTimeAsync(25);
+
+      await expect(result).resolves.toEqual({ status: 'unconfirmed' });
+      expect(commands(proxy)).toEqual(['pause']);
+      expect(proxy.sendDapRequest).toHaveBeenCalledWith('pause', { threadId: 0 });
+      expect(session.pauseIntent).toBeUndefined();
+    });
+
+    it('reuses a newer partial stop without sending when threadId matches the stopped thread (Major 1)', async () => {
       const { proxy, session, coordinator } = fixture();
       const previousStop = { reason: 'breakpoint', threadId: 7, timestamp: 1 };
       recordStopScope(previousStop, false);
@@ -513,7 +537,6 @@ describe('PauseCoordinator', () => {
       await expect(coordinator.requestPause({
         ...request(session, proxy),
         threadId: 9,
-        requestedThreadId: 9,
         previousStop
       })).resolves.toEqual({ status: 'observed' });
 

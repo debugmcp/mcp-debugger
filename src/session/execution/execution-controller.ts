@@ -88,7 +88,7 @@ import { bindStop, type BoundStopReader, stepAt, recordDeliveredStepFilterHint, 
 import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
 import { pauseAllThreadId, type PauseCoordinator } from './pause-coordinator.js';
-import { isAllThreadsStop, isPartialStop } from './stop-scope.js';
+import { isAllThreadsStop, partialStopRequiresPause } from './stop-scope.js';
 import { waitForSubtreeSettle } from './session-state-wait.js';
 import { describeReleasedChildren, describeTreeAnswer, withReleasedChildren } from './tree-settle.js';
 import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
@@ -1066,8 +1066,7 @@ export class ExecutionController {
     // single thread already at this stop (issue #1599).
     const partialStop =
       session.state === SessionState.PAUSED &&
-      isPartialStop(session.lastStop) &&
-      (!threadId || threadId !== session.lastStop?.threadId) &&
+      partialStopRequiresPause(session.lastStop, threadId) &&
       pauseAllThreadId(this.ctx.selectPolicy(session.language).getAttachBehavior?.()) !== undefined;
 
     if (session.state === SessionState.PAUSED && !partialStop) {
@@ -1155,12 +1154,7 @@ export class ExecutionController {
       threadId: effectiveThreadId,
       timeoutMs: this.ctx.tunables.pauseGraceMs,
       source: 'user',
-      ...(partialStop
-        ? {
-            previousStop: lastStopBefore,
-            ...(threadId ? { requestedThreadId: threadId } : {})
-          }
-        : {})
+      ...(partialStop ? { previousStop: lastStopBefore } : {})
     });
     // The await above lets asynchronous proxy events mutate session.state;
     // keeping this behind a function also prevents TypeScript from retaining
@@ -1180,6 +1174,7 @@ export class ExecutionController {
     };
 
     if (outcome.status === 'observed') {
+      const observedStop = session.lastStop;
       // Where the pause landed, through the resolver (issue #904): a pause
       // reported on a thread with no program frame shows the sibling in the
       // program's code (issue #898), or says that no program frame is
@@ -1203,13 +1198,14 @@ export class ExecutionController {
       if (
         partialStop &&
         lastStopBefore &&
+        reader.stop === observedStop &&
         reader.stop !== lastStopBefore &&
         isAllThreadsStop(reader.stop) &&
         typeof lastStopBefore.threadId === 'number' &&
         typeof reader.stop.threadId === 'number' &&
         reader.stop.threadId !== lastStopBefore.threadId
       ) {
-        const earlierNote = `The earlier ${lastStopBefore.reason} stop was on thread ${lastStopBefore.threadId}; use get_stack_trace with threadId ${lastStopBefore.threadId} to read it.`;
+        const earlierNote = `The earlier ${lastStopBefore.reason} stop was on thread ${lastStopBefore.threadId}. If it is still stopped, get_stack_trace with threadId ${lastStopBefore.threadId} reads its current stack.`;
         fields.note = fields.note
           ? `${/[.!?]$/.test(fields.note) ? fields.note : `${fields.note}.`} ${earlierNote}`
           : earlierNote;
