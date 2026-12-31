@@ -88,6 +88,7 @@ import { bindStop, type BoundStopReader, stepAt, recordDeliveredStepFilterHint, 
 import { describeStopLocation, landingFields, type StopLanding } from '../inspection/stop-location.js';
 import { composeStopSnapshot } from '../inspection/stop-snapshot.js';
 import { pauseAllThreadId, type PauseCoordinator } from './pause-coordinator.js';
+import { isAllThreadsStop, isPartialStop } from './stop-scope.js';
 import { waitForSubtreeSettle } from './session-state-wait.js';
 import { describeReleasedChildren, describeTreeAnswer, withReleasedChildren } from './tree-settle.js';
 import { resolveDapTimeoutOverride } from '../dap-request-helpers.js';
@@ -1065,8 +1066,8 @@ export class ExecutionController {
     // single thread already at this stop (issue #1599).
     const partialStop =
       session.state === SessionState.PAUSED &&
-      session.lastStop?.allThreadsStopped === false &&
-      (!threadId || threadId !== session.lastStop.threadId) &&
+      isPartialStop(session.lastStop) &&
+      (!threadId || threadId !== session.lastStop?.threadId) &&
       pauseAllThreadId(this.ctx.selectPolicy(session.language).getAttachBehavior?.()) !== undefined;
 
     if (session.state === SessionState.PAUSED && !partialStop) {
@@ -1154,7 +1155,12 @@ export class ExecutionController {
       threadId: effectiveThreadId,
       timeoutMs: this.ctx.tunables.pauseGraceMs,
       source: 'user',
-      ...(partialStop ? { previousStop: lastStopBefore } : {})
+      ...(partialStop
+        ? {
+            previousStop: lastStopBefore,
+            ...(threadId ? { requestedThreadId: threadId } : {})
+          }
+        : {})
     });
     // The await above lets asynchronous proxy events mutate session.state;
     // keeping this behind a function also prevents TypeScript from retaining
@@ -1193,14 +1199,45 @@ export class ExecutionController {
       this.ctx.logger.info(
         `[SessionManager pause] Paused session ${sessionId}. Current state: ${session.state}`
       );
+      const fields = landingFields(landing);
+      if (
+        partialStop &&
+        lastStopBefore &&
+        reader.stop !== lastStopBefore &&
+        isAllThreadsStop(reader.stop) &&
+        typeof lastStopBefore.threadId === 'number' &&
+        typeof reader.stop.threadId === 'number' &&
+        reader.stop.threadId !== lastStopBefore.threadId
+      ) {
+        const earlierNote = `The earlier ${lastStopBefore.reason} stop was on thread ${lastStopBefore.threadId}; use get_stack_trace with threadId ${lastStopBefore.threadId} to read it.`;
+        fields.note = fields.note
+          ? `${/[.!?]$/.test(fields.note) ? fields.note : `${fields.note}.`} ${earlierNote}`
+          : earlierNote;
+      }
       return {
         success: true,
         state: session.state,
         data: {
           message: 'Paused',
           ...ownStopReason(reader.stop),
-          ...landingFields(landing),
+          ...fields,
           ...(snapshot ? { snapshot } : {})
+        }
+      };
+    }
+
+    if (outcome.status === 'unconfirmed') {
+      this.ctx.logger.info(
+        `[SessionManager pause] No new stopped event within ${this.ctx.tunables.pauseGraceMs}ms grace window after partial-stop pause in session ${sessionId}`
+      );
+      return {
+        success: true,
+        state: session.state,
+        data: {
+          message: ErrorMessages.pausePartialUnconfirmed(
+            this.ctx.tunables.pauseGraceMs / 1000,
+            session.lastStop
+          )
         }
       };
     }

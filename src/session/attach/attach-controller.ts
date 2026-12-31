@@ -462,7 +462,7 @@ export class AttachController {
             this.ctx.logger.warn(
               `[SessionManager] No 'stopped' event within ${this.ctx.tunables.attachPauseStopTimeoutMs}ms after post-attach pause; returning RUNNING with pending=true`
             );
-          } else {
+          } else if (pauseOutcome.status === 'rejected') {
             this.ctx.logger.info(
               `[SessionManager] Post-attach pause not needed/accepted: ${pauseOutcome.error instanceof Error ? pauseOutcome.error.message : String(pauseOutcome.error)}`
             );

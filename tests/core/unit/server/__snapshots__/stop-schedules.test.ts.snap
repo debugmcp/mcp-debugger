@@ -432,7 +432,6 @@ exports[`B1 B3 C3 C4: missing id publication order 2`] = `
     },
   ],
   "lastStop": {
-    "allThreadsStopped": true,
     "reason": "pause",
     "threadId": 1,
     "timestamp": 0,

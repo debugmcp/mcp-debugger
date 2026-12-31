@@ -1,9 +1,16 @@
-import { SessionState, type AdapterPolicy, type ILogger } from '@debugmcp/shared';
+import {
+  isSessionTerminated,
+  isTerminalSessionState,
+  SessionState,
+  type AdapterPolicy,
+  type ILogger
+} from '@debugmcp/shared';
 import { stopOrder } from '../../proxy/stop-order.js';
 import type { IProxyManager } from '../../proxy/proxy-manager.js';
 import type { ManagedSession } from '../session-store.js';
 import { isDapRequestTimeout } from '../dap-request-helpers.js';
 import { armPauseIntent, clearPauseIntent, getCurrentPauseIntent, type PauseIntent } from './pause-intent.js';
+import { isPartialStop } from './stop-scope.js';
 
 /**
  * How long the wake evaluation may take before the pause is requested without
@@ -20,6 +27,7 @@ export function pauseAllThreadId(behavior?: { pauseAllThreads?: boolean }): 0 | 
 export type PauseOutcome =
   | { status: 'observed' }
   | { status: 'pending' }
+  | { status: 'unconfirmed' }
   | { status: 'rejected'; error: unknown; ended?: true };
 
 export interface CoordinatePauseInput {
@@ -34,6 +42,13 @@ export interface CoordinatePauseInput {
    * this pause on its own (issue #1599).
    */
   previousStop?: ManagedSession['lastStop'];
+  /**
+   * Explicit thread ID requested by the caller when pausing from a partial stop,
+   * or `undefined` for an unnamed / pause-all request. Used when a queued pause
+   * reaches the front to decide whether a stop produced by an earlier queued
+   * pause satisfies this request's scope (issue #1599).
+   */
+  requestedThreadId?: number;
 }
 
 export interface PauseCoordinatorContext {
@@ -66,8 +81,11 @@ export class PauseCoordinator {
    */
   requestPause(input: CoordinatePauseInput): Promise<PauseOutcome> {
     const sessionId = input.session.id;
+    const generationAtEnqueue = input.session.proxyGeneration;
     const previous = this.requests.get(sessionId);
-    const run = previous ? previous.then(() => this.pauseOnce(input)) : this.pauseOnce(input);
+    const run = previous
+      ? previous.then(() => this.pauseOnce(input, generationAtEnqueue))
+      : this.pauseOnce(input, generationAtEnqueue);
     const tail = run.then(
       () => undefined,
       () => undefined
@@ -81,17 +99,55 @@ export class PauseCoordinator {
     return run;
   }
 
-  private async pauseOnce(input: CoordinatePauseInput): Promise<PauseOutcome> {
-    const { session, proxyManager, threadId, timeoutMs, source, previousStop } = input;
+  private async pauseOnce(
+    input: CoordinatePauseInput,
+    generationAtEnqueue: number | undefined
+  ): Promise<PauseOutcome> {
+    const { session, proxyManager, threadId, timeoutMs, source, requestedThreadId } = input;
+    let effectivePreviousStop = input.previousStop;
+
+    // A queued pause must not dispatch to a proxy/session that ended or was
+    // replaced while it waited its turn (issue #1599).
+    const proxyEnded =
+      isSessionTerminated(session) ||
+      isTerminalSessionState(session.state) ||
+      (generationAtEnqueue !== undefined && session.proxyGeneration !== generationAtEnqueue) ||
+      (session.proxyManager !== undefined && session.proxyManager !== proxyManager) ||
+      (typeof proxyManager.isRunning === 'function' && !proxyManager.isRunning());
+    if (proxyEnded) {
+      clearPauseIntent(session);
+      return { status: 'rejected', error: new Error('Session ended before pause took effect'), ended: true };
+    }
+
+    // Judge a queued request against the stop that exists when its turn starts:
+    // - On an ordinary (running) pause, any PAUSED state satisfies it.
+    // - On a partial-stop pause, reuse a newer stop only if it satisfies this
+    //   request's scope (all threads stopped, or matching the named thread);
+    //   otherwise rebase previousStop on the current partial stop and dispatch
+    //   this request's own command (issue #1599).
+    if (session.state === SessionState.PAUSED) {
+      if (effectivePreviousStop === undefined) {
+        clearPauseIntent(session);
+        return { status: 'observed' };
+      }
+      const currentStop = session.lastStop;
+      const satisfiesScope =
+        currentStop !== undefined &&
+        currentStop !== effectivePreviousStop &&
+        (!isPartialStop(currentStop) ||
+          (requestedThreadId !== undefined && currentStop.threadId === requestedThreadId));
+      if (satisfiesScope) {
+        clearPauseIntent(session);
+        return { status: 'observed' };
+      }
+      if (currentStop !== undefined) {
+        effectivePreviousStop = currentStop;
+      }
+    }
+
     const sessionPaused = () =>
       session.state === SessionState.PAUSED &&
-      (previousStop === undefined || session.lastStop !== previousStop);
-
-    // A stop may have landed while the caller was discovering a thread.
-    if (sessionPaused()) {
-      clearPauseIntent(session);
-      return { status: 'observed' };
-    }
+      (effectivePreviousStop === undefined || session.lastStop !== effectivePreviousStop);
 
     let stoppedSeen = false;
     let endedSeen = false;
@@ -159,7 +215,7 @@ export class PauseCoordinator {
       // the wake is itself an evaluation: exactly what that pause fires in.
       // When pausing from an already-paused partial stop, do not evaluate a
       // wake expression on the paused thread.
-      if (previousStop === undefined && getCurrentPauseIntent(session) === undefined) {
+      if (effectivePreviousStop === undefined && getCurrentPauseIntent(session) === undefined) {
         await this.wakeBeforePause(session, proxyManager);
         if (sessionPaused() && session.lastStop) {
           return observed();
@@ -231,6 +287,13 @@ export class PauseCoordinator {
       // the pause pending.
       if (sessionPaused() && session.lastStop) {
         return observed();
+      }
+      // On the partial-stop path, if the session is still paused on the earlier
+      // stop when grace expires, clear the intent this call armed so it cannot
+      // leak across a later continue or mislabel a later stop (issue #1599).
+      if (effectivePreviousStop !== undefined && session.state === SessionState.PAUSED) {
+        clearPauseIntent(session, intent);
+        return { status: 'unconfirmed' };
       }
       // A delivered pause may stop later when the target next executes. Keep
       // this exact generation's intent armed for core stop normalization.

@@ -422,13 +422,6 @@ export interface SessionStopInfo {
    */
   rawReason?: string;
   threadId?: number;
-  /**
-   * Whether the adapter's `stopped` event reported that all threads stopped.
-   * `false` means other threads may still be running (e.g. a Java breakpoint
-   * with `suspendPolicy: "thread"`), so a pause with no thread named must still
-   * be sent to the engine (issue #1599).
-   */
-  allThreadsStopped?: boolean;
   /** Epoch milliseconds when the stop was observed */
   timestamp: number;
   /** DAP stopped-event description, e.g. the exception class ('ZeroDivisionError') */

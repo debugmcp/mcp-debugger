@@ -45,6 +45,7 @@ import {
   clearPauseIntent,
   getCurrentPauseIntent
 } from './execution/pause-intent.js';
+import { recordStopScope } from './execution/stop-scope.js';
 import { describeTreeAnswer } from './execution/tree-settle.js';
 import { DebugProtocol } from '@vscode/debugprotocol'; 
 import { 
@@ -2451,11 +2452,11 @@ export abstract class SessionManagerCore extends EventEmitter {
           reason,
           ...(reason !== rawReason ? { rawReason } : {}),
           threadId,
-          ...(typeof body?.allThreadsStopped === 'boolean' ? { allThreadsStopped: body.allThreadsStopped } : {}),
           timestamp: Date.now(),
           ...(body?.description ? { description: body.description } : {}),
           ...(body?.text ? { text: body.text } : {})
         };
+        recordStopScope(autoContinuedStop, body?.allThreadsStopped);
         const seq = body && stopOrder(proxyManager).numbers.get(body);
         if (seq !== undefined) stopOrder(proxyManager).numbers.set(autoContinuedStop, seq);
         session.lastStop = autoContinuedStop;
@@ -2513,11 +2514,11 @@ export abstract class SessionManagerCore extends EventEmitter {
           reason,
           ...(reason !== rawReason ? { rawReason } : {}),
           threadId,
-          ...(typeof body?.allThreadsStopped === 'boolean' ? { allThreadsStopped: body.allThreadsStopped } : {}),
           timestamp: Date.now(),
           ...(body?.description ? { description: exceptionName(body.description) } : {}),
           ...(body?.text ? { text: exceptionName(body.text) } : {})
         };
+        recordStopScope(session.lastStop, body?.allThreadsStopped);
         const order = stopOrder(proxyManager);
         const seq = body && order.numbers.get(body);
         if (seq !== undefined) order.numbers.set(session.lastStop, seq);
