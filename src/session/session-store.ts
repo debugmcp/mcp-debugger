@@ -113,7 +113,7 @@ export interface SessionExposure {
  * Internal session representation with full details
  */
 /**
- * Why a reported child was released to run undebugged instead of adopted
+ * Why a reported child was released instead of adopted
  * (issue #1137): child sessions are off (the cap is 0), the tree is at its
  * cap, the session's proxy cannot host child sessions, or the adoption failed.
  */
@@ -424,8 +424,8 @@ export interface ManagedSession extends DebugSessionInfo {
   /** The policy's reading of the program's end (issue #877), recorded at the end event; reset per launch. */
   programEndExplanation?: ProgramEndExplanation;
   /**
-   * Children reported on this session's connection and released to run
-   * undebugged during this run (the session tree, issue #1081): beyond the
+   * Children reported on this session's connection and released
+   * without adoption during this run (the session tree, issue #1081): beyond the
    * cap, or an adoption that failed. A running total the answers carry as
    * `childrenReleased`; reset per launch.
    */

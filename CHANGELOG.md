@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.28.0-beta.1] - 2026-12-30
+## [0.28.0] - 2026-12-31
 
 ### Highlights
 - **Java debugging is more dependable:** a condition or evaluation that calls a method no longer leaves the JVM suspended, a thread-pool breakpoint no longer leaves workers parked, breakpoints bind in one-line lambdas and nested types, `pause_execution` without a thread suspends the whole JVM, and `hot_reload` redefines every loaded copy of a class.

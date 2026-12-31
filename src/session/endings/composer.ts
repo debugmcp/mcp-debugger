@@ -45,7 +45,24 @@ function confirmation(via?: string) {
     : via === 'terminated' ? ' by ending the session (terminated)' : '');
 }
 
+function childStopWarning(confirmed: boolean) {
+  return confirmed ? 'Stopping the child connection failed after the detach was confirmed.'
+    : 'Release not confirmed: stopping the child connection failed.';
+}
+
+// stopView records a thrown child stop without a write result, with the bounded error text.
+function failedChildStop(act: EndingEvidence['acts'][number]) {
+  return act.kind === 'detach' && act.connection === 'child' && act.outcome === 'unknown' &&
+    act.written === undefined && act.message !== undefined;
+}
+
+export function releasedChildren(count: number) {
+  return count === 1 ? '1 child process was released and is not followed by the debugger'
+    : `${count} child processes were released and are not followed by the debugger`;
+}
+
 export const endingMessages = {
+  childDetached: (via: string) => `${confirmation(via)}. The debugger no longer follows the child.`,
   detachReleased: (via?: string) =>
     `${confirmation(via)}; the server did not ask it to end the process.`,
   detachProgramEnded: () => 'The debug adapter reported that the program exited.',
@@ -242,7 +259,18 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
     return fields;
   }
 
+  // A recorded acknowledgement survives a later failure in local cleanup.
+  const childStopFailed = !v.firstExit && attempts.some(failedChildStop);
+  const confirmedBeforeFailure = childStopFailed && attempts.some(act => detachChannel(act));
   for (const act of attempts) {
+    if (failedChildStop(act)) {
+      if (v.firstExit) continue;
+      addDetail(fields, act.message);
+      const warning = childStopWarning(confirmedBeforeFailure);
+      if (!confirmedBeforeFailure) parts.push(warning);
+      warnings.push(warning);
+      continue;
+    }
     if (act.closedBy) fields.connectionClosedBy = act.closedBy === 'worker' ? 'server' : 'adapter';
     // A shutdown disconnect written after the natural end isn't the
     // acknowledgement of a detach requested by the caller.
@@ -256,7 +284,8 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
       const channel = detachChannel(act);
       if (channel) {
         if (!ended && !v.firstExit) fields.released = true;
-        parts.push(hasTermination ? confirmation(channel) : endingMessages.detachReleased(channel));
+        parts.push(hasTermination || confirmedBeforeFailure ? confirmation(channel)
+          : act.connection === 'child' ? endingMessages.childDetached(channel) : endingMessages.detachReleased(channel));
       } else {
         const timedOut = fallback?.unconfirmed?.startsWith('no answer within ') && act.outcome === 'no-answer'
           ? fallback.unconfirmed : undefined;
@@ -356,7 +385,7 @@ export function composeEnding(v: Verdict, request: Request): EndingFields {
       addDetail(fields, act.message);
     }
   }
-  if (stopFailed && !warnings.some(w => w.includes('Stopping the debugger failed'))) warnings.push(endingMessages.closeStopFailed());
+  if (stopFailed && !confirmedBeforeFailure && !warnings.some(w => w.includes('Stopping the debugger failed'))) warnings.push(endingMessages.closeStopFailed());
   if (request.inactive && (v.phase === 'failed' || request.terminate) && !fields.processEnded) {
     parts.push(request.terminate ? 'No termination request was sent: the session had ended' : 'No detach was sent: the session had ended');
   }
@@ -431,7 +460,9 @@ export function listedEnding(record: EndingEvidence, diagnosis?: string, explana
   // endNote is reserved for adapter explanations and loss diagnostics.
   // An ordinary ending is not a loss, even when its message names a disconnect.
   const answer = endingFor(record, { tool: 'list', diagnosis: diagnosis ?? explanation?.note });
-  return { note: explanation?.note ?? '', data: { ...explanation?.data, ...answer } };
+  const failure = record.firstExit ? undefined : record.acts.find(failedChildStop);
+  const note = [explanation?.note, failure && childStopWarning(!!answer.released), failure?.message].filter(Boolean).join(' ');
+  return { note, data: { ...explanation?.data, ...answer } };
 }
 
 const UNCONFIRMED_RELEASE =

@@ -57,7 +57,7 @@ attach_to_process    { "sessionId": "<id>", "host": "127.0.0.1", "port": 12345 }
      so you can set breakpoints and inspect immediately
 set_breakpoint       { "sessionId": "<id>", "file": "/app/app.rb", "line": 18 }
 continue_execution   { "sessionId": "<id>" }
-detach_from_process  { "sessionId": "<id>", "terminateProcess": false }   # target keeps running; re-attach later
+detach_from_process  { "sessionId": "<id>", "terminateProcess": false }   # request detach and check the answer for confirmation
 ```
 
 No adapter process is spawned for attach — the proxy connects straight to rdbg's TCP socket, so anything that forwards TCP gives remote debugging. Kubernetes pattern:

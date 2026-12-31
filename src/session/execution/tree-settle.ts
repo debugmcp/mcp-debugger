@@ -15,6 +15,7 @@
  * waiters read the same selection, and an errored descendant keeps being
  * selected until it is closed.
  */
+import { releasedChildren } from '../endings/composer.js';
 import { SessionState, isTerminalSessionState } from '@debugmcp/shared';
 import type { ChildReleaseCause, ManagedSession } from '../session-store.js';
 import type { TreeAnswerFields } from '../session-manager-core.js';
@@ -30,7 +31,7 @@ export interface SettleCandidate {
 /**
  * The tree fields of an answer on `session`: its descendants (given depth
  * first in adoption order) with their states, and the run's count of
- * children released to run undebugged. Both absent when there is nothing to
+ * children released without adoption. Both absent when there is nothing to
  * say, so a session with no tree answers byte-for-byte as before.
  */
 export function describeTreeAnswer(
@@ -73,7 +74,7 @@ function describeReleaseCause(cause: ChildReleaseCause, cap: number | undefined)
 
 /**
  * What `childrenReleased` means, in one sentence (issue #1137): how many
- * child processes the run released, that they run undebugged, why — the
+ * child processes the run released, that debugging stopped, why — the
  * setting by name when one decided it — and what follows for the caller: a
  * breakpoint only such a child reaches will not hit, whatever a pending
  * answer says is armed. Built from the same record as the number, so the two
@@ -100,7 +101,7 @@ export function describeReleasedChildren(
       .join('; ');
     const one = count === 1;
     sentences.push(
-      `${count} child process${one ? ' was' : 'es were'} released to run undebugged${why ? ` (${why})` : ''}: ` +
+      `${releasedChildren(count)}${why ? ` (${why})` : ''}: ` +
       `a breakpoint only ${one ? 'it reaches' : 'they reach'} will not hit.`
     );
   }

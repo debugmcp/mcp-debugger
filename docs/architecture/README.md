@@ -272,6 +272,7 @@ async endSession(exitCode: number) {
 
 ## Version History
 
+- **v0.28.0** - Stops are one ordered, consistent record (frames, locations and locals stay bound to the stop they were read at); endings report only what was observed (the program's exit code apart from the adapter's); Java method-call conditions, thread-policy holds and whole-JVM pause; js-debug v1.151.0; the CodeLLDB expression guard; third-party notices and Docker `-sources` tags
 - **v0.27.2** - Security-only release: logs, session files and caches live in a directory only the user's own account can use; a `.debug-mcp` build cache is used only when that account owns it; tools are looked up in PATH's absolute entries, not in the working directory or at a drive root; a Flutter web session's servers stay on loopback
 - **v0.27.1** - Security-only release: a launched JVM's debug port, the Java attach guidance and the server's free-port probe keep to loopback; the bundled `cross-spawn` is 7.1.2
 - **v0.27.0** - Python/JavaScript launches adopt child processes as child sessions in the parent's proxy worker, with tree-aware `wait_for_stop`; one debugger core per process, `stdio`/`http` supporting MCP 2026-07-28 alongside 2025-11-25; server-side stepping through skipped JavaScript code (js-debug's stepper disabled); CodeLLDB 1.12.3 and js-debug v1.140.0

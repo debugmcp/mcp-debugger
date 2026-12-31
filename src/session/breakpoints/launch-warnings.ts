@@ -7,7 +7,7 @@
  * (their tests called them off the prototype with a bare receiver to prove
  * it); as free functions the purity is the signature rather than a convention.
  */
-import { endingFor } from '../endings/composer.js';
+import { endingFor, releasedChildren } from '../endings/composer.js';
 import {
   getPolicyForLanguage,
   isWithheldBreakpointMessage,
@@ -377,7 +377,7 @@ export function buildDryRunWithheldBreakpointWarning(
  *
  * Tree-aware (issue #1150): breakpoints verified in an adopted child session
  * bound during this run and are never reported as unbound; when child
- * processes ran undebugged (released, unconfirmed, or opted out), the tail
+ * processes were outside the debugger (released, unconfirmed, or opted out), the tail
  * explains that child-only code could not bind instead of blaming only the
  * file path and line.
  */
@@ -427,7 +427,7 @@ export function buildUnboundBreakpointExitWarning(
         ? DEFAULT_ATTACH_CHILD_DEBUGGING_NOTE
         : `child-process debugging was off (${optedOut}), so breakpoints in code only a child process loads could not bind`
       : released > 0
-        ? `${released} child process${released === 1 ? ' ran' : 'es ran'} undebugged, so breakpoints in code only ${released === 1 ? 'it loads' : 'they load'} could not bind`
+        ? `${releasedChildren(released)}. Breakpoints in code loaded only by ${released === 1 ? 'that child' : 'those children'} could not bind`
         : `${unconfirmed} child process${unconfirmed === 1 ? ' could' : 'es could'} not be adopted, so breakpoints in code only ${unconfirmed === 1 ? 'it loads' : 'they load'} could not bind`;
     return (
       `${noun} never bound in the debugged process during this run: ${parts.join('; ')}. ` +

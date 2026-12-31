@@ -60,7 +60,7 @@ attach_to_process {"sessionId": "<id>", "adapterConfig": {"runner": "flutter", "
 - A Flutter **desktop** app started outside the debugger (`flutter run -d windows --machine`) reports its URI in the `app.debugPort` event; attach with that `vmServiceUri`, `runner: "flutter"` (or a `cwd` inside the Flutter project) and the same `deviceId`. A Flutter app on an **Android device or emulator** takes `deviceId` alone and **no URI**: `flutter attach -d <id>` discovers the app through the device's log (attach answers in ~5 s). Never pass the `app.debugPort` URI of another `flutter run` for a device app — it is that tool's own DDS and the attach hangs on "Connecting to the VM Service is taking longer than expected" (#882). A desktop `deviceId` without a URI is refused with the hint.
 - `processId` is rejected with the hint above; the `dart-test`/`flutter-test` runners refuse attach (the SDK test adapters only launch).
 - **The target is paused after attach** (omitting `stopOnEntry` means `true`). An isolate idle in an `await` has an **empty stack** at that pause: set a breakpoint and `continue_execution`, and the breakpoint stop has frames and locals. For a live service pass `stopOnEntry: false`.
-- `detach_from_process` leaves the target running. Output from an attached program reaches `get_output` only from the attach on.
+- By default, `detach_from_process` requests detach without asking the adapter to end the process. Check `released` for confirmation. Output from an attached program reaches `get_output` only from the attach on.
 
 ## Quirks
 
