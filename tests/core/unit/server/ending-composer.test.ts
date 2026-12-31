@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { EndingEvidence, classifyEnding, type Act, type Observation, type Context } from '../../../../src/session/endings/evidence.js';
-import { composeEnding, withChildWarnings } from '../../../../src/session/endings/composer.js';
+import { composeEnding, listedEnding, withChildWarnings } from '../../../../src/session/endings/composer.js';
 
 it('keeps the ending vocabulary in the composer', () => {
   const forbidden = [
@@ -417,4 +417,18 @@ it('an unknown child termination write with an observed end does not imply nothi
   record.recordAct({ kind: 'terminate-disconnect', connection: 'child', outcome: 'unknown' });
   const answer = composeEnding(classifyEnding(record), { tool: 'close', fallback: { processEnded: true } });
   expect(answer.message).not.toContain('No termination request was sent');
+});
+
+it('reports a child exit alone when stopping the connection throws (#1381)', () => {
+  const record = new EndingEvidence();
+  record.observe({ kind: 'exited', code: 7 }, { borrowed: true });
+  record.recordAct({ kind: 'detach', connection: 'child', outcome: 'unknown', message: 'cleanup error' });
+  expect(listedEnding(record)).toEqual({ note: '', data: { message: 'The program exited with code 7.', processEnded: true, exitCode: 7 } });
+});
+
+it('distinguishes an unsent child detach from a thrown stop (#1381 M12)', () => {
+  const record = new EndingEvidence();
+  record.recordAct({ kind: 'detach', connection: 'child', outcome: 'unknown', written: false, message: 'unavailable' });
+  const message = 'Release not confirmed: no detach was sent.';
+  expect(listedEnding(record)).toEqual({ note: '', data: { message, warning: message } });
 });
