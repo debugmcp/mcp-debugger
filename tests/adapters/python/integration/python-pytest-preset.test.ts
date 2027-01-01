@@ -258,6 +258,11 @@ describe.skipIf(exceptionPath === null)('pytest preset (issue #985 M1) @requires
       expect(JSON.stringify(frames)).not.toContain('(Current frame)');
       expect(stack.note).toBe(answer.note);
 
+      // The traceback text in the stop record loses the marker too (issue #1296).
+      const listed = await call('list_debug_sessions', {});
+      const row = (listed.sessions as Array<{ id: string; lastStop?: unknown }>).find(s => s.id === sessionId);
+      expect(JSON.stringify(row?.lastStop ?? {})).not.toContain('(Current frame)');
+
       // The raise site's variables are what locals read, and the answer says whose they are.
       const locals = await call('get_local_variables', { sessionId });
       expect((locals.frame as Frame | undefined)?.name).toBe('check_positive');

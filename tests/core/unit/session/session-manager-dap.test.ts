@@ -6011,7 +6011,7 @@ describe('SessionManager - DAP Operations', () => {
      * "AssertionError       (note: full exception trace is shown but execution is
      * paused at: test_x)" — in the stopped event's `text` and in exceptionInfo's
      * `exceptionId` and `details.typeName` alike. The snapshot composer already
-     * strips it through the policy's normalizeExceptionTypeName; the stored
+     * strips it through the policy's normalizeExceptionText; the stored
      * record did not, so wait_for_stop, list_debug_sessions and get_stack_trace
      * answered with the note inside the type name (issue #1047). The stop
      * handler reads policy through the store's selectPolicy, so the hook is
@@ -6023,9 +6023,87 @@ describe('SessionManager - DAP Operations', () => {
       const original = store.selectPolicy.bind(store);
       vi.spyOn(store, 'selectPolicy').mockImplementation((language: string) => ({
         ...original(language),
-        normalizeExceptionTypeName: PythonAdapterPolicy.normalizeExceptionTypeName
+        normalizeExceptionText: PythonAdapterPolicy.normalizeExceptionText
       }));
     }
+
+    /**
+     * pydevd marks the frame execution is paused in with " (Current frame)" in
+     * the traceback text too (`details.stackTrace`), not only in the frame's
+     * name (issue #1143); a chained exception is one more block of the same
+     * text. The stored record is the one every reader answers from
+     * (list_debug_sessions, wait_for_stop, the redacted copy), so it is cleaned
+     * there (issue #1296).
+     */
+    const MARKED_TRACE =
+      '  File "/proj/tests/test_billing.py", line 7, in days_in (Current frame)\n' +
+      '    return DAYS[month]\n' +
+      'KeyError: 13\n' +
+      '\nThe above exception was the direct cause of the following exception:\n\n' +
+      '  File "/proj/tests/test_billing.py", line 16, in test_assert_fails (Current frame)\n' +
+      '    assert days_in(13) == 31, "bad month (Current frame)"\n' +
+      'AssertionError: bad month (Current frame)\n';
+    function answerExceptionInfoWith(stackTrace: string): void {
+      dependencies.mockProxyManager.simulateEvent('adapter-capabilities', capsWithExceptionInfo);
+      dependencies.mockProxyManager.setDapRequestHandler(async (command) => {
+        if (command === 'exceptionInfo') {
+          return {
+            success: true,
+            body: {
+              exceptionId: 'AssertionError',
+              breakMode: 'always',
+              description: 'bad month (Current frame)',
+              details: { message: 'bad month (Current frame)', typeName: 'AssertionError', stackTrace }
+            }
+          };
+        }
+        return { success: true };
+      });
+    }
+
+    it("stores the traceback text without pydevd's (Current frame) marker, in every chained block (issue #1296)", async () => {
+      const session = await createPausedSession(sessionManager, dependencies);
+      withPythonExceptionNames(sessionManager);
+      answerExceptionInfoWith(MARKED_TRACE);
+
+      dependencies.mockProxyManager.simulateStopped(1, 'exception', {
+        reason: 'exception',
+        threadId: 1,
+        description: 'bad month (Current frame)',
+        text: 'AssertionError'
+      });
+      await vi.runAllTimersAsync();
+
+      const lastStop = sessionManager.getSession(session.id)?.lastStop;
+      expect(lastStop?.description).toBe('bad month (Current frame)');
+      expect(lastStop?.exceptionInfo).toEqual({
+        exceptionId: 'AssertionError',
+        breakMode: 'always',
+        description: 'bad month (Current frame)',
+        details: {
+          message: 'bad month (Current frame)',
+          typeName: 'AssertionError',
+          stackTrace:
+            '  File "/proj/tests/test_billing.py", line 7, in days_in\n' +
+            '    return DAYS[month]\n' +
+            'KeyError: 13\n' +
+            '\nThe above exception was the direct cause of the following exception:\n\n' +
+            '  File "/proj/tests/test_billing.py", line 16, in test_assert_fails\n' +
+            '    assert days_in(13) == 31, "bad month (Current frame)"\n' +
+            'AssertionError: bad month (Current frame)\n'
+        }
+      });
+    });
+
+    it("keeps another adapter's traceback text as it reported it", async () => {
+      const session = await createPausedSession(sessionManager, dependencies);
+      answerExceptionInfoWith(MARKED_TRACE);
+
+      dependencies.mockProxyManager.simulateStopped(1, 'exception', { reason: 'exception', threadId: 1 });
+      await vi.runAllTimersAsync();
+
+      expect(sessionManager.getSession(session.id)?.lastStop?.exceptionInfo?.details?.stackTrace).toBe(MARKED_TRACE);
+    });
 
     it("stores the exception name without pydevd's paused-at note, in the stop record and the merged exceptionInfo (issue #1047)", async () => {
       const session = await createPausedSession(sessionManager, dependencies);

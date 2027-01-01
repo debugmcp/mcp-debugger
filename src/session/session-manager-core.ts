@@ -2492,18 +2492,22 @@ export abstract class SessionManagerCore extends EventEmitter {
         // names the exception the same way (issue #1047). Nothing the adapter
         // said is lost: the note's content, which frame is paused, is the
         // answer's location. Exception stops only; a policy that has no hook,
-        // or a language with no policy, keeps the adapter's words.
-        let normalizeExceptionTypeName: ((name: string) => string) | undefined;
+        // or a language with no policy, keeps the adapter's words. The same
+        // hook reads the traceback text (issue #1296): pydevd marks the live
+        // frame's line in it with " (Current frame)", as it marks the frame.
+        let normalizeExceptionText: AdapterPolicy['normalizeExceptionText'];
         if (reason === 'exception') {
           try {
             const policy = this.sessionStore.selectPolicy(session.language);
-            normalizeExceptionTypeName = policy.normalizeExceptionTypeName?.bind(policy);
+            normalizeExceptionText = policy.normalizeExceptionText?.bind(policy);
           } catch {
             // no policy for this language: keep the adapter's words
           }
         }
         const exceptionName = (value: string): string =>
-          normalizeExceptionTypeName ? normalizeExceptionTypeName(value) : value;
+          normalizeExceptionText ? normalizeExceptionText(value, 'typeName') : value;
+        const exceptionTrace = (value: string): string =>
+          normalizeExceptionText ? normalizeExceptionText(value, 'stackTrace') : value;
 
         // Record why we stopped so it stays queryable after the fact
         // (list_debug_sessions / get_stack_trace, issue #214). Auto-continued
@@ -2572,8 +2576,9 @@ export abstract class SessionManagerCore extends EventEmitter {
               }
               const details = info.details;
               // The same lens as the stop record above (issue #1047): the
-              // type-name fields lose the adapter's decoration; message,
-              // description and stackTrace are kept as reported.
+              // type-name fields and the traceback text (issue #1296) lose
+              // the adapter's decoration; message and description are kept
+              // as reported.
               stopRef.exceptionInfo = {
                 exceptionId: exceptionName(info.exceptionId),
                 breakMode: info.breakMode,
@@ -2584,7 +2589,7 @@ export abstract class SessionManagerCore extends EventEmitter {
                         ...(details.message ? { message: details.message } : {}),
                         ...(details.typeName ? { typeName: exceptionName(details.typeName) } : {}),
                         ...(details.fullTypeName ? { fullTypeName: exceptionName(details.fullTypeName) } : {}),
-                        ...(details.stackTrace ? { stackTrace: details.stackTrace } : {})
+                        ...(details.stackTrace ? { stackTrace: exceptionTrace(details.stackTrace) } : {})
                       }
                     }
                   : {})

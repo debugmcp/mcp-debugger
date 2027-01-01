@@ -1,0 +1,112 @@
+/**
+ * Issue #1296: pydevd's " (Current frame)" marker, taken off frame names by
+ * issue #1143, was still in the exception's traceback text
+ * (`exceptionInfo.details.stackTrace`, read through `list_debug_sessions` and
+ * `wait_for_stop`).
+ *
+ * pydevd builds that text (`build_exception_info_response`, pydevd_comm.py)
+ * from `traceback.FrameSummary` entries whose name it has suffixed with
+ * " (Current frame)" for the frame execution is paused in, rendered by
+ * `StackSummary.format()`: one `  File "<path>", line <n>, in <name>` line per
+ * frame, then the source line, then `<Type>: <message>`. A chained exception
+ * (`raise … from`, or one raised while handling another) is one more such
+ * block in the same string, joined by Python's "The above exception was the
+ * direct cause of the following exception:" sentence. pydevd sends no
+ * `innerException` (pydevd_comm.py: "ExceptionDetails actually accepts an
+ * 'innerException', but when passing it, VSCode is not showing the stack trace
+ * at all"), so the chain is only ever in this text.
+ *
+ * `MARKED` and the chained fixture are the output of CPython 3.13.12's own
+ * `traceback` module (`StackSummary.format()` over `FrameSummary` entries with
+ * the marker in the name, as pydevd builds them), not hand-written; the
+ * others are that format without column carets, which is what Python 3.10 and
+ * older print.
+ */
+import { describe, it, expect } from 'vitest';
+import { PythonAdapterPolicy } from '@debugmcp/shared';
+
+const stackTrace = (text: string): string => PythonAdapterPolicy.normalizeExceptionText!(text, 'stackTrace');
+
+const MARKED =
+  '  File "/proj/tests/test_billing.py", line 20, in check_positive\n' +
+  '    raise ValueError(f"not positive: {value}")\n' +
+  '            ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^\n' +
+  '  File "/proj/tests/test_billing.py", line 16, in test_assert_in_helper (Current frame)\n' +
+  '    check_positive(-1)\n' +
+  '        ~~~~~~~~~~^^^^\n' +
+  'ValueError: not positive: -1\n';
+
+const CLEAN =
+  '  File "/proj/tests/test_billing.py", line 20, in check_positive\n' +
+  '    raise ValueError(f"not positive: {value}")\n' +
+  '            ~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^\n' +
+  '  File "/proj/tests/test_billing.py", line 16, in test_assert_in_helper\n' +
+  '    check_positive(-1)\n' +
+  '        ~~~~~~~~~~^^^^\n' +
+  'ValueError: not positive: -1\n';
+
+describe("PythonAdapterPolicy.normalizeExceptionText, a traceback's text (issue #1296)", () => {
+  it('takes the marker off the frame line pydevd marked', () => {
+    expect(stackTrace(MARKED)).toBe(CLEAN);
+  });
+
+  it('takes it off every block of a chained exception', () => {
+    const chained =
+      '  File "C:\\proj\\billing.py", line 7, in days_in (Current frame)\n' +
+      '    return DAYS[month]\n' +
+      '               ^^^^^^^\n' +
+      'KeyError: 13\n' +
+      '\nThe above exception was the direct cause of the following exception:\n\n' +
+      '  File "C:\\proj\\billing.py", line 9, in days_in (Current frame)\n' +
+      '    raise BillingError("no such month") from exc\n' +
+      '            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n' +
+      'billing.BillingError: no such month\n';
+
+    expect(stackTrace(chained)).toBe(
+      '  File "C:\\proj\\billing.py", line 7, in days_in\n' +
+        '    return DAYS[month]\n' +
+        '               ^^^^^^^\n' +
+        'KeyError: 13\n' +
+        '\nThe above exception was the direct cause of the following exception:\n\n' +
+        '  File "C:\\proj\\billing.py", line 9, in days_in\n' +
+        '    raise BillingError("no such month") from exc\n' +
+        '            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n' +
+        'billing.BillingError: no such month\n'
+    );
+  });
+
+  it("leaves the words alone in the user's message and source line", () => {
+    const words =
+      '  File "/proj/report.py", line 3, in render\n' +
+      '    raise RuntimeError("stale view (Current frame)")\n' +
+      '  File "/proj/report.py", line 8, in main (Current frame)\n' +
+      '    render()  # (Current frame)\n' +
+      'RuntimeError: stale view (Current frame)\n';
+
+    expect(stackTrace(words)).toBe(
+      '  File "/proj/report.py", line 3, in render\n' +
+        '    raise RuntimeError("stale view (Current frame)")\n' +
+        '  File "/proj/report.py", line 8, in main\n' +
+        '    render()  # (Current frame)\n' +
+        'RuntimeError: stale view (Current frame)\n'
+    );
+  });
+
+  it('only reads the marker at the end of a frame line', () => {
+    const inside = '  File "/proj/a.py", line 1, in <module>\n    x = "(Current frame) totals"\nValueError: (Current frame) x\n';
+
+    expect(stackTrace(inside)).toBe(inside);
+  });
+
+  it('hands back a traceback pydevd marked nothing in as it is', () => {
+    expect(stackTrace(CLEAN)).toBe(CLEAN);
+  });
+
+  it("does not read a type name as a traceback: the paused-at note is the type name's", () => {
+    const note = 'AssertionError       (note: full exception trace is shown but execution is paused at: test_x)';
+
+    expect(PythonAdapterPolicy.normalizeExceptionText!(note, 'typeName')).toBe('AssertionError');
+    expect(stackTrace(note)).toBe(note);
+    expect(PythonAdapterPolicy.normalizeExceptionText!(MARKED, 'typeName')).toBe(MARKED);
+  });
+});

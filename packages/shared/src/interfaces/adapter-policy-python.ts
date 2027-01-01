@@ -71,6 +71,17 @@ const PYDEVD_PAUSED_AT_NOTE = '(note: full exception trace is shown but executio
  */
 const PYDEVD_CURRENT_FRAME_MARK = ' (Current frame)';
 
+/**
+ * The same marker in the exception's traceback text (issue #1296):
+ * `build_exception_info_response` (`pydevd_comm.py`) puts it in the
+ * `FrameSummary` name, and `traceback.StackSummary.format()` renders each
+ * frame as `  File "<path>", line <n>, in <name>`, so it ends a frame line.
+ * Only that line shape is read: the same words in the exception's message or
+ * in a source line below a frame line stay as written. A chained exception is
+ * one more block of the same text, and each block is read.
+ */
+const PYDEVD_CURRENT_FRAME_LINE = /^( {2}File ".*", line \d+, in .*) \(Current frame\)$/gm;
+
 /** debugpy's unverified-breakpoint sentence when `pydevd_file_utils.exists` finds no file on the target (issue #1320). */
 const DEBUGPY_MISSING_FILE_MESSAGE = 'Breakpoint in file that does not exist.';
 
@@ -418,10 +429,14 @@ export const PythonAdapterPolicy = {
   // At a user-unhandled stop pydevd (`pydevd_comm.py`) suffixes the exception
   // name — on the stopped event's `text`, the exceptionInfo `exceptionId` and
   // `typeName` alike — with where execution is paused. The class is what the
-  // snapshot reports (issue #985).
-  normalizeExceptionTypeName: (name: string): string => {
-    const note = name.indexOf(PYDEVD_PAUSED_AT_NOTE);
-    return note === -1 ? name : name.slice(0, note).trimEnd();
+  // snapshot reports (issue #985). In the traceback text it marks the live
+  // frame's line the way it marks the frame's name (issues #1143, #1296).
+  normalizeExceptionText: (text: string, part: 'typeName' | 'stackTrace'): string => {
+    if (part === 'stackTrace') {
+      return text.replace(PYDEVD_CURRENT_FRAME_LINE, '$1');
+    }
+    const note = text.indexOf(PYDEVD_PAUSED_AT_NOTE);
+    return note === -1 ? text : text.slice(0, note).trimEnd();
   },
 
   // debugpy does not suspend a running target on attach, so an explicit
