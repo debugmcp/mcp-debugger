@@ -399,36 +399,138 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(h!.logs.filter(line => line.includes('a return is still pending'))).toHaveLength(1);
   });
 
+  it('cancels next during the retry of an earlier return clear', async () => {
+    const { client, engine } = await running();
+    engine.on('setInstructionBreakpoints', () => { throw new Error('refused'); });
+    engine.emit('stopped', { reason: 'pause', threadId: 1 });
+    await client.nextEvent('stopped');
+    engine.on('setInstructionBreakpoints', () => {
+      engine.emit('stopped', { reason: 'pause', threadId: 1 });
+      return { breakpoints: [] };
+    });
+    engine.on('next', () => ({}));
+    const reply = await client.request('next', { threadId: 1 });
+    const stop = await client.nextEvent('stopped');
+    await client.request('continue', { threadId: 1 });
+    expect(engine.received('next')).toHaveLength(0);
+    expect(engine.received('setInstructionBreakpoints').slice(2).map(r => r.arguments.breakpoints)).toEqual([[]]);
+    expect(client.responses('next')).toEqual([reply]);
+    expect(client.events('stopped')).toHaveLength(2);
+    expect(reply.seq).toBeLessThan(stop.seq);
+  });
+
+  it.each([{ condition: 'WS-IDX > 5' }, { logMessage: 'index {WS-IDX}' }])('stops during recovery evaluation of %j', async bp => {
+    h = await startShim({ manifests: [helloWithStatements()] });
+    const { engine, client } = h;
+    const rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    installMemory(engine, helloMemory(), engine.handler('evaluate'));
+    await bringUp(h);
+    await client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ ...bp, line: 37 }] });
+    const read = engine.handler('readMemory')!;
+    engine.on('readMemory', (args, request) => {
+      engine.emit('stopped', { reason: 'pause', threadId: 1 });
+      engine.on('continue', () => ({}));
+      return read(args, request);
+    });
+    rig.continueStops.push({ frame: rig.position, stopped: { reason: 'breakpoint', hitBreakpointIds: [1] } });
+    const reply = await client.request('stepOut', { threadId: 1 });
+    const stop = await client.nextEvent('stopped');
+    await client.request('threads');
+    expect(engine.received('continue')).toHaveLength(1);
+    expect(client.responses('stepOut')).toEqual([reply]);
+    expect(client.events('stopped')).toEqual([stop]);
+    expect(stop.body.reason).toBe('pause');
+    expect(reply.seq).toBeLessThan(stop.seq);
+    await client.request('continue', { threadId: 1 });
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
+  });
+
+  it.each([
+    ['stepIn', 'stackTrace', 'cycle'], ['stepOut', 'GetPCAddress', 'GO TO'],
+    ['next', 'GetPCAddress', 'GO TO cycle'],
+    ['stepIn', 'stackTrace', 'initial'], ['next', 'stackTrace', 'initial'], ['stepOut', 'stackTrace', 'initial'],
+    ['next', DEPTH_EXPRESSION, 'initial'], ['stepOut', DEPTH_EXPRESSION, 'initial'],
+    ['stepOut', 'return_address_ptr', 'initial'], ['stepOut', 'perform_through', 'initial'], ['stepOut', 'ResolveLoadAddress', 'initial'],
+    ['next', 'stackTrace', 'cycle'], ['next', DEPTH_EXPRESSION, 'cycle'],
+    ['next', 'return_address_ptr', 'cycle'], ['next', 'setInstructionBreakpoints', 'cycle'],
+    ['stepOut', 'setInstructionBreakpoints', 'clear'], ['stepOut', 'return_address_ptr', 're-entry'],
+    ['stepOut', 'GetNumLineEntries', 'GO TO'], ['next', 'GetNumLineEntries', 'GO TO cycle']
+  ])('interrupts %s during %s (%s)', async (command, window, phase) => {
+    const manifest = helloWithStatements();
+    const cycle = phase.endsWith('cycle');
+    const escape = phase.startsWith('GO TO');
+    if (escape) manifest.programs[0].controlFlow = {
+      hasGoto: true, ranges: [{ labelId: 5, startCLine: 200, endCLine: 249 }],
+      performs: [{ callCLine: 127, returnCLine: 140, endCLine: 149, startLabel: 5, endLabel: 5 }]
+    };
+    h = await startShim({ manifests: [manifest] });
+    const { engine, client } = h;
+    const rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, cycle ? 32 : 37), cycle ? 0 : 1);
+    if (escape) rig.controlReturns = { 1: 141 };
+    await bringUp(h);
+    if (cycle || phase === 're-entry') rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_COB, command === 'stepIn' ? 32 : 37), depth: 1, cLine: 210 });
+    if (phase === 'clear' || phase === 're-entry') {
+      rig.continueStops.push({ frame: frame(1, 'HELLO_', HELLO_C, 140), stopped: returnHit() });
+    }
+    const expected = cycle ? [command] : phase === 'clear' ? ['continue'] : phase === 're-entry' ? ['continue', 'next'] : [];
+    const read = ['stackTrace', 'setInstructionBreakpoints'].includes(window) ? window : 'evaluate';
+    const handler = engine.handler(read)!;
+    let interrupted = false;
+    engine.on(read, (args, request) => {
+      if (!interrupted && rig.commands.length === expected.length && (read !== 'evaluate' || args.expression.includes(window))) {
+        interrupted = true;
+        engine.emit('stopped', { reason: 'pause', threadId: 1 });
+        for (const resume of ['next', 'stepIn', 'stepOut', 'continue']) {
+          engine.on(resume, () => { rig.commands.push(resume); return {}; });
+        }
+      }
+      return handler(args, request);
+    });
+    const reply = await client.request(command, { threadId: 1 });
+    const stop = await client.nextEvent('stopped');
+    await client.request('threads');
+    expect(interrupted).toBe(true);
+    expect.soft(rig.commands).toEqual(expected);
+    expect.soft(client.responses(command)).toEqual([reply]);
+    expect.soft(client.events('stopped')).toEqual([stop]);
+    expect.soft(stop.body.reason).toBe('pause');
+    expect.soft(reply.seq).toBeLessThan(stop.seq);
+    const sends = armed(rig);
+    expect.soft(sends.at(-1) ?? '').toBe('');
+    engine.on('continue', () => ({}));
+    await client.request('continue', { threadId: 1 });
+    expect(armed(rig)).toEqual(sends);
+  });
+
   it.each(['next', 'stepOut'])('answers %s and continue once after a queued planning stop', async command => {
     h = await startShim({ manifests: [helloWithStatements()] });
     const { client, engine } = h;
     rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
     await bringUp(h);
     const evaluate = engine.handler('evaluate')!;
-    engine.on('evaluate', (args, request) => {
-      if (args.expression === DEPTH_EXPRESSION) engine.emit('stopped', { reason: 'pause', threadId: 1 });
-      return evaluate(args, request);
-    });
-    const initial = command === 'next' ? 'next' : 'continue';
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });
-    engine.on('continue', () => ({}));
-    engine.on(initial, async () => {
-      if (engine.received(initial).length === 1) await held;
-      return {};
+    engine.on('evaluate', async (args, request) => {
+      engine.emit('stopped', { reason: 'pause', threadId: 1 });
+      await held;
+      return evaluate(args, request);
     });
-    const issued = engine.waitForRequest(initial);
+    engine.on('continue', () => ({}));
+    const reading = engine.waitForRequest('evaluate');
     const step = client.fire(command, { threadId: 1 });
-    await issued;
+    await reading;
     const resumed = engine.waitForRequest('continue');
     const resume = client.fire('continue', { threadId: 1 });
     await resumed;
-    expect((await client.nextEvent('stopped')).body.reason).toBe('pause');
     release();
+    const stop = await client.nextEvent('stopped');
     await client.request('threads');
+    expect(stop.body.reason).toBe('pause');
     expect(client.events('stopped')).toHaveLength(1);
+    expect(engine.received('continue')).toHaveLength(1);
     expect(client.responses('continue')).toMatchObject([{ request_seq: resume, success: true }]);
-    expect(client.responses(command)).toMatchObject([{ request_seq: step, success: true }]);
+    expect(client.responses(command)).toMatchObject([{ request_seq: step }]);
+    expect(client.responses(command)[0].seq).toBeLessThan(stop.seq);
   });
 
   it('releases the late arm observer after a successful clear', async () => {
@@ -483,7 +585,8 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(h.client.responses('stepOut')).toHaveLength(1);
     expect(h.client.events('stopped').map(event => event.body.reason)).toEqual(reasons);
     if (mode === 'other thread') expect(stop.body).toMatchObject({ reason: 'breakpoint', threadId: 2 });
-    if (mode === 'first pause') expect(h.engine.received('continue')).toHaveLength(1);
+    expect(h.engine.received('continue')).toHaveLength(0);
+    expect(reply.seq).toBeLessThan(stop.seq);
   });
 
   it.each(['launch', 'attach'])('cleans the old step owner after %s', async command => {
@@ -553,7 +656,7 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(rig.commands).toEqual([]);
   });
 
-  it('forwards the planned resume when an arming stop misses the address', async () => {
+  it('cancels the planned resume when an arming stop misses the address', async () => {
     h = await startShim({ manifests: [helloWithStatements()] });
     const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
     await bringUp(h);
@@ -568,7 +671,8 @@ describe('cobol shim PERFORM-aware stepping', () => {
     h.engine.on('continue', () => ({}));
     await h.client.request('stepOut', { threadId: 1 });
     expect((await h.client.nextEvent('stopped')).body.hitBreakpointIds).toEqual([5]);
-    expect(h.engine.received('continue')).toHaveLength(1);
+    expect(h.engine.received('continue')).toHaveLength(0);
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
   });
 
   // Running to a null return address would replace the engine stepOut with a continue.

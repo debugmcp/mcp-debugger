@@ -88,6 +88,22 @@ describe('cobol shim transport', () => {
     expect(seen.arguments).toEqual({ kind: 'integrated', args: ['a.out'] });
   });
 
+  it('reserves the step reply ahead of output and a stop during the origin read', async () => {
+    h = await startShim();
+    await bringUp(h);
+    const { engine, client } = h;
+    engine.on('stackTrace', () => {
+      engine.emit('output', { output: 'planning' });
+      engine.emit('stopped', { reason: 'pause', threadId: 1 });
+      return { stackFrames: [] };
+    });
+    const reply = await client.request('stepIn', { threadId: 1 });
+    const stop = await client.nextEvent('stopped');
+    await client.request('threads');
+    expect(client.received.slice(-4, -1)).toEqual([reply, client.events('output').at(-1), stop]);
+    expect(engine.received('stepIn')).toHaveLength(0);
+  });
+
   it('holds later engine messages behind a shim reply still being computed (ordered output queue)', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: (engine) => installMemory(engine, helloMemory()) });
     await bringUp(h);
