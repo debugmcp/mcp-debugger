@@ -1044,18 +1044,31 @@ export interface AdapterPolicy {
   exceptionFiltersForLaunch?(mode: ExceptionBreakMode, launchConfig: Record<string, unknown> | undefined): string[] | undefined;
 
   /**
-   * The exception class as the adapter means it, when the adapter decorates
-   * the name it reports (issue #985): at a user-unhandled stop pydevd appends
-   * "       (note: full exception trace is shown but execution is paused at:
-   * <fn>)" to the name on `text`, `exceptionId` and `typeName` alike. The
-   * core applies this when it stores an exception stop (`text`,
-   * `description`, and the merged exceptionInfo's `exceptionId`, `typeName`
-   * and `fullTypeName`, issue #1047), and the stop snapshot reads its
-   * `exception.type` through the same lens, so every answer names the class
-   * the same way; the DAP mirror replays the adapter's raw body untouched.
-   * Undefined means the name is used as is.
+   * The exception's text as the adapter means it, when the adapter decorates
+   * what it reports. `part` says which text it is:
+   *
+   * - `'typeName'`, the exception class (issue #985): at a user-unhandled stop
+   *   pydevd appends "       (note: full exception trace is shown but
+   *   execution is paused at: <fn>)" to the name on `text`, `exceptionId` and
+   *   `typeName` alike. The core applies this when it stores an exception
+   *   stop (`text`, `description`, and the merged exceptionInfo's
+   *   `exceptionId`, `typeName` and `fullTypeName`, issue #1047), and the stop
+   *   snapshot reads its `exception.type` through the same lens, so every
+   *   answer names the class the same way.
+   * - `'stackTrace'`, the merged exceptionInfo's `details.stackTrace` (issue
+   *   #1296): pydevd marks the frame execution is paused in by appending
+   *   " (Current frame)" to its name, in this text as in its stack frames
+   *   (`normalizeStackFrames`), so the core stores the text without it.
+   *   Cleaning stops at the first line of a block that is not a traceback
+   *   line, so a later marker in that block can stay, and the program's own
+   *   text that looks like a frame header, a source line or a chain boundary
+   *   cannot be told from the real thing. On the stop-record write the core
+   *   never calls this with a value that is not a string.
+   *
+   * The DAP mirror replays the adapter's raw body untouched. Undefined means
+   * every text is used as is.
    */
-  normalizeExceptionTypeName?(name: string): string;
+  normalizeExceptionText?(text: string, part: 'typeName' | 'stackTrace'): string;
 
   /**
    * The adapter's DAP `next` stops once per token position rather than once
