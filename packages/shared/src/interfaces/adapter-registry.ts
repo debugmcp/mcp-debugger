@@ -218,14 +218,11 @@ export interface AdapterModes {
   attachBy?: readonly AttachAddressing[];
 
   /**
-   * Alternate target keys under adapterConfig. A port replaces the inspector
-   * port, a URI supplies host and port, and an opaque endpoint (e.g. a
+   * Alternate target keys under adapterConfig. Host and port aliases name one
+   * component, a URI supplies both, and an opaque endpoint (e.g. a
    * discovery file) cannot be checked against either before attaching.
    */
-  attachAliases?: Readonly<Record<string, 'port' | 'uri' | 'opaque'>>;
-
-  /** Raw adapter option to refuse when supplied in place of the tool's host. */
-  unsupportedAttachHostKey?: string;
+  attachAliases?: Readonly<Record<string, 'host' | 'port' | 'uri' | 'opaque'>>;
 
   /**
    * One-line remedies the core quotes when a request uses a top-level form

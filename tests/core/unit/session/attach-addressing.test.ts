@@ -3,8 +3,9 @@
  * declaration, before any session state changes.
  */
 import { describe, it, expect } from 'vitest';
+import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
 import type { AdapterModes } from '@debugmcp/shared';
-import { attachLocalityOf, attachPortHost, classifyAttachAddressing, namesAttachTarget } from '../../../../src/session/attach/attach-addressing.js';
+import { attachAddressingConflict, attachLocalityOf, attachPortHost, classifyAttachAddressing, namesAttachTarget } from '../../../../src/session/attach/attach-addressing.js';
 
 const PORT_ONLY: AdapterModes = {
   launch: true,
@@ -28,25 +29,16 @@ const PORT_URI: AdapterModes = {
 const UNDECLARED: AdapterModes = { launch: true, attach: 'spawn' };
 
 describe('attach host precedence (#1617)', () => {
-  const modes = { ...PORT_ONLY, unsupportedAttachHostKey: 'hostName' };
-  const hostName = 'ignored.example';
+  const aliases = new JavascriptAdapterFactory().getMetadata().modes?.attachAliases;
 
-  it.each([
-    { host: 'target.example', adapterConfig: { hostName } },
-    { adapterConfig: { host: 'target.example', hostName } }
-  ])('accepts an explicit host beside hostName in %j', request => {
-    expect(classifyAttachAddressing('java', { port: 5005, ...request }, modes).ok).toBe(true);
+  it('checks a declared host against the inspector URI (#1352)', () => {
+    const websocketAddress = 'ws://remote.example:9229/id';
+    expect(attachAddressingConflict({}, { address: 'other', websocketAddress }, aliases)).toContain('name different targets');
+    expect(attachAddressingConflict({}, { address: 'REMOTE.example', websocketAddress }, aliases)).toBeUndefined();
   });
 
-  it.each(['', null, undefined])('accepts an absent hostName value %j', value => {
-    expect(classifyAttachAddressing('java', { port: 5005, adapterConfig: { hostName: value } }, modes).ok).toBe(true);
-  });
-
-  it.each([{ host: '' }, { adapterConfig: { host: '' } }])('treats an empty host as absent in %j', input => {
-    const request = { port: 5005, ...input, adapterConfig: { ...input.adapterConfig, hostName } };
-    expect(classifyAttachAddressing('java', request, modes).ok).toBe(false);
-    expect(attachLocalityOf(request)).toBe('loopback');
-    expect(attachPortHost(request, {})).toBeUndefined();
+  it.each(['', null, undefined])('treats an empty host as absent in %j', host => {
+    expect(attachAddressingConflict({ host }, { address: 'remote.example' }, aliases)).toBeUndefined();
   });
 
   it.each([

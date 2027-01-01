@@ -511,7 +511,7 @@ If neither `tsx` nor `ts-node` is installed, the factory emits a warning (not an
 Three ways in:
 
 - **By port** — the target was started with the inspector listening
-  (`node --inspect=127.0.0.1:9229 server.js`): `attach_to_process { host, port }`.
+  (`node --inspect=127.0.0.1:9229 server.js`): `attach_to_process { host, port }`, with `adapterConfig.address` also accepted for `host` if both values agree or only one is given.
   This is the remote form too, against `--inspect=0.0.0.0:<port>` or a pod via
   `kubectl port-forward` (see [attach presets](../../examples/kubernetes/attach-presets.md)).
 - **By PID** (issue #871) — the target is a plain `node server.js` on the same host:
@@ -556,8 +556,8 @@ Three ways in:
   the field as above.
 - **By inspector URL** (issue #896) — `attach_to_process { adapterConfig: { websocketAddress:
   "ws://127.0.0.1:9229/<uuid>" } }`, the `webSocketDebuggerUrl` that `http://host:port/json/list`
-  reports. js-debug dials it directly; no `port` is needed, and a `host`/`port` beside it is
-  ignored. `continueOnAttach` applies as on a port attach, so a target started with
+  reports. js-debug dials it directly, and any `host`, `adapterConfig.address` or `port` supplied
+  alongside it must agree with the URL. The server sets `continueOnAttach` to true as on a port attach, so a target started with
   `--inspect-brk` runs briefly before the post-attach pause lands.
 
 When js-debug refuses the attach request itself (its error response names the inspector it
