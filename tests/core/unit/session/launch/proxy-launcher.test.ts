@@ -471,6 +471,29 @@ describe('ProxyLauncher.buildAdapterLaunchPlan', () => {
     if (operation === 'attach') expect(result.record.attachTransformNotices).toEqual([expect.stringContaining('get_output')]);
   });
 
+  it('a real Go attach names the keys it pins (mode, type) as ignored and forwards its own options (issue #1537)', async () => {
+    const go = new GoDebugAdapter({ logger: createMockLogger() } as never);
+    vi.spyOn(go, 'initialize').mockResolvedValue(undefined);
+    vi.spyOn(go, 'resolveExecutablePath').mockResolvedValue(FAKE_EXE);
+    const harness = makeHarness({ adapter: go });
+    harness.policy.getInitializationBehavior.mockReturnValue(GoAdapterPolicy.getInitializationBehavior());
+    const target = makeSession({ language: DebugLanguage.GO });
+    const request: ProxyLaunchRequest = {
+      scriptPath: 'attach://pid',
+      dapLaunchArgs: launchArgs({ request: 'attach', __attachMode: true, ...attachRequestFromArgs({ processId: 123 }) }),
+      adapterLaunchConfig: { processId: '123', mode: 'remote', type: 'x', stopOnEntry: false, backend: 'native' }
+    };
+    const inputs = await harness.launcher.prepareLaunchInputs(target, request);
+    const result = await harness.launcher.prepareAdapter(target, inputs, request);
+    if (!result.ok) throw result.error;
+    try {
+      expect(result.plan.launchConfig).toMatchObject({ mode: 'local', type: 'go', processId: 123, stopOnEntry: false, backend: 'native' });
+      expect(result.record.attachKeyDiff).toEqual({ dropped: ['mode', 'type'], forwardedUnknown: [] });
+    } finally {
+      await result.lease.release();
+    }
+  });
+
   // No policy decides stopOnEntry (the former `defaultStopOnEntry` member):
   // the session core's default (false) is merged before the transform, and
   // the transform defaults a value the caller left out. These rows pin what
