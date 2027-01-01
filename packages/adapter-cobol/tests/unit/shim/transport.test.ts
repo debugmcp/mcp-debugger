@@ -21,6 +21,26 @@ describe('cobol shim transport', () => {
     h = undefined;
   });
 
+  it('disables instruction breakpoints even when the engine advertises them', async () => {
+    h = await startShim();
+    h.engine.on('initialize', () => ({ supportsInstructionBreakpoints: true }));
+    const { initialize } = await bringUp(h);
+    expect(initialize).toMatchObject({ success: true, body: { supportsInstructionBreakpoints: false } });
+  });
+
+  it('refuses client instruction breakpoints and clears without sending either to the engine', async () => {
+    h = await startShim();
+    await bringUp(h);
+    const breakpoint = { instructionReference: '0x1234', condition: 'x', hitCondition: '2', logMessage: 'trace' };
+    for (const breakpoints of [[breakpoint], []]) {
+      const reply = await h.client.request('setInstructionBreakpoints', { breakpoints });
+      expect(reply).toMatchObject({
+        success: false, message: expect.stringMatching(/instruction breakpoints are not supported for COBOL sessions/i)
+      });
+    }
+    expect(h.engine.received('setInstructionBreakpoints')).toEqual([]);
+  });
+
   it('forwards unknown requests verbatim and lands each response on the right request_seq', async () => {
     h = await startShim({
       engineSetup: (engine) => {

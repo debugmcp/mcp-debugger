@@ -56,6 +56,7 @@ export interface HarnessOptions {
   timing?: Partial<ShimTiming>;
   platform?: NodeJS.Platform;
   arch?: string;
+  maxPerformCycles?: number;
   /** Configure the fake engine before the shim connects to it. */
   engineSetup?: (engine: FakeEngine) => void;
   /** Skip connecting a client (lifecycle tests drive that themselves). */
@@ -127,6 +128,7 @@ export async function startShim(options: HarnessOptions = {}): Promise<Harness> 
     timing: { connectTimeoutMs: 5000, disconnectGraceMs: 200, ...options.timing },
     platform: options.platform,
     arch: options.arch,
+    maxPerformCycles: options.maxPerformCycles,
     openStdinFile: options.openStdinFile,
     closeFd: options.closeFd,
     createServer: options.createServer
