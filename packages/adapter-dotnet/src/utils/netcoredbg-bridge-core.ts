@@ -150,6 +150,7 @@ export function createBridge(
       return;
     }
     client = socket;
+    socket.setNoDelay(true);
 
     // Spawn netcoredbg in stdio mode
     netcoredbg = spawnFn(netcoredbgPath, ['--interpreter=vscode'], {
