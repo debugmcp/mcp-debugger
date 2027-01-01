@@ -98,7 +98,6 @@ type StepSignal =
       finish(decision: StepDecision): void;
       pausePending: boolean;
       returnCheck?: ReturnType<ReturnBreakpoint['uncertainHit']>;
-      replyBeforeStop(response: DebugProtocol.Response): void;
     }
   | { kind: 'aborted' };
 
@@ -179,6 +178,10 @@ function finishStep(loop: StepLoop): Promise<void> {
 }
 
 type StoppedBody = DebugProtocol.StoppedEvent['body'];
+
+function onStepThread(body: StoppedBody, loop: StepLoop): boolean {
+  return body.threadId === undefined || body.threadId === loop.threadId;
+}
 
 /** How deep the shim looks for the nearest COBOL frame above a libcob/C frame. */
 const WALK_UP_STACK_LEVELS = 64;
@@ -279,7 +282,7 @@ export class Router {
       void this.withSlot(() => meta.transform ? meta.transform(response) : response, () => response);
     } else {
       const { event } = message;
-      void this.withSlot((output, reply) => this.onEngineEvent(event, output, reply),
+      void this.withSlot(output => this.onEngineEvent(event, output),
         () => event.event === 'stopped' ? this.presentStop(event, { loop: this.stepLoop, failed: true }) : event);
     }
   }
@@ -293,20 +296,19 @@ export class Router {
 
   /** Own the position through every exit. Handlers can emit output but cannot close it. */
   private async withSlot(
-    produce: (output: EmitOutput, reply: (response: DebugProtocol.Response) => void) => MaybePromise<DebugProtocol.ProtocolMessage | null>,
+    produce: (output: EmitOutput) => MaybePromise<DebugProtocol.ProtocolMessage | null>,
     fallback: (error: unknown) => MaybePromise<DebugProtocol.ProtocolMessage | null>
   ): Promise<void> {
     const slot = this.client.reserve();
-    let stepReply: DebugProtocol.Response | undefined;
     let message: DebugProtocol.ProtocolMessage | null = null;
     try {
-      const result = produce(slot.output, response => { stepReply = response; });
+      const result = produce(slot.output);
       message = result instanceof Promise ? await result : result;
     } catch (error) {
       this.logger.error('COBOL shim message handler failed', error);
       message = await fallback(error);
     } finally {
-      slot.resolve(message, stepReply);
+      slot.resolve(message);
     }
   }
 
@@ -1083,22 +1085,14 @@ export class Router {
     }
     const landing = await pendingReturn(loop);
     if (this.inactive) return;
-    // A stop queued during planning already owns an earlier slot than any new reply.
-    const first = loop.queued.find(signal => signal.kind === 'stopped');
-    const orderReply = (response: DebugProtocol.Response) => {
-      if (!first) return response;
-      first.replyBeforeStop(response);
-      return null;
-    };
     if (loop.aborted) {
-      const error = orderReply(errorResponse(request, 'Step cancelled before execution'));
-      if (error) this.client.send(error);
+      this.client.send(errorResponse(request, 'Step cancelled before execution'));
       return;
     }
     if (landing) {
       // The return arrived during planning. Judge it in its original slot without moving again.
       const response = okResponse(request, {});
-      landing.replyBeforeStop(response);
+      this.client.send(response);
       await this.runStepLoop(loop, Promise.resolve(response));
       return;
     }
@@ -1106,7 +1100,7 @@ export class Router {
       // The range's return is armed: the engine gets a `continue`, and the client's response
       // is the shim's (a `stepOut` answered with a `continue` response would be a protocol error).
       const responded = new Promise<DebugProtocol.Response>((resolve) => {
-        void this.withSlot(async () => {
+        this.serve(request, async () => {
           let response: DebugProtocol.Response;
           try {
             response = await this.engine.request(loop.plan?.escapeWatch ? 'next' : 'continue', { threadId: loop.threadId });
@@ -1114,9 +1108,8 @@ export class Router {
             response = errorResponse(request, errorMessage(error));
           }
           resolve(response);
-          if (this.inactive) return null;
-          return orderReply(response.success ? okResponse(request, {}) : errorResponse(request, response.message ?? 'continue refused'));
-        }, error => orderReply(errorResponse(request, errorMessage(error))));
+          return response.success ? okResponse(request, {}) : errorResponse(request, response.message ?? 'continue refused');
+        });
       });
       await this.runStepLoop(loop, responded);
       return;
@@ -1125,7 +1118,7 @@ export class Router {
       this.forward(request, {
         transform: (response) => {
           resolve(response);
-          return orderReply(response);
+          return response;
         }
       });
     });
@@ -1417,7 +1410,7 @@ export class Router {
       else if (returnHit) await owner.cleanup();
       else await owner.disarm();
       if (returnHit) {
-        const landing = loop !== undefined && body.threadId === loop.threadId;
+        const landing = loop !== undefined && onStepThread(body, loop);
         this.describeReturnHit(body, owner, landing, returnHit.paused, returnHit.target.id === undefined);
         return this.inactive ? null : event;
       }
@@ -1669,7 +1662,7 @@ export class Router {
           delete body.hitBreakpointIds;
         }
         const plan = loop.plan;
-        const onThread = body.threadId === undefined || body.threadId === loop.threadId;
+        const onThread = onStepThread(body, loop);
         const returnHit =
           plan !== undefined && onThread && hits.length > 0 && hits.every((id) => loop.owner.owns(id));
         const logged = !returnHit && onThread && hits.length > 0 && this.state.breakpoints.logMessagesOf(hits, active).length > 0;
@@ -1832,10 +1825,10 @@ export class Router {
 
   // ---------------------------------------------------------------- events
 
-  private onEngineEvent(event: DebugProtocol.Event, output: EmitOutput, replyBeforeStop: (response: DebugProtocol.Response) => void): MaybePromise<DebugProtocol.Event | null> {
+  private onEngineEvent(event: DebugProtocol.Event, output: EmitOutput): MaybePromise<DebugProtocol.Event | null> {
     switch (event.event) {
       case 'stopped':
-        return this.onStopped(event, output, replyBeforeStop);
+        return this.onStopped(event, output);
       case 'continued':
         this.state.bumpGeneration('continued');
         this.state.pausePending = false;
@@ -1888,7 +1881,7 @@ export class Router {
     }
   }
 
-  private async onStopped(event: DebugProtocol.Event, output: EmitOutput, replyBeforeStop: (response: DebugProtocol.Response) => void): Promise<DebugProtocol.Event | null> {
+  private async onStopped(event: DebugProtocol.Event, output: EmitOutput): Promise<DebugProtocol.Event | null> {
     if (this.inactive) return null;
     this.state.bumpGeneration('stopped');
     const body = (event.body ?? {}) as StoppedBody;
@@ -1899,7 +1892,7 @@ export class Router {
       attachHandshake: this.state.mode === 'attach' && this.state.attachStopExpected && this.state.stopsSeen === 0,
       pausePending: this.state.pausePending
     };
-    const threadId = body.threadId ?? this.state.lastThreadId;
+    const threadId = body.threadId ?? this.stepLoop?.threadId ?? this.state.lastThreadId;
     const ids = body.hitBreakpointIds ?? [];
     const match = body.reason === 'breakpoint' ? this.returnStop.uncertainHit(ids, async () =>
       threadId === undefined ? undefined : (await this.fetchStack(threadId, 1))?.[0]?.instructionPointerReference) : undefined;
@@ -1915,7 +1908,7 @@ export class Router {
     const returnCheck = body.reason === 'breakpoint' ? match : undefined;
     if (this.stepLoop) {
       const decision = await new Promise<StepDecision>(finish => {
-        this.deliverStepSignal({ kind: 'stopped', event, output, finish, returnCheck, replyBeforeStop, pausePending: context.pausePending });
+        this.deliverStepSignal({ kind: 'stopped', event, output, finish, returnCheck, pausePending: context.pausePending });
       });
       if (this.inactive || decision === 'consume') return null;
       if (decision === 'surface') return event;
