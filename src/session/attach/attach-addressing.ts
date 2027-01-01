@@ -286,11 +286,10 @@ export function attachAddressingConflict(
     if (given(value)) parts.push(targetPart(nested ? `adapterConfig.${key}` : key, value, key));
   }
   for (const [alias, form] of Object.entries(aliases)) {
-    if (!Object.hasOwn(adapterConfig, alias)) continue;
+    if (!Object.hasOwn(adapterConfig, alias) || !given(adapterConfig[alias])) continue;
     if (form === 'host' && typeof adapterConfig[alias] !== 'string') {
       return ErrorMessages.attachHostAliasType(alias);
     }
-    if (!given(adapterConfig[alias])) continue;
     const part = targetPart(`adapterConfig.${alias}`, adapterConfig[alias], form);
     for (const previous of parts) {
       const conflict = aliasConflict(previous, part);

@@ -43,8 +43,6 @@ import type {
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
 import { JavascriptAdapterFactory, JavascriptDebugAdapter } from '@debugmcp/adapter-javascript';
-import { CppDebugAdapter } from '@debugmcp/adapter-cpp';
-import { CobolDebugAdapter } from '@debugmcp/adapter-cobol';
 import { DartAdapterFactory, DartDebugAdapter } from '@debugmcp/adapter-dart';
 import { runFactsOf } from '../../../../src/session/run-facts.js';
 import { isForeignAttach } from '../../../../src/server/handlers/shared.js';
@@ -287,7 +285,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
   });
 
-  function useAttachAdapter(real: CppDebugAdapter | CobolDebugAdapter | JavaDebugAdapter | JavascriptDebugAdapter) {
+  function useAttachAdapter(real: JavaDebugAdapter | JavascriptDebugAdapter) {
     mockSession.language = real.language;
     mockProxyManager.on.mockImplementation((event, listener) => {
       if (event === 'dap-event') listener('initialized');
@@ -298,26 +296,7 @@ describe('SessionManagerOperations attach modes', () => {
     vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(real);
   }
 
-  describe.each([
-    ['cpp', CppDebugAdapter],
-    ['cobol', CobolDebugAdapter]
-  ] as const)('%s redundant pid (#1352)', (_, Adapter) => {
-    it.each([42, '42'])('accepts a matching pid %j without a warning', async pid => {
-      useAttachAdapter(new Adapter(createMockAdapterDependencies()));
-      const result = await operations.attachToProcess(mockSession.id, {
-        processId: 42, stopOnEntry: false, adapterConfig: { pid }
-      });
-      expect(result.success, result.error).toBe(true);
-      expect(result.data?.warning ?? '').not.toContain('pid');
-      expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
-        launchConfig: expect.objectContaining({ pid: 42 })
-      }));
-    });
-  });
-
   it.each([
-    ['Cpp', 'pid', CppDebugAdapter, { processId: 42 }, 99],
-    ['Cobol', 'pid', CobolDebugAdapter, { processId: 42 }, 99],
     ['Java', 'timeout', JavaDebugAdapter, { port: 5005 }, 1000],
     ['Javascript', 'continueOnAttach', JavascriptDebugAdapter, { port: 9229 }, false],
     ['Javascript', 'justMyCode', JavascriptDebugAdapter, { port: 9229 }, false]
@@ -329,7 +308,6 @@ describe('SessionManagerOperations attach modes', () => {
     });
     expect(result.success, result.error).toBe(true);
     expect(result.data?.warning).toContain('the ' + real.language + ' attach request were ignored: ' + key);
-    if (key === 'pid') expect(result.data?.warning).toContain('processId');
   });
 
   describe.each([
@@ -342,7 +320,26 @@ describe('SessionManagerOperations attach modes', () => {
       vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(factory.getMetadata());
     });
 
-    it.each([123, {}, null])('refuses a non-string alias %j before starting', async value => {
+    it.each([
+      { alias: null, host: undefined },
+      { alias: undefined, host: undefined },
+      { alias: null, host: target },
+      { alias: undefined, host: target }
+    ])('treats an absent alias as omitted (%j)', async ({ alias, host }) => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        port: 5005, host, stopOnEntry: false, adapterConfig: { [key]: alias }
+      });
+      const expected = host ?? '127.0.0.1';
+      expect(result.success, result.error).toBe(true);
+      expect(result.data?.message).toBe('Attached to process at ' + expected + ':5005');
+      expect(mockSession.run.attachLocality).toBe(host ? 'remote' : 'loopback');
+      expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
+        launchConfig: expect.objectContaining({ host: expected })
+      }));
+      expect(result.data?.warning ?? '').not.toContain(key);
+    });
+
+    it.each([123, {}])('refuses a non-string alias %j before starting', async value => {
       const result = await operations.attachToProcess(mockSession.id, {
         port: 5005, stopOnEntry: false, adapterConfig: { [key]: value }
       });

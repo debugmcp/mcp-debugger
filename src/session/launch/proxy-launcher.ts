@@ -703,15 +703,10 @@ export class ProxyLauncher {
         // A key the transform pins (Go's mode, type and request) is in the
         // output with the adapter's value, not the caller's: ignored, not
         // forwarded (issue #1537). A supported key may be normalized freely.
-        const output = (transformedLaunchConfig as Record<string, unknown>)[key];
-        const input = inputs.genericLaunchConfig[key];
-        // A generated pid repeats processId even when the caller supplied pid too.
-        if (key === 'pid' && consumedKeys.includes(key)) {
-          const pid = typeof input === 'string' && /^\d+$/.test(input) ? Number(input) : input;
-          if (pid !== output) dropped.push('pid (using processId)');
-          continue;
-        }
-        const pinned = !isDeepStrictEqual(output, input);
+        const pinned = !isDeepStrictEqual(
+          (transformedLaunchConfig as Record<string, unknown>)[key],
+          inputs.genericLaunchConfig[key]
+        );
         if (pinned) {
           if (!consumedKeys.includes(key)) dropped.push(describeKey(key));
         } else {

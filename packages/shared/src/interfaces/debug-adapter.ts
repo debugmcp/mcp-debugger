@@ -165,8 +165,7 @@ export interface IDebugAdapter extends EventEmitter {
    * DAP attach request (the COBOL adapter's `sources` regenerate a symbol
    * manifest, its `manifestDirs` feed the shim; issue #759). Their absence
    * from the transform's output is not a drop, so the session layer does not
-   * report them as ignored. List supported inputs in `supportedAttachKeys`
-   * as well. A consumed `pid` generated from processId is output-only.
+   * report them as ignored. List them in `supportedAttachKeys` as well.
    */
   readonly consumedAttachKeys?: readonly string[];
 

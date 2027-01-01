@@ -400,7 +400,7 @@ describe('CppDebugAdapter', () => {
 
   describe('attach support', () => {
     it('declares processId as consumed: it leaves the transform as pid (issue #903)', () => {
-      expect(adapter.consumedAttachKeys).toEqual(['processId', 'pid']);
+      expect(adapter.consumedAttachKeys).toEqual(['processId']);
       expect(adapter.supportedAttachKeys).toContain('processId');
     });
 
