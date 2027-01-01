@@ -287,6 +287,34 @@ describe('SessionManagerOperations attach modes', () => {
     });
   });
 
+  function useAttachAdapter(real: CppDebugAdapter | CobolDebugAdapter | JavaDebugAdapter | JavascriptDebugAdapter) {
+    mockSession.language = real.language;
+    mockProxyManager.on.mockImplementation((event, listener) => {
+      if (event === 'dap-event') listener('initialized');
+      return mockProxyManager;
+    });
+    vi.spyOn(real, 'resolveExecutablePath').mockResolvedValue('runtime');
+    vi.spyOn(real, 'buildAdapterCommand').mockReturnValue({ command: 'runtime', args: [] });
+    vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(real);
+  }
+
+  describe.each([
+    ['cpp', CppDebugAdapter],
+    ['cobol', CobolDebugAdapter]
+  ] as const)('%s redundant pid (#1352)', (_, Adapter) => {
+    it.each([42, '42'])('accepts a matching pid %j without a warning', async pid => {
+      useAttachAdapter(new Adapter(createMockAdapterDependencies()));
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId: 42, stopOnEntry: false, adapterConfig: { pid }
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(result.data?.warning ?? '').not.toContain('pid');
+      expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
+        launchConfig: expect.objectContaining({ pid: 42 })
+      }));
+    });
+  });
+
   it.each([
     ['Cpp', 'pid', CppDebugAdapter, { processId: 42 }, 99],
     ['Cobol', 'pid', CobolDebugAdapter, { processId: 42 }, 99],
@@ -295,16 +323,13 @@ describe('SessionManagerOperations attach modes', () => {
     ['Javascript', 'justMyCode', JavascriptDebugAdapter, { port: 9229 }, false]
   ] as const)('%s reports ignored %s (#1352)', async (_, key, Adapter, target, value) => {
     const real = new Adapter(createMockAdapterDependencies());
-    const adapter = new FakeDebugAdapter({ language: real.language }).withAttachSupport({
-      transform: config => real.transformAttachConfig(config),
-      supportedAttachKeys: real.supportedAttachKeys
-    });
-    vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapter);
+    useAttachAdapter(real);
     const result = await operations.attachToProcess(mockSession.id, {
       ...target, stopOnEntry: false, adapterConfig: { [key]: value }
     });
     expect(result.success, result.error).toBe(true);
-    expect(result.data?.warning).toContain('were ignored: ' + key);
+    expect(result.data?.warning).toContain('the ' + real.language + ' attach request were ignored: ' + key);
+    if (key === 'pid') expect(result.data?.warning).toContain('processId');
   });
 
   describe.each([
@@ -313,22 +338,33 @@ describe('SessionManagerOperations attach modes', () => {
   ] as const)('%s attach host alias %s (#1352)', (language, key, factory, Adapter) => {
     const target = 'remote.example';
     beforeEach(() => {
-      mockSession.language = language;
-      mockProxyManager.on.mockImplementation((event, listener) => {
-        if (event === 'dap-event') listener('initialized');
-        return mockProxyManager;
-      });
-      const real = new Adapter(createMockAdapterDependencies());
-      const adapter = new FakeDebugAdapter({
-        language,
-        resolveExecutablePath: async () => 'runtime',
-        buildAdapterCommand: () => ({ command: 'runtime', args: [] })
-      }).withAttachSupport({
-        transform: config => real.transformAttachConfig(config),
-        supportedAttachKeys: real.supportedAttachKeys
-      });
+      useAttachAdapter(new Adapter(createMockAdapterDependencies()));
       vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(factory.getMetadata());
-      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapter);
+    });
+
+    it.each([123, {}, null])('refuses a non-string alias %j before starting', async value => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        port: 5005, stopOnEntry: false, adapterConfig: { [key]: value }
+      });
+      expect(result).toMatchObject({ success: false, state: SessionState.CREATED });
+      expect(result.error).toContain('adapterConfig.' + key + ' must be a string');
+      expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+      expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
+      expect(mockProxyManager.start).not.toHaveBeenCalled();
+      expect(mockSession.state).toBe(SessionState.CREATED);
+    });
+
+    it('dials the explicit host spelling when the alias differs only in case', async () => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        port: 5005, host: 'LOCALHOST', stopOnEntry: false, adapterConfig: { [key]: 'localhost' }
+      });
+      expect(result.data?.message).toBe('Attached to process at LOCALHOST:5005');
+      expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
+        launchConfig: expect.objectContaining({ host: 'LOCALHOST' })
+      }));
+      if (language === DebugLanguage.JAVASCRIPT) {
+        expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('attach', expect.objectContaining({ address: 'LOCALHOST' }));
+      }
     });
 
     it.each(['alone', 'host', 'adapterConfig.host'])('uses the declared alias (%s)', async form => {

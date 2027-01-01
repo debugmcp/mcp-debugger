@@ -202,7 +202,7 @@ describe('CobolDebugAdapter', () => {
 
   describe('identity and metadata', () => {
     it('declares processId as consumed beside the manifest keys: it leaves the transform as pid (issue #903)', () => {
-      expect(adapter.consumedAttachKeys).toContain('processId');
+      expect(adapter.consumedAttachKeys).toEqual(expect.arrayContaining(['processId', 'pid']));
       expect(adapter.consumedAttachKeys).toContain('sources');
       expect(adapter.supportedAttachKeys).toContain('processId');
     });
