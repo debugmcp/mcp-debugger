@@ -411,6 +411,29 @@ describe('cobol shim stackTrace and scopes', () => {
     expect(scopesOf(await h.client.request('scopes', { frameId: 11 })).map((s) => s.name)).toEqual(['WORKING-STORAGE of HELLO (1000-INIT, 2 frames up)']);
   });
 
+  it("reads the engine's own thread list through the shared placeholder reading: CodeLLDB's dummy {0, \"\"} is never unwound (issue #1643)", async () => {
+    h = await startShim({ manifests: [helloManifest(ROOT)] });
+    await h.client.request('initialize', { clientID: 'test', adapterID: 'lldb' });
+    await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
+    const stacks: Record<number, DebugProtocol.StackFrame[]> = {
+      7: [frame(71, 'NtWaitForWorkViaWorkerFactory', undefined, 0)],
+      1: [frame(11, 'NtDelayExecution', undefined, 0), frame(12, 'cob_sys_sleep', undefined, 0), frame(13, 'HELLO_', HELLO_COB, 40), frame(14, 'main', HELLO_C, 250)]
+    };
+    // The dummy listed first, beside the real threads: an answer no engine documents, but one the
+    // shared reading removes wherever it stands.
+    h.engine.on('threads', () => ({ threads: [{ id: 0, name: '' }, { id: 7, name: 'thread #3' }, { id: 1, name: 'main' }] }));
+    h.engine.on('stackTrace', (args: DebugProtocol.StackTraceArguments) => {
+      const frames = stacks[args.threadId] ?? [];
+      return { stackFrames: frames.slice(args.startFrame ?? 0, (args.startFrame ?? 0) + (args.levels || frames.length)), totalFrames: frames.length };
+    });
+    h.engine.emit('stopped', { reason: 'exception', description: 'Exception 0x80000003 encountered at address 0x1', threadId: 7, allThreadsStopped: true });
+    const stopped = await h.client.nextEvent('stopped');
+
+    expect(stopped.body).toMatchObject({ reason: 'pause', threadId: 1 });
+    const unwound = h.engine.received('stackTrace').map((r) => (r.arguments as DebugProtocol.StackTraceArguments).threadId);
+    expect(unwound).not.toContain(0);
+  });
+
   it('re-anchors the stop that answers a forwarded pause, but not a later trap the program raised itself', async () => {
     h = await startShim({ manifests: [helloManifest(ROOT)] });
     await bringUp(h);

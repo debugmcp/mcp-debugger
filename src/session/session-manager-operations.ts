@@ -18,7 +18,7 @@ import {
   type FunctionBreakpointNameResolution,
   type FunctionBreakpointRemoval
 } from './breakpoints/breakpoint-controller.js';
-import { ExecutionController } from './execution/execution-controller.js';
+import { ExecutionController, type ThreadListing } from './execution/execution-controller.js';
 import { PauseCoordinator } from './execution/pause-coordinator.js';
 import {
   ExpressionEvaluator,
@@ -429,8 +429,8 @@ export abstract class SessionManagerOperations extends SessionManagerData {
     return this.execution.pause(sessionId, threadId);
   }
 
-  /** List the debuggee's threads. */
-  async listThreads(sessionId: string): Promise<Array<{ id: number; name: string }>> {
+  /** List the debuggee's threads, and why none is listed when the engine listed a placeholder (issue #1643). */
+  async listThreads(sessionId: string): Promise<ThreadListing> {
     return this.execution.listThreads(sessionId);
   }
 

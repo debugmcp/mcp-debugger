@@ -29,14 +29,26 @@
  * shares with `set_breakpoint`'s early check): the entry or request is sent as
  * written, its answer carries the "Not checked" note, and the failure is logged
  * once per funnel (issue #1487 follow-up).
+ *
+ * Answers (issue #1643): `readAnswer` is applied where an adapter's own answer
+ * enters the server, exactly once per answer — the connection's socket
+ * (`MinimalDapClient`'s pending-request settlement) and the raw `sendRequest`
+ * of an injected client `attachEngineWireFunnel` wraps. It drops the server's
+ * reserved fields from whatever the adapter sent, and reads a `threads` answer
+ * against the policy's `threadPlaceholders`. `send` never reads an answer
+ * itself: an answer a connection delegated to another connection (js-debug's
+ * in-session child) was read by the connection that received it, and its
+ * verdicts and notes reach the caller as that connection wrote them.
  */
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import {
   ENGINE_GUARD_REFUSED_FIELD,
   ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD,
   ENGINE_GUARD_UNCHECKED_FIELD,
+  ENGINE_THREADS_UNLISTED_FIELD,
   UNCHECKED_NOTE_LIMIT,
   clipUtf16,
+  readThreadList,
   runGuard,
   type AdapterPolicy,
   type EngineExpressionRequest,
@@ -55,7 +67,7 @@ export interface EngineWireFunnelOptions {
 }
 
 /** The policy members the funnel enforces. */
-export type EngineWirePolicy = Pick<AdapterPolicy, 'logpoints'>;
+export type EngineWirePolicy = Pick<AdapterPolicy, 'logpoints' | 'threadPlaceholders'>;
 
 export interface WireFunnelAwareClient {
   setBreakpointGate?(getGate: () => LogpointGateContext): void;
@@ -127,19 +139,58 @@ export class EngineWireFunnel {
     return () => (gate ??= this.currentGate());
   }
 
+  /**
+   * Read an adapter's own answer to `command`, where it enters the server
+   * (see the header): the server's reserved fields are this funnel's to write,
+   * so whatever the adapter put under those names is dropped before anything
+   * reads the answer, and an adapter cannot assert a server fact. A
+   * successful `threads` answer then loses each entry the policy declares is
+   * not a thread; when none is left, the engine's meaning rides in
+   * `ENGINE_THREADS_UNLISTED_FIELD`. A failed answer stays a failure.
+   */
+  readAnswer<T extends DebugProtocol.Response>(command: string, answer: Promise<T>): Promise<T> {
+    return answer.then(
+      (response) => this.readThreads(command, withoutReservedFields(response)),
+      (error: unknown) => {
+        throw error instanceof DapResponseError ? withoutReservedFieldsError(error) : error;
+      }
+    );
+  }
+
+  private readThreads<T extends DebugProtocol.Response>(command: string, response: T): T {
+    if (command !== 'threads' || response === null || typeof response !== 'object' || response.success === false) {
+      return response;
+    }
+    const body = response.body as { threads?: unknown } | undefined;
+    if (body === null || typeof body !== 'object' || !Array.isArray(body.threads)) {
+      return response;
+    }
+    const reading = readThreadList(body.threads as unknown[], this.policy?.threadPlaceholders);
+    if (!reading) {
+      return response;
+    }
+    return {
+      ...response,
+      body: {
+        ...body,
+        threads: reading.threads,
+        ...(reading.unlisted ? { [ENGINE_THREADS_UNLISTED_FIELD]: reading.unlisted } : {})
+      }
+    } as T;
+  }
+
+  /**
+   * Send one request through the funnel's guards. `adapterSend` yields answers
+   * already read at their raw boundary (`readAnswer`); nothing here reads one
+   * again.
+   */
   async send<T extends DebugProtocol.Response = DebugProtocol.Response>(
     command: string,
     args: unknown,
     adapterSend: (filteredCommand: string, filteredArgs: unknown) => Promise<T>,
     hooks: { onUnchecked?: (note: string) => void } = {}
   ): Promise<T> {
-    // The server's reserved fields are this funnel's to write: whatever the
-    // adapter put under those names is dropped before anything else reads its
-    // answer, on every path, so an adapter cannot assert a server fact.
-    const rawSend = (filteredCommand: string, filteredArgs: unknown): Promise<T> =>
-      adapterSend(filteredCommand, filteredArgs).then(withoutReservedFields, (error: unknown) => {
-        throw error instanceof DapResponseError ? withoutReservedFieldsError(error) : error;
-      });
+    const rawSend = adapterSend;
     if (command === 'evaluate' || command === 'dataBreakpointInfo') {
       const refuse = this.policy?.logpoints?.withholdExpressionFromWire;
       if (refuse && args !== null && typeof args === 'object') {
@@ -389,7 +440,12 @@ function stampUnchecked<T extends DebugProtocol.Response>(response: T, notes: Re
   return { ...response, body: { ...body, breakpoints } } as T;
 }
 
-const RESERVED_FIELDS = [ENGINE_GUARD_UNCHECKED_FIELD, ENGINE_GUARD_REFUSED_FIELD, ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD] as const;
+const RESERVED_FIELDS = [
+  ENGINE_GUARD_UNCHECKED_FIELD,
+  ENGINE_GUARD_REFUSED_FIELD,
+  ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD,
+  ENGINE_THREADS_UNLISTED_FIELD
+] as const;
 
 function hasReserved(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && RESERVED_FIELDS.some((key) => Object.prototype.hasOwnProperty.call(value, key));
@@ -403,8 +459,12 @@ function stripReserved(value: Record<string, unknown>): Record<string, unknown> 
   return copy;
 }
 
-/** A response body (and its `breakpoints` entries) without the server's reserved fields. */
-function withoutReservedBody(body: unknown): unknown {
+/**
+ * A response body (and its `breakpoints` entries) without the server's
+ * reserved fields. The one helper for both edges: an adapter's answer coming
+ * in (`readAnswer`) and a body the DAP mirror writes out to an IDE.
+ */
+export function withoutReservedBody(body: unknown): unknown {
   if (body === null || typeof body !== 'object') {
     return body;
   }
@@ -463,9 +523,11 @@ const WRAPPED_CLIENTS = new WeakMap<IDapClient, EngineWireFunnel>();
  * `MinimalDapClient` embeds its own `EngineWireFunnel` directly inside
  * `sendRequest` and exposes `setBreakpointGate`, so it is configured in place.
  * For mock `IDapClient` test doubles without `setBreakpointGate`, `sendRequest`
- * is wrapped in place when `policy.logpoints.withholdFromWire` or
- * `policy.logpoints.withholdExpressionFromWire` is defined (leaving `vi.fn()` spies
- * untouched on policies with no wire-withholding rule).
+ * is wrapped in place when `policy.logpoints.withholdFromWire`,
+ * `policy.logpoints.withholdExpressionFromWire` or `policy.threadPlaceholders`
+ * is defined (leaving `vi.fn()` spies untouched on policies with none of them).
+ * The wrapped client's raw `sendRequest` is its adapter's answer: it is read
+ * there (`readAnswer`), as `MinimalDapClient` reads its socket's.
  */
 export function attachEngineWireFunnel(
   client: IDapClient,
@@ -483,7 +545,7 @@ export function attachEngineWireFunnel(
     aware.setBreakpointGate(getGate);
     return client;
   }
-  if (!policy?.logpoints?.withholdFromWire && !policy?.logpoints?.withholdExpressionFromWire) {
+  if (!policy?.logpoints?.withholdFromWire && !policy?.logpoints?.withholdExpressionFromWire && !policy?.threadPlaceholders?.length) {
     return client;
   }
   const funnel = new EngineWireFunnel(policy, getGate);
@@ -498,7 +560,7 @@ export function attachEngineWireFunnel(
     onUnchecked?: (note: string) => void
   ): Promise<T> =>
     funnel.send<T>(command, args, (filteredCmd, filteredArgs) =>
-      rawSendRequest<T>(filteredCmd, filteredArgs, timeoutMs)
+      funnel.readAnswer(filteredCmd, rawSendRequest<T>(filteredCmd, filteredArgs, timeoutMs))
     , { onUnchecked });
   aware.setBreakpointGate = (nextGate) => funnel.setGate(nextGate);
   WRAPPED_CLIENTS.set(client, funnel);

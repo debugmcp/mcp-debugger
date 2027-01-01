@@ -1,6 +1,6 @@
 {
   "policyMembers": {
-    "count": 115,
+    "count": 116,
     "items": [
       "annotateOutputEvent",
       "breakpointFileKey",
@@ -113,6 +113,7 @@
       "supportsReverseStartDebugging",
       "suppressesAdapterEntryStop",
       "terminateBeforeDisconnect",
+      "threadPlaceholders",
       "updateStateOnCommand",
       "updateStateOnEvent",
       "updateStateOnResponse",
@@ -186,6 +187,10 @@
       {
         "item": "programOutput.isFatalErrorLine",
         "reason": "already in the contract; counted now that object-valued members' optional fields are read (#1472)"
+      },
+      {
+        "item": "threadPlaceholders",
+        "reason": "issue #1643: Delve and CodeLLDB answer threads with a non-thread placeholder while the program runs; DAP gives no way to tell it from a thread (js-debug's real thread has id 0), so each engine declares its placeholders as data, read only by the engine-wire funnel (go, cpp, rust, cobol)"
       }
     ]
   },
