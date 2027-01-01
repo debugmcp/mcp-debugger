@@ -114,6 +114,22 @@ export interface StopReasonContext {
   topFrameLine?: StopTopFrameLine;
 }
 
+/**
+ * Whether a stop is an attach's own initial stop (issues #817, #1537): the
+ * first stop of an attach that did not opt out of stopOnEntry, with no pause
+ * in flight. Every adapter reports that stop as `pause`, whatever the engine
+ * called it (CodeLLDB's Windows break-in exception, Delve's `entry`); the
+ * policy names the engine's shape, this names the moment.
+ */
+export function isAttachInitialStop(context: StopReasonContext): boolean {
+  return (
+    context.sessionMode === 'attach' &&
+    context.firstStop === true &&
+    context.stopOnEntry === true &&
+    !context.pausePending
+  );
+}
+
 /** The source line under a stop's top frame: where it is, and what it says. */
 export interface StopTopFrameLine {
   path: string;

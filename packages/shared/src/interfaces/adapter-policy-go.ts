@@ -7,7 +7,7 @@
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
 import type { AdapterPolicy, AdapterSpecificState, CommandHandling, GeneratedFileCandidate, GeneratedFileContext, LocalVariableExtraction } from './adapter-policy.js';
-import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
+import { emptyLocalVariableExtraction, extractionFromScope, isAttachInitialStop } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
@@ -277,6 +277,17 @@ export const GoAdapterPolicy = {
            argsStr.includes('dlv dap') ||
            argsStr.includes('delve');
   },
+
+  /**
+   * An attach's own initial stop is reported as `pause` by every adapter
+   * (docs/tool-reference.md, attach_to_process). Delve's is
+   * `stopped{reason: "entry"}`, sent before its configurationDone answer
+   * when the attach asked for stopOnEntry (measured with Delve 1.27.2,
+   * issue #1537); the core keeps `entry` as rawReason. A launch's entry stop
+   * stays `entry`.
+   */
+  normalizeStopReason: (reason, _body, context) =>
+    reason === 'entry' && isAttachInitialStop(context) ? 'pause' : undefined,
 
   getInitializationBehavior: () => {
     return {

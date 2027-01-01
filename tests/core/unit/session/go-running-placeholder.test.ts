@@ -88,8 +88,8 @@ class BridgedProxyProcess extends EventEmitter implements IProxyProcess {
   waitForInitialization = vi.fn().mockResolvedValue(undefined);
 }
 
-/** Delve's attach, in the order its DAP server sends things. */
-function scriptedDelve() {
+/** Delve, in the order its DAP server sends things. */
+function scriptedDelve(mode: 'attach' | 'launch') {
   const client = createMockDapClient();
   const wire: Array<{ command: string; args: unknown }> = [];
   const state = { halted: false, stopOnEntry: undefined as boolean | undefined };
@@ -99,7 +99,14 @@ function scriptedDelve() {
     wire.push({ command, args });
     switch (command) {
       case 'initialize':
+        // For a launch the worker waits for `initialized` before sending the
+        // launch, then falls back after 2 s: send it early to keep the test fast.
+        if (mode === 'launch') setImmediate(() => client.emit('initialized'));
         return ok(command, { supportsConfigurationDoneRequest: true });
+      case 'launch':
+        state.halted = true;
+        state.stopOnEntry = (args as { stopOnEntry?: boolean } | undefined)?.stopOnEntry;
+        return ok(command);
       case 'attach':
         // The attach halts the target; `initialized` goes out before the response.
         state.halted = true;
@@ -130,9 +137,13 @@ function scriptedDelve() {
           totalFrames: 1
         });
       case 'scopes':
-        return ok(command, { scopes: [] });
+        return ok(command, { scopes: [{ name: 'Locals', variablesReference: 11, expensive: false }] });
       case 'variables':
-        return ok(command, { variables: [] });
+        return ok(command, {
+          variables: (args as { variablesReference?: number } | undefined)?.variablesReference === 11
+            ? [{ name: 'n', value: '3', type: 'int', variablesReference: 0 }]
+            : []
+        });
       default:
         return ok(command);
     }
@@ -140,8 +151,8 @@ function scriptedDelve() {
   return { client, wire, state };
 }
 
-async function attachGo(stopOnEntry: boolean | undefined) {
-  const engine = scriptedDelve();
+async function startGo(mode: 'attach' | 'launch', stopOnEntry: boolean | undefined) {
+  const engine = scriptedDelve(mode);
   const proc = new BridgedProxyProcess();
   const workerMessages: Array<Record<string, unknown>> = [];
   proc.worker = new DapProxyWorker(
@@ -200,10 +211,12 @@ async function attachGo(stopOnEntry: boolean | undefined) {
   // The request the attach_to_process handler builds: every key spelled, an
   // unspecified stopOnEntry as `undefined`, which the Go attach transform
   // turns into true.
-  const attached = await sessionManager.attachToProcess(
-    session.id,
-    attachRequestFromArgs({ processId: PID, stopOnEntry, verifyTimeout: 2000 })
-  );
+  const attached = mode === 'attach'
+    ? await sessionManager.attachToProcess(
+      session.id,
+      attachRequestFromArgs({ processId: PID, stopOnEntry, verifyTimeout: 2000 })
+    )
+    : await sessionManager.startDebugging(session.id, SOURCE, [], stopOnEntry === undefined ? {} : { stopOnEntry });
   const managed = sessionManager.getSession(session.id)!;
   // Teardown only: the bridged worker is told to stop, then its process is
   // reported gone, so the close does not wait out the proxy's exit backstop.
@@ -223,7 +236,7 @@ describe('a Go attach by PID and Delve\'s running placeholder (issues #1537, #16
   });
 
   it('stopOnEntry false: verified on the running verdict, answers running with the note, caches no thread, and pause goes out with 0', async () => {
-    const run = await attachGo(false);
+    const run = await startGo('attach', false);
     cleanups.push(() => run.close());
 
     expect(run.attached, JSON.stringify(run.attached)).toMatchObject({ success: true, state: SessionState.RUNNING });
@@ -255,8 +268,8 @@ describe('a Go attach by PID and Delve\'s running placeholder (issues #1537, #16
   it.each([
     ['unspecified (the Go attach default)', undefined],
     ['true', true]
-  ] as const)('stopOnEntry %s: Delve\'s entry stop is observed before verification, the answer is paused on goroutine 1, with no running note and no pause sent', async (_label, stopOnEntry) => {
-    const run = await attachGo(stopOnEntry);
+  ] as const)('stopOnEntry %s: Delve\'s entry stop is observed before verification and reported as the attach\'s pause, paused on goroutine 1 with a snapshot, no running note and no pause sent', async (_label, stopOnEntry) => {
+    const run = await startGo('attach', stopOnEntry);
     cleanups.push(() => run.close());
 
     expect(run.attached, JSON.stringify(run.attached)).toMatchObject({ success: true, state: SessionState.PAUSED });
@@ -265,9 +278,24 @@ describe('a Go attach by PID and Delve\'s running placeholder (issues #1537, #16
     expect(run.attached.data?.location).toMatchObject({ file: SOURCE, line: 24 });
     expect(run.engine.wire.find((c) => c.command === 'attach')?.args).toMatchObject({ stopOnEntry: true });
     expect(run.engine.wire.filter((c) => c.command === 'pause')).toEqual([]);
-    expect(run.managed.lastStop).toMatchObject({ reason: 'entry', threadId: 1 });
+    // Like every adapter's attach stop: a pause, the engine's own word kept.
+    expect(run.managed.lastStop).toMatchObject({ reason: 'pause', rawReason: 'entry', threadId: 1 });
+    expect(run.attached.data?.snapshot).toMatchObject({
+      frames: [expect.objectContaining({ line: 24 })],
+      locals: { n: '3' }
+    });
     expect(run.managed.proxyManager!.getCurrentThreadId()).toBe(1);
     // Halted: the goroutines, no verdict.
     expect(await run.sessionManager.listThreads(run.sessionId)).toEqual({ threads: GOROUTINES });
+  });
+
+  it('a Go LAUNCH with stopOnEntry true keeps its entry stop as entry, as on main: no relabel, no rawReason', async () => {
+    const run = await startGo('launch', true);
+    cleanups.push(() => run.close());
+
+    expect(run.attached, JSON.stringify(run.attached)).toMatchObject({ success: true, state: SessionState.PAUSED });
+    expect(run.engine.wire.find((c) => c.command === 'launch')?.args).toMatchObject({ stopOnEntry: true });
+    expect(run.managed.lastStop).toMatchObject({ reason: 'entry', threadId: 1 });
+    expect(run.managed.lastStop).not.toHaveProperty('rawReason');
   });
 });

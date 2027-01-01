@@ -472,6 +472,31 @@ describe('GoAdapterPolicy', () => {
 
   // ===== Function-breakpoint name hints (issue #308) =====
 
+  describe('normalizeStopReason: an attach\'s own first stop is a pause (issue #1537)', () => {
+    const base = { pausePending: false, lineBreakpointCount: 0, functionBreakpointCount: 0 };
+    const attachFirst = { ...base, sessionMode: 'attach' as const, firstStop: true, stopOnEntry: true };
+    const normalize = (reason: string, context: Record<string, unknown>) =>
+      GoAdapterPolicy.normalizeStopReason?.(reason, { reason, threadId: 1, allThreadsStopped: true }, context as never);
+
+    it("reports Delve's entry stop on an attach as the attach's pause, the raw reason kept by the core", () => {
+      expect(normalize('entry', attachFirst)).toBe('pause');
+    });
+
+    it.each([
+      ['a launch (its entry stop stays entry, as on main)', { ...attachFirst, sessionMode: 'launch' }],
+      ['a later stop', { ...attachFirst, firstStop: false }],
+      ['an attach that opted out of stopOnEntry', { ...attachFirst, stopOnEntry: false }],
+      ['a pause in flight', { ...attachFirst, pausePending: true }],
+      ['no session mode', { ...attachFirst, sessionMode: undefined }]
+    ])('keeps the raw reason on %s', (_label, context) => {
+      expect(normalize('entry', context)).toBeUndefined();
+    });
+
+    it.each(['breakpoint', 'step', 'pause', 'exception', 'function breakpoint'])('never touches a %s stop', reason => {
+      expect(normalize(reason, attachFirst)).toBeUndefined();
+    });
+  });
+
   describe('functionBreakpointNameHint', () => {
     const hint = GoAdapterPolicy.functionBreakpointNameHint!;
 
