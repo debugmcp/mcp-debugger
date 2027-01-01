@@ -49,9 +49,11 @@ import {
   NO_DEBUG_TARGET_MARKER,
   redactStopInfo,
   SessionState,
+  threadsUnlistedOf,
   USER_BREAK_REASONS,
   type SessionStopInfo,
-  type StackFrame
+  type StackFrame,
+  type ThreadsUnlisted
 } from '@debugmcp/shared';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { ProxyNotRunningError, SessionTerminatedError } from '../../errors/debug-errors.js';
@@ -137,6 +139,12 @@ const STEP_KINDS = {
     successMessage: 'Stepped out'
   }
 } as const satisfies Record<string, StepKind>;
+
+/** What `list_threads` reads (issue #1643): the threads, and why none is listed when the engine listed a placeholder. */
+export interface ThreadListing {
+  threads: Array<{ id: number; name: string }>;
+  unlisted?: ThreadsUnlisted;
+}
 
 export type StepKindName = keyof typeof STEP_KINDS;
 
@@ -1311,7 +1319,7 @@ export class ExecutionController {
     const session = this.ctx.getSession(sessionId);
     const stop = session.lastStop;
     try {
-      const [first] = await this.listThreads(sessionId);
+      const { threads: [first] } = await this.listThreads(sessionId);
       if ((session.state === SessionState.PAUSED || unknownState(session)) && session.lastStop === stop && session.proxyManager?.isRunning()) {
         return first?.id;
       }
@@ -1321,7 +1329,12 @@ export class ExecutionController {
     return undefined;
   }
 
-  async listThreads(sessionId: string): Promise<Array<{ id: number; name: string }>> {
+  /**
+   * The debuggee's threads as the debugger listed them just now. `unlisted`
+   * says why none is listed when the engine answered a placeholder instead of
+   * threads (issue #1643): the funnel has already removed it from the list.
+   */
+  async listThreads(sessionId: string): Promise<ThreadListing> {
     const session = this.ctx.getSession(sessionId);
 
     if (isSessionTerminated(session)) {
@@ -1338,7 +1351,9 @@ export class ExecutionController {
     if (response?.success === false) {
       throw new Error(response.message || `DAP 'threads' request failed`);
     }
-    return (response?.body?.threads ?? []).map(t => ({ id: t.id, name: t.name }));
+    const threads = (response?.body?.threads ?? []).map(t => ({ id: t.id, name: t.name }));
+    const unlisted = threadsUnlistedOf(response);
+    return unlisted ? { threads, unlisted } : { threads };
   }
 
   /**

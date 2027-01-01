@@ -26,7 +26,7 @@ import {
   type Breakpoint,
   type CustomLaunchRequestArguments,
   type FunctionBreakpoint,
-  type ILogger, NO_DEBUG_TARGET_MARKER } from '@debugmcp/shared';
+  type ILogger, NO_DEBUG_TARGET_MARKER, ENGINE_THREADS_UNLISTED_FIELD } from '@debugmcp/shared';
 
 /** Concrete subclass for testing the abstract SessionManagerOperations */
 class TestableSessionManagerOperations extends SessionManagerOperations {
@@ -4277,10 +4277,10 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       const threads = await operations.listThreads('test-session');
 
-      expect(threads).toEqual([
+      expect(threads).toEqual({ threads: [
         { id: 1, name: 'main' },
         { id: 2, name: 'AWT-EventQueue-0' },
-      ]);
+      ] });
       expect(mockProxyManager.sendDapRequest).toHaveBeenCalledWith('threads', {});
     });
 
@@ -4290,7 +4290,22 @@ describe('Session Manager Operations Coverage - Error Paths and Edge Cases', () 
 
       const threads = await operations.listThreads('test-session');
 
-      expect(threads).toEqual([]);
+      expect(threads).toEqual({ threads: [] });
+    });
+
+    it('carries the engine\'s reason when its placeholder left no thread, and only then (issue #1643)', async () => {
+      setSessionStateForTest(mockSession, SessionState.RUNNING);
+      mockProxyManager.sendDapRequest.mockResolvedValue({
+        success: true,
+        body: { threads: [], [ENGINE_THREADS_UNLISTED_FIELD]: 'running' }
+      });
+      expect(await operations.listThreads('test-session')).toEqual({ threads: [], unlisted: 'running' });
+
+      mockProxyManager.sendDapRequest.mockResolvedValue({
+        success: true,
+        body: { threads: [{ id: 3, name: 'thread #1' }], [ENGINE_THREADS_UNLISTED_FIELD]: 'running' }
+      });
+      expect(await operations.listThreads('test-session')).toEqual({ threads: [{ id: 3, name: 'thread #1' }] });
     });
 
     it('should throw SessionTerminatedError for terminated session', async () => {

@@ -109,6 +109,9 @@ type AttachForm = 'processId' | 'port' | 'adapterConfig';
 /** Attach locality values (`AttachLocality` in @debugmcp/shared), re-spelled here so this module imports nothing. */
 type AttachTargetLocality = 'pid' | 'loopback' | 'remote' | 'unknown' | undefined;
 
+/** Why a thread list is empty (`ThreadsUnlisted` in @debugmcp/shared, issue #1643), re-spelled here so this module imports nothing. */
+type ThreadsUnlistedReason = 'running' | 'unavailable';
+
 type ContentUncheckableSource =
   | { reason: 'attach'; locality: AttachTargetLocality; file: string; detail?: string }
   | { reason: 'non-file-identifier'; file: string };
@@ -849,6 +852,19 @@ export const ErrorMessages = {
    */
   stackTraceNotPaused: (state: string, why?: string) =>
     `Session is not paused (state: ${state}); stack traces are only available while paused${why ? `; ${why}` : ''}.`,
+
+  /**
+   * The note on a thread list the debugger answered with a placeholder
+   * instead of threads (issue #1643): what it returned at that moment, in the
+   * engine's own meaning. `running`: Delve and CodeLLDB list no threads while
+   * the program runs. `unavailable`: Delve could not list goroutines just now.
+   * Used in: src/server/handlers/execution-tools.ts (list_threads) and
+   * src/session/attach/attach-controller.ts (an attach that left the target running)
+   */
+  threadsUnlisted: (reason: ThreadsUnlistedReason) =>
+    reason === 'running'
+      ? 'The debugger reported the program running and listed no threads. To inspect threads, pause_execution, then call list_threads again.'
+      : 'The debugger listed no threads just now: it answered with a placeholder, not a thread. Call list_threads again, or pause_execution first.',
 
   /**
    * The `message` an inspection tool puts beside the bare

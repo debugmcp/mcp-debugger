@@ -12,7 +12,8 @@ import { SessionStore, type ManagedSession } from '../../../../src/session/sessi
 import { scriptedStops } from '../../../test-utils/helpers/numbered-stop.js';
 import { MockProxyManagerFactory } from '../../../../src/factories/proxy-manager-factory.js';
 import type { IProxyManager } from '../../../../src/proxy/proxy-manager.js';
-import { DebugLanguage, JsDebugAdapterPolicy, SessionLifecycleState, SessionState, type AttachFootprint } from '@debugmcp/shared';
+import { DebugLanguage, ENGINE_THREADS_UNLISTED_FIELD, JsDebugAdapterPolicy, SessionLifecycleState, SessionState, type AttachFootprint } from '@debugmcp/shared';
+import { ErrorMessages } from '../../../../src/utils/error-messages.js';
 import { DebugSessionCreationError } from '../../../../src/errors/debug-errors.js';
 import { DapResponseError } from '../../../../src/proxy/dap-response-error.js';
 import {
@@ -778,6 +779,86 @@ describe('SessionManagerOperations attach modes', () => {
       expect(setCurrentThreadId).toHaveBeenCalledWith(9);
       // A running target is never unwound: without an observed stop there is no stack to read.
       expect(mockProxyManager.sendDapRequest.mock.calls.filter(([command]) => command === 'stackTrace')).toHaveLength(0);
+    });
+
+    describe('CodeLLDB lists no thread while the attached target runs (issue #1643)', () => {
+      const RUNNING_NOTE = ErrorMessages.threadsUnlisted('running');
+      const runningUnlisted = { success: true, body: { threads: [], [ENGINE_THREADS_UNLISTED_FIELD]: 'running' } };
+      let setCurrentThreadId: Mock;
+
+      beforeEach(() => {
+        mockSession.language = DebugLanguage.CPP;
+        vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(
+          metadataWithModes({ launch: true, attach: 'direct-connect' })
+        );
+        vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(
+          new FakeDebugAdapter({ language: DebugLanguage.CPP }).withAttachSupport({ directConnect: true })
+        );
+        setCurrentThreadId = vi.fn();
+        (mockProxyManager as unknown as { setCurrentThreadId: Mock }).setCurrentThreadId = setCurrentThreadId;
+        // The adapter answered the attach request (the worker's handshake status).
+        (mockProxyManager as unknown as { startStatus: string }).startStatus = 'succeeded';
+      });
+
+      it('a PID attach with stopOnEntry: false verifies on the running verdict, reports running, and sets no thread', async () => {
+        mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => (command === 'threads' ? runningUnlisted : {}));
+
+        const result = await operations.attachToProcess('test-session', { processId: 4242, stopOnEntry: false, verifyTimeout: 1000 });
+
+        expect(result).toMatchObject({ success: true, state: SessionState.RUNNING });
+        expect(result.data?.note).toBe(RUNNING_NOTE);
+        expect(setCurrentThreadId).not.toHaveBeenCalled();
+        // Nothing is unwound or paused to classify the target.
+        expect(mockProxyManager.sendDapRequest.mock.calls.map(([command]) => command).filter((c) => c === 'stackTrace' || c === 'pause')).toEqual([]);
+        expect(JSON.stringify(result)).not.toContain('__mcpDebugger');
+      });
+
+      it('race (b): a proxy that exits after verification answered, before the presence check, fails the attach in its words', async () => {
+        mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
+          if (command === 'threads') {
+            // The exit is processed right after the verdict was read.
+            queueMicrotask(() => {
+              mockSession.lastProxyError = 'the debug adapter exited (code=1)';
+              setSessionStateForTest(mockSession, SessionState.STOPPED);
+            });
+            return runningUnlisted;
+          }
+          return {};
+        });
+
+        const result = await operations.attachToProcess('test-session', { processId: 4242, stopOnEntry: false, verifyTimeout: 1000 });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('the debug adapter exited (code=1)');
+        expect(setCurrentThreadId).not.toHaveBeenCalled();
+      });
+
+      it('a stop that races the reading wins: the attach anchors on it, and says nothing about running', async () => {
+        mockProxyManager.sendDapRequest.mockImplementation(async (command: string) => {
+          if (command === 'threads') {
+            setSessionStateForTest(mockSession, SessionState.PAUSED);
+            mockSession.lastStop = { reason: 'breakpoint', threadId: 7, timestamp: Date.now() };
+            return runningUnlisted;
+          }
+          if (command === 'stackTrace') return { success: true, body: { stackFrames: [{ id: 1, name: 'main', line: 3, column: 1, source: { path: '/app/pause_test.cpp' } }] } };
+          return {};
+        });
+
+        const result = await operations.attachToProcess('test-session', { processId: 4242, stopOnEntry: false, verifyTimeout: 1000 });
+
+        expect(result).toMatchObject({ success: true, state: SessionState.PAUSED });
+        expect(result.data?.note).not.toBe(RUNNING_NOTE);
+        expect(JSON.stringify(result)).not.toContain('listed no threads');
+      });
+
+      it('zero threads without the verdict still fails the attach (#124/#758), acknowledged or not', async () => {
+        mockProxyManager.sendDapRequest.mockResolvedValue({ success: true, body: { threads: [] } });
+
+        const result = await operations.attachToProcess('test-session', { processId: 4242, stopOnEntry: false, verifyTimeout: 30 });
+
+        expect(result).toMatchObject({ success: false, state: SessionState.ERROR });
+        expect(result.error).toContain('debugger reported zero threads');
+      });
     });
 
     it('reserved keys in adapterConfig cannot flip the attach request', async () => {
