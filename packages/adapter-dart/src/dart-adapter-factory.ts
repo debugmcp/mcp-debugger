@@ -80,6 +80,7 @@ export class DartAdapterFactory implements IAdapterFactory {
         // VM started with --disable-service-auth-codes, or a Flutter deviceId alone
         // for an app on an Android device (issue #882); no PID step (issue #903)
         attachBy: ['port', 'adapterConfig'],
+        attachAliases: { vmServiceUri: 'uri', vmServiceInfoFile: 'opaque' },
         attachHints: {
           processId: DART_ATTACH_FORMS_HINT
         }

@@ -28,6 +28,7 @@ import { DartAdapterFactory } from '@debugmcp/adapter-dart';
 import { AdapterLoader } from '../../../src/adapters/adapter-loader.js';
 
 interface PinnedAttach {
+  attachAliases?: AdapterModes['attachAliases'];
   unsupportedAttachHostKey?: string;
   attach: AttachMechanism;
   attachBy: readonly AttachAddressing[] | undefined;
@@ -45,12 +46,12 @@ interface PinnedAttach {
 const PINNED: Record<string, PinnedAttach> = {
   python: { attach: 'direct-connect', attachBy: ['port'], hints: ['processId'], testRunners: ['pytest'] },
   ruby: { attach: 'direct-connect', attachBy: ['port'], hints: ['processId'], testRunners: undefined },
-  javascript: { attach: 'spawn', attachBy: ['processId', 'port', 'adapterConfig'], hints: [], testRunners: undefined },
+  javascript: { attachAliases: { attachSimplePort: 'port', websocketAddress: 'uri' }, attach: 'spawn', attachBy: ['processId', 'port', 'adapterConfig'], hints: [], testRunners: undefined },
   java: { attach: 'spawn', attachBy: ['port'], unsupportedAttachHostKey: 'hostName', hints: ['processId'], testRunners: undefined },
   dotnet: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cpp: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cobol: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
-  dart: { attach: 'spawn', attachBy: ['port', 'adapterConfig'], hints: ['processId'], testRunners: undefined },
+  dart: { attachAliases: { vmServiceUri: 'uri', vmServiceInfoFile: 'opaque' }, attach: 'spawn', attachBy: ['port', 'adapterConfig'], hints: ['processId'], testRunners: undefined },
   go: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   rust: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined },
   mock: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined }
@@ -88,6 +89,7 @@ describe('attach-addressing contract (issue #903)', () => {
       const modes = modesOf(language);
       expect(modes?.attach).toBe(pinned.attach);
       expect(modes?.attachBy).toEqual(pinned.attachBy);
+      expect(modes?.attachAliases).toEqual(pinned.attachAliases);
       expect(modes?.unsupportedAttachHostKey).toBe(pinned.unsupportedAttachHostKey);
     });
 
