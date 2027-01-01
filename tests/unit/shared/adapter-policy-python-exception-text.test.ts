@@ -98,6 +98,65 @@ describe("PythonAdapterPolicy.normalizeExceptionText, a traceback's text (issue 
     expect(stackTrace(inside)).toBe(inside);
   });
 
+  // pydevd appends the exception's description verbatim after a block's frames
+  // (`"%s: %s\n" % (stype, exc_desc)`, pydevd_comm.py): a message that quotes a
+  // frame line is the user's text, and only a chain sentence starts frames again.
+  it("keeps a frame line the exception's message quotes, and still reads a later chained block", () => {
+    const quoted =
+      '  File "C:\\x.py", line 1, in run (Current frame)\n' +
+      'ValueError: copied trace\n' +
+      '  File "C:\\x.py", line 1, in run (Current frame)\n' +
+      '\nThe above exception was the direct cause of the following exception:\n\n' +
+      '  File "C:\\x.py", line 5, in main (Current frame)\n' +
+      '    run()\n' +
+      'RuntimeError: wrapped\n' +
+      '  File "C:\\x.py", line 5, in main (Current frame)\n' +
+      '\nDuring handling of the above exception, another exception occurred:\n\n' +
+      '  File "C:\\x.py", line 9, in <module> (Current frame)\n' +
+      'SystemExit: 1\n';
+
+    expect(stackTrace(quoted)).toBe(
+      '  File "C:\\x.py", line 1, in run\n' +
+        'ValueError: copied trace\n' +
+        '  File "C:\\x.py", line 1, in run (Current frame)\n' +
+        '\nThe above exception was the direct cause of the following exception:\n\n' +
+        '  File "C:\\x.py", line 5, in main\n' +
+        '    run()\n' +
+        'RuntimeError: wrapped\n' +
+        '  File "C:\\x.py", line 5, in main (Current frame)\n' +
+        '\nDuring handling of the above exception, another exception occurred:\n\n' +
+        '  File "C:\\x.py", line 9, in <module>\n' +
+        'SystemExit: 1\n'
+    );
+  });
+
+  it('reads the frames of a block after one that had none', () => {
+    const frameless =
+      'KeyError: 13\n' +
+      '\nThe above exception was the direct cause of the following exception:\n\n' +
+      '  File "/proj/a.py", line 3, in main (Current frame)\n' +
+      '  [Previous line repeated 2 more times]\n' +
+      '  File "/proj/a.py", line 4, in run (Current frame)\n' +
+      'ValueError: x\n';
+
+    expect(stackTrace(frameless)).toBe(
+      'KeyError: 13\n' +
+        '\nThe above exception was the direct cause of the following exception:\n\n' +
+        '  File "/proj/a.py", line 3, in main\n' +
+        '  [Previous line repeated 2 more times]\n' +
+        '  File "/proj/a.py", line 4, in run\n' +
+        'ValueError: x\n'
+    );
+  });
+
+  it('keeps the words inside a frame line exactly, with and without a real trailing marker', () => {
+    const interior = '  File "/proj/a.py", line 1, in run (Current frame) helper\nValueError: x\n';
+    const both = '  File "/proj/a.py", line 1, in run (Current frame) helper (Current frame)\nValueError: x\n';
+
+    expect(stackTrace(interior)).toBe(interior);
+    expect(stackTrace(both)).toBe('  File "/proj/a.py", line 1, in run (Current frame) helper\nValueError: x\n');
+  });
+
   it('hands back a traceback pydevd marked nothing in as it is', () => {
     expect(stackTrace(CLEAN)).toBe(CLEAN);
   });

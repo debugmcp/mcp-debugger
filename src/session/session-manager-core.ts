@@ -2504,10 +2504,13 @@ export abstract class SessionManagerCore extends EventEmitter {
             // no policy for this language: keep the adapter's words
           }
         }
+        // A value that is not text (an adapter outside the DAP types) passes
+        // through as it came: the hook reads strings, and one that threw here
+        // would lose the whole exceptionInfo merge, id and message included.
         const exceptionName = (value: string): string =>
-          normalizeExceptionText ? normalizeExceptionText(value, 'typeName') : value;
+          normalizeExceptionText && typeof value === 'string' ? normalizeExceptionText(value, 'typeName') : value;
         const exceptionTrace = (value: string): string =>
-          normalizeExceptionText ? normalizeExceptionText(value, 'stackTrace') : value;
+          normalizeExceptionText && typeof value === 'string' ? normalizeExceptionText(value, 'stackTrace') : value;
 
         // Record why we stopped so it stays queryable after the fact
         // (list_debug_sessions / get_stack_trace, issue #214). Auto-continued

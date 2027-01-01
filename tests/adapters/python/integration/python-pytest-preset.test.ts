@@ -259,9 +259,17 @@ describe.skipIf(exceptionPath === null)('pytest preset (issue #985 M1) @requires
       expect(stack.note).toBe(answer.note);
 
       // The traceback text in the stop record loses the marker too (issue #1296).
-      const listed = await call('list_debug_sessions', {});
-      const row = (listed.sessions as Array<{ id: string; lastStop?: unknown }>).find(s => s.id === sessionId);
-      expect(JSON.stringify(row?.lastStop ?? {})).not.toContain('(Current frame)');
+      // exceptionInfo merges after the stop, so wait for it, bounded.
+      type Row = { id: string; lastStop?: { exceptionInfo?: { details?: { stackTrace?: string } } } };
+      let trace: string | undefined;
+      for (let attempt = 0; attempt < 50 && trace === undefined; attempt++) {
+        const listed = await call('list_debug_sessions', {});
+        trace = (listed.sessions as Row[]).find(s => s.id === sessionId)?.lastStop?.exceptionInfo?.details?.stackTrace;
+        if (trace === undefined) await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      expect(trace, 'exceptionInfo.details.stackTrace never arrived in list_debug_sessions').toBeTypeOf('string');
+      const testFrameLine = trace!.split('\n').find(l => l.startsWith('  File "') && l.includes(', in test_assert_in_helper'));
+      expect(testFrameLine, trace).toMatch(/^ {2}File ".*test_billing\.py", line 20, in test_assert_in_helper$/);
 
       // The raise site's variables are what locals read, and the answer says whose they are.
       const locals = await call('get_local_variables', { sessionId });

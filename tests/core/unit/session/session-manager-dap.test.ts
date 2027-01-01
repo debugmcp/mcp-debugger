@@ -6095,6 +6095,22 @@ describe('SessionManager - DAP Operations', () => {
       });
     });
 
+    it('keeps the exception id and message when the adapter sends a traceback that is not text', async () => {
+      const session = await createPausedSession(sessionManager, dependencies);
+      withPythonExceptionNames(sessionManager);
+      answerExceptionInfoWith(42 as unknown as string);
+
+      dependencies.mockProxyManager.simulateStopped(1, 'exception', { reason: 'exception', threadId: 1 });
+      await vi.runAllTimersAsync();
+
+      expect(sessionManager.getSession(session.id)?.lastStop?.exceptionInfo).toEqual({
+        exceptionId: 'AssertionError',
+        breakMode: 'always',
+        description: 'bad month (Current frame)',
+        details: { message: 'bad month (Current frame)', typeName: 'AssertionError', stackTrace: 42 }
+      });
+    });
+
     it("keeps another adapter's traceback text as it reported it", async () => {
       const session = await createPausedSession(sessionManager, dependencies);
       answerExceptionInfoWith(MARKED_TRACE);
