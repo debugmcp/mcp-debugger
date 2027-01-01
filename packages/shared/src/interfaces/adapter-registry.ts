@@ -341,8 +341,6 @@ export interface AdapterManifestEntry {
   /** The addressing forms attach accepts (issue #903); absent when attach is 'none' or undeclared */
   attachBy?: readonly AttachAddressing[];
 
-  attachAliases?: AdapterModes['attachAliases'];
-
   /** The test-runner presets start_debugging accepts (issue #985); absent when the adapter declares none */
   testRunners?: readonly string[];
 }

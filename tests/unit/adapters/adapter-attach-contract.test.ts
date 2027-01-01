@@ -137,7 +137,6 @@ describe('attach-addressing contract (issue #903)', () => {
       const modes = modesOf(entry.name);
       expect(entry.attach, entry.name).toBe(modes?.attach);
       expect(entry.attachBy, entry.name).toEqual(modes?.attachBy);
-      expect(entry.attachAliases, entry.name).toEqual(modes?.attachAliases);
       expect(entry.testRunners, entry.name).toEqual(modes?.testRunners);
     }
   });

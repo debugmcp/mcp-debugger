@@ -209,6 +209,55 @@ function sameAddress(key: typeof ATTACH_ADDRESSING_KEYS[number], a: unknown, b: 
   return key === 'host' ? text(a).toLowerCase() === text(b).toLowerCase() : text(a) === text(b);
 }
 
+/** A missing component is irrelevant. A present but undefined one failed to parse. */
+interface TargetPart {
+  name: string;
+  value: unknown;
+  host?: string;
+  port?: number;
+}
+
+function aliasPort(value: unknown): number | undefined {
+  if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function aliasHost(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const host = value.trim().toLowerCase();
+  return host.startsWith('[') && host.endsWith(']') && host.includes(':') ? host.slice(1, -1) : host;
+}
+
+function targetPart(name: string, value: unknown, form: string): TargetPart {
+  const part = { name, value };
+  if (form === 'host') return { ...part, host: aliasHost(value) };
+  if (form === 'port') return { ...part, port: aliasPort(value) };
+  if (form === 'uri') {
+    const uri = parseAttachUri(value);
+    return { ...part, host: aliasHost(uri?.hostname), port: aliasPort(endpointPort(uri)) };
+  }
+  return part;
+}
+
+function aliasConflict(left: TargetPart, right: TargetPart): string | undefined {
+  let unchecked = false;
+  for (const key of ['host', 'port'] as const) {
+    if (!(key in left && key in right)) continue;
+    if (left[key] === undefined || right[key] === undefined) {
+      unchecked = true;
+    } else if (left[key] !== right[key]) {
+      return ErrorMessages.attachAliasConflict(left, right, true);
+    }
+  }
+  // A host and a port complement one another. A PID or discovery file
+  // supplies neither component and cannot establish endpoint identity.
+  const opaque = (part: TargetPart) => !('host' in part || 'port' in part);
+  if (unchecked || opaque(left) || opaque(right)) {
+    return ErrorMessages.attachAliasConflict(left, right, false);
+  }
+  return undefined;
+}
+
 /**
  * The refusal for an attach whose adapterConfig repeats an addressing key of
  * the top-level request with another value or gives a conflicting alias,
@@ -227,30 +276,30 @@ export function attachAddressingConflict(
   adapterConfig: Record<string, unknown> | undefined,
   aliases?: AdapterModes['attachAliases']
 ): string | undefined {
-  if (!topLevel || !adapterConfig || typeof adapterConfig !== 'object') return undefined;
+  if (!adapterConfig || typeof adapterConfig !== 'object') return undefined;
   for (const key of ATTACH_ADDRESSING_KEYS) {
-    const outer = topLevel[key];
+    const outer = topLevel?.[key];
     const inner = Object.hasOwn(adapterConfig, key) ? adapterConfig[key] : undefined;
     if (given(outer) && given(inner) && !sameAddress(key, outer, inner)) {
       return ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(inner));
     }
   }
-  for (const [alias, form] of Object.entries(aliases ?? {})) {
-    const value = adapterConfig[alias];
-    if (!Object.hasOwn(adapterConfig, alias) || !given(value)) continue;
-    const uri = form === 'uri' ? parseAttachUri(value) : undefined;
-    // An endpoint cannot establish PID identity. An opaque or malformed
-    // address cannot establish equality with a supplied host or port either.
-    for (const key of ATTACH_ADDRESSING_KEYS) {
-      const outer = topLevel[key];
-      if (!given(outer) || (key === 'host' && form === 'port')) continue;
-      const inner = key === 'host' ? uri?.hostname
-        : key === 'port' ? (form === 'port' ? value : endpointPort(uri))
-        : undefined;
-      if (!given(inner) || !sameAddress(key, outer, inner)) {
-        return ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(value), alias);
-      }
+  if (!aliases) return undefined;
+  // Compare each alias with the merged address and all earlier aliases.
+  const parts: TargetPart[] = [];
+  for (const key of ATTACH_ADDRESSING_KEYS) {
+    const nested = Object.hasOwn(adapterConfig, key) && given(adapterConfig[key]);
+    const value = nested ? adapterConfig[key] : topLevel?.[key];
+    if (given(value)) parts.push(targetPart(nested ? `adapterConfig.${key}` : key, value, key));
+  }
+  for (const [alias, form] of Object.entries(aliases)) {
+    if (!Object.hasOwn(adapterConfig, alias) || !given(adapterConfig[alias])) continue;
+    const part = targetPart(`adapterConfig.${alias}`, adapterConfig[alias], form);
+    for (const previous of parts) {
+      const conflict = aliasConflict(previous, part);
+      if (conflict) return conflict;
     }
+    parts.push(part);
   }
   return undefined;
 }

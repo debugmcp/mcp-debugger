@@ -23,6 +23,7 @@ import {
   SessionState,
   SessionLifecycleState,
   isTerminalSessionState,
+  isLoopbackHost,
   type ExceptionBreakMode
 } from '@debugmcp/shared';
 import type { AttachLocality } from '@debugmcp/shared';
@@ -141,18 +142,11 @@ export class AttachController {
       return { success: false, state: session.state, error: verifyTimeoutCheck.error };
     }
     const verifyTimeoutOverride = verifyTimeoutCheck.timeoutMs;
-    // One target per request: an adapterConfig addressing key that disagrees
-    // with the top-level one would win the merge while the answer names the
-    // other (issue #1537, review round 2). Refused before any state change.
     const hasMetadata = typeof this.ctx.adapterRegistry.getFactoryMetadata === 'function';
     const factoryMeta = hasMetadata
       ? await this.ctx.adapterRegistry.getFactoryMetadata(session.language).catch(() => undefined)
       : undefined;
     const aliases = factoryMeta?.modes?.attachAliases;
-    const addressingConflict = attachAddressingConflict(adapterAttachConfig, adapterConfig, aliases);
-    if (addressingConflict) {
-      return { success: false, state: session.state, error: addressingConflict };
-    }
 
     // Languages whose adapter declares no attach implementation fail fast,
     // before any state mutation (issue #331). Only an explicit 'none'
@@ -199,6 +193,12 @@ export class AttachController {
           `enforcement gate for '${session.language}'.`
       );
       attachLocality = attachLocalityOf(addressing);
+    }
+
+    // Give unsupported forms their adapter-specific remedy before comparing targets.
+    const addressingConflict = attachAddressingConflict(adapterAttachConfig, adapterConfig, aliases);
+    if (addressingConflict) {
+      return { success: false, state: session.state, error: addressingConflict };
     }
 
     if (session.proxyManager) {
@@ -271,10 +271,11 @@ export class AttachController {
         adapterLaunchConfig: adapterConfig,
         breakOnExceptions,
         onAttachConfig: config => {
-          if (!portAttach) return;
+          const uri = parseAttachUri(attachAliasValue(config, aliases, 'uri'));
+          if (!portAttach && !uri?.hostname) return;
           const host = attachPortHost(addressing, config, aliases);
           session.run.attachLocality = host
-            ? attachLocalityOf({ port: Number(requestedPort), host })
+            ? isLoopbackHost(host) ? 'loopback' : 'remote'
             : 'unknown';
         }
       });
