@@ -221,26 +221,37 @@ describe('EngineWireFunnel — structural single-route proof across src/', () =>
       .map(rel);
     expect(dataBpCallers).toEqual([]);
 
-    // 3. Only `router.ts` calls `engine.request(...)` or `engine.forward(...)` for
-    //    `setBreakpoints`, `setFunctionBreakpoints`, or `setInstructionBreakpoints`.
+    // 3. Only the router and the PERFORM return owner handle these breakpoint commands.
+    const shimCode = (file: string) => fs.readFileSync(file, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
     const bpWriterFiles = shimFiles
-      .filter((file) =>
-        /['"](?:setBreakpoints|setFunctionBreakpoints|setInstructionBreakpoints)['"]/.test(
-          fs.readFileSync(file, 'utf8')
-        )
-      )
+      .filter(file => /\b(?:setBreakpoints|setFunctionBreakpoints|setInstructionBreakpoints)\b/.test(shimCode(file)))
       .map(rel);
-    expect(bpWriterFiles).toEqual(['packages/adapter-cobol/src/shim/router.ts']);
+    expect(bpWriterFiles).toEqual([
+      'packages/adapter-cobol/src/shim/return-breakpoint.ts',
+      'packages/adapter-cobol/src/shim/router.ts'
+    ]);
 
-    const routerSource = fs.readFileSync(path.join(COBOL_SHIM_ROOT, 'router.ts'), 'utf8');
+    const routerSource = shimCode(path.join(COBOL_SHIM_ROOT, 'router.ts'));
 
-    // 3a. `setInstructionBreakpoints` is used solely in `armReturnStop` and `disarmReturnStop`
-    //     for PERFORM return addresses, with zero user-supplied `condition`, `hitCondition`, or `logMessage`.
-    const instrMatches = [...routerSource.matchAll(/engine\.request\(\s*'setInstructionBreakpoints'\s*,\s*(\{[^;]+?\})\s*\)/g)];
-    expect(instrMatches).toHaveLength(2);
-    for (const m of instrMatches) {
-      expect(m[1]).not.toMatch(/\b(?:condition|hitCondition|logMessage)\b/);
-    }
+    // 3a. The router's only instruction command is a local refusal. It must return before
+    //     the default forward, with no engine.request or engine.forward route for this command.
+    const instructionCommand = /\bsetInstructionBreakpoints\b/g;
+    expect(routerSource.match(instructionCommand)).toHaveLength(1);
+    const dispatch = routerSource.slice(routerSource.indexOf('private onClientRequest('), routerSource.indexOf('private patchInitialize('));
+    expect(dispatch).toMatch(
+      /case 'setInstructionBreakpoints':\s*this\.client\.send\(errorResponse\(request,\s*'[^']+'\)\);\s*return;[\s\S]*default:\s*this\.forward\(request\);/
+    );
+
+    // Only the owner writes the list. Pin both complete payloads, excluding spreads
+    // and all client fields including condition, hitCondition and logMessage.
+    const owner = shimCode(path.join(COBOL_SHIM_ROOT, 'return-breakpoint.ts'));
+    expect(owner.match(instructionCommand)).toHaveLength(2);
+    const writes = [...owner.matchAll(/engine\.request\(\s*'setInstructionBreakpoints'\s*,\s*(\{[^;]*?\})\s*[,)]/g)];
+    expect(writes.map(match => match[1].replace(/\s/g, ''))).toEqual([
+      '{breakpoints:[{instructionReference:hexAddress(address)}]}',
+      '{breakpoints:[]}'
+    ]);
 
     // 3b. `setFunctionBreakpoints` to the engine occurs solely in `sendEngineFunctionBreakpoints`,
     //     combining client `setFunctionBreakpoints` (already filtered by `EngineWireFunnel` under

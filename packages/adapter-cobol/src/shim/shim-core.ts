@@ -55,6 +55,7 @@ export interface ShimDeps {
   timing?: Partial<ShimTiming>;
   platform?: NodeJS.Platform;
   arch?: string;
+  maxPerformCycles?: number;
 }
 
 export interface CobolShimHandle {
@@ -365,7 +366,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
         },
         onFatal: fatal
       },
-      { platform, arch }
+      { platform, arch, maxPerformCycles: deps.maxPerformCycles }
     );
     for (const message of pendingClientMessages.splice(0)) {
       router.onClientMessage(message);
