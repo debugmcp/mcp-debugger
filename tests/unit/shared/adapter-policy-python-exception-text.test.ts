@@ -211,6 +211,23 @@ describe("PythonAdapterPolicy.normalizeExceptionText, a traceback's text (issue 
     expect(stackTrace(split)).toBe(split.replace('in main (Current frame)', 'in main'));
   });
 
+  it('does not take a four-space line for a source line at the start of a chained block', () => {
+    const chainedNoHeader =
+      '  File "x.py", line 1, in run\n' +
+      'KeyError: 13\n' +
+      '\nThe above exception was the direct cause of the following exception:\n\n' +
+      '    CustomError: copied\n' +
+      '  File "x.py", line 1, in run (Current frame)\n';
+
+    expect(stackTrace(chainedNoHeader)).toBe(chainedNoHeader);
+  });
+
+  it('needs the line number and function of a header, not only its File prefix', () => {
+    const prefixOnly = '  File "x.py" (Current frame)\nValueError: x\n';
+
+    expect(stackTrace(prefixOnly)).toBe(prefixOnly);
+  });
+
   it('needs the empty line on both sides of a chain sentence before it reads frames again', () => {
     const noBlankBefore =
       '  File "x.py", line 1, in run\n' +

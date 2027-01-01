@@ -98,14 +98,19 @@ const PYDEVD_CURRENT_FRAME_MARK = ' (Current frame)';
  * `pydevd_frame_utils.py`), alone on a line between two empty lines, starts
  * the next block's frames.
  *
- * Plain text has limits the grammar cannot remove: a message that reproduces
- * a whole chain boundary (the empty lines and the sentence) and then a marked
- * frame header reads as a real chained block, and an exception class named
- * with four leading spaces reads as a source line; a marked header quoted
- * there loses the marker. A header split over lines by a newline in its file
- * or function name is not a header of the grammar: the section ends there,
- * and the rest of that block keeps its marks, because reading on would mean
- * guessing where the header ends, which a message could imitate.
+ * Plain text has limits the grammar cannot remove: the program's own text
+ * that looks like a frame header, a source line or a chain boundary (a
+ * message that reproduces a whole boundary and then a marked header, a class
+ * named with four leading spaces or like a header) cannot be told from the
+ * real thing, and a marked header quoted there loses the marker. A header
+ * split over lines by a newline in its file or function name is not a header
+ * of the grammar: the section ends at the first physical line that is not a
+ * traceback line, and the rest of that block keeps its marks, because reading
+ * on would mean guessing where the header ends, which a message could
+ * imitate. The split header's own first line can itself look like a complete
+ * header (a name such as `helper (Current frame)\npart`, or a file name
+ * holding `", line 1, in x (Current frame)`): it is read as one, and loses
+ * that suffix.
  *
  * The text comes from the debugged program (paths, names, messages), so the
  * read is linear in its length: each line is tested with `startsWith` /

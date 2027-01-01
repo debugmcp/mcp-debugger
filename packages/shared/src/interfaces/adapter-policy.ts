@@ -1058,12 +1058,12 @@ export interface AdapterPolicy {
    * - `'stackTrace'`, the merged exceptionInfo's `details.stackTrace` (issue
    *   #1296): pydevd marks the frame execution is paused in by appending
    *   " (Current frame)" to its name, in this text as in its stack frames
-   *   (`normalizeStackFrames`), so the core stores the text without it on
-   *   each standard single-line frame header of each block's frame section.
-   *   The exception's text after the frames is not read, except that a
-   *   message reproducing a whole chain boundary and a frame header cannot
-   *   be told from a real chained block. The core never calls this with a
-   *   value that is not a string.
+   *   (`normalizeStackFrames`), so the core stores the text without it.
+   *   Cleaning stops at the first line of a block that is not a traceback
+   *   line, so a later marker in that block can stay, and the program's own
+   *   text that looks like a frame header, a source line or a chain boundary
+   *   cannot be told from the real thing. On the stop-record write the core
+   *   never calls this with a value that is not a string.
    *
    * The DAP mirror replays the adapter's raw body untouched. Undefined means
    * every text is used as is.
