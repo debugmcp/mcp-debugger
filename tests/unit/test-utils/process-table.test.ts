@@ -5,10 +5,13 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createInterface } from 'node:readline';
-import { once } from 'node:events';
-import { spawn, type ChildProcess } from 'child_process';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { execFile as realExecFile, spawn, type ChildProcess } from 'child_process';
 import {
+  SLOW_STEP_NOTICE_MS,
   captureProcesses,
+  execFileBounded,
   isProcessAlive,
   listPidsByImage,
   listProcessesByImage,
@@ -448,4 +451,580 @@ describe('process-table helper (issue #885)', () => {
       }
     });
   });
+
+  describe('bounding steps that never return (issue #1647)', () => {
+    const QUERY_CAP_MS = 20_000;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    type Outcome<T> =
+      | { settled: false }
+      | { settled: true; ok: true; value: T }
+      | { settled: true; ok: false; error: unknown };
+
+    function track<T>(promise: Promise<T>): () => Outcome<T> {
+      let state: Outcome<T> = { settled: false };
+      promise.then(
+        (value) => { state = { settled: true, ok: true, value }; },
+        (error: unknown) => { state = { settled: true, ok: false, error }; }
+      );
+      return () => state;
+    }
+
+    function createControlledChild(opts: {
+      exitCode?: number | null;
+      signalCode?: NodeJS.Signals | null;
+      killImpl?: (signal?: NodeJS.Signals | number) => boolean;
+    } = {}) {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: opts.exitCode ?? null,
+        signalCode: opts.signalCode ?? null,
+        kill: vi.fn(opts.killImpl ?? (() => true)),
+        unref: vi.fn(),
+      });
+      let callback: ((error: Error | null, stdout: string, stderr: string) => void) | undefined;
+      const runExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        _options: unknown,
+        cb: (error: Error | null, stdout: string, stderr: string) => void
+      ) => {
+        callback = cb;
+        return child as unknown as ChildProcess;
+      }) as unknown as typeof realExecFile;
+      return { child, runExecFile, getCallback: () => callback };
+    }
+
+    it('rejects captureProcesses with its step name at the exact deadline when execFile never returns', async () => {
+      const execFile = vi.fn(() => new Promise<{ stdout: string }>(() => {}));
+      const writeNotice = vi.fn();
+      const state = track(captureProcesses([process.pid], { platform: 'win32', execFile, writeNotice }));
+
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS - 1);
+      expect(state()).toEqual({ settled: false });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: { message: expect.stringMatching(/captureProcesses.*timed out/i) },
+      });
+    });
+
+    it('rejects waitForExit with its step name at the exact deadline when execFile never returns', async () => {
+      const pid = process.pid;
+      const waitMs = 8_000;
+      const execFile = vi.fn()
+        .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
+        .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
+      const writeNotice = vi.fn();
+      const captured = await captureProcesses([pid], { platform: 'win32', execFile, writeNotice });
+      const state = track(captured.waitForExit(undefined, waitMs));
+
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS + waitMs - 1);
+      expect(state()).toEqual({ settled: false });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: { message: expect.stringMatching(/waitForExit.*timed out/i) },
+      });
+    });
+
+    it('rejects endSurvivors with its step name at the exact deadline when Windows execFile never returns', async () => {
+      const pid = process.pid;
+      const execFile = vi.fn()
+        .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
+        .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
+      const writeNotice = vi.fn();
+      const captured = await captureProcesses([pid], { platform: 'win32', execFile, writeNotice });
+      const state = track(captured.endSurvivors('node'));
+
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS - 1);
+      expect(state()).toEqual({ settled: false });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: { message: expect.stringMatching(/endSurvivors.*timed out/i) },
+      });
+    });
+
+    it('bounds each live PID in endSurvivors on Windows with its own cap and sends no signal on timeout', async () => {
+      const extra = spawnIdleNode();
+      const pid1 = process.pid;
+      const pid2 = extra.pid!;
+      const realKill = process.kill.bind(process);
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => (sig === 0 ? realKill(pid, 0) : true));
+      const writeNotice = vi.fn();
+
+      const firstLookupMs = QUERY_CAP_MS - 5_000;
+      const execFile = vi.fn()
+        .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid1}:100`, `${pid2}:200`]) })
+        .mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, firstLookupMs));
+          return { stdout: '[]' };
+        })
+        .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
+
+      const captured = await captureProcesses([pid1, pid2], { platform: 'win32', execFile, writeNotice });
+      const state = track(captured.endSurvivors('node'));
+
+      await vi.advanceTimersByTimeAsync(firstLookupMs + QUERY_CAP_MS - 1);
+      expect(execFile).toHaveBeenCalledTimes(3);
+      expect(state()).toEqual({ settled: false });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: { message: expect.stringMatching(/endSurvivors.*timed out/i) },
+      });
+      expect(killSpy.mock.calls.filter(([, sig]) => sig !== 0)).toEqual([]);
+      expect(writeNotice).toHaveBeenCalledTimes(1);
+      expect(isProcessAlive(pid2)).toBe(true);
+    });
+
+    it('bounds each live PID in endSurvivors on POSIX, forwards remaining budget to listMatching, and sends no signal on timeout', async () => {
+      const extra = spawnIdleNode();
+      const pid1 = process.pid;
+      const pid2 = extra.pid!;
+      const realKill = process.kill.bind(process);
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => (sig === 0 ? realKill(pid, 0) : true));
+      const writeNotice = vi.fn();
+
+      const captured = await captureProcesses([pid1, pid2], { platform: 'darwin', writeNotice });
+      const budgets: number[] = [];
+      const firstLookupMs = QUERY_CAP_MS - 5_000;
+      const listMatching = vi.fn((remainingMs: number) => {
+        budgets.push(remainingMs);
+        if (budgets.length === 1) {
+          return new Promise<number[]>((resolve) => setTimeout(() => resolve([]), firstLookupMs));
+        }
+        return new Promise<number[]>(() => {});
+      });
+
+      const state = track(captured.endSurvivors('node', listMatching));
+
+      await vi.advanceTimersByTimeAsync(firstLookupMs + QUERY_CAP_MS - 1);
+      expect(budgets).toEqual([QUERY_CAP_MS - 1, QUERY_CAP_MS - 1]);
+      expect(state()).toEqual({ settled: false });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: { message: expect.stringMatching(/endSurvivors.*timed out/i) },
+      });
+      expect(killSpy.mock.calls.filter(([, sig]) => sig !== 0)).toEqual([]);
+      expect(writeNotice).toHaveBeenCalledTimes(1);
+      expect(isProcessAlive(pid2)).toBe(true);
+    });
+
+    it('rejects listProcessesByImage on Linux at the exact deadline and stops scheduling /proc reads after expiry', async () => {
+      let resolveDir!: (entries: string[]) => void;
+      const readdir = vi.fn(() => new Promise<string[]>((resolve) => { resolveDir = resolve; }));
+      const readFile = vi.fn(() => Promise.resolve('/usr/bin/node\0'));
+      const writeNotice = vi.fn();
+      const state = track(listProcessesByImage('node', { platform: 'linux', readdir, readFile, writeNotice }));
+
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS - 1);
+      expect(state()).toEqual({ settled: false });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(readdir).toHaveBeenCalledTimes(1);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: { message: expect.stringMatching(/listProcessesByImage.*timed out/i) },
+      });
+
+      // Late readdir completion must not schedule any /proc/<pid>/cmdline reads.
+      resolveDir(['100', '200']);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(readFile).not.toHaveBeenCalled();
+    });
+
+    it('rejects listPidsByImage on Windows with its step name at the exact deadline when execFile never returns', async () => {
+      const execFile = vi.fn(() => new Promise<{ stdout: string }>(() => {}));
+      const writeNotice = vi.fn();
+      const state = track(listPidsByImage('flutter_probe', { platform: 'win32', execFile, writeNotice }));
+
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS - 1);
+      expect(state()).toEqual({ settled: false });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: { message: expect.stringMatching(/listPidsByImage.*timed out/i) },
+      });
+    });
+
+    it('rejects waitForProcessesToExit on Windows at the exact deadline when execFile never returns', async () => {
+      const waitMs = 2_000;
+      const execFile = vi.fn(() => new Promise<{ stdout: string }>(() => {}));
+      const writeNotice = vi.fn();
+      const state = track(waitForProcessesToExit([process.pid], { platform: 'win32', execFile, timeoutMs: waitMs, writeNotice }));
+
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS + waitMs - 1);
+      expect(state()).toEqual({ settled: false });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: { message: expect.stringMatching(/waitForProcessesToExit.*timed out/i) },
+      });
+    });
+
+    describe('slow-step notice (issue #1647)', () => {
+      it('writes the notice through console.error by default, which survives a closed stderr pipe', async () => {
+        // process.stderr.write on a pipe whose reader has gone raises an asynchronous EPIPE
+        // 'error' that would end the worker; console.error swallows stream errors.
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const stderrWrite = vi.spyOn(process.stderr, 'write');
+        try {
+          const pid = process.pid;
+          const pending = captureProcesses([pid], {
+            platform: 'win32',
+            execFile: vi.fn(
+              () =>
+                new Promise<{ stdout: string }>((resolve) =>
+                  setTimeout(() => resolve({ stdout: JSON.stringify([`${pid}:100`]) }), SLOW_STEP_NOTICE_MS + 100)
+                )
+            ),
+          });
+          await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS + 100);
+          await pending;
+
+          expect(consoleError.mock.calls).toEqual([
+            [`[process-table] captureProcesses still running after 5s (pids: ${pid})`],
+          ]);
+          expect(stderrWrite).not.toHaveBeenCalled();
+        } finally {
+          consoleError.mockRestore();
+          stderrWrite.mockRestore();
+        }
+      });
+
+      it('writes nothing when a step settles before 5s and clears its timer on settle', async () => {
+        const notices: string[] = [];
+        const pid = process.pid;
+        const execFile = vi.fn(
+          () =>
+            new Promise<{ stdout: string }>((resolve) =>
+              setTimeout(() => resolve({ stdout: JSON.stringify([`${pid}:100`]) }), SLOW_STEP_NOTICE_MS - 100)
+            )
+        );
+
+        const pending = captureProcesses([pid], {
+          platform: 'win32',
+          execFile,
+          writeNotice: (line) => notices.push(line),
+        });
+        // Must not write immediately when armed.
+        expect(notices).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS - 100);
+        await pending;
+        expect(notices).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        // Advancing past 5s after settlement must still write nothing.
+        await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS * 2);
+        expect(notices).toEqual([]);
+      });
+
+      it('writes nothing and leaves no pending timer when a step settles fast or rejects fast', async () => {
+        const notices: string[] = [];
+        const pid = process.pid;
+        await captureProcesses([pid], {
+          platform: 'win32',
+          execFile: vi.fn().mockResolvedValue({ stdout: JSON.stringify([`${pid}:100`]) }),
+          writeNotice: (line) => notices.push(line),
+        });
+        expect(notices).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        await expect(
+          listProcessesByImage('node', {
+            platform: 'win32',
+            writeNotice: (line) => notices.push(line),
+          })
+        ).rejects.toThrow(/unsupported/i);
+        expect(notices).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS * 2);
+        expect(notices).toEqual([]);
+      });
+
+      it('writes exactly one line at 5s naming each public step (with pids only where present) and never repeats', async () => {
+        const pid = process.pid;
+
+        async function expectOneSlowNotice(
+          start: (writeNotice: (line: string) => void) => Promise<unknown>,
+          expectedLine: string
+        ) {
+          const notices: string[] = [];
+          const state = track(start((line) => notices.push(line)));
+
+          // Must not write at arm time or before 5s.
+          expect(notices).toEqual([]);
+          await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS - 1);
+          expect(notices).toEqual([]);
+          expect(state()).toEqual({ settled: false });
+
+          // Writes exactly one line at 5s.
+          await vi.advanceTimersByTimeAsync(1);
+          expect(notices).toEqual([expectedLine]);
+
+          // Does not repeat later while still running or when it finally times out.
+          await vi.advanceTimersByTimeAsync(QUERY_CAP_MS + 10_000);
+          expect(notices).toEqual([expectedLine]);
+          expect(state().settled).toBe(true);
+          expect(vi.getTimerCount()).toBe(0);
+        }
+
+        await expectOneSlowNotice(
+          (writeNotice) =>
+            captureProcesses([pid], {
+              platform: 'win32',
+              execFile: vi.fn(() => new Promise<{ stdout: string }>(() => {})),
+              writeNotice,
+            }),
+          `[process-table] captureProcesses still running after 5s (pids: ${pid})\n`
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) => {
+            const execFile = vi.fn()
+              .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
+              .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
+            return captureProcesses([pid], { platform: 'win32', execFile, writeNotice }).then((cap) =>
+              cap.waitForExit(undefined, 8_000)
+            );
+          },
+          `[process-table] waitForExit still running after 5s (pids: ${pid})\n`
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) => {
+            const execFile = vi.fn()
+              .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
+              .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
+            return captureProcesses([pid], { platform: 'win32', execFile, writeNotice }).then((cap) =>
+              cap.endSurvivors('node')
+            );
+          },
+          `[process-table] endSurvivors still running after 5s (pids: ${pid})\n`
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) =>
+            listProcessesByImage('node', {
+              platform: 'linux',
+              readdir: vi.fn(() => new Promise<string[]>(() => {})),
+              writeNotice,
+            }),
+          '[process-table] listProcessesByImage still running after 5s\n'
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) =>
+            listPidsByImage('node', {
+              platform: 'win32',
+              execFile: vi.fn(() => new Promise<{ stdout: string }>(() => {})),
+              writeNotice,
+            }),
+          '[process-table] listPidsByImage still running after 5s\n'
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) =>
+            waitForProcessesToExit([pid], {
+              platform: 'win32',
+              timeoutMs: 2_000,
+              execFile: vi.fn(() => new Promise<{ stdout: string }>(() => {})),
+              writeNotice,
+            }),
+          `[process-table] waitForProcessesToExit still running after 5s (pids: ${pid})\n`
+        );
+      });
+    });
+
+    it('rejects execFileBounded at the deadline without waiting for close, destroying stdio pipes', async () => {
+      const { child, runExecFile, getCallback } = createControlledChild();
+      const state = track(
+        execFileBounded('powershell.exe', ['-Command', 'hang'], {
+          timeout: 500,
+          maxBuffer: 1024,
+          windowsHide: true,
+        }, runExecFile)
+      );
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(state()).toEqual({ settled: false });
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(child.stdin.destroyed).toBe(false);
+      expect(child.stdout.destroyed).toBe(false);
+      expect(child.stderr.destroyed).toBe(false);
+
+      // Child withholds 'close' until well after the deadline.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(state()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: {
+          code: 'ETIMEDOUT',
+          killed: true,
+          signal: 'SIGKILL',
+          message: expect.stringContaining('Command timed out after 500ms: powershell.exe'),
+        },
+      });
+      expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL');
+      expect(child.stdin.destroyed).toBe(true);
+      expect(child.stdout.destroyed).toBe(true);
+      expect(child.stderr.destroyed).toBe(true);
+      expect(child.unref).toHaveBeenCalledOnce();
+
+      // Late close / callback after rejection must be ignored cleanly.
+      child.emit('close', 1, 'SIGKILL');
+      getCallback()?.(new Error('late'), '', '');
+    });
+
+    it('reports kill failure or prior exit in execFileBounded timeout errors without waiting for close', async () => {
+      const falseKill = createControlledChild({ killImpl: () => false });
+      const falseState = track(
+        execFileBounded('cmd-false', [], { timeout: 200, maxBuffer: 1024, windowsHide: true }, falseKill.runExecFile)
+      );
+      await vi.advanceTimersByTimeAsync(200);
+      expect(falseState()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: {
+          code: 'ETIMEDOUT',
+          killed: false,
+          signal: null,
+          message: expect.stringMatching(/returned false/),
+        },
+      });
+      expect(falseKill.child.stdout.destroyed).toBe(true);
+
+      const throwKill = createControlledChild({
+        killImpl: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+      });
+      const throwState = track(
+        execFileBounded('cmd-throw', [], { timeout: 200, maxBuffer: 1024, windowsHide: true }, throwKill.runExecFile)
+      );
+      await vi.advanceTimersByTimeAsync(200);
+      expect(throwState()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: {
+          code: 'ETIMEDOUT',
+          killed: false,
+          signal: null,
+          message: expect.stringMatching(/threw:.*EPERM/),
+        },
+      });
+      expect(throwKill.child.stderr.destroyed).toBe(true);
+
+      const alreadyExited = createControlledChild({ exitCode: 0 });
+      const exitedState = track(
+        execFileBounded('cmd-exited', [], { timeout: 200, maxBuffer: 1024, windowsHide: true }, alreadyExited.runExecFile)
+      );
+      await vi.advanceTimersByTimeAsync(200);
+      expect(alreadyExited.child.kill).not.toHaveBeenCalled();
+      expect(exitedState()).toMatchObject({
+        settled: true,
+        ok: false,
+        error: {
+          code: 'ETIMEDOUT',
+          killed: false,
+          signal: null,
+          message: expect.stringMatching(/already exited/),
+        },
+      });
+      expect(alreadyExited.child.stdin.destroyed).toBe(true);
+    });
+  });
+
+  it('ends a real spawned command when execFileBounded times out after child readiness (issue #1647)', async () => {
+    // Fake only timeout timers so real process spawning and stdout readiness
+    // run in wall time regardless of machine load before the timed window starts.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let spawnedChild: ChildProcess | undefined;
+    const spyExecFile = ((
+      file: string,
+      args: readonly string[],
+      options: Parameters<typeof realExecFile>[2],
+      cb: Parameters<typeof realExecFile>[3]
+    ) => {
+      spawnedChild = realExecFile(file, args, options, cb);
+      // Register with the suite's afterEach cleanup so a missed readiness can never strand it.
+      child = spawnedChild;
+      return spawnedChild;
+    }) as unknown as typeof realExecFile;
+
+    let spawnedPid: number | undefined;
+    try {
+      const running = execFileBounded(
+        process.execPath,
+        ['-e', "process.stdout.write(process.pid + '\\n'); setInterval(() => {}, 1000);"],
+        { timeout: 500, maxBuffer: 1024 * 1024, windowsHide: true },
+        spyExecFile
+      );
+      let settled = false;
+      let caught: unknown;
+      running.catch((err) => { settled = true; caught = err; });
+
+      // Wait for child readiness in real time before advancing the timeout clock.
+      const chunk = await new Promise<string>((resolve, reject) => {
+        spawnedChild!.once('error', reject);
+        spawnedChild!.stdout!.once('data', (data: Buffer | string) => resolve(String(data)));
+      });
+      spawnedPid = Number(chunk.trim());
+      expect(Number.isInteger(spawnedPid) && spawnedPid > 0).toBe(true);
+      expect(isProcessAlive(spawnedPid)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(settled).toBe(false);
+      expect(isProcessAlive(spawnedPid)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect(caught).toMatchObject({
+        code: 'ETIMEDOUT',
+        killed: true,
+        signal: 'SIGKILL',
+        message: expect.stringContaining('timed out'),
+      });
+    } finally {
+      vi.useRealTimers();
+      if (spawnedChild && spawnedChild.exitCode === null && spawnedChild.signalCode === null && !spawnedChild.killed) {
+        try { spawnedChild.kill('SIGKILL'); } catch { /* ignore */ }
+      }
+    }
+    expect(await waitForProcessesToExit([spawnedPid!], { timeoutMs: 3_000 })).toEqual([]);
+  }, CASE_TIMEOUT_MS);
 });

@@ -185,6 +185,60 @@ it.each(['stop first', 'response first'])('continue reports the observed state a
   });
 });
 
+it.each(['refused', 'accepted'])('pause during a %s continue distinguishes the earlier stop from a new one (#1644)', async outcome => {
+  await s.open();
+  await s.launch();
+  const resumeSent = s.dap.hold('continue');
+  const resume = s.call('continue_execution');
+  const resumeRequest = await resumeSent;
+  expect(state()).toBe('running');
+  const pauseSent = s.dap.hold('pause');
+  const pause = s.call('pause_execution');
+  const pauseRequest = await pauseSent;
+  if (outcome === 'refused') {
+    s.dap.send(response(resumeRequest, {}, 'continue refused'));
+    expect(await resume).toContain('continue refused');
+    expect(state()).toBe('paused');
+    s.dap.send(response(pauseRequest));
+    const result = JSON.parse(await pause);
+    expect(result).toMatchObject({
+      state: 'paused', message: expect.stringContaining('still at its earlier stop'),
+      location: { file: 'app.mock', line: 11 }
+    });
+    expect(result).not.toHaveProperty('stopReason');
+  } else {
+    s.dap.send(response(resumeRequest));
+    expect(JSON.parse(await resume).state).toBe('running');
+    // A new stop can have exactly the same thread and location.
+    const trace = s.dap.hold('stackTrace');
+    s.dap.send(response(pauseRequest), stopped('pause', 1));
+    s.dap.send(response(await trace, stack('A', 1)));
+    expect(JSON.parse(await pause)).toMatchObject({
+      state: 'paused', message: 'Paused', stopReason: 'pause',
+      location: { file: 'app.mock', line: 11 }
+    });
+  }
+});
+
+it('pause reports a new breakpoint during thread discovery (#1644)', async () => {
+  await s.open();
+  await s.launch();
+  expect(JSON.parse(await s.call('continue_execution'))).toMatchObject({ success: true, state: 'running' });
+
+  const discovery = s.dap.hold('threads');
+  const pause = s.call('pause_execution');
+  const request = await discovery;
+  await s.stop('breakpoint', 2);
+  s.dap.send(response(request, threads));
+
+  const answer = await pause;
+  expect(JSON.parse(answer)).toMatchObject({
+    message: 'Paused', stopReason: 'breakpoint',
+    location: { file: 'app.mock', line: 22 }
+  });
+  expect(answer).not.toContain('still at its earlier stop');
+});
+
 it('continue still reports the breakpoint when the adapter refuses its stack', async () => {
   await s.open();
   await s.launch();
