@@ -145,6 +145,8 @@ interface PinnedCapabilities {
   supportsFunctionBreakpoints: boolean | undefined;
   /** Whether the engine keeps at most one source breakpoint per file and line (issue #1593). */
   oneSourceBreakpointPerLine: boolean | undefined;
+  /** The engine's thread-list entries that are not threads, matched exactly (issue #1643); `undefined` means none. */
+  threadPlaceholders: ReadonlyArray<{ id: number; name: string; means: 'running' | 'unavailable' }> | undefined;
   /** Whether the engine declares a custom breakpoint file identity key (issue #1619: js-debug on Windows). */
   breakpointFileKey: boolean;
   /** Static support and delivery for one logpoint on its line. */
@@ -230,6 +232,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: undefined,
     breakpointFileKey: false,
     logpoints: { supported: true, grammar: 'debugpy', category: 'stdout', honoursCondition: true, hold: 'none', wire: 'native', check: 'checker' }, // #1265 / #1279 shares stdout
     functionBreakpointsVia: undefined,
@@ -254,6 +257,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     policyName: 'ruby',
     supportsFunctionBreakpoints: false,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: undefined,
     breakpointFileKey: false,
     logpoints: { supported: false },
     functionBreakpointsVia: undefined,
@@ -278,6 +282,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     policyName: 'js-debug',
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: undefined,
     breakpointFileKey: true,
     logpoints: { supported: true, grammar: 'javascript', category: 'console', honoursCondition: true, hold: 'none', wire: 'condition', check: 'compile' },
     functionBreakpointsVia: 'cdp',
@@ -302,6 +307,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     policyName: 'rust',
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: true,
+    threadPlaceholders: [{ id: 0, name: '', means: 'running' }], // CodeLLDB 1.12.3 debug_session.rs:677-700 (issue #1643)
     breakpointFileKey: false,
     logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'guard' },
     functionBreakpointsVia: undefined,
@@ -327,6 +333,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: [{ id: -1, name: 'Current', means: 'running' }, { id: 1, name: 'Dummy', means: 'unavailable' }], // Delve v1.27.2 server.go:767-781, 2169-2210 (issue #1643)
     breakpointFileKey: false,
     logpoints: { supported: true, grammar: 'delve', category: 'stdout', honoursCondition: true, hold: 'engine', wire: 'native', check: 'none' }, // Shares stdout (ordering concern like #1279)
     functionBreakpointsVia: undefined,
@@ -351,6 +358,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     policyName: 'java',
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: undefined,
     breakpointFileKey: false,
     logpoints: { supported: false },
     functionBreakpointsVia: undefined,
@@ -376,6 +384,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     sendAttachBeforeInitialized: false,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: undefined,
     breakpointFileKey: false,
     logpoints: { supported: false },
     functionBreakpointsVia: undefined,
@@ -401,6 +410,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: true,
+    threadPlaceholders: [{ id: 0, name: '', means: 'running' }], // CodeLLDB 1.12.3 debug_session.rs:677-700 (issue #1643)
     breakpointFileKey: false,
     logpoints: { supported: true, grammar: 'codelldb', category: 'console', honoursCondition: true, hold: 'engine', wire: 'native', check: 'guard' },
     functionBreakpointsVia: undefined,
@@ -426,6 +436,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: [{ id: 0, name: '', means: 'running' }], // CodeLLDB 1.12.3 debug_session.rs:677-700 (issue #1643)
     breakpointFileKey: false,
     logpoints: { supported: true, grammar: 'cobol', category: 'console', honoursCondition: true, hold: 'shim', wire: 'shim', check: 'condition-guard' }, // #759 shim interpolates logMessage; #1358 native conditions reach CodeLLDB
     functionBreakpointsVia: undefined,
@@ -451,6 +462,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: false,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: undefined,
     breakpointFileKey: false,
     logpoints: { supported: true, grammar: 'dart', category: 'console', honoursCondition: false, hold: 'sdk', wire: 'native', check: 'none' }, // #790 SDK ignores the condition and resumes the isolate
     functionBreakpointsVia: undefined,
@@ -475,6 +487,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     policyName: 'mock',
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
+    threadPlaceholders: undefined,
     breakpointFileKey: false,
     logpoints: { supported: true, grammar: 'mock', category: 'console', honoursCondition: false, hold: 'none', wire: 'native', check: 'none' },
     functionBreakpointsVia: undefined,
@@ -651,6 +664,7 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
   it('declares the pinned breakpoint capabilities', () => {
     expect(policy.supportsFunctionBreakpoints).toBe(pinned.supportsFunctionBreakpoints);
     expect(policy.oneSourceBreakpointPerLine).toBe(pinned.oneSourceBreakpointPerLine);
+    expect(policy.threadPlaceholders).toEqual(pinned.threadPlaceholders);
     expect(typeof policy.breakpointFileKey === 'function').toBe(pinned.breakpointFileKey);
   });
 

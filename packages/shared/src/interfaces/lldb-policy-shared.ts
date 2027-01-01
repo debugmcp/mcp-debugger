@@ -41,6 +41,7 @@ import { cobolLogMessageFields } from '../utils/cobol-logpoint.js';
 import { codelldbDeepNestingNote } from '../utils/codelldb-nesting.js';
 import { parseCobolBreakpointCondition } from './cobol-breakpoint-condition.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
+import type { ThreadPlaceholder } from '../utils/thread-placeholders.js';
 
 /**
  * CodeLLDB exposes the location count only in the DAP message (#1514).
@@ -77,6 +78,20 @@ export function describeLldbUnboundBreakpoint(info: UnboundBreakpointContext): s
  * logpoint and condition itself.
  */
 export const LLDB_ONE_SOURCE_BREAKPOINT_PER_LINE = true as const;
+
+/**
+ * CodeLLDB's answer to `threads` while the program runs (issue #1643): LLDB
+ * lists no threads then, and CodeLLDB 1.12.3 answers one dummy `{id: 0, name:
+ * ""}` instead, because "if we report zero threads to VSCode, VSCode will refuse
+ * to honor pause requests" (`src/codelldb/src/debug_session.rs:677-700`, only
+ * when the process `state().is_running()`). Seen live on Windows through the
+ * vendored CodeLLDB. A real LLDB thread always has a non-empty name (its index
+ * and tid). Shared by the cpp, rust and cobol policies; the COBOL shim reads its
+ * own engine `threads` answer through the same constant.
+ */
+export const LLDB_THREAD_PLACEHOLDERS: ReadonlyArray<ThreadPlaceholder> = Object.freeze([
+  Object.freeze({ id: 0, name: '', means: 'running' as const })
+]);
 
 /** CodeLLDB names the locals scope "Local" or "Locals" depending on version. */
 export const LLDB_LOCAL_SCOPE_NAMES = ['Local', 'Locals'] as const;

@@ -11,9 +11,9 @@ import { runWithSessionHidden } from '../session/session-scope.js';
 import { stopPublication, type Publication } from '../session/inspection/arrival.js';
 import { ownerKeyOf } from './owner-key.js';
 import { coerceToolArguments, ToolArguments } from './tool-arguments.js';
-import { extractPayloadSuccess, failureResult, jsonResult, sanitizeRequest, type ToolResult } from './tool-result.js';
+import { extractPayloadSuccess, failureResult, jsonResult, sanitizeRequest, withToolWarning, type ToolResult } from './tool-result.js';
 import { buildToolDefinitions, isToolName, TOOL_ALIASES, type ToolDefinition } from './tool-schemas.js';
-import { assertRequiredToolArguments } from './tool-validation.js';
+import { assertRequiredToolArguments, undeclaredArgumentWarning } from './tool-validation.js';
 import type { ToolContext } from './tool-context.js';
 import { TOOL_HANDLERS } from './handlers/index.js';
 
@@ -147,7 +147,10 @@ export function registerToolHandlers(server: Pick<Server, 'setRequestHandler'>, 
       // used, so the answer can say it is deprecated (issue #876).
       const requestedName = request.params.name;
       const toolName = TOOL_ALIASES[requestedName] ?? requestedName;
-      const args = coerceToolArguments((request.params.arguments ?? {}) as Record<string, unknown>) as ToolArguments;
+      const raw = request.params.arguments ?? {};
+      // Coercion can replace a supplied "null" string with undefined.
+      const keys = Object.keys(raw).filter(key => raw[key] !== undefined);
+      const args = coerceToolArguments(raw) as ToolArguments;
       const callerKey = ownerKeyOf(callCtx);
       // Whether the named session exists outside the caller's scope. The scope
       // itself is entered only for a tool that takes the id (below): hiding a
@@ -181,6 +184,7 @@ export function registerToolHandlers(server: Pick<Server, 'setRequestHandler'>, 
             throw new ProtocolError(ProtocolErrorCode.MethodNotFound, `Unknown tool: ${toolName}`);
           }
           assertRequiredToolArguments(definition, args as unknown as Record<string, unknown>);
+          const warning = undeclaredArgumentWarning(definition, keys);
           releaseIdleHold = await holdForTheCall(ctx, definition, args.sessionId, outOfScope, callerKey);
           const publication: Publication = {};
           const result =
@@ -188,7 +192,7 @@ export function registerToolHandlers(server: Pick<Server, 'setRequestHandler'>, 
             await stopPublication.run(publication, () =>
               TOOL_HANDLERS[toolName](ctx, args, requestedName, { signal: callCtx?.mcpReq.signal, callerKey }));
           const changed = extractPayloadSuccess(result) && publication.finish?.();
-          if (changed) return jsonResult({ success: true, ...changed });
+          if (changed) return withToolWarning(jsonResult({ success: true, ...changed }), warning);
 
           // Log tool response; success mirrors the payload's own success flag (issue #397)
           ctx.logger.info('tool:response', {
@@ -199,7 +203,7 @@ export function registerToolHandlers(server: Pick<Server, 'setRequestHandler'>, 
             timestamp: Date.now()
           });
         
-          return result;
+          return withToolWarning(result, warning);
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
         

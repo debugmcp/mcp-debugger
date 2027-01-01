@@ -7,10 +7,21 @@
  * attach is not usable, and reporting success would be a lie (issue #124) —
  * and latches the first proxy error/exit so an adapter that dies mid-verify
  * fails fast with its own message rather than a generic "not initialized".
+ *
+ * An engine that lists no threads while the target runs (Delve, CodeLLDB)
+ * answers a placeholder instead, which the funnel turns into an empty list
+ * carrying the engine's `running` verdict (issue #1643). That verdict counts
+ * as a debuggable target only together with the adapter's own successful
+ * answer to the attach request (`startStatus: 'succeeded'`): an attach-first
+ * adapter (CodeLLDB) can be polled while its attach answer is still in flight,
+ * and a late refusal must still fail the attach in the adapter's words. An
+ * empty list without the verdict still means "not yet" (#124, #758), and so
+ * does the `unavailable` verdict.
  * Post-attach suspension is coordinated separately by `PauseCoordinator` so
  * attach and the public pause tool share one event-ordering contract.
  */
 import { DebugProtocol } from '@vscode/debugprotocol';
+import { threadsUnlistedOf, type ThreadsUnlisted } from '@debugmcp/shared';
 import type { ManagedSession } from '../session-store.js';
 import type { OperationsContext } from '../operations-context.js';
 import { lastAdapterStderrLine, quotesAdapterStderrLine } from '../launch/proxy-failure-diagnostics.js';
@@ -26,11 +37,14 @@ export interface AttachVerifyInput {
 }
 
 /**
- * Either the threads the debugger reported, or why it never did — with
- * `proxyGone` distinguishing "the adapter died" from "the deadline passed".
+ * Either the threads the debugger reported, or that it reported the target
+ * running with no thread list after accepting the attach (`unlisted`), or why
+ * it never did — with `proxyGone` distinguishing "the adapter died" from "the
+ * deadline passed".
  */
 export type AttachVerifyResult =
-  | { ok: true; threads: DebugProtocol.Thread[] }
+  | { ok: true; threads: DebugProtocol.Thread[]; unlisted?: undefined }
+  | { ok: true; threads: []; unlisted: Extract<ThreadsUnlisted, 'running'> }
   | { ok: false; proxyGone: boolean; lastFailure: string };
 
 /** What the window's own timer resolves with: told apart from any response. */
@@ -53,6 +67,7 @@ export async function verifyAttachThreads(
     const deadline = Date.now() + verifyTimeoutMs;
 
     let threads: DebugProtocol.Thread[] | undefined;
+    let running = false;
     let lastFailure = 'no threads response received';
 
     // Some adapters reject the attach only after reporting themselves
@@ -131,8 +146,19 @@ export async function verifyAttachThreads(
         return;
       }
       const reported = threadsResponse?.body?.threads;
+      const unlisted = threadsUnlistedOf(threadsResponse);
       if (Array.isArray(reported) && reported.length > 0) {
         threads = reported;
+      } else if (unlisted === 'running') {
+        // Read after the answer: the worker reports the attach answer before
+        // it forwards any later response, in the order the adapter sent them.
+        if (proxyManager.startStatus === 'succeeded') {
+          running = true;
+        } else {
+          lastFailure = 'the debugger reported the program running but has not answered the attach request';
+        }
+      } else if (unlisted === 'unavailable') {
+        lastFailure = 'the debugger answered with a placeholder instead of a thread list';
       } else {
         lastFailure = 'debugger reported zero threads';
       }
@@ -150,7 +176,7 @@ export async function verifyAttachThreads(
       }
 
       // Retry until the deadline if the debugger has not reported threads yet.
-      while (!threads && !proxyGone && Date.now() < deadline) {
+      while (!threads && !running && !proxyGone && Date.now() < deadline) {
         const sleepMs = Math.min(pollIntervalMs, Math.max(deadline - Date.now(), 1));
         let sleepTimer: NodeJS.Timeout | undefined;
         try {
@@ -179,6 +205,9 @@ export async function verifyAttachThreads(
       proxyManager.removeListener('exit', onProxyExit);
     }
 
+  if (running && !proxyGone) {
+    return { ok: true, threads: [], unlisted: 'running' };
+  }
   if (!threads) {
     if (proxyGone) {
       // Read now rather than in the handler: the in-flight 'threads' request

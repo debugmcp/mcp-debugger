@@ -44,10 +44,10 @@ describe('execution tool handlers', () => {
         id: 'test-session',
         sessionLifecycle: SessionLifecycleState.ACTIVE
       });
-      ctx.sessionManager.listThreads = vi.fn().mockResolvedValue([
+      ctx.sessionManager.listThreads = vi.fn().mockResolvedValue({ threads: [
         { id: 1, name: 'main' },
         { id: 2, name: 'worker-1' },
-      ]);
+      ] });
 
       const result = await handleListThreads(ctx, { sessionId: 'test-session' });
       const payload = JSON.parse(result.content[0].text);
@@ -55,6 +55,31 @@ describe('execution tool handlers', () => {
       expect(payload.success).toBe(true);
       expect(payload.threads).toHaveLength(2);
       expect(payload.threads[0]).toEqual({ id: 1, name: 'main' });
+      // A listed answer says nothing more (issue #1643).
+      expect(payload).not.toHaveProperty('note');
+    });
+
+    it.each([
+      ['running', /^The debugger reported the program running and listed no threads\. To inspect threads, pause_execution, then call list_threads again\.$/],
+      ['unavailable', /^The debugger listed no threads just now: it answered with a placeholder, not a thread\./]
+    ] as const)('says what the debugger returned instead of threads: %s (issue #1643)', async (unlisted, wording) => {
+      ctx.sessionManager.getSession.mockReturnValue({ run: {}, id: 'test-session', sessionLifecycle: SessionLifecycleState.ACTIVE });
+      ctx.sessionManager.listThreads = vi.fn().mockResolvedValue({ threads: [], unlisted });
+
+      const result = await handleListThreads(ctx, { sessionId: 'test-session' });
+      const payload = JSON.parse(result.content[0].text);
+
+      expect(payload).toEqual({ success: true, threads: [], note: expect.stringMatching(wording) });
+      expect(result.content[0].text).not.toContain('__mcpDebugger');
+    });
+
+    it('an empty list the engine gave no reason for carries no note (the #124 shape: not yet)', async () => {
+      ctx.sessionManager.getSession.mockReturnValue({ run: {}, id: 'test-session', sessionLifecycle: SessionLifecycleState.ACTIVE });
+      ctx.sessionManager.listThreads = vi.fn().mockResolvedValue({ threads: [] });
+
+      const payload = JSON.parse((await handleListThreads(ctx, { sessionId: 'test-session' })).content[0].text);
+
+      expect(payload).toEqual({ success: true, threads: [] });
     });
 
     it('converts typed session errors (SessionTerminatedError etc.) into success:false results', async () => {

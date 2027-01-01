@@ -213,6 +213,8 @@ Go programs use goroutines for concurrency. Delve natively handles goroutines, a
 
 Note: goroutines reach the MCP tools as DAP threads. `list_threads` returns them (Delve already hides system goroutines — the adapter forces `hideSystemGoroutines: true`), and `get_stack_trace` accepts a `threadId` from that list to inspect one specific goroutine; an explicit id is authoritative and is never silently switched. What is *not* exposed is Delve's goroutine-scoped machinery: `set_breakpoint` has no goroutine filter, and stepping and `continue_execution` take no thread argument — they act on the session's current stopped thread.
 
+While the program runs, Delve lists no goroutines: it answers `threads` with a placeholder, `{ "id": -1, "name": "Current" }`, and with `{ "id": 1, "name": "Dummy" }` when it cannot list them (the program has just exited, for example). Neither is a goroutine, so `list_threads` leaves them out and answers `threads: []` with a `note` saying what Delve returned; `pause_execution` then pauses the program, and `list_threads` lists its goroutines (issue #1643).
+
 ### Exception Breakpoints
 
 The Go adapter supports exception breakpoints with two built-in filters: `unrecovered-panic` (break on unrecovered panics) and `runtime-fatal-throw` (break on fatal runtime errors). Delve has no caught/uncaught distinction, so both the `uncaught` and `all` exception break modes arm the same two filters; launch sessions default to `breakOnExceptions: "uncaught"`, which arms both, and launch is the only mode Go has. These are declared in the adapter's capabilities and sent to Delve during session configuration. Custom exception breakpoint configuration can also be provided via `dapLaunchArgs`.

@@ -173,9 +173,8 @@ describe.each(['created', 'paused at a breakpoint'] as const)(
         });
       });
 
-      // A tool that takes no sessionId ignores one: a stray id — the one an
-      // agent carries along from an earlier call — must not change what the
-      // tool answers, and above all must not make it name the foreign session.
+      // A stray sessionId changes only the warning. It must not change
+      // the listing or reveal the foreign session.
       it('list_debug_sessions does not list the foreign session, with or without its id as a stray argument', async () => {
         const list = (args: Record<string, unknown>, id: string) =>
           outcome(callTool, { method: 'tools/call', params: { name: 'list_debug_sessions', arguments: args } }, stranger, id);
@@ -187,7 +186,10 @@ describe.each(['created', 'paused at a breakpoint'] as const)(
         expect(plain).not.toContain('<id>');
         expect(withForeign).not.toContain('<id>');
         expect(withForeign).toBe(withNobody);
-        expect(withForeign).toBe(plain);
+        const payload = (answer: string) => JSON.parse(JSON.parse(answer).result.content[0].text);
+        const { warning, ...listing } = payload(withForeign);
+        expect(warning).toContain('list_debug_sessions has no argument "sessionId"');
+        expect(listing).toEqual(payload(plain));
       });
 
       it('list_supported_languages answers the same with a stray foreign id as with an unknown one', async () => {

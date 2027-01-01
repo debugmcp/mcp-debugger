@@ -9,6 +9,7 @@ import {
   rethrowAsMcpError,
   sessionErrorResultOrThrow,
   sessionErrorToResult,
+  withToolWarning,
   type ToolResult
 } from '../../../../src/server/tool-result.js';
 import {
@@ -20,6 +21,54 @@ import {
 function payload(result: ToolResult): Record<string, unknown> {
   return JSON.parse(result.content[0].text) as Record<string, unknown>;
 }
+
+describe('withToolWarning', () => {
+  it('leaves empty content alone', () => {
+    const result = { content: [] };
+    expect(withToolWarning(result, 'New.')).toBe(result);
+  });
+
+  it('leaves a non-text first item alone', () => {
+    const result = { content: [{ type: 'image' as const, data: 'AA==', mimeType: 'image/png' }] };
+    expect(withToolWarning(result, 'New.')).toBe(result);
+  });
+
+  it.each(['plain text', '[]', 'null', '42', '"string"'])('passes through %s', text => {
+    const result = { content: [{ type: 'text' as const, text }] };
+    expect(withToolWarning(result, 'New.')).toBe(result);
+  });
+
+  it.each([false, null, { detail: 'keep' }, ['keep']].map(warning => ({ warning })))('keeps a non-string warning %j', ({ warning }) => {
+    const result = jsonResult({ warning });
+    expect(withToolWarning(result, 'New.')).toBe(result);
+  });
+
+  it('preserves metadata, isError and further items', () => {
+    const first = { ...failureResult('oops').content[0], _meta: { id: 1 } };
+    const tail = { type: 'text' as const, text: 'detail' };
+    const result = { content: [first, tail], isError: true, _meta: { id: 2 } };
+    expect(withToolWarning(result, 'New.')).toEqual({
+      ...result, content: [{ ...first, text: '{"success":false,"error":"oops","warning":"New."}' }, tail]
+    });
+  });
+
+  it('passes mirrored structured content and text through together', () => {
+    const structuredContent = { success: true };
+    const result = { ...jsonResult(structuredContent), structuredContent };
+    expect(withToolWarning(result, 'New.')).toBe(result);
+  });
+
+  it.each(['Prior', 'Prior.', 'Prior!', 'Prior?'])('joins sentences after %s', warning => {
+    const result = withToolWarning(jsonResult({ warning }), 'New.');
+    const first = warning === 'Prior' ? 'Prior.' : warning;
+    expect(result).toEqual(jsonResult({ warning: first + ' New.' }));
+  });
+
+  it.each([jsonResult, prettyJsonResult])('keeps %s newline style', format => {
+    const result = withToolWarning(format({ ok: true }), 'New.');
+    expect(result).toEqual(format({ ok: true, warning: 'New.' }));
+  });
+});
 
 describe('tool-result envelopes', () => {
   it('jsonResult wraps a payload as one text content entry', () => {

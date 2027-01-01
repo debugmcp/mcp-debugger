@@ -26,6 +26,23 @@ export const GoAdapterPolicy = {
   // program through Go's exec.LookPath, so on Windows the binary needs its
   // .exe extension under the flag.
   honoursNoDebug: true,
+  /**
+   * Delve's non-threads (issue #1643), from Delve v1.27.2
+   * `service/dap/server.go` (the same literals in v1.26.2):
+   * - `{-1, "Current"}` answers every `threads` request while the program
+   *   runs (`:767-781`, `IsRunning() || isRunningCmd()`), "so the client can
+   *   still send pause requests" — seen live on Linux;
+   * - `{1, "Dummy"}` answers one when goroutines cannot be listed
+   *   (`onThreadsRequest`, `:2169-2210`): listing them failed (the process
+   *   exited, or an `Unable to retrieve goroutines` stderr line is sent), the
+   *   debugger is not set up, or the filters left none.
+   * A real goroutine's name is always `[Go <id>] …` or `… Unreadable goroutine: …`
+   * (`:2287-2293`), so neither name can be a goroutine's.
+   */
+  threadPlaceholders: [
+    { id: -1, name: 'Current', means: 'running' },
+    { id: 1, name: 'Dummy', means: 'unavailable' }
+  ],
   logpoints: {
     supported: true,
     grammar: 'delve',
