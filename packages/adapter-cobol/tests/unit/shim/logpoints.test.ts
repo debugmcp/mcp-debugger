@@ -525,11 +525,16 @@ describe('cobol shim logpoints', () => {
     expect(r.commands).toEqual([]);
   });
 
-  it.each([false, true])('lets a pause take over during condition evaluation (stepping=%s)', async stepping => {
+  it.each([
+    { stepping: false, logpoint: false },
+    { stepping: true, logpoint: false },
+    { stepping: true, logpoint: true }
+  ])('lets a pause take over during evaluation (stepping=$stepping, logpoint=$logpoint)', async ({ stepping, logpoint }) => {
     h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: e => installMemory(e, helloMemory()) });
     await bringUp(h);
     const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
-    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, condition: 'WS-IDX > 5' }] });
+    const bp = logpoint ? { logMessage: 'index {WS-IDX}' } : { condition: 'WS-IDX > 5' };
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, ...bp }] });
     h.engine.on('next', () => ({}));
     h.engine.on('pause', () => ({}));
     if (stepping) await h.client.request('next', { threadId: 1 });
@@ -552,7 +557,12 @@ describe('cobol shim logpoints', () => {
     release();
     expect((await paused).success).toBe(true);
     h.engine.emit('stopped', hit);
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'pause' });
+    const stop = await h.client.nextEvent('stopped');
+    expect(stop.body).toMatchObject({ reason: 'pause' });
+    if (logpoint) {
+      expect(stop.body).toEqual({ reason: 'pause', threadId: 1, description: 'Paused (on a logpoint line)' });
+      expect(h.client.events('output')).toHaveLength(1);
+    }
     expect(r.commands).toEqual([]);
     expect(h.engine.received('next')).toHaveLength(stepping ? 1 : 0);
     // Waiting for the requested pause is no longer a planning window.

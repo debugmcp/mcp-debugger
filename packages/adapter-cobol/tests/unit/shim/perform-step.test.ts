@@ -14,7 +14,7 @@ import type { CobolManifest } from '../../../src/manifest/schema.js';
 import { ReturnBreakpoint } from '../../../src/shim/return-breakpoint.js';
 import { BreakpointTable } from '../../../src/shim/breakpoint-table.js';
 import { DEPTH_EXPRESSION } from '../../../src/shim/perform-frames.js';
-import { installMemory, type FakeEngine } from './fake-engine.js';
+import { engineError, installMemory, type FakeEngine } from './fake-engine.js';
 import { helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
 
@@ -375,6 +375,62 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
   });
 
+  it('keeps the original pause and releases later events when thread retargeting times out', async () => {
+    const { engine, client, rig, logs } = await running();
+    rig.position = frame(9, 'worker', undefined, 0);
+    engine.on('threads', () => new Promise(() => {}));
+    const pause = { reason: 'pause', threadId: 9 };
+    engine.emit('stopped', pause);
+    engine.emit('thread', { reason: 'started', threadId: 2 });
+    const later = await client.nextEvent('thread');
+    expect(client.events('stopped').map(event => event.body)).toEqual([pause]);
+    expect(client.events('stopped')[0].seq).toBeLessThan(later.seq);
+    expect(logs.filter(line => line.includes('stop retarget failed'))).toHaveLength(1);
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
+  });
+
+  it.each(['timeout', 'refusal'])('reports a translated continue failure on stepOut: %s', async mode => {
+    h = await startShim({ manifests: [helloWithStatements()], timing: { engineRequestTimeoutMs: 200 } });
+    const { engine, client } = h;
+    const rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    // DAP allows a failed response to omit the optional message.
+    const refusal = engineError('');
+    Reflect.deleteProperty(refusal, 'message');
+    engine.on('continue', () => mode === 'timeout' ? new Promise(() => {}) : refusal);
+    const reply = await client.request('stepOut', { threadId: 1 });
+    expect(reply).toMatchObject({
+      command: 'stepOut', success: false,
+      message: mode === 'timeout' ? "engine did not answer 'continue' within 200 ms" : 'continue refused'
+    });
+    await client.request('threads');
+    expect(client.responses('stepOut')).toEqual([reply]);
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
+  });
+
+  it('skips entry cleanup when disconnect overtakes presentation of an owed return', async () => {
+    h = await startShim({ manifests: [helloWithStatements()], timing: { disconnectGraceMs: 3000 } });
+    const { engine, client } = h;
+    rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h, { stopOnEntry: true });
+    await client.request('configurationDone');
+    expect(engine.received('setBreakpoints')).toHaveLength(1);
+    engine.on('setInstructionBreakpoints', args => args.breakpoints.length
+      ? { breakpoints: [{ id: INSTRUCTION_ID, verified: false }] } : engineError('clear refused'));
+    engine.on('stepOut', () => ({}));
+    await client.request('stepOut', { threadId: 1 });
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    engine.on('setInstructionBreakpoints', async () => { await held; return { breakpoints: [] }; });
+    const clearing = engine.waitForRequest('setInstructionBreakpoints');
+    engine.emit('stopped', { ...returnHit(), threadId: 1 });
+    await clearing;
+    engine.on('disconnect', () => { release(); return {}; });
+    expect((await client.request('disconnect')).success).toBe(true);
+    expect(client.events('stopped')).toHaveLength(0);
+    expect(engine.received('setBreakpoints')).toHaveLength(1);
+  });
+
   it('filters a false condition from a mixed hit interrupting inspection', async () => {
     const { engine, client, rig } = await running();
     installMemory(engine, helloMemory(), engine.handler('evaluate'));
@@ -474,9 +530,9 @@ describe('cobol shim PERFORM-aware stepping', () => {
     await bringUp(h);
     const walking = phase === 'walk inspection';
     const worker = phase === 'worker';
-    const current = { threadId: 1, allThreadsStopped: true, ...(walking ? { reason: 'step' } : returnHit()) };
-    rig.continueStops.push({ frame: frame(1, 'HELLO_', HELLO_C, 140), stopped: returnHit() });
-    if (walking) rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_C, 141) });
+    const current = { threadId: 1, allThreadsStopped: true, description: 'engine landing', ...(walking ? { reason: 'step' } : returnHit()) };
+    rig.continueStops.push({ frame: frame(1, 'HELLO_', HELLO_C, 140), stopped: walking ? returnHit() : current });
+    if (walking) rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_C, 141), stopped: current });
     const read = phase === 'clear' ? 'setInstructionBreakpoints' : 'stackTrace';
     const handler = engine.handler(read)!;
     let sent = false;
