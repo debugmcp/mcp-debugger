@@ -1034,6 +1034,8 @@ export const ErrorMessages = {
     `'${language}' does not attach by ${form}${hint ? ` — ${hint}` : ''}. ` +
     `Its attach_to_process takes: ${describeAttachForms(accepted)}.`,
 
+  attachProcessIdAliasType: (key: string) => `adapterConfig.${key} must be a positive integer or a string of decimal digits.`,
+
   attachHostAliasType: (key: string) => `adapterConfig.${key} must be a string. Pass a hostname or IP address.`,
 
   /**

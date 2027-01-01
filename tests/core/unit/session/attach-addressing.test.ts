@@ -28,6 +28,30 @@ const PORT_URI: AdapterModes = {
 };
 const UNDECLARED: AdapterModes = { launch: true, attach: 'spawn' };
 
+describe('declared processId aliases (#1656)', () => {
+  const aliases = { target: 'processId' } as const;
+  it('resolves an alias before checking locality and unsupported forms', () => {
+    const modes = { ...PID_ONLY, attachAliases: aliases };
+    const request = { adapterConfig: { target: 42 } };
+    expect(classifyAttachAddressing('example', { ...request, host: 'localhost' }, modes))
+      .toMatchObject({ ok: true, locality: 'pid', resolvedProcessId: '42' });
+    expect(classifyAttachAddressing('example', { ...request, host: 'remote.example' }, modes))
+      .toMatchObject({ ok: false, error: expect.stringContaining('not loopback') });
+    expect(classifyAttachAddressing('example', { adapterConfig: { target: null } }, modes))
+      .toMatchObject({ ok: false, error: expect.stringContaining('needs processId') });
+  });
+
+  it('compares decimal strings and numbers only for declared aliases', () => {
+    expect(attachAddressingConflict({ processId: 42 }, { target: '42' }, aliases)).toBeUndefined();
+    expect(attachAddressingConflict({ processId: 42 }, { target: 99 })).toBeUndefined();
+    expect(attachAddressingConflict({ processId: 42 }, { target: 99 }, aliases)).toContain('name different targets');
+  });
+
+  it.each(['bad', 0, -1, 1.5, true, ''])('rejects invalid target %j alone by name', target => {
+    expect(attachAddressingConflict({}, { target }, aliases)).toContain('adapterConfig.target');
+  });
+});
+
 describe('attach host precedence (#1617)', () => {
   const aliases = new JavascriptAdapterFactory().getMetadata().modes?.attachAliases;
 

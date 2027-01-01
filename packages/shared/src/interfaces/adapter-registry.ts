@@ -218,11 +218,12 @@ export interface AdapterModes {
   attachBy?: readonly AttachAddressing[];
 
   /**
-   * Alternate target keys under adapterConfig. Host and port aliases name one
+   * Alternate target keys under adapterConfig. A processId alias names a
+   * local process and can supply the PID on its own. Host and port aliases name one
    * component, a URI supplies both, and an opaque endpoint (e.g. a
    * discovery file) cannot be checked against either before attaching.
    */
-  attachAliases?: Readonly<Record<string, 'host' | 'port' | 'uri' | 'opaque'>>;
+  attachAliases?: Readonly<Record<string, 'processId' | 'host' | 'port' | 'uri' | 'opaque'>>;
 
   /**
    * One-line remedies the core quotes when a request uses a top-level form

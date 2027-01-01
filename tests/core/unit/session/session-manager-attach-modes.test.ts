@@ -41,6 +41,8 @@ import type {
   LanguageSpecificLaunchConfig
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
+import { CppAdapterFactory, CppDebugAdapter } from '@debugmcp/adapter-cpp';
+import { CobolAdapterFactory, CobolDebugAdapter } from '@debugmcp/adapter-cobol';
 import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
 import { JavascriptAdapterFactory, JavascriptDebugAdapter } from '@debugmcp/adapter-javascript';
 import { DartAdapterFactory, DartDebugAdapter } from '@debugmcp/adapter-dart';
@@ -285,7 +287,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
   });
 
-  function useAttachAdapter(real: JavaDebugAdapter | JavascriptDebugAdapter) {
+  function useAttachAdapter(real: CppDebugAdapter | CobolDebugAdapter | JavaDebugAdapter | JavascriptDebugAdapter) {
     mockSession.language = real.language;
     mockProxyManager.on.mockImplementation((event, listener) => {
       if (event === 'dap-event') listener('initialized');
@@ -308,6 +310,63 @@ describe('SessionManagerOperations attach modes', () => {
     });
     expect(result.success, result.error).toBe(true);
     expect(result.data?.warning).toContain('the ' + real.language + ' attach request were ignored: ' + key);
+  });
+
+  describe.each([
+    [DebugLanguage.CPP, new CppAdapterFactory(), CppDebugAdapter],
+    [DebugLanguage.COBOL, new CobolAdapterFactory(), CobolDebugAdapter]
+  ] as const)('%s PID alias (#1656)', (language, factory, Adapter) => {
+    beforeEach(() => {
+      useAttachAdapter(new Adapter(createMockAdapterDependencies()));
+      expect(mockSession.language).toBe(language);
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(factory.getMetadata());
+    });
+
+    it.each([
+      { processId: 42, pid: 42 },
+      { processId: 42, pid: '42' },
+      { processId: 42, pid: null },
+      { processId: 42, pid: 42, nested: null },
+      { processId: 42, pid: undefined },
+      { processId: undefined, pid: 42 },
+      { processId: undefined, pid: '42' },
+      { processId: undefined, pid: 42, nested: null },
+      { processId: undefined, pid: 42, nested: '42' }
+    ])('uses one local target for %j', async ({ processId, pid, nested }) => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId, stopOnEntry: false,
+        adapterConfig: {
+          pid,
+          ...(nested !== undefined && { processId: nested }),
+          ...(language === DebugLanguage.COBOL && { manifestDirs: ['.'] })
+        }
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(result.data?.message).toBe('Attached to process PID 42');
+      expect(mockSession.run.attachLocality).toBe('pid');
+      expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
+        launchConfig: expect.objectContaining({ pid: 42 })
+      }));
+      expect(result.data?.warning).toBeUndefined();
+    });
+
+    it.each([
+      { processId: 42, pid: 99, name: 'processId' },
+      { processId: undefined, pid: 99, name: 'adapterConfig.processId' },
+      { processId: 42, pid: 'bad', name: undefined },
+      { processId: undefined, pid: '', name: undefined },
+      { processId: undefined, pid: 1.5, name: undefined }
+    ])('refuses %j before changing state', async ({ processId, pid, name }) => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId, stopOnEntry: false, adapterConfig: { pid, ...(name === 'adapterConfig.processId' && { processId: 42 }) }
+      });
+      expect(result).toMatchObject({ success: false, state: SessionState.CREATED });
+      if (name) expect(result.error).toBe(name + ' 42 and adapterConfig.pid 99 name different targets. Pass only one.');
+      else expect(result.error).toContain('adapterConfig.pid');
+      expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+      expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
+      expect(mockProxyManager.start).not.toHaveBeenCalled();
+    });
   });
 
   describe.each([
