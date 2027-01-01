@@ -5,11 +5,11 @@
  * stop, emits the text as an `output` event and resumes, so the client never
  * sees the stop. A pausing breakpoint on the same stop logs and pauses.
  */
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { CobolAdapterPolicy, toWireSourceBreakpoint } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { MAX_STEP_ITERATIONS } from '../../../src/shim/router.js';
+import { MAX_STEP_ITERATIONS, Router } from '../../../src/shim/router.js';
 import { installMemory } from './fake-engine.js';
 import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
@@ -525,14 +525,20 @@ describe('cobol shim logpoints', () => {
     expect(r.commands).toEqual([]);
   });
 
-  it.each([false, true])('lets a pause take over during condition evaluation (stepping=%s)', async stepping => {
+  it.each([
+    { stepping: false, logpoint: false },
+    { stepping: true, logpoint: false },
+    { stepping: true, logpoint: true }
+  ])('lets a pause take over during evaluation (stepping=$stepping, logpoint=$logpoint)', async ({ stepping, logpoint }) => {
     h = await startShim({ manifests: [helloManifest(ROOT)], engineSetup: e => installMemory(e, helloMemory()) });
     await bringUp(h);
     const r = rig(h, frame(1, 'HELLO_', HELLO_COB, 32));
-    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, condition: 'WS-IDX > 5' }] });
+    const bp = logpoint ? { logMessage: 'index {WS-IDX}' } : { condition: 'WS-IDX > 5' };
+    await h.client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 32, ...bp }] });
     h.engine.on('next', () => ({}));
     h.engine.on('pause', () => ({}));
     if (stepping) await h.client.request('next', { threadId: 1 });
+    const abort = vi.spyOn(Router.prototype as unknown as { abortStepLoop(): void }, 'abortStepLoop');
     const read = h.engine.handler('readMemory')!;
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -551,9 +557,16 @@ describe('cobol shim logpoints', () => {
     release();
     expect((await paused).success).toBe(true);
     h.engine.emit('stopped', hit);
-    expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'pause' });
+    const stop = await h.client.nextEvent('stopped');
+    expect(stop.body).toMatchObject({ reason: 'pause' });
+    if (logpoint) {
+      expect(stop.body).toEqual({ reason: 'pause', threadId: 1, description: 'Paused (on a logpoint line)' });
+      expect(h.client.events('output')).toHaveLength(1);
+    }
     expect(r.commands).toEqual([]);
     expect(h.engine.received('next')).toHaveLength(stepping ? 1 : 0);
+    // Waiting for the requested pause is no longer a planning window.
+    expect(abort).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -630,6 +643,7 @@ describe('cobol shim logpoints', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await h?.cleanup();
     h = undefined;
   });

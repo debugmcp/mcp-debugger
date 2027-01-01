@@ -117,7 +117,7 @@ const senders: [file: string, lines: number[], command: string][] = [
   ['../packages/shared/src/interfaces/adapter-policy-js', [1314], 'launch'],
   // COBOL's shim has its own engine below the worker's observation boundary.
   ['../packages/adapter-cobol/src/shim/router', [250], 'request'],
-  ['../packages/adapter-cobol/src/shim/router', [960], "loop.plan?.escapeWatch ? 'next' : 'continue'"],
+  ['../packages/adapter-cobol/src/shim/router', [1106], 'command'],
   ['../packages/adapter-cobol/src/shim/router', [1171], 'continue'],
   ['../packages/adapter-cobol/src/shim/router', [1218], 'evaluate'],
   ['../packages/adapter-cobol/src/shim/router', [1491], 'continuation'],
