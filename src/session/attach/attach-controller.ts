@@ -26,7 +26,7 @@ import {
   type ExceptionBreakMode
 } from '@debugmcp/shared';
 import type { AttachLocality } from '@debugmcp/shared';
-import { attachAddressingConflict, attachLocalityOf, attachPortHost, classifyAttachAddressing, parseAttachUri } from './attach-addressing.js';
+import { attachAliasValue, attachAddressingConflict, attachLocalityOf, attachPortHost, classifyAttachAddressing, endpointPort, parseAttachUri } from './attach-addressing.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
@@ -144,7 +144,12 @@ export class AttachController {
     // One target per request: an adapterConfig addressing key that disagrees
     // with the top-level one would win the merge while the answer names the
     // other (issue #1537, review round 2). Refused before any state change.
-    const addressingConflict = attachAddressingConflict(attachConfig as unknown as Record<string, unknown>, adapterConfig);
+    const hasMetadata = typeof this.ctx.adapterRegistry.getFactoryMetadata === 'function';
+    const factoryMeta = hasMetadata
+      ? await this.ctx.adapterRegistry.getFactoryMetadata(session.language).catch(() => undefined)
+      : undefined;
+    const aliases = factoryMeta?.modes?.attachAliases;
+    const addressingConflict = attachAddressingConflict(adapterAttachConfig, adapterConfig, aliases);
     if (addressingConflict) {
       return { success: false, state: session.state, error: addressingConflict };
     }
@@ -164,8 +169,7 @@ export class AttachController {
       adapterConfig
     };
     let attachLocality: AttachLocality = 'unknown';
-    if (typeof this.ctx.adapterRegistry.getFactoryMetadata === 'function') {
-      const factoryMeta = await this.ctx.adapterRegistry.getFactoryMetadata(session.language).catch(() => undefined);
+    if (hasMetadata) {
       if (factoryMeta?.modes?.attach === 'none') {
         return {
           success: false,
@@ -212,7 +216,8 @@ export class AttachController {
     // Update to INITIALIZING state and set lifecycle to ACTIVE
     const previousEnding = session.ending;
     // The addressing verdict already accounts for a PID supplied alongside a port.
-    const portAttach = attachConfig.port !== undefined && attachLocality !== 'pid';
+    const requestedPort = attachConfig.port ?? attachAliasValue(adapterConfig, aliases, 'port');
+    const portAttach = requestedPort !== undefined && attachLocality !== 'pid';
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'attach', event: 'start' });
     session.run.attachMode = true;
     // A breakpoint can arrive during adapter acquisition. A bare port does
@@ -267,14 +272,15 @@ export class AttachController {
         breakOnExceptions,
         onAttachConfig: config => {
           if (!portAttach) return;
-          const host = attachPortHost(addressing, config);
+          const host = attachPortHost(addressing, config, aliases);
           session.run.attachLocality = host
-            ? attachLocalityOf({ port: attachConfig.port, host })
+            ? attachLocalityOf({ port: Number(requestedPort), host })
             : 'unknown';
         }
       });
-      const portHost = attachPortHost(addressing, attachConfigData);
-      const port = parseAttachUri(attachConfigData.vmServiceUri)?.port || attachConfig.port;
+      const portHost = attachPortHost(addressing, attachConfigData, aliases);
+      const endpoint = aliases ? attachAliasValue(attachConfigData, aliases, 'uri') : attachConfigData.vmServiceUri;
+      const port = endpointPort(parseAttachUri(endpoint)) ?? attachConfigData.port ?? requestedPort;
       // What the mode arms on this policy, and whether an uncaught exception
       // will stop the target at all (issue #1032) — the same record a launch
       // keeps, so a wait_for_stop on an attached target reads one truth: with
@@ -512,15 +518,17 @@ export class AttachController {
       // Named the way the request addressed it: a PID, a host:port, or a
       // debugger URI under adapterConfig (dart, js-debug) — never
       // "localhost:undefined" for a URI attach (issue #903).
-      const uri = ['vmServiceUri', 'websocketAddress']
-        .map((key) => adapterConfig?.[key])
-        .find((value): value is string => typeof value === 'string' && value !== '');
+      const uri = aliases
+        ? endpoint
+        : ['vmServiceUri', 'websocketAddress']
+          .map((key) => adapterConfig?.[key])
+          .find((value): value is string => typeof value === 'string' && value !== '');
       const attachedTo = attachConfig.processId
         ? `Attached to process PID ${attachConfig.processId}`
-        : attachConfig.port !== undefined
+        : portAttach
           ? portHost
             ? `Attached to process at ${portHost}:${port}`
-            : `Attached to process on port ${attachConfig.port}`
+            : `Attached to process on port ${port}`
           : uri !== undefined
             ? `Attached to process at ${uri}`
             : 'Attached to process';

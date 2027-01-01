@@ -42,7 +42,8 @@ import type {
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
-import { DartDebugAdapter } from '@debugmcp/adapter-dart';
+import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
+import { DartAdapterFactory, DartDebugAdapter } from '@debugmcp/adapter-dart';
 import { runFactsOf } from '../../../../src/session/run-facts.js';
 import { isForeignAttach } from '../../../../src/server/handlers/shared.js';
 import { createMockAdapterDependencies } from '../../../test-utils/helpers/adapter-dependencies.js';
@@ -192,6 +193,61 @@ describe('SessionManagerOperations attach modes', () => {
     expect(mockProxyManager.start).toHaveBeenCalledWith(
       expect.objectContaining({ attachMode: true, executablePath: 'ruby' })
     );
+  });
+
+  describe('attach target aliases (#1650)', () => {
+    const socket = 'ws://remote.example:9999/id';
+    const js = new JavascriptAdapterFactory().getMetadata();
+    const dart = new DartAdapterFactory().getMetadata();
+
+    it.each([
+      [js, { port: 9229 }, 'attachSimplePort', 9999],
+      [js, { processId: 1234 }, 'attachSimplePort', '9999'],
+      [js, { port: 9229 }, 'websocketAddress', socket],
+      [js, { host: 'other.example' }, 'websocketAddress', socket],
+      [js, { processId: 1234 }, 'websocketAddress', socket],
+      [js, { port: 9229 }, 'websocketAddress', 'invalid'],
+      [dart, { port: 8181 }, 'vmServiceUri', socket],
+      [dart, { host: 'other.example' }, 'vmServiceUri', socket],
+      [dart, { port: 8181 }, 'vmServiceInfoFile', 'info.json'],
+      [dart, { host: 'other.example' }, 'vmServiceInfoFile', 'info.json']
+    ] as const)('refuses %# %j %j beside %s', async (meta, outer, key, value) => {
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(meta);
+      const result = await operations.attachToProcess(mockSession.id, {
+        ...outer, adapterConfig: { [key]: value }, stopOnEntry: false
+      });
+      expect(result.error).toContain('adapterConfig.' + key);
+      expect(result.error).toContain('name different targets');
+      expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+      expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
+    });
+
+    it('also gates a direct proxy launch', async () => {
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(js);
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter());
+      await expect(internals(operations).proxyLauncher.start(mockSession, {
+        scriptPath: 'attach://remote', dapLaunchArgs: { request: 'attach', port: 9229 },
+        adapterLaunchConfig: { attachSimplePort: 9999 }
+      })).rejects.toThrow(/adapterConfig.attachSimplePort/);
+    });
+
+    it.each([
+      [js, {}, { attachSimplePort: '9999' }, ' at 127.0.0.1:9999'],
+      [js, {}, { websocketAddress: socket }, ' at ' + socket],
+      [js, { port: 9999 }, { websocketAddress: socket }, ' at remote.example:9999'],
+      [js, { port: 9999 }, { attachSimplePort: '9999' }, ' at 127.0.0.1:9999'],
+      [dart, {}, { vmServiceUri: socket }, ' at ' + socket],
+      [dart, {}, { vmServiceInfoFile: 'info.json' }, ''],
+      [dart, { host: 'REMOTE.example', port: 9999 }, { vmServiceUri: socket }, ' at remote.example:9999']
+    ] as const)('names the endpoint %# %j %j with %j', async (meta, outer, adapterConfig, suffix) => {
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(meta);
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter({
+        transform: () => ({ request: 'attach', ...(meta === js ? { host: '127.0.0.1', port: 9999 } : {}), ...adapterConfig })
+      }));
+      const result = await operations.attachToProcess(mockSession.id, { ...outer, adapterConfig, stopOnEntry: false });
+      expect(result.data?.message).toBe('Attached to process' + suffix);
+      if (suffix.includes('remote.example')) expect(mockSession.run.attachLocality).toBe('remote');
+    });
   });
 
   describe('Java attach host (#1617)', () => {

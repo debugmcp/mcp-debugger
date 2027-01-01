@@ -64,19 +64,45 @@ function given(value: unknown): boolean {
   return value !== undefined && value !== null && value !== '';
 }
 
+/** Read only the target keys declared by this factory, in declaration order. */
+export function attachAliasValue(
+  config: Record<string, unknown> | undefined,
+  aliases: AdapterModes['attachAliases'],
+  kind: 'port' | 'uri'
+): string | undefined {
+  for (const [key, form] of Object.entries(aliases ?? {})) {
+    if (form === kind && given(config?.[key])) return String(config?.[key]);
+  }
+  return undefined;
+}
+
+export function endpointPort(uri: URL | undefined): string | undefined {
+  if (!uri) return undefined;
+  if (uri.port) return uri.port;
+  if (uri.protocol === 'ws:' || uri.protocol === 'http:') return '80';
+  if (uri.protocol === 'wss:' || uri.protocol === 'https:') return '443';
+  return undefined;
+}
+
 function mergedHost(request: AttachAddressingRequest): string | undefined {
   const { host } = { host: request.host, ...request.adapterConfig };
   return typeof host === 'string' && host !== '' ? host : undefined;
 }
 
 /** Port attaches use a flat host, debugpy's connect object or a VM service URI. */
-export function attachPortHost(request: AttachAddressingRequest, config: Record<string, unknown>): string | undefined {
+export function attachPortHost(
+  request: AttachAddressingRequest,
+  config: Record<string, unknown>,
+  aliases?: AdapterModes['attachAliases']
+): string | undefined {
+  const endpoint = parseAttachUri(attachAliasValue(config, aliases, 'uri'));
+  if (endpoint?.hostname) return endpoint.hostname;
   const { host, connect, vmServiceUri } = config;
   if (typeof host === 'string' && host) return host;
   if (connect && typeof connect === 'object' && 'host' in connect && typeof connect.host === 'string' && connect.host) {
     return connect.host;
   }
-  if (typeof vmServiceUri === 'string') return parseAttachUri(vmServiceUri)?.hostname;
+  if (!aliases && typeof vmServiceUri === 'string') return parseAttachUri(vmServiceUri)?.hostname;
   return mergedHost(request);
 }
 
@@ -185,7 +211,8 @@ function sameAddress(key: typeof ATTACH_ADDRESSING_KEYS[number], a: unknown, b: 
 
 /**
  * The refusal for an attach whose adapterConfig repeats an addressing key of
- * the top-level request with another value, or undefined (issue #1537,
+ * the top-level request with another value or gives a conflicting alias,
+ * or undefined (issue #1537,
  * review round 2). adapterConfig is merged over the top-level arguments
  * (ProxyLauncher.prepareLaunchInputs, issue #336), so `processId: 1234` beside
  * `adapterConfig: { processId: 9999 }` attached to 9999 while the answer
@@ -197,7 +224,8 @@ function sameAddress(key: typeof ATTACH_ADDRESSING_KEYS[number], a: unknown, b: 
  */
 export function attachAddressingConflict(
   topLevel: Record<string, unknown> | undefined,
-  adapterConfig: Record<string, unknown> | undefined
+  adapterConfig: Record<string, unknown> | undefined,
+  aliases?: AdapterModes['attachAliases']
 ): string | undefined {
   if (!topLevel || !adapterConfig || typeof adapterConfig !== 'object') return undefined;
   for (const key of ATTACH_ADDRESSING_KEYS) {
@@ -205,6 +233,23 @@ export function attachAddressingConflict(
     const inner = Object.hasOwn(adapterConfig, key) ? adapterConfig[key] : undefined;
     if (given(outer) && given(inner) && !sameAddress(key, outer, inner)) {
       return ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(inner));
+    }
+  }
+  for (const [alias, form] of Object.entries(aliases ?? {})) {
+    const value = adapterConfig[alias];
+    if (!Object.hasOwn(adapterConfig, alias) || !given(value)) continue;
+    const uri = form === 'uri' ? parseAttachUri(value) : undefined;
+    // An endpoint cannot establish PID identity. An opaque or malformed
+    // address cannot establish equality with a supplied host or port either.
+    for (const key of ATTACH_ADDRESSING_KEYS) {
+      const outer = topLevel[key];
+      if (!given(outer) || (key === 'host' && form === 'port')) continue;
+      const inner = key === 'host' ? uri?.hostname
+        : key === 'port' ? (form === 'port' ? value : endpointPort(uri))
+        : undefined;
+      if (!given(inner) || !sameAddress(key, outer, inner)) {
+        return ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(value), alias);
+      }
     }
   }
   return undefined;

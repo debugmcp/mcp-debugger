@@ -375,7 +375,10 @@ export class ProxyLauncher {
     const isAttachMode = launchArgs.request === 'attach' ||
                          launchArgs.__attachMode === true;
     if (isAttachMode) {
-      const conflict = attachAddressingConflict(dapLaunchArgs as Record<string, unknown> | undefined, adapterLaunchConfig);
+      const metadata = await this.ctx.adapterRegistry.getFactoryMetadata?.(session.language).catch(() => undefined);
+      const conflict = attachAddressingConflict(
+        dapLaunchArgs as Record<string, unknown> | undefined, adapterLaunchConfig, metadata?.modes?.attachAliases
+      );
       if (conflict) throw new Error(conflict);
     }
 

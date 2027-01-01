@@ -244,6 +244,7 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
     'continueOnAttach',
     'trace',
     'websocketAddress',
+    'attachSimplePort',
     'attachExistingChildren',
     'autoAttachChildProcesses'
   ] as const;
@@ -1047,6 +1048,8 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
         `[JavascriptDebugAdapter] Attach by PID ${processId}: an inspector answered ` +
           `${activated.alreadyActive ? 'the first probe' : 'after the signal'} on ${attachHost}:${attachPort} (${activated.title})`
       );
+    } else if (simplePort !== undefined && simplePort > 0) {
+      attachPort = simplePort;
     } else if (!(attachPort !== undefined && attachPort > 0) && !(typeof rest.websocketAddress === 'string' && rest.websocketAddress.length > 0)) {
       throw new AdapterError(
         'JavaScript attach needs port (the --inspect port of the target) or a local processId ' +

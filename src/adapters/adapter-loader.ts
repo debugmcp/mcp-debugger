@@ -280,7 +280,8 @@ export class AdapterLoader {
     const known: Array<Omit<AdapterMetadata, 'installed'>> = [
       { name: 'mock', packageName: '@debugmcp/adapter-mock', description: 'Mock adapter for testing', attach: 'none' },
       { name: 'python', packageName: '@debugmcp/adapter-python', description: 'Python debugger using debugpy', attach: 'direct-connect', attachBy: PORT, testRunners: ['pytest'] },
-      { name: 'javascript', packageName: '@debugmcp/adapter-javascript', description: 'JavaScript/TypeScript debugger using js-debug', attach: 'spawn', attachBy: ['processId', 'port', 'adapterConfig'] },
+      { name: 'javascript', packageName: '@debugmcp/adapter-javascript', description: 'JavaScript/TypeScript debugger using js-debug', attach: 'spawn', attachBy: ['processId', 'port', 'adapterConfig'],
+        attachAliases: { attachSimplePort: 'port', websocketAddress: 'uri' } },
       { name: 'ruby', packageName: '@debugmcp/adapter-ruby', description: 'Ruby debugger using rdbg', attach: 'direct-connect', attachBy: PORT },
       { name: 'rust', packageName: '@debugmcp/adapter-rust', description: 'Rust debugger using CodeLLDB', attach: 'none' },
       { name: 'go', packageName: '@debugmcp/adapter-go', description: 'Go debugger using Delve', attach: 'spawn', attachBy: PID },
@@ -288,7 +289,8 @@ export class AdapterLoader {
       { name: 'dotnet', packageName: '@debugmcp/adapter-dotnet', description: '.NET/C# debugger using netcoredbg', attach: 'spawn', attachBy: PID },
       { name: 'cpp', packageName: '@debugmcp/adapter-cpp', description: 'C/C++ debugger using CodeLLDB', attach: 'spawn', attachBy: PID },
       { name: 'cobol', packageName: '@debugmcp/adapter-cobol', description: 'COBOL debugger using GnuCOBOL and CodeLLDB', attach: 'spawn', attachBy: PID },
-      { name: 'dart', packageName: '@debugmcp/adapter-dart', description: 'Dart and Flutter debugging via the SDK debug adapters (dart debug_adapter / flutter debug-adapter)', attach: 'spawn', attachBy: ['port', 'adapterConfig'] },
+      { name: 'dart', packageName: '@debugmcp/adapter-dart', description: 'Dart and Flutter debugging via the SDK debug adapters (dart debug_adapter / flutter debug-adapter)', attach: 'spawn', attachBy: ['port', 'adapterConfig'],
+        attachAliases: { vmServiceUri: 'uri', vmServiceInfoFile: 'opaque' } },
     ];
 
     const results: AdapterMetadata[] = [];
@@ -304,6 +306,7 @@ export class AdapterLoader {
         installed,
         attach: factoryModes?.attach ?? a.attach,
         attachBy: factoryModes?.attachBy ?? a.attachBy,
+        attachAliases: factoryModes?.attachAliases ?? a.attachAliases,
         testRunners: factoryModes?.testRunners ?? a.testRunners
       });
     }
