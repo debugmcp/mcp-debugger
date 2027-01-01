@@ -15,7 +15,14 @@
  *     handshake.
  */
 import path from 'node:path';
-import { clipUtf16, normalizeLldbBreakpoint, parseCobolBreakpointCondition, WITHHELD_BREAKPOINT_PREFIX } from '@debugmcp/shared';
+import {
+  clipUtf16,
+  LLDB_THREAD_PLACEHOLDERS,
+  normalizeLldbBreakpoint,
+  parseCobolBreakpointCondition,
+  readThreadList,
+  WITHHELD_BREAKPOINT_PREFIX
+} from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { splitCobolLogMessage } from '@debugmcp/shared';
 import type { CobolSection } from '../manifest/schema.js';
@@ -1914,7 +1921,11 @@ export class Router {
     if (this.inactive || this.state.generation !== generation) {
       return;
     }
-    const others = ((response.body as DebugProtocol.ThreadsResponse['body'] | undefined)?.threads ?? [])
+    // The shim's own read of the engine's list takes the same reading the
+    // server's funnel gives every answer it forwards (issue #1643): CodeLLDB's
+    // running dummy is not a thread to unwind or to show the stop on.
+    const listed = (response.body as DebugProtocol.ThreadsResponse['body'] | undefined)?.threads ?? [];
+    const others = (readThreadList(listed, LLDB_THREAD_PLACEHOLDERS)?.threads ?? listed)
       .filter((thread) => thread.id !== body.threadId)
       .slice(0, RETARGET_MAX_THREADS);
     await Promise.all(others.map((thread) => this.fetchStack(thread.id, WALK_UP_STACK_LEVELS)));

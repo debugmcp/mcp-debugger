@@ -18,6 +18,7 @@ import crypto from 'crypto';
 import { DebugProtocol } from '@vscode/debugprotocol';
 import { DapFrameDecoder, encodeDapMessage } from './dap-framing.js';
 import { dapResponseErrorText } from './dap-response-error.js';
+import { withoutReservedBody } from './engine-wire-funnel.js';
 import type { ILogger } from './dap-proxy-interfaces.js';
 
 // ===== Host interface (implemented by DapProxyWorker) =====
@@ -289,7 +290,9 @@ export class MirrorClientConnection {
         const response = await this.host.forwardRequest(command, request.arguments);
         this.sendResponse(
           request,
-          response?.body ?? {},
+          // The server's own fields on an answer (a `threads` verdict, a
+          // "Not checked" note) never leave the server (issue #1643).
+          withoutReservedBody(response?.body ?? {}),
           response?.success !== false,
           response ? dapResponseErrorText(response) : undefined
         );

@@ -1862,7 +1862,7 @@ Lists all supported debugging languages with metadata.
 
 ### attach_to_process
 
-Attaches the debugger to a running process. The target is verified after the handshake by polling for threads, whatever `stopOnEntry` says; if none are reported within `verifyTimeout` the attach fails and the proxy is torn down. With `stopOnEntry: false` the post-attach pause is skipped and the session is reported as `running`.
+Attaches the debugger to a running process. The target is verified after the handshake by polling for threads, whatever `stopOnEntry` says; if none are reported within `verifyTimeout` the attach fails and the proxy is torn down. With `stopOnEntry: false` the post-attach pause is skipped and the session is reported as `running`. A debugger that lists no threads while the target runs (CodeLLDB for C/C++ and COBOL; see [list_threads](#list_threads)) verifies instead on its answer that the program is running, and only once it has accepted the attach request: a refusal that follows still fails the attach in the debugger's words. That answer carries a `note` saying so (`The debugger reported the program running and listed no threads. …`), unless a stop raced the attach, whose landing then speaks; no thread is chosen until the program stops (issue #1643).
 
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
@@ -2012,6 +2012,12 @@ Lists all threads in the debugged process. Thread ids from here are what `get_st
 **Notes:**
 - Requires a live debug process: an unknown or terminated session, or one whose proxy is not running, returns an application-level failure (see [Error Handling](#error-handling)).
 - A failed DAP `threads` response is propagated as an error rather than flattened into an empty-but-successful list (issue #124).
+- The list holds only threads (issue #1643). Some debuggers answer with an entry that is not a thread: Delve (Go) answers `{ "id": -1, "name": "Current" }` and CodeLLDB (C/C++, Rust, COBOL) `{ "id": 0, "name": "" }` while the program runs (both do it to keep an IDE's pause button working), and Delve answers `{ "id": 1, "name": "Dummy" }` when it cannot list goroutines. Each such entry is removed, and when nothing is left the answer says what the debugger returned instead, in `note`:
+  ```json
+  { "success": true, "threads": [],
+    "note": "The debugger reported the program running and listed no threads. To inspect threads, pause_execution, then call list_threads again." }
+  ```
+  For Delve's `Dummy` the note reads `The debugger listed no threads just now: it answered with a placeholder, not a thread. …`. An empty list with no `note` is the debugger's own answer (a js-debug attach whose target has not connected yet, for example). Only an entry matching the debugger's documented placeholder exactly is removed: js-debug's real thread, whose id is `0`, is listed as it always was.
 
 ---
 

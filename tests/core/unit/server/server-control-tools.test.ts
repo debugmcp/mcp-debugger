@@ -1464,10 +1464,10 @@ describe('Server Control Tools Tests', () => {
         state: 'paused',
         sessionLifecycle: 'ACTIVE'
       });
-      mockSessionManager.listThreads.mockResolvedValue([
+      mockSessionManager.listThreads.mockResolvedValue({ threads: [
         { id: 1, name: 'main' },
         { id: 2, name: 'AWT-EventQueue-0' },
-      ]);
+      ] });
 
       const result = await callToolHandler({
         method: 'tools/call',

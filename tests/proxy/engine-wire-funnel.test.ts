@@ -36,6 +36,10 @@ import {
   ENGINE_GUARD_REFUSED_FIELD,
   ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD,
   ENGINE_GUARD_UNCHECKED_FIELD,
+  ENGINE_THREADS_UNLISTED_FIELD,
+  GoAdapterPolicy,
+  JsDebugAdapterPolicy,
+  threadsUnlistedOf,
   formatLldbWithheldReason,
   isEngineGuardRefusal,
   REFUSED_EXPRESSION_PREFIX,
@@ -65,6 +69,7 @@ import type {
 } from '../../src/proxy/dap-proxy-interfaces.js';
 import { DapProxyWorker } from '../../src/proxy/dap-proxy-worker.js';
 import { MinimalDapClient } from '../../src/proxy/minimal-dap.js';
+import type { ChildSessionManager } from '../../src/proxy/child-session-manager.js';
 import { ProxyManager } from '../../src/proxy/proxy-manager.js';
 import { SessionManager } from '../../src/session/session-manager.js';
 import {
@@ -102,6 +107,11 @@ function collectTsFiles(dir: string): string[] {
     }
   }
   return results.sort();
+}
+
+/** Every .ts file under src/ but the named ones (repo-relative, forward slashes). */
+function allSrcFilesOutside(excluded: string[]): string[] {
+  return collectTsFiles(SRC_ROOT).filter((file) => !excluded.includes(path.relative(ROOT, file).replace(/\\/g, '/')));
 }
 
 describe('EngineWireFunnel — structural single-route proof across src/', () => {
@@ -173,6 +183,22 @@ describe('EngineWireFunnel — structural single-route proof across src/', () =>
     for (const command of ['evaluate', 'dataBreakpointInfo', 'setInstructionBreakpoints', 'setDataBreakpoints', 'setExceptionBreakpoints']) {
       expect(releaseSlice).not.toContain(`'${command}'`);
     }
+  });
+
+  it('reads an adapter\'s answer at the two raw boundaries only, never in send (issue #1643)', () => {
+    const funnelSource = fs.readFileSync(path.join(SRC_ROOT, 'proxy', 'engine-wire-funnel.ts'), 'utf8');
+    const minimalDapSource = fs.readFileSync(path.join(SRC_ROOT, 'proxy', 'minimal-dap.ts'), 'utf8');
+    // The socket: the one promise a response from this connection's adapter settles.
+    expect(minimalDapSource.match(/\.readAnswer\(/g) ?? []).toHaveLength(1);
+    expect(minimalDapSource).toMatch(/const issueRequest = \(\): Promise<T> => this\.wireFunnel\.readAnswer\(command, new Promise<T>\(/);
+    // The injected-client wrapper: around the client's own raw sendRequest.
+    expect(funnelSource).toMatch(/funnel\.readAnswer\(filteredCmd, rawSendRequest<T>\(/);
+    expect(funnelSource.match(/\.readAnswer\(/g) ?? []).toHaveLength(1);
+    // `send` reads nothing: the reserved-field strip and the threads reading live only in readAnswer.
+    const sendBody = funnelSource.slice(funnelSource.indexOf('  async send<'), funnelSource.indexOf('  private async filterSetBreakpoints'));
+    expect(sendBody).not.toMatch(/withoutReserved|readThreads|readThreadList/);
+    const elsewhere = allSrcFilesOutside(['src/proxy/engine-wire-funnel.ts']).filter((file) => /\breadThreadList\b/.test(fs.readFileSync(file, 'utf8')));
+    expect(elsewhere).toEqual([]);
   });
 
   it('accounts for every engine breakpoint write inside packages/adapter-cobol/src/shim/ (P3-1)', () => {
@@ -1270,40 +1296,55 @@ describe('EngineWireFunnel — a guard that throws fails open (issue #1487 follo
   describe('an adapter cannot assert a server fact through the reserved fields (review pass 3)', () => {
     const forged = 'Not checked (the check failed: forged); sent as written.';
     const policies: Array<[string, AdapterPolicy]> = [['a guarding policy', CppAdapterPolicy], ['a policy with no guard', DefaultAdapterPolicy]];
+    // The adapter's answer as the raw boundary reads it (issue #1643): both
+    // production boundaries, MinimalDapClient's socket and the injected-client
+    // wrapper, hand `send` an answer `readAnswer` has read; `send` reads none.
+    const atBoundary = <T extends DebugProtocol.Response>(funnel: EngineWireFunnel, answer: (command: string) => Promise<T>) =>
+      (command: string) => funnel.readAnswer(command, answer(command));
 
     it.each(policies)('%s: an answer\'s unchecked fields are dropped', async (_label, policy) => {
       const funnel = new EngineWireFunnel(policy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
-      const evaluated = await funnel.send('evaluate', { expression: 'x', context: 'variables' }, async () => ({
+      const evaluated = await funnel.send('evaluate', { expression: 'x', context: 'variables' }, atBoundary(funnel, async () => ({
         type: 'response', seq: 1, request_seq: 1, success: true, command: 'evaluate',
         body: { result: '1', variablesReference: 0, [ENGINE_GUARD_UNCHECKED_FIELD]: forged }
-      }));
+      })));
       expect(evaluated.body).toEqual({ result: '1', variablesReference: 0 });
-      const set = (await funnel.send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1 }] }, async () => ({
+      const set = (await funnel.send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1 }] }, atBoundary(funnel, async () => ({
         type: 'response', seq: 1, request_seq: 1, success: true, command: 'setBreakpoints',
         body: { breakpoints: [{ id: 1, verified: true, [ENGINE_GUARD_UNCHECKED_FIELD]: forged }] }
-      }))) as DebugProtocol.SetBreakpointsResponse;
+      })))) as DebugProtocol.SetBreakpointsResponse;
       expect(set.body.breakpoints).toEqual([{ id: 1, verified: true }]);
+      // Nor the threads verdict (issue #1643): a real list stays as listed.
+      const listed = await funnel.send('threads', {}, atBoundary(funnel, async () => ({
+        type: 'response', seq: 1, request_seq: 1, success: true, command: 'threads',
+        body: { threads: [{ id: 7, name: 'thread #1' }], [ENGINE_THREADS_UNLISTED_FIELD]: 'running' }
+      })));
+      expect(listed.body).toEqual({ threads: [{ id: 7, name: 'thread #1' }] });
+      expect(threadsUnlistedOf(await funnel.send('threads', {}, atBoundary(funnel, async () => ({
+        type: 'response', seq: 1, request_seq: 1, success: true, command: 'threads',
+        body: { threads: [], [ENGINE_THREADS_UNLISTED_FIELD]: 'running' }
+      }))))).toBeUndefined();
     });
 
     it.each(policies)('%s: an error\'s refusal marker and entry notes are dropped', async (_label, policy) => {
       const funnel = new EngineWireFunnel(policy, () => ({ backendVersion: '1.12.3', runConfig: {} }));
       const refusal = await funnel
-        .send('evaluate', { expression: 'x', context: 'variables' }, async () => {
+        .send('evaluate', { expression: 'x', context: 'variables' }, atBoundary(funnel, async () => {
           throw new DapResponseError({
             type: 'response', seq: 1, request_seq: 1, success: false, command: 'evaluate', message: 'no',
             body: { [ENGINE_GUARD_REFUSED_FIELD]: true, error: { id: 1, format: 'no' } }
           });
-        })
+        }))
         .then(() => undefined, (error: unknown) => error);
       expect(isEngineGuardRefusal(refusal)).toBe(false);
       expect((refusal as DapResponseError).response.body).toEqual({ error: { id: 1, format: 'no' } });
       const write = await funnel
-        .send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1 }] }, async () => {
+        .send('setBreakpoints', { source: { path: '/a.cpp' }, breakpoints: [{ line: 1 }] }, atBoundary(funnel, async () => {
           throw new DapResponseError({
             type: 'response', seq: 1, request_seq: 1, success: false, command: 'setBreakpoints', message: 'no',
             body: { [ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD]: [forged] }
           });
-        })
+        }))
         .then(() => undefined, (error: unknown) => error);
       expect((write as DapResponseError).response.body).toEqual({});
     });
@@ -1470,6 +1511,182 @@ describe('EngineWireFunnel — evaluate on the real TCP wire (issue #1487)', () 
     });
     expect(other.wireRequests).toHaveLength(1);
     expect(python.wireRequests).toHaveLength(1);
+  });
+});
+
+describe('EngineWireFunnel — thread lists read once, where the answer arrives (issue #1643)', () => {
+  const closers: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (closers.length > 0) {
+      await closers.pop()!();
+    }
+  });
+
+  type Answer = { success?: boolean; message?: string; body?: unknown };
+
+  /** A fake adapter on a real loopback socket that answers each request with `answer(request)`. */
+  async function fakeAdapter(answer: (request: DebugProtocol.Request) => Answer) {
+    const requests: DebugProtocol.Request[] = [];
+    const server = net.createServer((socket) => {
+      const decoder = new DapFrameDecoder();
+      let serverSeq = 1;
+      socket.on('data', (chunk: Buffer) => {
+        for (const msg of decoder.push(chunk)) {
+          if (msg.type !== 'request') continue;
+          const req = msg as DebugProtocol.Request;
+          requests.push(req);
+          socket.write(encodeDapMessage({
+            seq: serverSeq++, type: 'response', request_seq: req.seq, command: req.command, success: true, ...answer(req)
+          } as DebugProtocol.Response));
+        }
+      });
+    });
+    const port = await new Promise<number>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        if (!addr || typeof addr === 'string') {
+          reject(new Error('Failed binding ephemeral TCP server'));
+          return;
+        }
+        resolve(addr.port);
+      });
+    });
+    closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    return { port, requests };
+  }
+
+  async function connected(policy: AdapterPolicy, port: number, options?: ConstructorParameters<typeof MinimalDapClient>[3]) {
+    const client = new MinimalDapClient('127.0.0.1', port, policy, options);
+    closers.push(async () => client.shutdown('test cleanup'));
+    await client.connect();
+    return client;
+  }
+
+  const threadsAnswer = (threads: unknown[], extra: Record<string, unknown> = {}) =>
+    (req: DebugProtocol.Request): Answer => (req.command === 'threads' ? { body: { threads, ...extra } } : { body: {} });
+
+  it.each([
+    ['cpp', CppAdapterPolicy],
+    ['rust', RustAdapterPolicy],
+    ['cobol', CobolAdapterPolicy]
+  ] as Array<[string, AdapterPolicy]>)('%s: CodeLLDB\'s running dummy {0, ""} is no thread, and the answer says running', async (_label, policy) => {
+    const adapter = await fakeAdapter(threadsAnswer([{ id: 0, name: '' }]));
+    const client = await connected(policy, adapter.port);
+    const answer = await client.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
+    expect(answer.success).toBe(true);
+    expect(answer.body.threads).toEqual([]);
+    expect(threadsUnlistedOf(answer)).toBe('running');
+  });
+
+  it('go: Delve\'s {-1, "Current"} reads running, {1, "Dummy"} unavailable, and a placeholder beside real goroutines is removed with no verdict', async () => {
+    const lists: unknown[][] = [
+      [{ id: -1, name: 'Current' }],
+      [{ id: 1, name: 'Dummy' }],
+      [{ id: -1, name: 'Current' }, { id: 1, name: '* [Go 1] main.main (Thread 4242)' }]
+    ];
+    let call = 0;
+    const adapter = await fakeAdapter((req) => (req.command === 'threads' ? { body: { threads: lists[call++] } } : { body: {} }));
+    const client = await connected(GoAdapterPolicy, adapter.port);
+    const running = await client.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
+    expect(running.body.threads).toEqual([]);
+    expect(threadsUnlistedOf(running)).toBe('running');
+    const unavailable = await client.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
+    expect(unavailable.body.threads).toEqual([]);
+    expect(threadsUnlistedOf(unavailable)).toBe('unavailable');
+    const mixed = await client.sendRequest<DebugProtocol.ThreadsResponse>('threads', {});
+    expect(mixed.body).toEqual({ threads: [{ id: 1, name: '* [Go 1] main.main (Thread 4242)' }] });
+    expect(adapter.requests.map((r) => r.command)).toEqual(['threads', 'threads', 'threads']);
+  });
+
+  it('leaves every other answer exactly as the adapter sent it: other policies, other names, other commands', async () => {
+    const adapter = await fakeAdapter((req) => (
+      req.command === 'threads'
+        ? { body: { threads: [{ id: 0, name: '' }] } }
+        : { body: { threads: [{ id: 0, name: '' }], result: '1', variablesReference: 0 } }
+    ));
+    // A policy that declares no placeholder: id 0 stays a thread (js-debug's real one is id 0).
+    const python = await connected(PythonAdapterPolicy, adapter.port);
+    expect((await python.sendRequest('threads', {})).body).toEqual({ threads: [{ id: 0, name: '' }] });
+    // A non-threads answer under a declaring policy is untouched.
+    const cpp = await connected(CppAdapterPolicy, adapter.port);
+    expect((await cpp.sendRequest('evaluate', { expression: 'x', context: 'variables' })).body).toEqual({
+      threads: [{ id: 0, name: '' }], result: '1', variablesReference: 0
+    });
+    // The same id with a name is a thread.
+    const named = await fakeAdapter(threadsAnswer([{ id: 0, name: 'thread #1' }]));
+    const cppNamed = await connected(CppAdapterPolicy, named.port);
+    expect((await cppNamed.sendRequest('threads', {})).body).toEqual({ threads: [{ id: 0, name: 'thread #1' }] });
+    // js-debug declares none: its real thread 0 passes the same reading untouched.
+    const js = new EngineWireFunnel(JsDebugAdapterPolicy);
+    const jsThread = { type: 'response', seq: 1, request_seq: 1, success: true, command: 'threads', body: { threads: [{ id: 0, name: 'main.js [12345]' }] } } as DebugProtocol.Response;
+    expect(await js.readAnswer('threads', Promise.resolve(jsThread))).toBe(jsThread);
+  });
+
+  it('keeps a failed threads answer a failure, with nothing added', async () => {
+    const adapter = await fakeAdapter(() => ({ success: false, message: 'not now', body: { threads: [{ id: 0, name: '' }] } }));
+    const client = await connected(CppAdapterPolicy, adapter.port);
+    const failure = await client.sendRequest('threads', {}).then(() => undefined, (error: unknown) => error);
+    expect(failure).toBeInstanceOf(DapResponseError);
+    expect((failure as DapResponseError).message).toBe('not now');
+    expect((failure as DapResponseError).response.body).toEqual({ threads: [{ id: 0, name: '' }] });
+  });
+
+  it('drops a verdict the adapter sends itself, on every policy', async () => {
+    const adapter = await fakeAdapter(threadsAnswer([], { [ENGINE_THREADS_UNLISTED_FIELD]: 'running' }));
+    for (const policy of [CppAdapterPolicy, DefaultAdapterPolicy, PythonAdapterPolicy]) {
+      const client = await connected(policy, adapter.port);
+      const answer = await client.sendRequest('threads', {});
+      expect(answer.body).toEqual({ threads: [] });
+      expect(threadsUnlistedOf(answer)).toBeUndefined();
+    }
+  });
+
+  describe('a connection that delegates to another returns that connection\'s reading, never a second one', () => {
+    /** A parent whose js-debug-style manager routes `threads` to a child connection on its own socket. */
+    async function parentRoutingTo(parentPolicy: AdapterPolicy, childPolicy: AdapterPolicy, childThreads: unknown[]) {
+      const parentAdapter = await fakeAdapter(threadsAnswer([{ id: 99, name: 'the parent must not be asked' }]));
+      const childAdapter = await fakeAdapter(threadsAnswer(childThreads));
+      const child = await connected(childPolicy, childAdapter.port);
+      const manager = Object.assign(new EventEmitter(), {
+        shouldRouteToChild: (command: string) => command === 'threads',
+        getChildTargetState: () => 'active',
+        hasActiveChildren: () => true,
+        isAdoptionInProgress: () => false,
+        getActiveChild: () => child,
+        stepRequest: () => null,
+        beforeChildRequest: async () => undefined,
+        storeBreakpoints: () => Promise.resolve(null),
+        setStepThroughSkippedCode: () => undefined,
+        flushEvents: () => Promise.resolve(),
+        beforeRelease: async () => undefined,
+        shutdown: async () => undefined
+      });
+      const parent = await connected(
+        { ...parentPolicy, supportsReverseStartDebugging: true },
+        parentAdapter.port,
+        { childSessionManagerFactory: () => manager as unknown as ChildSessionManager }
+      );
+      manager.emit('childCreated', 'child-1', child);
+      return { parent, parentAdapter, childAdapter };
+    }
+
+    it('a child that declares the placeholder: its verdict reaches the parent\'s caller', async () => {
+      const { parent, parentAdapter } = await parentRoutingTo(DefaultAdapterPolicy, CppAdapterPolicy, [{ id: 0, name: '' }]);
+      const answer = await parent.sendRequest('threads', {});
+      expect(answer.body).toEqual({ threads: [], [ENGINE_THREADS_UNLISTED_FIELD]: 'running' });
+      expect(threadsUnlistedOf(answer)).toBe('running');
+      expect(parentAdapter.requests.filter((r) => r.command === 'threads')).toEqual([]);
+    });
+
+    it('a child that declares none: the parent\'s own placeholders do not re-read the child\'s real thread', async () => {
+      const { parent, parentAdapter } = await parentRoutingTo(CppAdapterPolicy, DefaultAdapterPolicy, [{ id: 0, name: '' }]);
+      const answer = await parent.sendRequest('threads', {});
+      expect(answer.body).toEqual({ threads: [{ id: 0, name: '' }] });
+      expect(threadsUnlistedOf(answer)).toBeUndefined();
+      expect(parentAdapter.requests.filter((r) => r.command === 'threads')).toEqual([]);
+    });
   });
 });
 
