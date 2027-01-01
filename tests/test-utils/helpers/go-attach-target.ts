@@ -8,7 +8,7 @@ import { findDelveExecutable } from '@debugmcp/adapter-go';
 
 function hasGo(): boolean {
   try {
-    execFileSync('go', ['version'], { stdio: 'ignore' });
+    execFileSync('go', ['version'], { stdio: 'ignore', windowsHide: true });
     return true;
   } catch {
     return false;
@@ -32,8 +32,8 @@ export async function withGoAttachTarget(test: (target: Target) => Promise<void>
   const dir = mkdtempSync(path.join(tmpdir(), 'go-attach-'));
   const binary = path.join(dir, 'target');
   try {
-    execFileSync('go', ['build', '-gcflags=all=-N -l', '-o', binary, '.'], { cwd });
-    const child = spawn(binary, [], { stdio: ['ignore', 'pipe', 'inherit'] });
+    execFileSync('go', ['build', '-gcflags=all=-N -l', '-o', binary, '.'], { cwd, windowsHide: true });
+    const child = spawn(binary, [], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
     const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
     try {
       await once(child, 'spawn');
