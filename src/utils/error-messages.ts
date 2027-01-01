@@ -1034,7 +1034,7 @@ export const ErrorMessages = {
     `'${language}' does not attach by ${form}${hint ? ` — ${hint}` : ''}. ` +
     `Its attach_to_process takes: ${describeAttachForms(accepted)}.`,
 
-  attachProcessIdAliasType: (key: string) => `adapterConfig.${key} must be a positive integer or a string of decimal digits.`,
+  attachProcessIdType: (key: string) => `${key} must be a positive safe integer supplied as a number or decimal digits.`,
 
   attachHostAliasType: (key: string) => `adapterConfig.${key} must be a string. Pass a hostname or IP address.`,
 
@@ -1059,7 +1059,7 @@ export const ErrorMessages = {
    * level and a different one under adapterConfig — adapterConfig is merged
    * over the top-level arguments, so the attach would reach another target
    * than the one the answer names
-   * Used in: src/session/attach/attach-addressing.ts (attachAddressingConflict)
+   * Used in: src/session/attach/attach-addressing.ts (resolveAttachAddress)
    * @param key - The addressing key
    * @param topLevel - The top-level value, as JSON
    * @param inAdapterConfig - The adapterConfig value, as JSON

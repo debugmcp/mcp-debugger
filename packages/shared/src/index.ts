@@ -432,6 +432,7 @@ export {
   trimRust,
   trimEcmaScript
 } from './utils/engine-text.js';
+export { normalizeProcessId } from './utils/process-id.js';
 export { CODELLDB_UNICODE_VERSION } from './utils/codelldb-unicode-16.js';
 export {
   ENGINE_EXPRESSION_COMMANDS,

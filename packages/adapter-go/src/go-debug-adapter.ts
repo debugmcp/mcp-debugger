@@ -28,6 +28,7 @@ import {
   AdapterCapabilities,
   AdapterError,
   AdapterErrorCode,
+  normalizeProcessId,
 } from '@debugmcp/shared';
 import { DebugLanguage } from '@debugmcp/shared';
 import { AdapterDependencies } from '@debugmcp/shared';
@@ -378,8 +379,8 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   transformAttachConfig(config: GenericAttachConfig): LanguageSpecificAttachConfig {
     this.attachNotices = [];
-    const processId = goProcessId(config.processId);
-    if (processId === undefined) {
+    const processId = normalizeProcessId(config.processId);
+    if (processId === undefined || processId > MAX_PROCESS_ID) {
       throw new AdapterError(
         `Go attach requires processId as a whole number from 1 to ${MAX_PROCESS_ID} (a number, or a string of decimal digits); received ${describeValue(config.processId)}.`,
         AdapterErrorCode.UNSUPPORTED_OPERATION
@@ -682,20 +683,6 @@ You can also specify the Go path explicitly in your debug configuration.`;
  */
 /** The largest PID a 32-bit pid_t holds: a larger number reaches ptrace truncated to another process. */
 const MAX_PROCESS_ID = 2147483647;
-
-/**
- * A PID from an attach request: a safe-integer number, or a string of
- * decimal digits, from 1 to MAX_PROCESS_ID. Anything else is refused rather
- * than coerced (Number() reads true as 1, '0x10' as 16, '1e2' as 100).
- */
-function goProcessId(value: unknown): number | undefined {
-  const parsed = typeof value === 'number'
-    ? value
-    : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : undefined;
-  return parsed !== undefined && Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= MAX_PROCESS_ID
-    ? parsed
-    : undefined;
-}
 
 function describeValue(value: unknown): string {
   if (value === undefined) return 'nothing';

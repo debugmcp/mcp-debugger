@@ -176,7 +176,7 @@ export class AttachController {
         `[SessionManager] '${session.language}' declares no modes.attachBy; the attach-addressing gate is skipped.`
       );
     }
-    const processId = verdict.resolvedProcessId ?? attachConfig.processId;
+    const processId = verdict.resolvedProcessId;
     const attachLocality = verdict.locality;
 
     if (session.proxyManager) {
@@ -246,11 +246,8 @@ export class AttachController {
       const attachConfigData = await this.proxyLauncher.start(session, {
         scriptPath: placeholderPath,
         dapLaunchArgs: attachLaunchArgs as Partial<CustomLaunchRequestArguments>,
-        // Extras win the merge (#336). An absent nested processId must not
-        // erase the PID resolved from the request before transformAttachConfig.
-        adapterLaunchConfig: adapterConfig && Object.hasOwn(adapterConfig, 'processId') && processId !== undefined
-          ? { ...adapterConfig, processId: adapterConfig.processId ?? processId }
-          : adapterConfig,
+        adapterLaunchConfig: adapterConfig,
+        attachVerdict: verdict,
         breakOnExceptions,
         onAttachConfig: config => {
           const uri = parseAttachUri(attachAliasValue(config, aliases, 'uri'));
