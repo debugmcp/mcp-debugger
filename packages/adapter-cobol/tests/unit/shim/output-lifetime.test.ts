@@ -147,6 +147,9 @@ describe('COBOL shim output lifetime', () => {
     });
     const reply = await h.client.request('next', { threadId: 1 });
     expect(reply.success).toBe(false);
+    // The step reply now precedes the queued hit. Wait for its slot to drain.
+    await h.client.request('threads');
+    expect(reply.seq).toBeLessThan(h.client.events('output')[0].seq);
     expect(h.client.events('output')[0]?.body).toMatchObject({ output: 'queued\n' });
     expect(h.engine.received('continue')).toHaveLength(1);
     expect(h.client.events('stopped')).toHaveLength(0);
