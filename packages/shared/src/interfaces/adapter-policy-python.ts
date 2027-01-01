@@ -73,35 +73,49 @@ const PYDEVD_CURRENT_FRAME_MARK = ' (Current frame)';
 
 /**
  * The same marker in the exception's traceback text (issue #1296).
- * `build_exception_info_response` (`pydevd_comm.py`) builds that text one
- * block per exception of the chain: the frames, rendered by
- * `traceback.StackSummary.format()`, then `"%s: %s\n" % (stype, exc_desc)`
- * (the exception's description, verbatim, any number of lines), then the
- * block's `exc_context_msg`; the blocks are joined cause first. The marker
- * is in the `FrameSummary` name, so it ends a standard single-line frame
- * header, `  File "<path>", line <n>, in <name>`.
+ * `build_exception_info_response` (`pydevd_comm.py`, debugpy 1.8.20) builds
+ * that text one block per exception of the chain: the frames, rendered by
+ * `traceback.StackSummary.format()` (`traceback.format_list` before Python
+ * 3.11), then `"%s: %s\n" % (stype, exc_desc)` (the class's qualname
+ * untrimmed and the description verbatim, any number of lines), then the
+ * block's `exc_context_msg`; the blocks are joined cause first. The marker is
+ * in the `FrameSummary` name, so it ends a frame header.
  *
- * Only a block's frame section is read: its frame headers and the lines under
- * them, each indented by two spaces (source lines, carets, `...<n lines>...`,
- * `[Previous line repeated …]`). The first line that is not indented is the
- * exception's own text, and everything from there is kept as written, a
- * message that quotes a frame line included, until one of pydevd's two chain
- * sentences (`_cause_message`, `_context_message` in `pydevd_frame_utils.py`),
- * alone on a line between two empty lines, starts the next block's frames.
- * Plain text has a limit here: a message that imitates a whole chain
- * boundary, the empty lines and the sentence, followed by frame headers,
- * cannot be told from a real chained block, and its marked headers lose the
- * marker. A header the formatter split over lines (a path holding a newline)
- * is not a standard header and keeps it.
+ * A block's frame section is CPython's closed grammar for a formatted stack,
+ * read in `traceback.py` of CPython 3.13.12 (`StackSummary.format`,
+ * `format_frame_summary`), as pydevd calls it (no locals, no colour):
+ *   - a frame header, `  File "<path>", line <n>, in <name>`, the one form
+ *     whose trailing marker is taken off;
+ *   - under a header, lines indented by four spaces: the source line, the
+ *     caret/anchor lines (`~` and `^`, Python 3.11 and later) and, in the
+ *     3.13.12 source read, a multi-line statement's further lines and its
+ *     `...<n lines>...`;
+ *   - after a header, the repetition summary,
+ *     `  [Previous line repeated <n> more time(s)]`.
+ * The section ends at the first line that is none of these: the exception's
+ * own text, and everything after it is kept as written until one of pydevd's
+ * two chain sentences (`_cause_message`, `_context_message` in
+ * `pydevd_frame_utils.py`), alone on a line between two empty lines, starts
+ * the next block's frames.
+ *
+ * Plain text has limits the grammar cannot remove: a message that reproduces
+ * a whole chain boundary (the empty lines and the sentence) and then a marked
+ * frame header reads as a real chained block, and an exception class named
+ * with four leading spaces reads as a source line; a marked header quoted
+ * there loses the marker. A header split over lines by a newline in its file
+ * or function name is not a header of the grammar: the section ends there,
+ * and the rest of that block keeps its marks, because reading on would mean
+ * guessing where the header ends, which a message could imitate.
  *
  * The text comes from the debugged program (paths, names, messages), so the
- * read is linear in its length: each header is tested with
- * `startsWith`/`endsWith` first, and only one that passes both is matched
- * against the frame shape, a pattern with no unbounded wildcard.
+ * read is linear in its length: each line is tested with `startsWith` /
+ * `endsWith` first, and only then against a pattern with no unbounded
+ * wildcard.
  */
 const PYDEVD_FRAME_LINE_START = '  File "';
-const PYDEVD_FRAME_SECTION_INDENT = '  ';
 const PYDEVD_FRAME_LINE_SHAPE = /", line \d+, in /;
+const PYDEVD_FRAME_BODY_INDENT = '    ';
+const PYDEVD_REPEAT_LINE = /^ {2}\[Previous line repeated \d+ more times?\]$/;
 const PYDEVD_CHAIN_SENTENCES: ReadonlySet<string> = new Set([
   'The above exception was the direct cause of the following exception:',
   'During handling of the above exception, another exception occurred:'
@@ -114,29 +128,31 @@ function withoutCurrentFrameMarks(text: string): string {
     line !== undefined && line.endsWith('\r') ? line.slice(0, -1) : line;
   let changed = false;
   let inFrames = true;
+  let underHeader = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const body = bodyOf(line) as string;
     if (!inFrames) {
       if (PYDEVD_CHAIN_SENTENCES.has(body) && bodyOf(lines[i - 1]) === '' && bodyOf(lines[i + 1]) === '') {
         inFrames = true;
+        underHeader = false;
         i++; // the empty line after the sentence; the next block's frames follow it
       }
       continue;
     }
-    if (!body.startsWith(PYDEVD_FRAME_SECTION_INDENT)) {
-      // The exception's own text: kept as written until a chain sentence.
-      inFrames = false;
+    if (body.startsWith(PYDEVD_FRAME_LINE_START) && PYDEVD_FRAME_LINE_SHAPE.test(body)) {
+      underHeader = true;
+      if (body.endsWith(PYDEVD_CURRENT_FRAME_MARK)) {
+        lines[i] = body.slice(0, -PYDEVD_CURRENT_FRAME_MARK.length) + line.slice(body.length);
+        changed = true;
+      }
       continue;
     }
-    if (
-      body.endsWith(PYDEVD_CURRENT_FRAME_MARK) &&
-      body.startsWith(PYDEVD_FRAME_LINE_START) &&
-      PYDEVD_FRAME_LINE_SHAPE.test(body)
-    ) {
-      lines[i] = body.slice(0, -PYDEVD_CURRENT_FRAME_MARK.length) + line.slice(body.length);
-      changed = true;
+    if (underHeader && (body.startsWith(PYDEVD_FRAME_BODY_INDENT) || PYDEVD_REPEAT_LINE.test(body))) {
+      continue;
     }
+    // Not the grammar: the exception's own text, kept as written until a chain sentence.
+    inFrames = false;
   }
   return changed ? lines.join('\n') : text;
 }
@@ -490,7 +506,7 @@ export const PythonAdapterPolicy = {
   // `typeName` alike — with where execution is paused. The class is what the
   // snapshot reports (issue #985). In the traceback text it marks the live
   // frame's header the way it marks the frame's name (issues #1143, #1296);
-  // only frame sections are read, the message is kept (see above).
+  // only each block's frame section is read, with the limits stated above.
   normalizeExceptionText: (text: string, part: 'typeName' | 'stackTrace'): string => {
     if (part === 'stackTrace') {
       return withoutCurrentFrameMarks(text);

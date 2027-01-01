@@ -149,6 +149,96 @@ describe("PythonAdapterPolicy.normalizeExceptionText, a traceback's text (issue 
     );
   });
 
+  // The frame section is CPython's formatter grammar, not "any line indented
+  // by two spaces": an exception class may be named with leading spaces
+  // (`type('  CustomError', (Exception,), {})`), and pydevd prints its
+  // qualname untrimmed. The fixture's last two lines are CPython's own
+  // `"%s: %s\n" % (qualname, exc)` for such a class (issue #1296 review).
+  it('ends the frame section at an exception line indented by two spaces, keeping the frame its message quotes', () => {
+    const indentedClass =
+      '  File "x.py", line 1, in run (Current frame)\n' +
+      '  CustomError: copied\n' +
+      '  File "x.py", line 1, in run (Current frame)\n';
+
+    expect(stackTrace(indentedClass)).toBe(
+      '  File "x.py", line 1, in run\n' +
+        '  CustomError: copied\n' +
+        '  File "x.py", line 1, in run (Current frame)\n'
+    );
+  });
+
+  it('reads the source, caret, elided-lines and repetition lines as the frame section', () => {
+    // CPython 3.13.12's StackSummary.format() for a multi-line statement and a recursion.
+    const forms =
+      '  File "/p/a.py", line 3, in run\n' +
+      '    total = add(\n' +
+      '        ^^^^^^^^\n' +
+      '    ...<2 lines>...\n' +
+      '        2)\n' +
+      '        ^^\n' +
+      '  File "/p/a.py", line 7, in r\n' +
+      '    return r(n-1) if n else 1/0\n' +
+      '  [Previous line repeated 48 more times]\n' +
+      '  [Previous line repeated 1 more time]\n' +
+      '  File "/p/a.py", line 9, in main (Current frame)\n' +
+      'ZeroDivisionError: division by zero\n';
+
+    expect(stackTrace(forms)).toBe(forms.replace('in main (Current frame)', 'in main'));
+  });
+
+  it('does not take a line indented by four spaces for a source line before any frame header', () => {
+    const noHeader = '    fake source\n  File "x.py", line 1, in run (Current frame)\nValueError: x\n';
+
+    expect(stackTrace(noHeader)).toBe(noHeader);
+  });
+
+  // A file name holding a newline splits its header over two physical lines
+  // (CPython 3.13.12's output below). Neither half is a standard header, so
+  // the frame section ends there and the rest of the block is kept as written,
+  // a later real marker included: reading on would mean guessing where the
+  // header ends, which a message could imitate. The next chained block is read.
+  it('ends the frame section at a header split by a newline in its file name, and reads the next block', () => {
+    const split =
+      '  File "a\nb.py", line 3, in helper\n' +
+      '    raise ValueError()\n' +
+      '  File "x.py", line 1, in run (Current frame)\n' +
+      '    helper()\n' +
+      'ValueError: boom\n' +
+      '\nThe above exception was the direct cause of the following exception:\n\n' +
+      '  File "x.py", line 5, in main (Current frame)\n' +
+      'RuntimeError: wrapped\n';
+
+    expect(stackTrace(split)).toBe(split.replace('in main (Current frame)', 'in main'));
+  });
+
+  it('needs the empty line on both sides of a chain sentence before it reads frames again', () => {
+    const noBlankBefore =
+      '  File "x.py", line 1, in run\n' +
+      'ValueError: copied\n' +
+      'The above exception was the direct cause of the following exception:\n\n' +
+      '  File "x.py", line 1, in run (Current frame)\n';
+    const noBlankAfter =
+      '  File "x.py", line 1, in run\n' +
+      'ValueError: copied\n\n' +
+      'During handling of the above exception, another exception occurred:\n' +
+      '  File "x.py", line 1, in run (Current frame)\n' +
+      '  File "x.py", line 2, in main (Current frame)\n';
+
+    expect(stackTrace(noBlankBefore)).toBe(noBlankBefore);
+    expect(stackTrace(noBlankAfter)).toBe(noBlankAfter);
+  });
+
+  it('reads the next block of a chain written with \\r\\n line endings', () => {
+    const crlf =
+      '  File "x.py", line 1, in run\r\n' +
+      'KeyError: 13\r\n' +
+      '\r\nThe above exception was the direct cause of the following exception:\r\n\r\n' +
+      '  File "x.py", line 5, in main (Current frame)\r\n' +
+      'RuntimeError: wrapped\r\n';
+
+    expect(stackTrace(crlf)).toBe(crlf.replace('in main (Current frame)', 'in main'));
+  });
+
   it('keeps the words inside a frame line exactly, with and without a real trailing marker', () => {
     const interior = '  File "/proj/a.py", line 1, in run (Current frame) helper\nValueError: x\n';
     const both = '  File "/proj/a.py", line 1, in run (Current frame) helper (Current frame)\nValueError: x\n';
