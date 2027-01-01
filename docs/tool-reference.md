@@ -2,6 +2,8 @@
 
 This document provides a complete reference for all tools available in mcp-debugger.
 
+If you pass an unrecognized top-level argument, the tool still runs and its `warning` names the unused argument and suggests a close spelling when available.
+
 ## Table of Contents
 
 1. [Session Management](#session-management)
