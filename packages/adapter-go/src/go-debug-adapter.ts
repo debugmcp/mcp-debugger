@@ -392,7 +392,7 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
       this.attachNotices.push({
         scope: 'launch',
         key: 'stopOnEntry',
-        message: `expected a boolean, received ${describeValue(config.stopOnEntry)}; using the default (true)`
+        message: `stopOnEntry: expected a boolean, received ${describeValue(config.stopOnEntry)}; using the attach default (true)`
       });
     }
 
