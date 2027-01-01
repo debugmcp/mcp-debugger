@@ -22,7 +22,7 @@ import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { PYTHON_LOGPOINT_CHECKER } from '@debugmcp/shared';
-import { exitWaitBudgetMs, isProcessAlive, waitForProcessesToExit } from '../../../test-utils/helpers/process-table.js';
+import { isProcessAlive, waitForProcessesToExit } from '../../../test-utils/helpers/process-table.js';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
 import { interpretersUnderTest } from './logpoint-interpreters.js';
 
@@ -388,5 +388,5 @@ describe.skipIf(!python)('Python logpoints: the paths, the authority, the checke
     expect(await waitForProcessesToExit([owner.pid!])).toEqual([]);
     expect(await waitForProcessesToExit([checkerPid])).toEqual([]);
     console.log(`[logpoint paths] the checker exited ${Date.now() - killedAt} ms after its owner was killed`);
-  }, 30_000 + 2 * exitWaitBudgetMs() + 5_000);
+  }, 60_000);
 });

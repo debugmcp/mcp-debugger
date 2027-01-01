@@ -22,24 +22,11 @@ import type { ScannedProcess } from '../../../src/utils/process-scan.js';
  * retried up to 4 attempts within this cap and then throws with the command's
  * error; only a successful query with no matches answers `[]`.
  */
-export const SCAN_TIMEOUT_MS = 20_000;
-/** Overall bound for `captureProcesses` (matches `SCAN_TIMEOUT_MS`). */
-export const CAPTURE_TIMEOUT_MS = SCAN_TIMEOUT_MS;
-/** Shared overall bound across all live PIDs in `endSurvivors`. */
-export const END_SURVIVORS_TIMEOUT_MS = SCAN_TIMEOUT_MS;
-/** Default exit-wait window for `waitForExit` and `waitForProcessesToExit`. */
-export const DEFAULT_EXIT_WAIT_MS = 5_000;
+const SCAN_TIMEOUT_MS = 20_000;
+/** Delay after which a still-running public step writes one diagnostic notice to stderr. */
+export const SLOW_STEP_NOTICE_MS = 5_000;
 const QUERY_RETRY_DELAYS_MS = [250, 500, 1_000] as const;
 const LIST_MAX_BUFFER = 10 * 1024 * 1024;
-
-/**
- * Worst-case bound of an exit wait (`waitForExit` / `waitForProcessesToExit`)
- * for a given `timeoutMs`: the wait window plus one full query cap so the OS
- * wait is never cut off inside its own window.
- */
-export function exitWaitBudgetMs(timeoutMs = DEFAULT_EXIT_WAIT_MS): number {
-  return Math.max(0, Math.ceil(timeoutMs)) + SCAN_TIMEOUT_MS;
-}
 
 export interface ProcessQueryOptions {
   /** Override platform for unit testing. */
@@ -56,6 +43,36 @@ export interface ProcessQueryOptions {
   readdir?: (dirPath: string) => Promise<string[]>;
   /** Override fs.readFile for unit testing. */
   readFile?: (filePath: string, encoding: 'utf8') => Promise<string>;
+  /** Override slow-step stderr notice writer for unit testing. */
+  writeNotice?: (line: string) => void;
+}
+
+function formatSlowStepNotice(step: string, pids?: readonly number[]): string {
+  const seconds = Math.round(SLOW_STEP_NOTICE_MS / 1_000);
+  const pidSuffix = pids && pids.length > 0 ? ` (pids: ${pids.join(', ')})` : '';
+  return `[process-table] ${step} still running after ${seconds}s${pidSuffix}\n`;
+}
+
+async function withSlowStepNotice<T>(
+  step: string,
+  options: ProcessQueryOptions,
+  pids: readonly number[] | undefined,
+  run: () => Promise<T>
+): Promise<T> {
+  const write = options.writeNotice ?? ((line: string) => { process.stderr.write(line); });
+  const timer = setTimeout(() => {
+    try {
+      write(formatSlowStepNotice(step, pids));
+    } catch {
+      // Diagnostic logging must never mask the step outcome.
+    }
+  }, SLOW_STEP_NOTICE_MS);
+  timer.unref?.();
+  try {
+    return await run();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface EndChildResult {
@@ -403,7 +420,9 @@ export async function listProcessesByImage(
   image: string,
   options: ProcessQueryOptions = {}
 ): Promise<ScannedProcess[]> {
-  return listProcessesByImageInternal(image, options, 'listProcessesByImage');
+  return withSlowStepNotice('listProcessesByImage', options, undefined, () =>
+    listProcessesByImageInternal(image, options, 'listProcessesByImage')
+  );
 }
 
 async function listPidsByImageInternal(
@@ -426,7 +445,9 @@ export async function listPidsByImage(
   image: string,
   options: ProcessQueryOptions = {}
 ): Promise<number[]> {
-  return listPidsByImageInternal(image, options, 'listPidsByImage');
+  return withSlowStepNotice('listPidsByImage', options, undefined, () =>
+    listPidsByImageInternal(image, options, 'listPidsByImage')
+  );
 }
 
 /**
@@ -453,7 +474,7 @@ async function windowsIdentities(
   pids: readonly number[],
   options: ProcessQueryOptions,
   deadline = 0,
-  capMs = options.queryTimeoutMs ?? CAPTURE_TIMEOUT_MS
+  capMs = options.queryTimeoutMs ?? SCAN_TIMEOUT_MS
 ) {
   if (!Number.isSafeInteger(deadline) || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)) {
     throw new Error('Expected integer deadline and positive integer process IDs');
@@ -528,52 +549,53 @@ export async function captureProcesses(input: readonly number[], options: Proces
     throw new Error('Expected one or more positive integer process IDs');
   }
   const windows = (options.platform ?? process.platform) === 'win32';
-  const identities = windows ? await windowsIdentities('captureProcesses', pids, options) : pids.filter(isProcessAlive).map(String);
-  for (const pid of pids) {
-    if (identities.includes(`${pid}:denied`)) throw new Error(`Access denied capturing PID ${pid}`);
-    if (!identities.some(id => Number(id.split(':')[0]) === pid)) throw new Error(`Process exited before capture: ${pid}`);
-  }
+  const identities = await withSlowStepNotice('captureProcesses', options, pids, async () => {
+    const found = windows
+      ? await windowsIdentities('captureProcesses', pids, options)
+      : pids.filter(isProcessAlive).map(String);
+    for (const pid of pids) {
+      if (found.includes(`${pid}:denied`)) throw new Error(`Access denied capturing PID ${pid}`);
+      if (!found.some(id => Number(id.split(':')[0]) === pid)) throw new Error(`Process exited before capture: ${pid}`);
+    }
+    return found;
+  });
 
   return {
     pids: Object.freeze(pids),
     identities: Object.freeze(identities),
-    async waitForExit(image?: string, timeoutMs = DEFAULT_EXIT_WAIT_MS): Promise<number[]> {
-      return windows
-        ? waitWindows(pids, options, timeoutMs, identities, 'waitForExit')
-        : waitForProcessesToExitInternal(pids, { ...options, timeoutMs, image }, 'waitForExit');
+    async waitForExit(image?: string, timeoutMs = 5000): Promise<number[]> {
+      return withSlowStepNotice('waitForExit', options, pids, () =>
+        windows
+          ? waitWindows(pids, options, timeoutMs, identities, 'waitForExit')
+          : waitForProcessesToExitInternal(pids, { ...options, timeoutMs, image }, 'waitForExit')
+      );
     },
     /** Last resort only. Recheck each captured PID immediately before signalling it. */
     async endSurvivors(image: string, listMatching?: (remainingMs: number) => Promise<number[]>): Promise<void> {
-      const boundMs = options.queryTimeoutMs ?? END_SURVIVORS_TIMEOUT_MS;
-      const deadline = Date.now() + boundMs;
-      for (const pid of pids) {
-        if (!isProcessAlive(pid)) continue;
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) {
-          throw Object.assign(
-            new Error(`Process table step "endSurvivors" timed out after ${boundMs}ms`),
-            { code: 'ETIMEDOUT' }
-          );
+      return withSlowStepNotice('endSurvivors', options, pids, async () => {
+        const perPidCapMs = options.queryTimeoutMs ?? SCAN_TIMEOUT_MS;
+        for (const pid of pids) {
+          if (!isProcessAlive(pid)) continue;
+          const matches = windows
+            ? await waitWindows([pid], options, 0, identities, 'endSurvivors')
+            : listMatching
+              ? await withDeadline('endSurvivors', perPidCapMs, (remainingMs) => listMatching(remainingMs))
+              : await listPidsByImageInternal(image, options, 'endSurvivors');
+          if (!matches.includes(pid)) continue;
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+          }
         }
-        const matches = windows
-          ? await waitWindows([pid], { ...options, queryTimeoutMs: remaining }, 0, identities, 'endSurvivors')
-          : listMatching
-            ? await withDeadline('endSurvivors', remaining, () => listMatching(remaining))
-            : await listPidsByImageInternal(image, { ...options, queryTimeoutMs: remaining }, 'endSurvivors');
-        if (!matches.includes(pid)) continue;
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-        }
-      }
+      });
     },
   };
 }
 
 async function waitForProcessesToExitInternal(
   pids: readonly number[],
-  { timeoutMs = DEFAULT_EXIT_WAIT_MS, intervalMs = 250, image, ...options }: ProcessQueryOptions & { timeoutMs?: number; intervalMs?: number; image?: string },
+  { timeoutMs = 5000, intervalMs = 250, image, ...options }: ProcessQueryOptions & { timeoutMs?: number; intervalMs?: number; image?: string },
   step: string
 ): Promise<number[]> {
   const deadline = Date.now() + timeoutMs;
@@ -599,5 +621,8 @@ export async function waitForProcessesToExit(
   pids: readonly number[],
   options: ProcessQueryOptions & { timeoutMs?: number; intervalMs?: number; image?: string } = {}
 ): Promise<number[]> {
-  return waitForProcessesToExitInternal(pids, options, 'waitForProcessesToExit');
+  const uniquePids = [...new Set(pids)];
+  return withSlowStepNotice('waitForProcessesToExit', options, uniquePids, () =>
+    waitForProcessesToExitInternal(pids, options, 'waitForProcessesToExit')
+  );
 }

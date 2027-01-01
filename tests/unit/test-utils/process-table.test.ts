@@ -9,12 +9,9 @@ import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { execFile as realExecFile, spawn, type ChildProcess } from 'child_process';
 import {
-  CAPTURE_TIMEOUT_MS,
-  END_SURVIVORS_TIMEOUT_MS,
-  SCAN_TIMEOUT_MS,
+  SLOW_STEP_NOTICE_MS,
   captureProcesses,
   execFileBounded,
-  exitWaitBudgetMs,
   isProcessAlive,
   listPidsByImage,
   listProcessesByImage,
@@ -456,6 +453,8 @@ describe('process-table helper (issue #885)', () => {
   });
 
   describe('bounding steps that never return (issue #1647)', () => {
+    const QUERY_CAP_MS = 20_000;
+
     beforeEach(() => {
       vi.useFakeTimers();
     });
@@ -508,9 +507,10 @@ describe('process-table helper (issue #885)', () => {
 
     it('rejects captureProcesses with its step name at the exact deadline when execFile never returns', async () => {
       const execFile = vi.fn(() => new Promise<{ stdout: string }>(() => {}));
-      const state = track(captureProcesses([process.pid], { platform: 'win32', execFile }));
+      const writeNotice = vi.fn();
+      const state = track(captureProcesses([process.pid], { platform: 'win32', execFile, writeNotice }));
 
-      await vi.advanceTimersByTimeAsync(CAPTURE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS - 1);
       expect(state()).toEqual({ settled: false });
 
       await vi.advanceTimersByTimeAsync(1);
@@ -528,10 +528,11 @@ describe('process-table helper (issue #885)', () => {
       const execFile = vi.fn()
         .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
         .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
-      const captured = await captureProcesses([pid], { platform: 'win32', execFile });
+      const writeNotice = vi.fn();
+      const captured = await captureProcesses([pid], { platform: 'win32', execFile, writeNotice });
       const state = track(captured.waitForExit(undefined, waitMs));
 
-      await vi.advanceTimersByTimeAsync(exitWaitBudgetMs(waitMs) - 1);
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS + waitMs - 1);
       expect(state()).toEqual({ settled: false });
 
       await vi.advanceTimersByTimeAsync(1);
@@ -548,10 +549,11 @@ describe('process-table helper (issue #885)', () => {
       const execFile = vi.fn()
         .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
         .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
-      const captured = await captureProcesses([pid], { platform: 'win32', execFile });
+      const writeNotice = vi.fn();
+      const captured = await captureProcesses([pid], { platform: 'win32', execFile, writeNotice });
       const state = track(captured.endSurvivors('node'));
 
-      await vi.advanceTimersByTimeAsync(END_SURVIVORS_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS - 1);
       expect(state()).toEqual({ settled: false });
 
       await vi.advanceTimersByTimeAsync(1);
@@ -563,14 +565,15 @@ describe('process-table helper (issue #885)', () => {
       });
     });
 
-    it('shares one endSurvivors deadline across two live PIDs on Windows and sends no signal on timeout', async () => {
+    it('bounds each live PID in endSurvivors on Windows with its own cap and sends no signal on timeout', async () => {
       const extra = spawnIdleNode();
       const pid1 = process.pid;
       const pid2 = extra.pid!;
       const realKill = process.kill.bind(process);
-      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => realKill(pid, sig));
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => (sig === 0 ? realKill(pid, 0) : true));
+      const writeNotice = vi.fn();
 
-      const firstLookupMs = END_SURVIVORS_TIMEOUT_MS - 5_000;
+      const firstLookupMs = QUERY_CAP_MS - 5_000;
       const execFile = vi.fn()
         .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid1}:100`, `${pid2}:200`]) })
         .mockImplementationOnce(async () => {
@@ -579,10 +582,10 @@ describe('process-table helper (issue #885)', () => {
         })
         .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
 
-      const captured = await captureProcesses([pid1, pid2], { platform: 'win32', execFile });
+      const captured = await captureProcesses([pid1, pid2], { platform: 'win32', execFile, writeNotice });
       const state = track(captured.endSurvivors('node'));
 
-      await vi.advanceTimersByTimeAsync(END_SURVIVORS_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(firstLookupMs + QUERY_CAP_MS - 1);
       expect(execFile).toHaveBeenCalledTimes(3);
       expect(state()).toEqual({ settled: false });
 
@@ -593,19 +596,21 @@ describe('process-table helper (issue #885)', () => {
         error: { message: expect.stringMatching(/endSurvivors.*timed out/i) },
       });
       expect(killSpy.mock.calls.filter(([, sig]) => sig !== 0)).toEqual([]);
+      expect(writeNotice).toHaveBeenCalledTimes(1);
       expect(isProcessAlive(pid2)).toBe(true);
     });
 
-    it('shares one endSurvivors deadline across two live PIDs on POSIX and passes remaining budget to listMatching', async () => {
+    it('bounds each live PID in endSurvivors on POSIX, forwards remaining budget to listMatching, and sends no signal on timeout', async () => {
       const extra = spawnIdleNode();
       const pid1 = process.pid;
       const pid2 = extra.pid!;
       const realKill = process.kill.bind(process);
-      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => realKill(pid, sig));
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, sig) => (sig === 0 ? realKill(pid, 0) : true));
+      const writeNotice = vi.fn();
 
-      const captured = await captureProcesses([pid1, pid2], { platform: 'darwin' });
+      const captured = await captureProcesses([pid1, pid2], { platform: 'darwin', writeNotice });
       const budgets: number[] = [];
-      const firstLookupMs = END_SURVIVORS_TIMEOUT_MS - 5_000;
+      const firstLookupMs = QUERY_CAP_MS - 5_000;
       const listMatching = vi.fn((remainingMs: number) => {
         budgets.push(remainingMs);
         if (budgets.length === 1) {
@@ -616,8 +621,8 @@ describe('process-table helper (issue #885)', () => {
 
       const state = track(captured.endSurvivors('node', listMatching));
 
-      await vi.advanceTimersByTimeAsync(END_SURVIVORS_TIMEOUT_MS - 1);
-      expect(budgets).toEqual([END_SURVIVORS_TIMEOUT_MS, 5_000]);
+      await vi.advanceTimersByTimeAsync(firstLookupMs + QUERY_CAP_MS - 1);
+      expect(budgets).toEqual([QUERY_CAP_MS - 1, QUERY_CAP_MS - 1]);
       expect(state()).toEqual({ settled: false });
 
       await vi.advanceTimersByTimeAsync(1);
@@ -627,6 +632,7 @@ describe('process-table helper (issue #885)', () => {
         error: { message: expect.stringMatching(/endSurvivors.*timed out/i) },
       });
       expect(killSpy.mock.calls.filter(([, sig]) => sig !== 0)).toEqual([]);
+      expect(writeNotice).toHaveBeenCalledTimes(1);
       expect(isProcessAlive(pid2)).toBe(true);
     });
 
@@ -634,9 +640,10 @@ describe('process-table helper (issue #885)', () => {
       let resolveDir!: (entries: string[]) => void;
       const readdir = vi.fn(() => new Promise<string[]>((resolve) => { resolveDir = resolve; }));
       const readFile = vi.fn(() => Promise.resolve('/usr/bin/node\0'));
-      const state = track(listProcessesByImage('node', { platform: 'linux', readdir, readFile }));
+      const writeNotice = vi.fn();
+      const state = track(listProcessesByImage('node', { platform: 'linux', readdir, readFile, writeNotice }));
 
-      await vi.advanceTimersByTimeAsync(SCAN_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS - 1);
       expect(state()).toEqual({ settled: false });
 
       await vi.advanceTimersByTimeAsync(1);
@@ -656,9 +663,10 @@ describe('process-table helper (issue #885)', () => {
 
     it('rejects listPidsByImage on Windows with its step name at the exact deadline when execFile never returns', async () => {
       const execFile = vi.fn(() => new Promise<{ stdout: string }>(() => {}));
-      const state = track(listPidsByImage('flutter_probe', { platform: 'win32', execFile }));
+      const writeNotice = vi.fn();
+      const state = track(listPidsByImage('flutter_probe', { platform: 'win32', execFile, writeNotice }));
 
-      await vi.advanceTimersByTimeAsync(SCAN_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS - 1);
       expect(state()).toEqual({ settled: false });
 
       await vi.advanceTimersByTimeAsync(1);
@@ -673,9 +681,10 @@ describe('process-table helper (issue #885)', () => {
     it('rejects waitForProcessesToExit on Windows at the exact deadline when execFile never returns', async () => {
       const waitMs = 2_000;
       const execFile = vi.fn(() => new Promise<{ stdout: string }>(() => {}));
-      const state = track(waitForProcessesToExit([process.pid], { platform: 'win32', execFile, timeoutMs: waitMs }));
+      const writeNotice = vi.fn();
+      const state = track(waitForProcessesToExit([process.pid], { platform: 'win32', execFile, timeoutMs: waitMs, writeNotice }));
 
-      await vi.advanceTimersByTimeAsync(exitWaitBudgetMs(waitMs) - 1);
+      await vi.advanceTimersByTimeAsync(QUERY_CAP_MS + waitMs - 1);
       expect(state()).toEqual({ settled: false });
 
       await vi.advanceTimersByTimeAsync(1);
@@ -684,6 +693,153 @@ describe('process-table helper (issue #885)', () => {
         settled: true,
         ok: false,
         error: { message: expect.stringMatching(/waitForProcessesToExit.*timed out/i) },
+      });
+    });
+
+    describe('slow-step notice (issue #1647)', () => {
+      it('writes nothing when a step settles before 5s and clears its timer on settle', async () => {
+        const notices: string[] = [];
+        const pid = process.pid;
+        const execFile = vi.fn(
+          () =>
+            new Promise<{ stdout: string }>((resolve) =>
+              setTimeout(() => resolve({ stdout: JSON.stringify([`${pid}:100`]) }), SLOW_STEP_NOTICE_MS - 100)
+            )
+        );
+
+        const pending = captureProcesses([pid], {
+          platform: 'win32',
+          execFile,
+          writeNotice: (line) => notices.push(line),
+        });
+        // Must not write immediately when armed.
+        expect(notices).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS - 100);
+        await pending;
+        expect(notices).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        // Advancing past 5s after settlement must still write nothing.
+        await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS * 2);
+        expect(notices).toEqual([]);
+      });
+
+      it('writes nothing and leaves no pending timer when a step settles fast or rejects fast', async () => {
+        const notices: string[] = [];
+        const pid = process.pid;
+        await captureProcesses([pid], {
+          platform: 'win32',
+          execFile: vi.fn().mockResolvedValue({ stdout: JSON.stringify([`${pid}:100`]) }),
+          writeNotice: (line) => notices.push(line),
+        });
+        expect(notices).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        await expect(
+          listProcessesByImage('node', {
+            platform: 'win32',
+            writeNotice: (line) => notices.push(line),
+          })
+        ).rejects.toThrow(/unsupported/i);
+        expect(notices).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+
+        await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS * 2);
+        expect(notices).toEqual([]);
+      });
+
+      it('writes exactly one line at 5s naming each public step (with pids only where present) and never repeats', async () => {
+        const pid = process.pid;
+
+        async function expectOneSlowNotice(
+          start: (writeNotice: (line: string) => void) => Promise<unknown>,
+          expectedLine: string
+        ) {
+          const notices: string[] = [];
+          const state = track(start((line) => notices.push(line)));
+
+          // Must not write at arm time or before 5s.
+          expect(notices).toEqual([]);
+          await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS - 1);
+          expect(notices).toEqual([]);
+          expect(state()).toEqual({ settled: false });
+
+          // Writes exactly one line at 5s.
+          await vi.advanceTimersByTimeAsync(1);
+          expect(notices).toEqual([expectedLine]);
+
+          // Does not repeat later while still running or when it finally times out.
+          await vi.advanceTimersByTimeAsync(QUERY_CAP_MS + 10_000);
+          expect(notices).toEqual([expectedLine]);
+          expect(state().settled).toBe(true);
+          expect(vi.getTimerCount()).toBe(0);
+        }
+
+        await expectOneSlowNotice(
+          (writeNotice) =>
+            captureProcesses([pid], {
+              platform: 'win32',
+              execFile: vi.fn(() => new Promise<{ stdout: string }>(() => {})),
+              writeNotice,
+            }),
+          `[process-table] captureProcesses still running after 5s (pids: ${pid})\n`
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) => {
+            const execFile = vi.fn()
+              .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
+              .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
+            return captureProcesses([pid], { platform: 'win32', execFile, writeNotice }).then((cap) =>
+              cap.waitForExit(undefined, 8_000)
+            );
+          },
+          `[process-table] waitForExit still running after 5s (pids: ${pid})\n`
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) => {
+            const execFile = vi.fn()
+              .mockResolvedValueOnce({ stdout: JSON.stringify([`${pid}:100`]) })
+              .mockImplementationOnce(() => new Promise<{ stdout: string }>(() => {}));
+            return captureProcesses([pid], { platform: 'win32', execFile, writeNotice }).then((cap) =>
+              cap.endSurvivors('node')
+            );
+          },
+          `[process-table] endSurvivors still running after 5s (pids: ${pid})\n`
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) =>
+            listProcessesByImage('node', {
+              platform: 'linux',
+              readdir: vi.fn(() => new Promise<string[]>(() => {})),
+              writeNotice,
+            }),
+          '[process-table] listProcessesByImage still running after 5s\n'
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) =>
+            listPidsByImage('node', {
+              platform: 'win32',
+              execFile: vi.fn(() => new Promise<{ stdout: string }>(() => {})),
+              writeNotice,
+            }),
+          '[process-table] listPidsByImage still running after 5s\n'
+        );
+
+        await expectOneSlowNotice(
+          (writeNotice) =>
+            waitForProcessesToExit([pid], {
+              platform: 'win32',
+              timeoutMs: 2_000,
+              execFile: vi.fn(() => new Promise<{ stdout: string }>(() => {})),
+              writeNotice,
+            }),
+          `[process-table] waitForProcessesToExit still running after 5s (pids: ${pid})\n`
+        );
       });
     });
 
@@ -796,6 +952,8 @@ describe('process-table helper (issue #885)', () => {
       cb: Parameters<typeof realExecFile>[3]
     ) => {
       spawnedChild = realExecFile(file, args, options, cb);
+      // Register with the suite's afterEach cleanup so a missed readiness can never strand it.
+      child = spawnedChild;
       return spawnedChild;
     }) as unknown as typeof realExecFile;
 
@@ -834,6 +992,9 @@ describe('process-table helper (issue #885)', () => {
       });
     } finally {
       vi.useRealTimers();
+      if (spawnedChild && spawnedChild.exitCode === null && spawnedChild.signalCode === null && !spawnedChild.killed) {
+        try { spawnedChild.kill('SIGKILL'); } catch { /* ignore */ }
+      }
     }
     expect(await waitForProcessesToExit([spawnedPid!], { timeoutMs: 3_000 })).toEqual([]);
   }, CASE_TIMEOUT_MS);

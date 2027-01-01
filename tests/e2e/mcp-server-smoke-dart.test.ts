@@ -11,7 +11,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
-import { CAPTURE_TIMEOUT_MS, captureProcesses, exitWaitBudgetMs, isProcessAlive } from '../test-utils/helpers/process-table.js';
+import { captureProcesses, isProcessAlive } from '../test-utils/helpers/process-table.js';
 import { DART_EXAMPLES, DART_PROBE_DIR, bpLine, hasDartToolchain, hasFlutterToolchain, prepareDartProbe } from './dart-example-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -272,7 +272,7 @@ describe.skipIf(SKIP_DART)('MCP Server Dart Debugging Smoke Test @requires-dart'
     expect((await callToolSafely(mcpClient!, 'close_debug_session', { sessionId })).success).toBe(true);
     sessionId = null;
     expect(await program.waitForExit(), 'the Dart program survived close_debug_session').toEqual([]);
-  }, 30_000 + CAPTURE_TIMEOUT_MS + exitWaitBudgetMs());
+  }, 60000);
 
   it('honours noDebug: breakpoints do not stop the program', async (ctx) => {
     const line = bpLine(DART_EXAMPLES.hello, 'HELLO');
