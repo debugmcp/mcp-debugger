@@ -21,7 +21,9 @@ import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createBridge as createDartBridge } from '../../packages/adapter-dart/src/bridge/dap-stdio-bridge-core.js';
 import { createBridge as createDotnetBridge } from '../../packages/adapter-dotnet/src/utils/netcoredbg-bridge-core.js';
-import { captureProcesses, isProcessAlive } from '../test-utils/helpers/process-table.js';
+import { CAPTURE_TIMEOUT_MS, captureProcesses, exitWaitBudgetMs, isProcessAlive } from '../test-utils/helpers/process-table.js';
+
+const BRIDGE_TEST_TIMEOUT_MS = 15_000 + CAPTURE_TIMEOUT_MS + exitWaitBudgetMs() + 10_000;
 
 async function fixture() {
   const directory = await mkdtemp(path.join(tmpdir(), 'bridge-937-'));
@@ -65,7 +67,7 @@ describe('bridge socket-gone ends the adapter tree, not just the direct child (i
     } finally {
       await bridge.close();
     }
-  }, 60_000);
+  }, BRIDGE_TEST_TIMEOUT_MS);
 
   it('netcoredbg bridge', async () => {
     const tree = await fixture();
@@ -81,5 +83,5 @@ describe('bridge socket-gone ends the adapter tree, not just the direct child (i
     } finally {
       bridge.cleanup();
     }
-  }, 60_000);
+  }, BRIDGE_TEST_TIMEOUT_MS);
 });

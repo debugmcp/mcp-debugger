@@ -15,31 +15,31 @@ import { PROC_SCAN_CONCURRENCY } from '../../../src/utils/proc-scan-concurrency.
 import type { ScannedProcess } from '../../../src/utils/process-scan.js';
 
 /**
- * Cap on one full-table / image-name process query (including any retries).
- * Unlike the startup orphan reapers in `src/utils/process-scan.ts` (which
- * swallow failures and timeouts into `[]` so a slow scan never holds startup),
- * test assertions cannot treat a failed or timed-out query as "not listed": a
- * failed query is retried up to 4 attempts within this cap and then throws
- * with the command's error; only a successful query with no matches answers
- * `[]`.
+ * Cap on one process-table query (including any retries). Unlike the startup
+ * orphan reapers in `src/utils/process-scan.ts` (which swallow failures and
+ * timeouts into `[]` so a slow scan never holds startup), test assertions
+ * cannot treat a failed or timed-out query as "not listed": a failed query is
+ * retried up to 4 attempts within this cap and then throws with the command's
+ * error; only a successful query with no matches answers `[]`.
  */
-const SCAN_TIMEOUT_MS = 20_000;
-/**
- * Cap on targeted PID identity lookups (`captureProcesses`, `endSurvivors`,
- * and the floor for `waitForExit`). On Windows these run `GetProcessById`
- * rather than scanning the process table (median 665 ms under load), so 8 s
- * gives generous CI headroom while failing well inside 20 s test timeouts and
- * 10 s hook timeouts.
- */
-const IDENTITY_QUERY_TIMEOUT_MS = 8_000;
-/**
- * Extra startup/teardown grace added to a `WaitForExit` deadline. Because the
- * PowerShell script computes remaining wait against the wall-clock deadline,
- * startup time overlaps with the wait rather than adding to it.
- */
-const WAIT_EXIT_GRACE_MS = 3_000;
+export const SCAN_TIMEOUT_MS = 20_000;
+/** Overall bound for `captureProcesses` (matches `SCAN_TIMEOUT_MS`). */
+export const CAPTURE_TIMEOUT_MS = SCAN_TIMEOUT_MS;
+/** Shared overall bound across all live PIDs in `endSurvivors`. */
+export const END_SURVIVORS_TIMEOUT_MS = SCAN_TIMEOUT_MS;
+/** Default exit-wait window for `waitForExit` and `waitForProcessesToExit`. */
+export const DEFAULT_EXIT_WAIT_MS = 5_000;
 const QUERY_RETRY_DELAYS_MS = [250, 500, 1_000] as const;
 const LIST_MAX_BUFFER = 10 * 1024 * 1024;
+
+/**
+ * Worst-case bound of an exit wait (`waitForExit` / `waitForProcessesToExit`)
+ * for a given `timeoutMs`: the wait window plus one full query cap so the OS
+ * wait is never cut off inside its own window.
+ */
+export function exitWaitBudgetMs(timeoutMs = DEFAULT_EXIT_WAIT_MS): number {
+  return Math.max(0, Math.ceil(timeoutMs)) + SCAN_TIMEOUT_MS;
+}
 
 export interface ProcessQueryOptions {
   /** Override platform for unit testing. */
@@ -58,11 +58,40 @@ export interface ProcessQueryOptions {
   readFile?: (filePath: string, encoding: 'utf8') => Promise<string>;
 }
 
-function endTimedOutChild(child: ChildProcess): void {
-  try {
-    child.kill('SIGKILL');
-  } catch {
-    // Process may have already exited.
+interface EndChildResult {
+  killed: boolean;
+  signal: 'SIGKILL' | null;
+  detail?: string;
+}
+
+function endTimedOutChild(child: ChildProcess): EndChildResult {
+  let result: EndChildResult;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    result = {
+      killed: false,
+      signal: null,
+      detail: `child already exited (exitCode=${String(child.exitCode)}, signalCode=${String(child.signalCode)}) while stdio remained open`,
+    };
+  } else {
+    try {
+      const ok = child.kill('SIGKILL');
+      if (ok) {
+        result = { killed: true, signal: 'SIGKILL' };
+      } else {
+        result = {
+          killed: false,
+          signal: null,
+          detail: 'child.kill("SIGKILL") returned false; child may still be running',
+        };
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      result = {
+        killed: false,
+        signal: null,
+        detail: `child.kill("SIGKILL") threw: ${message}`,
+      };
+    }
   }
   // Destroy stdio pipes and unref so an inherited handle or slow teardown
   // cannot keep the promise pending on 'close' or block worker exit.
@@ -70,6 +99,7 @@ function endTimedOutChild(child: ChildProcess): void {
   try { child.stdout?.destroy(); } catch { /* ignore */ }
   try { child.stderr?.destroy(); } catch { /* ignore */ }
   try { child.unref(); } catch { /* ignore */ }
+  return result;
 }
 
 /**
@@ -80,7 +110,8 @@ function endTimedOutChild(child: ChildProcess): void {
 export function execFileBounded(
   file: string,
   args: readonly string[],
-  options: { timeout: number; maxBuffer: number; windowsHide: boolean }
+  options: { timeout: number; maxBuffer: number; windowsHide: boolean },
+  runExecFile: typeof execFile = execFile
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -90,7 +121,7 @@ export function execFileBounded(
       clearTimeout(timer);
       action();
     };
-    const child = execFile(
+    const child = runExecFile(
       file,
       [...args],
       {
@@ -113,11 +144,12 @@ export function execFileBounded(
     );
     const timer = setTimeout(() => {
       finish(() => {
-        endTimedOutChild(child);
+        const end = endTimedOutChild(child);
+        const detail = end.detail ? ` (${end.detail})` : '';
         reject(
           Object.assign(
-            new Error(`Command timed out after ${options.timeout}ms: ${file}`),
-            { killed: true, signal: 'SIGKILL' as const, code: 'ETIMEDOUT' }
+            new Error(`Command timed out after ${options.timeout}ms: ${file}${detail}`),
+            { killed: end.killed, signal: end.signal, code: 'ETIMEDOUT' }
           )
         );
       });
@@ -129,15 +161,17 @@ export function execFileBounded(
 async function withDeadline<T>(
   step: string,
   timeoutMs: number,
-  run: (innerTimeoutMs: number) => Promise<T>
+  run: (innerTimeoutMs: number, signal: AbortSignal) => Promise<T>
 ): Promise<T> {
   // Leave 1 ms margin for an inner command timeout (e.g. execFileBounded) to
   // kill its child and surface its own error before the outer step guard fires.
   const innerTimeoutMs = timeoutMs > 1 ? timeoutMs - 1 : 1;
-  const attempt = run(innerTimeoutMs);
+  const controller = new AbortController();
+  const attempt = run(innerTimeoutMs, controller.signal);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      controller.abort();
       reject(
         Object.assign(
           new Error(`Process table step "${step}" timed out after ${timeoutMs}ms`),
@@ -190,7 +224,7 @@ function formatQueryError(step: string, image: string, command: string, error: u
  */
 async function withQueryRetry<T>(
   step: string,
-  runAttempt: (timeoutMs: number) => Promise<T>,
+  runAttempt: (timeoutMs: number, signal: AbortSignal) => Promise<T>,
   capMs: number
 ): Promise<T> {
   const deadline = Date.now() + capMs;
@@ -222,7 +256,8 @@ async function queryProcessesOnce(
   step: string,
   image: string,
   options: ProcessQueryOptions,
-  timeoutMs: number
+  timeoutMs: number,
+  signal: AbortSignal
 ): Promise<ScannedProcess[]> {
   const platform = options.platform ?? process.platform;
   const runExecFile = options.execFile ?? execFileBounded;
@@ -263,8 +298,10 @@ async function queryProcessesOnce(
     } catch (error) {
       throw formatQueryError(step, image, 'readdir /proc', error);
     }
+    if (signal.aborted) return [];
     const result: ScannedProcess[] = [];
     await forEachBounded(entries, PROC_SCAN_CONCURRENCY, async (entry) => {
+      if (signal.aborted) return;
       if (!/^\d+$/.test(entry)) return;
       const pid = Number(entry);
       let raw: string;
@@ -273,6 +310,7 @@ async function queryProcessesOnce(
       } catch {
         return; // disappeared mid-scan, or permission denied
       }
+      if (signal.aborted) return;
       const args = raw.split('\0').filter((s) => s.length > 0);
       if (path.basename(args[0] ?? '') === image) {
         result.push({ pid, args });
@@ -350,7 +388,7 @@ async function listProcessesByImageInternal(
   }
   return withQueryRetry(
     step,
-    (timeoutMs) => queryProcessesOnce(step, image, options, timeoutMs),
+    (timeoutMs, signal) => queryProcessesOnce(step, image, options, timeoutMs, signal),
     options.queryTimeoutMs ?? SCAN_TIMEOUT_MS
   );
 }
@@ -415,7 +453,7 @@ async function windowsIdentities(
   pids: readonly number[],
   options: ProcessQueryOptions,
   deadline = 0,
-  capMs = options.queryTimeoutMs ?? IDENTITY_QUERY_TIMEOUT_MS
+  capMs = options.queryTimeoutMs ?? CAPTURE_TIMEOUT_MS
 ) {
   if (!Number.isSafeInteger(deadline) || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)) {
     throw new Error('Expected integer deadline and positive integer process IDs');
@@ -474,10 +512,10 @@ async function waitWindows(
     live = live.filter(isProcessAlive);
   }
   if (!live.length) return [];
+  // A query that itself waits (WaitForExit) gets that wait on top of the query
+  // cap, so the command is never cut off while it is still inside its own window.
   const waitBudgetMs = Math.max(0, deadline - Date.now());
-  const floorMs = options.queryTimeoutMs ?? IDENTITY_QUERY_TIMEOUT_MS;
-  const graceMs = options.queryTimeoutMs !== undefined ? options.queryTimeoutMs : WAIT_EXIT_GRACE_MS;
-  const capMs = timeoutMs > 0 ? Math.max(floorMs, waitBudgetMs + graceMs) : floorMs;
+  const capMs = (options.queryTimeoutMs ?? SCAN_TIMEOUT_MS) + waitBudgetMs;
   const current = await windowsIdentities(step, live, options, deadline, capMs);
   // Without a prior capture, access denied is not proof of exit.
   return current.filter(id => !identities || identities.includes(id)).map(id => Number(id.split(':')[0]));
@@ -499,14 +537,14 @@ export async function captureProcesses(input: readonly number[], options: Proces
   return {
     pids: Object.freeze(pids),
     identities: Object.freeze(identities),
-    async waitForExit(image?: string, timeoutMs = 5000): Promise<number[]> {
+    async waitForExit(image?: string, timeoutMs = DEFAULT_EXIT_WAIT_MS): Promise<number[]> {
       return windows
         ? waitWindows(pids, options, timeoutMs, identities, 'waitForExit')
         : waitForProcessesToExitInternal(pids, { ...options, timeoutMs, image }, 'waitForExit');
     },
     /** Last resort only. Recheck each captured PID immediately before signalling it. */
-    async endSurvivors(image: string, listMatching?: () => Promise<number[]>): Promise<void> {
-      const boundMs = options.queryTimeoutMs ?? IDENTITY_QUERY_TIMEOUT_MS;
+    async endSurvivors(image: string, listMatching?: (remainingMs: number) => Promise<number[]>): Promise<void> {
+      const boundMs = options.queryTimeoutMs ?? END_SURVIVORS_TIMEOUT_MS;
       const deadline = Date.now() + boundMs;
       for (const pid of pids) {
         if (!isProcessAlive(pid)) continue;
@@ -520,7 +558,7 @@ export async function captureProcesses(input: readonly number[], options: Proces
         const matches = windows
           ? await waitWindows([pid], { ...options, queryTimeoutMs: remaining }, 0, identities, 'endSurvivors')
           : listMatching
-            ? await withDeadline('endSurvivors', remaining, () => listMatching())
+            ? await withDeadline('endSurvivors', remaining, () => listMatching(remaining))
             : await listPidsByImageInternal(image, { ...options, queryTimeoutMs: remaining }, 'endSurvivors');
         if (!matches.includes(pid)) continue;
         try {
@@ -535,7 +573,7 @@ export async function captureProcesses(input: readonly number[], options: Proces
 
 async function waitForProcessesToExitInternal(
   pids: readonly number[],
-  { timeoutMs = 5000, intervalMs = 250, image, ...options }: ProcessQueryOptions & { timeoutMs?: number; intervalMs?: number; image?: string },
+  { timeoutMs = DEFAULT_EXIT_WAIT_MS, intervalMs = 250, image, ...options }: ProcessQueryOptions & { timeoutMs?: number; intervalMs?: number; image?: string },
   step: string
 ): Promise<number[]> {
   const deadline = Date.now() + timeoutMs;

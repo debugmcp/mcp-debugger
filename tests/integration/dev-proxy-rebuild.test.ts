@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { captureProcesses, isProcessAlive, waitForProcessesToExit } from '../test-utils/helpers/process-table.js';
+import { CAPTURE_TIMEOUT_MS, END_SURVIVORS_TIMEOUT_MS, captureProcesses, exitWaitBudgetMs, isProcessAlive, waitForProcessesToExit } from '../test-utils/helpers/process-table.js';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
@@ -78,7 +78,7 @@ afterEach(async () => {
     catch (error) { failures.push(error); }
   }
   if (failures.length) throw new AggregateError(failures, 'dev-proxy fixture cleanup failed');
-}, 20000);
+}, exitWaitBudgetMs() + 10_000);
 
 async function unusedPort(): Promise<number> {
   const listener = net.createServer();
@@ -364,7 +364,7 @@ describe('dev-proxy responsive rebuilds (#748, #756, #757)', () => {
     const completed = payload<RestartResult>((await rebuild).result!);
     expect(completed).toMatchObject({ success: true, status: { state: 'running' } });
     expect((await h.call('initial')).isError).not.toBe(true);
-  });
+  }, CAPTURE_TIMEOUT_MS + END_SURVIVORS_TIMEOUT_MS + 15_000);
 
   it('kills timeout descendants even if they ignore SIGTERM and leaves the backend serving', async () => {
     const h = await connect({ DEV_PROXY_BUILD_CHILD: '1', DEV_PROXY_BUILD_IGNORE_TERM: '1', DEV_PROXY_BUILD_TIMEOUT_MS: '2000' });

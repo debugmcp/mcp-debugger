@@ -17,11 +17,27 @@ import { getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { captureProcesses } from '../../test-utils/helpers/process-table.js';
+import {
+  CAPTURE_TIMEOUT_MS,
+  END_SURVIVORS_TIMEOUT_MS,
+  captureProcesses,
+  exitWaitBudgetMs,
+} from '../../test-utils/helpers/process-table.js';
 import { BackendStdioTransport } from '../../../tools/dev-proxy/backend-stdio-transport.mjs';
 
 // A backend that never answers: what a shutdown finds while a start is still negotiating.
 const SILENT = { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'] };
+
+const CONNECT_SETTLE_WAIT_MS = 4_000;
+const EXIT_WAIT_MS = 8_000;
+// StdioClientTransport.close() waits up to 2 s after stdin.end() and up to 2 s after SIGTERM.
+const TRANSPORT_CLOSE_BOUND_MS = 4_000;
+const TIMEOUT_MARGIN_MS = 5_000;
+const NEGOTIATING_SHUTDOWN_TIMEOUT_MS =
+  CAPTURE_TIMEOUT_MS + CONNECT_SETTLE_WAIT_MS + exitWaitBudgetMs(EXIT_WAIT_MS) + TIMEOUT_MARGIN_MS;
+const CLOSE_TEST_TIMEOUT_MS = 20_000;
+const AFTER_EACH_TIMEOUT_MS =
+  TRANSPORT_CLOSE_BOUND_MS + END_SURVIVORS_TIMEOUT_MS + TIMEOUT_MARGIN_MS;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -33,7 +49,7 @@ describe('dev-proxy backend stdio transport', () => {
     for (const transport of transports.splice(0)) await transport.close().catch(() => undefined);
     await backend?.endSurvivors('node');
     backend = undefined;
-  });
+  }, AFTER_EACH_TIMEOUT_MS);
 
   function negotiating(signal: AbortSignal) {
     const transport = new BackendStdioTransport(SILENT, { signal });
@@ -59,9 +75,9 @@ describe('dev-proxy backend stdio transport', () => {
     shutdown.abort();
 
     // Without the transport's own close the SDK leaves this pending past the abort.
-    expect(await Promise.race([connecting, delay(4000).then(() => 'still pending' as const)])).toBe('rejected');
-    expect(await backend.waitForExit(undefined, 8000)).toEqual([]);
-  }, 20_000);
+    expect(await Promise.race([connecting, delay(CONNECT_SETTLE_WAIT_MS).then(() => 'still pending' as const)])).toBe('rejected');
+    expect(await backend.waitForExit(undefined, EXIT_WAIT_MS)).toEqual([]);
+  }, NEGOTIATING_SHUTDOWN_TIMEOUT_MS);
 
   it('lets go of the shutdown signal once it is closed, so restarts do not pile listeners onto it', async () => {
     const shutdown = new AbortController();
@@ -72,7 +88,7 @@ describe('dev-proxy backend stdio transport', () => {
     await transport.close();
 
     expect(getEventListeners(shutdown.signal, 'abort').length).toBe(before - 1);
-  }, 20_000);
+  }, CLOSE_TEST_TIMEOUT_MS);
 
   it('lets go of the signal when its owner says the backend has gone by itself', () => {
     const shutdown = new AbortController();

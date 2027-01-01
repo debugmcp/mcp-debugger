@@ -20,10 +20,10 @@ import * as net from 'net';
 import { existsSync, readFileSync, rmSync, mkdtempSync } from 'fs';
 import { spawn, ChildProcess } from 'child_process';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { captureProcesses } from '../test-utils/helpers/process-table.js';
+import { CAPTURE_TIMEOUT_MS, captureProcesses, exitWaitBudgetMs } from '../test-utils/helpers/process-table.js';
 import { parseSdkToolResult, waitForHealthEndpoint, pollUntil } from './smoke-test-utils.js';
 
-const TEST_TIMEOUT = 90000;
+const TEST_TIMEOUT = 75_000 + CAPTURE_TIMEOUT_MS + exitWaitBudgetMs(20_000);
 
 const projectRoot = process.cwd();
 const MOCK_SCRIPT = path.join(projectRoot, 'examples', 'python', 'simple_test.py');

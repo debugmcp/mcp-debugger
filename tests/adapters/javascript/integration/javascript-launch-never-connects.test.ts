@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { captureProcesses } from '../../../test-utils/helpers/process-table.js';
+import { CAPTURE_TIMEOUT_MS, END_SURVIVORS_TIMEOUT_MS, captureProcesses, exitWaitBudgetMs } from '../../../test-utils/helpers/process-table.js';
 import { startStdioClient, type StdioClientHandle, type ToolAnswer } from '../../../test-utils/helpers/mcp-stdio-client.js';
 
 type LaunchAnswer = ToolAnswer & {
@@ -147,7 +147,7 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
       await fs.promises.rm(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       tempDir = undefined;
     }
-  });
+  }, END_SURVIVORS_TIMEOUT_MS + 10_000);
 
   it('reports that no program target connected on start_debugging, list_breakpoints, get_output, and a later set_breakpoint', async () => {
     const fixtures = createNoConnectFixtures();
@@ -404,5 +404,5 @@ describe('JavaScript launch whose program never connects to js-debug (issue #146
       await fixture.waitForExit(),
       `fixture process ${fixturePid} should be gone after close_debug_session`
     ).toEqual([]);
-  }, 90_000);
+  }, 60_000 + CAPTURE_TIMEOUT_MS + exitWaitBudgetMs() + 10_000);
 });
