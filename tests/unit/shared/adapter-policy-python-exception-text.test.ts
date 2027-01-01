@@ -102,6 +102,26 @@ describe("PythonAdapterPolicy.normalizeExceptionText, a traceback's text (issue 
     expect(stackTrace(CLEAN)).toBe(CLEAN);
   });
 
+  it('keeps a \\r\\n line ending as it was', () => {
+    const crlf = '  File "C:\\proj\\a.py", line 3, in main (Current frame)\r\n    run()\r\nValueError: x\r\n';
+
+    expect(stackTrace(crlf)).toBe('  File "C:\\proj\\a.py", line 3, in main\r\n    run()\r\nValueError: x\r\n');
+  });
+
+  // The text comes from the debugged program: a long line costs time linear in its length.
+  it('reads a 200,000-character line in linear time, with and without the marker', () => {
+    const longName = 'x'.repeat(200_000);
+    const unmarked = `  File "/proj/${longName}.py", line 1, in ${longName}\n  File "${longName}", line 2, in ${longName}`;
+    const marked = `  File "/proj/${longName}.py", line 1, in ${longName} (Current frame)\n`;
+    const message = `ValueError: ${'", line 1, in '.repeat(20_000)} (Current frame)`;
+
+    const started = performance.now();
+    expect(stackTrace(unmarked)).toBe(unmarked);
+    expect(stackTrace(marked)).toBe(`  File "/proj/${longName}.py", line 1, in ${longName}\n`);
+    expect(stackTrace(message)).toBe(message);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("does not read a type name as a traceback: the paused-at note is the type name's", () => {
     const note = 'AssertionError       (note: full exception trace is shown but execution is paused at: test_x)';
 

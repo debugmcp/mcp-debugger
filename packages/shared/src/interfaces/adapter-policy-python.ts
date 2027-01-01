@@ -79,8 +79,34 @@ const PYDEVD_CURRENT_FRAME_MARK = ' (Current frame)';
  * Only that line shape is read: the same words in the exception's message or
  * in a source line below a frame line stay as written. A chained exception is
  * one more block of the same text, and each block is read.
+ *
+ * The text comes from the debugged program (paths, names), so the read is
+ * linear in its length: each line is tested with `startsWith`/`endsWith`
+ * first, and only a line that passes both is matched against the frame shape,
+ * a pattern with no unbounded wildcard.
  */
-const PYDEVD_CURRENT_FRAME_LINE = /^( {2}File ".*", line \d+, in .*) \(Current frame\)$/gm;
+const PYDEVD_FRAME_LINE_START = '  File "';
+const PYDEVD_FRAME_LINE_SHAPE = /", line \d+, in /;
+
+function withoutCurrentFrameMarks(text: string): string {
+  const lines = text.split('\n');
+  let changed = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    // Keep a `\r\n` ending as it was: the marker sits before the `\r`.
+    const ending = line.endsWith('\r') ? '\r' : '';
+    const body = ending ? line.slice(0, -1) : line;
+    if (
+      body.endsWith(PYDEVD_CURRENT_FRAME_MARK) &&
+      body.startsWith(PYDEVD_FRAME_LINE_START) &&
+      PYDEVD_FRAME_LINE_SHAPE.test(body)
+    ) {
+      lines[i] = body.slice(0, -PYDEVD_CURRENT_FRAME_MARK.length) + ending;
+      changed = true;
+    }
+  }
+  return changed ? lines.join('\n') : text;
+}
 
 /** debugpy's unverified-breakpoint sentence when `pydevd_file_utils.exists` finds no file on the target (issue #1320). */
 const DEBUGPY_MISSING_FILE_MESSAGE = 'Breakpoint in file that does not exist.';
@@ -433,7 +459,7 @@ export const PythonAdapterPolicy = {
   // frame's line the way it marks the frame's name (issues #1143, #1296).
   normalizeExceptionText: (text: string, part: 'typeName' | 'stackTrace'): string => {
     if (part === 'stackTrace') {
-      return text.replace(PYDEVD_CURRENT_FRAME_LINE, '$1');
+      return withoutCurrentFrameMarks(text);
     }
     const note = text.indexOf(PYDEVD_PAUSED_AT_NOTE);
     return note === -1 ? text : text.slice(0, note).trimEnd();
