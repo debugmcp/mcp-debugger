@@ -794,18 +794,10 @@ export class ProxyLauncher {
 
     const launchConfigData: LanguageSpecificLaunchConfig = { ...transformedLaunchConfig };
 
-    const stopOnEntryProvided = typeof request.adapterLaunchConfig?.stopOnEntry === 'boolean' ||
-      typeof dapLaunchArgs?.stopOnEntry === 'boolean';
-
-    // Let adapter policy override stopOnEntry default when user hasn't specified it.
-    if (!stopOnEntryProvided) {
-      const adapterPolicy = this.ctx.selectPolicy(session.language);
-      const policyDefaults = adapterPolicy.getInitializationBehavior?.();
-      /* istanbul ignore next -- adapter-specific stopOnEntry override */
-      if (typeof policyDefaults?.defaultStopOnEntry === 'boolean') {
-        launchConfigData.stopOnEntry = policyDefaults.defaultStopOnEntry;
-      }
-    }
+    // stopOnEntry is the transform's: the session core's default (false) is
+    // merged into the generic config before it, and the adapter's transform
+    // owns any other default for a value the caller left out (a Go attach
+    // defaults to true: Delve holds the attached target at its entry stop).
     if (request.debuggerOff) launchConfigData.stopOnEntry = false;
 
     this.ctx.logger.info(

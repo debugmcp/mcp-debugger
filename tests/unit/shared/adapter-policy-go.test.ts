@@ -325,7 +325,7 @@ describe('GoAdapterPolicy', () => {
     const policy: import('@debugmcp/shared').AdapterPolicy = GoAdapterPolicy;
     const behavior = policy.getInitializationBehavior();
     expect(behavior.deferConfigDone).toBe(false);
-    expect(behavior.defaultStopOnEntry).toBeUndefined();
+    expect('defaultStopOnEntry' in behavior).toBe(false);
     expect(behavior.sendAttachBeforeInitialized).toBe(true);
     expect(policy.getAttachBehavior?.()?.pauseAfterAttach).toBeFalsy();
     expect(policy.getAttachBehavior?.()?.resumeBeforeDetach).toBeFalsy();

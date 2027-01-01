@@ -1,6 +1,6 @@
 {
   "policyMembers": {
-    "count": 116,
+    "count": 115,
     "items": [
       "annotateOutputEvent",
       "breakpointFileKey",
@@ -55,7 +55,6 @@
       "getInitializationBehavior",
       "getInitializationBehavior().addRuntimeExecutable",
       "getInitializationBehavior().defaultExceptionBreakMode",
-      "getInitializationBehavior().defaultStopOnEntry",
       "getInitializationBehavior().deferConfigDone",
       "getInitializationBehavior().exceptionFilters",
       "getInitializationBehavior().initializeResponseOptional",

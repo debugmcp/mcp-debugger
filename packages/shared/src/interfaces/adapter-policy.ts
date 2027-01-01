@@ -1468,8 +1468,6 @@ export interface AdapterPolicy {
     trackInitializeResponse?: boolean;
     /** Whether to ensure initial stop after launch/attach */
     requiresInitialStop?: boolean;
-    /** Override default stopOnEntry when user hasn't explicitly set it */
-    defaultStopOnEntry?: boolean;
     /** Whether the adapter sends 'initialized' before receiving 'launch', requiring
      *  the proxy to defer initialized handling and send launch before configurationDone. */
     sendLaunchBeforeConfig?: boolean;
@@ -1511,7 +1509,7 @@ export interface AdapterPolicy {
      *  did not specify one (issue #244). Attach sessions never receive a
      *  default — pausing a process you attached to is surprising. Omit for
      *  adapters without a usable uncaught filter (e.g. Ruby) so crashing
-     *  scripts keep running to termination. Mirrors defaultStopOnEntry. */
+     *  scripts keep running to termination. */
     defaultExceptionBreakMode?: ExceptionBreakMode;
     /** Whether the engine pauses at an uncaught exception with NO exception filter
      *  armed (issue #1032) — CodeLLDB on POSIX, where an uncaught C++ exception reaches
