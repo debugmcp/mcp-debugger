@@ -19,6 +19,7 @@ import type { DapClientBehavior } from './dap-client-behavior.js';
 import type { ChildAdoptionContract } from './child-adoption.js';
 import type { LanguageSpecificLaunchConfig } from './debug-adapter.js';
 import type { BreakpointFields } from '../utils/to-source-breakpoint.js';
+import type { ThreadPlaceholder } from '../utils/thread-placeholders.js';
 
 export type ChildSessionStrategy =
   | 'none'                     // No child session expected/created
@@ -892,6 +893,19 @@ export interface AdapterPolicy {
    * making (Dart: ten pauses of a busy isolate never had an empty first read).
    */
   describeEmptyPausedStack?(): { note: string; framesWillNotAppear?: boolean };
+
+  /**
+   * The entries this engine lists in a `threads` answer that are not threads
+   * (issue #1643), matched exactly on id and name. DAP gives a client no way
+   * to tell either from a thread, and no rule on an id's sign works (js-debug's
+   * real thread has id 0). Delve lists `{-1, "Current"}` while the program
+   * runs and `{1, "Dummy"}` when it cannot list goroutines; CodeLLDB lists
+   * `{0, ""}` while the program runs. Read only by the engine-wire funnel,
+   * which removes each declared entry from every `threads` answer at the
+   * connection that received it and, when nothing real remains, carries
+   * `means` in the same answer for `list_threads` and attach verification.
+   */
+  threadPlaceholders?: ReadonlyArray<ThreadPlaceholder>;
 
   /**
    * Give the adapter's frames the shape every adapter's have (issue #1143): a

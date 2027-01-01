@@ -989,7 +989,12 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       args: sanitizePayloadForLogging(args || {})
     });
     
-    const issueRequest = (): Promise<T> => new Promise<T>((resolve, reject) => {
+    // The adapter's own answer enters the server here and only here (issue
+    // #1643): the funnel reads it once, at the connection that received it
+    // (reserved fields dropped, a `threads` list read against the policy's
+    // placeholders). An answer delegated to a child connection above was read
+    // by that connection and is returned as it came.
+    const issueRequest = (): Promise<T> => this.wireFunnel.readAnswer(command, new Promise<T>((resolve, reject) => {
       // Routing and policy hooks can yield after the worker's check.
       if (command === 'disconnect' && this.ending.guardDetach && this.ending.terminated) {
         reject(Error('the debug adapter had ended the session'));
@@ -1053,7 +1058,7 @@ export class MinimalDapClient extends EventEmitter implements IDapClient {
       } catch (error) {
         failedWrite(error);
       }
-    });
+    }));
 
     // js-debug reports a breakpoint whose condition does not parse only as a
     // stderr line written during this request (issue #853): watch for it and

@@ -10,6 +10,7 @@ import { SessionNotFoundError, SessionTerminatedError } from '../../errors/debug
 import type { ToolContext, ToolHandler } from '../tool-context.js';
 import type { DebugResult, StepResultData } from '../../session/session-manager-core.js';
 import { requireSessionId } from '../tool-validation.js';
+import { ErrorMessages } from '../../utils/error-messages.js';
 import { appendNote, emittableStopInfo, formatNoDebugTargetError, hoistProgramEnd, hoistStopLanding, hoistTreeFields, runFactsFor } from './shared.js';
 import { endedWithoutProgramTarget, NO_PROGRAM_TARGET_CONNECTED_MESSAGE } from '../../session/run-facts.js';
 import {
@@ -334,8 +335,11 @@ export const pauseExecutionTool: ToolHandler = async (ctx, args) => {
 export async function handleListThreads(ctx: ToolContext, args: { sessionId: string }): Promise<ToolResult> {
   try {
     ctx.validateSession(args.sessionId);
-    const threads = await ctx.sessionManager.listThreads(args.sessionId);
-    return jsonResult({ success: true, threads });
+    // The list holds only threads; a placeholder the engine answered while
+    // the program runs was removed where its answer arrived (issue #1643),
+    // and the note says what the debugger returned instead.
+    const { threads, unlisted } = await ctx.sessionManager.listThreads(args.sessionId);
+    return jsonResult({ success: true, threads, ...(unlisted ? { note: ErrorMessages.threadsUnlisted(unlisted) } : {}) });
   } catch (error) {
     ctx.logger.error('Failed to list threads', { error });
     const state = ctx.sessionManager.getSession(args.sessionId)?.state;

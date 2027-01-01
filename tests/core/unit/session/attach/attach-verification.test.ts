@@ -6,6 +6,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import type { DebugProtocol } from '@vscode/debugprotocol';
+import { ENGINE_THREADS_UNLISTED_FIELD } from '@debugmcp/shared';
 import { verifyAttachThreads } from '../../../../../src/session/attach/attach-verification.js';
 
 type Probe = (timeoutMs: number) => Promise<DebugProtocol.ThreadsResponse | undefined>;
@@ -14,6 +15,7 @@ function fakeProxy(probe: Probe) {
   const proxy = new EventEmitter() as EventEmitter & {
     sendDapRequest: ReturnType<typeof vi.fn>;
     getAdapterStderrTail: () => string | undefined;
+    startStatus?: 'not-sent' | 'pending' | 'succeeded' | 'refused';
   };
   proxy.sendDapRequest = vi.fn((_command: string, _args: unknown, options: { timeoutMs: number }) => probe(options.timeoutMs));
   proxy.getAdapterStderrTail = () => undefined;
@@ -23,6 +25,9 @@ function fakeProxy(probe: Probe) {
 const ctx = { logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } } as never;
 const threads = (list: DebugProtocol.Thread[]): DebugProtocol.ThreadsResponse =>
   ({ seq: 0, type: 'response', request_seq: 1, command: 'threads', success: true, body: { threads: list } });
+/** The funnel's reading of an engine's placeholder (issue #1643): no thread, and why. */
+const unlisted = (reason: 'running' | 'unavailable'): DebugProtocol.ThreadsResponse =>
+  ({ seq: 0, type: 'response', request_seq: 1, command: 'threads', success: true, body: { threads: [], [ENGINE_THREADS_UNLISTED_FIELD]: reason } as DebugProtocol.ThreadsResponse['body'] });
 
 describe('verifyAttachThreads', () => {
   it('answers with the threads the debugger reports, and bounds the request by the window', async () => {
@@ -144,5 +149,84 @@ describe('verifyAttachThreads', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  describe('the engine lists no thread because the target runs (issue #1643)', () => {
+    it('is a debuggable target once the adapter has answered the attach: verified on the first poll', async () => {
+      const proxy = fakeProxy(async () => unlisted('running'));
+      proxy.startStatus = 'succeeded';
+
+      const result = await verifyAttachThreads(ctx, { proxyManager: proxy as never, verifyTimeoutMs: 1000, pollIntervalMs: 10 });
+
+      expect(result).toEqual({ ok: true, threads: [], unlisted: 'running' });
+      expect(proxy.sendDapRequest).toHaveBeenCalledTimes(1);
+      expect(proxy.listenerCount('error') + proxy.listenerCount('exit')).toBe(0);
+    });
+
+    it('is not yet, while the attach answer is in flight: polling goes on, listening for the adapter, until it answers', async () => {
+      const proxy = fakeProxy(async () => unlisted('running'));
+      proxy.startStatus = 'pending';
+      setTimeout(() => { proxy.startStatus = 'succeeded'; }, 40);
+
+      const result = await verifyAttachThreads(ctx, { proxyManager: proxy as never, verifyTimeoutMs: 2000, pollIntervalMs: 10 });
+
+      expect(result).toEqual({ ok: true, threads: [], unlisted: 'running' });
+      expect(proxy.sendDapRequest.mock.calls.length).toBeGreaterThan(1);
+    });
+
+    it('fails in the adapter\'s words when it refuses the attach after saying the program runs (CodeLLDB, attach-first)', async () => {
+      const proxy = fakeProxy(async () => unlisted('running'));
+      proxy.startStatus = 'pending';
+      setTimeout(() => proxy.emit('error', new Error('Attach failed: process 4242: Operation not permitted')), 30);
+
+      const result = await verifyAttachThreads(ctx, { proxyManager: proxy as never, verifyTimeoutMs: 2000, pollIntervalMs: 10 });
+
+      expect(result).toEqual({ ok: false, proxyGone: true, lastFailure: 'Attach failed: process 4242: Operation not permitted' });
+    });
+
+    it('race (a): the proxy goes away while the running answer is in flight; the late answer proves nothing', async () => {
+      let answer!: (response: DebugProtocol.ThreadsResponse) => void;
+      const proxy = fakeProxy(() => new Promise((resolve) => { answer = resolve; }));
+      proxy.startStatus = 'succeeded';
+      setTimeout(() => {
+        proxy.emit('exit', 1, undefined, false);
+        answer(unlisted('running'));
+      }, 20);
+
+      const result = await verifyAttachThreads(ctx, { proxyManager: proxy as never, verifyTimeoutMs: 2000, pollIntervalMs: 10 });
+
+      expect(result).toEqual({ ok: false, proxyGone: true, lastFailure: 'it exited (code=1)' });
+    });
+
+    it('an attach never answered within the window fails, naming it', async () => {
+      const proxy = fakeProxy(async () => unlisted('running'));
+      proxy.startStatus = 'pending';
+
+      const result = await verifyAttachThreads(ctx, { proxyManager: proxy as never, verifyTimeoutMs: 80, pollIntervalMs: 10 });
+
+      expect(result).toMatchObject({ ok: false, proxyGone: false });
+      expect((result as { lastFailure: string }).lastFailure).toBe('the debugger reported the program running but has not answered the attach request');
+    });
+
+    it("the engine's unavailable placeholder is not yet: it retries, and a failure quotes it", async () => {
+      let calls = 0;
+      const proxy = fakeProxy(async () => (++calls < 3 ? unlisted('unavailable') : threads([{ id: 1, name: '[Go 1] main.main' }])));
+      proxy.startStatus = 'succeeded';
+      expect(await verifyAttachThreads(ctx, { proxyManager: proxy as never, verifyTimeoutMs: 1000, pollIntervalMs: 10 }))
+        .toEqual({ ok: true, threads: [{ id: 1, name: '[Go 1] main.main' }] });
+
+      const stuck = fakeProxy(async () => unlisted('unavailable'));
+      stuck.startStatus = 'succeeded';
+      const failed = await verifyAttachThreads(ctx, { proxyManager: stuck as never, verifyTimeoutMs: 60, pollIntervalMs: 10 });
+      expect(failed).toMatchObject({ ok: false, proxyGone: false, lastFailure: 'the debugger answered with a placeholder instead of a thread list' });
+    });
+
+    it('zero threads with no verdict still fails as #124 and #758 require, whatever the attach answer said', async () => {
+      const proxy = fakeProxy(async () => threads([]));
+      proxy.startStatus = 'succeeded';
+
+      const result = await verifyAttachThreads(ctx, { proxyManager: proxy as never, verifyTimeoutMs: 60, pollIntervalMs: 10 });
+
+      expect(result).toEqual({ ok: false, proxyGone: false, lastFailure: 'debugger reported zero threads' });
+    });
   });
 });

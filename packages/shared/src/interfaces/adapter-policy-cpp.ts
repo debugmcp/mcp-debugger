@@ -20,6 +20,7 @@ import {
   lldbGeneratedFileCandidates,
   LLDB_LOCAL_SCOPE_NAMES,
   LLDB_ONE_SOURCE_BREAKPOINT_PER_LINE,
+  LLDB_THREAD_PLACEHOLDERS,
   validateCodeLLDBExecutable,
   matchesLldbAdapterCommand,
   buildLldbSpawnConfig,
@@ -91,6 +92,8 @@ export const CppAdapterPolicy = {
       withholdLldbExpressionFromWire(request, gate, { allowsExpressionsOverride: true }),
   },
   oneSourceBreakpointPerLine: LLDB_ONE_SOURCE_BREAKPOINT_PER_LINE,
+  // CodeLLDB's running dummy `{0, ""}` is not a thread (issue #1643).
+  threadPlaceholders: LLDB_THREAD_PLACEHOLDERS,
   supportsFunctionBreakpoints: true,
   // Unlike Rust (issue #303), a bare 'main' in C/C++ IS the user's entry
   // function — LLDB binds it to the right symbol, so no name hint is needed.

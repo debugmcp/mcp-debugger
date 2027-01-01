@@ -269,6 +269,7 @@ export {
   validateCobolBreakpoint,
   REFUSED_EXPRESSION_PREFIX,
   formatLldbRefusedExpressionReason,
+  LLDB_THREAD_PLACEHOLDERS,
   type LldbPolicyGuardOptions
 } from './interfaces/lldb-policy-shared.js';
 export * from './utils/cobol-expression.js';
@@ -444,6 +445,14 @@ export {
   runGuard,
   type GuardOutcome
 } from './utils/guard-failure.js';
+export {
+  ENGINE_THREADS_UNLISTED_FIELD,
+  readThreadList,
+  threadsUnlistedOf,
+  type ThreadListReading,
+  type ThreadPlaceholder,
+  type ThreadsUnlisted
+} from './utils/thread-placeholders.js';
 export { CODELLDB_DEEP_NESTING, codelldbDeepNestingNote, codelldbNestingDepth } from './utils/codelldb-nesting.js';
 export {
   splitCobolLogMessage,

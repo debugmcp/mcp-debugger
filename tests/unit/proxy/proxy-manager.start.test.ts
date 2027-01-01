@@ -147,6 +147,20 @@ describe('ProxyManager.start', () => {
     (proxyManager as unknown as { isInitialized: boolean }).isInitialized = true;
   };
 
+  it('records the attach answer whenever it arrives, after readiness included: an attach-first adapter answers attach after configurationDone (issue #1643)', async () => {
+    await completeStart();
+    const stage = (stage: 'request_pending' | 'response_received', command: string) =>
+      fakeProcess.emit('message', { type: 'status', status: 'dap_handshake_stage', sessionId: baseConfig.sessionId, stage, command });
+    stage('request_pending', 'attach');
+    expect(proxyManager.startStatus).toBe('pending');
+    // CodeLLDB: readiness is reported at configurationDone, before the attach answer.
+    fakeProcess.emit('message', { type: 'status', status: 'adapter_configured_and_launched', sessionId: baseConfig.sessionId });
+    expect(proxyManager.startStatus).toBe('pending');
+    stage('response_received', 'attach');
+    // What attach verification requires before it takes a "running" thread answer as proof.
+    expect(proxyManager.startStatus).toBe('succeeded');
+  });
+
   it('launches the proxy process and sends the init command', async () => {
     // Default mock in beforeEach handles init-received
     await proxyManager.start(baseConfig);

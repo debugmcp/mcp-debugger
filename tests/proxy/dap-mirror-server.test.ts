@@ -16,6 +16,7 @@ import {
 } from '../../src/proxy/dap-mirror-server.js';
 import { DapFrameDecoder, encodeDapMessage } from '../../src/proxy/dap-framing.js';
 import type { ILogger } from '../../src/proxy/dap-proxy-interfaces.js';
+import { ENGINE_GUARD_UNCHECKED_FIELD, ENGINE_THREADS_UNLISTED_FIELD } from '@debugmcp/shared';
 
 const createMockLogger = (): ILogger => ({
   info: vi.fn(),
@@ -433,6 +434,30 @@ describe('DapMirrorServer', () => {
         expect(response?.body).toEqual({ forwarded: command });
         expect(response?.request_seq).toBe(sentSeqs.get(command));
       }
+    });
+
+    it("never writes the server's reserved fields to an IDE: a threads verdict and an unchecked note stay inside (issue #1643)", async () => {
+      const h = await createHarness();
+      h.host.forwardRequest.mockImplementation(async (command) => ({
+        seq: 999,
+        type: 'response',
+        request_seq: 0,
+        command,
+        success: true,
+        body: command === 'threads'
+          ? { threads: [], [ENGINE_THREADS_UNLISTED_FIELD]: 'running' }
+          : { result: '1', variablesReference: 0, [ENGINE_GUARD_UNCHECKED_FIELD]: 'Not checked' }
+      }));
+      const socket = h.connect();
+      await join(h, socket);
+      send(socket, request('threads'));
+      send(socket, request('evaluate', { expression: 'x' }));
+      await flush();
+
+      // Decoded from the bytes the mirror wrote to the socket.
+      expect(responseFor(socket, 'threads')?.body).toEqual({ threads: [] });
+      expect(responseFor(socket, 'evaluate')?.body).toEqual({ result: '1', variablesReference: 0 });
+      expect(JSON.stringify(socket.written)).not.toContain('__mcpDebugger');
     });
 
     it('relays adapter failures as error responses', async () => {

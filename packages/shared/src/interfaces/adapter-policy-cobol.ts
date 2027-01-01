@@ -44,7 +44,8 @@ import {
   validateCobolBreakpoint,
   validateLldbCondition,
   withholdCobolBreakpointFromWire,
-  withholdLldbExpressionFromWire
+  withholdLldbExpressionFromWire,
+  LLDB_THREAD_PLACEHOLDERS
 } from './lldb-policy-shared.js';
 
 /**
@@ -273,6 +274,9 @@ export const CobolAdapterPolicy = {
     withholdExpressionFromWire: (request, gate) =>
       withholdLldbExpressionFromWire(request, gate, { allowsExpressionsOverride: true }),
   },
+  // The shim forwards `threads` to CodeLLDB unchanged, so the engine's running
+  // dummy `{0, ""}` reaches this connection (issue #1643).
+  threadPlaceholders: LLDB_THREAD_PLACEHOLDERS,
   // Intentionally omits `oneSourceBreakpointPerLine` (issue #1593): unlike direct
   // CodeLLDB consumers (cpp, rust), the COBOL shim's `BreakpointTable` deduplicates
   // same-line client entries into one engine breakpoint per line and evaluates every

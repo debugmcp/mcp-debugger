@@ -355,7 +355,11 @@ export class AttachController {
         throw new Error(reason);
       }
       assertTargetPresent();
-      const { threads } = verification;
+      const threads: DebugProtocol.Thread[] = verification.threads;
+      // The engine listed no thread because the target runs (issue #1643),
+      // after accepting the attach: no thread is chosen or cached, and a stop
+      // that raced the reading still anchors the attach below.
+      const runningUnlisted = verification.unlisted === 'running';
 
       // The debugger's own stop names the thread to anchor on. A debugger that
       // stops the target on attach (CodeLLDB; the COBOL shim then re-anchors that
@@ -383,17 +387,23 @@ export class AttachController {
       const observedThread = stoppedThread ?? (stoppedThreadId !== undefined
         ? { id: stoppedThreadId, name: 'stopped thread' }
         : undefined);
-      const chosen = programThread ?? observedThread ?? mainThread ?? threads[0];
-      const discoveredThreadId = chosen.id;
-      const rule = programThread
-        ? programThread.id === stoppedThreadId ? 'the thread of the observed attach stop' : `the first thread whose stack reaches user code (the stop was reported on ${stoppedThreadId})`
-        : observedThread ? 'the thread of the observed attach stop' : mainThread ? 'named main' : 'the first listed';
-      this.ctx.logger.info(
-        `[SessionManager] Discovered ${threads.length} threads. Using threadId=${discoveredThreadId} (name=${chosen.name}, ${rule})`
-      );
-      if (observed) observed.setCurrentThreadId(discoveredThreadId);
-      else if (session.state !== SessionState.PAUSED) proxyManager.setCurrentThreadId(discoveredThreadId);
-      this.ctx.logger.info(`[SessionManager] Set threadId=${discoveredThreadId} for attach mode`);
+      const chosen: DebugProtocol.Thread | undefined = programThread ?? observedThread ?? mainThread ?? threads[0];
+      const discoveredThreadId = chosen?.id;
+      if (chosen && discoveredThreadId !== undefined) {
+        const rule = programThread
+          ? programThread.id === stoppedThreadId ? 'the thread of the observed attach stop' : `the first thread whose stack reaches user code (the stop was reported on ${stoppedThreadId})`
+          : observedThread ? 'the thread of the observed attach stop' : mainThread ? 'named main' : 'the first listed';
+        this.ctx.logger.info(
+          `[SessionManager] Discovered ${threads.length} threads. Using threadId=${discoveredThreadId} (name=${chosen.name}, ${rule})`
+        );
+        if (observed) observed.setCurrentThreadId(discoveredThreadId);
+        else if (session.state !== SessionState.PAUSED) proxyManager.setCurrentThreadId(discoveredThreadId);
+        this.ctx.logger.info(`[SessionManager] Set threadId=${discoveredThreadId} for attach mode`);
+      } else {
+        this.ctx.logger.info(
+          '[SessionManager] The debugger reported the target running and listed no thread (issue #1643): no thread is set for attach mode'
+        );
+      }
 
       assertTargetPresent();
       // stopOnEntry controls our pause request, not stops the target itself
@@ -445,7 +455,9 @@ export class AttachController {
             `[SessionManager] Post-attach pause not requested for session ${sessionId}: the breakpoint re-send was not answered by the target session (issue #1146)`
           );
         } else if (attachBehavior?.pauseAfterAttach) {
-          const pauseThreadId = pauseAllThreadId(attachBehavior) ?? discoveredThreadId;
+          // Zero, the pause tool's own "no thread known", when the target runs
+          // with no thread listed (issue #1643).
+          const pauseThreadId = pauseAllThreadId(attachBehavior) ?? discoveredThreadId ?? 0;
           const pauseOutcome = await this.pauseCoordinator.requestPause({
             session,
             proxyManager,
@@ -517,6 +529,12 @@ export class AttachController {
           : attachedTo,
         ...(attachPausePending ? { pending: true } : {}),
         ...(landing ? landingFields(landing) : {}),
+        // What the debugger returned instead of threads, only for an attach
+        // that leaves the target running: a stop that raced the reading wins,
+        // and its landing speaks (issue #1643).
+        ...(runningUnlisted && !landing && !attachPausePending && session.state === SessionState.RUNNING
+          ? { note: ErrorMessages.threadsUnlisted('running') }
+          : {}),
         ...(snapshot ? { snapshot } : {}),
         ...(session.run.attachFootprint ? { attachFootprint: session.run.attachFootprint } : {}),
         // What the attach's logpoint check said (issue #1334): not checked, and why.
