@@ -38,7 +38,8 @@ never forwarded anywhere.
 | dart | A (or B in-pod) | VM service, e.g. 8181 (`dart --enable-vm-service=8181 --disable-service-auth-codes`) | container path (conditional breakpoints and logpoints; no function breakpoints) | none (the VM reports the paths it compiled) | `adapterConfig.vmServiceUri: "ws://127.0.0.1:8181/ws"`; with auth codes on, the URI must carry the token the VM printed; Flutter apps are host-only |
 | cpp / c / cobol | **B only** (attach by PID) | — | function, or DWARF compile path | `adapterConfig.program` | needs `--profile=general` (SYS_PTRACE) |
 | dotnet | — | — | — | — | PID-only attach + not in the Docker image → no k8s recipe today |
-| go, rust | — | — | — | — | attach not implemented |
+| go | — | — | — | — | local-PID attach only (no headless Delve by port yet, #1537), not tried in a pod → no k8s recipe today |
+| rust | — | — | — | — | attach not implemented |
 
 Per-language copy-paste configs: **[examples/kubernetes/attach-presets.md](../examples/kubernetes/attach-presets.md)**.
 

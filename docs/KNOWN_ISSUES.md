@@ -28,10 +28,13 @@ docker run -i --rm -v $(pwd):/workspace debugmcp/mcp-debugger:latest
 `list_supported_languages` reports per-mode availability (`modes.launch` / `modes.attach`)
 with reasons. The gaps worth knowing up front:
 
-- **Rust and Go have no attach implementation.** Both adapter factories declare
+- **Rust has no attach implementation.** Its adapter factory declares
   `modes: { launch: true, attach: 'none' }`, and `attach_to_process` fails fast with
   `Attach mode is not implemented for '<language>'` before any session state changes.
   Use `start_debugging` to launch the program instead.
+- **Go attach is by local PID only.** `attach_to_process` starts a local `dlv dap` and attaches
+  it to `processId`; connecting to a headless Delve by `port` is refused by name (#1537).
+  Verified on Linux only; see the [Go guide](./go/README.md#attach-to-a-running-go-process).
 - **C/C++ attach is attach-by-PID only.** `attach_to_process` requires a numeric
   `processId`; a `host`/`port` target is refused up front, by name — *"'cpp' does not attach
   by port … Its attach_to_process takes: processId"* (the attach addressing contract, #903). On Linux,
