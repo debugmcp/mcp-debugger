@@ -36,7 +36,10 @@ export class ReturnBreakpoint {
 
   async arm(address: bigint): Promise<boolean> {
     // Never overwrite an unresolved address. Fall back to ordinary stepping.
-    if (this.present) return false;
+    if (this.present) {
+      this.logger.warn('Skipping PERFORM return because a return is still pending. Using the engine step.');
+      return false;
+    }
     const attempt: State = { kind: 'arming', address };
     this.state = attempt;
     this.lateArm = new AbortController();

@@ -396,6 +396,7 @@ describe('cobol shim PERFORM-aware stepping', () => {
     await client.request('stepOut', { threadId: 1 });
     await client.nextEvent('stopped');
     expect(engine.received('setInstructionBreakpoints').slice(2).map(r => r.arguments.breakpoints)).toEqual([[], []]);
+    expect(h!.logs.filter(line => line.includes('a return is still pending'))).toHaveLength(1);
   });
 
   it.each(['next', 'stepOut'])('answers %s and continue once after a queued planning stop', async command => {
