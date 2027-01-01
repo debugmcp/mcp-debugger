@@ -61,6 +61,14 @@ describe('ChildConnections: holding and releasing a reported child', () => {
     expect(root.respondToReverseRequest).not.toHaveBeenCalled();
   });
 
+  it('does not confirm a debugpy release when the rejection write returns no result', async () => {
+    root.respondToReverseRequest.mockReturnValueOnce(undefined);
+    root.emit('child-report', { request: startDebugging(7), report });
+
+    expect(await connections.releaseWithConfirmation(sent[0].reportId as string, 'cap')).toEqual({ held: true, released: false });
+    expect(root.respondToReverseRequest).toHaveBeenCalledWith(startDebugging(7), {}, false, 'cap');
+  });
+
   it('release answers the held request success:false once', () => {
     root.emit('child-report', { request: startDebugging(7), report });
     const reportId = sent[0].reportId as string;
@@ -743,6 +751,7 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
     root = createMockDapClient();
     childClient = createMockDapClient();
     releaseClient = createMockDapClient();
+    releaseClient.sendRequest.mockResolvedValue({ success: true, body: {} });
     dapClientFactory = {
       create: vi.fn((_host: string, _port: number, _policy: unknown, opts?: { traceLabel?: string }) =>
         opts?.traceLabel?.startsWith('release:') ? releaseClient : childClient)
@@ -1155,6 +1164,17 @@ describe('ChildConnections under the throwaway-attach lever (js-debug, issue #10
       });
       return ending;
     }
+
+    it('confirms a throwaway release acknowledged only by terminated after the disconnect write', async () => {
+      const ending = wireReleaseEnding(releaseClient, async () => {
+        ending.event('terminated', {});
+        throw new Error('socket closed');
+      });
+      root.emit('child-report', { request: jsStartDebugging(7), report: jsReport });
+      const result = connections.releaseWithConfirmation(reported()[0].reportId as string, 'cap');
+      await throwawayRan(releaseClient);
+      expect((await result).released).toBe(true);
+    });
 
     it('close() before configurationDone releases via throwaway instead of sending disconnect on the unbound adoption socket (issue #1543)', async () => {
       // Before configurationDone, js-debug has not bound the target or
@@ -2565,7 +2585,7 @@ describe('ChildConnections: release confirmation outcomes (issue #1221)', () => 
       if (command === 'attach') {
         setImmediate(() => okReleaseClient.emit('event', { event: 'thread', body: { reason: 'started', threadId: 1 } }));
       }
-      return { body: {} };
+      return { success: true, body: {} };
     });
 
     const connections = new ChildConnections({
@@ -2621,7 +2641,7 @@ describe('ChildConnections: release confirmation outcomes (issue #1221)', () => 
           if (command === 'attach') {
             setImmediate(() => fallbackClient.emit('event', { event: 'thread', body: { reason: 'started', threadId: 1 } }));
           }
-          return { body: {} };
+          return { success: true, body: {} };
         });
       } else {
         fallbackClient.connect.mockRejectedValue(new Error('throwaway failed'));

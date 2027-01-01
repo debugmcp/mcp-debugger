@@ -1877,7 +1877,7 @@ export abstract class SessionManagerCore extends EventEmitter {
           if (!cause || resp?.body?.closed === true || this.isSubtreeClosing(parent)) {
             return;
           }
-          const confirmed = resp?.body?.released !== false;
+          const confirmed = resp?.body?.released === true;
           this.recordChildReleaseOnLineage(parent, cause, releaseCap, confirmed);
         })
         .catch((err) => {
