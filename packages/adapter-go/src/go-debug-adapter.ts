@@ -359,10 +359,13 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
     return goConfig;
   }
   
-  readonly supportedAttachKeys = [
+  /** Delve attach options forwarded as given; everything else in the attach is pinned. */
+  private static readonly DELVE_ATTACH_OPTIONS = [
     'substitutePath', 'stackTraceDepth', 'showGlobalVariables',
     'hideSystemGoroutines', 'goroutineFilters', 'backend'
   ] as const;
+
+  readonly supportedAttachKeys = ['processId', 'stopOnEntry', ...GoDebugAdapter.DELVE_ATTACH_OPTIONS] as const;
 
   private attachNotices: LaunchConfigDiagnostic[] = [];
 
@@ -375,9 +378,22 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
 
   transformAttachConfig(config: GenericAttachConfig): LanguageSpecificAttachConfig {
     this.attachNotices = [];
-    const processId = Number(config.processId);
-    if (!Number.isInteger(processId) || processId <= 0) {
-      throw new AdapterError('Go attach requires a positive integer processId.', AdapterErrorCode.UNSUPPORTED_OPERATION);
+    const processId = goProcessId(config.processId);
+    if (processId === undefined) {
+      throw new AdapterError(
+        `Go attach requires processId as a whole number from 1 to ${MAX_PROCESS_ID} (a number, or a string of decimal digits); received ${describeValue(config.processId)}.`,
+        AdapterErrorCode.UNSUPPORTED_OPERATION
+      );
+    }
+    // Delve's attach stops the target; stopOnEntry false resumes it after
+    // configurationDone. Only a boolean is a choice.
+    const stopOnEntry = typeof config.stopOnEntry === 'boolean' ? config.stopOnEntry : true;
+    if (config.stopOnEntry !== undefined && typeof config.stopOnEntry !== 'boolean') {
+      this.attachNotices.push({
+        scope: 'launch',
+        key: 'stopOnEntry',
+        message: `expected a boolean, received ${describeValue(config.stopOnEntry)}; using the default (true)`
+      });
     }
 
     const attach: LanguageSpecificAttachConfig = {
@@ -385,13 +401,13 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
       request: 'attach',
       mode: 'local',
       processId,
-      stopOnEntry: config.stopOnEntry ?? true,
+      stopOnEntry,
       stackTraceDepth: 50,
       showGlobalVariables: false,
       hideSystemGoroutines: true
     };
-    for (const key of this.supportedAttachKeys) {
-      if (config[key] !== undefined) attach[key] = config[key];
+    for (const key of GoDebugAdapter.DELVE_ATTACH_OPTIONS) {
+      if (Object.hasOwn(config, key) && config[key] !== undefined) attach[key] = config[key];
     }
     this.attachNotices.push({
       scope: 'launch',
@@ -664,6 +680,33 @@ You can also specify the Go path explicitly in your debug configuration.`;
  * compile-and-run target (`debug`); anything else — a prebuilt binary, or a
  * path that cannot be read — runs as it is (`exec`).
  */
+/** The largest PID a 32-bit pid_t holds: a larger number reaches ptrace truncated to another process. */
+const MAX_PROCESS_ID = 2147483647;
+
+/**
+ * A PID from an attach request: a safe-integer number, or a string of
+ * decimal digits, from 1 to MAX_PROCESS_ID. Anything else is refused rather
+ * than coerced (Number() reads true as 1, '0x10' as 16, '1e2' as 100).
+ */
+function goProcessId(value: unknown): number | undefined {
+  const parsed = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : undefined;
+  return parsed !== undefined && Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= MAX_PROCESS_ID
+    ? parsed
+    : undefined;
+}
+
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'nothing';
+  if (typeof value === 'number') return String(value);
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 async function inferLaunchMode(program: unknown): Promise<GoLaunchConfig['mode']> {
   if (typeof program !== 'string') {
     return 'exec';

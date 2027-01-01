@@ -38,6 +38,44 @@ describe('GoDebugAdapter launch and attach configuration', () => {
     expect(() => adapter.transformAttachConfig({ request: 'attach', processId })).toThrow(/processId/);
   });
 
+  // A pid_t is 32 bits: a larger number reaches ptrace truncated to another
+  // process. Only a safe-integer number or a string of decimal digits names a
+  // PID; Number() would read true as 1, '0x10' as 16, '1e2' as 100.
+  it.each([
+    true, false, null, 2147483648, 4294967296, 4294967296 + 1234, Number.MAX_SAFE_INTEGER, 1e20,
+    Number.NaN, Number.POSITIVE_INFINITY, '0x10', '1e2', '123.0', ' 123', '123 ', '+123', '-5', '', '2147483648',
+    [123], { pid: 123 }
+  ])('refuses processId %j by name, with the range', processId => {
+    expect(() => adapter.transformAttachConfig({ request: 'attach', processId } as never))
+      .toThrow(/processId.*1 to 2147483647/);
+  });
+
+  it.each([
+    [1, 1], ['1', 1], [2147483647, 2147483647], ['2147483647', 2147483647], ['0042', 42]
+  ] as const)('accepts processId %j as %d', (processId, expected) => {
+    expect(adapter.transformAttachConfig({ request: 'attach', processId }).processId).toBe(expected);
+  });
+
+  it('takes only a boolean stopOnEntry; anything else is the default (true), and says so', () => {
+    expect(adapter.transformAttachConfig({ request: 'attach', processId: 7, stopOnEntry: false }).stopOnEntry).toBe(false);
+    adapter.consumeLaunchConfigDiagnostics();
+    const result = adapter.transformAttachConfig({ request: 'attach', processId: 7, stopOnEntry: 'false' } as never);
+    expect(result.stopOnEntry).toBe(true);
+    expect(adapter.consumeLaunchConfigDiagnostics()).toEqual(expect.arrayContaining([
+      { key: 'stopOnEntry', scope: 'launch', message: expect.stringMatching(/boolean.*default/) }
+    ]));
+  });
+
+  it('recognizes stopOnEntry and processId as attach keys', () => {
+    expect(adapter.supportedAttachKeys).toEqual(expect.arrayContaining(['stopOnEntry', 'processId']));
+  });
+
+  it('copies only own keys, never one inherited through the prototype', () => {
+    const config = Object.create({ backend: 'rr' }) as Record<string, unknown>;
+    Object.assign(config, { request: 'attach', processId: 7 });
+    expect(adapter.transformAttachConfig(config as never)).not.toHaveProperty('backend');
+  });
+
   it('forwards only supported Delve attach options', () => {
     const options = {
       backend: 'native', stackTraceDepth: 12, showGlobalVariables: true, hideSystemGoroutines: false,

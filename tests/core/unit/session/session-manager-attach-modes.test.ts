@@ -444,6 +444,42 @@ describe('SessionManagerOperations attach modes', () => {
       expect(mockSession.state).toBe(SessionState.CREATED);
     }
 
+    // adapterConfig is merged over the top-level arguments (ProxyLauncher), so
+    // an addressing key in both used to attach to the adapterConfig value
+    // while the answer named the top-level one (issue #1537, review round 2).
+    it.each([
+      { name: 'processId', request: { processId: 1234, adapterConfig: { processId: 9999 } }, meta: 'pid', values: ['1234', '9999'] },
+      { name: 'processId as digits', request: { processId: 1234, adapterConfig: { processId: '9999' } }, meta: 'pid', values: ['1234', '"9999"'] },
+      { name: 'port', request: { port: 5678, adapterConfig: { port: 5679 } }, meta: 'port', values: ['5678', '5679'] },
+      { name: 'host', request: { port: 5678, host: '127.0.0.1', adapterConfig: { host: 'other.example' } }, meta: 'port', values: ['"127.0.0.1"', '"other.example"'] }
+    ] as const)('refuses an adapterConfig $name that disagrees with the top-level one, naming both, before any state change', async ({ request, meta, values }) => {
+      mockSession.language = meta === 'pid' ? DebugLanguage.CPP : DebugLanguage.PYTHON;
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(meta === 'pid' ? pidOnly : portOnly);
+
+      const result = await operations.attachToProcess('test-session', { ...request, stopOnEntry: false } as never);
+
+      expect(result.success).toBe(false);
+      const key = Object.keys(request.adapterConfig)[0];
+      expect(result.error).toContain(`adapterConfig.${key}`);
+      for (const value of values) expect(result.error).toContain(value);
+      expectNoStateChange();
+    });
+
+    it.each([
+      { name: 'the same processId in both', request: { processId: 1234, adapterConfig: { processId: 1234 } }, meta: 'pid' },
+      { name: 'the same processId as digits', request: { processId: 1234, adapterConfig: { processId: '1234' } }, meta: 'pid' },
+      { name: 'an adapterConfig host with a top-level port only (#1617)', request: { port: 5678, adapterConfig: { host: 'target.example' } }, meta: 'port' },
+      { name: 'an adapterConfig processId beside a port only (#903)', request: { port: 5678, adapterConfig: { processId: 4242 } }, meta: 'port' }
+    ] as const)('still attaches with $name', async ({ request, meta }) => {
+      mockSession.language = meta === 'pid' ? DebugLanguage.CPP : DebugLanguage.PYTHON;
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(meta === 'pid' ? pidOnly : portOnly);
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter());
+
+      const result = await operations.attachToProcess('test-session', { ...request, stopOnEntry: false } as never);
+
+      expect(result.success, JSON.stringify(result)).toBe(true);
+    });
+
     it('refuses processId on a port-only language by name, before any state change (issue #895)', async () => {
       mockSession.language = DebugLanguage.JAVA;
       vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(portOnly);
@@ -1076,6 +1112,30 @@ describe('SessionManagerOperations attach modes', () => {
       // attach config handed to the proxy.
       const proxyConfig = mockProxyManager.start.mock.calls[0][0];
       expect(proxyConfig.launchConfig).toHaveProperty('pathMapping');
+    });
+
+    it('names a key the transform pins to its own value as ignored, never as forwarded as-is (issue #1537)', async () => {
+      // Go's attach pins mode: 'local', type and request: the caller's value
+      // never reaches the adapter, whatever the key is called.
+      const adapterStub = makeDirectConnectAdapter(
+        (cfg) => ({ ...cfg, request: 'attach', type: 'go', mode: 'local' }),
+        ['pathMappings']
+      );
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(adapterStub);
+
+      const result = await operations.attachToProcess('test-session', {
+        host: '127.0.0.1',
+        port: 12345,
+        stopOnEntry: false,
+        adapterConfig: { mode: 'remote', type: 'lldb', extra: 1 }
+      });
+
+      expect(result.success).toBe(true);
+      const warning = result.data?.warning ?? '';
+      expect(warning).toMatch(/were ignored: mode, type/);
+      expect(warning).toMatch(/forwarded to the ruby adapter as-is: extra$/m);
+      const proxyConfig = mockProxyManager.start.mock.calls[0][0];
+      expect(proxyConfig.launchConfig).toMatchObject({ mode: 'local', type: 'go', extra: 1 });
     });
 
     it('still warns "ignored" for a listed key the transform drops (union with #450)', async () => {

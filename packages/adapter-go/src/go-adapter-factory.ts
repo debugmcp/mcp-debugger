@@ -52,7 +52,6 @@ export class GoAdapterFactory implements IAdapterFactory {
       documentationUrl: 'https://github.com/debugmcp/mcp-debugger/docs/go',
       minimumDebuggerVersion: '0.17.0',
       fileExtensions: ['.go'],
-      // Attach is not implemented for Go yet
       modes: {
         launch: true,
         attach: 'spawn',

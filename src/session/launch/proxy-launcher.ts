@@ -19,6 +19,7 @@
  * found it.
  */
 import path from 'path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   AdapterConfig,
   type AttachFootprint,
@@ -42,6 +43,7 @@ import { ProxyConfig, launchConfigIsAttach } from '../../proxy/proxy-config.js';
 import { sessionRunDirectoryFor } from '../../proxy/session-log-layout.js';
 import { didYouMean } from '../../utils/did-you-mean.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
+import { attachAddressingConflict } from '../attach/attach-addressing.js';
 import type { CustomLaunchRequestArguments } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from '../session-store.js';
 import type { ProxyLaunchContext } from '../operations-context.js';
@@ -372,6 +374,10 @@ export class ProxyLauncher {
     const launchArgs = effectiveLaunchArgs as Record<string, unknown>;
     const isAttachMode = launchArgs.request === 'attach' ||
                          launchArgs.__attachMode === true;
+    if (isAttachMode) {
+      const conflict = attachAddressingConflict(dapLaunchArgs as Record<string, unknown> | undefined, adapterLaunchConfig);
+      if (conflict) throw new Error(conflict);
+    }
 
     const genericLaunchConfig: Record<string, unknown> = {
       ...effectiveLaunchArgs
@@ -691,7 +697,18 @@ export class ProxyLauncher {
           dropped.push(describeKey(key));
         }
       } else if (supportedKeys && !supportedKeys.includes(key)) {
-        forwardedUnknown.push(describeKey(key));
+        // A key the transform pins (Go's mode, type and request) is in the
+        // output with the adapter's value, not the caller's: ignored, not
+        // forwarded (issue #1537). A supported key may be normalized freely.
+        const pinned = !isDeepStrictEqual(
+          (transformedLaunchConfig as Record<string, unknown>)[key],
+          inputs.genericLaunchConfig[key]
+        );
+        if (pinned) {
+          if (!consumedKeys.includes(key)) dropped.push(describeKey(key));
+        } else {
+          forwardedUnknown.push(describeKey(key));
+        }
       }
     }
 

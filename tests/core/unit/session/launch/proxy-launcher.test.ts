@@ -518,6 +518,20 @@ describe('ProxyLauncher.buildAdapterLaunchPlan', () => {
     }
   });
 
+  it('refuses, for every way into an attach, an adapterConfig address that disagrees with the top-level one (issue #1537)', async () => {
+    const harness = makeHarness();
+    const target = makeSession({ language: DebugLanguage.CPP });
+    const request: ProxyLaunchRequest = {
+      scriptPath: 'attach://pid',
+      dapLaunchArgs: launchArgs({ request: 'attach', __attachMode: true, processId: 1234 }),
+      adapterLaunchConfig: { processId: 9999 }
+    };
+    await expect(harness.launcher.prepareLaunchInputs(target, request)).rejects.toThrow(/processId 1234 and adapterConfig\.processId 9999/);
+    // A launch's adapterLaunchConfig is not an address.
+    const launch: ProxyLaunchRequest = { scriptPath: SCRIPT, dapLaunchArgs: launchArgs({ port: 1 }), adapterLaunchConfig: { port: 2 } };
+    await expect(harness.launcher.prepareLaunchInputs(target, launch)).resolves.toBeDefined();
+  });
+
   it('a JavaScript attach with no stopOnEntry leaves the key the caller left out (every attach reader reads absent as no entry stop)', async () => {
     const adapter = new JavascriptDebugAdapter({ fileSystem: createMockFileSystem(), logger: createMockLogger(), environment: createMockEnvironment() });
     const harness = makeHarness({ adapter });

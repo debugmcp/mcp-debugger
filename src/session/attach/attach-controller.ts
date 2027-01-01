@@ -26,7 +26,7 @@ import {
   type ExceptionBreakMode
 } from '@debugmcp/shared';
 import type { AttachLocality } from '@debugmcp/shared';
-import { attachLocalityOf, attachPortHost, classifyAttachAddressing, parseAttachUri } from './attach-addressing.js';
+import { attachAddressingConflict, attachLocalityOf, attachPortHost, classifyAttachAddressing, parseAttachUri } from './attach-addressing.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
@@ -141,6 +141,13 @@ export class AttachController {
       return { success: false, state: session.state, error: verifyTimeoutCheck.error };
     }
     const verifyTimeoutOverride = verifyTimeoutCheck.timeoutMs;
+    // One target per request: an adapterConfig addressing key that disagrees
+    // with the top-level one would win the merge while the answer names the
+    // other (issue #1537, review round 2). Refused before any state change.
+    const addressingConflict = attachAddressingConflict(attachConfig as unknown as Record<string, unknown>, adapterConfig);
+    if (addressingConflict) {
+      return { success: false, state: session.state, error: addressingConflict };
+    }
 
     // Languages whose adapter declares no attach implementation fail fast,
     // before any state mutation (issue #331). Only an explicit 'none'
