@@ -1222,7 +1222,11 @@ export class ExecutionController {
         success: true,
         state: session.state,
         data: {
-          message: 'Paused',
+          // A refused resume restores PAUSED without replacing the stop (#1644).
+          // Compare the record that supplied the location, even if arrival retried.
+          message: !partialStop && lastStopBefore && reader.stop === lastStopBefore
+            ? ErrorMessages.pauseEarlierStop
+            : 'Paused',
           ...ownStopReason(reader.stop),
           ...fields,
           ...(snapshot ? { snapshot } : {})
