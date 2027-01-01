@@ -1065,6 +1065,14 @@ export const ErrorMessages = {
     `adapterConfig is merged over the top-level arguments, so the attach would not reach the target the request names. ` +
     `Pass ${key} once.`,
 
+  attachAliasConflict: (
+    left: { name: string; value: unknown },
+    right: { name: string; value: unknown },
+    different: boolean
+  ) => `${left.name} ${JSON.stringify(left.value)} and ${right.name} ${JSON.stringify(right.value)} ` +
+    (different ? 'name different targets' : 'name the target in ways that cannot be checked against each other') +
+    '. Pass only one.',
+
   /**
    * Error message for a processId attach that also names a host that is not
    * this machine (issue #903)

@@ -42,7 +42,8 @@ import type {
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
 import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
-import { DartDebugAdapter } from '@debugmcp/adapter-dart';
+import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
+import { DartAdapterFactory, DartDebugAdapter } from '@debugmcp/adapter-dart';
 import { runFactsOf } from '../../../../src/session/run-facts.js';
 import { isForeignAttach } from '../../../../src/server/handlers/shared.js';
 import { createMockAdapterDependencies } from '../../../test-utils/helpers/adapter-dependencies.js';
@@ -192,6 +193,96 @@ describe('SessionManagerOperations attach modes', () => {
     expect(mockProxyManager.start).toHaveBeenCalledWith(
       expect.objectContaining({ attachMode: true, executablePath: 'ruby' })
     );
+  });
+
+  describe('attach target aliases (#1650)', () => {
+    const socket = 'ws://remote.example:9999/id';
+    const js = new JavascriptAdapterFactory().getMetadata();
+    const dart = new DartAdapterFactory().getMetadata();
+
+    const different = 'name different targets';
+    const unchecked = 'cannot be checked against each other';
+    it.each([
+      ['port', 9229, 'attachSimplePort', 9999, js, different],
+      ['processId', 1234, 'attachSimplePort', '9999', js, unchecked],
+      ['port', 9229, 'websocketAddress', socket, js, different],
+      ['host', 'other.example', 'websocketAddress', socket, js, different],
+      ['host', 'localhost', 'websocketAddress', 'ws://127.0.0.1:9229/id', js, different],
+      ['processId', 1234, 'websocketAddress', socket, js, unchecked],
+      ['port', 9229, 'websocketAddress', 'invalid', js, unchecked],
+      ['port', 9229, 'attachSimplePort', 'invalid', js, unchecked],
+      ['port', 8181, 'vmServiceUri', socket, dart, different],
+      ['host', 'other.example', 'vmServiceUri', socket, dart, different],
+      ['port', 8181, 'vmServiceInfoFile', 'info.json', dart, unchecked],
+      ['host', 'other.example', 'vmServiceInfoFile', 'info.json', dart, unchecked],
+      ['adapterConfig.processId', 1234, 'attachSimplePort', 9999, js, unchecked],
+      ['adapterConfig.processId', 1234, 'websocketAddress', socket, js, unchecked],
+      ['adapterConfig.host', 'other.example', 'websocketAddress', socket, js, different],
+      ['adapterConfig.port', 9229, 'attachSimplePort', 9999, js, different],
+      ['adapterConfig.attachSimplePort', 9229, 'websocketAddress', socket, js, different],
+      ['adapterConfig.attachSimplePort', 9229, 'websocketAddress', 'invalid', js, unchecked],
+      ['adapterConfig.vmServiceUri', socket, 'vmServiceInfoFile', 'info.json', dart, unchecked]
+    ] as const)('refuses %s %j beside %s %j', async (first, a, key, b, meta, reason) => {
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(meta);
+      const nested = first.split('.')[1];
+      const result = await operations.attachToProcess(mockSession.id, {
+        ...(nested ? {} : { [first]: a }),
+        adapterConfig: { ...(nested ? { [nested]: a } : {}), [key]: b }, stopOnEntry: false
+      });
+      expect(result.error).toBe(
+        `${first} ${JSON.stringify(a)} and adapterConfig.${key} ${JSON.stringify(b)} ` +
+        (reason === different ? different : 'name the target in ways that ' + unchecked) + '. Pass only one.'
+      );
+      expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+      expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
+    });
+
+    it('gives the unsupported PID hint before comparing aliases', async () => {
+      mockSession.language = DebugLanguage.DART;
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(dart);
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId: 1234, adapterConfig: { vmServiceUri: socket }
+      });
+      expect(result.error).toContain('Dart attaches by VM-service URI');
+      expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+    });
+
+    it('also gates a direct proxy launch', async () => {
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(js);
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter());
+      await expect(internals(operations).proxyLauncher.start(mockSession, {
+        scriptPath: 'attach://remote', dapLaunchArgs: { request: 'attach', port: 9229 },
+        adapterLaunchConfig: { attachSimplePort: 9999 }
+      })).rejects.toThrow(/adapterConfig.attachSimplePort/);
+    });
+
+    it.each([
+      ['socket only', js, {}, { websocketAddress: socket }, { websocketAddress: socket }, ' at ' + socket],
+      ['transformed socket', js, { port: 9229 }, { websocketAddress: 'ws://original:9229/id' },
+        { host: '127.0.0.1', port: 9229, websocketAddress: socket }, ' at remote.example:9999'],
+      ['transformed port', js, { port: 9229 }, { attachSimplePort: '09229' },
+        { host: 'remote.example', port: 9999 }, ' at remote.example:9999'],
+      ['matching aliases', js, {}, { attachSimplePort: '09999', websocketAddress: socket },
+        { websocketAddress: socket }, ' at remote.example:9999'],
+      ['IPv6', js, { host: '::1' }, { websocketAddress: 'ws://[::1]:9229/id' },
+        { websocketAddress: socket }, ' at ' + socket],
+      ['ws default', js, { port: 80 }, { websocketAddress: 'ws://original/id' },
+        { websocketAddress: 'wss://remote.example/id' }, ' at remote.example:443'],
+      ['wss default', js, { port: 443 }, { websocketAddress: 'wss://original/id' },
+        { websocketAddress: 'ws://remote.example/id' }, ' at remote.example:80'],
+      ['service URI', dart, {}, { vmServiceUri: socket }, { vmServiceUri: socket }, ' at ' + socket],
+      ['service file', dart, {}, { vmServiceInfoFile: 'info.json' }, {}, ''],
+      ['case insensitive host', dart, { host: 'REMOTE.example', port: 9999 }, { vmServiceUri: socket },
+        { vmServiceUri: socket }, ' at remote.example:9999']
+    ] as const)('names the endpoint for %s', async (_, meta, outer, adapterConfig, transformed, suffix) => {
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(meta);
+      vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter({
+        transform: () => ({ request: 'attach', ...transformed })
+      }));
+      const result = await operations.attachToProcess(mockSession.id, { ...outer, adapterConfig, stopOnEntry: false });
+      expect(result.data?.message).toBe('Attached to process' + suffix);
+      if (suffix.includes('remote.example')) expect(mockSession.run.attachLocality).toBe('remote');
+    });
   });
 
   describe('Java attach host (#1617)', () => {

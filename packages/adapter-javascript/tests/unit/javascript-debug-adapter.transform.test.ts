@@ -1074,6 +1074,12 @@ describe('JavascriptDebugAdapter.transformAttachConfig by processId (issue #871)
     expect(activate).not.toHaveBeenCalled();
   });
 
+  it('still refuses attachSimplePort alone (#1650)', async () => {
+    const { adapter } = adapterWithActivation();
+    await expect(adapter.transformAttachConfig({ request: 'attach', attachSimplePort: '9999' } as any))
+      .rejects.toThrow(/JavaScript attach needs port/);
+  });
+
   it('still accepts a websocketAddress attach, the one port-less form js-debug honours', async () => {
     const { adapter, activate } = adapterWithActivation();
     const cfg = await adapter.transformAttachConfig({
