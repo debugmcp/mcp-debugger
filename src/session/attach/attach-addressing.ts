@@ -158,13 +158,6 @@ export function classifyAttachAddressing(
   }
   const accepts = (form: AttachAddressing): boolean => accepted.includes(form);
   const hints = modes?.attachHints ?? {};
-  const key = modes?.unsupportedAttachHostKey;
-  if (key && given(request.adapterConfig?.[key]) && !mergedHost(request)) {
-    return {
-      ok: false,
-      error: ErrorMessages.attachAddressingNotAccepted(language, `adapterConfig.${key}`, accepted, 'pass host')
-    };
-  }
 
   if (given(request.processId) && !accepts('processId')) {
     return {
@@ -294,6 +287,9 @@ export function attachAddressingConflict(
   }
   for (const [alias, form] of Object.entries(aliases)) {
     if (!Object.hasOwn(adapterConfig, alias) || !given(adapterConfig[alias])) continue;
+    if (form === 'host' && typeof adapterConfig[alias] !== 'string') {
+      return ErrorMessages.attachHostAliasType(alias);
+    }
     const part = targetPart(`adapterConfig.${alias}`, adapterConfig[alias], form);
     for (const previous of parts) {
       const conflict = aliasConflict(previous, part);

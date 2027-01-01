@@ -48,7 +48,7 @@ const metadata: AdapterMetadata = {
     // A local PID (the inspector is activated for it, #871), an inspector
     // host:port, or a websocketAddress under adapterConfig (issue #903)
     attachBy: ['processId', 'port', 'adapterConfig'],
-    attachAliases: { attachSimplePort: 'port', websocketAddress: 'uri' }
+    attachAliases: { address: 'host', attachSimplePort: 'port', websocketAddress: 'uri' }
   },
   // Placeholder icon (base64-encoded empty SVG)
   icon: 'data:image/svg+xml;base64,PHN2Zy8+'
