@@ -105,6 +105,30 @@ describe('netcoredbg-bridge-core', () => {
     client.destroy();
   });
 
+  it('sets TCP_NODELAY on the accepted client socket (issue #1608)', async () => {
+    bridge = createBridge('/usr/bin/netcoredbg', 0, { spawnFn, stderr: stderrStream, platform: 'linux' });
+    const port = await waitForListening(bridge.server);
+
+    const accepted = new Promise<net.Socket>((resolve) => {
+      bridge.server.once('connection', resolve);
+    });
+    const setNoDelay = vi.spyOn(net.Socket.prototype, 'setNoDelay');
+    let client: net.Socket | undefined;
+    try {
+      client = await connectClient(port);
+      const serverSocket = await accepted;
+
+      const callsForServerSocket = setNoDelay.mock.calls.filter(
+        (_args, idx) => setNoDelay.mock.instances[idx] === serverSocket
+      );
+      expect(callsForServerSocket, 'accepted socket should enable TCP_NODELAY').not.toHaveLength(0);
+      expect(callsForServerSocket.at(-1)?.[0] ?? true).toBe(true);
+    } finally {
+      client?.destroy();
+      setNoDelay.mockRestore();
+    }
+  });
+
   it('forwards TCP data → netcoredbg stdin', async () => {
     bridge = createBridge('/usr/bin/netcoredbg', 0, { spawnFn, stderr: stderrStream, platform: 'linux' });
     const port = await waitForListening(bridge.server);
