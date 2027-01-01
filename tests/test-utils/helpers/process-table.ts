@@ -59,7 +59,10 @@ async function withSlowStepNotice<T>(
   pids: readonly number[] | undefined,
   run: () => Promise<T>
 ): Promise<T> {
-  const write = options.writeNotice ?? ((line: string) => { process.stderr.write(line); });
+  // console.error, not process.stderr.write: a write to a stderr pipe whose reader has gone
+  // raises an asynchronous EPIPE 'error' on the stream that no try/catch here can see, and that
+  // would end the worker on a step that was merely slow. console swallows stream errors.
+  const write = options.writeNotice ?? ((line: string) => { console.error(line.trimEnd()); });
   const timer = setTimeout(() => {
     try {
       write(formatSlowStepNotice(step, pids));

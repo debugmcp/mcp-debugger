@@ -697,6 +697,35 @@ describe('process-table helper (issue #885)', () => {
     });
 
     describe('slow-step notice (issue #1647)', () => {
+      it('writes the notice through console.error by default, which survives a closed stderr pipe', async () => {
+        // process.stderr.write on a pipe whose reader has gone raises an asynchronous EPIPE
+        // 'error' that would end the worker; console.error swallows stream errors.
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const stderrWrite = vi.spyOn(process.stderr, 'write');
+        try {
+          const pid = process.pid;
+          const pending = captureProcesses([pid], {
+            platform: 'win32',
+            execFile: vi.fn(
+              () =>
+                new Promise<{ stdout: string }>((resolve) =>
+                  setTimeout(() => resolve({ stdout: JSON.stringify([`${pid}:100`]) }), SLOW_STEP_NOTICE_MS + 100)
+                )
+            ),
+          });
+          await vi.advanceTimersByTimeAsync(SLOW_STEP_NOTICE_MS + 100);
+          await pending;
+
+          expect(consoleError.mock.calls).toEqual([
+            [`[process-table] captureProcesses still running after 5s (pids: ${pid})`],
+          ]);
+          expect(stderrWrite).not.toHaveBeenCalled();
+        } finally {
+          consoleError.mockRestore();
+          stderrWrite.mockRestore();
+        }
+      });
+
       it('writes nothing when a step settles before 5s and clears its timer on settle', async () => {
         const notices: string[] = [];
         const pid = process.pid;
