@@ -237,7 +237,7 @@ it('inventories stop reads, moving DAP and engine request sites, including child
     'server/tool-dispatch': { finish: 1 },
     'session/attach/attach-controller': { lastStop: 3 },
     'session/breakpoints/launch-warnings': { lastStop: 4 },
-    'session/execution/execution-controller': { lastStop: 37, stopRef: 1, publish: 4, publishRecord: 1, stop: 12 },
+    'session/execution/execution-controller': { lastStop: 37, stopRef: 1, publish: 4, publishRecord: 1, stop: 13 },
     'session/execution/pause-coordinator': { lastStop: 7 },
     'session/inspection/arrival': { finalize: 3, lastStop: 2, publish: 1, stop: 7 },
     'session/inspection/bound-stop-reader': { lastStop: 3, stopRef: 2 },

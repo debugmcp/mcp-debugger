@@ -487,6 +487,8 @@ export const ErrorMessages = {
     `(the program may be blocked in native code or a syscall). The pause is still in effect: ` +
     `the session will report 'paused' once the stop lands. Call wait_for_stop to block until then.`,
 
+  pauseEarlierStop: 'The program is still at its earlier stop. The debugger reported no new stop.',
+
   /**
    * Informational message when a pause sent from an already-paused partial stop
    * (`allThreadsStopped: false`) is accepted by the engine, but no new `stopped`
