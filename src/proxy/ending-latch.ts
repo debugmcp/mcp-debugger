@@ -37,7 +37,8 @@ export class EndingLatch {
   motion?: string;
   private motionSeq?: number;
   motionAnswered?: boolean;
-  private disconnectAnswered = false;
+  // Keep the decoded reply outside the stamp spread into the IPC disconnect act.
+  disconnectResponse?: DebugProtocol.Response;
   private submittedTermination = false;
 
   get afterWrite(): boolean { return this.submittedTermination; }
@@ -45,12 +46,15 @@ export class EndingLatch {
   // A local shutdown also produces a socket close. Keep the first origin
   // while the physical disconnect is still awaiting its response.
   closing(origin: 'worker' | 'adapter'): void {
-    if (this.disconnect && !this.disconnectAnswered) this.disconnect.closedBy ??= origin;
+    if (this.disconnect && !this.disconnectResponse) this.disconnect.closedBy ??= origin;
   }
 
   submitted(request: DebugProtocol.Request): void {
     const { command } = request;
-    if (command === 'disconnect') this.disconnect = { seq: request.seq, beforeWrite: this.decision?.first.kind };
+    if (command === 'disconnect') {
+      this.disconnect = { seq: request.seq, beforeWrite: this.decision?.first.kind };
+      this.disconnectResponse = undefined;
+    }
     if (['next', 'stepIn', 'stepOut', 'continue', 'stepBack', 'reverseContinue'].includes(command)) {
       this.motion = command;
       this.motionSeq = request.seq;
@@ -71,7 +75,7 @@ export class EndingLatch {
   }
 
   response(response: DebugProtocol.Response, message?: string): void {
-    if (this.disconnect?.seq === response.request_seq) this.disconnectAnswered = true;
+    if (this.disconnect?.seq === response.request_seq) this.disconnectResponse ??= response;
     if (this.motionSeq === response.request_seq) {
       if (response.success) this.motionAnswered = true;
       else this.motion = undefined;
@@ -100,7 +104,7 @@ export class EndingLatch {
 
   event(name: string, body: unknown, physical = true): void {
     if (name === 'stopped') this.motion = undefined;
-    if (physical && this.disconnect && !this.disconnectAnswered && (name === 'terminated' || name === 'exited')) this.disconnect[name] = true;
+    if (physical && this.disconnect && !this.disconnectResponse && (name === 'terminated' || name === 'exited')) this.disconnect[name] = true;
     if (name === 'terminated') {
       this.terminated = true;
       this.decide({ kind: 'terminated' });
