@@ -174,3 +174,38 @@ export function classifyAttachAddressing(
   }
   return { ok: true, locality, declared: true };
 }
+
+/** The top-level attach arguments that name a target (issue #903's addressing forms). */
+const ATTACH_ADDRESSING_KEYS = ['processId', 'port', 'host'] as const;
+
+function sameAddress(key: typeof ATTACH_ADDRESSING_KEYS[number], a: unknown, b: unknown): boolean {
+  const text = (value: unknown) => String(value).trim();
+  return key === 'host' ? text(a).toLowerCase() === text(b).toLowerCase() : text(a) === text(b);
+}
+
+/**
+ * The refusal for an attach whose adapterConfig repeats an addressing key of
+ * the top-level request with another value, or undefined (issue #1537,
+ * review round 2). adapterConfig is merged over the top-level arguments
+ * (ProxyLauncher.prepareLaunchInputs, issue #336), so `processId: 1234` beside
+ * `adapterConfig: { processId: 9999 }` attached to 9999 while the answer
+ * named 1234. An addressing key given only under adapterConfig keeps
+ * working: `adapterConfig.host` beside a top-level port (#1617, #1288), a
+ * consumed `adapterConfig.processId` (#903). The same value twice is one
+ * target. Read by the attach controller before the session changes state,
+ * and by ProxyLauncher.prepareLaunchInputs for every other way into an attach.
+ */
+export function attachAddressingConflict(
+  topLevel: Record<string, unknown> | undefined,
+  adapterConfig: Record<string, unknown> | undefined
+): string | undefined {
+  if (!topLevel || !adapterConfig || typeof adapterConfig !== 'object') return undefined;
+  for (const key of ATTACH_ADDRESSING_KEYS) {
+    const outer = topLevel[key];
+    const inner = Object.hasOwn(adapterConfig, key) ? adapterConfig[key] : undefined;
+    if (given(outer) && given(inner) && !sameAddress(key, outer, inner)) {
+      return ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(inner));
+    }
+  }
+  return undefined;
+}

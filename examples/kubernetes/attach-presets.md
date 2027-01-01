@@ -179,8 +179,14 @@ without netcoredbg (`DEBUG_MCP_DISABLE_LANGUAGES=go,dotnet`), so the sidecar
 cannot debug .NET. Debug .NET on a host where netcoredbg is installed
 (`docs/dotnet/README.md`), or launch the workload locally.
 
-## go / rust — attach not implemented
+## go — local PID attach only, no pod recipe
 
-`attach_to_process` fails fast with "Attach mode is not implemented" for these
-languages. Rust *launch* debugging works in the container (vendored CodeLLDB);
-Go is disabled in the image entirely.
+Go attaches by `processId` with a local `dlv dap` (headless Delve by `port` is
+not supported yet, #1537), and Go is disabled in the image entirely, so there is
+no sidecar recipe. Debug Go on a host with Delve installed
+(`docs/go/README.md`).
+
+## rust — attach not implemented
+
+`attach_to_process` fails fast with "Attach mode is not implemented". Rust
+*launch* debugging works in the container (vendored CodeLLDB).

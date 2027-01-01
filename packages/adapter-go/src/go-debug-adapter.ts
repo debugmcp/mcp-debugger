@@ -18,6 +18,9 @@ import {
   DependencyInfo,
   AdapterConfig,
   AdapterCommand,
+  GenericAttachConfig,
+  LanguageSpecificAttachConfig,
+  LaunchConfigDiagnostic,
   GenericLaunchConfig,
   LanguageSpecificLaunchConfig,
   DebugFeature,
@@ -324,8 +327,10 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
       request: 'launch',
       mode,
       // Default stopOnEntry to false: Delve returns "unknown goroutine" when
-      // stack traces are requested immediately after stopping on entry.
-      stopOnEntry: config.stopOnEntry ?? false,
+      // stack traces are requested immediately after stopping on entry. A
+      // non-boolean (string-typed nested arguments) is not a choice either:
+      // false, as the policy default that used to follow this sent it.
+      stopOnEntry: typeof config.stopOnEntry === 'boolean' ? config.stopOnEntry : false,
     };
     
     // Transform common config to Go-specific
@@ -354,6 +359,64 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
     return goConfig;
   }
   
+  /** Delve attach options forwarded as given; everything else in the attach is pinned. */
+  private static readonly DELVE_ATTACH_OPTIONS = [
+    'substitutePath', 'stackTraceDepth', 'showGlobalVariables',
+    'hideSystemGoroutines', 'goroutineFilters', 'backend'
+  ] as const;
+
+  readonly supportedAttachKeys = ['processId', 'stopOnEntry', ...GoDebugAdapter.DELVE_ATTACH_OPTIONS] as const;
+
+  private attachNotices: LaunchConfigDiagnostic[] = [];
+
+  supportsAttach(): boolean { return true; }
+  supportsDetach(): boolean { return true; }
+
+  consumeLaunchConfigDiagnostics(): LaunchConfigDiagnostic[] {
+    return this.attachNotices.splice(0);
+  }
+
+  transformAttachConfig(config: GenericAttachConfig): LanguageSpecificAttachConfig {
+    this.attachNotices = [];
+    const processId = goProcessId(config.processId);
+    if (processId === undefined) {
+      throw new AdapterError(
+        `Go attach requires processId as a whole number from 1 to ${MAX_PROCESS_ID} (a number, or a string of decimal digits); received ${describeValue(config.processId)}.`,
+        AdapterErrorCode.UNSUPPORTED_OPERATION
+      );
+    }
+    // Delve's attach stops the target; stopOnEntry false resumes it after
+    // configurationDone. Only a boolean is a choice.
+    const stopOnEntry = typeof config.stopOnEntry === 'boolean' ? config.stopOnEntry : true;
+    if (config.stopOnEntry !== undefined && typeof config.stopOnEntry !== 'boolean') {
+      this.attachNotices.push({
+        scope: 'launch',
+        key: 'stopOnEntry',
+        message: `stopOnEntry: expected a boolean, received ${describeValue(config.stopOnEntry)}; using the attach default (true)`
+      });
+    }
+
+    const attach: LanguageSpecificAttachConfig = {
+      type: 'go',
+      request: 'attach',
+      mode: 'local',
+      processId,
+      stopOnEntry,
+      stackTraceDepth: 50,
+      showGlobalVariables: false,
+      hideSystemGoroutines: true
+    };
+    for (const key of GoDebugAdapter.DELVE_ATTACH_OPTIONS) {
+      if (Object.hasOwn(config, key) && config[key] !== undefined) attach[key] = config[key];
+    }
+    this.attachNotices.push({
+      scope: 'launch',
+      key: 'output',
+      message: "The attached program's stdout and stderr stay on their original streams, so get_output shows only Delve's console messages."
+    });
+    return attach;
+  }
+
   // ===== DAP Protocol Operations =====
   
   async sendDapRequest<T extends DebugProtocol.Response>(
@@ -617,6 +680,33 @@ You can also specify the Go path explicitly in your debug configuration.`;
  * compile-and-run target (`debug`); anything else — a prebuilt binary, or a
  * path that cannot be read — runs as it is (`exec`).
  */
+/** The largest PID a 32-bit pid_t holds: a larger number reaches ptrace truncated to another process. */
+const MAX_PROCESS_ID = 2147483647;
+
+/**
+ * A PID from an attach request: a safe-integer number, or a string of
+ * decimal digits, from 1 to MAX_PROCESS_ID. Anything else is refused rather
+ * than coerced (Number() reads true as 1, '0x10' as 16, '1e2' as 100).
+ */
+function goProcessId(value: unknown): number | undefined {
+  const parsed = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : undefined;
+  return parsed !== undefined && Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= MAX_PROCESS_ID
+    ? parsed
+    : undefined;
+}
+
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'nothing';
+  if (typeof value === 'number') return String(value);
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
 async function inferLaunchMode(program: unknown): Promise<GoLaunchConfig['mode']> {
   if (typeof program !== 'string') {
     return 'exec';

@@ -201,7 +201,7 @@ describe('computeModeAvailability attach addressing forms (issue #903)', () => {
     const undeclared = await computeModeAvailability({ ...base, installed: true });
     expect(undeclared.attach).not.toHaveProperty('by');
 
-    const none = await computeModeAvailability({ ...base, language: 'go', installed: true, attach: 'none', attachBy: ['port'] });
+    const none = await computeModeAvailability({ ...base, language: 'rust', installed: true, attach: 'none', attachBy: ['port'] });
     expect(none.attach.supported).toBe(false);
     expect(none.attach).not.toHaveProperty('by');
   });

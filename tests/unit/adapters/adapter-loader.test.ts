@@ -434,7 +434,7 @@ describe('AdapterLoader', () => {
         packageName: '@debugmcp/adapter-go',
         description: 'Go debugger using Delve',
         installed: false,
-        attach: 'none'
+        attach: 'spawn', attachBy: ['processId']
       });
 
       const javaAdapter = adapters.find(a => a.name === 'java');

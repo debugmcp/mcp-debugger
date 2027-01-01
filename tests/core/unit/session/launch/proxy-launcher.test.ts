@@ -9,6 +9,10 @@
  */
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import path from 'path';
+import { attachRequestFromArgs } from '../../../../../src/server/handlers/shared.js';
+import { GoDebugAdapter } from '@debugmcp/adapter-go';
+import { GoAdapterPolicy } from '../../../../../packages/shared/src/interfaces/adapter-policy-go.js';
+import { JsDebugAdapterPolicy } from '../../../../../packages/shared/src/interfaces/adapter-policy-js.js';
 import { JavascriptDebugAdapter } from '@debugmcp/adapter-javascript';
 import {
   ProxyLauncher,
@@ -441,32 +445,135 @@ describe('ProxyLauncher.buildAdapterLaunchPlan', () => {
     expect(plan.proxyConfig.scriptArgs).toBeUndefined();
   });
 
-  it('applies the policy default stopOnEntry only when the caller gave none', async () => {
-    h.policy.getInitializationBehavior.mockReturnValue({ defaultStopOnEntry: false });
+  it.each([
+    ['launch', undefined, false],
+    ['attach', undefined, true],
+    ['attach', false, false]
+  ] as const)('Go %s with stopOnEntry %s reaches the proxy as %s', async (operation, input, expected) => {
+    const go = new GoDebugAdapter({ logger: createMockLogger() } as never);
+    vi.spyOn(go, 'initialize').mockResolvedValue(undefined);
+    vi.spyOn(go, 'resolveExecutablePath').mockResolvedValue(FAKE_EXE);
+    const harness = makeHarness({ adapter: go });
+    harness.policy.getInitializationBehavior.mockReturnValue(GoAdapterPolicy.getInitializationBehavior());
+    const target = makeSession({ language: DebugLanguage.GO });
+    const request = {
+      scriptPath: operation === 'launch' ? SCRIPT : 'attach://pid',
+      dapLaunchArgs: launchArgs(operation === 'launch' ? {} : {
+        request: 'attach', ...attachRequestFromArgs({ processId: 123, stopOnEntry: input })
+      })
+    };
+    const inputs = await harness.launcher.prepareLaunchInputs(target, request);
+    const result = await harness.launcher.prepareAdapter(target, inputs, request);
+    if (!result.ok) throw result.error;
+    await result.lease.release();
+    expect(result.plan.launchConfig).toMatchObject({ request: operation, stopOnEntry: expected });
+    expect(result.plan.proxyConfig.stopOnEntry).toBe(expected);
+    if (operation === 'attach') expect(result.record.attachTransformNotices).toEqual([expect.stringContaining('get_output')]);
+  });
 
-    const silent: ProxyLaunchRequest = { scriptPath: SCRIPT };
-    const silentPlan = h.launcher.buildAdapterLaunchPlan(
-      session,
-      adapter,
-      await inputsFor(silent),
-      silent,
-      { stopOnEntry: true },
-      'python'
-    );
-    expect(silentPlan.launchConfig.stopOnEntry).toBe(false);
-    expect(silentPlan.proxyConfig.stopOnEntry).toBe(false);
+  it('a real Go attach names the keys it pins (mode, type) as ignored and forwards its own options (issue #1537)', async () => {
+    const go = new GoDebugAdapter({ logger: createMockLogger() } as never);
+    vi.spyOn(go, 'initialize').mockResolvedValue(undefined);
+    vi.spyOn(go, 'resolveExecutablePath').mockResolvedValue(FAKE_EXE);
+    const harness = makeHarness({ adapter: go });
+    harness.policy.getInitializationBehavior.mockReturnValue(GoAdapterPolicy.getInitializationBehavior());
+    const target = makeSession({ language: DebugLanguage.GO });
+    const request: ProxyLaunchRequest = {
+      scriptPath: 'attach://pid',
+      dapLaunchArgs: launchArgs({ request: 'attach', __attachMode: true, ...attachRequestFromArgs({ processId: 123 }) }),
+      adapterLaunchConfig: { processId: '123', mode: 'remote', type: 'x', stopOnEntry: false, backend: 'native' }
+    };
+    const inputs = await harness.launcher.prepareLaunchInputs(target, request);
+    const result = await harness.launcher.prepareAdapter(target, inputs, request);
+    if (!result.ok) throw result.error;
+    try {
+      expect(result.plan.launchConfig).toMatchObject({ mode: 'local', type: 'go', processId: 123, stopOnEntry: false, backend: 'native' });
+      expect(result.record.attachKeyDiff).toEqual({ dropped: ['mode', 'type'], forwardedUnknown: [] });
+    } finally {
+      await result.lease.release();
+    }
+  });
 
-    const explicit: ProxyLaunchRequest = { scriptPath: SCRIPT, dapLaunchArgs: { stopOnEntry: true } };
-    const explicitPlan = h.launcher.buildAdapterLaunchPlan(
-      session,
-      adapter,
-      await inputsFor(explicit),
-      explicit,
-      { stopOnEntry: true },
-      'python'
+  // No policy decides stopOnEntry (the former `defaultStopOnEntry` member):
+  // the session core's default (false) is merged before the transform, and
+  // the transform defaults a value the caller left out. These rows pin what
+  // main sent while Go and JavaScript still declared `defaultStopOnEntry:
+  // false`, through the real adapters and the real policies.
+  it.each([
+    ['go', undefined, false],
+    ['go', true, true],
+    ['go', false, false],
+    ['javascript', undefined, false],
+    ['javascript', true, true],
+    ['javascript', false, false],
+    // A non-boolean (a client that sends string-typed nested arguments) was
+    // never "provided" to the policy override, which sent false.
+    ['go', 'true', false],
+    ['javascript', 'true', false]
+  ] as const)('a %s launch with stopOnEntry %j reaches the proxy as %s, as before', async (language, input, expected) => {
+    const fileSystem = createMockFileSystem();
+    vi.mocked(fileSystem.existsSync).mockReturnValue(true);
+    const adapter = language === 'go'
+      ? new GoDebugAdapter({ logger: createMockLogger() } as never)
+      : new JavascriptDebugAdapter({ fileSystem, logger: createMockLogger(), environment: createMockEnvironment() });
+    if (adapter instanceof GoDebugAdapter) {
+      vi.spyOn(adapter, 'initialize').mockResolvedValue(undefined);
+      vi.spyOn(adapter, 'resolveExecutablePath').mockResolvedValue(FAKE_EXE);
+    }
+    const harness = makeHarness({ adapter });
+    harness.policy.getInitializationBehavior.mockReturnValue(
+      (language === 'go' ? GoAdapterPolicy : JsDebugAdapterPolicy).getInitializationBehavior()
     );
-    expect(explicitPlan.launchConfig.stopOnEntry).toBe(true);
-    expect(explicitPlan.proxyConfig.stopOnEntry).toBe(true);
+    const target = makeSession({ language: language === 'go' ? DebugLanguage.GO : DebugLanguage.JAVASCRIPT });
+    const request: ProxyLaunchRequest = {
+      scriptPath: language === 'go' ? path.join('/work', 'app', 'main.go') : path.join('/work', 'app', 'main.js'),
+      // What the start_debugging handler sends: the key spelled, its value the caller's.
+      dapLaunchArgs: launchArgs({ stopOnEntry: input })
+    };
+    const inputs = await harness.launcher.prepareLaunchInputs(target, request);
+    const result = await harness.launcher.prepareAdapter(target, inputs, request);
+    if (!result.ok) throw result.error;
+    try {
+      expect(result.plan.launchConfig.stopOnEntry).toBe(expected);
+      expect(result.plan.proxyConfig.stopOnEntry).toBe(expected);
+    } finally {
+      await result.lease.release();
+    }
+  });
+
+  it('refuses, for every way into an attach, an adapterConfig address that disagrees with the top-level one (issue #1537)', async () => {
+    const harness = makeHarness();
+    const target = makeSession({ language: DebugLanguage.CPP });
+    const request: ProxyLaunchRequest = {
+      scriptPath: 'attach://pid',
+      dapLaunchArgs: launchArgs({ request: 'attach', __attachMode: true, processId: 1234 }),
+      adapterLaunchConfig: { processId: 9999 }
+    };
+    await expect(harness.launcher.prepareLaunchInputs(target, request)).rejects.toThrow(/processId 1234 and adapterConfig\.processId 9999/);
+    // A launch's adapterLaunchConfig is not an address.
+    const launch: ProxyLaunchRequest = { scriptPath: SCRIPT, dapLaunchArgs: launchArgs({ port: 1 }), adapterLaunchConfig: { port: 2 } };
+    await expect(harness.launcher.prepareLaunchInputs(target, launch)).resolves.toBeDefined();
+  });
+
+  it('a JavaScript attach with no stopOnEntry leaves the key the caller left out (every attach reader reads absent as no entry stop)', async () => {
+    const adapter = new JavascriptDebugAdapter({ fileSystem: createMockFileSystem(), logger: createMockLogger(), environment: createMockEnvironment() });
+    const harness = makeHarness({ adapter });
+    harness.policy.getInitializationBehavior.mockReturnValue(JsDebugAdapterPolicy.getInitializationBehavior());
+    const target = makeSession({ language: DebugLanguage.JAVASCRIPT });
+    const request: ProxyLaunchRequest = {
+      scriptPath: 'attach://remote',
+      dapLaunchArgs: launchArgs({ request: 'attach', __attachMode: true, ...attachRequestFromArgs({ port: 9229 }) })
+    };
+    const inputs = await harness.launcher.prepareLaunchInputs(target, request);
+    const result = await harness.launcher.prepareAdapter(target, inputs, request);
+    if (!result.ok) throw result.error;
+    try {
+      expect(result.plan.launchConfig.request).toBe('attach');
+      expect(result.plan.launchConfig.stopOnEntry).toBeUndefined();
+      expect(result.plan.proxyConfig.stopOnEntry).toBeUndefined();
+    } finally {
+      await result.lease.release();
+    }
   });
 
   it('builds no adapter command for a direct-connect attach', async () => {

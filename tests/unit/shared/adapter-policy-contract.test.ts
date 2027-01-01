@@ -140,6 +140,7 @@ const GENERATED_FILE_HOOKS: Record<DebugLanguage, GeneratedFileHook | undefined>
 interface PinnedCapabilities {
   /** `policy.name` — the diagnostics identifier. */
   policyName: string;
+  sendAttachBeforeInitialized?: boolean;
   /** Static function-breakpoint verdict; `undefined` means "unknown, re-check live". */
   supportsFunctionBreakpoints: boolean | undefined;
   /** Whether the engine keeps at most one source breakpoint per file and line (issue #1593). */
@@ -228,6 +229,7 @@ interface PinnedCapabilities {
 const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.PYTHON]: {
     policyName: 'python',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
     threadPlaceholders: undefined,
@@ -328,6 +330,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.GO]: {
     policyName: 'go',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
     threadPlaceholders: [{ id: -1, name: 'Current', means: 'running' }, { id: 1, name: 'Dummy', means: 'unavailable' }], // Delve v1.27.2 server.go:767-781, 2169-2210 (issue #1643)
@@ -378,6 +381,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.DOTNET]: {
     policyName: 'dotnet',
+    sendAttachBeforeInitialized: false,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
     threadPlaceholders: undefined,
@@ -403,6 +407,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.CPP]: {
     policyName: 'cpp',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: true,
     threadPlaceholders: [{ id: 0, name: '', means: 'running' }], // CodeLLDB 1.12.3 debug_session.rs:677-700 (issue #1643)
@@ -428,6 +433,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.COBOL]: {
     policyName: 'cobol',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
     threadPlaceholders: [{ id: 0, name: '', means: 'running' }], // CodeLLDB 1.12.3 debug_session.rs:677-700 (issue #1643)
@@ -453,6 +459,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.DART]: {
     policyName: 'dart',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: false,
     oneSourceBreakpointPerLine: undefined,
     threadPlaceholders: undefined,
@@ -847,6 +854,7 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
 
     // Pinned for every language, ruby's deliberate `undefined` included — guarding this on
     // "if defined" is how it would stop testing anything the day a policy dropped the field.
+    expect(behavior.sendAttachBeforeInitialized).toBe(pinned.sendAttachBeforeInitialized);
     expect(behavior.defaultExceptionBreakMode).toBe(pinned.defaultExceptionBreakMode);
 
     if (behavior.defaultExceptionBreakMode !== undefined) {

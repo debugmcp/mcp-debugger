@@ -18,6 +18,7 @@ import { fileURLToPath } from 'url';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
+import { canAttachGo, withGoAttachTarget } from '../test-utils/helpers/go-attach-target.js';
 import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -86,6 +87,19 @@ describe('MCP Server Go Debugging Smoke Test @requires-go', () => {
       sessionId = null;
     }
   });
+
+  it.skipIf(!canAttachGo)('attaches to a local Go PID and releases it', async ctx => {
+    const call = async (name: string, args: Record<string, unknown>) =>
+      parseSdkToolResult(await mcpClient!.callTool({ name, arguments: args }));
+    sessionId = (await call('create_debug_session', { language: 'go' })).sessionId as string;
+    await withGoAttachTarget(async ({ processId }) => {
+      const attached = await call('attach_to_process', { sessionId, processId });
+      if (!attached.success) skipIfSpawnBlocked(ctx, attached, 'Go');
+      expect(attached).toMatchObject({ success: true, state: 'paused' });
+      expect(attached.warning).toContain('get_output');
+      expect(await call('detach_from_process', { sessionId })).toMatchObject({ success: true, released: true });
+    });
+  }, 120_000);
 
   it('should create Go debug session through MCP interface', async () => {
     // This test would fail if Go adapter wasn't registered in dependencies.ts

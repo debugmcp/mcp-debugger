@@ -50,7 +50,6 @@ export interface AdapterPolicy {
     addRuntimeExecutable?: boolean;
     trackInitializeResponse?: boolean;
     requiresInitialStop?: boolean;
-    defaultStopOnEntry?: boolean;
     sendLaunchBeforeConfig?: boolean;
     sendAttachBeforeInitialized?: boolean;
     exceptionFilters?: { uncaught: string[]; all: string[] };  // per-mode DAP filter IDs (#220)
@@ -263,7 +262,7 @@ whenever it is among the contributors.
 
 **GoAdapterPolicy**:
 - `resolveExecutablePath()` checks `DLV_PATH` env var, defaults to `'dlv'`
-- `getInitializationBehavior()` returns `{ defaultStopOnEntry: false, sendLaunchBeforeConfig: true }` to work around Delve's "unknown goroutine" quirk
+- `getInitializationBehavior()` returns `{ sendLaunchBeforeConfig: true, sendAttachBeforeInitialized: true, ... }`; the adapter's launch transform defaults `stopOnEntry` to false (Delve's "unknown goroutine" quirk) and its attach transform to true
 - `filterStackFrames()` removes `/runtime/` and `/testing/` frames
 - `extractLocalVariables()` only retrieves the `Locals` scope (not `Arguments`), filtering out `_`-prefixed internal variables unless `includeSpecial` is true
 - `getLocalScopeName()` returns `['Locals', 'Arguments']` (for reporting purposes, but `extractLocalVariables` only uses `Locals`)
