@@ -3,7 +3,7 @@
  * output queue and internal-timeout degradation — the transport contract every
  * COBOL feature sits on.
  */
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { installMemory } from './fake-engine.js';
@@ -17,6 +17,7 @@ describe('cobol shim transport', () => {
   let h: Harness | undefined;
 
   afterEach(async () => {
+    vi.useRealTimers();
     await h?.cleanup();
     h = undefined;
   });
@@ -86,6 +87,38 @@ describe('cobol shim transport', () => {
     const seen = h.client.received.find((m) => m.type === 'request') as DebugProtocol.Request;
     expect(seen.command).toBe('runInTerminal');
     expect(seen.arguments).toEqual({ kind: 'integrated', args: ['a.out'] });
+  });
+
+  it.each([false, true])('bounds a native step beyond the proxy timeout (expired=%s)', async expired => {
+    h = await startShim();
+    await bringUp(h);
+    const { engine, client } = h;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    engine.on('stepIn', async () => { await held; return {}; });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const issued = engine.waitForRequest('stepIn');
+    const seq = client.fire('stepIn', { threadId: 1 });
+    await issued;
+    engine.emit('output', { output: 'queued' });
+    await vi.advanceTimersByTimeAsync(expired ? 40000 : 39999);
+    vi.useRealTimers();
+    if (!expired) release();
+    const output = await client.nextEvent('output', 1000);
+    const [reply] = client.responses('stepIn');
+    expect(reply).toMatchObject({ request_seq: seq, success: !expired });
+    expect(reply.seq).toBeLessThan(output.seq);
+    if (expired) {
+      expect(reply.message).toMatch(/engine did not answer in 40 s.*program may be running/i);
+      release();
+    }
+    engine.emit('stopped', { reason: 'pause', threadId: 1 });
+    await client.nextEvent('stopped');
+    const reads = engine.received('stackTrace').length;
+    await client.request('next', { threadId: 1 });
+    expect(engine.received('stackTrace')).toHaveLength(reads + 1);
+    expect(client.responses('stepIn')).toEqual([reply]);
+    expect(client.events('stopped')).toHaveLength(1);
   });
 
   it('reserves the step reply ahead of output and a stop during the origin read', async () => {

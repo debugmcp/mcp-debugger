@@ -5,11 +5,11 @@
  * stop, emits the text as an `output` event and resumes, so the client never
  * sees the stop. A pausing breakpoint on the same stop logs and pauses.
  */
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { CobolAdapterPolicy, toWireSourceBreakpoint } from '@debugmcp/shared';
 import type { DebugProtocol } from '@vscode/debugprotocol';
-import { MAX_STEP_ITERATIONS } from '../../../src/shim/router.js';
+import { MAX_STEP_ITERATIONS, Router } from '../../../src/shim/router.js';
 import { installMemory } from './fake-engine.js';
 import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, tick, waitFor, type Harness } from './harness.js';
@@ -533,6 +533,7 @@ describe('cobol shim logpoints', () => {
     h.engine.on('next', () => ({}));
     h.engine.on('pause', () => ({}));
     if (stepping) await h.client.request('next', { threadId: 1 });
+    const abort = vi.spyOn(Router.prototype as unknown as { abortStepLoop(): void }, 'abortStepLoop');
     const read = h.engine.handler('readMemory')!;
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
@@ -554,6 +555,8 @@ describe('cobol shim logpoints', () => {
     expect((await h.client.nextEvent('stopped')).body).toMatchObject({ reason: 'pause' });
     expect(r.commands).toEqual([]);
     expect(h.engine.received('next')).toHaveLength(stepping ? 1 : 0);
+    // Waiting for the requested pause is no longer a planning window.
+    expect(abort).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -630,6 +633,7 @@ describe('cobol shim logpoints', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await h?.cleanup();
     h = undefined;
   });

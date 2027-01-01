@@ -11,6 +11,7 @@ import { describe, expect, it, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CobolManifest } from '../../../src/manifest/schema.js';
+import { ReturnBreakpoint } from '../../../src/shim/return-breakpoint.js';
 import { BreakpointTable } from '../../../src/shim/breakpoint-table.js';
 import { DEPTH_EXPRESSION } from '../../../src/shim/perform-frames.js';
 import { installMemory, type FakeEngine } from './fake-engine.js';
@@ -397,6 +398,69 @@ describe('cobol shim PERFORM-aware stepping', () => {
     await client.nextEvent('stopped');
     expect(engine.received('setInstructionBreakpoints').slice(2).map(r => r.arguments.breakpoints)).toEqual([[], []]);
     expect(h!.logs.filter(line => line.includes('a return is still pending'))).toHaveLength(1);
+  });
+
+  it.each(['return inspection', 'walk inspection', 'clear', 'worker'])('shows a re-reported stop as pause during %s', async phase => {
+    h = await startShim({ manifests: [helloWithStatements()] });
+    const { engine, client } = h;
+    const rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    const walking = phase === 'walk inspection';
+    const worker = phase === 'worker';
+    const current = { threadId: 1, allThreadsStopped: true, ...(walking ? { reason: 'step' } : returnHit()) };
+    rig.continueStops.push({ frame: frame(1, 'HELLO_', HELLO_C, 140), stopped: returnHit() });
+    if (walking) rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_C, 141) });
+    const read = phase === 'clear' ? 'setInstructionBreakpoints' : 'stackTrace';
+    const handler = engine.handler(read)!;
+    let sent = false;
+    engine.on('pause', () => {
+      engine.emit('stopped', current);
+      return {};
+    });
+    engine.on(read, async (args, request) => {
+      if (!sent && rig.commands.length === (walking ? 2 : 1)) {
+        sent = true;
+        const paused = engine.waitForRequest('pause');
+        client.fire('pause', { threadId: 1 });
+        await paused;
+      }
+      if (worker && sent) {
+        engine.on('threads', () => ({ threads: [{ id: 2, name: 'program' }] }));
+        return { stackFrames: [args.threadId === 1 ? frame(9, 'worker', undefined, 0) : frame(10, 'HELLO_', HELLO_COB, 37)] };
+      }
+      return handler(args, request);
+    });
+    const reply = await client.request('stepOut', { threadId: 1 });
+    const stop = await client.nextEvent('stopped');
+    await client.request('threads');
+    expect(stop.body).toMatchObject({ reason: 'pause', threadId: worker ? 2 : 1 });
+    expect(stop.body).not.toHaveProperty('hitBreakpointIds');
+    expect(stop.body.description ?? '').not.toMatch(/temporary|left behind/i);
+    expect(client.events('stopped')).toEqual([stop]);
+    expect(client.responses('stepOut')).toEqual([reply]);
+    expect(client.responses('pause')).toHaveLength(1);
+    expect(rig.commands).toEqual(walking ? ['continue', 'next'] : ['continue']);
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
+  });
+
+  it('skips the THRU read if cancellation overtakes a successful arm', async () => {
+    h = await startShim({ manifests: [helloWithStatements()] });
+    const { engine, client } = h;
+    const rig = rigEngine(engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
+    await bringUp(h);
+    const arm = ReturnBreakpoint.prototype.arm;
+    vi.spyOn(ReturnBreakpoint.prototype, 'arm').mockImplementationOnce(async function (this: ReturnBreakpoint, address) {
+      const armed = await arm.call(this, address);
+      const clearing = engine.waitForRequest('setInstructionBreakpoints');
+      engine.emit('stopped', { reason: 'pause', threadId: 1 });
+      await clearing;
+      return armed;
+    });
+    await client.request('stepOut', { threadId: 1 });
+    await client.nextEvent('stopped');
+    expect(engine.received('evaluate').some(r => r.arguments.expression.includes('perform_through'))).toBe(false);
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
+    expect(rig.commands).toEqual([]);
   });
 
   it('cancels next during the retry of an earlier return clear', async () => {
