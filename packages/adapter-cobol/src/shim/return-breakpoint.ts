@@ -8,13 +8,14 @@ const CLEAR_TIMEOUT_MS = 500;
 
 type State =
   | { kind: 'none' }
-  | { kind: 'arming'; address: bigint }
+  | { kind: 'arming'; address: bigint; id?: number }
   | { kind: 'armed'; address: bigint; id: number }
-  | { kind: 'owed'; address: bigint; id?: number; pending?: Promise<void> };
+  | { kind: 'owed'; target: { address: bigint; id?: number }; pending?: Promise<void> };
 
 /** CodeLLDB replaces the entire instruction list. Never share it with a client list. */
 export class ReturnBreakpoint {
-  private clientList: 'empty' | 'updating' | 'occupied' = 'empty';
+  private clientOccupied = false;
+  private updating?: Promise<void>;
   private state: State = { kind: 'none' };
   // Removal events and queued stops can arrive after the clear response.
   private readonly ids = new Set<number>();
@@ -29,29 +30,37 @@ export class ReturnBreakpoint {
     return this.ids.has(id);
   }
 
-  /** Preserve direct DAP clients' instruction lists. While occupied, use ordinary steps. */
+  /** Serialize replace-all requests with cleanup so a retry cannot erase a new list. */
   async setClientList(request: DebugProtocol.Request): Promise<DebugProtocol.Response> {
-    if (this.present || this.clientList === 'updating') {
-      return errorResponse(request, 'Instruction breakpoints are busy');
+    if (this.state.kind === 'arming' || this.state.kind === 'armed') {
+      return errorResponse(request, 'A COBOL step is in progress');
     }
-    const previous = this.clientList;
-    this.clientList = 'updating';
+    const previous = this.updating ?? (this.state.kind === 'owed' ? this.state.pending : undefined);
+    let done!: () => void;
+    const update = this.updating = new Promise<void>(resolve => { done = resolve; });
     try {
-      const args = request.arguments as DebugProtocol.SetInstructionBreakpointsArguments;
-      const response = await this.engine.request('setInstructionBreakpoints', args);
-      this.clientList = response.success ? (args?.breakpoints?.length === 0 ? 'empty' : 'occupied') : previous;
+      await previous;
+      const args = request.arguments as DebugProtocol.SetInstructionBreakpointsArguments | undefined;
+      const breakpoints = args?.breakpoints ?? [];
+      const response = await this.engine.request('setInstructionBreakpoints', { ...args, breakpoints });
+      if (response.success) {
+        this.state = { kind: 'none' };
+        this.clientOccupied = breakpoints.length > 0;
+      }
       return { ...response, request_seq: request.seq };
     } catch (error) {
-      // A timeout leaves the client list unknown until an explicit, successful clear.
-      this.clientList = 'occupied';
+      this.clientOccupied = true;
       throw error;
+    } finally {
+      if (this.updating === update) this.updating = undefined;
+      done();
     }
   }
 
   async arm(address: bigint): Promise<boolean> {
     // Never overwrite an unresolved address. Fall back to ordinary stepping.
-    if (this.present || this.clientList !== 'empty') return false;
-    const attempt = { kind: 'arming' as const, address };
+    if (this.present || this.clientOccupied || this.updating) return false;
+    const attempt: State = { kind: 'arming', address };
     this.state = attempt;
     try {
       const response = await this.engine.request('setInstructionBreakpoints', {
@@ -59,7 +68,11 @@ export class ReturnBreakpoint {
       });
       const body = response.body as DebugProtocol.SetInstructionBreakpointsResponse['body'] | undefined;
       const bp = response.success ? body?.breakpoints?.[0] : undefined;
-      if (typeof bp?.id === 'number') this.ids.add(bp.id);
+      if (typeof bp?.id === 'number') {
+        // A competing clear keeps this same target while the arm answer is pending.
+        attempt.id = bp.id;
+        this.ids.add(bp.id);
+      }
       // A competing resume may have sent a clear after this request.
       if (this.state !== attempt) return false;
       if (typeof bp?.id === 'number' && bp.verified !== false) {
@@ -80,12 +93,19 @@ export class ReturnBreakpoint {
     const state = this.state;
     if (state.kind === 'none') return;
     if (state.kind === 'owed') return state.pending;
-    this.state = { kind: 'owed', address: state.address, id: state.kind === 'armed' ? state.id : undefined };
+    this.state = { kind: 'owed', target: state };
     await this.beforeResume();
+  }
+
+  /** A client resume or idle return needs exactly one attempt, including a fresh disarm. */
+  async cleanup(): Promise<void> {
+    if (this.state.kind === 'owed') await this.beforeResume();
+    else await this.disarm();
   }
 
   /** One bounded attempt per resume. A refusal or timeout leaves the address owed. */
   async beforeResume(): Promise<void> {
+    while (this.updating) await this.updating;
     const debt = this.state;
     if (debt.kind !== 'owed') return;
     debt.pending ??= this.clear(debt);
@@ -108,7 +128,8 @@ export class ReturnBreakpoint {
   uncertainHit(ids: number[], pc: () => Promise<string | undefined>): Promise<boolean> | undefined {
     const state = this.state;
     if (state.kind !== 'arming' && state.kind !== 'owed') return undefined;
-    if (state.kind === 'owed' && state.id !== undefined && ids.includes(state.id)) return Promise.resolve(true);
-    return pc().then(reference => parseAddress(reference) === state.address);
+    const target = state.kind === 'owed' ? state.target : state;
+    if (target.id !== undefined && ids.includes(target.id)) return Promise.resolve(true);
+    return pc().then(reference => parseAddress(reference) === target.address);
   }
 }

@@ -25,7 +25,7 @@ export interface OutputSlot {
   /** Output belongs to the operation, ahead of its eventual response or stop. */
   output(body: DebugProtocol.OutputEvent['body']): void;
   /** Finish the operation. A swallowed stop leaves its output intact. */
-  resolve(message: DebugProtocol.ProtocolMessage | null): void;
+  resolve(message: DebugProtocol.ProtocolMessage | null, stepReply?: DebugProtocol.Response): void;
 }
 
 export type ClientInbound =
@@ -95,11 +95,12 @@ export class ClientConnection {
         entry.messages.push(event);
         this.drain();
       },
-      resolve: (message) => {
+      resolve: (message, stepReply) => {
         if (entry.settled || this.isEnding) {
           return;
         }
         entry.settled = true;
+        if (stepReply) entry.messages.push(stepReply);
         if (message) entry.messages.push(message);
         this.drain();
       }
