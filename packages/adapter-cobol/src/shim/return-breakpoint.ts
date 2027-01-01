@@ -1,7 +1,6 @@
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { EngineRequester } from './engine-client.js';
 import type { ShimLogger } from './logger.js';
-import { errorResponse } from './protocol.js';
 import { hexAddress, parseAddress } from './memory-reader.js';
 
 const CLEAR_TIMEOUT_MS = 500;
@@ -12,11 +11,9 @@ type State =
   | { kind: 'armed'; address: bigint; id: number }
   | { kind: 'owed'; target: { address: bigint; id?: number }; pending?: Promise<void> };
 
-/** CodeLLDB replaces the entire instruction list. Never share it with a client list. */
+/** The instruction breakpoint list is reserved for PERFORM returns. */
 export class ReturnBreakpoint {
   private lateArm?: AbortController;
-  private clientOccupied = false;
-  private updating?: Promise<void>;
   private state: State = { kind: 'none' };
   // Removal events and queued stops can arrive after the clear response.
   private readonly ids = new Set<number>();
@@ -37,41 +34,9 @@ export class ReturnBreakpoint {
     return this.ids.has(id);
   }
 
-  /** Serialize replace-all requests with cleanup so a retry cannot erase a new list. */
-  async setClientList(request: DebugProtocol.Request): Promise<DebugProtocol.Response> {
-    if (this.state.kind === 'arming' || this.state.kind === 'armed') {
-      return errorResponse(request, 'A COBOL step is in progress');
-    }
-    const previous = this.updating ?? (this.state.kind === 'owed' ? this.state.pending : undefined);
-    let done!: () => void;
-    const update = this.updating = new Promise<void>(resolve => { done = resolve; });
-    try {
-      await previous;
-      const args = request.arguments as DebugProtocol.SetInstructionBreakpointsArguments | undefined;
-      const breakpoints = args?.breakpoints ?? [];
-      const response = await this.engine.request('setInstructionBreakpoints', { ...args, breakpoints });
-      if (response.success) {
-        this.forgetLateArm();
-        this.state = { kind: 'none' };
-        this.clientOccupied = breakpoints.length > 0;
-      }
-      return { ...response, request_seq: request.seq };
-    } catch (error) {
-      this.clientOccupied = true;
-      throw error;
-    } finally {
-      if (this.updating === update) this.updating = undefined;
-      done();
-    }
-  }
-
   async arm(address: bigint): Promise<boolean> {
     // Never overwrite an unresolved address. Fall back to ordinary stepping.
-    if (this.present || this.clientOccupied || this.updating) {
-      const why = this.present ? 'a return is still pending' : 'the client instruction breakpoint list is occupied or unconfirmed';
-      this.logger.warn(`Skipping PERFORM return because ${why}. Using the engine step.`);
-      return false;
-    }
+    if (this.present) return false;
     const attempt: State = { kind: 'arming', address };
     this.state = attempt;
     this.lateArm = new AbortController();
@@ -121,7 +86,6 @@ export class ReturnBreakpoint {
 
   /** One bounded attempt per client operation. A refusal or timeout leaves the address owed. */
   async beforeResume(): Promise<void> {
-    while (this.updating) await this.updating;
     const debt = this.state;
     if (debt.kind !== 'owed') return;
     debt.pending ??= this.clear(debt);

@@ -380,7 +380,7 @@ export class Router {
         });
         return;
       case 'setInstructionBreakpoints':
-        this.serve(request, () => this.returnStop.setClientList(request));
+        this.client.send(errorResponse(request, 'Instruction breakpoints are not supported for COBOL sessions. Only PERFORM stepping can set them.'));
         return;
       case 'setBreakpoints':
         this.onSetBreakpoints(request);
@@ -448,6 +448,7 @@ export class Router {
     // never sees a logMessage (its own parser aborts the adapter on a COBOL name).
     body.supportsLogPoints = true;
     body.supportsSetVariable = false;
+    body.supportsInstructionBreakpoints = false;
     response.body = body;
     return response;
   }

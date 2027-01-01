@@ -329,19 +329,6 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect(armed(rig)).toEqual(['0x7ff6e194181e', '', '0x7ff6e194181e', '']);
   });
 
-  it('leaves a direct DAP client instruction list alone when stepping out', async () => {
-    h = await startShim({ manifests: [helloWithStatements()] });
-    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
-    await bringUp(h);
-    const reply = await h.client.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: '0x1234' }] });
-    expect(reply.success).toBe(true);
-    rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_COB, 33), depth: 0 });
-    await h.client.request('stepOut', { threadId: 1 });
-    await h.client.nextEvent('stopped');
-    expect(rig.commands).toEqual(['stepOut']);
-    expect(armed(rig)).toEqual(['0x1234']);
-  });
-
   it.each(['continue', 'next'])('cancels planning on client %s before the arm', async command => {
     h = await startShim({ manifests: [helloWithStatements()] });
     const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
@@ -409,44 +396,6 @@ describe('cobol shim PERFORM-aware stepping', () => {
     await client.request('stepOut', { threadId: 1 });
     await client.nextEvent('stopped');
     expect(engine.received('setInstructionBreakpoints').slice(2).map(r => r.arguments.breakpoints)).toEqual([[], []]);
-  });
-
-  it.each(['timeout', 'occupied'])('warns and uses engine stepping for a client list: %s', async mode => {
-    h = await startShim({ manifests: [helloWithStatements()], timing: { engineRequestTimeoutMs: 200 } });
-    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
-    await bringUp(h);
-    const arm = h.engine.handler('setInstructionBreakpoints')!;
-    if (mode === 'timeout') h.engine.on('setInstructionBreakpoints', () => new Promise(() => {}));
-    const result = await h.client.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: '0x123' }] });
-    expect(result.success).toBe(mode === 'occupied');
-    h.engine.on('setInstructionBreakpoints', arm);
-    h.engine.on('continue', () => ({}));
-    rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_COB, 33), depth: 0 });
-    await h.client.request('stepOut', { threadId: 1 });
-    expect(rig.commands).toEqual(['stepOut']);
-    await h.client.nextEvent('stopped');
-    expect(h.logs.filter(line => /warn.*client.*instruction.*engine/i.test(line))).toHaveLength(1);
-  });
-
-  it('waits for a pending client list before planning', async () => {
-    h = await startShim({ manifests: [helloWithStatements()] });
-    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
-    await bringUp(h);
-    let release!: () => void;
-    const held = new Promise<void>(resolve => { release = resolve; });
-    h.engine.on('setInstructionBreakpoints', async () => { await held; return { breakpoints: [] }; });
-    const writing = h.engine.waitForRequest('setInstructionBreakpoints');
-    const list = h.client.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: '0x123' }] });
-    await writing;
-    rig.nextStops.push({ frame: frame(1, 'HELLO_', HELLO_COB, 33) });
-    const step = h.client.request('stepOut', { threadId: 1 });
-    await waitFor(() => h!.logs.some(line => line.includes('client request stepOut')));
-    await tick();
-    const reads = h.engine.received('stackTrace').length;
-    release();
-    await list;
-    await step;
-    expect(reads).toBe(0);
   });
 
   it.each(['next', 'stepOut'])('answers %s and continue once after a queued planning stop', async command => {
@@ -563,43 +512,6 @@ describe('cobol shim PERFORM-aware stepping', () => {
     expect((await client.nextEvent('stopped')).body).toEqual({ reason: 'breakpoint', threadId: 1, hitBreakpointIds: [5] });
     expect(engine.received('continue')).toHaveLength(2); // The initial step and the client resume.
     expect(engine.received('setInstructionBreakpoints')).toHaveLength(3);
-  });
-
-  it('refuses a client replacement while a step holds the list', async () => {
-    const { client, engine } = await running();
-    expect(await client.request('setInstructionBreakpoints', {})).toMatchObject({
-      success: false, message: expect.stringMatching(/step.*in progress/i)
-    });
-    expect(engine.received('setInstructionBreakpoints')).toHaveLength(1);
-  });
-
-  it.each(['success', 'refusal', 'timeout'])('handles an idle replacement with debt on %s', async result => {
-    const { client, engine } = await running();
-    engine.on('setInstructionBreakpoints', () => { throw new Error('clear refused'); });
-    engine.emit('stopped', { reason: 'pause', threadId: 1 });
-    await client.nextEvent('stopped');
-    engine.on('setInstructionBreakpoints', args => {
-      if (!args.breakpoints.length) return { breakpoints: [] };
-      if (result === 'timeout') return new Promise(() => {});
-      if (result === 'refusal') throw new Error('replacement refused');
-      return { breakpoints: [{ id: 123, verified: true }] };
-    });
-    const reply = await client.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: '0x1234' }] });
-    expect(engine.received('setInstructionBreakpoints')).toHaveLength(3);
-    expect(reply.success).toBe(result === 'success');
-    await client.request('continue', { threadId: 1 });
-    expect(engine.received('setInstructionBreakpoints')).toHaveLength(result === 'success' ? 3 : 4);
-  });
-
-  it.each([{}, { breakpoints: [] }])('allows arming after an empty client list %j', async args => {
-    h = await startShim({ manifests: [helloWithStatements()] });
-    const rig = rigEngine(h.engine, frame(1, 'HELLO_', HELLO_COB, 37), 1);
-    await bringUp(h);
-    await h.client.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: '0x1234' }] });
-    expect((await h.client.request('setInstructionBreakpoints', args)).success).toBe(true);
-    h.engine.on('continue', () => ({}));
-    await h.client.request('stepOut', { threadId: 1 });
-    expect(armed(rig)).toEqual(['0x1234', '', '0x7ff6e194181e']);
   });
 
   it.each(['launch', 'attach'])('forgets private ids on %s', async command => {
