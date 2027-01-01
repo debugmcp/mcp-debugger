@@ -9,6 +9,9 @@
  */
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import path from 'path';
+import { attachRequestFromArgs } from '../../../../../src/server/handlers/shared.js';
+import { GoDebugAdapter } from '@debugmcp/adapter-go';
+import { GoAdapterPolicy } from '../../../../../packages/shared/src/interfaces/adapter-policy-go.js';
 import { JavascriptDebugAdapter } from '@debugmcp/adapter-javascript';
 import {
   ProxyLauncher,
@@ -439,6 +442,32 @@ describe('ProxyLauncher.buildAdapterLaunchPlan', () => {
     const plan = h.launcher.buildAdapterLaunchPlan(session, adapter, inputs, request, { args: [] }, 'python');
 
     expect(plan.proxyConfig.scriptArgs).toBeUndefined();
+  });
+
+  it.each([
+    ['launch', undefined, false],
+    ['attach', undefined, true],
+    ['attach', false, false]
+  ] as const)('Go %s with stopOnEntry %s reaches the proxy as %s', async (operation, input, expected) => {
+    const go = new GoDebugAdapter({ logger: createMockLogger() } as never);
+    vi.spyOn(go, 'initialize').mockResolvedValue(undefined);
+    vi.spyOn(go, 'resolveExecutablePath').mockResolvedValue(FAKE_EXE);
+    const harness = makeHarness({ adapter: go });
+    harness.policy.getInitializationBehavior.mockReturnValue(GoAdapterPolicy.getInitializationBehavior());
+    const target = makeSession({ language: DebugLanguage.GO });
+    const request = {
+      scriptPath: operation === 'launch' ? SCRIPT : 'attach://pid',
+      dapLaunchArgs: launchArgs(operation === 'launch' ? {} : {
+        request: 'attach', ...attachRequestFromArgs({ processId: 123, stopOnEntry: input })
+      })
+    };
+    const inputs = await harness.launcher.prepareLaunchInputs(target, request);
+    const result = await harness.launcher.prepareAdapter(target, inputs, request);
+    if (!result.ok) throw result.error;
+    await result.lease.release();
+    expect(result.plan.launchConfig).toMatchObject({ request: operation, stopOnEntry: expected });
+    expect(result.plan.proxyConfig.stopOnEntry).toBe(expected);
+    if (operation === 'attach') expect(result.record.attachTransformNotices).toEqual([expect.stringContaining('get_output')]);
   });
 
   it('applies the policy default stopOnEntry only when the caller gave none', async () => {

@@ -1,3 +1,4 @@
+import { GoAdapterPolicy } from '../../../../packages/shared/src/interfaces/adapter-policy-go.js';
 import { ChildProcess } from 'node:child_process';
 import { DapRequestFailure } from '../../../../src/proxy/dap-response-error.js';
 import { composeEnding } from '../../../../src/session/endings/composer.js';
@@ -645,6 +646,23 @@ it('C42 wait hoists an unconfirmed release warning', async () => {
   expect(wait.warning).toContain('refused the request');
   expect(wait.detail).toBe('busy');
   expect(wait.warning).toContain('debug port');
+});
+
+it.each([false, true])('local Delve disconnect requests termination=%s without inferring exit', async terminate => {
+  await s.open();
+  policy({ getInitializationBehavior: GoAdapterPolicy.getInitializationBehavior });
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
+  const held = s.dap.hold('disconnect');
+  const answer = s.call('detach_from_process', terminate ? { terminateProcess: true } : {});
+  const request = await held;
+  s.dap.send(response(request), event('terminated'));
+  const result = JSON.parse(await answer);
+  expect(request.arguments).toMatchObject({ terminateDebuggee: terminate });
+  expect(result.success).toBe(true);
+  expect(result.processEnded).toBeUndefined();
+  if (terminate) expect(result.message).toContain("The program's exit was not observed");
+  else expect(result.released).toBe(true);
 });
 
 it('Delve drops the terminating disconnect without a reply', async () => {

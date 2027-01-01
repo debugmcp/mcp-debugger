@@ -42,7 +42,15 @@ For `exec` mode, always build with `-gcflags="all=-N -l"` (disables optimization
 
 ## Attach / remote
 
-Not supported. The Go adapter implements launch mode only — `attach_to_process` has no Go backend. To debug a running service, restart it under a launch-mode session instead.
+Use `attach_to_process {"sessionId":"<id>","processId":12345}` with local Delve.
+Headless port attach is pending (#1537). The default entry stop pauses the
+process. Inspect goroutines while paused because a running process can report
+only the placeholder `Current` (-1). Output stays on the original streams.
+On Ubuntu with `ptrace_scope=1`, even same-user targets need a tracing opt-in
+for ordinary PID attach. Default detach releases the process. On Linux
+`terminateProcess: true` sends SIGINT, which the program can ignore.
+macOS and Windows PID attach are unverified. An antivirus product removed
+Delve after one Windows attach in testing.
 
 ## Quirks
 

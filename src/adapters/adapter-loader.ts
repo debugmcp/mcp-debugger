@@ -283,7 +283,7 @@ export class AdapterLoader {
       { name: 'javascript', packageName: '@debugmcp/adapter-javascript', description: 'JavaScript/TypeScript debugger using js-debug', attach: 'spawn', attachBy: ['processId', 'port', 'adapterConfig'] },
       { name: 'ruby', packageName: '@debugmcp/adapter-ruby', description: 'Ruby debugger using rdbg', attach: 'direct-connect', attachBy: PORT },
       { name: 'rust', packageName: '@debugmcp/adapter-rust', description: 'Rust debugger using CodeLLDB', attach: 'none' },
-      { name: 'go', packageName: '@debugmcp/adapter-go', description: 'Go debugger using Delve', attach: 'none' },
+      { name: 'go', packageName: '@debugmcp/adapter-go', description: 'Go debugger using Delve', attach: 'spawn', attachBy: PID },
       { name: 'java', packageName: '@debugmcp/adapter-java', description: 'Java debugger using JDI bridge', attach: 'spawn', attachBy: PORT },
       { name: 'dotnet', packageName: '@debugmcp/adapter-dotnet', description: '.NET/C# debugger using netcoredbg', attach: 'spawn', attachBy: PID },
       { name: 'cpp', packageName: '@debugmcp/adapter-cpp', description: 'C/C++ debugger using CodeLLDB', attach: 'spawn', attachBy: PID },

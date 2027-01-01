@@ -35,7 +35,7 @@ vi.mock('../../../../src/container/dependencies.js');
 /**
  * One registry covering every availability shape at once:
  * - python: valid toolchain, direct-connect attach
- * - go: invalid toolchain, no attach
+ * - go: invalid toolchain, PID attach requires Delve
  * - ruby: validate() throws (fail-open territory), direct-connect
  * - java: valid with warnings, spawn attach, metadata attach differs from entry
  * - dotnet: not installed
@@ -44,7 +44,7 @@ vi.mock('../../../../src/container/dependencies.js');
 function buildSharedRegistry(): IAdapterRegistry {
   const entries = [
     { name: 'python', packageName: '@debugmcp/adapter-python', installed: true, attach: 'direct-connect' as const },
-    { name: 'go', packageName: '@debugmcp/adapter-go', installed: true, attach: 'none' as const },
+    { name: 'go', packageName: '@debugmcp/adapter-go', installed: true, attach: 'spawn' as const, attachBy: ['processId'] as const },
     { name: 'ruby', packageName: '@debugmcp/adapter-ruby', installed: true, attach: 'direct-connect' as const },
     { name: 'java', packageName: '@debugmcp/adapter-java', installed: true, attach: 'none' as const },
     { name: 'dotnet', packageName: '@debugmcp/adapter-dotnet', installed: false, attach: 'spawn' as const },
@@ -64,7 +64,7 @@ function buildSharedRegistry(): IAdapterRegistry {
     },
     go: {
       validate: async () => ({ valid: false, errors: ['Delve not found.'], warnings: [] }),
-      getMetadata: () => ({ modes: { launch: true, attach: 'none' } })
+      getMetadata: () => ({ modes: { launch: true, attach: 'spawn', attachBy: ['processId'] } })
     },
     ruby: {
       validate: async () => {

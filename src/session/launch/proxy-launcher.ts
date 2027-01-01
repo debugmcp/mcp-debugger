@@ -798,11 +798,10 @@ export class ProxyLauncher {
       typeof dapLaunchArgs?.stopOnEntry === 'boolean';
 
     // Let adapter policy override stopOnEntry default when user hasn't specified it.
-    // E.g., Go/Delve needs stopOnEntry=false to avoid "unknown goroutine" issues.
     if (!stopOnEntryProvided) {
       const adapterPolicy = this.ctx.selectPolicy(session.language);
       const policyDefaults = adapterPolicy.getInitializationBehavior?.();
-      /* istanbul ignore next -- adapter-specific: Go/Delve stopOnEntry override */
+      /* istanbul ignore next -- adapter-specific stopOnEntry override */
       if (typeof policyDefaults?.defaultStopOnEntry === 'boolean') {
         launchConfigData.stopOnEntry = policyDefaults.defaultStopOnEntry;
       }

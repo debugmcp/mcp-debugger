@@ -14,11 +14,41 @@ const deps = {
   }
 } as unknown as AdapterDependencies;
 
-describe('GoDebugAdapter.transformLaunchConfig — mode inference', () => {
+describe('GoDebugAdapter launch and attach configuration', () => {
   let adapter: GoDebugAdapter;
 
   beforeEach(() => {
     adapter = new GoDebugAdapter(deps);
+  });
+
+  it('supports PID attach and detach and drains one output notice', () => {
+    expect(adapter.supportsAttach()).toBe(true);
+    expect(adapter.supportsDetach()).toBe(true);
+    expect(adapter.transformAttachConfig({ request: 'attach', processId: '123' })).toEqual({
+      request: 'attach', type: 'go', mode: 'local', processId: 123, stopOnEntry: true,
+      stackTraceDepth: 50, showGlobalVariables: false, hideSystemGoroutines: true
+    });
+    expect(adapter.consumeLaunchConfigDiagnostics()).toEqual([
+      { key: 'output', scope: 'launch', message: expect.stringMatching(/stdout and stderr.*get_output/) }
+    ]);
+    expect(adapter.consumeLaunchConfigDiagnostics()).toEqual([]);
+  });
+
+  it.each([undefined, 0, -1, 1.5, 'abc'])('refuses invalid PID %s', processId => {
+    expect(() => adapter.transformAttachConfig({ request: 'attach', processId })).toThrow(/processId/);
+  });
+
+  it('forwards only supported Delve attach options', () => {
+    const options = {
+      backend: 'native', stackTraceDepth: 12, showGlobalVariables: true, hideSystemGoroutines: false,
+      goroutineFilters: ['user'], substitutePath: [{ from: '/src', to: '/app' }]
+    };
+    const result = adapter.transformAttachConfig({
+      request: 'attach', processId: 12, stopOnEntry: false, mode: 'remote', outputMode: 'remote',
+      buildFlags: '-v', program: 'other', ...options
+    });
+    expect(result).toEqual({ request: 'attach', type: 'go', mode: 'local', processId: 12, stopOnEntry: false, ...options });
+    expect(adapter.supportedAttachKeys).toEqual(expect.arrayContaining(Object.keys(options)));
   });
 
   it('infers mode "debug" for a .go source file', async () => {

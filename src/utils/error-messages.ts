@@ -986,7 +986,7 @@ export const ErrorMessages = {
   /**
    * Error message for attach on a language whose adapter has no attach implementation
    * Occurs when: attach_to_process is called for a language whose adapter declares
-   * modes.attach === 'none' (e.g. rust, go, mock)
+   * modes.attach === 'none' (e.g. rust, mock)
    * Used in: src/session/session-manager-operations.ts
    * @param language - The session's language
    */

@@ -140,6 +140,7 @@ const GENERATED_FILE_HOOKS: Record<DebugLanguage, GeneratedFileHook | undefined>
 interface PinnedCapabilities {
   /** `policy.name` — the diagnostics identifier. */
   policyName: string;
+  sendAttachBeforeInitialized?: boolean;
   /** Static function-breakpoint verdict; `undefined` means "unknown, re-check live". */
   supportsFunctionBreakpoints: boolean | undefined;
   /** Whether the engine keeps at most one source breakpoint per file and line (issue #1593). */
@@ -226,6 +227,7 @@ interface PinnedCapabilities {
 const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   [DebugLanguage.PYTHON]: {
     policyName: 'python',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
     breakpointFileKey: false,
@@ -322,6 +324,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.GO]: {
     policyName: 'go',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
     breakpointFileKey: false,
@@ -370,6 +373,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.DOTNET]: {
     policyName: 'dotnet',
+    sendAttachBeforeInitialized: false,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
     breakpointFileKey: false,
@@ -394,6 +398,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.CPP]: {
     policyName: 'cpp',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: true,
     breakpointFileKey: false,
@@ -418,6 +423,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.COBOL]: {
     policyName: 'cobol',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: true,
     oneSourceBreakpointPerLine: undefined,
     breakpointFileKey: false,
@@ -442,6 +448,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
   },
   [DebugLanguage.DART]: {
     policyName: 'dart',
+    sendAttachBeforeInitialized: true,
     supportsFunctionBreakpoints: false,
     oneSourceBreakpointPerLine: undefined,
     breakpointFileKey: false,
@@ -833,6 +840,7 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
 
     // Pinned for every language, ruby's deliberate `undefined` included — guarding this on
     // "if defined" is how it would stop testing anything the day a policy dropped the field.
+    expect(behavior.sendAttachBeforeInitialized).toBe(pinned.sendAttachBeforeInitialized);
     expect(behavior.defaultExceptionBreakMode).toBe(pinned.defaultExceptionBreakMode);
 
     if (behavior.defaultExceptionBreakMode !== undefined) {

@@ -24,9 +24,49 @@ server at it with the `DLV_PATH` environment variable — set it to the Delve **
 its directory. The session's `executablePath` takes precedence over `DLV_PATH`; with neither
 set, the adapter looks for `dlv`/`dlv-dap` on `PATH` and then in `GOPATH/bin`.
 
-**Launch only.** Go has no attach implementation — `attach_to_process` fails fast with
-"Attach mode is not implemented" for Go sessions. Debug Go by launching the program,
-the test binary, or a prebuilt executable with the modes below.
+## Attach to a running Go process
+
+Create a session with `create_debug_session {"language":"go"}`, then use
+`attach_to_process {"sessionId":"<id>","processId":12345}` with the local PID.
+The server starts `dlv dap` locally. Connecting to a headless Delve port is
+not supported yet ([#1537](https://github.com/debugmcp/mcp-debugger/issues/1537)).
+
+Delve pauses by default at its entry stop, wherever the process was executing.
+For a sleeping goroutine the answer may show the first program frame below
+`runtime.gopark` and explain the hidden frame. Use `list_threads` while paused
+to see goroutines. With `stopOnEntry: false` the process resumes after setup.
+While running, Delve can list a placeholder named `Current` with ID `-1`.
+Pause before selecting a goroutine.
+
+For reliable stepping and locals, build with `go build -gcflags="all=-N -l"`.
+An optimized binary can still hit breakpoints but some values may be unavailable.
+The program keeps its original stdout and stderr. Only Delve's console messages
+reach `get_output`. Optional `adapterConfig` settings are `substitutePath`,
+`stackTraceDepth`, `showGlobalVariables`, `hideSystemGoroutines`, `goroutineFilters`
+and `backend`.
+
+`detach_from_process {"sessionId":"<id>"}` releases the target, even while
+paused. On Linux the target runs again and local Delve exits. With
+`terminateProcess: true`, Delve detaches and sends SIGINT on Linux. A program
+can handle or ignore it. A successful request alone does not confirm exit.
+
+### Platform requirements
+
+- **Linux.** With Ubuntu's default `ptrace_scope=1`, an unprivileged local
+  debugger started by this server cannot attach by PID to an existing process
+  that did not opt in, even under the same user. Delve reported the following
+  for a same-user target.
+
+  > Failed to attach: Could not attach to pid 379564: this could be caused by a kernel security setting, try writing "0" to /proc/sys/kernel/yama/ptrace_scope
+
+  The target can opt in with `prctl(PR_SET_PTRACER, ...)`. The
+  [example](../../examples/go/attach_target/ptrace_linux.go) uses
+  `PR_SET_PTRACER_ANY` for a disposable test process. The system-wide
+  `ptrace_scope=0` alternative relaxes tracing restrictions for every process.
+  See [diagnostics](../diagnostics.md). An already traced process can produce
+  the same error.
+- **macOS.** PID attach is not verified.
+- **Windows.** Attach by PID is not verified on Windows. An antivirus product removed Delve after one attach in testing.
 
 ## Debugging Workflow
 
@@ -262,10 +302,9 @@ In `debug` and `test` mode Delve compiles the package for every launch, so nothi
 - The adapter defaults `stopOnEntry=false` to avoid this
 - If you need to stop on entry, the error is harmless and execution continues
 
-### "Attach mode is not implemented"
-- Expected: the Go adapter declares launch support only
-- Use `start_debugging` with `mode: "exec"` against the already-built binary instead of
-  attaching to the running process
+### Attach fails with a kernel security setting error
+
+Check [platform requirements](#platform-requirements) and whether another debugger already owns the process.
 
 ## Additional Resources
 

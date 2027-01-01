@@ -11,10 +11,26 @@ This directory contains example Go programs for testing and demonstrating the MC
    ```
    It lands in `~/go/bin` — make sure that is on PATH (`dlv version`, `dlv dap --help`).
 
-> **Launch only.** The Go adapter advertises `modes: { launch: true, attach: 'none' }` —
-> there is no `attach_to_process` backend for Go. To debug a running service, restart it
-> under a launch session.
->
+## Attach by PID
+
+On Linux, run the disposable target in its own terminal.
+
+```sh
+cd examples/go/attach_target
+go build -gcflags="all=-N -l" -o /tmp/go-attach-target .
+/tmp/go-attach-target & pid=$!
+echo "$pid"
+wait "$pid"
+```
+
+The fixture opts into tracing with `PR_SET_PTRACER_ANY` on Linux.
+Create a Go session and call `attach_to_process` with its `sessionId` and
+the printed `processId`. Set a breakpoint on the marked line in `tick`,
+then continue. Use `list_threads` while paused to see the worker goroutine.
+After `detach_from_process`, ticks resume in the terminal. Stop the fixture
+with `kill <pid>` from another terminal. See [Go attach](../../docs/go/README.md#attach-to-a-running-go-process)
+for platform caveats.
+
 > Go is also disabled in the Docker image (`DEBUG_MCP_DISABLE_LANGUAGES`); run the server
 > via npm/npx next to your local toolchain.
 

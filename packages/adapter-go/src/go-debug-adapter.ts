@@ -18,6 +18,9 @@ import {
   DependencyInfo,
   AdapterConfig,
   AdapterCommand,
+  GenericAttachConfig,
+  LanguageSpecificAttachConfig,
+  LaunchConfigDiagnostic,
   GenericLaunchConfig,
   LanguageSpecificLaunchConfig,
   DebugFeature,
@@ -354,6 +357,48 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
     return goConfig;
   }
   
+  readonly supportedAttachKeys = [
+    'substitutePath', 'stackTraceDepth', 'showGlobalVariables',
+    'hideSystemGoroutines', 'goroutineFilters', 'backend'
+  ] as const;
+
+  private attachNotices: LaunchConfigDiagnostic[] = [];
+
+  supportsAttach(): boolean { return true; }
+  supportsDetach(): boolean { return true; }
+
+  consumeLaunchConfigDiagnostics(): LaunchConfigDiagnostic[] {
+    return this.attachNotices.splice(0);
+  }
+
+  transformAttachConfig(config: GenericAttachConfig): LanguageSpecificAttachConfig {
+    this.attachNotices = [];
+    const processId = Number(config.processId);
+    if (!Number.isInteger(processId) || processId <= 0) {
+      throw new AdapterError('Go attach requires a positive integer processId.', AdapterErrorCode.UNSUPPORTED_OPERATION);
+    }
+
+    const attach: LanguageSpecificAttachConfig = {
+      type: 'go',
+      request: 'attach',
+      mode: 'local',
+      processId,
+      stopOnEntry: config.stopOnEntry ?? true,
+      stackTraceDepth: 50,
+      showGlobalVariables: false,
+      hideSystemGoroutines: true
+    };
+    for (const key of this.supportedAttachKeys) {
+      if (config[key] !== undefined) attach[key] = config[key];
+    }
+    this.attachNotices.push({
+      scope: 'launch',
+      key: 'output',
+      message: "The attached program's stdout and stderr stay on their original streams, so get_output shows only Delve's console messages."
+    });
+    return attach;
+  }
+
   // ===== DAP Protocol Operations =====
   
   async sendDapRequest<T extends DebugProtocol.Response>(

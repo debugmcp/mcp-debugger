@@ -261,23 +261,12 @@ export const GoAdapterPolicy = {
            argsStr.includes('delve');
   },
 
-  /**
-   * Go adapter initialization behavior.
-   * 
-   * Note: Delve has a quirk where it returns "unknown goroutine 1" when
-   * stack traces are requested immediately after stopping on entry.
-   * This is handled by defaulting stopOnEntry to false in session-manager-operations.ts.
-   */
   getInitializationBehavior: () => {
     return {
-      // Go/Delve doesn't need deferred configDone
       deferConfigDone: false,
-      // Delve returns "unknown goroutine" when stack traces are requested
-      // immediately after stopping on entry. Default to false so the program
-      // runs until the first breakpoint instead.
-      defaultStopOnEntry: false,
-      // Delve may send 'initialized' immediately after 'initialize' or after 'launch'.
-      // The proxy uses two-phase handling: brief wait before launch, fallback after launch.
+      // Delve emits initialized only after attach. Each transform owns its
+      // stopOnEntry default because only launch starts before goroutine 1 exists.
+      sendAttachBeforeInitialized: true,
       sendLaunchBeforeConfig: true,
       // Delve has no caught/uncaught distinction; both modes arm the same
       // filters. IDs are Delve's real ones ('unrecovered-panic',
