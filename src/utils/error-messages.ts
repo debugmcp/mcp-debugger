@@ -1027,12 +1027,14 @@ export const ErrorMessages = {
    */
   attachAddressingNotAccepted: (
     language: string,
-    form: 'processId' | 'port' | 'host' | `adapterConfig.${string}`,
+    form: 'processId' | 'port' | 'host',
     accepted: readonly AttachForm[],
     hint?: string
   ) =>
     `'${language}' does not attach by ${form}${hint ? ` — ${hint}` : ''}. ` +
     `Its attach_to_process takes: ${describeAttachForms(accepted)}.`,
+
+  attachHostAliasType: (key: string) => `adapterConfig.${key} must be a string. Pass a hostname or IP address.`,
 
   /**
    * Error message for an attach request that names no addressing at all

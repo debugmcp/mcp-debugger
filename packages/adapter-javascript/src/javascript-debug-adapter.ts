@@ -217,9 +217,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
   }
 
   // js-debug pwa-node attach options https://github.com/microsoft/vscode-js-debug/blob/main/package.json
-  // plus the generic keys transformAttachConfig special-cases. Unlisted keys
-  // still reach js-debug (forwarded with a warning) — this list only powers
-  // recognition + typo suggestions (#466).
+  // plus generic keys the transform handles. The core warns about unlisted
+  // keys and distinguishes dropped options from extras forwarded to js-debug
+  // (#466).
   readonly supportedAttachKeys = [
     'processId',
     'host',
@@ -237,11 +237,9 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
     'resolveSourceMapLocations',
     'pauseForSourceMap',
     'stopOnEntry',
-    'justMyCode',
     'cwd',
     'env',
     'restart',
-    'continueOnAttach',
     'trace',
     'websocketAddress',
     'attachExistingChildren',
@@ -989,11 +987,15 @@ export class JavascriptDebugAdapter extends EventEmitter implements IDebugAdapte
       identifierType: _identifierType,
       host,
       port,
+      // The handshake pins continueOnAttach. Only launch derives skipFiles from justMyCode.
+      continueOnAttach: _continueOnAttach,
+      justMyCode: _justMyCode,
       ...rest
     } = config as Record<string, unknown>;
     void _request; void _attachMode; void _processName; void _identifierType;
+    void _continueOnAttach; void _justMyCode;
 
-    let attachHost = (host as string | undefined) || '127.0.0.1';
+    let attachHost = (host as string | undefined) || (typeof rest.address === 'string' && rest.address) || '127.0.0.1';
     const portNumber = (value: unknown) =>
       typeof value === 'number' && Number.isFinite(value) ? value
         : typeof value === 'string' && /^\d+$/.test(value) ? Number(value)

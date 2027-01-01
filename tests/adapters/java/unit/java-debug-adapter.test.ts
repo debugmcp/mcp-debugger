@@ -743,7 +743,7 @@ describe('JavaDebugAdapter', () => {
       }
     );
 
-    it('should pass through sourcePaths, stopOnEntry, cwd, env, timeout', () => {
+    it('passes through sourcePaths, stopOnEntry, cwd and env but drops timeout', () => {
       const config = adapter.transformAttachConfig({
         request: 'attach',
         host: '127.0.0.1',
@@ -759,7 +759,7 @@ describe('JavaDebugAdapter', () => {
       expect(config.stopOnEntry).toBe(true);
       expect(config.cwd).toBe('/app');
       expect(config.env).toEqual({ JAVA_HOME: '/jdk' });
-      expect(config.timeout).toBe(60000);
+      expect(config).not.toHaveProperty('timeout');
     });
 
     it('should omit optional fields when not provided', () => {
