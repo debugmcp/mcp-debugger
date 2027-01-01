@@ -39,7 +39,8 @@ import { conditionEvaluator, matchingRoles, validateOperands } from './breakpoin
 import type { FunctionBreakpointRecord, SentEntry } from './breakpoint-table.js';
 import { withEngineCondition } from './breakpoint-table.js';
 import { normalisePath } from './manifest-registry.js';
-import { hexAddress, MemoryReader } from './memory-reader.js';
+import { ReturnBreakpoint } from './return-breakpoint.js';
+import { MemoryReader } from './memory-reader.js';
 import { readPerformDepth, readPerformThrough, readReturnAddress } from './perform-frames.js';
 import { insertPerformFrames, performStatementOf } from './perform-stack.js';
 import { PerformEscapeWatch } from './perform-escape.js';
@@ -59,7 +60,9 @@ export const MAX_STEP_ITERATIONS = 400;
 export const STEP_BOUND_DESCRIPTION = `stepped ${MAX_STEP_ITERATIONS} generated lines without reaching a COBOL statement`;
 /** Performed-range returns one client step waits for (one per iteration of a PERFORM … TIMES/UNTIL): a runaway loop's escape is `pause`. */
 export const MAX_PERFORM_CYCLES = 100_000;
-export const PERFORM_BOUND_DESCRIPTION = `ran through the performed range ${MAX_PERFORM_CYCLES} times without returning to the step's PERFORM depth; pause, or set a breakpoint after the PERFORM`;
+const performBoundDescription = (limit: number): string => `ran through the performed range ${limit} times without returning to the step's PERFORM depth; pause, or set a breakpoint after the PERFORM`;
+
+export const PERFORM_BOUND_DESCRIPTION = performBoundDescription(MAX_PERFORM_CYCLES);
 
 const NATIVE_EVALUATE_PREFIX = /^\/(nat|py|se|cmd)\b/;
 const COBOL_SECTIONS: readonly CobolSection[] = ['WORKING-STORAGE', 'LOCAL-STORAGE', 'LINKAGE', 'FILE'];
@@ -81,6 +84,7 @@ export interface RouterHooks {
 export interface RouterEnv {
   platform: NodeJS.Platform;
   arch: string;
+  maxPerformCycles?: number;
 }
 
 type EmitOutput = OutputSlot['output'];
@@ -93,6 +97,7 @@ type StepSignal =
       output: EmitOutput;
       finish(decision: StepDecision): void;
       pausePending: boolean;
+      returnCheck?: Promise<boolean>;
     }
   | { kind: 'aborted' };
 
@@ -112,7 +117,6 @@ interface PerformPlan {
   origin: CachedFrame;
   /** Walking `next` from a return stop: the first COBOL statement reached is the landing, the origin line included. */
   returning: boolean;
-  finished: boolean;
   /** Performed-range returns waited for so far. */
   cycles: number;
   /**
@@ -160,6 +164,11 @@ interface StepLoop {
   plan?: PerformPlan;
 }
 
+/** A stop during arming or cleanup must be judged before another engine command. */
+function hasPendingReturnCheck(loop: StepLoop): boolean {
+  return loop.queued.some(signal => signal.kind === 'stopped' && signal.returnCheck !== undefined);
+}
+
 type StoppedBody = DebugProtocol.StoppedEvent['body'];
 
 /** How deep the shim looks for the nearest COBOL frame above a libcob/C frame. */
@@ -202,6 +211,8 @@ function isProgramNeutralStop(body: StoppedBody, context: StopContext): boolean 
 }
 
 export class Router {
+  private readonly nativeFunctionIds = new Set<number>();
+  private readonly returnStop: ReturnBreakpoint;
   private readonly memory: MemoryReader;
   private readonly variables: VariablesHandler;
   private readonly evaluator: EvaluateHandler;
@@ -226,6 +237,7 @@ export class Router {
     private readonly hooks: RouterHooks,
     private readonly env: RouterEnv
   ) {
+    this.returnStop = new ReturnBreakpoint(engine, logger);
     this.memory = new MemoryReader(engine, state, logger);
     this.variables = new VariablesHandler(state, this.memory, logger);
     this.evaluator = new EvaluateHandler(state, this.memory, this.variables, logger);
@@ -336,6 +348,10 @@ export class Router {
           return { forward: request };
         });
         return;
+      case 'reverseContinue':
+      case 'stepBack':
+      case 'restartFrame':
+      case 'goto':
       case 'continue':
         this.resumeAfterDisarming(request);
         return;
@@ -351,6 +367,9 @@ export class Router {
             return response;
           }
         });
+        return;
+      case 'setInstructionBreakpoints':
+        this.serve(request, () => this.returnStop.setClientList(request));
         return;
       case 'setBreakpoints':
         this.onSetBreakpoints(request);
@@ -531,6 +550,10 @@ export class Router {
     // refusals, possible from any engine) must not throw its way out of the client's response.
     const body = response.body as Partial<DebugProtocol.SetFunctionBreakpointsResponse['body']> | undefined;
     const answered = body?.breakpoints ?? [];
+    this.nativeFunctionIds.clear();
+    for (const bp of answered.slice(0, names.length)) {
+      if (typeof bp?.id === 'number') this.nativeFunctionIds.add(bp.id);
+    }
     const ours = this.state.runtimeErrorArmed ? answered[breakpoints.length - 1] : undefined;
     this.state.runtimeErrorBpId = ours?.id;
     this.logger.info(`runtime-error hook ${this.state.runtimeErrorArmed ? `armed (id ${ours?.id ?? 'unknown'}, verified ${ours?.verified ?? false})` : 'disarmed'}`);
@@ -1025,15 +1048,13 @@ export class Router {
     } catch (error) {
       this.logger.error('COBOL step failed', error);
     } finally {
+      if (!this.inactive) await this.returnStop.disarm();
       this.stepLoop = undefined;
       // Stops still awaiting a decision go back to ordinary stop handling.
       for (const signal of loop.queued) {
         if (signal.kind === 'stopped') signal.finish('unhandled');
       }
       loop.queued.length = 0;
-      if (loop.plan && !loop.plan.finished) {
-        await this.disarmReturnStop();
-      }
     }
   }
 
@@ -1047,12 +1068,20 @@ export class Router {
         loop.plan = await this.planPerformStep(loop, origin.id);
       } catch (error) {
         this.logger.warn('PERFORM-aware step planning failed; stepping statement by statement', error);
-        await this.disarmReturnStop();
+        await this.returnStop.disarm();
       }
     }
+    if (!this.inactive && !loop.aborted) await this.returnStop.beforeResume();
     if (this.inactive) return;
     if (loop.aborted) {
       this.client.send(errorResponse(request, 'Step cancelled before execution'));
+      return;
+    }
+    if (hasPendingReturnCheck(loop)) {
+      // The return arrived during planning. Judge it in its original slot without moving again.
+      const response = okResponse(request, {});
+      this.client.send(response);
+      await this.runStepLoop(loop, Promise.resolve(response));
       return;
     }
     if (loop.plan?.kind === 'out') {
@@ -1118,19 +1147,19 @@ export class Router {
         const through = address === undefined ? undefined : await readPerformThrough(this.engine, origin.id, depth);
         const performLine = mapped ? { path: mapped.source.path, line: mapped.line }
           : address === undefined ? undefined : await this.performLineOf(origin, address, through);
-        return { kind: 'out', depth, origin, returning: false, finished: false, cycles: 0, performLine, escapeWatch };
+        return { kind: 'out', depth, origin, returning: false, cycles: 0, performLine, escapeWatch };
       }
       const armed = await this.armReturnStop(origin.id, depth);
       if (armed === undefined) {
         return undefined;
       }
       const through = await readPerformThrough(this.engine, origin.id, depth);
-      const performLine = await this.performLineOf(origin, armed.address, through);
+      const performLine = await this.performLineOf(origin, armed, through);
       this.logger.info(`stepOut at ${origin.label} (PERFORM depth ${depth}): running to the range's return${performLine ? ` (PERFORM at line ${performLine.line})` : ''}`);
-      return { kind: 'out', depth, origin, returning: false, finished: false, cycles: 0, performLine };
+      return { kind: 'out', depth, origin, returning: false, cycles: 0, performLine };
     }
     const performLine = origin.sourcePath !== undefined && origin.line !== undefined ? { path: origin.sourcePath, line: origin.line } : undefined;
-    return { kind: 'over', depth, origin, returning: false, finished: false, cycles: 0, performLine, escapeWatch };
+    return { kind: 'over', depth, origin, returning: false, cycles: 0, performLine, escapeWatch };
   }
 
   /**
@@ -1155,85 +1184,42 @@ export class Router {
     return undefined;
   }
 
-  /** Ids of every instruction breakpoint the shim armed: their `breakpoint` events are not the client's. */
-  private readonly instructionBreakpointIds = new Set<number>();
-  private instructionBreakpointArmed = false;
-
-  /**
-   * Arm an instruction breakpoint on `frame_stack[depth].return_address_ptr`, read afresh
-   * every time (a recursive PERFORM pushes a different entry at the same depth). Undefined
-   * when the address or the breakpoint is unavailable — the step then lands where it is.
-   */
-  private async armReturnStop(frameId: number, depth: number): Promise<{ id: number; address: bigint } | undefined> {
-    let address: bigint | undefined;
-    let response: DebugProtocol.Response;
+  /** Recursive PERFORMs can reuse a depth with a different return address. */
+  private async armReturnStop(frameId: number, depth: number): Promise<bigint | undefined> {
     try {
-      address = await readReturnAddress(this.engine, frameId, depth);
-      if (this.inactive) return undefined;
+      const address = await readReturnAddress(this.engine, frameId, depth);
       if (address === undefined) {
         this.logger.warn(`PERFORM return address of frame_stack[${depth}] unavailable`);
-        return undefined;
+      } else if (!this.inactive && !this.stepLoop?.aborted && await this.returnStop.arm(address)) {
+        return address;
       }
-      response = await this.engine.request('setInstructionBreakpoints', { breakpoints: [{ instructionReference: hexAddress(address) }] });
     } catch (error) {
       this.logger.warn('PERFORM return breakpoint unavailable', error);
-      // A timed-out request may still have installed the breakpoint.
-      if (address !== undefined) {
-        this.instructionBreakpointArmed = true;
-        await this.disarmReturnStop();
-      }
-      return undefined;
     }
-    this.instructionBreakpointArmed = response.success;
-    const body = response.body as DebugProtocol.SetInstructionBreakpointsResponse['body'] | undefined;
-    const bp = response.success ? body?.breakpoints?.[0] : undefined;
-    if (typeof bp?.id === 'number') {
-      this.instructionBreakpointIds.add(bp.id);
-    }
-    if (!bp || bp.verified === false || typeof bp.id !== 'number') {
-      this.logger.warn(`instruction breakpoint at ${hexAddress(address)} not bound: ${bp?.message ?? response.message ?? 'no answer'}`);
-      await this.disarmReturnStop();
-      return undefined;
-    }
-    return { id: bp.id, address };
-  }
-
-  /** Drop the armed return stop; safe to call when none is. */
-  private async disarmReturnStop(): Promise<void> {
-    if (!this.instructionBreakpointArmed) {
-      return;
-    }
-    this.instructionBreakpointArmed = false;
-    if (this.inactive) return;
-    try {
-      await this.engine.request('setInstructionBreakpoints', { breakpoints: [] });
-    } catch (error) {
-      this.logger.warn('instruction breakpoints not cleared', error);
-    }
+    return undefined;
   }
 
   /** A client resume/step while a PERFORM-aware step is in flight: its return stop is dropped before the request goes out. */
   private resumeAfterDisarming(request: DebugProtocol.Request): void {
-    if (!this.stepLoop?.plan && !this.instructionBreakpointArmed) {
+    if (!this.stepLoop?.plan && !this.returnStop.present) {
       this.forward(request);
       return;
     }
     this.logger.info(`${request.command} during a PERFORM-aware step: its return stop is dropped`);
     this.abortStepLoop();
     this.serve(request, async () => {
-      await this.disarmReturnStop();
+      await this.returnStop.disarm();
+      await this.returnStop.beforeResume();
       return { forward: request };
     });
   }
 
-  /** The plan reached its landing: the return stop dropped, the stop reported as the step's when a range was run. */
-  private async finishPlan(loop: StepLoop, body: StoppedBody, landing: DebugProtocol.StackFrame | undefined): Promise<void> {
+  /** Describe a landing after running a range. The presenter handles cleanup. */
+  private describeLanding(loop: StepLoop, body: StoppedBody, landing: DebugProtocol.StackFrame | undefined): void {
     const plan = loop.plan;
     if (!plan) {
       return;
     }
-    plan.finished = true;
-    await this.disarmReturnStop();
     if (body.description || (plan.kind === 'over' && plan.cycles === 0)) {
       return;
     }
@@ -1284,27 +1270,31 @@ export class Router {
    * client `pause` is the pause's, not a logpoint's: shown as a pause, never resumed.
    * Returns true when the stop was consumed.
    */
-  private async logAndResume(output: EmitOutput, body: StoppedBody, context: StopContext, active: Map<number, SentEntry>): Promise<boolean> {
+  private async logAndResume(output: EmitOutput, body: StoppedBody, context: StopContext, active: Map<number, SentEntry>, uncertainReturn: boolean): Promise<boolean> {
     const table = this.state.breakpoints;
     const original = body.hitBreakpointIds ?? [];
     const conditional = original.some(id => table.rolesOf(id)?.targets);
-    if (!conditional && !table.logMessagesOf(original).length) return false;
+    if (!uncertainReturn && !conditional && !table.logMessagesOf(original).length) return false;
     if (context.pausePending) {
       // The engine re-reports the current stop for a pause on a stopped process (measured
       // in the review of #764): the line was logged when it was first reached.
       body.reason = 'pause';
       delete body.hitBreakpointIds;
-      body.description = conditional ? 'Paused' : 'Paused (on a logpoint line)';
+      body.description = conditional || uncertainReturn ? 'Paused' : 'Paused (on a logpoint line)';
       return false;
     }
     const generation = this.state.generation;
     if (conditional && !(await this.filterConditions(body, active))) return false;
     const hits = body.hitBreakpointIds ?? [];
-    if (body.threadId === undefined) return false;
+    if (body.threadId === undefined) {
+      if (uncertainReturn) body.reason = 'step';
+      return false;
+    }
     await this.emitLogpoints(output, body.threadId, hits, active);
     if (body.reason !== 'breakpoint' || (hits.length && !table.isLogpointOnlyHit(hits, active))) {
       return false;
     }
+    await this.returnStop.beforeResume();
     if (this.inactive || this.state.generation !== generation || this.state.pausePending) {
       // A newer stop or a pause arrived while the message was evaluated: that one owns the
       // process (the pause is answered by the engine's re-reported stop). This stop is history.
@@ -1315,7 +1305,10 @@ export class Router {
     const resumeFailed = (reason: string): false => {
       // A continued event may have already consumed this credit.
       this.swallowContinued = Math.max(0, this.swallowContinued - 1);
-      if (conditional) {
+      if (uncertainReturn) {
+        body.reason = 'step';
+        body.description = 'Could not resume after a PERFORM return: ' + reason;
+      } else if (conditional) {
         body.description = 'Could not resume after checking breakpoint conditions: ' + reason;
         if (!hits.length) delete body.hitBreakpointIds;
       }
@@ -1400,10 +1393,7 @@ export class Router {
     if (this.inactive) return null;
     const body = (event.body ?? {}) as StoppedBody;
     try {
-      if (loop?.plan && !loop.plan.finished) {
-        loop.plan.finished = true;
-        await this.disarmReturnStop();
-      }
+      await this.returnStop.disarm();
       const ids = body.hitBreakpointIds ?? [];
       if (failed && loop && body.reason === 'breakpoint' && this.state.breakpoints.isLogpointOnlyHit(ids, active)) {
         body.reason = 'step';
@@ -1423,7 +1413,7 @@ export class Router {
    */
   private presentHits(body: StoppedBody, active?: Map<number, SentEntry>): void {
     if (body.hitBreakpointIds && body.hitBreakpointIds.length > 0) {
-      const foreign = body.hitBreakpointIds.filter((id) => !this.instructionBreakpointIds.has(id));
+      const foreign = body.hitBreakpointIds.filter((id) => !this.returnStop.owns(id));
       if (foreign.length === 0 && body.reason === 'breakpoint') {
         body.reason = 'step';
       }
@@ -1612,7 +1602,6 @@ export class Router {
     const aborted = new Promise<undefined>((resolve) => {
       loop.abort = () => resolve(undefined);
     });
-    if (loop.aborted) return;
     const response = await Promise.race([responded, aborted]);
     if (this.inactive || loop.aborted || !response || !response.success) return;
     let walk = 0;
@@ -1628,6 +1617,12 @@ export class Router {
           if (await this.presentStop(event, { loop, active })) decision = 'surface';
         };
         active.clear();
+        if (signal.returnCheck && await signal.returnCheck) {
+          // An interrupted or fallback step has no reliable range to walk from here.
+          body.reason = pausePending ? 'pause' : 'step';
+          await surface();
+          return;
+        }
         const before = body.hitBreakpointIds ?? [];
         if (pausePending && before.some(id => this.state.breakpoints.rolesOf(id)?.targets)) {
           body.reason = 'pause';
@@ -1650,7 +1645,7 @@ export class Router {
         const plan = loop.plan;
         const onThread = body.threadId === undefined || body.threadId === loop.threadId;
         const returnHit =
-          plan !== undefined && onThread && hits.length > 0 && hits.every((id) => this.instructionBreakpointIds.has(id));
+          plan !== undefined && onThread && hits.length > 0 && hits.every((id) => this.returnStop.owns(id));
         const logged = !returnHit && onThread && hits.length > 0 && this.state.breakpoints.logMessagesOf(hits, active).length > 0;
         const logpointOnly = logged && this.state.breakpoints.isLogpointOnlyHit(hits, active);
         if (logged) {
@@ -1708,9 +1703,10 @@ export class Router {
           walk = 0;
           delete body.hitBreakpointIds;
           body.reason = 'step';
-          await this.disarmReturnStop();
-          if (plan.cycles >= MAX_PERFORM_CYCLES) {
-            body.description = PERFORM_BOUND_DESCRIPTION;
+          await this.returnStop.disarm();
+          const limit = this.env.maxPerformCycles ?? MAX_PERFORM_CYCLES;
+          if (plan.cycles >= limit) {
+            body.description = performBoundDescription(limit);
             await surface();
             return;
           }
@@ -1756,6 +1752,7 @@ export class Router {
               }
             }
           }
+          if (hasPendingReturnCheck(loop)) continue;
           if (done) {
             if (hits.length > 0) {
               // A logpoint line was the landing: logged above, and the stop is the step's.
@@ -1763,7 +1760,7 @@ export class Router {
               delete body.hitBreakpointIds;
             }
             if (plan) {
-              await this.finishPlan(loop, body, top);
+              this.describeLanding(loop, body, top);
             }
             await surface();
             return;
@@ -1782,6 +1779,9 @@ export class Router {
         // skips libcob (no debug info) by itself. `stepOut` continues with `next`.
         let next: DebugProtocol.Response;
         if (this.inactive) return;
+        await this.returnStop.beforeResume();
+        if (this.inactive || loop.aborted) return;
+        if (hasPendingReturnCheck(loop)) continue;
         issued = { command: continuation, frame: top?.name, below: raw ? namesBelow(raw) : undefined, recovery: recoverySend };
         try {
           next = await this.engine.request(continuation, { threadId: loop.threadId });
@@ -1822,7 +1822,7 @@ export class Router {
       case 'breakpoint': {
         // Mirror function breakpoints under their shim ids and hide internal return stops.
         const raw = (event.body ?? {}) as DebugProtocol.BreakpointEvent['body'];
-        if (typeof raw.breakpoint?.id === 'number' && this.instructionBreakpointIds.has(raw.breakpoint.id)) {
+        if (typeof raw.breakpoint?.id === 'number' && this.returnStop.owns(raw.breakpoint.id)) {
           return null;
         }
         const bodies = this.state.breakpoints.translateBreakpointEvent(raw);
@@ -1846,6 +1846,21 @@ export class Router {
     }
   }
 
+  /** Preserve simultaneous client hits for ordinary condition and logpoint handling. */
+  private onlyReturnHit(body: StoppedBody, ids: number[], threadId?: number): boolean {
+    if (body.reason !== 'breakpoint') return false;
+    const visible = ids.some(id => this.returnStop.owns(id))
+      ? ids.filter(id => !this.returnStop.owns(id))
+      : ids.filter(id => this.state.breakpoints.rolesOf(id) || this.nativeFunctionIds.has(id) || id === this.state.runtimeErrorBpId);
+    if (visible.length) {
+      body.hitBreakpointIds = visible;
+      return false;
+    }
+    delete body.hitBreakpointIds;
+    body.threadId ??= threadId;
+    return true;
+  }
+
   private async onStopped(event: DebugProtocol.Event, output: EmitOutput): Promise<DebugProtocol.Event | null> {
     if (this.inactive) return null;
     this.state.bumpGeneration('stopped');
@@ -1857,6 +1872,10 @@ export class Router {
       attachHandshake: this.state.mode === 'attach' && this.state.attachStopExpected && this.state.stopsSeen === 0,
       pausePending: this.state.pausePending
     };
+    const threadId = body.threadId ?? this.state.lastThreadId;
+    const ids = body.hitBreakpointIds ?? [];
+    const match = body.reason === 'breakpoint' ? this.returnStop.uncertainHit(ids, async () =>
+      threadId === undefined ? undefined : (await this.fetchStack(threadId, 1))?.[0]?.instructionPointerReference) : undefined;
     this.state.stopsSeen += 1;
     this.state.pausePending = false;
     try {
@@ -1865,15 +1884,19 @@ export class Router {
       this.logger.warn('runtime-error relabel failed', error);
     }
     if (this.inactive) return null;
+    // Queue the signal without waiting for the PC. A fast arm response can overtake stackTrace.
+    const returnCheck = match?.then(matched => matched && this.onlyReturnHit(body, ids, threadId));
     if (this.stepLoop) {
       const decision = await new Promise<StepDecision>(finish => {
-        this.deliverStepSignal({ kind: 'stopped', event, output, finish, pausePending: context.pausePending });
+        this.deliverStepSignal({ kind: 'stopped', event, output, finish, returnCheck, pausePending: context.pausePending });
       });
       if (this.inactive || decision === 'consume') return null;
       if (decision === 'surface') return event;
     }
     const active = new Map<number, SentEntry>();
-    if (await this.logAndResume(output, body, context, active)) {
+    const uncertainReturn = returnCheck ? await returnCheck : false;
+    if (this.inactive) return null;
+    if (await this.logAndResume(output, body, context, active, uncertainReturn)) {
       return null;
     }
     const entryHit = this.entryStop?.engineId !== undefined && (body.hitBreakpointIds ?? []).includes(this.entryStop.engineId);
