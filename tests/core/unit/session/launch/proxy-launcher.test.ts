@@ -482,8 +482,12 @@ describe('ProxyLauncher.buildAdapterLaunchPlan', () => {
     ['go', false, false],
     ['javascript', undefined, false],
     ['javascript', true, true],
-    ['javascript', false, false]
-  ] as const)('a %s launch with stopOnEntry %s reaches the proxy as %s, as before', async (language, input, expected) => {
+    ['javascript', false, false],
+    // A non-boolean (a client that sends string-typed nested arguments) was
+    // never "provided" to the policy override, which sent false.
+    ['go', 'true', false],
+    ['javascript', 'true', false]
+  ] as const)('a %s launch with stopOnEntry %j reaches the proxy as %s, as before', async (language, input, expected) => {
     const fileSystem = createMockFileSystem();
     vi.mocked(fileSystem.existsSync).mockReturnValue(true);
     const adapter = language === 'go'

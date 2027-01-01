@@ -327,8 +327,10 @@ export class GoDebugAdapter extends EventEmitter implements IDebugAdapter {
       request: 'launch',
       mode,
       // Default stopOnEntry to false: Delve returns "unknown goroutine" when
-      // stack traces are requested immediately after stopping on entry.
-      stopOnEntry: config.stopOnEntry ?? false,
+      // stack traces are requested immediately after stopping on entry. A
+      // non-boolean (string-typed nested arguments) is not a choice either:
+      // false, as the policy default that used to follow this sent it.
+      stopOnEntry: typeof config.stopOnEntry === 'boolean' ? config.stopOnEntry : false,
     };
     
     // Transform common config to Go-specific
