@@ -128,7 +128,6 @@ export interface CobolLaunchConfig extends GenericLaunchConfig {
 /** CodeLLDB's own attach keys, passed through to the engine. */
 const COBOL_FORWARDED_ATTACH_KEYS = [
   'processId',
-  'pid',
   'program',
   'stopOnEntry',
   'waitFor',

@@ -101,7 +101,7 @@ attach_to_process { "sessionId": "your-session-id", "host": "127.0.0.1", "port":
 
 Key attach arguments:
 - `port` (required): JDWP debug port
-- `host`: Target hostname (default: `127.0.0.1`)
+- `host`: Target hostname (default: `127.0.0.1`), also accepted as `adapterConfig.hostName` when it agrees with any supplied `host`
 - `stopOnEntry`: asks the bridge to suspend the VM on attach. The bridge's own default for this
   argument is `false` (`handleAttach` in `JdiDapServer.java`), but you will normally see the session paused
   anyway: `JavaAdapterPolicy` declares `getAttachBehavior: () => ({ pauseAfterAttach: true,

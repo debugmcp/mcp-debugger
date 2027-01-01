@@ -158,13 +158,6 @@ export function classifyAttachAddressing(
   }
   const accepts = (form: AttachAddressing): boolean => accepted.includes(form);
   const hints = modes?.attachHints ?? {};
-  const key = modes?.unsupportedAttachHostKey;
-  if (key && given(request.adapterConfig?.[key]) && !mergedHost(request)) {
-    return {
-      ok: false,
-      error: ErrorMessages.attachAddressingNotAccepted(language, `adapterConfig.${key}`, accepted, 'pass host')
-    };
-  }
 
   if (given(request.processId) && !accepts('processId')) {
     return {

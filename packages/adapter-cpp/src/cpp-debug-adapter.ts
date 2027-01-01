@@ -108,7 +108,6 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
   // typo suggestions (#466).
   readonly supportedAttachKeys = [
     'processId',
-    'pid',
     'program',
     'stopOnEntry',
     'waitFor',

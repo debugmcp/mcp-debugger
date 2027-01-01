@@ -758,7 +758,7 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
       expect(cfg.host).toBe('127.0.0.1');
       expect(cfg.port).toBe(9229);
       expect(cfg.stopOnEntry).toBe(true);
-      expect(cfg.justMyCode).toBe(false);
+      expect(cfg).not.toHaveProperty('justMyCode');
       expect(cfg.timeout).toBe(15000);
     });
 
@@ -775,7 +775,7 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
         remoteRoot: '/app',
         sourceMaps: false,
         skipFiles: ['<node_internals>/**'],
-        continueOnAttach: true
+        continueOnAttach: false
       } as any) as Record<string, unknown>;
 
       expect(cfg.request).toBe('attach');
@@ -787,7 +787,7 @@ describe('JavascriptDebugAdapter.transformLaunchConfig', () => {
       expect(cfg.remoteRoot).toBe('/app');
       expect(cfg.sourceMaps).toBe(false);
       expect(cfg.skipFiles).toEqual(['<node_internals>/**']);
-      expect(cfg.continueOnAttach).toBe(true);
+      expect(cfg).not.toHaveProperty('continueOnAttach');
     });
 
     it.each(['same', 'different', 'unknown'] as const)('guards child following before DAP attach for %s owner (#1522)', async owner => {

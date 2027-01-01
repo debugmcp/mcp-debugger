@@ -152,15 +152,15 @@ export class JavaDebugAdapter extends EventEmitter implements IDebugAdapter {
   readonly language = DebugLanguage.JAVA;
   readonly name = 'Java Debug Adapter (JDI)';
 
-  // Keys supported by the tool's attach path, including generic options. Unlisted
-  // keys still reach the bridge (forwarded with a warning) — this list only
-  // powers recognition + typo suggestions (#466). cwd/env are deliberately
-  // absent: attach never spawns a process, so they are launch-only (#642).
+  // The core warns about unlisted keys, distinguishing dropped options
+  // from extras forwarded to the bridge (#466). The bridge ignores timeout.
+  // cwd/env are deliberately absent because attach never spawns a process
+  // and those options apply only on launch (#642).
   readonly supportedAttachKeys = [
     'host',
+    'hostName',
     'port',
     'stopOnEntry',
-    'timeout',
     'sourcePaths'
   ] as const;
 
@@ -452,10 +452,11 @@ export class JavaDebugAdapter extends EventEmitter implements IDebugAdapter {
       identifierType: _identifierType,
       host,
       port,
+      timeout: _timeout, // The JDI bridge has no attach timeout option.
       ...rest
     } = config as Record<string, unknown>;
     void _request; void _attachMode; void _processId; void _processName;
-    void _identifierType;
+    void _identifierType; void _timeout;
 
     // An attach knows no program and spawns nothing: the source roots are
     // the ones the caller named (issue #1138), none of them climbed to.
@@ -467,7 +468,7 @@ export class JavaDebugAdapter extends EventEmitter implements IDebugAdapter {
       ...rest,
       type: 'java',
       request: 'attach',
-      host: (host as string | undefined) || '127.0.0.1',
+      host: host || (typeof rest.hostName === 'string' && rest.hostName) || '127.0.0.1',
       port: port as number | undefined,
       sourceRoots: attachRoots,
       defaultPackageRoots: attachRoots,
