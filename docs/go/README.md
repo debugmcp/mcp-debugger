@@ -34,9 +34,10 @@ not supported yet ([#1537](https://github.com/debugmcp/mcp-debugger/issues/1537)
 Delve pauses by default at its entry stop, wherever the process was executing.
 For a sleeping goroutine the answer may show the first program frame below
 `runtime.gopark` and explain the hidden frame. Use `list_threads` while paused
-to see goroutines. With `stopOnEntry: false` the process resumes after setup.
-While running, Delve can list a placeholder named `Current` with ID `-1`.
-Pause before selecting a goroutine.
+to see goroutines. With `stopOnEntry: false` the process resumes after setup,
+and the attach answers `running` with a `note`: Delve lists no goroutines while
+the program runs (see [Goroutine-Aware Debugging](#goroutine-aware-debugging) below). Pause before selecting a
+goroutine.
 
 For reliable stepping and locals, build with `go build -gcflags="all=-N -l"`.
 An optimized binary can still hit breakpoints but some values may be unavailable.
@@ -236,7 +237,7 @@ Set a breakpoint inside the deferred function: it does stop there.
 1. **Always build with debug flags**: Use `-gcflags="all=-N -l"` to disable optimizations
 2. **Absolute paths**: Use absolute paths for file references in breakpoints
 3. **Internal frame filtering**: Frames from Go runtime/testing paths are filtered by default for cleaner stack traces
-4. **Stop on entry**: Delve has a quirk with "unknown goroutine 1" -- `stopOnEntry=false` is a global session-manager default (not Go-specific), but the Go adapter policy also enforces this default to avoid Delve's goroutine issue when the user has not explicitly specified `stopOnEntry`
+4. **Stop on entry**: Delve has a quirk with "unknown goroutine 1" -- `stopOnEntry=false` is a global session-manager default (not Go-specific), and the Go adapter's launch transform also defaults to it when the user has not explicitly specified `stopOnEntry`. An attach defaults to `true` (Delve's entry stop)
 5. **Variable inspection**: Delve's DAP output automatically dereferences pointers, and represents slices with length/capacity and maps as key-value pairs
 6. **Test debugging**: Use `mode: "test"` to debug Go test functions
 

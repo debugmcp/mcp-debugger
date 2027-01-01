@@ -44,8 +44,9 @@ For `exec` mode, always build with `-gcflags="all=-N -l"` (disables optimization
 
 Use `attach_to_process {"sessionId":"<id>","processId":12345}` with local Delve.
 Headless port attach is pending (#1537). The default entry stop pauses the
-process. Inspect goroutines while paused because a running process can report
-only the placeholder `Current` (-1). Output stays on the original streams.
+process. With `stopOnEntry: false` it answers `running` with a note: a running
+process lists no goroutines, so pause before inspecting them. Output stays on
+the original streams.
 On Ubuntu with `ptrace_scope=1`, even same-user targets need a tracing opt-in
 for ordinary PID attach. Default detach releases the process. On Linux
 `terminateProcess: true` sends SIGINT, which the program can ignore.
@@ -56,7 +57,7 @@ Delve after one Windows attach in testing.
 
 - **Steps past `runtime.Goexit` miss deferred calls.** With Delve 1.26.3 and 1.27.2, `step_over` (Delve's `next`) or `step_out` on a goroutine that `runtime.Goexit` ends never stops in that goroutine's deferred calls; the program runs to the next breakpoint or its end. `t.Fatal`, `t.FailNow` and `t.SkipNow` call `runtime.Goexit`, so `step_over` across a failing `t.Fatal(...)` in a test with a `defer` runs the test binary to its end. Set a breakpoint inside the deferred function: it does stop. Upstream: [Delve #4472](https://github.com/go-delve/delve/issues/4472), reported 2026-11-26 (our issue #1199).
 - **Debuggee output is captured:** the adapter launches with Delve's `outputMode: 'remote'`, so the program's stdout/stderr arrives as `get_output` entries (categories `stdout`/`stderr`).
-- **`stopOnEntry` is forced to `false`** by the Go adapter policy (unless you explicitly set it) to dodge Delve's "unknown goroutine 1" quirk. If you force `stopOnEntry: true` and see that error, it is harmless — execution continues. Set a breakpoint on the first line of `main` if you need an entry stop.
+- **A launch's `stopOnEntry` defaults to `false`** in the Go adapter (unless you explicitly set it) to dodge Delve's "unknown goroutine 1" quirk. If you force `stopOnEntry: true` and see that error, it is harmless — execution continues. Set a breakpoint on the first line of `main` if you need an entry stop.
 - Goroutine-aware, with limits: stack traces show the current goroutine's frames; Go runtime and testing frames (paths with `/runtime/` or `/testing/`) are filtered out by default — pass `includeInternals: true` to `get_stack_trace` to see them. There are no MCP tools to list or switch goroutines.
 - Exception breakpoints `unrecovered-panic` and `runtime-fatal-throw` are enabled by default — panics stop the debugger without any setup (`get_stack_trace` reports `stopReason`).
 - Delve's variable rendering auto-dereferences pointers, shows slices with len/cap, and maps as key-value pairs.
