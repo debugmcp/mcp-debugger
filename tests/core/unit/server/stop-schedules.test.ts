@@ -220,6 +220,25 @@ it.each(['refused', 'accepted'])('pause during a %s continue distinguishes the e
   }
 });
 
+it('pause reports a new breakpoint during thread discovery (#1644)', async () => {
+  await s.open();
+  await s.launch();
+  expect(JSON.parse(await s.call('continue_execution'))).toMatchObject({ success: true, state: 'running' });
+
+  const discovery = s.dap.hold('threads');
+  const pause = s.call('pause_execution');
+  const request = await discovery;
+  await s.stop('breakpoint', 2);
+  s.dap.send(response(request, threads));
+
+  const answer = await pause;
+  expect(JSON.parse(answer)).toMatchObject({
+    message: 'Paused', stopReason: 'breakpoint',
+    location: { file: 'app.mock', line: 22 }
+  });
+  expect(answer).not.toContain('still at its earlier stop');
+});
+
 it('continue still reports the breakpoint when the adapter refuses its stack', async () => {
   await s.open();
   await s.launch();
