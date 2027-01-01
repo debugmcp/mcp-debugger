@@ -447,7 +447,7 @@ export class ProxyLauncher {
       let processId = request.attachVerdict?.resolvedProcessId;
       if (!request.attachVerdict) {
         const metadata = await this.ctx.adapterRegistry.getFactoryMetadata?.(session.language).catch(() => undefined);
-        const address = resolveAttachAddress(launchArgs, adapterExtras, metadata?.modes?.attachAliases);
+        const address = resolveAttachAddress(launchArgs, adapterExtras, metadata?.modes?.attachAliases, metadata?.modes?.attachBy);
         if (address.error) throw new Error(address.error);
         processId = address.processId;
       }

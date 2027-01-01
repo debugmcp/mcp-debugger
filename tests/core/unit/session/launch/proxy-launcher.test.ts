@@ -139,6 +139,16 @@ describe('ProxyLauncher.prepareLaunchInputs', () => {
     h = makeHarness();
   });
 
+  it('leaves ignored processId extras alone in direct port attaches (#1656)', async () => {
+    const { PythonAdapterFactory } = await import('@debugmcp/adapter-python');
+    vi.mocked(h.ctx.adapterRegistry.getFactoryMetadata).mockResolvedValue(new PythonAdapterFactory().getMetadata());
+    const inputs = await h.launcher.prepareLaunchInputs(makeSession({ language: DebugLanguage.PYTHON }), {
+      scriptPath: SCRIPT, dapLaunchArgs: launchArgs({ request: 'attach', port: 5678 }),
+      adapterLaunchConfig: { processId: 'abc' }
+    });
+    expect(inputs.genericLaunchConfig.processId).toBe('abc');
+  });
+
   it.each([
     { pid: '042' },
     { pid: 42, processId: '' },

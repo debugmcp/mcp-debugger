@@ -156,9 +156,7 @@ export function classifyAttachAddressing(
 ): AttachAddressingVerdict {
   const accepted = modes?.attachBy;
   const { adapterConfig, ...topLevel } = request;
-  const { processId: resolved, error: conflict } = resolveAttachAddress(topLevel, adapterConfig, modes?.attachAliases);
-  // A nested extra on a port-only adapter does not turn its endpoint into a local PID.
-  const processId = accepted && !accepted.includes('processId') ? undefined : resolved;
+  const { processId, error: conflict } = resolveAttachAddress(topLevel, adapterConfig, modes?.attachAliases, accepted);
   const locality = attachLocalityOf({ ...request, processId });
   if (accepted === undefined) {
     return conflict ? { ok: false, error: conflict } : { ok: true, locality, declared: false, resolvedProcessId: processId };
@@ -278,17 +276,20 @@ function aliasConflict(left: TargetPart, right: TargetPart): string | undefined 
 export function resolveAttachAddress(
   topLevel: Record<string, unknown> | undefined,
   adapterConfig: Record<string, unknown> = {},
-  aliases?: AdapterModes['attachAliases']
+  aliases?: AdapterModes['attachAliases'],
+  accepted?: AdapterModes['attachBy']
 ): { processId?: number; error?: string } {
+  // On a port-only adapter, leave nested processId to the transform and its ignored-key warning.
+  const ignoresPid = accepted && !accepted.includes('processId');
   const parts: TargetPart[] = [];
   let processId: number | undefined;
   for (const [name, value] of [
     ['processId', topLevel?.processId],
     ['adapterConfig.processId', Object.hasOwn(adapterConfig, 'processId') ? adapterConfig.processId : undefined]
   ] as const) {
-    if (!given(value)) continue;
+    if (ignoresPid || !given(value)) continue;
     const part = targetPart(name, value, 'processId');
-    if (part.processId === undefined) return { error: ErrorMessages.attachProcessIdType(name) };
+    if (part.processId === undefined) return { error: ErrorMessages.attachProcessIdType(name, value) };
     if (processId !== undefined && processId !== part.processId) {
       return { error: ErrorMessages.attachAddressingConflict('processId', JSON.stringify(topLevel?.processId), JSON.stringify(value)) };
     }
@@ -305,12 +306,13 @@ export function resolveAttachAddress(
     if (given(value)) parts.push(targetPart(given(inner) ? `adapterConfig.${key}` : key, value, key));
   }
   for (const [alias, form] of Object.entries(aliases ?? {})) {
+    if (form === 'processId' && ignoresPid) continue;
     const value = adapterConfig[alias];
     if (!Object.hasOwn(adapterConfig, alias) || !given(value)) continue;
     if (form === 'host' && typeof value !== 'string') return { error: ErrorMessages.attachHostAliasType(alias) };
     const part = targetPart(`adapterConfig.${alias}`, value, form);
     if (form === 'processId') {
-      if (part.processId === undefined) return { error: ErrorMessages.attachProcessIdType(part.name) };
+      if (part.processId === undefined) return { error: ErrorMessages.attachProcessIdType(part.name, value) };
       processId = part.processId;
     }
     for (const previous of parts) {

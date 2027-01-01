@@ -60,6 +60,34 @@ describe('declared processId aliases (#1656)', () => {
       .toMatchObject({ ok: true, locality: 'pid', resolvedProcessId: Number.MAX_SAFE_INTEGER });
   });
 
+  it.each([' 42', '42 ', ' 042 '])('trims %j for every PID spelling', value => {
+    expect(resolveAttachAddress({ processId: value }, { processId: value, target: value }, aliases))
+      .toEqual({ processId: 42 });
+  });
+
+  it.each(['42.0', '1e3', '0x2a', true, false, Number.MAX_SAFE_INTEGER + 1, '9007199254740993'])(
+    'names the invalid processId and shows the received value %j', processId => {
+      expect(resolveAttachAddress({ processId }).error)
+        .toBe('processId must be a positive safe integer; received ' + JSON.stringify(processId));
+    }
+  );
+
+  it('describes structured input without echoing its contents', () => {
+    const processId = { ignored: 'private' };
+    expect(resolveAttachAddress({}, { processId }).error)
+      .toBe('adapterConfig.processId must be a positive safe integer; received an object');
+    expect(resolveAttachAddress({ processId: [42] }).error).toContain('received an array');
+  });
+
+  it('bounds the value shown for an invalid alias', () => {
+    const target = 'abc'.repeat(1000) + 'tail';
+    const { error } = resolveAttachAddress({}, { target }, aliases);
+    expect(error).toContain('adapterConfig.target must be a positive safe integer; received "abc');
+    expect(error?.split('received ')[1]).toHaveLength(64);
+    expect(error?.endsWith('…"')).toBe(true);
+    expect(error).not.toContain('tail');
+  });
+
   it('compares all three forms numerically and ignores an empty alias', () => {
     expect(resolveAttachAddress({ processId: '042' }, { processId: 42, target: '0042' }, aliases).error).toBeUndefined();
     expect(resolveAttachAddress({}, { target: '' }, aliases).error).toBeUndefined();
@@ -71,7 +99,7 @@ describe('declared processId aliases (#1656)', () => {
     expect(resolveAttachAddress({ processId: 42 }, { target: 99 }, aliases).error).toContain('name different targets');
   });
 
-  it.each(['bad', '42 ', '1e2', 0, -1, 1.5, true, 1e21])('rejects invalid target %j alone by name', target => {
+  it.each(['bad', '4 2', '1e2', 0, -1, 1.5, true, 1e21])('rejects invalid target %j alone by name', target => {
     expect(resolveAttachAddress({}, { target }, aliases).error).toContain('adapterConfig.target');
   });
 });

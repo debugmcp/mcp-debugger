@@ -41,6 +41,7 @@ import type {
   LanguageSpecificLaunchConfig
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
+import { PythonAdapterFactory, PythonDebugAdapter } from '@debugmcp/adapter-python';
 import { GoAdapterFactory, GoDebugAdapter } from '@debugmcp/adapter-go';
 import { DotnetAdapterFactory, DotnetDebugAdapter } from '@debugmcp/adapter-dotnet';
 import { CppAdapterFactory, CppDebugAdapter } from '@debugmcp/adapter-cpp';
@@ -289,7 +290,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
   });
 
-  function useAttachAdapter(real: GoDebugAdapter | DotnetDebugAdapter | CppDebugAdapter | CobolDebugAdapter | JavaDebugAdapter | JavascriptDebugAdapter) {
+  function useAttachAdapter(real: PythonDebugAdapter | GoDebugAdapter | DotnetDebugAdapter | CppDebugAdapter | CobolDebugAdapter | JavaDebugAdapter | JavascriptDebugAdapter) {
     mockSession.language = real.language;
     mockProxyManager.on.mockImplementation((event, listener) => {
       if (event === 'dap-event') listener('initialized');
@@ -299,6 +300,18 @@ describe('SessionManagerOperations attach modes', () => {
     vi.spyOn(real, 'buildAdapterCommand').mockReturnValue({ command: 'runtime', args: [] });
     vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(real);
   }
+
+  it('keeps an ignored nested processId out of a Python port attach (#1656)', async () => {
+    useAttachAdapter(new PythonDebugAdapter(createMockAdapterDependencies()));
+    vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(new PythonAdapterFactory().getMetadata());
+    const result = await operations.attachToProcess(mockSession.id, {
+      port: 5678, stopOnEntry: false, adapterConfig: { processId: 'abc' }
+    });
+    expect(result.success, result.error).toBe(true);
+    expect(result.data?.warning).toContain('the python attach request were ignored: processId');
+    expect(mockSession.run.attachLocality).toBe('loopback');
+    expect(mockProxyManager.start.mock.calls[0][0].launchConfig).not.toHaveProperty('processId');
+  });
 
   it.each([
     ['Java', 'timeout', JavaDebugAdapter, { port: 5005 }, 1000],
