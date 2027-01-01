@@ -469,8 +469,10 @@ describe.skipIf(SKIP_FLUTTER)('MCP Server Flutter Debugging Smoke Test @requires
     beforeAll(() => { prepareFlutterIosSimulator(); }, 1_200_000);
 
     /** The simulator runs the app as a host process: `…/CoreSimulator/Devices/<udid>/…/Runner.app/Runner`. */
-    async function simulatorAppPids(): Promise<number[]> {
-      return (await listProcessesByImage('Runner')).filter((p) => (p.args[0] ?? '').includes(IOS_SIM!)).map((p) => p.pid);
+    async function simulatorAppPids(queryTimeoutMs?: number): Promise<number[]> {
+      return (await listProcessesByImage('Runner', queryTimeoutMs !== undefined ? { queryTimeoutMs } : {}))
+        .filter((p) => (p.args[0] ?? '').includes(IOS_SIM!))
+        .map((p) => p.pid);
     }
 
     it('flutter run on the simulator: breaks in build(), reads the widget state, keeps running after continue, and terminates on close', async (ctx) => {
