@@ -361,6 +361,73 @@ describe('cobol shim PERFORM-aware stepping', () => {
     return { ...session, rig };
   }
 
+  it.each([
+    { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] },
+    { reason: 'pause', threadId: 1 }
+  ])('preserves a running range stop racing a pause: $reason', async body => {
+    const { engine, client, rig } = await running();
+    await client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 38 }] });
+    expect(engine.received('continue')).toHaveLength(1);
+    await client.request('pause', { threadId: 1 });
+    rig.position = frame(1, 'HELLO_', HELLO_COB, 38);
+    engine.emit('stopped', body);
+    expect((await client.nextEvent('stopped')).body).toEqual(body);
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
+  });
+
+  it('filters a false condition from a mixed hit interrupting inspection', async () => {
+    const { engine, client, rig } = await running();
+    installMemory(engine, helloMemory(), engine.handler('evaluate'));
+    await client.request('setBreakpoints', {
+      source: { path: HELLO_COB }, breakpoints: [{ line: 37, condition: 'WS-IDX > 5' }, { line: 38 }]
+    });
+    const stack = engine.handler('stackTrace')!;
+    engine.on('stackTrace', (args, request) => {
+      engine.on('stackTrace', stack);
+      engine.emit('stopped', { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1, 2] });
+      return stack(args, request);
+    });
+    engine.emit('stopped', { ...returnHit(), threadId: 1 });
+    expect((await client.nextEvent('stopped')).body).toMatchObject({ reason: 'breakpoint', hitBreakpointIds: [2] });
+    expect(engine.received('continue')).toHaveLength(1);
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
+  });
+
+  it('does not describe a return during its own clear as left behind', async () => {
+    const { engine, client, rig } = await running();
+    const clear = engine.handler('setInstructionBreakpoints')!;
+    engine.on('setInstructionBreakpoints', (args, request) => {
+      engine.emit('stopped', { ...returnHit(), threadId: 1 });
+      return clear(args, request);
+    });
+    engine.emit('stopped', { ...returnHit(), threadId: 1 });
+    expect((await client.nextEvent('stopped')).body).toEqual({ reason: 'step', threadId: 1 });
+    expect(armed(rig)).toEqual(['0x7ff6e194181e', '']);
+  });
+
+  it('names the logpoint when pause re-reports it during inspection', async () => {
+    const { engine, client } = await running();
+    await client.request('setBreakpoints', { source: { path: HELLO_COB }, breakpoints: [{ line: 37, logMessage: 'trace' }] });
+    const hit = { reason: 'breakpoint', threadId: 1, hitBreakpointIds: [1] };
+    const stack = engine.handler('stackTrace')!;
+    engine.on('pause', () => {
+      engine.emit('stopped', hit);
+      return {};
+    });
+    engine.on('stackTrace', async (args, request) => {
+      engine.on('stackTrace', stack);
+      const paused = engine.waitForRequest('pause');
+      client.fire('pause', { threadId: 1 });
+      await paused;
+      return stack(args, request);
+    });
+    engine.emit('stopped', hit);
+    expect((await client.nextEvent('stopped')).body).toEqual({
+      reason: 'pause', threadId: 1, description: 'Paused (on a logpoint line)'
+    });
+    expect(engine.received('continue')).toHaveLength(1);
+  });
+
   it('bounds silent clears to the start and end of a multi-command step', async () => {
     const { client, engine, rig } = await running();
     engine.on('setInstructionBreakpoints', () => new Promise(() => {}));
@@ -435,6 +502,7 @@ describe('cobol shim PERFORM-aware stepping', () => {
     await client.request('threads');
     expect(stop.body).toMatchObject({ reason: 'pause', threadId: worker ? 2 : 1 });
     expect(stop.body).not.toHaveProperty('hitBreakpointIds');
+    if (!worker) expect(stop.body).not.toHaveProperty('description');
     expect(stop.body.description ?? '').not.toMatch(/temporary|left behind/i);
     expect(client.events('stopped')).toEqual([stop]);
     expect(client.responses('stepOut')).toEqual([reply]);

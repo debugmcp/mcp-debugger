@@ -188,6 +188,7 @@ function onStepThread(body: StoppedBody, loop: StepLoop): boolean {
 const WALK_UP_STACK_LEVELS = 64;
 /** How many other threads a re-anchor unwinds looking for the COBOL program. */
 const RETARGET_MAX_THREADS = 8;
+const LOGPOINT_PAUSE_DESCRIPTION = 'Paused (on a logpoint line)';
 
 /** Stop descriptions a debugger-initiated stop carries: the break an attach or a pause injects (Windows), the signal a pause sends (POSIX). */
 const NEUTRAL_STOP_DESCRIPTION = /0x80000003|breakpoint|SIGSTOP|SIGTRAP|SIGINT|EXC_BREAKPOINT/i;
@@ -1273,10 +1274,11 @@ export class Router {
   }
 
   /** CodeLLDB can answer pause by repeating the current stop, including its private ids. */
-  private markPaused(body: StoppedBody, logpoint = false): void {
+  private markPaused(body: StoppedBody, description?: string): void {
     body.reason = 'pause';
     delete body.hitBreakpointIds;
-    body.description = logpoint ? 'Paused (on a logpoint line)' : 'Paused';
+    if (description) body.description = description;
+    else delete body.description;
   }
 
   /**
@@ -1292,7 +1294,7 @@ export class Router {
     const conditional = original.some(id => table.rolesOf(id)?.targets);
     if (!conditional && !table.logMessagesOf(original).length) return false;
     if (context.pausePending) {
-      this.markPaused(body, !conditional);
+      this.markPaused(body, conditional ? 'Paused' : LOGPOINT_PAUSE_DESCRIPTION);
       return false;
     }
     const generation = this.state.generation;
@@ -1658,6 +1660,11 @@ export class Router {
           return;
         }
         const before = body.hitBreakpointIds ?? [];
+        if (context.pausePending && before.some(id => this.state.breakpoints.rolesOf(id)?.targets)) {
+          this.markPaused(body);
+          await surface();
+          return;
+        }
         const valid = await this.filterConditions(body, active);
         if (loop.aborted) return;
         if (!valid) {
@@ -1683,6 +1690,11 @@ export class Router {
           // A logpoint on a stop of the walk: logged, then judged like any step stop when
           // nothing on the line pauses (the engine reports a step that ends on a breakpoint
           // site as a breakpoint hit); a line that also pauses logs and pauses.
+          if (context.pausePending) {
+            this.markPaused(body, LOGPOINT_PAUSE_DESCRIPTION);
+            await surface();
+            return;
+          }
           await this.emitLogpoints(output, loop.threadId, hits, active);
           if (loop.aborted) return;
           if (this.state.pausePending) {
@@ -1904,9 +1916,11 @@ export class Router {
     };
     const threadId = body.threadId ?? this.stepLoop?.threadId ?? this.state.lastThreadId;
     const ids = body.hitBreakpointIds ?? [];
-    if (this.stepLoop && context.pausePending) {
+    // During inspection the engine is already stopped. After a resume a real
+    // breakpoint or runtime error can win the race with the requested pause.
+    if (interrupted && context.pausePending) {
       const logpoint = !ids.some(id => this.state.breakpoints.rolesOf(id)?.targets) && this.state.breakpoints.logMessagesOf(ids).length > 0;
-      this.markPaused(body, logpoint);
+      this.markPaused(body, logpoint ? LOGPOINT_PAUSE_DESCRIPTION : undefined);
     }
     const match = body.reason === 'breakpoint' ? this.returnStop.uncertainHit(ids, async () =>
       threadId === undefined ? undefined : (await this.fetchStack(threadId, 1))?.[0]?.instructionPointerReference) : undefined;
