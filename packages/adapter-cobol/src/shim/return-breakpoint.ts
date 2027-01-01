@@ -14,6 +14,7 @@ type State =
 
 /** CodeLLDB replaces the entire instruction list. Never share it with a client list. */
 export class ReturnBreakpoint {
+  private lateArm?: AbortController;
   private clientOccupied = false;
   private updating?: Promise<void>;
   private state: State = { kind: 'none' };
@@ -21,6 +22,12 @@ export class ReturnBreakpoint {
   private readonly ids = new Set<number>();
 
   constructor(private readonly engine: EngineRequester, private readonly logger: ShimLogger) {}
+
+  /** Stop listening once cleanup succeeds or the process changes. */
+  forgetLateArm(): void {
+    this.lateArm?.abort();
+    this.lateArm = undefined;
+  }
 
   get present(): boolean {
     return this.state.kind !== 'none';
@@ -44,6 +51,7 @@ export class ReturnBreakpoint {
       const breakpoints = args?.breakpoints ?? [];
       const response = await this.engine.request('setInstructionBreakpoints', { ...args, breakpoints });
       if (response.success) {
+        this.forgetLateArm();
         this.state = { kind: 'none' };
         this.clientOccupied = breakpoints.length > 0;
       }
@@ -59,27 +67,35 @@ export class ReturnBreakpoint {
 
   async arm(address: bigint): Promise<boolean> {
     // Never overwrite an unresolved address. Fall back to ordinary stepping.
-    if (this.present || this.clientOccupied || this.updating) return false;
+    if (this.present || this.clientOccupied || this.updating) {
+      const why = this.present ? 'a return is still pending' : 'the client instruction breakpoint list is occupied or unconfirmed';
+      this.logger.warn(`Skipping PERFORM return because ${why}. Using the engine step.`);
+      return false;
+    }
     const attempt: State = { kind: 'arming', address };
     this.state = attempt;
-    try {
-      const response = await this.engine.request('setInstructionBreakpoints', {
-        breakpoints: [{ instructionReference: hexAddress(address) }]
-      });
+    this.lateArm = new AbortController();
+    const record = (response: DebugProtocol.Response) => {
       const body = response.body as DebugProtocol.SetInstructionBreakpointsResponse['body'] | undefined;
       const bp = response.success ? body?.breakpoints?.[0] : undefined;
       if (typeof bp?.id === 'number') {
-        // A competing clear keeps this same target while the arm answer is pending.
         attempt.id = bp.id;
         this.ids.add(bp.id);
       }
+      return bp;
+    };
+    try {
+      const response = await this.engine.request('setInstructionBreakpoints', {
+        breakpoints: [{ instructionReference: hexAddress(address) }]
+      }, undefined, { signal: this.lateArm.signal, receive: record });
+      const bp = record(response);
       // A competing resume may have sent a clear after this request.
       if (this.state !== attempt) return false;
       if (typeof bp?.id === 'number' && bp.verified !== false) {
         this.state = { kind: 'armed', address, id: bp.id };
         return true;
       }
-      this.logger.warn(`instruction breakpoint at ${hexAddress(address)} not bound: ${bp?.message ?? response.message ?? 'no answer'}`);
+      this.logger.warn(`instruction breakpoint at ${hexAddress(address)} not bound: ${bp?.message ?? response.message ?? 'no answer'}. Using the engine step.`);
       if (!response.success) this.state = { kind: 'none' };
     } catch (error) {
       this.logger.warn('PERFORM return breakpoint unavailable', error);
@@ -103,7 +119,7 @@ export class ReturnBreakpoint {
     else await this.disarm();
   }
 
-  /** One bounded attempt per resume. A refusal or timeout leaves the address owed. */
+  /** One bounded attempt per client operation. A refusal or timeout leaves the address owed. */
   async beforeResume(): Promise<void> {
     while (this.updating) await this.updating;
     const debt = this.state;
@@ -115,8 +131,10 @@ export class ReturnBreakpoint {
   private async clear(debt: Extract<State, { kind: 'owed' }>): Promise<void> {
     try {
       const response = await this.engine.request('setInstructionBreakpoints', { breakpoints: [] }, CLEAR_TIMEOUT_MS);
-      if (response.success) this.state = { kind: 'none' };
-      else this.logger.warn(`PERFORM return clear refused: ${response.message ?? 'unknown'}`);
+      if (response.success) {
+        this.forgetLateArm();
+        this.state = { kind: 'none' };
+      } else this.logger.warn(`PERFORM return clear refused: ${response.message ?? 'unknown'}`);
     } catch (error) {
       this.logger.warn('instruction breakpoints not cleared', error);
     } finally {
@@ -125,11 +143,11 @@ export class ReturnBreakpoint {
   }
 
   /** Snapshot before any stop inspection awaits. A late arm/clear answer cannot change this hit. */
-  uncertainHit(ids: number[], pc: () => Promise<string | undefined>): Promise<boolean> | undefined {
+  uncertainHit(ids: number[], pc: () => Promise<string | undefined>): Promise<{ readonly id?: number } | undefined> | undefined {
     const state = this.state;
     if (state.kind !== 'arming' && state.kind !== 'owed') return undefined;
     const target = state.kind === 'owed' ? state.target : state;
-    if (target.id !== undefined && ids.includes(target.id)) return Promise.resolve(true);
-    return pc().then(reference => parseAddress(reference) === target.address);
+    if (target.id !== undefined && ids.includes(target.id)) return Promise.resolve(target);
+    return pc().then(reference => parseAddress(reference) === target.address ? target : undefined);
   }
 }

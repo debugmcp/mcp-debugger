@@ -44,9 +44,14 @@ export interface EngineClientHandlers<TMeta> {
   onClose(): void;
 }
 
+interface LateAnswer {
+  signal: AbortSignal;
+  receive(response: DebugProtocol.Response): void;
+}
+
 /** The narrow surface the handlers need: one request, one response. */
 export interface EngineRequester {
-  request(command: string, args?: unknown, timeoutMs?: number): Promise<DebugProtocol.Response>;
+  request(command: string, args?: unknown, timeoutMs?: number, late?: LateAnswer): Promise<DebugProtocol.Response>;
 }
 
 type Pending<TMeta> =
@@ -84,7 +89,7 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
   }
 
   /** A shim-originated request; resolves with the engine's response (success or not), rejects on timeout/close. */
-  request(command: string, args?: unknown, timeoutMs = this.defaultTimeoutMs): Promise<DebugProtocol.Response> {
+  request(command: string, args?: unknown, timeoutMs = this.defaultTimeoutMs, late?: LateAnswer): Promise<DebugProtocol.Response> {
     return new Promise((resolve, reject) => {
       if (this.closed) {
         reject(new EngineClosedError(command));
@@ -94,6 +99,15 @@ export class EngineClient<TMeta = unknown> implements EngineRequester {
       const timer = setTimeout(() => {
         if (this.pending.delete(seq)) {
           this.logger.warn(`engine request timed out: ${command} (seq ${seq})`);
+          // Reject on schedule, but allow an owner to observe one late answer until cleanup.
+          if (late && !late.signal.aborted) {
+            const forget = () => { this.pending.delete(seq); };
+            late.signal.addEventListener('abort', forget, { once: true });
+            this.pending.set(seq, { kind: 'shim', command, timer, reject: forget, resolve: response => {
+              late.signal.removeEventListener('abort', forget);
+              late.receive(response);
+            } });
+          }
           reject(new EngineTimeoutError(command, timeoutMs));
         }
       }, timeoutMs);
