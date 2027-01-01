@@ -1004,7 +1004,7 @@ export const ErrorMessages = {
   /**
    * Error message for attach on a language whose adapter has no attach implementation
    * Occurs when: attach_to_process is called for a language whose adapter declares
-   * modes.attach === 'none' (e.g. rust, go, mock)
+   * modes.attach === 'none' (e.g. rust, mock)
    * Used in: src/session/session-manager-operations.ts
    * @param language - The session's language
    */
@@ -1047,6 +1047,23 @@ export const ErrorMessages = {
   attachAddressingMissing: (language: string, accepted: readonly AttachForm[]) =>
     `'${language}' attach needs ${describeAttachForms(accepted)}; ` +
     `the request named neither processId nor port.`,
+
+  /**
+   * Error message for an attach whose adapterConfig repeats an addressing key
+   * of the top-level request with another value (issue #1537, review round 2)
+   * Occurs when: attach_to_process carries processId, port or host at the top
+   * level and a different one under adapterConfig — adapterConfig is merged
+   * over the top-level arguments, so the attach would reach another target
+   * than the one the answer names
+   * Used in: src/session/attach/attach-addressing.ts (attachAddressingConflict)
+   * @param key - The addressing key
+   * @param topLevel - The top-level value, as JSON
+   * @param inAdapterConfig - The adapterConfig value, as JSON
+   */
+  attachAddressingConflict: (key: string, topLevel: string, inAdapterConfig: string) =>
+    `${key} ${topLevel} and adapterConfig.${key} ${inAdapterConfig} name different targets: ` +
+    `adapterConfig is merged over the top-level arguments, so the attach would not reach the target the request names. ` +
+    `Pass ${key} once.`,
 
   /**
    * Error message for a processId attach that also names a host that is not

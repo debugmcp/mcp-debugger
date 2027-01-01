@@ -23,7 +23,7 @@ import type {
   UnboundBreakpointContext,
   UnresolvedSourceContext
 } from './adapter-policy.js';
-import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
+import { emptyLocalVariableExtraction, extractionFromScope, isAttachInitialStop } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import {
@@ -203,13 +203,7 @@ export function normalizeLldbStopReason(
   // the Windows break-in code. (On POSIX a ptrace attach stops the target
   // with SIGSTOP, which the rule above would cover; that shape has not been
   // measured for this stop — the cpp attach e2e logs it off Windows.)
-  if (
-    context.sessionMode === 'attach' &&
-    context.firstStop === true &&
-    context.stopOnEntry === true &&
-    !context.pausePending &&
-    /0x80000003/i.test(detail)
-  ) {
+  if (isAttachInitialStop(context) && /0x80000003/i.test(detail)) {
     return 'pause';
   }
   // Windows delivers a user-initiated pause via DebugBreakProcess: the

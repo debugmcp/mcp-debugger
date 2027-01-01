@@ -227,7 +227,8 @@ export {
   launchTargetKeysOf,
   namesLaunchTarget,
   emptyLocalVariableExtraction,
-  extractionFromScope
+  extractionFromScope,
+  isAttachInitialStop
 } from './interfaces/adapter-policy.js';
 export { JsDebugAdapterPolicy, JS_SCOPE_KINDS } from './interfaces/adapter-policy-js.js';
 export {

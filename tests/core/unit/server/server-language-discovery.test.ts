@@ -251,7 +251,7 @@ describe('Server Language Discovery Tests', () => {
       const { callToolHandler } = getToolHandlers(mockServer);
 
       mockAdapterRegistry.listAvailableAdapters = vi.fn().mockResolvedValue([
-        { name: 'go', packageName: '@debugmcp/adapter-go', installed: true, attach: 'none' }
+        { name: 'go', packageName: '@debugmcp/adapter-go', installed: true, attach: 'spawn', attachBy: ['processId'] }
       ]);
       mockAdapterRegistry.getFactory = vi.fn();
 
@@ -265,6 +265,7 @@ describe('Server Language Discovery Tests', () => {
       expect(go).toBeDefined();
       expect(go.modes.launch.available).toBe(false);
       expect(go.modes.launch.reason).toContain('disabled in this runtime');
+      expect(go.modes.attach.by).toEqual(['processId']);
       expect(go.modes.attach.available).toBe(false);
       expect(go.modes.attach.reason).toContain('disabled in this runtime');
       // Disabled adapters must not be toolchain-probed

@@ -24,9 +24,50 @@ server at it with the `DLV_PATH` environment variable — set it to the Delve **
 its directory. The session's `executablePath` takes precedence over `DLV_PATH`; with neither
 set, the adapter looks for `dlv`/`dlv-dap` on `PATH` and then in `GOPATH/bin`.
 
-**Launch only.** Go has no attach implementation — `attach_to_process` fails fast with
-"Attach mode is not implemented" for Go sessions. Debug Go by launching the program,
-the test binary, or a prebuilt executable with the modes below.
+## Attach to a running Go process
+
+Create a session with `create_debug_session {"language":"go"}`, then use
+`attach_to_process {"sessionId":"<id>","processId":12345}` with the local PID.
+The server starts `dlv dap` locally. Connecting to a headless Delve port is
+not supported yet ([#1537](https://github.com/debugmcp/mcp-debugger/issues/1537)).
+
+Delve pauses by default at its entry stop, wherever the process was executing.
+For a sleeping goroutine the answer may show the first program frame below
+`runtime.gopark` and explain the hidden frame. Use `list_threads` while paused
+to see goroutines. With `stopOnEntry: false` the process resumes after setup,
+and the attach answers `running` with a `note`: Delve lists no goroutines while
+the program runs (see [Goroutine-Aware Debugging](#goroutine-aware-debugging) below). Pause before selecting a
+goroutine.
+
+For reliable stepping and locals, build with `go build -gcflags="all=-N -l"`.
+An optimized binary can still hit breakpoints but some values may be unavailable.
+The program keeps its original stdout and stderr. Only Delve's console messages
+reach `get_output`. Optional `adapterConfig` settings are `substitutePath`,
+`stackTraceDepth`, `showGlobalVariables`, `hideSystemGoroutines`, `goroutineFilters`
+and `backend`.
+
+`detach_from_process {"sessionId":"<id>"}` releases the target, even while
+paused. On Linux the target runs again and local Delve exits. With
+`terminateProcess: true`, Delve detaches and sends SIGINT on Linux. A program
+can handle or ignore it. A successful request alone does not confirm exit.
+
+### Platform requirements
+
+- **Linux.** With Ubuntu's default `ptrace_scope=1`, an unprivileged local
+  debugger started by this server cannot attach by PID to an existing process
+  that did not opt in, even under the same user. Delve reported the following
+  for a same-user target.
+
+  > Failed to attach: Could not attach to pid 379564: this could be caused by a kernel security setting, try writing "0" to /proc/sys/kernel/yama/ptrace_scope
+
+  The target can opt in with `prctl(PR_SET_PTRACER, ...)`. The
+  [example](../../examples/go/attach_target/ptrace_linux.go) uses
+  `PR_SET_PTRACER_ANY` for a disposable test process. The system-wide
+  `ptrace_scope=0` alternative relaxes tracing restrictions for every process.
+  See [diagnostics](../diagnostics.md). An already traced process can produce
+  the same error.
+- **macOS.** PID attach is not verified.
+- **Windows.** Attach by PID is not verified on Windows. An antivirus product removed Delve after one attach in testing.
 
 ## Debugging Workflow
 
@@ -171,13 +212,13 @@ Go programs use goroutines for concurrency. Delve natively handles goroutines, a
 - Internal runtime and testing frames (paths containing `/runtime/` or `/testing/`) are filtered out by default (use `includeInternals: true` in `get_stack_trace` to see them)
 - Variable inspection works within the current goroutine's stack frame
 
-Note: goroutines reach the MCP tools as DAP threads. `list_threads` returns them (Delve already hides system goroutines — the adapter forces `hideSystemGoroutines: true`), and `get_stack_trace` accepts a `threadId` from that list to inspect one specific goroutine; an explicit id is authoritative and is never silently switched. What is *not* exposed is Delve's goroutine-scoped machinery: `set_breakpoint` has no goroutine filter, and stepping and `continue_execution` take no thread argument — they act on the session's current stopped thread.
+Note: goroutines reach the MCP tools as DAP threads. `list_threads` returns them (Delve already hides system goroutines — a launch forces `hideSystemGoroutines: true`; an attach defaults to it and takes `adapterConfig.hideSystemGoroutines`), and `get_stack_trace` accepts a `threadId` from that list to inspect one specific goroutine; an explicit id is authoritative and is never silently switched. What is *not* exposed is Delve's goroutine-scoped machinery: `set_breakpoint` has no goroutine filter, and stepping and `continue_execution` take no thread argument — they act on the session's current stopped thread.
 
 While the program runs, Delve lists no goroutines: it answers `threads` with a placeholder, `{ "id": -1, "name": "Current" }`, and with `{ "id": 1, "name": "Dummy" }` when it cannot list them (the program has just exited, for example). Neither is a goroutine, so `list_threads` leaves them out and answers `threads: []` with a `note` saying what Delve returned; `pause_execution` then pauses the program, and `list_threads` lists its goroutines (issue #1643).
 
 ### Exception Breakpoints
 
-The Go adapter supports exception breakpoints with two built-in filters: `unrecovered-panic` (break on unrecovered panics) and `runtime-fatal-throw` (break on fatal runtime errors). Delve has no caught/uncaught distinction, so both the `uncaught` and `all` exception break modes arm the same two filters; launch sessions default to `breakOnExceptions: "uncaught"`, which arms both, and launch is the only mode Go has. These are declared in the adapter's capabilities and sent to Delve during session configuration. Custom exception breakpoint configuration can also be provided via `dapLaunchArgs`.
+The Go adapter supports exception breakpoints with two built-in filters: `unrecovered-panic` (break on unrecovered panics) and `runtime-fatal-throw` (break on fatal runtime errors). Delve has no caught/uncaught distinction, so both the `uncaught` and `all` exception break modes arm the same two filters; launch sessions default to `breakOnExceptions: "uncaught"`, which arms both; an attach arms them only when `breakOnExceptions` is passed (an attach applies no default). These are declared in the adapter's capabilities and sent to Delve during session configuration. Custom exception breakpoint configuration can also be provided via `dapLaunchArgs`.
 
 ### Exit Code
 
@@ -196,7 +237,7 @@ Set a breakpoint inside the deferred function: it does stop there.
 1. **Always build with debug flags**: Use `-gcflags="all=-N -l"` to disable optimizations
 2. **Absolute paths**: Use absolute paths for file references in breakpoints
 3. **Internal frame filtering**: Frames from Go runtime/testing paths are filtered by default for cleaner stack traces
-4. **Stop on entry**: Delve has a quirk with "unknown goroutine 1" -- `stopOnEntry=false` is a global session-manager default (not Go-specific), but the Go adapter policy also enforces this default to avoid Delve's goroutine issue when the user has not explicitly specified `stopOnEntry`
+4. **Stop on entry**: Delve has a quirk with "unknown goroutine 1" -- `stopOnEntry=false` is a global session-manager default (not Go-specific), and the Go adapter's launch transform also defaults to it when the user has not explicitly specified `stopOnEntry`. An attach defaults to `true` (Delve's entry stop)
 5. **Variable inspection**: Delve's DAP output automatically dereferences pointers, and represents slices with length/capacity and maps as key-value pairs
 6. **Test debugging**: Use `mode: "test"` to debug Go test functions
 
@@ -264,10 +305,9 @@ In `debug` and `test` mode Delve compiles the package for every launch, so nothi
 - The adapter defaults `stopOnEntry=false` to avoid this
 - If you need to stop on entry, the error is harmless and execution continues
 
-### "Attach mode is not implemented"
-- Expected: the Go adapter declares launch support only
-- Use `start_debugging` with `mode: "exec"` against the already-built binary instead of
-  attaching to the running process
+### Attach fails with a kernel security setting error
+
+Check [platform requirements](#platform-requirements) and whether another debugger already owns the process.
 
 ## Additional Resources
 

@@ -19,6 +19,7 @@
  * found it.
  */
 import path from 'path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   AdapterConfig,
   type AttachFootprint,
@@ -42,6 +43,7 @@ import { ProxyConfig, launchConfigIsAttach } from '../../proxy/proxy-config.js';
 import { sessionRunDirectoryFor } from '../../proxy/session-log-layout.js';
 import { didYouMean } from '../../utils/did-you-mean.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
+import { attachAddressingConflict } from '../attach/attach-addressing.js';
 import type { CustomLaunchRequestArguments } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from '../session-store.js';
 import type { ProxyLaunchContext } from '../operations-context.js';
@@ -372,6 +374,10 @@ export class ProxyLauncher {
     const launchArgs = effectiveLaunchArgs as Record<string, unknown>;
     const isAttachMode = launchArgs.request === 'attach' ||
                          launchArgs.__attachMode === true;
+    if (isAttachMode) {
+      const conflict = attachAddressingConflict(dapLaunchArgs as Record<string, unknown> | undefined, adapterLaunchConfig);
+      if (conflict) throw new Error(conflict);
+    }
 
     const genericLaunchConfig: Record<string, unknown> = {
       ...effectiveLaunchArgs
@@ -691,7 +697,18 @@ export class ProxyLauncher {
           dropped.push(describeKey(key));
         }
       } else if (supportedKeys && !supportedKeys.includes(key)) {
-        forwardedUnknown.push(describeKey(key));
+        // A key the transform pins (Go's mode, type and request) is in the
+        // output with the adapter's value, not the caller's: ignored, not
+        // forwarded (issue #1537). A supported key may be normalized freely.
+        const pinned = !isDeepStrictEqual(
+          (transformedLaunchConfig as Record<string, unknown>)[key],
+          inputs.genericLaunchConfig[key]
+        );
+        if (pinned) {
+          if (!consumedKeys.includes(key)) dropped.push(describeKey(key));
+        } else {
+          forwardedUnknown.push(describeKey(key));
+        }
       }
     }
 
@@ -794,19 +811,10 @@ export class ProxyLauncher {
 
     const launchConfigData: LanguageSpecificLaunchConfig = { ...transformedLaunchConfig };
 
-    const stopOnEntryProvided = typeof request.adapterLaunchConfig?.stopOnEntry === 'boolean' ||
-      typeof dapLaunchArgs?.stopOnEntry === 'boolean';
-
-    // Let adapter policy override stopOnEntry default when user hasn't specified it.
-    // E.g., Go/Delve needs stopOnEntry=false to avoid "unknown goroutine" issues.
-    if (!stopOnEntryProvided) {
-      const adapterPolicy = this.ctx.selectPolicy(session.language);
-      const policyDefaults = adapterPolicy.getInitializationBehavior?.();
-      /* istanbul ignore next -- adapter-specific: Go/Delve stopOnEntry override */
-      if (typeof policyDefaults?.defaultStopOnEntry === 'boolean') {
-        launchConfigData.stopOnEntry = policyDefaults.defaultStopOnEntry;
-      }
-    }
+    // stopOnEntry is the transform's: the session core's default (false) is
+    // merged into the generic config before it, and the adapter's transform
+    // owns any other default for a value the caller left out (a Go attach
+    // defaults to true: Delve holds the attached target at its entry stop).
     if (request.debuggerOff) launchConfigData.stopOnEntry = false;
 
     this.ctx.logger.info(

@@ -51,7 +51,7 @@ const PINNED: Record<string, PinnedAttach> = {
   cpp: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   cobol: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   dart: { attach: 'spawn', attachBy: ['port', 'adapterConfig'], hints: ['processId'], testRunners: undefined },
-  go: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined },
+  go: { attach: 'spawn', attachBy: ['processId'], hints: ['port'], testRunners: undefined },
   rust: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined },
   mock: { attach: 'none', attachBy: undefined, hints: [], testRunners: undefined }
 };
@@ -112,6 +112,7 @@ describe('attach-addressing contract (issue #903)', () => {
     it('carries a remedy for each top-level form it does not accept', () => {
       const modes = modesOf(language);
       const hints = modes?.attachHints ?? {};
+      if (language === 'go') expect(hints.port).toMatch(/not supported yet.*#1537/);
       expect(Object.keys(hints).sort()).toEqual(pinned.hints.slice().sort());
       for (const form of ['processId', 'port'] as const) {
         if (modes?.attach !== 'none' && !modes?.attachBy?.includes(form)) {

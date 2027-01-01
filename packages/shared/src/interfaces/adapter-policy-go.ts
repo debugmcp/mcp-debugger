@@ -7,7 +7,7 @@
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import * as path from 'path';
 import type { AdapterPolicy, AdapterSpecificState, CommandHandling, GeneratedFileCandidate, GeneratedFileContext, LocalVariableExtraction } from './adapter-policy.js';
-import { emptyLocalVariableExtraction, extractionFromScope } from './adapter-policy.js';
+import { emptyLocalVariableExtraction, extractionFromScope, isAttachInitialStop } from './adapter-policy.js';
 import type { StackFrame, Variable } from '../models/index.js';
 import type { DapClientBehavior, DapClientContext, ReverseRequestResult } from './dap-client-behavior.js';
 import { resolveCommand } from '../utils/tool-lookup.js';
@@ -279,22 +279,22 @@ export const GoAdapterPolicy = {
   },
 
   /**
-   * Go adapter initialization behavior.
-   * 
-   * Note: Delve has a quirk where it returns "unknown goroutine 1" when
-   * stack traces are requested immediately after stopping on entry.
-   * This is handled by defaulting stopOnEntry to false in session-manager-operations.ts.
+   * An attach's own initial stop is reported as `pause` by every adapter
+   * (docs/tool-reference.md, attach_to_process). Delve's is
+   * `stopped{reason: "entry"}`, sent before its configurationDone answer
+   * when the attach asked for stopOnEntry (measured with Delve 1.27.2,
+   * issue #1537); the core keeps `entry` as rawReason. A launch's entry stop
+   * stays `entry`.
    */
+  normalizeStopReason: (reason, _body, context) =>
+    reason === 'entry' && isAttachInitialStop(context) ? 'pause' : undefined,
+
   getInitializationBehavior: () => {
     return {
-      // Go/Delve doesn't need deferred configDone
       deferConfigDone: false,
-      // Delve returns "unknown goroutine" when stack traces are requested
-      // immediately after stopping on entry. Default to false so the program
-      // runs until the first breakpoint instead.
-      defaultStopOnEntry: false,
-      // Delve may send 'initialized' immediately after 'initialize' or after 'launch'.
-      // The proxy uses two-phase handling: brief wait before launch, fallback after launch.
+      // Delve emits initialized only after attach. Each transform owns its
+      // stopOnEntry default because only launch starts before goroutine 1 exists.
+      sendAttachBeforeInitialized: true,
       sendLaunchBeforeConfig: true,
       // Delve has no caught/uncaught distinction; both modes arm the same
       // filters. IDs are Delve's real ones ('unrecovered-panic',
