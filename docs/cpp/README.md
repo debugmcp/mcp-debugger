@@ -96,7 +96,7 @@ Unrecognized keys in the launch config flow through to CodeLLDB untouched, so it
 
 Data breakpoints (hardware watchpoints), disassembly view, instruction stepping, and memory reads are supported by the engine; exposure depends on the MCP tool surface.
 
-When a launch supplies a nonempty `processCreateCommands` or `targetCreateCommands` list, line context identifies the host file and says the target is not verified to be on this host. Use the target's file and line for breakpoints because the server refuses `statement`, skips the `expectedContent` check with a warning and omits the stale-build warning.
+A launch treats `processCreateCommands` or `targetCreateCommands` as selecting the target unless its effective value is absent, `undefined`, `null`, an empty string or an empty list. The start or restart warning names the keys, and line context identifies the host file and says the target is not verified to be on this host. Use the target's file and line for breakpoints because the server refuses `statement`, skips the `expectedContent` check with a warning and omits the stale-build warning.
 
 ## Debugging Workflow
 

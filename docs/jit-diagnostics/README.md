@@ -196,7 +196,7 @@ Diagnosis: `build_cart` returns a **reference to the cached vector**, and `apply
 - **Same-container attach in plain Docker** needs `--cap-add=SYS_PTRACE` whenever the host kernel sets `kernel.yama.ptrace_scope >= 1` — the `docker-smoke-cpp-attach` e2e test does exactly this.
 - **gdbserver / lldb-server next to the target**: the cpp adapter passes CodeLLDB's advanced config through (`initCommands`, `targetCreateCommands`, `processCreateCommands`), so a remote debug stub works with no namespace sharing at all — e.g. launch with `adapterLaunchConfig: {custom: true, targetCreateCommands: ["target create /path/to/binary"], processCreateCommands: ["gdb-remote <host>:<port>"]}` while a `gdbserver --attach <host>:<port> <pid>` runs next to the target.
 
-When a launch supplies a nonempty `processCreateCommands` or `targetCreateCommands` list, line context identifies the host file and says the target is not verified to be on this host. Use the target's file and line for breakpoints because the server refuses `statement`, skips the `expectedContent` check with a warning and omits the stale-build warning.
+A launch treats `processCreateCommands` or `targetCreateCommands` as selecting the target unless its effective value is absent, `undefined`, `null`, an empty string or an empty list. The start or restart warning names the keys, and line context identifies the host file and says the target is not verified to be on this host. Use the target's file and line for breakpoints because the server refuses `statement`, skips the `expectedContent` check with a warning and omits the stale-build warning.
 
 ## Security notes (read before using this pattern beyond a demo)
 

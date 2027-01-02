@@ -93,6 +93,18 @@ export interface DirectAttachAddress {
   error?: string;
 }
 
+/** Keep extras separate until after the proxy fills program, args and cwd. */
+export function mergeLaunchArguments(
+  defaults: Partial<CustomLaunchRequestArguments>,
+  dapLaunchArgs: Partial<CustomLaunchRequestArguments> | undefined,
+  adapterLaunchConfig: Record<string, unknown> | undefined
+) {
+  return {
+    effectiveLaunchArgs: { ...defaults, ...dapLaunchArgs },
+    adapterExtras: adapterExtrasOf(adapterLaunchConfig)
+  };
+}
+
 /** The caller's adapter-config keys as a launch merges them: request/__attachMode are reserved (issue #336). */
 function adapterExtrasOf(adapterLaunchConfig: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!adapterLaunchConfig || typeof adapterLaunchConfig !== 'object') return {};
@@ -365,8 +377,12 @@ export class ProxyLauncher {
       ? await readAttachModes(session.language, (language) => registry.getFactoryMetadata(language))
       : { ok: true as const, modes: undefined };
     if (!declaration.ok) return declaration;
-    const launchArgs = { ...this.ctx.defaultDapLaunchArgs, ...(dapLaunchArgs || {}) } as Record<string, unknown>;
-    const { processId, targetChosenBy, error } = resolveAttachAddress(launchArgs, adapterExtrasOf(adapterLaunchConfig), declaration.modes);
+    const { effectiveLaunchArgs, adapterExtras } = mergeLaunchArguments(
+      this.ctx.defaultDapLaunchArgs, dapLaunchArgs, adapterLaunchConfig
+    );
+    const { processId, targetChosenBy, error } = resolveAttachAddress(
+      effectiveLaunchArgs as Record<string, unknown>, adapterExtras, declaration.modes
+    );
     return { ok: true, address: { processId, ...(targetChosenBy ? { targetChosenBy } : {}), ...(error ? { error } : {}) } };
   }
 
@@ -414,10 +430,9 @@ export class ProxyLauncher {
     }));
 
     // Merge launch args
-    const effectiveLaunchArgs = {
-      ...this.ctx.defaultDapLaunchArgs,
-      ...(dapLaunchArgs || {}),
-    };
+    const { effectiveLaunchArgs, adapterExtras } = mergeLaunchArguments(
+      this.ctx.defaultDapLaunchArgs, dapLaunchArgs, adapterLaunchConfig
+    );
 
     // Detect attach mode early to avoid setting launch-specific fields
     const launchArgs = effectiveLaunchArgs as Record<string, unknown>;
@@ -429,7 +444,6 @@ export class ProxyLauncher {
 
     // Caller's adapterConfig keys (minus reserved) — diffed against the attach
     // transform's output to surface silently dropped keys (issue #450).
-    let adapterExtras: Record<string, unknown> = {};
     if (adapterLaunchConfig && typeof adapterLaunchConfig === 'object') {
       // request/__attachMode select the DAP sequence and shutdown semantics —
       // the proxy worker re-reads them from the merged config (attach must
@@ -437,8 +451,7 @@ export class ProxyLauncher {
       // flip launch<->attach (issue #336).
       const {
         request: droppedRequest,
-        __attachMode: droppedAttachMode,
-        ...extras
+        __attachMode: droppedAttachMode
       } = adapterLaunchConfig as Record<string, unknown>;
       if (droppedRequest !== undefined || droppedAttachMode !== undefined) {
         const droppedKeys = [
@@ -449,7 +462,6 @@ export class ProxyLauncher {
           `[SessionManager] Ignoring reserved adapter-config key(s) for session ${session.id}: ${droppedKeys}`
         );
       }
-      adapterExtras = extras;
     }
     const adapterExtraKeys = Object.keys(adapterExtras);
 

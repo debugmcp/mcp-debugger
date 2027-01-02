@@ -201,9 +201,6 @@ export type AttachMechanism = 'none' | 'direct-connect' | 'spawn';
  */
 export type AttachAddressing = 'processId' | 'port' | 'adapterConfig';
 
-/** Possible launch selectors while the factory declaration is still loading. */
-export const LAUNCH_TARGET_COMMAND_KEYS = ['processCreateCommands', 'targetCreateCommands'] as const;
-
 /**
  * Per-mode capability declaration for an adapter.
  */

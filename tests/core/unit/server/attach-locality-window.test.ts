@@ -220,14 +220,16 @@ describe('set_breakpoint while a call that may change the target is in flight (#
   });
 
   describe('an ordinary launch in flight (issue #851)', () => {
-    it('keeps its local checks while it awaits its port, and after', async () => {
+    it.each([{}, withCommands])('restores local checks before waiting for the port with %j', async extras => {
       const session = await core.sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
       const port = gate(12345);
       vi.mocked(dependencies.mockNetworkManager.findFreePort).mockImplementationOnce(port.wait);
-      const started = core.sessionManager.startDebugging(session.id, FILE);
+      const started = core.sessionManager.startDebugging(session.id, FILE, [], {}, false, extras);
+      expect.soft(core.sessionManager.targetChangeInFlight(session.id)).toBe(true);
       await vi.waitFor(() => expect(dependencies.mockNetworkManager.findFreePort).toHaveBeenCalled());
 
-      expect(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
+      expect.soft(core.sessionManager.targetChangeInFlight(session.id)).toBe(false);
+      expect.soft(await setStatementBreakpoint(session.id)).toMatchObject(CHECKED_HERE);
       port.release();
       expect((await started).success).toBe(true);
       // Stored while the launch was starting, and kept for the launched run.

@@ -1089,6 +1089,12 @@ export const ErrorMessages = {
     `${processId !== undefined ? `process PID ${processId}` : 'the processId given'} may not be the process being debugged, ` +
     `and the target's host is not known, so set_breakpoint does not check statement or expectedContent against files on this host`,
 
+  /** A launch command list selects the target. Never echo the command text. */
+  launchTargetChosenByCommands: (keys: readonly string[]) =>
+    keys.join(' and ') + ' chose the launch target. The target is not verified to be on this host, ' +
+    'so set_breakpoint refuses statement and skips expectedContent checks against host files. ' +
+    'The stale-build warning is withheld and line context is labelled with its host file.',
+
   /**
    * Refusal of an attach whose language's factory declaration could not be
    * read, twice (issue #1654): no factory, or a factory whose metadata throws.

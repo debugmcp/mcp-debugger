@@ -132,6 +132,14 @@ export class InFlightGuard {
     return this.inFlight.get(sessionId)?.changesTarget === true;
   }
 
+  /** Refine the launch owner's provisional verdict without releasing its exclusive claim. */
+  setLaunchTargetChange(sessionId: string, changesTarget: boolean): void {
+    const claim = this.inFlight.get(sessionId);
+    if (claim && (claim.operation === 'launch' || claim.operation === 'restart')) {
+      claim.changesTarget = changesTarget;
+    }
+  }
+
   /**
    * Claim the session for `operation`. Returns undefined when the claim
    * succeeded, or the refusal message — naming the operation in flight and

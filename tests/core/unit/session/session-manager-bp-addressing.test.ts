@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
 import { DebugLanguage, ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD, ENGINE_GUARD_UNCHECKED_FIELD, MockAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
+import { mergeLaunchArguments } from '../../../../src/session/launch/proxy-launcher.js';
 import { reresolveAnchors } from '../../../../src/session/breakpoints/anchor-resolution.js';
 
 describe('SessionManager - breakpoint addressing (#271)', () => {
@@ -156,6 +157,55 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
         });
       });
 
+      it('shares DAP precedence and reserved-key filtering with the proxy', () => {
+        expect(mergeLaunchArguments({ stopOnEntry: true }, { stopOnEntry: false }, {
+          request: 'attach', __attachMode: true, ...commands
+        })).toEqual({ effectiveLaunchArgs: { stopOnEntry: false }, adapterExtras: commands });
+      });
+
+      it('uses an unfamiliar key on first load and names only supplied keys in the warning', async () => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const registry = dependencies.adapterRegistry;
+        vi.mocked(registry.getFactoryMetadata).mockResolvedValue({
+          ...registry.getAdapterInfo('mock')!,
+          modes: { launch: true, attach: 'none', launchTargetCommandKeys: ['choose', 'other', 'empty'] }
+        });
+        const start = sessionManager.startDebugging(session.id, 'test.py', [], {}, false, {
+          choose: 'opaque', other: false, empty: []
+        });
+        expect.soft(sessionManager.targetChangeInFlight(session.id)).toBe(true);
+        const result = await start;
+        expect.soft(sessionManager.getSession(session.id)!.run.targetLocality).toBe('unknown');
+        expect(result.data?.warning).toMatch(/choose and other chose the launch target.*statement.*expectedContent.*stale-build.*line context/);
+        expect(result.data?.warning).not.toMatch(/opaque|empty/);
+      });
+
+      it('records the awaited declaration even if the loaded factory predicted a plain launch', async () => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const registry = dependencies.adapterRegistry;
+        registry.getLoadedFactory = () => ({
+          getMetadata: () => registry.getAdapterInfo('mock')!, createAdapter: vi.fn(), validate: vi.fn()
+        });
+        const start = sessionManager.startDebugging(session.id, 'test.py', [], {}, false, commands);
+        expect(sessionManager.targetChangeInFlight(session.id)).toBe(false);
+        expect((await start).success).toBe(true);
+        expect(sessionManager.getSession(session.id)!.run.targetLocality).toBe('unknown');
+      });
+
+      it('takes no claim for loaded modes without a declaration and still reads metadata', async () => {
+        const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
+        const registry = dependencies.adapterRegistry;
+        const info = { ...registry.getAdapterInfo('mock')!, modes: { launch: true, attach: 'none' as const } };
+        registry.getLoadedFactory = () => ({ getMetadata: () => info, createAdapter: vi.fn(), validate: vi.fn() });
+        vi.mocked(registry.getFactoryMetadata).mockReset().mockResolvedValue(info);
+        const start = sessionManager.startDebugging(session.id, 'test.py', [], {}, false, commands);
+        expect(sessionManager.targetChangeInFlight(session.id)).toBe(false);
+        const result = await start;
+        expect(result.data?.warning ?? '').not.toContain('chose the launch target');
+        expect(sessionManager.getSession(session.id)!.run.targetLocality).toBeUndefined();
+        expect(registry.getFactoryMetadata).toHaveBeenCalledWith('mock');
+      });
+
       it.each([
         ['defaults', commands, {}, {}, true],
         ['DAP overrides defaults', commands, { processCreateCommands: [] }, {}, false],
@@ -164,6 +214,9 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
         ['adapter commands', {}, {}, commands, true],
         ['ordinary hooks', {}, {}, { initCommands: ['opaque'], preRunCommands: ['opaque'] }, false]
       ] as const)('%s determines the claim and replaces prior locality', async (_, defaults, dap, extras, changes) => {
+        const registry = dependencies.adapterRegistry;
+        const info = await registry.getFactoryMetadata('mock');
+        registry.getLoadedFactory = () => ({ getMetadata: () => info!, createAdapter: vi.fn(), validate: vi.fn() });
         Object.assign(config.defaultDapLaunchArgs!, defaults);
         const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
         const run = sessionManager.getSession(session.id)!.run;
@@ -207,7 +260,9 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
         const replay = sessionManager.restartDebugging(session.id);
         expect.soft(sessionManager.targetChangeInFlight(session.id)).toBe(true);
         await vi.runAllTimersAsync();
-        expect((await replay).success).toBe(true);
+        const result = await replay;
+        expect(result.success).toBe(true);
+        expect(result.data?.warning).toContain('processCreateCommands chose the launch target');
         expect.soft(run.targetLocality).toBe('unknown');
         expect(dependencies.mockFileSystem.readFile).not.toHaveBeenCalledWith('test.py', 'utf8');
         expect(sessionManager.targetChangeInFlight(session.id)).toBe(false);
@@ -217,7 +272,9 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
         const session = await sessionManager.createSession({ language: DebugLanguage.MOCK });
         const run = sessionManager.getSession(session.id)!.run;
         run.targetLocality = 'pid';
-        await sessionManager.startDebugging(session.id, 'test.py', [], {}, true, commands);
+        const preview = sessionManager.startDebugging(session.id, 'test.py', [], {}, true, commands);
+        expect.soft(sessionManager.targetChangeInFlight(session.id)).toBe(false);
+        await preview;
         expect(run.targetLocality).toBe('pid');
         expect(run.lastLaunch).toBeUndefined();
         vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockRejectedValue(new Error('unavailable'));

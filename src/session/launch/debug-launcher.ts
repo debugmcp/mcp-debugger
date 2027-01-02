@@ -21,7 +21,7 @@
 import { targetCommandKeysGiven } from '../attach/attach-addressing.js';
 import { endingFor } from '../endings/composer.js';
 import {
-  LAUNCH_TARGET_COMMAND_KEYS,
+  type AdapterMetadata,
   SessionState,
   SessionLifecycleState,
   sanitizePayloadForLogging,
@@ -64,7 +64,7 @@ import {
 import { waitForLaunchReadiness } from './launch-readiness.js';
 import { describeLaunchArming, recordExceptionArming, supportedExceptionModes } from './launch-arming.js';
 import { runFactsOf } from '../run-facts.js';
-import type { AdapterPreparationOutcome, DirectAttachAddress, ProxyLauncher } from './proxy-launcher.js';
+import { mergeLaunchArguments, type AdapterPreparationOutcome, type DirectAttachAddress, type ProxyLauncher } from './proxy-launcher.js';
 import { describeLaunchTarget, describeSpawnCommand } from './spawn-command.js';
 import { classifyTestRunner, TEST_RUNNER_KEY } from './test-runner-gate.js';
 import type { InFlightGuard } from '../in-flight-guard.js';
@@ -250,11 +250,12 @@ export class DebugLauncher {
   private launchCommands(
     dapLaunchArgs: Partial<CustomLaunchRequestArguments> | undefined,
     adapterLaunchConfig: Record<string, unknown> | undefined,
-    keys: readonly string[]
-  ): boolean {
-    return !!targetCommandKeysGiven(
-      { ...this.ctx.defaultDapLaunchArgs, ...dapLaunchArgs }, adapterLaunchConfig ?? {}, keys
+    metadata: AdapterMetadata
+  ): readonly string[] | undefined {
+    const { effectiveLaunchArgs, adapterExtras } = mergeLaunchArguments(
+      this.ctx.defaultDapLaunchArgs, dapLaunchArgs, adapterLaunchConfig
     );
+    return targetCommandKeysGiven(effectiveLaunchArgs, adapterExtras, metadata.modes?.launchTargetCommandKeys);
   }
 
   /** The guard must decide synchronously, even before a factory has loaded. */
@@ -264,16 +265,14 @@ export class DebugLauncher {
     adapterLaunchConfig?: Record<string, unknown>
   ): boolean {
     if (isAttachShapedArgs(dapLaunchArgs)) return true;
-    // Before registration only the known family is available. Confirm
-    // against the loaded factory before recording locality on the run.
-    let keys: readonly string[] = LAUNCH_TARGET_COMMAND_KEYS;
+    // Without a loaded factory we cannot know which arguments select a
+    // target. Protect concurrent readers until the awaited lookup settles.
     try {
       const metadata = this.ctx.adapterRegistry.getLoadedFactory?.(session.language)?.getMetadata();
-      if (metadata) keys = metadata.modes?.launchTargetCommandKeys ?? [];
+      return !metadata || !!this.launchCommands(dapLaunchArgs, adapterLaunchConfig, metadata);
     } catch {
-      // Keep the conservative fallback when metadata is unavailable.
+      return true;
     }
-    return this.launchCommands(dapLaunchArgs, adapterLaunchConfig, keys);
   }
 
   /**
@@ -305,7 +304,7 @@ export class DebugLauncher {
         adapterLaunchConfig,
         breakOnExceptions
       ),
-      session => this.changesTarget(session, dapLaunchArgs, adapterLaunchConfig)
+      session => !dryRunSpawn && this.changesTarget(session, dapLaunchArgs, adapterLaunchConfig)
     );
   }
 
@@ -485,6 +484,23 @@ export class DebugLauncher {
     );
     const attachShaped = isAttachShapedArgs(dapLaunchArgs);
 
+    const realLaunch = !attachShaped && !dryRunSpawn;
+    const needsRunner = adapterLaunchConfig?.[TEST_RUNNER_KEY] !== undefined || adapterLaunchConfig?.testTarget !== undefined;
+    let factoryMeta: AdapterMetadata | undefined;
+    if (realLaunch || needsRunner) {
+      try {
+        factoryMeta = await this.ctx.adapterRegistry.getFactoryMetadata(session.language);
+      } catch {
+        // A failed lookup leaves the target unverified without refusing a launch.
+      }
+    }
+    const selectedBy = realLaunch && factoryMeta
+      ? this.launchCommands(dapLaunchArgs, adapterLaunchConfig, factoryMeta)
+      : undefined;
+    const unknownTarget = realLaunch && (!factoryMeta || !!selectedBy);
+    if (realLaunch) this.inFlight.setLaunchTargetChange(sessionId, unknownTarget);
+    const targetNote = selectedBy && ErrorMessages.launchTargetChosenByCommands(selectedBy);
+
     // Fail fast when the adapter is known-unavailable (issue #360): consult
     // the same toolchain probe list_supported_languages reports, BEFORE any
     // state mutation or proxy teardown, so the caller gets the real reason
@@ -505,9 +521,8 @@ export class DebugLauncher {
     // factory does not declare is refused here — by name, with the runners it
     // does take — before any state changes and before the dry run, so the
     // session stays usable and a dry run of a bad preset says why.
-    if (adapterLaunchConfig?.[TEST_RUNNER_KEY] !== undefined || adapterLaunchConfig?.testTarget !== undefined) {
+    if (needsRunner) {
       if (typeof this.ctx.adapterRegistry.getFactoryMetadata === 'function') {
-        const factoryMeta = await this.ctx.adapterRegistry.getFactoryMetadata(session.language).catch(() => undefined);
         const verdict = classifyTestRunner(session.language, adapterLaunchConfig, factoryMeta?.modes);
         if (!verdict.ok) {
           this.ctx.logger.warn(`[SessionManager] ${verdict.error}`);
@@ -536,7 +551,6 @@ export class DebugLauncher {
     // declaration that cannot be read refuses the start by name, as
     // attach_to_process refuses.
     let directAttach: DirectAttachAddress | undefined;
-    let unknownTarget = false;
     if (attachShaped) {
       const resolved = await this.proxyLauncher.resolveDirectAttach(session, dapLaunchArgs, adapterLaunchConfig);
       if (!resolved.ok) {
@@ -544,18 +558,6 @@ export class DebugLauncher {
         return { success: false, state: session.state, error: resolved.error };
       }
       directAttach = resolved.address;
-      unknownTarget = !!directAttach.targetChosenBy;
-    } else if (this.inFlight.targetChangeInFlight(sessionId)) {
-      // A failed lookup with possible target commands withholds host checks
-      // without refusing the launch.
-      try {
-        const metadata = await this.ctx.adapterRegistry.getFactoryMetadata(session.language);
-        unknownTarget = !metadata || this.launchCommands(
-          dapLaunchArgs, adapterLaunchConfig, metadata.modes?.launchTargetCommandKeys ?? []
-        );
-      } catch {
-        unknownTarget = true;
-      }
     }
 
     if (session.proxyManager) {
@@ -578,7 +580,7 @@ export class DebugLauncher {
     // attachMode is cleared: a launch supersedes any prior attach, and a
     // sticky flag would wrongly refuse restart_debugging forever (#238).
     session.run.attachMode = false;
-    session.run.targetLocality = unknownTarget ? 'unknown' : undefined;
+    session.run.targetLocality = unknownTarget || directAttach?.targetChosenBy ? 'unknown' : undefined;
     this.ctx.updateSession(sessionId, {
       sessionLifecycle: SessionLifecycleState.ACTIVE,
     });
@@ -804,7 +806,7 @@ export class DebugLauncher {
           success: false,
           state: SessionState.ERROR,
           error: errorMessage,
-          ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote))
+          ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote, targetNote))
         };
       }
 
@@ -917,7 +919,7 @@ export class DebugLauncher {
       // arriving after this return still lands in the output buffer as an
       // attributed [mcp-debugger] Warning entry.
       const launchWarning = launchWarnings(
-        finalSession, noDebugNote, withheldWarning, fnBpWarning, logpointWarning, unboundAtExitWarning, ...resync.warnings
+        finalSession, noDebugNote, targetNote, withheldWarning, fnBpWarning, logpointWarning, unboundAtExitWarning, ...resync.warnings
       );
 
       this.ctx.logger.info(
@@ -1026,7 +1028,7 @@ export class DebugLauncher {
           state: SessionState.STOPPED,
           errorType,
           errorCode,
-          ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote))
+          ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote, targetNote))
         };
       }
 
@@ -1055,7 +1057,7 @@ export class DebugLauncher {
         const behavior = (toolchainValidation.behavior ?? 'warn').toLowerCase();
         const canContinue = behavior !== 'error';
         const updatedSession = this.ctx.getSession(sessionId);
-        const warning = launchWarnings(session, noDebugFailureNote);
+        const warning = launchWarnings(session, noDebugFailureNote, targetNote);
         return {
           success: false,
           error: 'MSVC_TOOLCHAIN_DETECTED',
@@ -1077,7 +1079,7 @@ export class DebugLauncher {
         state: session.state,
         errorType,
         errorCode,
-        ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote))
+        ...failureData(diagnosticData, launchWarnings(session, noDebugFailureNote, targetNote))
       };
     }
   }
