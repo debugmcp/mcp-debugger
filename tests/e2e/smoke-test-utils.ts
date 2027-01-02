@@ -244,3 +244,24 @@ export async function expectModernEraDebugCycle(client: Client, scriptPath: stri
     await client.callTool({ name: 'close_debug_session', arguments: { sessionId } }).catch(() => undefined);
   }
 }
+
+/** Bind a required state wait to a smoke's list_debug_sessions lookup and cadence. */
+export function createStatePoller<T extends { state?: string; lastStop?: unknown }>(
+  getSession: () => Promise<T | undefined>,
+  intervalMs: number
+) {
+  return async function pollState(want: string, timeoutMs: number): Promise<T> {
+    const deadline = Date.now() + timeoutMs;
+    let last: T | undefined;
+    while (Date.now() < deadline) {
+      const snapshot = await getSession();
+      if (snapshot?.state === want) return snapshot;
+      if (snapshot) last = snapshot;
+      await new Promise(resolve => setTimeout(resolve, Math.min(intervalMs, deadline - Date.now())));
+    }
+    throw new Error(
+      `Timed out after ${timeoutMs} ms waiting for session state "${want}" (list_debug_sessions). ` +
+      `Last observed state=${last?.state ?? (last ? 'undefined' : 'session not found')}, lastStop=${JSON.stringify(last?.lastStop)}`
+    );
+  };
+}
