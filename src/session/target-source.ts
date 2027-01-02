@@ -38,10 +38,13 @@ export class TargetSourceProvider {
     logger: ILogger
   ) {
     const { lineReader, buildStaleness } = this;
-    function disclosure(file: string) {
+    function disclosure(file: string, read = true) {
       const run = facts();
       if (run && isForeignAttach(run)) {
-        return `Line context is read from ${file} on this host; the target is not verified to be on this host, so this may not be the source it runs.`;
+        // A failure to find or read the file showed no text: say what was looked at, not what was read.
+        return read
+          ? `Line context is read from ${file} on this host; the target is not verified to be on this host, so this may not be the source it runs.`
+          : `This answer is about ${file} on this host; the target is not verified to be on this host, so the file it runs may differ.`;
       }
     }
 
@@ -65,9 +68,9 @@ export class TargetSourceProvider {
       /** Row 5. Identify the effective host path even when inspection fails. */
       async sourceContext(file: string, line: number, contextLines: number) {
         const fileCheck = await files.checkExists(file);
-        if (!fileCheck.exists) return { fileCheck, note: disclosure(fileCheck.effectivePath) };
+        if (!fileCheck.exists) return { fileCheck, note: disclosure(fileCheck.effectivePath, false) };
         const context = await lineReader.getLineContextResult(fileCheck.effectivePath, line, { contextLines });
-        return { fileCheck, context, note: disclosure(fileCheck.effectivePath) };
+        return { fileCheck, context, note: disclosure(fileCheck.effectivePath, !!context && 'lineContent' in context) };
       },
 
       /** Row 4. Only echo text that can be attributed to the target. */

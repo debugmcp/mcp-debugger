@@ -1713,7 +1713,7 @@ When `frameId` was omitted and no frame of the stack is program code (issue #113
 
 Gets source code context around a specific line in a file.
 
-`get_source_context` and the `context` shown at a stop (including `pausedChild.context`) read files on the mcp-debugger host. If the target is remote, its host is unknown, or a target change is in progress, the accompanying `note` names the host file and warns that the target may run different source. In these cases the debugger omits stale-build advice and the source echo from `set_breakpoint`.
+`get_source_context` and the `context` shown at a stop (including `pausedChild.context`) read files on the mcp-debugger host. If the target is remote, its host is unknown, or a target change is in progress, the accompanying `note` names the host file and warns that the target may run different source. In these cases the debugger omits stale-build advice and the source echo from `set_breakpoint`. A `get_source_context` that fails there (file not found on this host, unreadable, line out of range) answers `success: false` with `error`, `file`, `line` and a `note` saying the answer is about the file on this host; on a local target a missing file is an invalid-parameters error as before.
 
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.

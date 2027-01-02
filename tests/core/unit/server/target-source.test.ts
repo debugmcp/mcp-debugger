@@ -13,6 +13,7 @@ const file = '/app/main.ts';
 const location = { file, line: 4, column: 0 };
 const context = { lineContent: 'work();', surrounding: [] };
 const disclosure = `Line context is read from ${file} on this host; the target is not verified to be on this host, so this may not be the source it runs.`;
+const failureDisclosure = `This answer is about ${file} on this host; the target is not verified to be on this host, so the file it runs may differ.`;
 
 describe.each(['remote', 'unknown', 'in flight', 'launch', 'pid', 'loopback'])('%s source context', kind => {
   const local = ['launch', 'pid', 'loopback'].includes(kind);
@@ -72,7 +73,7 @@ describe.each(['remote', 'unknown', 'in flight', 'launch', 'pid', 'loopback'])('
     const answer = JSON.parse((await result).content[0].text);
     expect(answer.success).toBe(false);
     expect(answer.error).toContain(failure === 'missing' ? 'Source file not found' : failure === 'range' ? 'out of range' : 'Could not read');
-    expect(answer.note).toBe(local ? undefined : disclosure);
+    expect(answer.note).toBe(local ? undefined : failureDisclosure);
   });
 
   it('names the effective path in get_source_context', async () => {
