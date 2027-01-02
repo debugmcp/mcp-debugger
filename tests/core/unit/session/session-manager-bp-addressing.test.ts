@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { SessionManager, SessionManagerConfig } from '../../../../src/session/session-manager.js';
 import { DebugLanguage, ENGINE_GUARD_UNCHECKED_ENTRIES_FIELD, ENGINE_GUARD_UNCHECKED_FIELD, MockAdapterPolicy, type AdapterPolicy } from '@debugmcp/shared';
 import { createMockDependencies, overridePolicy } from './session-manager-test-utils.js';
+import { reresolveAnchors } from '../../../../src/session/breakpoints/anchor-resolution.js';
 
 describe('SessionManager - breakpoint addressing (#271)', () => {
   let sessionManager: SessionManager;
@@ -143,6 +144,90 @@ describe('SessionManager - breakpoint addressing (#271)', () => {
       expect(startCalls[1].initialBreakpoints).toEqual([
         expect.objectContaining({ line: 5 })
       ]);
+    });
+
+    // #1654 review, Major 2: a run whose target is not verified local is not
+    // re-resolved against the file on this host, which may not be its source.
+    it('keeps the lines of a run whose target is not verified local, and says why (#1654)', async () => {
+      vi.mocked(dependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue({
+        language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'test',
+        modes: { launch: true, attach: 'spawn', attachBy: ['processId'], attachTargetCommandKeys: ['processCreateCommands'] }
+      });
+      const session = await sessionManager.createSession({ language: DebugLanguage.MOCK, executablePath: 'python' });
+      await sessionManager.setBreakpoint(session.id, {
+        file: 'test.py', line: 3, requestedLine: 3, anchor: { statement: 'total = sum(prices)' }
+      });
+      await sessionManager.startDebugging(
+        session.id, 'attach://remote', undefined, { request: 'attach', processId: 42 } as never, undefined,
+        { processCreateCommands: ['gdb-remote 127.0.0.1:1234'] }
+      );
+      await vi.runAllTimersAsync();
+      expect(sessionManager.getSession(session.id)?.run.attachLocality).toBe('unknown');
+      await terminate();
+
+      // The host copy moved the statement: a host read would move the breakpoint to 5.
+      stubFileContent('import x\nimport y\ndef f():\n    prices = load()\n    total = sum(prices)\n');
+      vi.mocked(dependencies.mockFileSystem.readFile).mockClear();
+      const result = await restart(session.id);
+
+      expect(result.success, result.error).toBe(true);
+      expect(dependencies.mockFileSystem.readFile).not.toHaveBeenCalledWith('test.py', 'utf8');
+      const [stored] = sessionManager.listBreakpoints(session.id);
+      expect(stored.line).toBe(3);
+      expect(stored.message).toBe(
+        `Anchor "total = sum(prices)" not re-resolved: the attach target's host is not known; breakpoint kept at line 3`
+      );
+      const data = result.data as {
+        anchorResolution?: { moved: unknown[]; stale: Array<Record<string, unknown>> };
+        warning?: string;
+      };
+      expect(data.anchorResolution).toEqual({
+        moved: [],
+        stale: [expect.objectContaining({
+          line: 3, notReresolved: true, reason: "not re-resolved: the attach target's host is not known"
+        })]
+      });
+      expect(data.warning).toContain(
+        "1 statement anchor(s) not re-resolved: the attach target's host is not known, so the file on this host was not read; " +
+        'those breakpoints kept their previous lines (see anchorResolution.stale).'
+      );
+      expect(dependencies.mockProxyManager.startCalls.at(-1)?.initialBreakpoints).toEqual([
+        expect.objectContaining({ line: 3 })
+      ]);
+    });
+
+    it.each([
+      [{ attachMode: true, attachLocality: 'remote' as const }, "not re-resolved: this is a remote attach, and the file on this host may differ from the target's source"],
+      [{ attachMode: true, attachLocality: 'unknown' as const }, "not re-resolved: the attach target's host is not known"],
+      [{ attachMode: true }, "not re-resolved: the attach target's host is not known"]
+    ])('reresolveAnchors reads no host file for the run %j, for any adapter (#1654)', async (run, reason) => {
+      const readFile = vi.fn();
+      const bp = { id: 'bp-1', file: '/src/a.py', line: 3, verified: false, anchor: { statement: 'x = 1' } };
+      const resolution = await reresolveAnchors(
+        { breakpoints: new Map([[bp.id, bp]]), run },
+        { logger: dependencies.mockLogger, fileSystem: { readFile } }
+      );
+      expect(readFile).not.toHaveBeenCalled();
+      expect(resolution).toEqual({
+        moved: [],
+        stale: [{ breakpointId: 'bp-1', file: '/src/a.py', line: 3, statement: 'x = 1', reason, notReresolved: true }]
+      });
+      expect(bp.line).toBe(3);
+    });
+
+    it.each([
+      [{}],
+      [{ attachMode: true, attachLocality: 'pid' as const }],
+      [{ attachMode: true, attachLocality: 'loopback' as const }]
+    ])('reresolveAnchors still reads the host file for the local run %j', async (run) => {
+      const readFile = vi.fn().mockResolvedValue('y = 0\nx = 1\n');
+      const bp = { id: 'bp-1', file: '/src/a.py', line: 3, verified: false, anchor: { statement: 'x = 1' } };
+      const resolution = await reresolveAnchors(
+        { breakpoints: new Map([[bp.id, bp]]), run },
+        { logger: dependencies.mockLogger, fileSystem: { readFile } }
+      );
+      expect(readFile).toHaveBeenCalledWith('/src/a.py', 'utf8');
+      expect(resolution?.moved).toEqual([expect.objectContaining({ from: 3, to: 2 })]);
     });
 
     it('keeps the stale line with a warning when the anchor no longer matches', async () => {

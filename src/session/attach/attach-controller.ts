@@ -26,7 +26,7 @@ import {
   isLoopbackHost,
   type ExceptionBreakMode
 } from '@debugmcp/shared';
-import { attachAliasValue, attachPortHost, classifyAttachAddressing, endpointPort, parseAttachUri } from './attach-addressing.js';
+import { attachAliasValue, attachPortHost, classifyAttachAddressing, endpointPort, parseAttachUri, readAttachModes } from './attach-addressing.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
@@ -97,8 +97,11 @@ export class AttachController {
     sessionId: string,
     attachConfig: AttachRequest
   ): Promise<DebugResult<AttachResultData>> {
+    // An attach may change the session's target: until it records where the
+    // new one lives, the run reads as not verified local (issue #1654).
     return this.inFlight.run(sessionId, 'attach', 'attach_to_process', this.ctx, () =>
-      this.attach(sessionId, attachConfig)
+      this.attach(sessionId, attachConfig),
+      () => true
     );
   }
 
@@ -142,10 +145,17 @@ export class AttachController {
     }
     const verifyTimeoutOverride = verifyTimeoutCheck.timeoutMs;
     const hasMetadata = typeof this.ctx.adapterRegistry.getFactoryMetadata === 'function';
-    const factoryMeta = hasMetadata
-      ? await this.ctx.adapterRegistry.getFactoryMetadata(session.language).catch(() => undefined)
-      : undefined;
-    const aliases = factoryMeta?.modes?.attachAliases;
+    // A declaration that could not be read is not one that declares nothing
+    // (issue #1654): the attach is refused by name, before state changes.
+    const declaration = hasMetadata
+      ? await readAttachModes(session.language, (language) => this.ctx.adapterRegistry.getFactoryMetadata(language))
+      : { ok: true as const, modes: undefined };
+    if (!declaration.ok) {
+      this.ctx.logger.warn(`[SessionManager] ${declaration.error}`);
+      return { success: false, state: session.state, error: declaration.error };
+    }
+    const factoryMeta = { modes: declaration.modes };
+    const aliases = factoryMeta.modes?.attachAliases;
 
     // Languages whose adapter declares no attach implementation fail fast,
     // before any state mutation (issue #331). Only an explicit 'none'
@@ -178,6 +188,9 @@ export class AttachController {
     }
     const processId = verdict.resolvedProcessId;
     const attachLocality = verdict.locality;
+    // Commands under adapterConfig chose the target (issue #1654): the PID is
+    // not what the engine attaches to, and no endpoint of this request is.
+    const targetChosenBy = verdict.targetChosenBy;
 
     if (session.proxyManager) {
       this.ctx.logger.warn(
@@ -195,7 +208,9 @@ export class AttachController {
     const previousEnding = session.ending;
     // The addressing verdict already accounts for a PID supplied alongside a port.
     const requestedPort = attachConfig.port ?? adapterConfig?.port ?? attachAliasValue(adapterConfig, aliases, 'port');
-    const portAttach = requestedPort !== undefined && attachLocality !== 'pid';
+    // A PID names the target; so do target commands, which no port of this
+    // request can then make local again (issue #1654).
+    const portAttach = requestedPort !== undefined && processId === undefined && targetChosenBy === undefined;
     this.ctx.updateState(session, SessionState.INITIALIZING, { site: 'attach', event: 'start' });
     session.run.attachMode = true;
     // A breakpoint can arrive during adapter acquisition. A bare port does
@@ -250,6 +265,8 @@ export class AttachController {
         attachVerdict: verdict,
         breakOnExceptions,
         onAttachConfig: config => {
+          // Commands chose the target: no endpoint the transform dials makes it local (issue #1654).
+          if (targetChosenBy) return;
           const uri = parseAttachUri(attachAliasValue(config, aliases, 'uri'));
           if (!portAttach && !uri?.hostname) return;
           const host = attachPortHost(attachConfig, config, aliases);
@@ -503,7 +520,9 @@ export class AttachController {
         : ['vmServiceUri', 'websocketAddress']
           .map((key) => adapterConfig?.[key])
           .find((value): value is string => typeof value === 'string' && value !== '');
-      const attachedTo = processId
+      const attachedTo = targetChosenBy
+        ? ErrorMessages.attachedToTargetChosenBy(targetChosenBy)
+        : processId
         ? `Attached to process PID ${processId}`
         : portAttach
           ? portHost
@@ -545,7 +564,11 @@ export class AttachController {
       session.run.attachForwardedUnknownConfigKeys = undefined;
       session.run.attachTransformNotices = undefined;
       const attachWithheldWarning = buildWithheldBreakpointLaunchWarning(session);
-      const warningParts: string[] = [...resync.warnings];
+      // What the attach did not observe comes first: which process it debugs.
+      const warningParts: string[] = [
+        ...(targetChosenBy ? [ErrorMessages.attachTargetChosenByCommands(targetChosenBy, processId)] : []),
+        ...resync.warnings
+      ];
       if (attachWithheldWarning) {
         warningParts.push(attachWithheldWarning);
       }

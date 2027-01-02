@@ -44,8 +44,8 @@ import path from 'path';
 import { SimpleFileChecker, createSimpleFileChecker, FileExistenceResult } from './utils/simple-file-checker.js';
 import { LineReader, createLineReader } from './utils/line-reader.js';
 import { BuildStalenessChecker, createBuildStalenessChecker } from './session/breakpoints/build-staleness.js';
-import { isForeignAttach } from './server/handlers/shared.js';
-import { runFactsOf, type RunFacts } from './session/run-facts.js';
+import { isForeignAttach, runFactsFor, wordedLocality } from './server/handlers/shared.js';
+import type { RunFacts } from './session/run-facts.js';
 import { isLanguageDisabled } from './utils/language-config.js';
 import { ValidationResultCache, resolveBackendVersion } from './utils/language-availability.js';
 import { isContainerMode, isContainerRuntime, getWorkspaceRoot } from './utils/container-path-utils.js';
@@ -482,9 +482,13 @@ export class DebugMcpServer implements ToolContext {
     // never claims a file is absent that was never looked for.
     // The run's facts (issue #1214): a child of an attach is debugging that
     // attach's target too.
-    const session = this.sessionManager.getSession(sessionId);
-    const run = session ? runFactsOf(session, (id) => this.sessionManager.getSession(id)) : undefined;
-    if (run?.attached) {
+    // The view that carries the claim of a call still changing the target
+    // (issue #1654), as every other locality reader reads it.
+    const run = runFactsFor(this, sessionId);
+    // A direct start_debugging attach whose target a command list chose, or a
+    // run whose target may be changing, is read here as the attach it is
+    // (issue #1654); any other is a launch.
+    if (run?.attached || (run && isForeignAttach(run))) {
       const local = !isForeignAttach(run);
       let detail: string | undefined;
       if (local) {
@@ -500,7 +504,7 @@ export class DebugMcpServer implements ToolContext {
       );
       return {
         path: file, contentAddressable: false, nonAddressableReason: 'attach',
-        locality: run.targetLocality, ...(detail ? { detail } : {})
+        locality: wordedLocality(run), ...(detail ? { detail } : {})
       };
     }
 

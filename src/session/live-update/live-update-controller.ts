@@ -186,8 +186,16 @@ export class LiveUpdateController {
       }
     }
     if (anchorResolution && anchorResolution.stale.length > 0) {
+      const unread = anchorResolution.stale.filter((s) => s.notReresolved);
       const collisionCount = anchorResolution.stale.filter((s) => s.conflictingBreakpointId !== undefined).length;
-      const unmatchedCount = anchorResolution.stale.length - collisionCount;
+      const unmatchedCount = anchorResolution.stale.length - collisionCount - unread.length;
+      // Issue #1654: the run's target is not verified local, so the host file was not read.
+      if (unread.length > 0) {
+        warnings.push(
+          `${unread.length} statement-anchored breakpoint(s) ${unread[0].reason}, so the file on this host was not read; ` +
+          'they keep their previous line — see anchorResolution.stale'
+        );
+      }
       if (unmatchedCount > 0) {
         warnings.push(
           `${unmatchedCount} statement-anchored breakpoint(s) could not be re-resolved ` +

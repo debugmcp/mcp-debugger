@@ -108,7 +108,17 @@ export function createMockAdapterRegistry(
 
     getFactory: vi.fn(async () => undefined),
 
-    getFactoryMetadata: vi.fn(async () => undefined),
+    // A factory that was read and declares nothing (no `modes`), the neutral
+    // default for every consumer. Not undefined: the registry answers
+    // undefined only when it could not produce the factory, and an attach
+    // refuses that by name (issue #1654).
+    getFactoryMetadata: vi.fn(async (language: string) => ({
+      language,
+      displayName: language,
+      version: '0.0.0',
+      author: 'test double',
+      description: 'a factory that declares no modes'
+    })),
 
     // getFactoryResult is deliberately ABSENT: the availability probe prefers
     // it over getFactory, so a default here would shadow the per-test

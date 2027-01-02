@@ -188,7 +188,10 @@ export interface Run {
   programOwnership?: 'owned' | 'borrowed';
   // Where that target lives (issue #903): 'pid' and 'loopback' are this host,
   // so the host file is the debuggee's own source and content addressing is
-  // allowed (issue #899); cleared with attachMode by a launch.
+  // allowed (issue #899); cleared with attachMode by a launch. 'unknown' when
+  // a command list the factory declares chose the target (issue #1654), on
+  // attach_to_process and on a direct start_debugging attach, the one launch
+  // start that records it.
   attachLocality?: AttachLocality;
   // The most recent real launch, replayed by restart_debugging (issue #238).
   lastLaunch?: LastLaunchSpec;

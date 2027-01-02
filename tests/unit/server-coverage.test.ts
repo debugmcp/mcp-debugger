@@ -46,6 +46,7 @@ describe('Server Coverage - Error Paths and Edge Cases', () => {
     mockSessionManager = {
       getSession: vi.fn(),
       getSessionPolicy: vi.fn().mockReturnValue({}),
+      targetChangeInFlight: vi.fn().mockReturnValue(false),
       createSession: vi.fn(),
       closeSession: vi.fn(),
       closeSessionReporting: vi.fn(),

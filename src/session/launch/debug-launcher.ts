@@ -62,7 +62,7 @@ import {
 import { waitForLaunchReadiness } from './launch-readiness.js';
 import { describeLaunchArming, recordExceptionArming, supportedExceptionModes } from './launch-arming.js';
 import { runFactsOf } from '../run-facts.js';
-import type { AdapterPreparationOutcome, ProxyLauncher } from './proxy-launcher.js';
+import type { AdapterPreparationOutcome, DirectAttachAddress, ProxyLauncher } from './proxy-launcher.js';
 import { describeLaunchTarget, describeSpawnCommand } from './spawn-command.js';
 import { classifyTestRunner, TEST_RUNNER_KEY } from './test-runner-gate.js';
 import type { InFlightGuard } from '../in-flight-guard.js';
@@ -151,6 +151,12 @@ interface NoDebugDecision {
   launchAdapterConfig: Record<string, unknown> | undefined;
 }
 
+/** `request: 'attach'` / `__attachMode`: the launch arguments attach instead of launching. */
+function isAttachShapedArgs(dapLaunchArgs: Partial<CustomLaunchRequestArguments> | undefined): boolean {
+  const shape = dapLaunchArgs as Record<string, unknown> | undefined;
+  return shape?.request === 'attach' || shape?.__attachMode === true;
+}
+
 /**
  * Whether the flag turns the debugger off is the policy's word, measured per
  * adapter: where it does, nothing the caller asked to stop on can fire and
@@ -167,9 +173,7 @@ function decideNoDebug(
   adapterLaunchConfig: Record<string, unknown> | undefined,
   breakOnExceptions: ExceptionBreakMode | undefined
 ): NoDebugDecision {
-  const launchArgsShape = dapLaunchArgs as Record<string, unknown> | undefined;
-  const isAttachShaped =
-    launchArgsShape?.request === 'attach' || launchArgsShape?.__attachMode === true;
+  const isAttachShaped = isAttachShapedArgs(dapLaunchArgs);
   const noDebug = !isAttachShaped && resolveLaunchFlag('noDebug', dapLaunchArgs, adapterLaunchConfig);
   const honoursNoDebug = policy.honoursNoDebug === true;
   const debuggerOff = noDebug && honoursNoDebug;
@@ -268,7 +272,10 @@ export class DebugLauncher {
         dryRunSpawn,
         adapterLaunchConfig,
         breakOnExceptions
-      )
+      ),
+      // An attach-shaped start may change the session's target (issue #1654);
+      // an ordinary launch does not, and keeps its local checks (issue #851).
+      () => isAttachShapedArgs(dapLaunchArgs)
     );
   }
 
@@ -446,6 +453,7 @@ export class DebugLauncher {
       `Attempting to start debugging for session ${sessionId}, script: ${scriptPath}, dryRunSpawn: ${dryRunSpawn}, dapLaunchArgs:`,
       sanitizePayloadForLogging(dapLaunchArgs)
     );
+    const attachShaped = isAttachShapedArgs(dapLaunchArgs);
 
     // Fail fast when the adapter is known-unavailable (issue #360): consult
     // the same toolchain probe list_supported_languages reports, BEFORE any
@@ -493,6 +501,20 @@ export class DebugLauncher {
       return this.dryRun(session, { scriptPath, scriptArgs, dapLaunchArgs, adapterLaunchConfig, breakOnExceptions });
     }
 
+    // The direct attach's address, from its effective arguments and the
+    // language's declaration, before the session changes (issue #1654): a
+    // declaration that cannot be read refuses the start by name, as
+    // attach_to_process refuses.
+    let directAttach: DirectAttachAddress | undefined;
+    if (attachShaped) {
+      const resolved = await this.proxyLauncher.resolveDirectAttach(session, dapLaunchArgs, adapterLaunchConfig);
+      if (!resolved.ok) {
+        this.ctx.logger.warn(`[SessionManager] ${resolved.error}`);
+        return { success: false, state: session.state, error: resolved.error };
+      }
+      directAttach = resolved.address;
+    }
+
     if (session.proxyManager) {
       this.ctx.logger.warn(
         `[SessionManager] Session ${sessionId} already has an active proxy. Terminating before starting new.`
@@ -513,7 +535,10 @@ export class DebugLauncher {
     // attachMode is cleared: a launch supersedes any prior attach, and a
     // sticky flag would wrongly refuse restart_debugging forever (#238).
     session.run.attachMode = false;
-    session.run.attachLocality = undefined;
+    // Final for this start, with no await since the state changed: a direct
+    // attach whose target a command list chose is not local by its PID (issue
+    // #1654); every other start records none, as before.
+    session.run.attachLocality = directAttach?.targetChosenBy ? 'unknown' : undefined;
     this.ctx.updateSession(sessionId, {
       sessionLifecycle: SessionLifecycleState.ACTIVE,
     });
@@ -584,6 +609,7 @@ export class DebugLauncher {
         breakOnExceptions: effectiveBreakOnExceptions,
         // Decided once, here; the worker reads the stamp (issue #746).
         debuggerOff,
+        ...(directAttach ? { directAttach } : {}),
       });
       effectiveLaunchArgs = {
         ...launchArgs,
@@ -1041,7 +1067,11 @@ export class DebugLauncher {
     // check below, answered up front because attachMode is only written
     // after the attach's first awaits).
     return this.inFlight.run(sessionId, 'restart', 'restart_debugging', this.ctx, () =>
-      this.restart(this.ctx.getSession(sessionId))
+      this.restart(this.ctx.getSession(sessionId)),
+      // A restart replays the last start: attach-shaped, it may change the
+      // target too (issue #1654); a launch's, or an adapter's own restart of
+      // an attach, does not.
+      (session) => session.run.attachMode !== true && isAttachShapedArgs(session.run.lastLaunch?.dapLaunchArgs)
     );
   }
 
@@ -1299,8 +1329,9 @@ export class DebugLauncher {
     for (const staleEntry of anchorResolution.stale) {
       const bp = session.breakpoints.get(staleEntry.breakpointId);
       if (bp && (bp.message === undefined || bp.messageOrigin === 'refusal')) {
-        const note =
-          staleEntry.conflictingBreakpointId !== undefined && staleEntry.targetLine !== undefined
+        const note = staleEntry.notReresolved
+          ? `Anchor "${staleEntry.statement}" ${staleEntry.reason}; breakpoint kept at line ${staleEntry.line}`
+          : staleEntry.conflictingBreakpointId !== undefined && staleEntry.targetLine !== undefined
             ? `Anchor "${staleEntry.statement}" resolved to line ${staleEntry.targetLine}, which is already held by breakpoint ${staleEntry.conflictingBreakpointId} (this debug engine keeps one breakpoint per line); breakpoint kept at previous line ${staleEntry.line}`
             : `Anchor "${staleEntry.statement}" not found at restart; breakpoint kept at last known line ${staleEntry.line}`;
         setCuratedMessage(bp, note);
@@ -1314,10 +1345,15 @@ function anchorWarnings(anchorResolution: AnchorResolution | undefined): string 
   if (!anchorResolution) {
     return undefined;
   }
+  const unread = anchorResolution.stale.filter((s) => s.notReresolved);
   const collisionCount = anchorResolution.stale.filter((s) => s.conflictingBreakpointId !== undefined).length;
-  const staleCount = anchorResolution.stale.length - collisionCount;
+  const staleCount = anchorResolution.stale.length - collisionCount - unread.length;
   const ambiguousCount = anchorResolution.moved.filter((m) => m.candidates !== undefined).length;
   const parts = [
+    // Issue #1654: the run's target is not verified local, so the host file was not read.
+    unread.length > 0
+      ? `${unread.length} statement anchor(s) ${unread[0].reason}, so the file on this host was not read; those breakpoints kept their previous lines (see anchorResolution.stale).`
+      : undefined,
     staleCount > 0
       ? `${staleCount} statement anchor(s) no longer match the current file; those breakpoints kept their previous lines — re-set them if the target moved.`
       : undefined,

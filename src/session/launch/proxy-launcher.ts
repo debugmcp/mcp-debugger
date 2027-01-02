@@ -43,7 +43,7 @@ import { ProxyConfig, launchConfigIsAttach } from '../../proxy/proxy-config.js';
 import { sessionRunDirectoryFor } from '../../proxy/session-log-layout.js';
 import { didYouMean } from '../../utils/did-you-mean.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
-import { resolveAttachAddress, type AttachAddressingVerdict } from '../attach/attach-addressing.js';
+import { readAttachModes, resolveAttachAddress, type AttachAddressingVerdict } from '../attach/attach-addressing.js';
 import type { CustomLaunchRequestArguments } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from '../session-store.js';
 import type { ProxyLaunchContext } from '../operations-context.js';
@@ -77,6 +77,27 @@ export interface ProxyLaunchRequest {
   breakOnExceptions?: ExceptionBreakMode;
   /** The launcher's decision that this launch runs with the debugger off (issues #710, #746). */
   debuggerOff?: boolean;
+  /**
+   * A direct start_debugging attach's address, resolved by the launcher before
+   * the session changed state (issue #1654). Absent: resolved here.
+   */
+  directAttach?: DirectAttachAddress;
+}
+
+/** A direct start_debugging attach, resolved from its effective arguments. */
+export interface DirectAttachAddress {
+  processId?: number;
+  /** The declared target-command keys whose winning value is a command list (issue #1654). */
+  targetChosenBy?: readonly string[];
+  /** An addressing conflict, thrown by the launch as before. */
+  error?: string;
+}
+
+/** The caller's adapter-config keys as a launch merges them: request/__attachMode are reserved (issue #336). */
+function adapterExtrasOf(adapterLaunchConfig: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!adapterLaunchConfig || typeof adapterLaunchConfig !== 'object') return {};
+  const { request: _request, __attachMode: _attachMode, ...extras } = adapterLaunchConfig;
+  return extras;
 }
 
 /**
@@ -96,6 +117,11 @@ export interface LaunchInputs {
   adapterExtraKeys: string[];
   callerLaunchInputs: Record<string, CallerLaunchInput>;
   adapterConfig: AdapterConfig;
+  /**
+   * A direct start_debugging attach only: the declared target-command keys it
+   * gave a value (issue #1654). attach_to_process records its own verdict.
+   */
+  attachTargetChosenBy?: readonly string[];
 }
 
 /** The two products of adapter-side preparation: what to start, and what to return. */
@@ -324,6 +350,27 @@ export class ProxyLauncher {
   }
 
   /**
+   * Resolve a direct start_debugging attach from the arguments as the launch
+   * merges them (defaults, then dapLaunchArgs, then adapterLaunchConfig), with
+   * the language's declaration read the way attach_to_process reads it: a read
+   * that fails twice refuses the start (issue #1654). Writes nothing.
+   */
+  async resolveDirectAttach(
+    session: ManagedSession,
+    dapLaunchArgs: Partial<CustomLaunchRequestArguments> | undefined,
+    adapterLaunchConfig: Record<string, unknown> | undefined
+  ): Promise<{ ok: true; address: DirectAttachAddress } | { ok: false; error: string }> {
+    const registry = this.ctx.adapterRegistry;
+    const declaration = typeof registry.getFactoryMetadata === 'function'
+      ? await readAttachModes(session.language, (language) => registry.getFactoryMetadata(language))
+      : { ok: true as const, modes: undefined };
+    if (!declaration.ok) return declaration;
+    const launchArgs = { ...this.ctx.defaultDapLaunchArgs, ...(dapLaunchArgs || {}) } as Record<string, unknown>;
+    const { processId, targetChosenBy, error } = resolveAttachAddress(launchArgs, adapterExtrasOf(adapterLaunchConfig), declaration.modes);
+    return { ok: true, address: { processId, ...(targetChosenBy ? { targetChosenBy } : {}), ...(error ? { error } : {}) } };
+  }
+
+  /**
    * Everything the launch needs before an adapter exists: this run's log
    * directory, a free adapter port, the breakpoint snapshots, and the generic
    * launch configuration the adapter will transform. Nothing here allocates a
@@ -443,13 +490,19 @@ export class ProxyLauncher {
     }
 
     Object.assign(genericLaunchConfig, adapterExtras);
+    let attachTargetChosenBy: readonly string[] | undefined;
     if (isAttachMode) {
       let processId = request.attachVerdict?.resolvedProcessId;
       if (!request.attachVerdict) {
-        const metadata = await this.ctx.adapterRegistry.getFactoryMetadata?.(session.language).catch(() => undefined);
-        const address = resolveAttachAddress(launchArgs, adapterExtras, metadata?.modes);
+        let address = request.directAttach;
+        if (!address) {
+          const resolved = await this.resolveDirectAttach(session, dapLaunchArgs, adapterLaunchConfig);
+          if (!resolved.ok) throw new Error(resolved.error);
+          address = resolved.address;
+        }
         if (address.error) throw new Error(address.error);
         processId = address.processId;
+        attachTargetChosenBy = address.targetChosenBy;
       }
       // Apply the canonical ID last so absent extras cannot erase it.
       if (processId !== undefined) genericLaunchConfig.processId = processId;
@@ -478,7 +531,8 @@ export class ProxyLauncher {
       genericLaunchConfig,
       adapterExtraKeys,
       callerLaunchInputs: callerLaunchInputs(dapLaunchArgs, adapterLaunchConfig),
-      adapterConfig
+      adapterConfig,
+      ...(attachTargetChosenBy ? { attachTargetChosenBy } : {})
     };
   }
 
@@ -502,7 +556,13 @@ export class ProxyLauncher {
     inputs: LaunchInputs,
     request: ProxyLaunchRequest
   ): Promise<AdapterPreparationOutcome> {
-    const record: LaunchPreparationRecord = { launchConfigNotices: [] };
+    // A direct start_debugging attach's target chosen by commands (issue #1654):
+    // said on the launch's warning surface, as attach_to_process says it.
+    const chosenBy = inputs.attachTargetChosenBy;
+    const processId = typeof inputs.genericLaunchConfig.processId === 'number' ? inputs.genericLaunchConfig.processId : undefined;
+    const record: LaunchPreparationRecord = {
+      launchConfigNotices: chosenBy ? [ErrorMessages.attachTargetChosenByCommands(chosenBy, processId)] : []
+    };
     let lease: AdapterLease;
     try {
       lease = await AdapterLease.acquire(

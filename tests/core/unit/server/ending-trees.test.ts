@@ -41,7 +41,8 @@ async function root(borrowed = true, js = false) {
     getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true })
   });
   if (!borrowed) return s.launch();
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
 }
 
