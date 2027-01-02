@@ -429,7 +429,7 @@ describe('SessionManagerOperations attach modes', () => {
     const commands = ['gdb-remote 127.0.0.1:1234'];
     const chosen =
       'processCreateCommands chose the attach target: process PID 42 may not be the process being debugged, ' +
-      "and the target's host is not known, so files on this host are not taken as its source";
+      "and the target's host is not known, so set_breakpoint does not check statement or expectedContent against files on this host";
     const extras = language === DebugLanguage.COBOL ? { manifestDirs: ['.'] } : {};
     let adapter: CppDebugAdapter | CobolDebugAdapter;
     beforeEach(() => {
@@ -480,60 +480,117 @@ describe('SessionManagerOperations attach modes', () => {
       expect(mockSession.run.attachLocality).toBe('pid');
     });
 
+    async function startAttachShaped(dapExtras: Record<string, unknown>, adapterLaunchConfig: Record<string, unknown> | undefined) {
+      const ops = operations as unknown as { launchReadyCeilingMs: number; launchHoldMs: number };
+      ops.launchReadyCeilingMs = 20;
+      ops.launchHoldMs = 5;
+      return operations.startDebugging(
+        mockSession.id, 'attach://remote', undefined,
+        { request: 'attach', processId: 42, ...dapExtras } as never,
+        undefined,
+        adapterLaunchConfig ? { ...adapterLaunchConfig, ...extras } : { ...extras }
+      );
+    }
+
+    // What reaches the engine decides (#1654 review, Major 3): adapterLaunchConfig
+    // is merged over dapLaunchArgs, so its own key wins whatever it holds.
     it.each([
-      ['adapterLaunchConfig', { dapLaunchArgs: { request: 'attach' as const, processId: 42 }, adapterLaunchConfig: { processCreateCommands: commands, ...extras } }],
-      ['dapLaunchArgs', { dapLaunchArgs: { request: 'attach' as const, processId: 42, processCreateCommands: commands, ...extras } }]
-    ])('records the same fact for a direct start_debugging attach with the key in %s', async (_, request) => {
+      ['adapterLaunchConfig', {}, { processCreateCommands: commands }, true],
+      ['dapLaunchArgs', { processCreateCommands: commands }, undefined, true],
+      ['adapterLaunchConfig over an empty dapLaunchArgs list', { processCreateCommands: [] }, { processCreateCommands: commands }, true],
+      ['an empty adapterLaunchConfig list over dapLaunchArgs', { processCreateCommands: commands }, { processCreateCommands: [] }, false],
+      ['an empty list', {}, { processCreateCommands: [] }, false],
+      ['no key', {}, {}, false]
+    ])('a start_debugging attach with the key in %s', async (_, dapExtras, adapterLaunchConfig, chosenByCommands) => {
+      mockSession.run.attachLocality = 'pid';
       // Already while the adapter is acquired, as attach_to_process records it (#1623).
       let duringAcquisition: ReturnType<typeof runFactsOf> | undefined;
       vi.mocked(mockDependencies.adapterRegistry.create).mockImplementation(async () => {
         duringAcquisition = runFactsOf(mockSession, () => undefined);
         return adapter;
       });
-      await internals(operations).proxyLauncher.start(mockSession, { scriptPath: 'attach://remote', ...request });
-      expect(duringAcquisition && isForeignAttach(duringAcquisition)).toBe(true);
-      expect(mockSession.run.attachLocality).toBe('unknown');
-      expect(mockSession.run.launchConfigNotices).toContain(chosen);
-      expect(isForeignAttach(runFactsOf(mockSession, () => undefined))).toBe(true);
-    });
-
-    it.each([
-      ['a non-empty list', commands, true],
-      ['an empty list', [], false]
-    ])('answers start_debugging attach-shaped with %s through the launcher', async (_, list, chosenByCommands) => {
-      const ops = operations as unknown as { launchReadyCeilingMs: number; launchHoldMs: number };
-      ops.launchReadyCeilingMs = 20;
-      ops.launchHoldMs = 5;
-      mockSession.run.attachLocality = 'pid';
-      const result = await operations.startDebugging(
-        mockSession.id, 'attach://remote', undefined,
-        { request: 'attach', processId: 42 } as never,
-        undefined,
-        { processCreateCommands: list, ...extras }
-      );
+      const result = await startAttachShaped(dapExtras, adapterLaunchConfig);
       expect(result.success, result.error).toBe(true);
       const run = runFactsOf(mockSession, () => undefined);
+      expect(isForeignAttach(duringAcquisition!)).toBe(chosenByCommands);
+      expect(isForeignAttach(run)).toBe(chosenByCommands);
       if (chosenByCommands) {
         expect(mockSession.run.attachLocality).toBe('unknown');
-        expect(isForeignAttach(run)).toBe(true);
         expect(result.data?.warning).toContain(chosen);
       } else {
+        // An ordinary direct start ends as it always has: no locality, no sentence.
         expect(mockSession.run.attachLocality).toBeUndefined();
-        expect(isForeignAttach(run)).toBe(false);
         expect(result.data?.warning ?? '').not.toContain('chose the attach target');
       }
     });
 
-    it('records nothing for a direct start_debugging attach with an empty list', async () => {
-      await internals(operations).proxyLauncher.start(mockSession, {
-        scriptPath: 'attach://remote',
-        dapLaunchArgs: { request: 'attach', processId: 42 },
-        adapterLaunchConfig: { processCreateCommands: [], ...extras }
+    // #1654 review, Major 4: a declaration that could not be read is not one
+    // that declares nothing. Retried once, then refused by name, state unchanged.
+    describe('when the declaration cannot be read', () => {
+      const refusal =
+        `Attach not started: the attach forms and keys the '${language}' adapter declares could not be read ` +
+        '(its factory did not load), so the target this request names cannot be checked. ' +
+        "list_supported_languages shows the adapter's status; the session is unchanged, retry once it loads.";
+
+      it.each([
+        ['rejects', () => Promise.reject(new Error('load failed'))],
+        ['answers no factory', () => Promise.resolve(undefined)]
+      ])('refuses attach_to_process when the read %s twice', async (_, failure) => {
+        vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockImplementation(failure);
+        const result = await operations.attachToProcess(mockSession.id, {
+          processId: 42, stopOnEntry: false, adapterConfig: { processCreateCommands: commands, ...extras }
+        });
+        expect(result).toEqual({ success: false, state: SessionState.CREATED, error: refusal });
+        expect(mockDependencies.adapterRegistry.getFactoryMetadata).toHaveBeenCalledTimes(2);
+        expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+        expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
+        expect(mockSession.run.attachLocality).toBeUndefined();
       });
-      expect(mockSession.run.attachLocality).toBeUndefined();
-      expect(mockSession.run.launchConfigNotices ?? []).not.toContain(chosen);
-      expect(isForeignAttach(runFactsOf(mockSession, () => undefined))).toBe(false);
+
+      it('refuses an attach-shaped start_debugging the same way, and gives the locality back', async () => {
+        vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockRejectedValue(new Error('load failed'));
+        mockSession.run.attachLocality = 'pid';
+        const result = await startAttachShaped({}, { processCreateCommands: commands });
+        expect(result).toEqual({ success: false, state: SessionState.CREATED, error: refusal });
+        expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+        expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
+        expect(mockSession.run.attachLocality).toBe('pid');
+      });
+
+      it('goes ahead on a retry that reads the declaration', async () => {
+        vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata)
+          .mockRejectedValueOnce(new Error('load failed'))
+          .mockResolvedValue(factory.getMetadata());
+        const result = await operations.attachToProcess(mockSession.id, {
+          processId: 42, stopOnEntry: false, adapterConfig: { processCreateCommands: commands, ...extras }
+        });
+        expect(result.success, result.error).toBe(true);
+        expect(result.data?.message).toBe('Attached to the target chosen by processCreateCommands');
+        expect(mockSession.run.attachLocality).toBe('unknown');
+      });
     });
+  });
+
+  // #1654 review, Minor (b): once commands chose the target, no endpoint the
+  // transform dials — a URI alias here, a form no current CodeLLDB adapter
+  // declares — makes it loopback again.
+  it('keeps a target chosen by commands unknown whatever URI the transform dials', async () => {
+    vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(metadataWithModes({
+      launch: true,
+      attach: 'direct-connect',
+      attachBy: ['processId', 'adapterConfig'],
+      attachAliases: { websocketAddress: 'uri' },
+      attachTargetCommandKeys: ['processCreateCommands']
+    }));
+    vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(makeDirectConnectRubyAdapter({
+      transform: () => ({ request: 'attach', websocketAddress: 'ws://127.0.0.1:9229/id', processCreateCommands: ['x'] })
+    }));
+    const result = await operations.attachToProcess(mockSession.id, {
+      processId: 42, stopOnEntry: false, adapterConfig: { processCreateCommands: ['gdb-remote 127.0.0.1:1234'] }
+    });
+    expect(result.success, result.error).toBe(true);
+    expect(result.data?.message).toBe('Attached to the target chosen by processCreateCommands');
+    expect(mockSession.run.attachLocality).toBe('unknown');
   });
 
   describe.each([

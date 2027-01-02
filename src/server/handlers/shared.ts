@@ -26,7 +26,7 @@ import { validateBreakOnExceptions } from '../tool-validation.js';
 import { debuggerOffWhy } from '../../session/debugger-off.js';
 import type { DebugResult, DebugResultData, LaunchResultData, StopAnswerFields, TreeAnswerFields } from '../../session/session-manager-core.js';
 import type { AttachRequest } from '../../session/attach/attach-controller.js';
-import { runFactsOf, type RunFacts } from '../../session/run-facts.js';
+import { runFactsOf, targetNotVerifiedLocal, type RunFacts } from '../../session/run-facts.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { SessionTerminatedError } from '../../errors/debug-errors.js';
 import { failureResult, type ToolResult } from '../tool-result.js';
@@ -152,8 +152,7 @@ export async function readLineContext(
  * chose does, as unknown (issue #1654), and it is then foreign too.
  */
 export function isForeignAttach(run: Pick<RunFacts, 'attached' | 'targetLocality'>): boolean {
-  const recorded = run.attached || run.targetLocality !== undefined;
-  return recorded && run.targetLocality !== 'pid' && run.targetLocality !== 'loopback';
+  return targetNotVerifiedLocal(run.attached, run.targetLocality);
 }
 
 /**

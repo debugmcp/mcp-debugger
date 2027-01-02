@@ -26,7 +26,7 @@ import {
   isLoopbackHost,
   type ExceptionBreakMode
 } from '@debugmcp/shared';
-import { attachAliasValue, attachPortHost, classifyAttachAddressing, endpointPort, parseAttachUri } from './attach-addressing.js';
+import { attachAliasValue, attachPortHost, classifyAttachAddressing, endpointPort, parseAttachUri, readAttachModes } from './attach-addressing.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
@@ -142,10 +142,17 @@ export class AttachController {
     }
     const verifyTimeoutOverride = verifyTimeoutCheck.timeoutMs;
     const hasMetadata = typeof this.ctx.adapterRegistry.getFactoryMetadata === 'function';
-    const factoryMeta = hasMetadata
-      ? await this.ctx.adapterRegistry.getFactoryMetadata(session.language).catch(() => undefined)
-      : undefined;
-    const aliases = factoryMeta?.modes?.attachAliases;
+    // A declaration that could not be read is not one that declares nothing
+    // (issue #1654): the attach is refused by name, before state changes.
+    const declaration = hasMetadata
+      ? await readAttachModes(session.language, (language) => this.ctx.adapterRegistry.getFactoryMetadata(language))
+      : { ok: true as const, modes: undefined };
+    if (!declaration.ok) {
+      this.ctx.logger.warn(`[SessionManager] ${declaration.error}`);
+      return { success: false, state: session.state, error: declaration.error };
+    }
+    const factoryMeta = { modes: declaration.modes };
+    const aliases = factoryMeta.modes?.attachAliases;
 
     // Languages whose adapter declares no attach implementation fail fast,
     // before any state mutation (issue #331). Only an explicit 'none'
@@ -255,6 +262,8 @@ export class AttachController {
         attachVerdict: verdict,
         breakOnExceptions,
         onAttachConfig: config => {
+          // Commands chose the target: no endpoint the transform dials makes it local (issue #1654).
+          if (targetChosenBy) return;
           const uri = parseAttachUri(attachAliasValue(config, aliases, 'uri'));
           if (!portAttach && !uri?.hostname) return;
           const host = attachPortHost(attachConfig, config, aliases);

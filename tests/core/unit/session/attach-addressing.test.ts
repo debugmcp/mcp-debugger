@@ -2,12 +2,12 @@
  * The attach-addressing verdict (issue #903): a request against a language's
  * declaration, before any session state changes.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
 import { CppAdapterFactory } from '@debugmcp/adapter-cpp';
 import { CobolAdapterFactory } from '@debugmcp/adapter-cobol';
 import type { AdapterModes } from '@debugmcp/shared';
-import { resolveAttachAddress, attachLocalityOf, attachPortHost, classifyAttachAddressing } from '../../../../src/session/attach/attach-addressing.js';
+import { resolveAttachAddress, attachLocalityOf, attachPortHost, classifyAttachAddressing, readAttachModes } from '../../../../src/session/attach/attach-addressing.js';
 
 const PORT_ONLY: AdapterModes = {
   launch: true,
@@ -287,8 +287,45 @@ describe('an attach target chosen by a command list (#1654)', () => {
       .toEqual({ ok: true, locality: 'pid', declared: true, resolvedProcessId: 42 });
   });
 
+  // #1654 review, Major 3: adapterConfig is merged over the top level, so its
+  // own key is the value the engine receives, whatever it holds.
+  it.each([
+    ['an empty adapterConfig list over a top-level one', { processCreateCommands: commands }, { processCreateCommands: [] }, undefined],
+    ['a null adapterConfig value over a top-level list', { processCreateCommands: commands }, { processCreateCommands: null }, undefined],
+    ['an adapterConfig list over an empty top-level one', { processCreateCommands: [] }, { processCreateCommands: commands }, ['processCreateCommands']],
+    ['a top-level list with no adapterConfig key', { processCreateCommands: commands }, {}, ['processCreateCommands']]
+  ])('judges %s by the value that wins the merge', (_, outer, inner, expected) => {
+    const topLevel: Record<string, unknown> = { request: 'attach', processId: 42, ...outer };
+    expect(resolveAttachAddress(topLevel, inner, cpp).targetChosenBy).toEqual(expected);
+  });
+
   it('does not make a launch-mode creation attach by itself', () => {
     expect(resolveAttachAddress({}, { processCreateCommands: commands }, cpp).inlineAttach).toBe(false);
+  });
+});
+
+describe('readAttachModes (#1654 review, Major 4)', () => {
+  const cppMeta = new CppAdapterFactory().getMetadata();
+
+  it('tells a factory that declares nothing from one that could not be read', async () => {
+    expect(await readAttachModes('x', async () => ({}))).toEqual({ ok: true, modes: undefined });
+    expect(await readAttachModes('cpp', async () => cppMeta)).toEqual({ ok: true, modes: cppMeta.modes });
+  });
+
+  it('retries a failed read once', async () => {
+    const read = vi.fn().mockRejectedValueOnce(new Error('load failed')).mockResolvedValueOnce(cppMeta);
+    expect(await readAttachModes('cpp', read)).toEqual({ ok: true, modes: cppMeta.modes });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['rejects', () => Promise.reject(new Error('load failed'))],
+    ['answers no factory', () => Promise.resolve(undefined)]
+  ])('refuses by name when the read %s twice', async (_, failure) => {
+    const read = vi.fn(failure);
+    const verdict = await readAttachModes('cpp', read);
+    expect(verdict).toMatchObject({ ok: false, error: expect.stringContaining("the attach forms and keys the 'cpp' adapter declares could not be read") });
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });
 

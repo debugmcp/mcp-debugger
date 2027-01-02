@@ -289,7 +289,8 @@ it.each(['root', 'attach', 'detach 0', 'detach 1', 'step'])('adapter status duri
   else {
     if (mode.startsWith('detach')) s.adapterProcess = new ChildProcess();
     policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
-    vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+    // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
     expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
   }
   const note = mode.startsWith('detach')
@@ -367,7 +368,8 @@ it.each(['T first', 'reply first', 'socket', 'refusal', 'adapter', 'worker'])('E
   await s.open();
   if (mode === 'adapter') s.adapterProcess = new ChildProcess();
   policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   const held = s.dap.hold('attach');
   const answer = s.call('attach_to_process', { processId: 4242 });
   const req = await held;
@@ -524,7 +526,8 @@ it.each([['js', 0], ['js', 1], ['standard', 0], ['standard', 1]] as const)(
 it('worker exit between initialize and attach', async () => {
   await s.open();
   policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: false }) });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   const held = s.dap.hold('initialize');
   const answer = s.call('attach_to_process', { processId: 4242 });
   const req = await held;
@@ -660,7 +663,8 @@ it('rdbg missing initialize reply does not interrupt a later worker exit', async
 it.each(['launch', 'attach'])('fast program exit during held %s reports the program code', async command => {
   await s.open();
   policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   const held = s.dap.hold(command);
   const answer = command === 'launch' ? s.call('start_debugging', { scriptPath: program })
     : s.call('attach_to_process', { processId: 4242 });
@@ -972,7 +976,8 @@ it.each(startOrders)('early start $connection $stage $shape $command $carrier fi
   await s.open();
   if (connection === 'spawn') s.adapterProcess = new ChildProcess();
   policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   const held = s.dap.hold(command);
   const answer = command === 'launch' ? s.call('start_debugging', { scriptPath: program })
     : s.call('attach_to_process', { processId: 4242 });
@@ -1073,7 +1078,8 @@ it.each(['close', 'detach', 'restart'])('T and X during explicit %s do not publi
   if (action === 'detach') {
     await s.open();
     policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
-    vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+    // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
     expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
   } else await running();
   const session = s.manager.getSession(s.id)!;

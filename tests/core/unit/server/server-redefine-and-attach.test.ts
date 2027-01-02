@@ -964,7 +964,7 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       expect(classifyAttachAddressing(language, { processId: 42, adapterConfig }, modes))
         .toMatchObject({ ok: true, locality: 'unknown', targetChosenBy: ['processCreateCommands'] });
       const warning = 'processCreateCommands chose the attach target: process PID 42 may not be the process being debugged, ' +
-        "and the target's host is not known, so files on this host are not taken as its source";
+        "and the target's host is not known, so set_breakpoint does not check statement or expectedContent against files on this host";
       mockSessionManager.attachToProcess.mockResolvedValue({
         success: true, state: 'paused', data: { message: 'Attached to the target chosen by processCreateCommands', warning }
       });

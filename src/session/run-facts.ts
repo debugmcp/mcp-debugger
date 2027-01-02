@@ -19,7 +19,7 @@
  * belong to the root's row and not to the record: the root's id and the run
  * directory the tree's one worker logs into.
  */
-import { SessionState, type DebugLanguage } from '@debugmcp/shared';
+import { SessionState, type AttachLocality, type DebugLanguage } from '@debugmcp/shared';
 import { proxyLogPathFor } from '../proxy/session-log-layout.js';
 import type { ManagedSession, Run } from './session-store.js';
 
@@ -49,6 +49,19 @@ export function tracksProgramTarget(
     ? run.programOwnership === 'borrowed'
     : run.attachMode === true;
   return run.expectsProgramTarget === true && !borrowed && run.launchDebuggerOff !== true;
+}
+
+/**
+ * Whether the run's target is not verified local (issues #899, #1654): an
+ * attach whose locality is neither a PID nor loopback, or a start that
+ * recorded a locality that is not (a direct start_debugging attach whose
+ * target a command list chose). A file on this host is then not read as the
+ * target's source. Any launch, and a direct attach that recorded nothing, is
+ * local.
+ */
+export function targetNotVerifiedLocal(attached: boolean, locality: AttachLocality | undefined): boolean {
+  const recorded = attached || locality !== undefined;
+  return recorded && locality !== 'pid' && locality !== 'loopback';
 }
 
 /** What the view reads off a session's row. */

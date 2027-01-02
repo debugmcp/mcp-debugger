@@ -13,7 +13,9 @@
  * for `list_supported_languages` before a factory is loaded and must agree with them.
  */
 import { describe, it, expect } from 'vitest';
-import type { AdapterModes, AttachAddressing, AttachMechanism, IAdapterFactory } from '@debugmcp/shared';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { AdapterModes, AttachAddressing, AttachMechanism, GenericAttachConfig, IAdapterFactory } from '@debugmcp/shared';
 import { MockAdapterFactory } from '@debugmcp/adapter-mock';
 import { PythonAdapterFactory } from '@debugmcp/adapter-python';
 import { RubyAdapterFactory } from '@debugmcp/adapter-ruby';
@@ -75,6 +77,25 @@ const FACTORIES: Record<string, () => IAdapterFactory> = {
 
 const LANGUAGES = Object.keys(PINNED);
 
+/** The languages whose package depends on the shared CodeLLDB package (issue #1654), read from package.json. */
+const CODELLDB_LANGUAGES = new Set(LANGUAGES.filter((language) => {
+  const manifest = path.resolve(__dirname, '../../../packages', `adapter-${language}`, 'package.json');
+  if (!fs.existsSync(manifest)) return false;
+  const { dependencies = {} } = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { dependencies?: Record<string, string> };
+  return '@debugmcp/codelldb-common' in dependencies;
+}));
+
+/** Whether the language's attach transform hands `key` to the engine unchanged, beside a PID. */
+async function forwardedByAttachTransform(language: string, key: string): Promise<boolean> {
+  const adapter = FACTORIES[language]().createAdapter(createMockAdapterDependencies());
+  if (typeof adapter.transformAttachConfig !== 'function') return false;
+  const commands = ['gdb-remote 127.0.0.1:1234'];
+  // COBOL's transform builds a symbol manifest without manifestDirs; a directory keeps it quiet.
+  const config = { request: 'attach', processId: 42, [key]: commands, manifestDirs: ['.'] } as unknown as GenericAttachConfig;
+  const transformed = await adapter.transformAttachConfig(config) as Record<string, unknown>;
+  return JSON.stringify(transformed[key]) === JSON.stringify(commands);
+}
+
 function modesOf(language: string): AdapterModes | undefined {
   return FACTORIES[language]().getMetadata().modes;
 }
@@ -102,15 +123,25 @@ describe('attach-addressing contract (issue #903)', () => {
 
     // Issue #1654: a key that can choose the target is one the attach transform
     // forwards to the engine, under the same name, and never a target alias.
-    it('declares only target-command keys its attach transform forwards', () => {
+    it('declares only target-command keys its attach transform forwards', async () => {
       const modes = modesOf(language);
       const keys = modes?.attachTargetCommandKeys ?? [];
-      if (keys.length === 0) return;
-      const adapter = FACTORIES[language]().createAdapter(createMockAdapterDependencies());
       for (const key of keys) {
-        expect(adapter.supportedAttachKeys, key).toContain(key);
+        expect(await forwardedByAttachTransform(language, key), key).toBe(true);
         expect(Object.keys(modes?.attachAliases ?? {}), key).not.toContain(key);
       }
+    });
+
+    // And the other way, for the adapters on the shared CodeLLDB engine, which
+    // runs processCreateCommands instead of attaching to the PID (measured):
+    // one whose attach transform forwards the key must declare it. Read off the
+    // package's dependency and the transform's output, not a list kept here.
+    it('declares processCreateCommands when it forwards it to CodeLLDB', async () => {
+      const modes = modesOf(language);
+      if (!CODELLDB_LANGUAGES.has(language) || modes?.attach === 'none') return;
+      const forwards = await forwardedByAttachTransform(language, 'processCreateCommands');
+      expect(forwards).toBe(true);
+      expect(modes?.attachTargetCommandKeys ?? []).toContain('processCreateCommands');
     });
 
     // Issue #985: the runners a `start_debugging { testRunner }` preset may name,

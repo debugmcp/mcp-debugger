@@ -200,8 +200,10 @@ function givenCommands(value: unknown): boolean {
 
 /**
  * The declared target-command keys this request gives a value, in declaration
- * order, read at the top level (a direct start_debugging attach's dapLaunchArgs)
- * and under adapterConfig. Undefined when there are none.
+ * order, judged by the value that reaches the adapter: adapterConfig is merged
+ * over the top level (a direct start_debugging attach's dapLaunchArgs), so an
+ * own adapterConfig key wins, whatever it holds, exactly as the merge lets it.
+ * Undefined when there are none.
  */
 function targetCommandKeysGiven(
   topLevel: object | undefined,
@@ -209,10 +211,37 @@ function targetCommandKeysGiven(
   keys: readonly string[] | undefined
 ): readonly string[] | undefined {
   const outer = topLevel as Readonly<Record<string, unknown>> | undefined;
-  const found = (keys ?? []).filter(key =>
-    (Object.hasOwn(adapterConfig, key) && givenCommands(adapterConfig[key])) ||
-    (outer !== undefined && Object.hasOwn(outer, key) && givenCommands(outer[key])));
+  const found = (keys ?? []).filter(key => {
+    const winner = Object.hasOwn(adapterConfig, key) ? adapterConfig : outer;
+    return winner !== undefined && Object.hasOwn(winner, key) && givenCommands(winner[key]);
+  });
   return found.length > 0 ? found : undefined;
+}
+
+/** What an attach route read of the language's factory declaration. */
+export type AttachModesRead =
+  | { ok: true; modes: AdapterModes | undefined }
+  | { ok: false; error: string };
+
+/**
+ * Read the language's factory declaration for an attach, telling a failed read
+ * from a factory that declares nothing (issue #1654). The registry answers
+ * undefined when it could not produce the factory, and may throw; either is
+ * retried once. A read that still fails refuses the attach by name: without
+ * the declaration the core cannot tell which keys choose the target, so it
+ * must not report the PID as the process it attached to.
+ */
+export async function readAttachModes(
+  language: string,
+  getFactoryMetadata: (language: string) => Promise<{ modes?: AdapterModes } | undefined>
+): Promise<AttachModesRead> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const metadata = await getFactoryMetadata(language).catch(() => undefined);
+    if (metadata) {
+      return { ok: true, modes: metadata.modes };
+    }
+  }
+  return { ok: false, error: ErrorMessages.attachDeclarationUnreadable(language) };
 }
 
 /** Endpoint components compared independently of the canonical PID. */
