@@ -34,11 +34,21 @@
  * call can still answer before the close does, successfully or not: an
  * attach that fails waits for the close before its own teardown, and once
  * it has answered the ending still refuses the next launch-shaped call.
+ *
+ * A claim also says whether the call may change what the session's target is
+ * (issue #1654): an attach, or a start whose arguments are attach-shaped. Until
+ * that call has resolved the target and recorded where it lives, the session's
+ * recorded locality is the previous run's, and a reader that trusted it would
+ * check a breakpoint against a file on this host that may not be the new
+ * target's source. So while such a claim is held the run reads as not verified
+ * local (`targetChangeInFlight`). The fact lives and ends with the claim: a call
+ * that returns or throws before it records anything leaves nothing to undo.
  */
 import { ErrorMessages, type InFlightOperation } from '../utils/error-messages.js';
 import type { CloseSessionOutcome, DebugResult, DebugResultData, DetachResultData } from './session-manager-core.js';
 import type { OperationsContext } from './operations-context.js';
 import type { TargetRelease } from './attach/target-release.js';
+import type { ManagedSession } from './session-store.js';
 
 /**
  * The refusal a launch-shaped operation answers on a child session, or
@@ -101,13 +111,24 @@ export interface SessionEnding {
   over: Promise<EndingRecord>;
 }
 
+/** A held claim: the operation, and whether it may change the session's target. */
+interface Claim {
+  operation: InFlightOperation;
+  changesTarget: boolean;
+}
+
 export class InFlightGuard {
-  private readonly inFlight = new Map<string, InFlightOperation>();
+  private readonly inFlight = new Map<string, Claim>();
   private readonly endings = new Map<string, SessionEnding>();
 
   /** The operation currently in flight for the session, if any. */
   current(sessionId: string): InFlightOperation | undefined {
-    return this.inFlight.get(sessionId);
+    return this.inFlight.get(sessionId)?.operation;
+  }
+
+  /** Whether the session's claim is held by a call that may change its target (issue #1654). */
+  targetChangeInFlight(sessionId: string): boolean {
+    return this.inFlight.get(sessionId)?.changesTarget === true;
   }
 
   /**
@@ -122,16 +143,21 @@ export class InFlightGuard {
    * of its own claim must not let the next one start under the close. The
    * two endings ask `ending()` before they claim, and join one in flight.
    */
-  tryAcquire(sessionId: string, operation: InFlightOperation, requestedTool: string): string | undefined {
+  tryAcquire(
+    sessionId: string,
+    operation: InFlightOperation,
+    requestedTool: string,
+    changesTarget = false
+  ): string | undefined {
     const ending = this.endings.get(sessionId);
     if (ending) {
       return ErrorMessages.operationInFlight(ending.operation, requestedTool);
     }
     const held = this.inFlight.get(sessionId);
     if (held) {
-      return ErrorMessages.operationInFlight(held, requestedTool);
+      return ErrorMessages.operationInFlight(held.operation, requestedTool);
     }
-    this.inFlight.set(sessionId, operation);
+    this.inFlight.set(sessionId, { operation, changesTarget });
     return undefined;
   }
 
@@ -152,13 +178,15 @@ export class InFlightGuard {
    * awaits before `tryAcquire`, and `body()` is invoked synchronously, so a
    * concurrent call dispatched in the same tick is refused rather than raced.
    * The claim is released in `finally` — a thrown body releases it too.
+   * `changesTarget` is read off the session as the claim is taken (issue #1654).
    */
   async run<TData extends DebugResultData>(
     sessionId: string,
     operation: InFlightOperation,
     requestedTool: string,
     ctx: InFlightContext,
-    body: () => Promise<DebugResult<TData>>
+    body: () => Promise<DebugResult<TData>>,
+    changesTarget: (session: ManagedSession) => boolean = () => false
   ): Promise<DebugResult<TData>> {
     const session = ctx.getSession(sessionId);
     const child = refuseChildSession(session, requestedTool);
@@ -166,7 +194,7 @@ export class InFlightGuard {
       ctx.logger.warn(`[SessionManager] ${child}`);
       return { success: false, state: session.state, error: child };
     }
-    const refusal = this.tryAcquire(sessionId, operation, requestedTool);
+    const refusal = this.tryAcquire(sessionId, operation, requestedTool, changesTarget(session));
     if (refusal) {
       ctx.logger.warn(`[SessionManager] ${refusal}`);
       return { success: false, state: session.state, error: refusal };

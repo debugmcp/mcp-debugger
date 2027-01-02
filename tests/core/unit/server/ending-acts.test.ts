@@ -38,7 +38,8 @@ async function borrowed(resumeBeforeDetach = false) {
     getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
     getAttachBehavior: () => ({ resumeBeforeDetach })
   });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
 }
 
@@ -571,7 +572,8 @@ it('E41 remote socket loss followed by adapter status zero', async () => {
   await s.open();
   s.adapterProcess = new ChildProcess();
   policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   expect(JSON.parse(await s.call('attach_to_process', { host: '127.0.0.1', port: 4242 })).success).toBe(true);
   const proxy = s.proxy;
   s.client.once('close', () => s.adapterProcess!.emit('exit', 0, null));
@@ -651,7 +653,8 @@ it('C42 wait hoists an unconfirmed release warning', async () => {
 it.each([false, true])('local Delve disconnect requests termination=%s without inferring exit', async terminate => {
   await s.open();
   policy({ getInitializationBehavior: GoAdapterPolicy.getInitializationBehavior });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
   const held = s.dap.hold('disconnect');
   const answer = s.call('detach_from_process', terminate ? { terminateProcess: true } : {});

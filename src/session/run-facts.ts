@@ -19,7 +19,7 @@
  * belong to the root's row and not to the record: the root's id and the run
  * directory the tree's one worker logs into.
  */
-import { SessionState, type DebugLanguage } from '@debugmcp/shared';
+import { SessionState, type AttachLocality, type DebugLanguage } from '@debugmcp/shared';
 import { proxyLogPathFor } from '../proxy/session-log-layout.js';
 import type { ManagedSession, Run } from './session-store.js';
 
@@ -51,6 +51,26 @@ export function tracksProgramTarget(
   return run.expectsProgramTarget === true && !borrowed && run.launchDebuggerOff !== true;
 }
 
+/**
+ * Whether the run's target is not verified local (issues #899, #1654): a call
+ * that may change the target holds the session's claim (an attach, or an
+ * attach-shaped start or restart, still resolving where its target lives), or
+ * an attach whose locality is neither a PID nor loopback, or a start that
+ * recorded a locality that is not (a direct start_debugging attach whose
+ * target a command list chose). A file on this host is then not read as the
+ * target's source. Any launch, and a direct attach that recorded nothing, is
+ * local.
+ */
+export function targetNotVerifiedLocal(
+  attached: boolean,
+  locality: AttachLocality | undefined,
+  targetChangeInFlight = false
+): boolean {
+  if (targetChangeInFlight) return true;
+  const recorded = attached || locality !== undefined;
+  return recorded && locality !== 'pid' && locality !== 'loopback';
+}
+
 /** What the view reads off a session's row. */
 export type RunFactsSource = Pick<ManagedSession, 'id' | 'parentSessionId' | 'logDir' | 'run'>;
 
@@ -75,8 +95,18 @@ export interface RunFacts {
    * `INITIALIZING` (issue #1585).
    */
   launchReadinessCeilingReached?: boolean;
-  /** Where an attach's target lives; undefined for a launch. */
+  /**
+   * Where an attach's target lives; undefined for a launch, and for a direct
+   * start_debugging attach unless a command list chose its target ('unknown',
+   * issue #1654).
+   */
   targetLocality: Run['attachLocality'];
+  /**
+   * Set while a call that may change the target holds the session's claim
+   * (issue #1654). Only the server's reader (`runFactsFor`) can ask the guard;
+   * `runFactsOf` never sets it.
+   */
+  targetChangeInFlight?: true;
   /**
    * What the launch ran, after the adapter's transform. Undefined before a
    * launch, and for an attach: it debugs some other process, whatever the

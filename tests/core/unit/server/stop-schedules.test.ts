@@ -153,7 +153,8 @@ async function flutter() {
 
 async function attach() {
   policy({ getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }) });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   return s.call('attach_to_process', { processId: 4242 });
 }
 
@@ -2535,7 +2536,8 @@ it('post-attach pause is certified by its stopped event', async () => {
     getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
     getAttachBehavior: () => ({ pauseAfterAttach: true })
   });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   const pause = s.dap.hold('pause');
   const answer = s.call('attach_to_process', { processId: 4242, stopOnEntry: true });
   s.dap.send(response(await pause), stopped('pause'));
@@ -2567,7 +2569,8 @@ it.each([
       getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
       ...(pauses && { getAttachBehavior: () => ({ pauseAfterAttach: true }) })
     });
-    vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+    // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
     Object.assign(s.manager, { pausedStackReadyTimeoutMs: 1000, pausedStackReadyIntervalMs: 100 });
     const adapter = s.dap as unknown as { receive(r: { seq: number; command: string; arguments?: { threadId?: number } }): void };
     const receive = adapter.receive.bind(s.dap);
@@ -3127,7 +3130,8 @@ it.each(['mock', 'Python', 'netcoredbg'])('plain scripted attach counts for %s',
     getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
     ...(pauses && { getAttachBehavior: shape === 'Python' ? PythonAdapterPolicy.getAttachBehavior : () => ({ pauseAfterAttach: true }) })
   });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   const pause = pauses && s.dap.hold('pause');
   const answer = s.call('attach_to_process', { processId: 4242 });
   if (pause) s.dap.send(response(await pause), stopped('pause'));
@@ -3149,7 +3153,8 @@ it.each([
     getInitializationBehavior: () => ({ sendAttachBeforeInitialized: true }),
     getAttachBehavior: () => ({ pauseAfterAttach: owner === 'server' })
   });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   Object.assign(s.manager, { pausedStackReadyTimeoutMs, pausedStackReadyIntervalMs });
   const configured = s.dap.hold('configurationDone');
   const pause = s.dap.hold('pause');

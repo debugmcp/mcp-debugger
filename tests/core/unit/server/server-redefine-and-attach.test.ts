@@ -957,6 +957,29 @@ describe('hot_reload and attach stopOnEntry tests', () => {
       expect(payloadOf(result).message).toContain('Created and attached');
     });
 
+    it.each(['cpp', 'cobol'])('routes a %s PID with processCreateCommands through the attach controller and says what it chose (#1654)', async language => {
+      selectLanguage(language);
+      const adapterConfig = { processCreateCommands: ['gdb-remote 127.0.0.1:1234'] };
+      const modes = factories.find(factory => factory.getMetadata().language === language)!.getMetadata().modes!;
+      expect(classifyAttachAddressing(language, { processId: 42, adapterConfig }, modes))
+        .toMatchObject({ ok: true, locality: 'unknown', targetChosenBy: ['processCreateCommands'] });
+      const warning = 'processCreateCommands chose the attach target: process PID 42 may not be the process being debugged, ' +
+        "and the target's host is not known, so set_breakpoint does not check statement or expectedContent against files on this host";
+      mockSessionManager.attachToProcess.mockResolvedValue({
+        success: true, state: 'paused', data: { message: 'Attached to the target chosen by processCreateCommands', warning }
+      });
+      const result = await create({ language, processId: 42, adapterConfig });
+      expect(mockSessionManager.attachToProcess).toHaveBeenCalledWith('attach-session-1', expect.objectContaining({ processId: 42, adapterConfig }));
+      expect(payloadOf(result)).toMatchObject({ success: true, warning });
+    });
+
+    it('keeps processCreateCommands alone on launch (#1654)', async () => {
+      selectLanguage('cpp');
+      const result = await create({ language: 'cpp', adapterConfig: { processCreateCommands: ['gdb-remote 127.0.0.1:1234'] } });
+      expect(mockSessionManager.attachToProcess).not.toHaveBeenCalled();
+      expect(payloadOf(result).warning).toContain('adapterConfig.processCreateCommands');
+    });
+
     it.each([
       ['javascript', { port: 9229 }],
       ['javascript', { attachSimplePort: 9229 }],

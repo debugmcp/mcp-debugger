@@ -17,6 +17,11 @@
  * URI under `adapterConfig` is read for its hostname. `set_breakpoint` uses
  * that to decide whether the file on the mcp-debugger host is the debuggee's
  * own source (issue #899).
+ *
+ * A PID is this host only while it is what the engine attaches to. A factory
+ * names the keys whose commands can choose the target instead
+ * (`AdapterModes.attachTargetCommandKeys`, CodeLLDB's `processCreateCommands`,
+ * issue #1654); given one, the verdict says so and the locality is unknown.
  */
 import {
   isLoopbackHost,
@@ -36,8 +41,11 @@ export interface AttachAddressingRequest {
 }
 
 export type AttachAddressingVerdict =
-  /** `declared` is false when the factory declares no `attachBy` and the gate was skipped. */
-  | { ok: true; locality: AttachLocality; declared: boolean; resolvedProcessId?: number }
+  /**
+   * `declared` is false when the factory declares no `attachBy` and the gate was skipped.
+   * `targetChosenBy` names the declared target-command keys the request gave a value (#1654).
+   */
+  | { ok: true; locality: AttachLocality; declared: boolean; resolvedProcessId?: number; targetChosenBy?: readonly string[] }
   | { ok: false; error: string };
 
 /** `adapterConfig` keys that carry a debugger URI (dart, js-debug). */
@@ -138,10 +146,12 @@ export function classifyAttachAddressing(
 ): AttachAddressingVerdict {
   const accepted = modes?.attachBy;
   const { adapterConfig, ...topLevel } = request;
-  const { processId, port, error: conflict } = resolveAttachAddress(topLevel, adapterConfig, modes);
-  const locality = attachLocalityOf({ ...request, processId, port });
+  const { processId, port, error: conflict, targetChosenBy } = resolveAttachAddress(topLevel, adapterConfig, modes);
+  // What the commands connect to is not observed here: not this host by the PID.
+  const locality = targetChosenBy ? 'unknown' : attachLocalityOf({ ...request, processId, port });
+  const chosen = targetChosenBy ? { targetChosenBy } : {};
   if (accepted === undefined) {
-    return conflict ? { ok: false, error: conflict } : { ok: true, locality, declared: false, resolvedProcessId: processId };
+    return conflict ? { ok: false, error: conflict } : { ok: true, locality, declared: false, resolvedProcessId: processId, ...chosen };
   }
   const accepts = (form: AttachAddressing): boolean => accepted.includes(form);
   const hints = modes?.attachHints ?? {};
@@ -180,7 +190,64 @@ export function classifyAttachAddressing(
   if (!given(processId) && !given(port) && !accepts('adapterConfig')) {
     return { ok: false, error: ErrorMessages.attachAddressingMissing(language, accepted) };
   }
-  return { ok: true, locality, declared: true, resolvedProcessId: processId };
+  return { ok: true, locality, declared: true, resolvedProcessId: processId, ...chosen };
+}
+
+/** A command list given a value: absent, null, an empty string or an empty list is not one. */
+function givenCommands(value: unknown): boolean {
+  return Array.isArray(value) ? value.length > 0 : given(value);
+}
+
+/**
+ * The declared target-command keys this request gives a value, in declaration
+ * order, judged by the value that reaches the adapter: adapterConfig is merged
+ * over the top level (a direct start_debugging attach's dapLaunchArgs), so an
+ * own adapterConfig key wins, whatever it holds, exactly as the merge lets it.
+ * Undefined when there are none.
+ */
+function targetCommandKeysGiven(
+  topLevel: object | undefined,
+  adapterConfig: Record<string, unknown>,
+  keys: readonly string[] | undefined
+): readonly string[] | undefined {
+  const outer = topLevel as Readonly<Record<string, unknown>> | undefined;
+  const found = (keys ?? []).filter(key => {
+    const winner = Object.hasOwn(adapterConfig, key) ? adapterConfig : outer;
+    return winner !== undefined && Object.hasOwn(winner, key) && givenCommands(winner[key]);
+  });
+  return found.length > 0 ? found : undefined;
+}
+
+/** What an attach route read of the language's factory declaration. */
+export type AttachModesRead =
+  | { ok: true; modes: AdapterModes | undefined }
+  | { ok: false; error: string };
+
+/**
+ * Read the language's factory declaration for an attach, telling a failed read
+ * from a factory that declares nothing (issue #1654). The registry answers
+ * undefined when it could not produce the factory, and a factory's metadata
+ * may throw, synchronously or not; each is retried once. A read that still fails refuses the attach by name: without
+ * the declaration the core cannot tell which keys choose the target, so it
+ * must not report the PID as the process it attached to.
+ */
+export async function readAttachModes(
+  language: string,
+  getFactoryMetadata: (language: string) => Promise<{ modes?: AdapterModes } | undefined>
+): Promise<AttachModesRead> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let metadata: { modes?: AdapterModes } | undefined;
+    try {
+      // A synchronous throw is a failed read too, not an escape.
+      metadata = await getFactoryMetadata(language);
+    } catch {
+      metadata = undefined;
+    }
+    if (metadata) {
+      return { ok: true, modes: metadata.modes };
+    }
+  }
+  return { ok: false, error: ErrorMessages.attachDeclarationUnreadable(language) };
 }
 
 /** Endpoint components compared independently of the canonical PID. */
@@ -260,8 +327,12 @@ export function resolveAttachAddress(
   topLevel: { processId?: unknown; port?: unknown; host?: unknown } | undefined,
   adapterConfig: Record<string, unknown> = {},
   modes?: Partial<AdapterModes>
-): { processId?: number; port?: number; error?: string; inlineAttach: boolean } {
+): { processId?: number; port?: number; error?: string; inlineAttach: boolean; targetChosenBy?: readonly string[] } {
   const { attachAliases: aliases, attachBy: accepted, launchKeys } = modes ?? {};
+  // Reported beside the target, never a target itself: it decides neither
+  // inlineAttach nor a conflict (#1654).
+  const targetChosenBy = targetCommandKeysGiven(topLevel, adapterConfig, modes?.attachTargetCommandKeys);
+  const chosen = targetChosenBy ? { targetChosenBy } : {};
   // Explicit top-level targets always go through the controller, even on
   // unsupported adapters. A bare host remains a modifier (#905).
   let inlineAttach = false;
@@ -327,5 +398,5 @@ export function resolveAttachAddress(
     }
     parts.push(part);
   }
-  return error ? { inlineAttach, error } : { processId, port, inlineAttach };
+  return error ? { inlineAttach, error } : { processId, port, inlineAttach, ...chosen };
 }

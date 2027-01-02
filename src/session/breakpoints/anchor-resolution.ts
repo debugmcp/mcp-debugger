@@ -21,6 +21,8 @@ import {
   type ILogger
 } from '@debugmcp/shared';
 import type { ManagedSession } from '../session-store.js';
+import { targetNotVerifiedLocal } from '../run-facts.js';
+import { ErrorMessages } from '../../utils/error-messages.js';
 
 /** What re-resolution needs: the file's current text, somewhere to narrate, and optionally the policy. */
 export interface AnchorResolutionDeps {
@@ -50,6 +52,8 @@ export interface AnchorStale {
   targetLine?: number;
   /** The id of the breakpoint holding `targetLine` in the final layout when a move was blocked by a same-line collision (issue #1593). */
   conflictingBreakpointId?: string;
+  /** Set when the file on this host was not read because the run's target is not verified local (issue #1654). */
+  notReresolved?: true;
 }
 
 export interface AnchorResolution {
@@ -96,10 +100,16 @@ interface PendingAnchorMove {
  * Records removed or replaced while file reads are pending are discarded
  * before collision resolution and mutation.
  *
+ * When the run's target is not verified local — a remote attach, one whose
+ * host is not known, for any adapter and any reason (issue #1654) — the file
+ * on this host is not the target's source, so it is not read: every anchored
+ * breakpoint keeps its line and is reported in `stale` with `notReresolved`
+ * and the same words set_breakpoint uses for that target.
+ *
  * Returns undefined when the session has no anchored breakpoints at all.
  */
 export async function reresolveAnchors(
-  session: Pick<ManagedSession, 'breakpoints'> & Partial<Pick<ManagedSession, 'language'>>,
+  session: Pick<ManagedSession, 'breakpoints'> & Partial<Pick<ManagedSession, 'language' | 'run'>>,
   ctx: AnchorResolutionDeps
 ): Promise<AnchorResolution | undefined> {
   const anchored = Array.from(session.breakpoints.values()).filter(
@@ -107,6 +117,22 @@ export async function reresolveAnchors(
   );
   if (anchored.length === 0) {
     return undefined;
+  }
+  const locality = session.run?.attachLocality;
+  if (targetNotVerifiedLocal(session.run?.attachMode === true, locality)) {
+    const reason = ErrorMessages.anchorNotReresolved(locality);
+    ctx.logger.info(`[SessionManager] Anchors not re-resolved against this host's files: ${reason}`);
+    return {
+      moved: [],
+      stale: anchored.map((bp) => ({
+        breakpointId: bp.id,
+        file: bp.file,
+        line: isOnePerLineEngine(session, ctx) ? askedLineOf(bp) : bp.line,
+        statement: bp.anchor.statement,
+        reason,
+        notReresolved: true as const
+      }))
+    };
   }
 
   const onePerLine = isOnePerLineEngine(session, ctx);

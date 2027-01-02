@@ -132,6 +132,33 @@ describe('SessionManager - hot_reload (issue #876)', () => {
       expect(sessionManager.listBreakpoints(session.id)[0].line).toBe(2);
     });
 
+    // Issue #1654 (review round 2, the surviving mutant): on a remote attach the
+    // host file is not read, and the answer says so, not that the anchors failed
+    // to match the new source.
+    it('reports anchors on a remote attach as not re-resolved, reading no host file', async () => {
+      const session = await createRunningSession();
+      await sessionManager.setBreakpoint(session.id, {
+        file: 'Foo.java', line: 1, requestedLine: 1, anchor: { statement: 'run();' }
+      });
+      Object.assign(sessionManager.getSession(session.id)!.run, { attachMode: true, attachLocality: 'remote' });
+      vi.mocked(dependencies.mockFileSystem.readFile).mockClear();
+      vi.mocked(dependencies.mockFileSystem.readFile).mockResolvedValue('\nrun();');
+      dependencies.mockProxyManager.setDapRequestHandler(async (command) => command === 'redefineClasses'
+        ? { success: true, body: { redefinedCount: 1, redefined: ['example.Foo'] } }
+        : { success: true });
+
+      const result = await sessionManager.hotReload(session.id, { classesDir: '/classes' });
+      expect(result.success).toBe(true);
+      expect(dependencies.mockFileSystem.readFile).not.toHaveBeenCalledWith('Foo.java', 'utf8');
+      expect(result.anchorResolution).toMatchObject({ moved: [], stale: [{ line: 1, notReresolved: true }] });
+      expect(result.warning).toContain(
+        "1 statement-anchored breakpoint(s) not re-resolved: this is a remote attach, and the file on this host may differ from the target's source, " +
+        'so the file on this host was not read'
+      );
+      expect(result.warning).not.toContain('could not be re-resolved');
+      expect(sessionManager.listBreakpoints(session.id)[0].line).toBe(1);
+    });
+
     it('warns once per affected class alongside a stale anchor after a successful reload', async () => {
       const session = await createRunningSession();
       await sessionManager.setBreakpoint(session.id, {

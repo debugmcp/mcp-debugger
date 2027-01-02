@@ -176,7 +176,8 @@ it('attach session closed behind held terminated advises re-attaching (M-1)', as
       stackTraceRequiresChild: true
     })
   });
-  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+  // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
   expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
   const { manager, child, target } = await s.target();
 
@@ -328,7 +329,8 @@ it.each([
           stackTraceRequiresChild: true
         })
       });
-      vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue(undefined);
+      // A factory that declares no modes, so the attach gate is skipped; undefined is an unread declaration, refused (#1654).
+  vi.spyOn(AdapterRegistry.prototype, 'getFactoryMetadata').mockResolvedValue({ language: 'mock', displayName: 'Mock', version: '0.0.0', author: 'test', description: 'declares no modes' });
       expect(JSON.parse(await s.call('attach_to_process', { processId: 4242 })).success).toBe(true);
       const { target } = await s.target();
       if (mode === 'attach-child-destroyed-before-close') {

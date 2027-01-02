@@ -203,6 +203,8 @@ export function createMockSessionManager(mockAdapterRegistry: IAdapterRegistry) 
     getScopesDetailed: vi.fn<SessionManager['getScopesDetailed']>(delegateToGetScopes),
     evaluateExpression: vi.fn(),
     getSessionPolicy: vi.fn().mockReturnValue({}),
+    // No call that may change the target holds the claim (issue #1654).
+    targetChangeInFlight: vi.fn<SessionManager['targetChangeInFlight']>(() => false),
     activeRunGate: vi.fn<SessionManager['activeRunGate']>(() => undefined),
     pause: vi.fn(),
     listThreads: vi.fn(),

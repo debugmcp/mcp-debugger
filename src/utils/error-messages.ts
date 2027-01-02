@@ -116,17 +116,21 @@ type ContentUncheckableSource =
   | { reason: 'attach'; locality: AttachTargetLocality; file: string; detail?: string }
   | { reason: 'non-file-identifier'; file: string };
 
+/** Why the file on this host is not read as the target's source: a remote attach, or one whose host is not known. */
+function describeForeignTarget(locality: AttachTargetLocality): string {
+  return locality === 'remote'
+    ? `this is a remote attach, and the file on this host may differ from the target's source`
+    : `the attach target's host is not known`;
+}
+
 function describeUncheckedExpectedContentReason(source: ContentUncheckableSource): string {
   if (source.reason === 'non-file-identifier') {
     return `"${source.file}" is a source identifier, not a file this server can read`;
   }
-  if (source.locality === 'remote') {
-    return `this is a remote attach, and the file on this host may differ from the target's source`;
-  }
   if (source.locality === 'pid' || source.locality === 'loopback') {
     return `this attach's path is not usable on this host${source.detail ? ` (${source.detail})` : ''}`;
   }
-  return `the attach target's host is not known`;
+  return describeForeignTarget(source.locality);
 }
 
 function describeAttachContentUncheckableTarget(
@@ -1062,6 +1066,50 @@ export const ErrorMessages = {
   attachAddressingMissing: (language: string, accepted: readonly AttachForm[]) =>
     `'${language}' attach needs ${describeAttachForms(accepted)}; ` +
     `the request named neither processId nor port.`,
+
+  /**
+   * The attach answer's message when commands the factory declares as
+   * choosing the target (`attachTargetCommandKeys`, issue #1654) were given:
+   * the engine debugs what they connect to, so the PID is not named as fact.
+   * Used in: src/session/attach/attach-controller.ts
+   * @param keys - The declared keys the request gave a value
+   */
+  attachedToTargetChosenBy: (keys: readonly string[]) =>
+    `Attached to the target chosen by ${keys.join(' and ')}`,
+
+  /**
+   * Warning beside that message, on the attach answer and on a direct
+   * start_debugging attach (issue #1654). Names the keys, never the commands.
+   * Used in: src/session/attach/attach-controller.ts, src/session/launch/proxy-launcher.ts
+   * @param keys - The declared keys the request gave a value
+   * @param processId - The processId the request addressed, if any
+   */
+  attachTargetChosenByCommands: (keys: readonly string[], processId: number | undefined) =>
+    `${keys.join(' and ')} chose the attach target: ` +
+    `${processId !== undefined ? `process PID ${processId}` : 'the processId given'} may not be the process being debugged, ` +
+    `and the target's host is not known, so set_breakpoint does not check statement or expectedContent against files on this host`,
+
+  /**
+   * Refusal of an attach whose language's factory declaration could not be
+   * read, twice (issue #1654): no factory, or a factory whose metadata throws.
+   * Without it the core cannot tell which keys choose the target. Given before
+   * the session changes state.
+   * Used in: src/session/attach/attach-addressing.ts (readAttachModes)
+   * @param language - The session's language
+   */
+  attachDeclarationUnreadable: (language: string) =>
+    `Attach not started: the '${language}' adapter's declaration of the attach forms and keys it accepts could not be read, ` +
+    `so the target this request names cannot be checked. ` +
+    `list_supported_languages shows the adapter's status; the session is unchanged, and the attach can be retried.`,
+
+  /**
+   * Why a statement anchor was not re-resolved against the file on this host
+   * (issue #1654): the run's target is not verified local.
+   * Used in: src/session/breakpoints/anchor-resolution.ts
+   * @param locality - The run's recorded target locality
+   */
+  anchorNotReresolved: (locality: AttachTargetLocality) =>
+    `not re-resolved: ${describeForeignTarget(locality)}`,
 
   /**
    * Error message for an attach whose adapterConfig repeats an addressing key
