@@ -305,6 +305,10 @@ describe('DotnetDebugAdapter', () => {
       expect(result.terminateDebuggee).toBe(false);
     });
 
+    it('does not coerce an exponent into a PID (#1656)', () => {
+      expect(adapter.transformAttachConfig({ request: 'attach', processId: '1e3' }).processId).toBeUndefined();
+    });
+
     it('converts string processId to number', () => {
       const result = adapter.transformAttachConfig({
         request: 'attach',

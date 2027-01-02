@@ -57,6 +57,7 @@ export class CppAdapterFactory implements IAdapterFactory {
         attach: 'spawn',
         // PID-only: CodeLLDB attaches to a local process; remote targets go through processCreateCommands (issue #903)
         attachBy: ['processId'],
+        attachAliases: { pid: 'processId' },
         attachHints: {
           port: 'CodeLLDB attaches to a local process by PID; a gdbserver or other remote target is reached through adapterConfig.processCreateCommands'
         }

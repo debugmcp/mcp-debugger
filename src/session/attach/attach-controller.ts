@@ -26,8 +26,7 @@ import {
   isLoopbackHost,
   type ExceptionBreakMode
 } from '@debugmcp/shared';
-import type { AttachLocality } from '@debugmcp/shared';
-import { attachAliasValue, attachAddressingConflict, attachLocalityOf, attachPortHost, classifyAttachAddressing, endpointPort, parseAttachUri } from './attach-addressing.js';
+import { attachAliasValue, attachPortHost, classifyAttachAddressing, endpointPort, parseAttachUri } from './attach-addressing.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
 import { dapSourcePath } from '../../utils/dap-source.js';
 import { DapResponseError } from '../../proxy/dap-response-error.js';
@@ -156,50 +155,29 @@ export class AttachController {
     // runtime guard stays for partial registry doubles, but skipping the
     // gate must never be silent — that is the fail-open degradation the
     // typed surface exists to expose.
-    const addressing = {
-      processId: attachConfig.processId,
-      port: attachConfig.port,
-      host: attachConfig.host,
-      adapterConfig
-    };
-    let attachLocality: AttachLocality = 'unknown';
-    if (hasMetadata) {
-      if (factoryMeta?.modes?.attach === 'none') {
-        return {
-          success: false,
-          state: session.state,
-          error: ErrorMessages.attachModeNotSupported(session.language)
-        };
-      }
-      // The attach-addressing contract (issue #903): a form the language's
-      // factory does not declare is refused here — by name, with the adapter's
-      // own remedy and the forms it does take — before any state changes, so
-      // the session stays usable. Until this gate the top-level keys reached
-      // each adapter's transform, which dropped what it did not use without a
-      // word (#450, #466, #871, #895).
-      const verdict = classifyAttachAddressing(session.language, addressing, factoryMeta?.modes);
-      if (!verdict.ok) {
-        return { success: false, state: session.state, error: verdict.error };
-      }
-      if (factoryMeta?.modes !== undefined && !verdict.declared) {
-        this.ctx.logger.warn(
-          `[SessionManager] '${session.language}' declares no modes.attachBy; the attach-addressing gate is skipped.`
-        );
-      }
-      attachLocality = verdict.locality;
-    } else {
+    if (factoryMeta?.modes?.attach === 'none') {
+      return {
+        success: false,
+        state: session.state,
+        error: ErrorMessages.attachModeNotSupported(session.language)
+      };
+    }
+    const verdict = classifyAttachAddressing(session.language, attachConfig, factoryMeta?.modes);
+    if (!verdict.ok) {
+      return { success: false, state: session.state, error: verdict.error };
+    }
+    if (!hasMetadata) {
       this.ctx.logger.warn(
         `[SessionManager] adapterRegistry has no getFactoryMetadata; skipping the attach-'none' ` +
           `enforcement gate for '${session.language}'.`
       );
-      attachLocality = attachLocalityOf(addressing);
+    } else if (factoryMeta?.modes !== undefined && !verdict.declared) {
+      this.ctx.logger.warn(
+        `[SessionManager] '${session.language}' declares no modes.attachBy; the attach-addressing gate is skipped.`
+      );
     }
-
-    // Give unsupported forms their adapter-specific remedy before comparing targets.
-    const addressingConflict = attachAddressingConflict(adapterAttachConfig, adapterConfig, aliases);
-    if (addressingConflict) {
-      return { success: false, state: session.state, error: addressingConflict };
-    }
+    const processId = verdict.resolvedProcessId;
+    const attachLocality = verdict.locality;
 
     if (session.proxyManager) {
       this.ctx.logger.warn(
@@ -254,6 +232,7 @@ export class AttachController {
       // verification gate below keeps reading the top-level parameter.
       const attachLaunchArgs = {
         ...adapterAttachConfig,
+        ...(processId !== undefined && { processId }),
         ...(typeof adapterConfig?.stopOnEntry === 'boolean' ? { stopOnEntry: adapterConfig.stopOnEntry } : {}),
         request: 'attach',
         __attachMode: true  // Internal flag to signal attach mode
@@ -267,19 +246,19 @@ export class AttachController {
       const attachConfigData = await this.proxyLauncher.start(session, {
         scriptPath: placeholderPath,
         dapLaunchArgs: attachLaunchArgs as Partial<CustomLaunchRequestArguments>,
-        // merged over the attach config before transformAttachConfig (issue #336)
         adapterLaunchConfig: adapterConfig,
+        attachVerdict: verdict,
         breakOnExceptions,
         onAttachConfig: config => {
           const uri = parseAttachUri(attachAliasValue(config, aliases, 'uri'));
           if (!portAttach && !uri?.hostname) return;
-          const host = attachPortHost(addressing, config, aliases);
+          const host = attachPortHost(attachConfig, config, aliases);
           session.run.attachLocality = host
             ? isLoopbackHost(host) ? 'loopback' : 'remote'
             : 'unknown';
         }
       });
-      const portHost = attachPortHost(addressing, attachConfigData, aliases);
+      const portHost = attachPortHost(attachConfig, attachConfigData, aliases);
       const endpoint = aliases ? attachAliasValue(attachConfigData, aliases, 'uri') : attachConfigData.vmServiceUri;
       const port = endpointPort(parseAttachUri(endpoint)) ?? attachConfigData.port ?? requestedPort;
       // What the mode arms on this policy, and whether an uncaught exception
@@ -524,8 +503,8 @@ export class AttachController {
         : ['vmServiceUri', 'websocketAddress']
           .map((key) => adapterConfig?.[key])
           .find((value): value is string => typeof value === 'string' && value !== '');
-      const attachedTo = attachConfig.processId
-        ? `Attached to process PID ${attachConfig.processId}`
+      const attachedTo = processId
+        ? `Attached to process PID ${processId}`
         : portAttach
           ? portHost
             ? `Attached to process at ${portHost}:${port}`

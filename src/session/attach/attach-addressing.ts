@@ -20,6 +20,7 @@
  */
 import {
   isLoopbackHost,
+  normalizeProcessId,
   type AdapterModes,
   type AttachAddressing,
   type AttachLocality
@@ -36,7 +37,7 @@ export interface AttachAddressingRequest {
 
 export type AttachAddressingVerdict =
   /** `declared` is false when the factory declares no `attachBy` and the gate was skipped. */
-  | { ok: true; locality: AttachLocality; declared: boolean }
+  | { ok: true; locality: AttachLocality; declared: boolean; resolvedProcessId?: number }
   | { ok: false; error: string };
 
 /** `adapterConfig` keys that carry a debugger URI (dart, js-debug). */
@@ -71,7 +72,9 @@ export function attachAliasValue(
   kind: 'port' | 'uri'
 ): string | undefined {
   for (const [key, form] of Object.entries(aliases ?? {})) {
-    if (form === kind && given(config?.[key])) return String(config?.[key]);
+    if (form !== kind || !config || !Object.hasOwn(config, key)) continue;
+    const value = config[key];
+    if (given(value) && (typeof value === 'number' || typeof value === 'string')) return String(value);
   }
   return undefined;
 }
@@ -143,18 +146,20 @@ export function attachLocalityOf(request: AttachAddressingRequest): AttachLocali
 
 /**
  * Check a request against the language's declaration. With no `attachBy`
- * declared the verdict is `ok` with `declared: false`: the pre-contract
- * behaviour (the adapter's transform decides), which the controller logs.
+ * declared we still check for conflicting targets, but leave the choice
+ * of accepted forms to the adapter's transform.
  */
 export function classifyAttachAddressing(
   language: string,
   request: AttachAddressingRequest,
   modes: AdapterModes | undefined
 ): AttachAddressingVerdict {
-  const locality = attachLocalityOf(request);
   const accepted = modes?.attachBy;
+  const { adapterConfig, ...topLevel } = request;
+  const { processId, error: conflict } = resolveAttachAddress(topLevel, adapterConfig, modes?.attachAliases, accepted);
+  const locality = attachLocalityOf({ ...request, processId });
   if (accepted === undefined) {
-    return { ok: true, locality, declared: false };
+    return conflict ? { ok: false, error: conflict } : { ok: true, locality, declared: false, resolvedProcessId: processId };
   }
   const accepts = (form: AttachAddressing): boolean => accepted.includes(form);
   const hints = modes?.attachHints ?? {};
@@ -174,7 +179,7 @@ export function classifyAttachAddressing(
   // A PID names a process on this host, so a remote host beside it names a
   // machine no language can reach — whatever else the language accepts. A
   // loopback host beside it is harmless.
-  if (given(request.processId) && given(request.host) && !isLoopbackHost(request.host)) {
+  if (given(processId) && given(request.host) && !isLoopbackHost(request.host)) {
     return {
       ok: false,
       error: ErrorMessages.attachProcessIdWithRemoteHost(language, String(request.host), accepts('port'))
@@ -188,14 +193,16 @@ export function classifyAttachAddressing(
       error: ErrorMessages.attachAddressingNotAccepted(language, 'host', accepted, hints.port)
     };
   }
-  if (!given(request.processId) && !given(request.port) && !accepts('adapterConfig')) {
+  // Prefer the adapter's remedy for unsupported forms over an alias conflict.
+  if (conflict) return { ok: false, error: conflict };
+  if (!given(processId) && !given(request.port) && !accepts('adapterConfig')) {
     return { ok: false, error: ErrorMessages.attachAddressingMissing(language, accepted) };
   }
-  return { ok: true, locality, declared: true };
+  return { ok: true, locality, declared: true, resolvedProcessId: processId };
 }
 
-/** The top-level attach arguments that name a target (issue #903's addressing forms). */
-const ATTACH_ADDRESSING_KEYS = ['processId', 'port', 'host'] as const;
+/** Endpoint components compared independently of the canonical PID. */
+const ATTACH_ADDRESSING_KEYS = ['port', 'host'] as const;
 
 function sameAddress(key: typeof ATTACH_ADDRESSING_KEYS[number], a: unknown, b: unknown): boolean {
   const text = (value: unknown) => String(value).trim();
@@ -208,9 +215,11 @@ interface TargetPart {
   value: unknown;
   host?: string;
   port?: number;
+  form: string;
+  processId?: number;
 }
 
-function aliasPort(value: unknown): number | undefined {
+function decimalNumber(value: unknown): number | undefined {
   if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
@@ -222,17 +231,26 @@ function aliasHost(value: unknown): string | undefined {
 }
 
 function targetPart(name: string, value: unknown, form: string): TargetPart {
-  const part = { name, value };
+  const part = { name, value, form };
+  if (form === 'processId') return { ...part, processId: normalizeProcessId(value) };
   if (form === 'host') return { ...part, host: aliasHost(value) };
-  if (form === 'port') return { ...part, port: aliasPort(value) };
+  if (form === 'port') return { ...part, port: decimalNumber(value) };
   if (form === 'uri') {
     const uri = parseAttachUri(value);
-    return { ...part, host: aliasHost(uri?.hostname), port: aliasPort(endpointPort(uri)) };
+    return { ...part, host: aliasHost(uri?.hostname), port: decimalNumber(endpointPort(uri)) };
   }
   return part;
 }
 
 function aliasConflict(left: TargetPart, right: TargetPart): string | undefined {
+  if (right.form === 'processId') {
+    // The controller checks the top-level host separately.
+    if (left.form === 'host') return undefined;
+    if (left.form === 'processId') {
+      return left.processId === right.processId
+        ? undefined : ErrorMessages.attachAliasConflict(left, right, true);
+    }
+  }
   let unchecked = false;
   for (const key of ['host', 'port'] as const) {
     if (!(key in left && key in right)) continue;
@@ -252,50 +270,56 @@ function aliasConflict(left: TargetPart, right: TargetPart): string | undefined 
 }
 
 /**
- * The refusal for an attach whose adapterConfig repeats an addressing key of
- * the top-level request with another value or gives a conflicting alias,
- * or undefined (issue #1537,
- * review round 2). adapterConfig is merged over the top-level arguments
- * (ProxyLauncher.prepareLaunchInputs, issue #336), so `processId: 1234` beside
- * `adapterConfig: { processId: 9999 }` attached to 9999 while the answer
- * named 1234. An addressing key given only under adapterConfig keeps
- * working: `adapterConfig.host` beside a top-level port (#1617, #1288), a
- * consumed `adapterConfig.processId` (#903). The same value twice is one
- * target. Read by the attach controller before the session changes state,
- * and by ProxyLauncher.prepareLaunchInputs for every other way into an attach.
+ * Check the original spellings and resolve the PID before either attach entry
+ * merges adapterConfig. Retain raw values only for diagnostics.
  */
-export function attachAddressingConflict(
+export function resolveAttachAddress(
   topLevel: Record<string, unknown> | undefined,
-  adapterConfig: Record<string, unknown> | undefined,
-  aliases?: AdapterModes['attachAliases']
-): string | undefined {
-  if (!adapterConfig || typeof adapterConfig !== 'object') return undefined;
+  adapterConfig: Record<string, unknown> = {},
+  aliases?: AdapterModes['attachAliases'],
+  accepted?: AdapterModes['attachBy']
+): { processId?: number; error?: string } {
+  // On a port-only adapter, leave nested processId to the transform and its ignored-key warning.
+  const ignoresPid = accepted && !accepted.includes('processId');
+  const parts: TargetPart[] = [];
+  let processId: number | undefined;
+  for (const [name, value] of [
+    ['processId', topLevel?.processId],
+    ['adapterConfig.processId', Object.hasOwn(adapterConfig, 'processId') ? adapterConfig.processId : undefined]
+  ] as const) {
+    if (ignoresPid || !given(value)) continue;
+    const part = targetPart(name, value, 'processId');
+    if (part.processId === undefined) return { error: ErrorMessages.attachProcessIdType(name, value) };
+    if (processId !== undefined && processId !== part.processId) {
+      return { error: ErrorMessages.attachAddressingConflict('processId', JSON.stringify(topLevel?.processId), JSON.stringify(value)) };
+    }
+    processId = part.processId;
+    parts.push(part);
+  }
   for (const key of ATTACH_ADDRESSING_KEYS) {
     const outer = topLevel?.[key];
     const inner = Object.hasOwn(adapterConfig, key) ? adapterConfig[key] : undefined;
     if (given(outer) && given(inner) && !sameAddress(key, outer, inner)) {
-      return ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(inner));
+      return { error: ErrorMessages.attachAddressingConflict(key, JSON.stringify(outer), JSON.stringify(inner)) };
     }
+    const value = given(inner) ? inner : outer;
+    if (given(value)) parts.push(targetPart(given(inner) ? `adapterConfig.${key}` : key, value, key));
   }
-  if (!aliases) return undefined;
-  // Compare each alias with the merged address and all earlier aliases.
-  const parts: TargetPart[] = [];
-  for (const key of ATTACH_ADDRESSING_KEYS) {
-    const nested = Object.hasOwn(adapterConfig, key) && given(adapterConfig[key]);
-    const value = nested ? adapterConfig[key] : topLevel?.[key];
-    if (given(value)) parts.push(targetPart(nested ? `adapterConfig.${key}` : key, value, key));
-  }
-  for (const [alias, form] of Object.entries(aliases)) {
-    if (!Object.hasOwn(adapterConfig, alias) || !given(adapterConfig[alias])) continue;
-    if (form === 'host' && typeof adapterConfig[alias] !== 'string') {
-      return ErrorMessages.attachHostAliasType(alias);
+  for (const [alias, form] of Object.entries(aliases ?? {})) {
+    if (form === 'processId' && ignoresPid) continue;
+    const value = adapterConfig[alias];
+    if (!Object.hasOwn(adapterConfig, alias) || !given(value)) continue;
+    if (form === 'host' && typeof value !== 'string') return { error: ErrorMessages.attachHostAliasType(alias) };
+    const part = targetPart(`adapterConfig.${alias}`, value, form);
+    if (form === 'processId') {
+      if (part.processId === undefined) return { error: ErrorMessages.attachProcessIdType(part.name, value) };
+      processId = part.processId;
     }
-    const part = targetPart(`adapterConfig.${alias}`, adapterConfig[alias], form);
     for (const previous of parts) {
-      const conflict = aliasConflict(previous, part);
-      if (conflict) return conflict;
+      const error = aliasConflict(previous, part);
+      if (error) return { error };
     }
     parts.push(part);
   }
-  return undefined;
+  return { processId };
 }

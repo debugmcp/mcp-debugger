@@ -789,6 +789,10 @@ describe('CobolDebugAdapter', () => {
   });
 
   describe('transformAttachConfig', () => {
+    it('does not coerce an exponent into a PID (#1656)', async () => {
+      await expect(adapter.transformAttachConfig({ request: 'attach', processId: '1e3' })).rejects.toThrow(/processId/);
+    });
+
     it('maps a numeric processId to the lldb attach shape with stopOnEntry defaulting to true', async () => {
       expect(await adapter.transformAttachConfig({ request: 'attach', processId: 4242 })).toEqual({
         type: 'lldb',

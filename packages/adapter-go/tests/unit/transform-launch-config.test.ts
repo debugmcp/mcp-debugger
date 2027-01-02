@@ -43,11 +43,16 @@ describe('GoDebugAdapter launch and attach configuration', () => {
   // PID; Number() would read true as 1, '0x10' as 16, '1e2' as 100.
   it.each([
     true, false, null, 2147483648, 4294967296, 4294967296 + 1234, Number.MAX_SAFE_INTEGER, 1e20,
-    Number.NaN, Number.POSITIVE_INFINITY, '0x10', '1e2', '123.0', ' 123', '123 ', '+123', '-5', '', '2147483648',
+    Number.NaN, Number.POSITIVE_INFINITY, '0x10', '1e2', '123.0', '+123', '-5', '', '2147483648',
     [123], { pid: 123 }
   ])('refuses processId %j by name, with the range', processId => {
     expect(() => adapter.transformAttachConfig({ request: 'attach', processId } as never))
       .toThrow(/processId.*1 to 2147483647/);
+  });
+
+  it('normalizes padded decimal digits without accepting exponents (#1656)', () => {
+    expect(adapter.transformAttachConfig({ request: 'attach', processId: ' 042 ' }).processId).toBe(42);
+    expect(() => adapter.transformAttachConfig({ request: 'attach', processId: '1e3' })).toThrow(/processId/);
   });
 
   it.each([

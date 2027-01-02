@@ -43,7 +43,7 @@ import { ProxyConfig, launchConfigIsAttach } from '../../proxy/proxy-config.js';
 import { sessionRunDirectoryFor } from '../../proxy/session-log-layout.js';
 import { didYouMean } from '../../utils/did-you-mean.js';
 import { ErrorMessages } from '../../utils/error-messages.js';
-import { attachAddressingConflict } from '../attach/attach-addressing.js';
+import { resolveAttachAddress, type AttachAddressingVerdict } from '../attach/attach-addressing.js';
 import type { CustomLaunchRequestArguments } from '../session-manager-core.js';
 import type { ManagedSession, ToolchainValidationState, TransformedLaunch } from '../session-store.js';
 import type { ProxyLaunchContext } from '../operations-context.js';
@@ -70,6 +70,8 @@ export interface ProxyLaunchRequest {
   scriptArgs?: string[];
   dapLaunchArgs?: Partial<CustomLaunchRequestArguments>;
   adapterLaunchConfig?: Record<string, unknown>;
+  /** The controller already checked these inputs before changing session state. */
+  attachVerdict?: Extract<AttachAddressingVerdict, { ok: true }>;
   /** Let the attach controller publish the dialled endpoint before executable resolution. */
   onAttachConfig?: (config: LanguageSpecificLaunchConfig) => void;
   breakOnExceptions?: ExceptionBreakMode;
@@ -374,14 +376,6 @@ export class ProxyLauncher {
     const launchArgs = effectiveLaunchArgs as Record<string, unknown>;
     const isAttachMode = launchArgs.request === 'attach' ||
                          launchArgs.__attachMode === true;
-    if (isAttachMode) {
-      const metadata = await this.ctx.adapterRegistry.getFactoryMetadata?.(session.language).catch(() => undefined);
-      const conflict = attachAddressingConflict(
-        dapLaunchArgs as Record<string, unknown> | undefined, adapterLaunchConfig, metadata?.modes?.attachAliases
-      );
-      if (conflict) throw new Error(conflict);
-    }
-
     const genericLaunchConfig: Record<string, unknown> = {
       ...effectiveLaunchArgs
     };
@@ -449,6 +443,17 @@ export class ProxyLauncher {
     }
 
     Object.assign(genericLaunchConfig, adapterExtras);
+    if (isAttachMode) {
+      let processId = request.attachVerdict?.resolvedProcessId;
+      if (!request.attachVerdict) {
+        const metadata = await this.ctx.adapterRegistry.getFactoryMetadata?.(session.language).catch(() => undefined);
+        const address = resolveAttachAddress(launchArgs, adapterExtras, metadata?.modes?.attachAliases, metadata?.modes?.attachBy);
+        if (address.error) throw new Error(address.error);
+        processId = address.processId;
+      }
+      // Apply the canonical ID last so absent extras cannot erase it.
+      if (processId !== undefined) genericLaunchConfig.processId = processId;
+    }
 
     // Create the adapter for this language first
     const adapterConfig: AdapterConfig = {

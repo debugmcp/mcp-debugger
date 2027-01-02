@@ -139,6 +139,29 @@ describe('ProxyLauncher.prepareLaunchInputs', () => {
     h = makeHarness();
   });
 
+  it('leaves ignored processId extras alone in direct port attaches (#1656)', async () => {
+    const { PythonAdapterFactory } = await import('@debugmcp/adapter-python');
+    vi.mocked(h.ctx.adapterRegistry.getFactoryMetadata).mockResolvedValue(new PythonAdapterFactory().getMetadata());
+    const inputs = await h.launcher.prepareLaunchInputs(makeSession({ language: DebugLanguage.PYTHON }), {
+      scriptPath: SCRIPT, dapLaunchArgs: launchArgs({ request: 'attach', port: 5678 }),
+      adapterLaunchConfig: { processId: 'abc' }
+    });
+    expect(inputs.genericLaunchConfig.processId).toBe('abc');
+  });
+
+  it.each([
+    { pid: '042' },
+    { pid: 42, processId: '' },
+    { pid: '042', processId: 42 }
+  ])('resolves a start_debugging attach before transformation (#1656) %j', async adapterLaunchConfig => {
+    const { CppAdapterFactory } = await import('@debugmcp/adapter-cpp');
+    vi.mocked(h.ctx.adapterRegistry.getFactoryMetadata).mockResolvedValue(new CppAdapterFactory().getMetadata());
+    const inputs = await h.launcher.prepareLaunchInputs(makeSession({ language: DebugLanguage.CPP }), {
+      scriptPath: SCRIPT, dapLaunchArgs: launchArgs({ request: 'attach' }), adapterLaunchConfig
+    });
+    expect(inputs.genericLaunchConfig.processId).toBe(42);
+  });
+
   it('lays out a launch: run log dir, adapter port, program/args/cwd, breakpoint snapshots, adapter config', async () => {
     const session = makeSession({
       breakpoints: new Map<string, Breakpoint>([

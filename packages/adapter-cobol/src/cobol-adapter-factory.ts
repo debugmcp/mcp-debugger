@@ -41,6 +41,7 @@ export class CobolAdapterFactory implements IAdapterFactory {
         attach: 'spawn',
         // PID-only: CodeLLDB attaches to the running COBOL program (issue #903)
         attachBy: ['processId'],
+        attachAliases: { pid: 'processId' },
         attachHints: {
           port: 'CodeLLDB attaches to a local process by PID; pass the PID of the running COBOL program'
         }

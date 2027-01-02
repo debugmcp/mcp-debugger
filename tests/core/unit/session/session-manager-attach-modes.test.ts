@@ -41,6 +41,11 @@ import type {
   LanguageSpecificLaunchConfig
 } from '@debugmcp/shared';
 import { setSessionStateForTest } from '../../../test-utils/helpers/session-state.js';
+import { PythonAdapterFactory, PythonDebugAdapter } from '@debugmcp/adapter-python';
+import { GoAdapterFactory, GoDebugAdapter } from '@debugmcp/adapter-go';
+import { DotnetAdapterFactory, DotnetDebugAdapter } from '@debugmcp/adapter-dotnet';
+import { CppAdapterFactory, CppDebugAdapter } from '@debugmcp/adapter-cpp';
+import { CobolAdapterFactory, CobolDebugAdapter } from '@debugmcp/adapter-cobol';
 import { JavaAdapterFactory, JavaDebugAdapter } from '@debugmcp/adapter-java';
 import { JavascriptAdapterFactory, JavascriptDebugAdapter } from '@debugmcp/adapter-javascript';
 import { DartAdapterFactory, DartDebugAdapter } from '@debugmcp/adapter-dart';
@@ -285,7 +290,7 @@ describe('SessionManagerOperations attach modes', () => {
     });
   });
 
-  function useAttachAdapter(real: JavaDebugAdapter | JavascriptDebugAdapter) {
+  function useAttachAdapter(real: PythonDebugAdapter | GoDebugAdapter | DotnetDebugAdapter | CppDebugAdapter | CobolDebugAdapter | JavaDebugAdapter | JavascriptDebugAdapter) {
     mockSession.language = real.language;
     mockProxyManager.on.mockImplementation((event, listener) => {
       if (event === 'dap-event') listener('initialized');
@@ -295,6 +300,18 @@ describe('SessionManagerOperations attach modes', () => {
     vi.spyOn(real, 'buildAdapterCommand').mockReturnValue({ command: 'runtime', args: [] });
     vi.mocked(mockDependencies.adapterRegistry.create).mockResolvedValue(real);
   }
+
+  it('keeps an ignored nested processId out of a Python port attach (#1656)', async () => {
+    useAttachAdapter(new PythonDebugAdapter(createMockAdapterDependencies()));
+    vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(new PythonAdapterFactory().getMetadata());
+    const result = await operations.attachToProcess(mockSession.id, {
+      port: 5678, stopOnEntry: false, adapterConfig: { processId: 'abc' }
+    });
+    expect(result.success, result.error).toBe(true);
+    expect(result.data?.warning).toContain('the python attach request were ignored: processId');
+    expect(mockSession.run.attachLocality).toBe('loopback');
+    expect(mockProxyManager.start.mock.calls[0][0].launchConfig).not.toHaveProperty('processId');
+  });
 
   it.each([
     ['Java', 'timeout', JavaDebugAdapter, { port: 5005 }, 1000],
@@ -308,6 +325,90 @@ describe('SessionManagerOperations attach modes', () => {
     });
     expect(result.success, result.error).toBe(true);
     expect(result.data?.warning).toContain('the ' + real.language + ' attach request were ignored: ' + key);
+  });
+
+  it.each([
+    [DebugLanguage.CPP, new CppAdapterFactory(), CppDebugAdapter, 'pid'],
+    [DebugLanguage.COBOL, new CobolAdapterFactory(), CobolDebugAdapter, 'pid'],
+    [DebugLanguage.DOTNET, new DotnetAdapterFactory(), DotnetDebugAdapter, 'processId'],
+    [DebugLanguage.GO, new GoAdapterFactory(), GoDebugAdapter, 'processId']
+  ] as const)('%s resolves a nested processId without an alias (#1656)', async (language, factory, Adapter, key) => {
+    useAttachAdapter(new Adapter(createMockAdapterDependencies()));
+    expect(mockSession.language).toBe(language);
+    vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(factory.getMetadata());
+    const result = await operations.attachToProcess(mockSession.id, {
+      stopOnEntry: false, adapterConfig: { processId: '042' }
+    });
+    expect(result.success, result.error).toBe(true);
+    expect(result.data?.message).toBe('Attached to process PID 42');
+    expect(mockSession.run.attachLocality).toBe('pid');
+    expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
+      launchConfig: expect.objectContaining({ [key]: 42 })
+    }));
+  });
+
+  describe.each([
+    [DebugLanguage.CPP, new CppAdapterFactory(), CppDebugAdapter],
+    [DebugLanguage.COBOL, new CobolAdapterFactory(), CobolDebugAdapter]
+  ] as const)('%s PID alias (#1656)', (language, factory, Adapter) => {
+    beforeEach(() => {
+      useAttachAdapter(new Adapter(createMockAdapterDependencies()));
+      expect(mockSession.language).toBe(language);
+      vi.mocked(mockDependencies.adapterRegistry.getFactoryMetadata).mockResolvedValue(factory.getMetadata());
+    });
+
+    it.each([
+      { processId: 42, pid: 42 },
+      { processId: 42, pid: '42' },
+      { processId: 42, pid: '042' },
+      { processId: '042', pid: 42 },
+      { processId: '042', pid: undefined },
+      { processId: 42, pid: '' },
+      { processId: undefined, pid: '042' },
+      { processId: undefined, pid: 42, nested: '' },
+      { processId: 42, pid: undefined, nested: '' },
+      { processId: 42, pid: null },
+      { processId: 42, pid: 42, nested: null },
+      { processId: 42, pid: undefined },
+      { processId: undefined, pid: 42 },
+      { processId: undefined, pid: '42' },
+      { processId: undefined, pid: 42, nested: null },
+      { processId: undefined, pid: 42, nested: '42' }
+    ])('uses one local target for %j', async ({ processId, pid, nested }) => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId, stopOnEntry: false,
+        adapterConfig: {
+          pid,
+          ...(nested !== undefined && { processId: nested }),
+          ...(language === DebugLanguage.COBOL && { manifestDirs: ['.'] })
+        }
+      });
+      expect(result.success, result.error).toBe(true);
+      expect(result.data?.message).toBe('Attached to process PID 42');
+      expect(mockSession.run.attachLocality).toBe('pid');
+      expect(mockProxyManager.start).toHaveBeenCalledWith(expect.objectContaining({
+        launchConfig: expect.objectContaining({ pid: 42 })
+      }));
+      expect(result.data?.warning).toBeUndefined();
+    });
+
+    it.each([
+      { processId: 42, pid: 99, name: 'processId' },
+      { processId: undefined, pid: 99, name: 'adapterConfig.processId' },
+      { processId: 42, pid: 'bad', name: undefined },
+      { processId: undefined, pid: '9007199254740993', name: undefined },
+      { processId: undefined, pid: 1.5, name: undefined }
+    ])('refuses %j before changing state', async ({ processId, pid, name }) => {
+      const result = await operations.attachToProcess(mockSession.id, {
+        processId, stopOnEntry: false, adapterConfig: { pid, ...(name === 'adapterConfig.processId' && { processId: 42 }) }
+      });
+      expect(result).toMatchObject({ success: false, state: SessionState.CREATED });
+      if (name) expect(result.error).toBe(name + ' 42 and adapterConfig.pid 99 name different targets. Pass only one.');
+      else expect(result.error).toContain('adapterConfig.pid');
+      expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+      expect(mockDependencies.adapterRegistry.create).not.toHaveBeenCalled();
+      expect(mockProxyManager.start).not.toHaveBeenCalled();
+    });
   });
 
   describe.each([
@@ -466,7 +567,14 @@ describe('SessionManagerOperations attach modes', () => {
     expect(runFactsOf(mockSession, () => undefined)).toMatchObject({ attached: true, targetLocality: expected });
   });
 
-  it.each([4242, 0])('keeps PID %i local throughout an attach with a port (#1623)', async processId => {
+  it('rejects PID zero even beside a port before changing state', async () => {
+    mockSession.language = DebugLanguage.JAVASCRIPT;
+    const result = await operations.attachToProcess(mockSession.id, { processId: 0, port: 9229 });
+    expect(result).toMatchObject({ success: false, state: SessionState.CREATED, error: expect.stringContaining('processId') });
+    expect(mockSessionStore.updateState).not.toHaveBeenCalled();
+  });
+
+  it.each([4242, 1])('keeps PID %i local throughout an attach with a port (#1623)', async processId => {
     mockSession.language = DebugLanguage.JAVASCRIPT;
     const read = () => runFactsOf(mockSession, () => undefined).targetLocality;
     const observed: ReturnType<typeof read>[] = [];

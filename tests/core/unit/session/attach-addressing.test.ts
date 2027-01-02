@@ -5,7 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { JavascriptAdapterFactory } from '@debugmcp/adapter-javascript';
 import type { AdapterModes } from '@debugmcp/shared';
-import { attachAddressingConflict, attachLocalityOf, attachPortHost, classifyAttachAddressing, namesAttachTarget } from '../../../../src/session/attach/attach-addressing.js';
+import { resolveAttachAddress, attachLocalityOf, attachPortHost, classifyAttachAddressing, namesAttachTarget } from '../../../../src/session/attach/attach-addressing.js';
 
 const PORT_ONLY: AdapterModes = {
   launch: true,
@@ -28,17 +28,93 @@ const PORT_URI: AdapterModes = {
 };
 const UNDECLARED: AdapterModes = { launch: true, attach: 'spawn' };
 
+describe('declared processId aliases (#1656)', () => {
+  const aliases = { target: 'processId' } as const;
+  it('resolves an alias before checking locality and unsupported forms', () => {
+    const modes = { ...PID_ONLY, attachAliases: aliases };
+    const request = { adapterConfig: { target: 42 } };
+    expect(classifyAttachAddressing('example', { ...request, host: 'localhost' }, modes))
+      .toMatchObject({ ok: true, locality: 'pid', resolvedProcessId: 42 });
+    expect(classifyAttachAddressing('example', { ...request, host: 'remote.example' }, modes))
+      .toMatchObject({ ok: false, error: expect.stringContaining('not loopback') });
+    expect(classifyAttachAddressing('example', { adapterConfig: { target: null } }, modes))
+      .toMatchObject({ ok: false, error: expect.stringContaining('needs processId') });
+  });
+
+  it('keeps nested extras from changing the locality of port-only adapters', () => {
+    expect(classifyAttachAddressing('example', {
+      port: 5005, host: 'remote.example', adapterConfig: { processId: 42 }
+    }, PORT_ONLY)).toMatchObject({ ok: true, locality: 'remote' });
+  });
+
+  it.each(['processId', 'adapterConfig.processId', 'adapterConfig.target'])('rejects an unsafe %s', key => {
+    const value = '9007199254740993';
+    const request = key === 'processId' ? { processId: value } : { adapterConfig: { [key.split('.')[1]]: value } };
+    expect(classifyAttachAddressing('example', request, { ...PID_ONLY, attachAliases: aliases }))
+      .toMatchObject({ ok: false, error: expect.stringContaining(key) });
+  });
+
+  it('accepts the safe integer boundary and resolves the nested ID on a PID/port adapter', () => {
+    const request = { adapterConfig: { processId: String(Number.MAX_SAFE_INTEGER) } };
+    expect(classifyAttachAddressing('javascript', request, PID_PORT_URI))
+      .toMatchObject({ ok: true, locality: 'pid', resolvedProcessId: Number.MAX_SAFE_INTEGER });
+  });
+
+  it.each([' 42', '42 ', ' 042 '])('trims %j for every PID spelling', value => {
+    expect(resolveAttachAddress({ processId: value }, { processId: value, target: value }, aliases))
+      .toEqual({ processId: 42 });
+  });
+
+  it.each(['42.0', '1e3', '0x2a', true, false, Number.MAX_SAFE_INTEGER + 1, '9007199254740993'])(
+    'names the invalid processId and shows the received value %j', processId => {
+      expect(resolveAttachAddress({ processId }).error)
+        .toBe('processId must be a positive safe integer; received ' + JSON.stringify(processId));
+    }
+  );
+
+  it('describes structured input without echoing its contents', () => {
+    const processId = { ignored: 'private' };
+    expect(resolveAttachAddress({}, { processId }).error)
+      .toBe('adapterConfig.processId must be a positive safe integer; received an object');
+    expect(resolveAttachAddress({ processId: [42] }).error).toContain('received an array');
+  });
+
+  it('bounds the value shown for an invalid alias', () => {
+    const target = 'abc'.repeat(1000) + 'tail';
+    const { error } = resolveAttachAddress({}, { target }, aliases);
+    expect(error).toContain('adapterConfig.target must be a positive safe integer; received "abc');
+    expect(error?.split('received ')[1]).toHaveLength(64);
+    expect(error?.endsWith('…"')).toBe(true);
+    expect(error).not.toContain('tail');
+  });
+
+  it('compares all three forms numerically and ignores an empty alias', () => {
+    expect(resolveAttachAddress({ processId: '042' }, { processId: 42, target: '0042' }, aliases).error).toBeUndefined();
+    expect(resolveAttachAddress({}, { target: '' }, aliases).error).toBeUndefined();
+  });
+
+  it('compares decimal strings and numbers only for declared aliases', () => {
+    expect(resolveAttachAddress({ processId: 42 }, { target: '42' }, aliases).error).toBeUndefined();
+    expect(resolveAttachAddress({ processId: 42 }, { target: 99 }).error).toBeUndefined();
+    expect(resolveAttachAddress({ processId: 42 }, { target: 99 }, aliases).error).toContain('name different targets');
+  });
+
+  it.each(['bad', '4 2', '1e2', 0, -1, 1.5, true, 1e21])('rejects invalid target %j alone by name', target => {
+    expect(resolveAttachAddress({}, { target }, aliases).error).toContain('adapterConfig.target');
+  });
+});
+
 describe('attach host precedence (#1617)', () => {
   const aliases = new JavascriptAdapterFactory().getMetadata().modes?.attachAliases;
 
   it('checks a declared host against the inspector URI (#1352)', () => {
     const websocketAddress = 'ws://remote.example:9229/id';
-    expect(attachAddressingConflict({}, { address: 'other', websocketAddress }, aliases)).toContain('name different targets');
-    expect(attachAddressingConflict({}, { address: 'REMOTE.example', websocketAddress }, aliases)).toBeUndefined();
+    expect(resolveAttachAddress({}, { address: 'other', websocketAddress }, aliases).error).toContain('name different targets');
+    expect(resolveAttachAddress({}, { address: 'REMOTE.example', websocketAddress }, aliases).error).toBeUndefined();
   });
 
   it.each(['', null, undefined])('treats an empty host as absent in %j', host => {
-    expect(attachAddressingConflict({ host }, { address: 'remote.example' }, aliases)).toBeUndefined();
+    expect(resolveAttachAddress({ host }, { address: 'remote.example' }, aliases).error).toBeUndefined();
   });
 
   it.each([
@@ -54,8 +130,8 @@ describe('classifyAttachAddressing', () => {
   it('accepts the forms the language declares and records locality', () => {
     expect(classifyAttachAddressing('java', { port: 5005 }, PORT_ONLY)).toEqual({ ok: true, locality: 'loopback', declared: true });
     expect(classifyAttachAddressing('java', { host: '10.0.0.5', port: 5005 }, PORT_ONLY)).toEqual({ ok: true, locality: 'remote', declared: true });
-    expect(classifyAttachAddressing('cpp', { processId: 4242 }, PID_ONLY)).toEqual({ ok: true, locality: 'pid', declared: true });
-    expect(classifyAttachAddressing('javascript', { processId: '4242', port: 9229 }, PID_PORT_URI)).toEqual({ ok: true, locality: 'pid', declared: true });
+    expect(classifyAttachAddressing('cpp', { processId: 4242 }, PID_ONLY)).toEqual({ ok: true, locality: 'pid', declared: true, resolvedProcessId: 4242 });
+    expect(classifyAttachAddressing('javascript', { processId: '4242', port: 9229 }, PID_PORT_URI)).toEqual({ ok: true, locality: 'pid', declared: true, resolvedProcessId: 4242 });
   });
 
   it('refuses processId by name on a port-only language, quoting the hint and the accepted forms', () => {
@@ -97,7 +173,7 @@ describe('classifyAttachAddressing', () => {
       expect(js.error).toMatch(/by host and port without processId/);
     }
     const loopback = classifyAttachAddressing('cpp', { processId: 1, host: 'localhost' }, PID_ONLY);
-    expect(loopback).toEqual({ ok: true, locality: 'pid', declared: true });
+    expect(loopback).toEqual({ ok: true, locality: 'pid', declared: true, resolvedProcessId: 1 });
   });
 
   it('refuses a remote host alone on a PID-only language', () => {
@@ -122,7 +198,7 @@ describe('classifyAttachAddressing', () => {
   });
 
   it('skips the gate, declared false, when the factory declares no attachBy', () => {
-    expect(classifyAttachAddressing('x', { processId: 1 }, UNDECLARED)).toEqual({ ok: true, locality: 'pid', declared: false });
+    expect(classifyAttachAddressing('x', { processId: 1 }, UNDECLARED)).toEqual({ ok: true, locality: 'pid', declared: false, resolvedProcessId: 1 });
     expect(classifyAttachAddressing('x', { port: 1 }, undefined)).toEqual({ ok: true, locality: 'loopback', declared: false });
   });
 
@@ -174,6 +250,8 @@ describe('namesAttachTarget (issue #905)', () => {
     expect(namesAttachTarget({})).toBe(false);
     expect(namesAttachTarget({ host: '127.0.0.1' })).toBe(false);
     expect(namesAttachTarget({ processId: '' })).toBe(false);
+    expect(namesAttachTarget({ adapterConfig: { pid: 42 } })).toBe(false);
+    expect(namesAttachTarget({ adapterConfig: { processId: 42 } })).toBe(false);
     expect(namesAttachTarget({ adapterConfig: { pathMappings: [], vmServiceUri: '' } })).toBe(false);
     expect(namesAttachTarget({ adapterConfig: { deviceId: '' } })).toBe(false);
   });

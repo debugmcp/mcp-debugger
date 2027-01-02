@@ -35,6 +35,7 @@ import {
   AdapterCapabilities,
   AdapterError,
   AdapterErrorCode,
+  normalizeProcessId,
   AdapterEvents,
   GenericAttachConfig,
   LanguageSpecificAttachConfig,
@@ -861,8 +862,8 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
     void _request; void _identifierType; void _processName; void _host;
     void _port; void _sourcePaths; void _justMyCode; void _env;
 
-    const pid = processId !== undefined && processId !== null ? Number(processId) : NaN;
-    if (!Number.isInteger(pid) || pid <= 0) {
+    const pid = normalizeProcessId(processId);
+    if (pid === undefined) {
       throw new AdapterError(
         'COBOL attach requires a numeric processId (attach-by-PID). Name/host-based attach is not supported.',
         AdapterErrorCode.UNSUPPORTED_OPERATION

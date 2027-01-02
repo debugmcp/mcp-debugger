@@ -36,6 +36,7 @@ import {
   AdapterCapabilities,
   AdapterError,
   AdapterErrorCode,
+  normalizeProcessId,
   AdapterEvents,
   GenericAttachConfig,
   LanguageSpecificAttachConfig
@@ -632,8 +633,8 @@ export class CppDebugAdapter extends EventEmitter implements IDebugAdapter {
     void _port; void _timeout; void _sourcePaths; void _justMyCode;
     void _env; void _cwd;
 
-    const pid = processId !== undefined && processId !== null ? Number(processId) : NaN;
-    if (!Number.isInteger(pid) || pid <= 0) {
+    const pid = normalizeProcessId(processId);
+    if (pid === undefined) {
       throw new AdapterError(
         'C/C++ attach requires a numeric processId (attach-by-PID). Name/host-based attach is not supported yet.',
         AdapterErrorCode.UNSUPPORTED_OPERATION

@@ -440,6 +440,10 @@ describe('CppDebugAdapter', () => {
       expect(result.initCommands).toEqual(['x']);
     });
 
+    it('does not coerce an exponent into a PID (#1656)', () => {
+      expect(() => adapter.transformAttachConfig({ request: 'attach', processId: '1e3' })).toThrow(/processId/);
+    });
+
     it('rejects attach without a numeric processId', () => {
       expect(() => adapter.transformAttachConfig({ request: 'attach' })).toThrow(/processId/);
       expect(() =>

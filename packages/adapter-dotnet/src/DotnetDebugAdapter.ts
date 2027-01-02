@@ -62,6 +62,7 @@ import {
   AdapterCapabilities,
   AdapterError,
   AdapterErrorCode,
+  normalizeProcessId,
   AdapterEvents,
   GenericAttachConfig,
   LanguageSpecificAttachConfig
@@ -434,7 +435,7 @@ export class DotnetDebugAdapter extends EventEmitter implements IDebugAdapter {
       type: 'coreclr',
       request: 'attach',
       name: '.NET: Attach',
-      processId: config.processId ? Number(config.processId) : undefined,
+      processId: normalizeProcessId(config.processId),
       justMyCode: config.justMyCode ?? true,
       // CRITICAL: Never terminate the debuggee on detach
       terminateDebuggee: false
