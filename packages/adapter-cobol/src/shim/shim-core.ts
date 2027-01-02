@@ -22,6 +22,7 @@ import net from 'node:net';
 import type { CobolShimArgv } from '../shim-protocol.js';
 import { ClientConnection, type ClientInbound } from './client-connection.js';
 import { EngineClient } from './engine-client.js';
+import { createEngineTrace } from './engine-trace.js';
 import { createFileLogger, type ShimLogger } from './logger.js';
 import { Router, type ForwardMeta } from './router.js';
 import { SessionState } from './session-state.js';
@@ -150,6 +151,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
   const platform = deps.platform ?? process.platform;
   const arch = deps.arch ?? process.arch;
 
+  const trace = createEngineTrace(config.engineTraceFile);
   const state = new SessionState(
     { manifestDirs: [...config.manifestDirs], engineScopes: config.engineScopes === true, refCheck: config.refCheck ?? 'warn' },
     logger
@@ -188,6 +190,8 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
     engine?.close();
     client?.destroy();
     server.close();
+    if (trace.enabled) trace.note({ shim: 'exit', code });
+    trace.close();
     logger.info(`shim exit ${code}`);
     exit(code);
   };
@@ -262,6 +266,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
   };
 
   const onClientClosed = (): void => {
+    if (trace.enabled) trace.note({ shim: 'client-closed', shuttingDown });
     router?.cancelPendingWork();
     logger.info('client disconnected');
     if (shuttingDown) {
@@ -343,7 +348,8 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
           onEngineGone();
         }
       },
-      timing.engineRequestTimeoutMs
+      timing.engineRequestTimeoutMs,
+      trace
     );
     socket.resume();
     if (!client || shuttingDown) {
@@ -366,7 +372,7 @@ export function createCobolShim(config: CobolShimArgv, deps: ShimDeps = {}): Cob
         },
         onFatal: fatal
       },
-      { platform, arch, maxPerformCycles: deps.maxPerformCycles }
+      { platform, arch, maxPerformCycles: deps.maxPerformCycles, trace }
     );
     for (const message of pendingClientMessages.splice(0)) {
       router.onClientMessage(message);

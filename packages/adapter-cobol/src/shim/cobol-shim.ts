@@ -2,7 +2,7 @@
  * COBOL DAP shim — process entry (issue #759).
  *
  * Spawned by CobolDebugAdapter as
- *   node cobol-shim.js --port <n> [--manifest-dir <dir>]* [--log <file>]
+ *   node cobol-shim.js --port <n> [--manifest-dir <dir>]* [--log <file>] [--engine-trace <file>]
  *        [--stdin-file <file>] [--engine-scopes] [--ref-check strict|warn] -- <codelldb> [args…]
  *
  * No logic lives here: argv parsing is `parseShimArgs` (shared with the adapter's

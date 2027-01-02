@@ -160,6 +160,18 @@ describe('sanitizeEnvForLogging', () => {
 });
 
 describe('sanitizePayloadForLogging', () => {
+  it('summarizes memory data only in the immediate arguments or body of a memory command', () => {
+    const data = Buffer.from('PASSWORD=hunter2').toString('base64');
+    const body = { address: '0x10', data, nested: { data } };
+    const other = { type: 'response', command: 'custom', body };
+    expect(sanitizePayloadForLogging([other, { ...other, command: 'writeMemory' },
+      { type: 'request', command: 'readMemory', arguments: { data: '' } }])).toEqual([
+      other, { ...other, command: 'writeMemory', body: { ...body, data: '<16 bytes>' } },
+      { type: 'request', command: 'readMemory', arguments: { data: '<0 bytes>' } }
+    ]);
+    expect(body.data).toBe(data);
+  });
+
   it('returns null/undefined/primitives as-is', () => {
     expect(sanitizePayloadForLogging(null)).toBe(null);
     expect(sanitizePayloadForLogging(undefined)).toBe(undefined);

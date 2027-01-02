@@ -219,6 +219,7 @@ The language policies are singleton object constants implementing the `AdapterPo
 | Export | Kind | Description |
 |--------|------|-------------|
 | `sanitizeEnvForLogging` | function | Sanitize a child-process environment map before logging |
+| `memoryDataForLog` | function | Return the decoded byte count for DAP memory data, or `undefined` for other values |
 | `sanitizePayloadForLogging` | function | Sanitize an arbitrary payload before logging |
 | `sanitizeStderr` | function | Sanitize a stderr chunk before it reaches logs or tool errors |
 | `sanitizeStderrTail` | function | Sanitize the trailing tail of stderr output before it reaches logs or tool errors |

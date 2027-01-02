@@ -648,8 +648,27 @@ describe('ProxyManager Message Handling', () => {
       (proxyManager as any).dapState = createInitialState('drain-session');
       /* eslint-enable @typescript-eslint/no-explicit-any */
 
-      return { proxyManager, fakeProcess };
+      return { proxyManager, fakeProcess, logger };
     }
+
+    it.each(['readMemory', 'writeMemory'])('logs memory byte counts across IPC for %s', async command => {
+      const { proxyManager, fakeProcess, logger } = makeStoppableProxyManager();
+      const data = Buffer.from('PASSWORD=hunter2').toString('base64');
+      const reading = command === 'readMemory';
+      const args = { memoryReference: '0x10', ...(reading ? { count: 16 } : { data }) };
+      const result = proxyManager.sendDapRequest(command, args);
+      const sent = fakeProcess.sendCommand.mock.calls[0][0] as { requestId: string; dapArgs: unknown };
+      const body = reading ? { address: '0x10', data } : { bytesWritten: 16 };
+      (proxyManager as any).handleProxyMessage({
+        type: 'dapResponse', sessionId: 'drain-session', requestId: sent.requestId, success: true, body,
+        response: { type: 'response', command, seq: 2, request_seq: 1, success: true, body }
+      });
+      expect(await result).toMatchObject({ body });
+      expect(reading ? body.data : (sent.dapArgs as { data: string }).data).toBe(data);
+      const logs = JSON.stringify([logger.info, logger.debug, logger.warn, logger.error].map(fn => vi.mocked(fn).mock.calls));
+      expect(logs).not.toContain(data);
+      expect(logs.match(/<16 bytes>/g)).toHaveLength(reading ? 2 : 1);
+    });
 
     it("resolves an in-flight continue whose response races the 'terminated' event, and still stops", async () => {
       const { proxyManager, fakeProcess } = makeStoppableProxyManager();

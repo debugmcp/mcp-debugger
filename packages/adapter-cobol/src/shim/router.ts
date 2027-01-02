@@ -30,6 +30,7 @@ import { COBOL_PRIVATE_KEY, type CobolShimSessionOptions } from '../shim-protoco
 import type { ClientConnection, ClientInbound, OutputSlot } from './client-connection.js';
 import { parseCobolExpression } from './cobol-expression.js';
 import { EngineTimeoutError, type EngineClient, type EngineInbound } from './engine-client.js';
+import type { EngineTrace } from './engine-trace.js';
 import { EvaluateHandler } from './handlers/evaluate.js';
 import { entryStopLocation } from './entry-stop.js';
 import { readRuntimeStatements, annotateStackFrames, isCobolProgramFrame, isLandedCobolFrame } from './handlers/stack-trace.js';
@@ -85,6 +86,8 @@ export interface RouterEnv {
   platform: NodeJS.Platform;
   arch: string;
   maxPerformCycles?: number;
+  /** The shim-to-engine trace (issue #1662); the step machine's decisions go in beside the engine's frames. */
+  trace?: EngineTrace;
 }
 
 type EmitOutput = OutputSlot['output'];
@@ -315,6 +318,10 @@ export class Router {
 
   private onClientRequest(request: DebugProtocol.Request): void {
     this.logger.debug(`client request ${request.command} (seq ${request.seq})`);
+    if (this.env.trace?.enabled) {
+      this.note({ client: request.command, seq: request.seq, stepLoop: this.stepLoop !== undefined });
+      if (request.command === 'disconnect' || request.command === 'terminate') this.noteSnapshot(request.command);
+    }
     switch (request.command) {
       case 'initialize':
         this.forward(request, { transform: (response) => this.patchInitialize(response) });
@@ -1084,6 +1091,7 @@ export class Router {
       this.logger.error('COBOL step failed', error);
     } finally {
       if (!this.inactive) await finishStep(loop);
+      if (this.env.trace?.enabled) this.note({ step: 'end', command: loop.command, aborted: loop.aborted, inactive: this.inactive, queued: loop.queued.length });
       this.stepLoop = undefined;
       // Stops still awaiting a decision go back to ordinary stop handling.
       for (const signal of loop.queued) {
@@ -1119,6 +1127,10 @@ export class Router {
     }
     loop.planning = false;
     loop.cancelReply = undefined;
+    if (this.env.trace?.enabled) this.note({
+      step: 'start', command: request.command, threadId: loop.threadId, origin: loop.origin,
+      plan: loop.plan && { kind: loop.plan.kind, depth: loop.plan.depth, escapeWatch: loop.plan.escapeWatch !== undefined, performLine: loop.plan.performLine }
+    });
     // Keep the request's queue position through the first engine response. A
     // translated stepOut must answer as stepOut, even when the engine ran next.
     const translated = loop.plan?.kind === 'out';
@@ -1267,6 +1279,22 @@ export class Router {
   }
 
   private swallowContinued = 0;
+
+  private note(payload: Record<string, unknown>): void {
+    this.env.trace?.note(payload);
+  }
+
+  /** At a disconnect: what the engine still owes, where the step loop is, what the client queue holds. */
+  private noteSnapshot(command: string): void {
+    const loop = this.stepLoop;
+    this.note({
+      snapshot: command,
+      engine: this.engine.pendingSnapshot(),
+      clientQueue: this.client.queueSnapshot(),
+      stepLoop: loop && { command: loop.command, planning: loop.planning, aborted: loop.aborted, waiting: loop.waiter !== undefined, queued: loop.queued.length, plan: loop.plan?.kind },
+      returnStop: this.returnStop.present
+    });
+  }
 
   /** Resolve conditional targets once per stop, before either resume or step handling. */
   private async filterConditions(body: StoppedBody, active: Map<number, SentEntry>): Promise<boolean> {
@@ -1547,6 +1575,7 @@ export class Router {
   private abortStepLoop(reason: 'stop' | 'cancel' = 'cancel'): void {
     const loop = this.stepLoop;
     if (loop) {
+      if (this.env.trace?.enabled) this.note({ step: 'abort', reason, planning: loop.planning, waiting: loop.waiter !== undefined, queued: loop.queued.length });
       loop.aborted = reason;
       if (reason === 'cancel') loop.cancelReply?.();
       this.deliverStepSignal({ kind: 'aborted' });
@@ -1654,13 +1683,18 @@ export class Router {
       loop.abort = () => resolve(undefined);
     });
     const response = await Promise.race([responded, aborted]);
+    if (this.env.trace?.enabled) this.note({ step: 'responded', command: issued.command, success: response?.success, aborted: loop.aborted, inactive: this.inactive });
     if (this.inactive || loop.aborted || !response || !response.success) return;
     let walk = 0;
     for (;;) {
       const signal = await this.nextStepSignal(loop);
-      if (signal.kind === 'aborted') return;
+      if (signal.kind === 'aborted') {
+        if (this.env.trace?.enabled) this.note({ step: 'signal', kind: 'aborted', aborted: loop.aborted });
+        return;
+      }
       loop.planning = true;
       let decision: StepDecision = 'consume';
+      let sent: string | undefined;
       try {
         if (this.inactive) return;
         const { event, output, context } = signal;
@@ -1836,6 +1870,7 @@ export class Router {
         loop.planning = false;
         issued = { command: continuation, frame: top?.name, below: raw ? namesBelow(raw) : undefined, recovery: recoverySend };
         try {
+          sent = continuation;
           next = await this.engine.request(continuation, { threadId: loop.threadId });
         } catch (error) {
           body.description = `step loop stopped early: ${errorMessage(error)}`;
@@ -1852,6 +1887,12 @@ export class Router {
         if (await this.presentStop(signal.event, { loop, active, failed: true })) decision = 'surface';
         throw error;
       } finally {
+        const body = signal.event.body as StoppedBody | undefined;
+        if (this.env.trace?.enabled) this.note({
+          step: 'decision', decision, sent, walk, cycles: loop.plan?.cycles, returning: loop.plan?.returning,
+          stop: { reason: body?.reason, hits: body?.hitBreakpointIds, threadId: body?.threadId, description: body?.description },
+          aborted: loop.aborted, inactive: this.inactive
+        });
         signal.finish(decision);
       }
     }
@@ -1946,6 +1987,10 @@ export class Router {
     }
     if (this.inactive) return null;
     const returnCheck = body.reason === 'breakpoint' ? match : undefined;
+    if (this.env.trace?.enabled) this.note({
+      stop: interrupted ? 'interrupted-planning' : this.stepLoop ? 'to-step-loop' : 'idle',
+      reason: body.reason, hits: ids, threadId: body.threadId, returnCheck: returnCheck !== undefined
+    });
     if (interrupted) {
       // The PC snapshot may still be pending when cleanup finishes. Keep this
       // stop in its own slot and never auto-resume it as an idle logpoint.

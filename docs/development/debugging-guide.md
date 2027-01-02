@@ -369,6 +369,8 @@ ls "$STATE"/sessions/<sessionId>/run-*/
 lsof -p $(pgrep -f "proxy-bootstrap")
 ```
 
+Traces and proxy logs record memory contents in `readMemory` and `writeMemory` as a decoded byte count (`<N bytes>`).
+
 Reaching for the filesystem is often unnecessary. A failed `start_debugging` already
 carries the diagnostics with it (`src/session/launch/proxy-failure-diagnostics.ts`):
 `data.initProgress` says how far initialization got, and `data.proxyLogPath` plus

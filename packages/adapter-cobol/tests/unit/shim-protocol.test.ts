@@ -7,6 +7,7 @@ import {
   parseShimArgs,
   COBOL_PRIVATE_KEY,
   SHIM_ENTRY_BASENAME,
+  shimEngineTraceFileName,
   type CobolShimArgv
 } from '../../src/shim-protocol.js';
 
@@ -17,6 +18,7 @@ const full: CobolShimArgv = {
   stdinFile: '/work/input.txt',
   engineScopes: true,
   refCheck: 'strict',
+  engineTraceFile: '/tmp/logs/shim-engine-trace-s1.ndjson',
   engineCommand: ['/vendor/adapter/codelldb', '--liblldb', '/vendor/lldb/lib/liblldb.so']
 };
 
@@ -24,6 +26,10 @@ describe('shim protocol constants', () => {
   it('names the private launch-config block and the shim entry file', () => {
     expect(COBOL_PRIVATE_KEY).toBe('__cobol');
     expect(SHIM_ENTRY_BASENAME).toBe('cobol-shim.js');
+  });
+
+  it('names the shim-to-engine trace after the session, beside the DAP trace', () => {
+    expect(shimEngineTraceFileName('s1')).toBe('shim-engine-trace-s1.ndjson');
   });
 });
 
@@ -42,6 +48,7 @@ describe('buildShimArgs', () => {
       '--stdin-file', '/work/input.txt',
       '--engine-scopes',
       '--ref-check', 'strict',
+      '--engine-trace', '/tmp/logs/shim-engine-trace-s1.ndjson',
       '--', '/vendor/adapter/codelldb', '--liblldb', '/vendor/lldb/lib/liblldb.so'
     ]);
   });
@@ -66,6 +73,7 @@ describe('parseShimArgs', () => {
     expect(parsed).not.toHaveProperty('stdinFile');
     expect(parsed).not.toHaveProperty('engineScopes');
     expect(parsed).not.toHaveProperty('refCheck');
+    expect(parsed).not.toHaveProperty('engineTraceFile');
   });
 
   it('takes everything after "--" verbatim, even when it looks like a shim flag', () => {

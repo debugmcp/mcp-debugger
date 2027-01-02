@@ -315,6 +315,7 @@ export type { DebugProtocol } from '@vscode/debugprotocol';
 export {
   sanitizeEnvForLogging,
   sanitizePayloadForLogging,
+  memoryDataForLog,
   describeDapEventBodyForLog,
   sanitizeStderr,
   sanitizeStderrTail

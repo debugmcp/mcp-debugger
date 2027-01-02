@@ -116,6 +116,14 @@ export function sanitizeEnvForLogging(env: Record<string, string>): Record<strin
   return sanitized;
 }
 
+/** Base64 hides secrets from value matching. Only the decoded length belongs in logs. */
+export function memoryDataForLog(command: unknown, data: unknown): string | undefined {
+  if ((command === 'readMemory' || command === 'writeMemory') && typeof data === 'string') {
+    return `<${Buffer.from(data, 'base64').length} bytes>`;
+  }
+  return undefined;
+}
+
 /**
  * Sanitize a payload (proxy init message, launch/attach config, DAP request)
  * before logging or tracing it: every object-valued `env` property, at any
@@ -128,9 +136,12 @@ export function sanitizeEnvForLogging(env: Record<string, string>): Record<strin
  * secret-bearing key name (issue #146). Recursive because env objects ride
  * along in more places than `adapterCommand.env` — e.g. `launchConfig.env`
  * and the DAP `launch` request arguments carry the debuggee's environment.
+ *
+ * Pass the command when logging just the arguments or response body so memory
+ * contents receive the same byte count as in a complete frame.
  */
-export function sanitizePayloadForLogging(payload: unknown): unknown {
-  return redactEnvDeep(payload, new WeakSet());
+export function sanitizePayloadForLogging(payload: unknown, command?: string): unknown {
+  return redactEnvDeep(payload, new WeakSet(), command);
 }
 
 /**
@@ -154,7 +165,7 @@ export function describeDapEventBodyForLog(event: string, body: unknown): unknow
   return sanitizePayloadForLogging(body);
 }
 
-function redactEnvDeep(value: unknown, ancestors: WeakSet<object>): unknown {
+function redactEnvDeep(value: unknown, ancestors: WeakSet<object>, command?: unknown): unknown {
   // Value-shape masking on string leaves (issue #237): DAP response payloads
   // (variables/evaluate bodies) flow through here on their way to proxy debug
   // logs and the DAP trace file, and key-name rules cannot see a secret held
@@ -168,13 +179,23 @@ function redactEnvDeep(value: unknown, ancestors: WeakSet<object>): unknown {
       return value.map(item => redactEnvDeep(item, ancestors));
     }
     const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if ((key === 'token' || key === 'mirrorToken') && typeof entry === 'string') {
+    const message = value as Record<string, unknown>;
+    for (const [key, entry] of Object.entries(message)) {
+      const summary = key === 'data' ? memoryDataForLog(command, entry) : undefined;
+      if (summary !== undefined) {
+        setOwnProperty(out, key, summary);
+      } else if ((key === 'token' || key === 'mirrorToken') && typeof entry === 'string') {
         setOwnProperty(out, key, '[REDACTED]');
       } else if (key === 'env' && entry && typeof entry === 'object' && !Array.isArray(entry)) {
         setOwnProperty(out, key, `<${Object.keys(entry as Record<string, unknown>).length} env vars redacted>`);
       } else {
-        setOwnProperty(out, key, redactEnvDeep(entry, ancestors));
+        // IPC renames request arguments and duplicates response.body at the top level.
+        let childCommand: unknown;
+        if (key === 'dapArgs' && message.cmd === 'dap') childCommand = message.dapCommand;
+        else if (key === 'body' && message.type === 'dapResponse') {
+          childCommand = (message.response as { command?: unknown } | undefined)?.command;
+        } else if (key === 'arguments' || key === 'body') childCommand = message.command;
+        setOwnProperty(out, key, redactEnvDeep(entry, ancestors, childCommand));
       }
     }
     return out;
