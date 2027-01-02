@@ -104,11 +104,15 @@ interface PendingAnchorMove {
  * breakpoint keeps its line and is reported in `stale` with `notReresolved`
  * and the same words set_breakpoint uses for that target.
  *
+ * Restart owns its claim and replays against the recorded run. Live update
+ * observes other calls' claims and withholds reads while the target may change.
+ *
  * Returns undefined when the session has no anchored breakpoints at all.
  */
 export async function reresolveAnchors(
   session: Pick<ManagedSession, 'breakpoints'> & Partial<Pick<ManagedSession, 'language' | 'run' | 'id'>>,
-  ctx: AnchorResolutionDeps
+  ctx: AnchorResolutionDeps,
+  claim: 'owner' | 'observer' = 'observer'
 ): Promise<AnchorResolution | undefined> {
   const anchored = Array.from(session.breakpoints.values()).filter(
     (bp): bp is Breakpoint & { anchor: { statement: string; nearLine?: number } } => bp.anchor !== undefined
@@ -133,7 +137,7 @@ export async function reresolveAnchors(
   for (const [file, bps] of byFile) {
     let lines: string[] | null = null;
     try {
-      const source = readForAnchors(session, ctx, file);
+      const source = readForAnchors(session, ctx, file, claim);
       if (source.withheld) {
         const reason = ErrorMessages.anchorNotReresolved(source.locality);
         ctx.logger.info(`[SessionManager] Anchors not re-resolved against this host's files: ${reason}`);

@@ -214,11 +214,6 @@ async function setLineBreakpointBranch(ctx: ToolContext, args: WithSessionId): P
       timestamp: Date.now()
     });
 
-    // Try to get line context for the breakpoint — unless the session is an
-    // attach whose target is not on this host (issue #899) or the source was
-    // already determined to be non-addressable on this host (a class name, or
-    // a local attach whose file is absent or unusable here): quoting host file
-    // text would either read the wrong file or contradict the warning.
     const run = runFactsFor(ctx, args.sessionId);
     // The build behind the echo (issue #938): when the adapter binds this
     // file through a compiled one that is older than it, the content and the

@@ -30,8 +30,6 @@ import { ErrorMessages } from '../../utils/error-messages.js';
 import { SessionTerminatedError } from '../../errors/debug-errors.js';
 import { failureResult, type ToolResult } from '../tool-result.js';
 
-export { isForeignAttach } from '../../session/target-source.js';
-
 /**
  * The refusal a launch-shaped tool, or the DAP mirror, answers on a child
  * session (the session tree, issue #1081), or nothing when the gate does not

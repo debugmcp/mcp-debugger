@@ -206,7 +206,7 @@ describe('appendNote', () => {
   });
 });
 
-describe('readLineContext', () => {
+describe('targetSourceFor().lineContext', () => {
   let ctx: any;
 
   beforeEach(() => {

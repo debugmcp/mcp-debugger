@@ -1,3 +1,7 @@
+/**
+ * Syntax guard for host reads. It cannot see dynamic dispatch through computed
+ * names or reads hidden in helpers outside the scanned trees.
+ */
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +23,8 @@ const allowed = {
   'src/session/launch/proxy-failure-diagnostics.ts:readProxyLogTail': 1, // Read the worker log.
   'src/session/launch/proxy-launcher.ts:prepareLaunchInputs': 1, // Check whether the launch script is a directory.
   'src/session/session-manager-core.ts:readTopFrameLine/readLine': 1, // JS entry classification only, JS launches are local today.
+  'src/session/launch/spawn-command.ts:describeAdapterRuntime': 1, // Select the adapter working directory for the launch preview.
+  [worker + ':startAdapterAndConnect']: 1, // Select the adapter working directory at spawn.
   [worker + ':resolveEntryBreakpointLine']: 1, // Dart entry scan only, Dart launches are local today.
   [worker + ':maybeSynthesizeExitedEvent']: 2 // Check and read the process exit marker.
 };
@@ -55,8 +61,16 @@ function scan(rel: string, text: string) {
         !(rel === 'src/server.ts' && scope === 'startDebugging' && name === 'checkExists')) {
       violations.add(rel + ':' + scope + ':' + name);
     }
-    if (ts.isCallExpression(node)) {
-      const expr = node.expression;
+    // Count the reference itself, including .call, .apply, .bind and callbacks.
+    const parent = node.parent;
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ||
+        (ts.isIdentifier(node) && (aliases.has(node.text) ||
+          (ts.isCallExpression(parent) && (parent.expression === node || parent.arguments.includes(node))) ||
+          (ts.isPropertyAccessExpression(parent) && parent.expression === node && ['call', 'apply', 'bind'].includes(parent.name.text))) &&
+          !ts.isImportSpecifier(parent) && !ts.isBindingElement(parent) &&
+          !(ts.isPropertyAccessExpression(parent) && parent.name === node) &&
+          !(ts.isVariableDeclaration(parent) && parent.name === node))) {
+      const expr = node;
       const method = ts.isPropertyAccessExpression(expr) ? expr.name.text :
         ts.isElementAccessExpression(expr) && ts.isStringLiteralLike(expr.argumentExpression) ? expr.argumentExpression.text :
         aliases.get(expr.getText()) ?? expr.getText();
@@ -66,7 +80,9 @@ function scan(rel: string, text: string) {
       // These methods consume the in-memory output ring.
       const ring = (rel === 'src/server/handlers/output-tools.ts' && ['buffer.read', 'buffer.readTail'].includes(expr.getText())) ||
         (rel === 'src/session/output-buffer.ts' && expr.getText() === 'this.read');
-      if (direct.test(method) && !callback && !ring) reads.push(rel + ':' + scope);
+      // FileExistenceResult.exists is a boolean, never an fs.exists reference.
+      const flag = ts.isPropertyAccessExpression(expr) && expr.getText() === 'fileCheck.exists';
+      if (direct.test(method) && !callback && !ring && !flag) reads.push(rel + ':' + scope);
     }
     node.forEachChild(child => visit(child, scope));
   }
@@ -79,6 +95,15 @@ it('detects direct readers including an aliased fs import', () => {
     function bypass() { load(file); fs.stat(file); read(fd); reader['getLineContextResult'](file); }`);
   expect(found.reads).toEqual(['fixture.ts:bypass', 'fixture.ts:bypass', 'fixture.ts:bypass']);
   expect(found.violations).toEqual(['fixture.ts:bypass:getLineContextResult']);
+});
+
+it('counts indirect reads and readers passed as callbacks', () => {
+  const found = scan('fixture.ts', `import { existsSync } from 'fs';
+    function bypass() {
+      fsp.readFile.call(null, file); fs.stat.apply(fs, args); fs.access.bind(fs);
+      promise.then(fsp.readFile); files.filter(existsSync); readFile.call(fs, file);
+    }`);
+  expect(found.reads).toEqual(Array(6).fill('fixture.ts:bypass'));
 });
 
 it('routes target source through one module (#1667)', () => {

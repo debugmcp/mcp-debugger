@@ -67,7 +67,7 @@ export interface OperationsTunables {
 export interface OperationsContext {
   readonly logger: ILogger;
   readonly fileSystem: IFileSystem;
-  targetChangeInFlight?(sessionId: string): boolean;
+  targetChangeInFlight(sessionId: string): boolean;
   readonly adapterRegistry: IAdapterRegistry;
   readonly proxyManagerFactory: IProxyManagerFactory;
   readonly launchValidationCache: ValidationResultCache;

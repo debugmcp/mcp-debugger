@@ -8,10 +8,15 @@ import type { ManagedSession } from './session-store.js';
 
 type Target = Pick<RunFacts, 'attached' | 'targetLocality' | 'targetChangeInFlight'>;
 
+/**
+ * A host copy cannot establish what an unverified target runs. This includes
+ * command-selected targets even when the run was started through launch.
+ */
 export function isForeignAttach(run: Target): boolean {
   return targetNotVerifiedLocal(run.attached, run.targetLocality, run.targetChangeInFlight);
 }
 
+/** During a target change the recorded host belongs to the previous target. */
 function wordedLocality(run: Target): RunFacts['targetLocality'] {
   return run.targetChangeInFlight ? 'unknown' : run.targetLocality;
 }
@@ -33,7 +38,8 @@ export class TargetSourceProvider {
     logger: ILogger
   ) {
     const { lineReader, buildStaleness } = this;
-    function disclosure(file: string, run = facts()) {
+    function disclosure(file: string) {
+      const run = facts();
       if (run && isForeignAttach(run)) {
         return `Line context is read from ${file} on this host; the target is not verified to be on this host, so this may not be the source it runs.`;
       }
@@ -50,21 +56,21 @@ export class TargetSourceProvider {
     }
 
     return {
+      /** Rows 1 and 2. Label host text returned at a stop or a paused child. */
       async lineContext(file: string, line: number, label: string) {
-        const note = disclosure(file);
         const context = await embedded(file, line, label);
-        return { context, note: context && note };
+        return { context, note: context && disclosure(file) };
       },
 
+      /** Row 5. Identify the effective host path even when inspection fails. */
       async sourceContext(file: string, line: number, contextLines: number) {
-        const run = facts();
         const fileCheck = await files.checkExists(file);
-        if (!fileCheck.exists) return { fileCheck };
-        const note = disclosure(fileCheck.effectivePath, run);
+        if (!fileCheck.exists) return { fileCheck, note: disclosure(fileCheck.effectivePath) };
         const context = await lineReader.getLineContextResult(fileCheck.effectivePath, line, { contextLines });
-        return { fileCheck, context, note };
+        return { fileCheck, context, note: disclosure(fileCheck.effectivePath) };
       },
 
+      /** Row 4. Only echo text that can be attributed to the target. */
       async breakpointEcho(file: string, line: number, addressable: boolean) {
         const run = facts();
         if (run && isForeignAttach(run)) {
@@ -75,18 +81,26 @@ export class TargetSourceProvider {
         return { context: addressable ? await embedded(file, line, 'breakpoint') : undefined };
       },
 
+      /**
+       * Rows 3 and 6. A host timestamp says nothing about an unverified target.
+       * For local runs the policy uses the transformed launch to identify the
+       * compiled artifact or decline the check (for example a source runner).
+       * An attach never inherits the previous launch's build.
+       */
       async staleBuild(file: string) {
         const run = facts();
         if (!run || isForeignAttach(run)) return undefined;
         return buildStaleness.check(file, policy(), run.launch);
       },
 
+      /** Row 7. Only resolve breakpoint paths against a verified local filesystem. */
       async breakpointFile(file: string) {
         const run = facts();
         const check = run && isForeignAttach(run) ? undefined : await files.checkExists(file);
         return { check, attached: run?.attached, locality: run && wordedLocality(run) };
       },
 
+      /** Row 8. Recheck locality after path resolution before validating content. */
       async linesForAddressing(file: string) {
         const run = facts();
         if (run && isForeignAttach(run)) return undefined;
@@ -100,16 +114,17 @@ export type TargetSource = ReturnType<TargetSourceProvider['targetSourceFor']>;
 
 export interface AnchorSourceDeps {
   fileSystem: Pick<IFileSystem, 'readFile'>;
-  targetChangeInFlight?(sessionId: string): boolean;
+  targetChangeInFlight(sessionId: string): boolean;
 }
 
-/** Replay needs fresh text, never the line cache. Recheck before each file. */
+/** Row 9. Replay needs fresh text, never the line cache. Recheck before each file. */
 export function readForAnchors(
   session: Partial<Pick<ManagedSession, 'run' | 'id'>>,
   deps: AnchorSourceDeps,
-  file: string
+  file: string,
+  claim: 'owner' | 'observer'
 ) {
-  const changing = session.id !== undefined && deps.targetChangeInFlight?.(session.id);
+  const changing = claim === 'observer' && session.id !== undefined && deps.targetChangeInFlight(session.id);
   if (targetNotVerifiedLocal(session.run?.attachMode === true, session.run?.attachLocality, changing)) {
     return { withheld: true as const, locality: changing ? 'unknown' as const : session.run?.attachLocality };
   }

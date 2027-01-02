@@ -344,7 +344,9 @@ export async function handleGetSourceContext(ctx: ToolContext, args: { sessionId
     const { fileCheck, context: lineContext, note } = await ctx.targetSourceFor(args.sessionId)
       .sourceContext(args.file, args.line, contextLines);
     if (!fileCheck.exists) {
-      throw ctx.fileNotFoundError('Source file', args.file, fileCheck);
+      const error = ctx.fileNotFoundError('Source file', args.file, fileCheck);
+      if (note) return failureResult(error.message, { file: args.file, line: args.line, note });
+      throw error;
     }
 
     ctx.logger.info(`Source context requested for session: ${args.sessionId}, file: ${fileCheck.effectivePath}, line: ${args.line}`);
@@ -353,14 +355,15 @@ export async function handleGetSourceContext(ctx: ToolContext, args: { sessionId
       // File might be binary or unreadable
       return failureResult('Could not read source context. File may be binary or inaccessible.', {
         file: args.file,
-        line: args.line
+        line: args.line,
+        note
       });
     }
     if ('lineCount' in lineContext) {
       const { lineCount } = lineContext;
       return failureResult(
         `Line ${args.line} is out of range. The file has ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}.`,
-        { file: args.file, line: args.line, lineCount }
+        { file: args.file, line: args.line, lineCount, note }
       );
     }
 
