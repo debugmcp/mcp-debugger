@@ -740,6 +740,35 @@ describe('Server Inspection Tools Tests', () => {
       return JSON.parse(result.content[0].text);
     }
 
+    it('collapses child logpoints locally and returns the original page on opt-out', async () => {
+      const sessionId = 'child-session';
+      const outputBuffer = new OutputRingBuffer();
+      const entries = [1, 2, 3].map(t => outputBuffer.push('console', 'hit\n', t, { breakpointId: 'bp' }));
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer });
+      mockSessionManager.outputOnFor.mockReturnValue('root-session');
+      const page = await callGetOutput({ sessionId });
+      expect(page).toMatchObject({
+        outputOn: 'root-session', entries: [{ ...entries[0], repeat: 3, lastTimestamp: 3 }],
+        nextSince: 3, collapsedRuns: 1
+      });
+      expect(await callGetOutput({ sessionId, tail: 3, collapseRepeats: false })).toEqual({
+        success: true, sessionId, outputOn: 'root-session', note: page.note, entries,
+        oldestSeq: 1, newestSeq: 3, nextSince: 3, hasMore: false, dropped: 0
+      });
+    });
+
+    it('keeps the original raw page limit on opt-out and rejects non-booleans', async () => {
+      const sessionId = 'test-session';
+      const outputBuffer = makeBuffer(['a\n', 'a\n', 'a\n']);
+      mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer });
+      expect(await callGetOutput({ sessionId, limit: 1, collapseRepeats: false })).toEqual({
+        success: true, sessionId, entries: [outputBuffer.readBuffered()[0]],
+        oldestSeq: 1, newestSeq: 3, nextSince: 1, hasMore: true, dropped: 0
+      });
+      expect(await callGetOutput({ sessionId, collapseRepeats: 'no' }))
+        .toMatchObject({ success: false, error: 'collapseRepeats must be a boolean' });
+    });
+
     it('recovers a stale cursor after restart and stays quiet at the newest entry', async () => {
       const sessionId = 'test-session';
       const session = { id: sessionId, state: SessionState.RUNNING, run: {}, outputBuffer: makeBuffer(['a', 'b', 'c']) };
@@ -840,8 +869,9 @@ describe('Server Inspection Tools Tests', () => {
       for (let i = 0; i < 1001; i++) outputBuffer.push('stdout', 'x');
       mockSessionManager.getSession.mockReturnValue({ id: sessionId, run: {}, outputBuffer });
       expect((await callGetOutput({ sessionId, tail: 1.5 })).entries).toMatchObject([{ seq: 1001 }]);
-      expect((await callGetOutput({ sessionId, tail: 2000 })).entries).toHaveLength(1000);
-      expect((await callGetOutput({ sessionId, limit: 2000 })).entries).toHaveLength(1000);
+      expect((await callGetOutput({ sessionId, tail: 2000 })).entries).toMatchObject([{ seq: 2, repeat: 1000 }]);
+      expect((await callGetOutput({ sessionId, tail: 2000, collapseRepeats: false })).entries).toHaveLength(1000);
+      expect((await callGetOutput({ sessionId, limit: 2000, collapseRepeats: false })).entries).toHaveLength(1000);
     });
 
     it('returns buffered entries with cursor metadata', async () => {

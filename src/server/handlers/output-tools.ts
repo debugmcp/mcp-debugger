@@ -25,11 +25,14 @@ export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Pr
   if (args.tail != null && args.tail < 1) {
     return failureResult('tail must be at least 1');
   }
+  if (args.collapseRepeats != null && typeof args.collapseRepeats !== 'boolean') {
+    return failureResult('collapseRepeats must be a boolean');
+  }
   const since = Math.max(0, args.since ?? 0);
   const buffer = session.outputBuffer ?? new OutputRingBuffer(); // never launched
   const read = args.tail == null
-    ? buffer.read(since, Math.min(args.limit ?? 100, OUTPUT_BUFFER_CAP))
-    : buffer.readTail(args.tail);
+    ? buffer.read(since, Math.min(args.limit ?? 100, OUTPUT_BUFFER_CAP), args.collapseRepeats ?? true)
+    : buffer.readTail(args.tail, args.collapseRepeats ?? true);
   let cursorNote: string | undefined;
   if (args.tail != null) {
     if (args.since != null) cursorNote = 'since is ignored when tail is given.';
@@ -64,6 +67,7 @@ export async function handleGetOutput(ctx: ToolContext, args: WithSessionId): Pr
     success: true,
     sessionId: args.sessionId,
     entries: read.entries,
+    ...(read.collapsedRuns ? { collapsedRuns: read.collapsedRuns } : {}),
     oldestSeq: read.oldestSeq,
     newestSeq: read.newestSeq,
     nextSince: read.nextSince,

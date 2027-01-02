@@ -55,6 +55,7 @@ export interface ToolArguments {
   classesDir?: string;
   sinceTimestamp?: number;
   // get_output parameters
+  collapseRepeats?: boolean;
   since?: number;
   limit?: number;
   tail?: number;

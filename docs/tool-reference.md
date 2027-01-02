@@ -1764,10 +1764,15 @@ Gets the debuggee's output (stdout/stderr/console) captured for a session. JavaS
 **Parameters:**
 - `sessionId` (string, required): The ID of the debug session.
 - `since` (number, optional): Sequence cursor — only entries with `seq` greater than this are returned. Pass `nextSince` from the previous response to fetch only new output. Default: `0` (start of the buffer).
-- `limit` (number, optional): Maximum entries to return (default: 100, max: 1000).
+- `limit` caps the number of entries **after** collapsing (default 100, maximum 1000).
+- `collapseRepeats` (boolean, default `true`) groups three or more consecutive entries with identical text and category in this session. Pass `false` for the original entries and timestamps.
 - `tail` (number, optional): Return the latest N entries in arrival order (1 to 1000). Values below 1 are rejected. Counts are rounded down and capped at 1000. This overrides `since` and `limit`. Omit `tail` on the next call and pass `since: nextSince` to continue.
 
 All three numeric arguments must be finite when supplied, even if `tail` overrides them. Both `null` and `"null"` mean omitted.
+
+Each collapsed entry keeps the first `seq`, `timestamp` and unchanged `output`, with `repeat` giving the total occurrences and `lastTimestamp` the final timestamp. The response includes `collapsedRuns` only when it grouped entries. For example, 308 identical events starting at sequence 2 take one slot with `repeat: 308`. If the page ends there, `nextSince` is 309.
+
+Cursors always count raw events. You can switch modes between reads, and a growing run starts a new count after the cursor. `tail` selects the newest N raw events before grouping. An event may contain several lines or part of one. The tool compares whole events and leaves truncated entries separate. A run keeps `breakpointId` only if all its events share it, and carries `redacted: true` if any event was masked. The output resource still returns the ungrouped transcript.
 
 **Response:**
 ```json
