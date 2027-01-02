@@ -31,11 +31,23 @@ export interface CobolShimArgv {
   stdinFile?: string;
   engineScopes?: boolean;
   refCheck?: 'strict' | 'warn';
+  /** Record every frame the shim exchanges with CodeLLDB, and its step decisions, to this ndjson file (see shim/engine-trace.ts). */
+  engineTraceFile?: string;
   /** CodeLLDB executable followed by its extra args (e.g. `--liblldb <path>`); the shim appends `--connect` and `--auth-token`. */
   engineCommand: string[];
 }
 
 export const SHIM_ENTRY_BASENAME = 'cobol-shim.js';
+
+/** File name (no directory) of the shim's own log, in the session's run directory. */
+export function shimLogFileName(sessionId: string): string {
+  return `cobol-shim-${sessionId}.log`;
+}
+
+/** File name (no directory) of the shim-to-engine trace, written beside the session's `dap-trace-<id>.ndjson`. */
+export function shimEngineTraceFileName(sessionId: string): string {
+  return `shim-engine-trace-${sessionId}.ndjson`;
+}
 
 /** Build the shim's argv (everything after the script path). */
 export function buildShimArgs(options: CobolShimArgv): string[] {
@@ -54,6 +66,9 @@ export function buildShimArgs(options: CobolShimArgv): string[] {
   }
   if (options.refCheck) {
     args.push('--ref-check', options.refCheck);
+  }
+  if (options.engineTraceFile) {
+    args.push('--engine-trace', options.engineTraceFile);
   }
   args.push('--', ...options.engineCommand);
   return args;
@@ -95,6 +110,12 @@ export function parseShimArgs(argv: string[]): CobolShimArgv {
         break;
       case '--ref-check':
         result.refCheck = next === 'strict' ? 'strict' : 'warn';
+        i += 2;
+        break;
+      case '--engine-trace':
+        if (next !== undefined) {
+          result.engineTraceFile = next;
+        }
         i += 2;
         break;
       default:

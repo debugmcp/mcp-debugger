@@ -70,7 +70,7 @@ import {
   type CobolBuildRequest,
   type CobolBuildResult
 } from './build/index.js';
-import { COBOL_PRIVATE_KEY, SHIM_ENTRY_BASENAME, buildShimArgs, type CobolShimSessionOptions } from './shim-protocol.js';
+import { COBOL_PRIVATE_KEY, SHIM_ENTRY_BASENAME, buildShimArgs, shimEngineTraceFileName, shimLogFileName, type CobolShimSessionOptions } from './shim-protocol.js';
 import { inspectPeDebugInfo } from './build/pe-debug-info.js';
 import { ManifestRegistry } from './shim/manifest-registry.js';
 import { NOOP_LOGGER } from './shim/logger.js';
@@ -220,6 +220,24 @@ interface ExecutablePathCacheEntry {
 /**
  * COBOL Debug Adapter implementation
  */
+/**
+ * The shim's trace of its own CodeLLDB traffic (issue #1662) follows the session's DAP
+ * trace: on under the worker's rule (an explicit `DAP_TRACE_FILE`, or `DAP_TRACE` of
+ * `1`/`true`), written beside that trace, off otherwise. This runs in the server, whose
+ * environment the worker inherits, so it reads the same switch the worker does.
+ */
+function engineTracePath(config: AdapterConfig): string | undefined {
+  const explicit = process.env.DAP_TRACE_FILE;
+  if (explicit) {
+    return path.join(path.dirname(explicit), shimEngineTraceFileName(config.sessionId));
+  }
+  const flag = (process.env.DAP_TRACE ?? '').toLowerCase();
+  if ((flag !== '1' && flag !== 'true') || !config.logDir) {
+    return undefined;
+  }
+  return path.join(config.logDir, shimEngineTraceFileName(config.sessionId));
+}
+
 export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
   readonly language = DebugLanguage.COBOL;
   readonly name = 'COBOL Debug Adapter';
@@ -461,10 +479,11 @@ export class CobolDebugAdapter extends EventEmitter implements IDebugAdapter {
       ...buildShimArgs({
         listenPort: config.adapterPort,
         manifestDirs: shimOptions.manifestDirs,
-        logFile: config.logDir ? path.join(config.logDir, `cobol-shim-${config.sessionId}.log`) : undefined,
+        logFile: config.logDir ? path.join(config.logDir, shimLogFileName(config.sessionId)) : undefined,
         stdinFile: this.platform === 'win32' ? shimOptions.stdinFile : undefined,
         engineScopes: shimOptions.engineScopes,
         refCheck: shimOptions.refCheck,
+        engineTraceFile: engineTracePath(config),
         engineCommand: [resolveCommand(codelldbPath), ...engineArgs]
       })
     ];

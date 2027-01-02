@@ -13,6 +13,7 @@ import { fileURLToPath } from 'url';
 import { existsSync, readdirSync, copyFileSync, mkdirSync, rmSync, mkdtempSync, writeFileSync } from 'fs';
 import os from 'os';
 import { dapTracePathFor, proxyLogPathFor } from '../../src/proxy/session-log-layout.js';
+import { shimEngineTraceFileName, shimLogFileName } from '../../packages/adapter-cobol/src/shim-protocol.js';
 import { scrubbedEnvironment } from '../test-utils/helpers/mcp-stdio-client.js';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
@@ -137,7 +138,8 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
       const dir = path.join(sessionDir, run);
       const destination = path.join(retained, run);
       mkdirSync(destination);
-      for (const source of [proxyLogPathFor(dir, id), dapTracePathFor(dir, id)]) {
+      // The shim's log and its own trace of the CodeLLDB traffic (issue #1662) sit beside the DAP trace.
+      for (const source of [proxyLogPathFor(dir, id), dapTracePathFor(dir, id), path.join(dir, shimLogFileName(id)), path.join(dir, shimEngineTraceFileName(id))]) {
         if (!existsSync(source)) {
           console.error(`[COBOL] No file created at ${source}`);
           continue;
@@ -229,6 +231,9 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Debugging Smoke Test @requires-cob
       expect(await reachCobolLine(HELLO_COMPUTE_LINE, 'hello.cob'), 'session should pause at the COBOL breakpoint line').toBe(true);
       // One environment root per host/container (issue #1035): this is the host's.
       expect(existsSync(path.join(hostCobolCacheRoot(), 'hello')), 'adapter should compile into .debug-mcp/cobol/<platform>-<arch>/').toBe(true);
+      // DAP_TRACE=1 also turns on the shim's trace of its CodeLLDB traffic, the evidence a failure keeps (issue #1662).
+      const runDirs = readdirSync(path.join(stateDir, 'sessions', sessionId)).filter(name => name.startsWith('run-'));
+      expect(runDirs.some(run => existsSync(path.join(stateDir, 'sessions', sessionId!, run, shimEngineTraceFileName(sessionId!)))), 'shim engine trace should be written').toBe(true);
 
       const frames = await fetchStackTrace();
       const top = frames.find(isCobolFrame)!;

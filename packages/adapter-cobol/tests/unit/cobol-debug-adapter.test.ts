@@ -961,6 +961,36 @@ describe('CobolDebugAdapter', () => {
   });
 
   describe('buildAdapterCommand', () => {
+    beforeEach(() => {
+      // The exact-argv assertions below hold only with DAP tracing off.
+      vi.stubEnv('DAP_TRACE', undefined);
+      vi.stubEnv('DAP_TRACE_FILE', undefined);
+    });
+
+    it('passes no engine trace by default', () => {
+      expect(adapter.buildAdapterCommand(adapterConfig()).args).not.toContain('--engine-trace');
+    });
+
+    it.each(['1', 'true', 'TRUE'])('asks the shim for its engine trace beside the DAP trace when DAP_TRACE=%s', value => {
+      vi.stubEnv('DAP_TRACE', value);
+      const { args } = adapter.buildAdapterCommand(adapterConfig());
+      expect(args[args.indexOf('--engine-trace') + 1]).toBe(path.join('/tmp', 'logs', 'shim-engine-trace-s1.ndjson'));
+      expect(args.indexOf('--engine-trace')).toBeLessThan(args.indexOf('--'));
+    });
+
+    it('puts the engine trace in the directory of an explicit DAP_TRACE_FILE', () => {
+      vi.stubEnv('DAP_TRACE_FILE', path.join('/traces', 'mine.ndjson'));
+      const { args } = adapter.buildAdapterCommand(adapterConfig());
+      expect(args[args.indexOf('--engine-trace') + 1]).toBe(path.join('/traces', 'shim-engine-trace-s1.ndjson'));
+    });
+
+    it('passes no engine trace for DAP_TRACE=0 or without a log dir', () => {
+      vi.stubEnv('DAP_TRACE', '0');
+      expect(adapter.buildAdapterCommand(adapterConfig()).args).not.toContain('--engine-trace');
+      vi.stubEnv('DAP_TRACE', '1');
+      expect(adapter.buildAdapterCommand(adapterConfig({ logDir: '' })).args).not.toContain('--engine-trace');
+    });
+
     it('spawns node on the shim with the session options and hands CodeLLDB over after "--"', async () => {
       vi.mocked(buildCodeLLDBArgs).mockReturnValue(['--port', '4711', '--liblldb', '/vendor/lldb/lib/liblldb.so']);
       await transformLaunch({ program: 'app', cwd: tmp, manifestDirs: ['m1', 'm2'], engineScopes: true });

@@ -79,6 +79,11 @@ export class ClientConnection {
     return this.closed;
   }
 
+  /** Slots not yet written out, and how many of them still wait for their message (the trace's disconnect snapshot). */
+  queueSnapshot(): { slots: number; unsettled: number } {
+    return { slots: this.queue.length, unsettled: this.queue.filter(entry => !entry.settled).length };
+  }
+
   get isEnding(): boolean {
     return this.ending || this.closed || this.socket.writableEnded || this.socket.destroyed;
   }
