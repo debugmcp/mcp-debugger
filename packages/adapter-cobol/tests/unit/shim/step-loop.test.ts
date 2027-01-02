@@ -53,6 +53,32 @@ describe('cobol shim step loop', () => {
     h = undefined;
   });
 
+  it.each(['unmaintained', '38|"hello.cob"'])('steps past the answered statement without another read (%s)', async result => {
+    const manifest = helloManifest(ROOT);
+    manifest.generator.argv = ['-C'];
+    manifest.programs[0].procedure.statements = [38, 39].map(line => ({ sourceFileId: 1, line, verb: 'MOVE' }));
+    manifest.programs[0].plainLineMap = [{ cLine: 120, sourceFileId: 1, line: 38 }];
+    let reads = 0;
+    h = await startShim({ manifests: [manifest] });
+    const script = scriptSteps(h.engine, [
+      { frame: frame(1, 'HELLO_', HELLO_C, 130) },
+      { frame: frame(1, 'HELLO_', HELLO_COB, 38) },
+      { frame: frame(1, 'HELLO_', HELLO_COB, 39) }
+    ], 0);
+    h.engine.on('evaluate', args => {
+      if (!args.expression.includes('module_stmt')) return { result: '0', variablesReference: 0 };
+      reads++;
+      return { result: JSON.stringify(result), variablesReference: 0 };
+    });
+    await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
+    const stack = await h.client.request('stackTrace', { threadId: 1 });
+    expect(stack.body.stackFrames[0].line).toBe(38);
+    await h.client.request('next', { threadId: 1 });
+    await h.client.nextEvent('stopped');
+    expect(script.commands).toEqual(['next', 'next']);
+    expect(reads).toBe(1);
+  });
+
   it('next: swallows the generated-C stops and forwards exactly one stopped on the next COBOL line', async () => {
     let script: { commands: string[] } | undefined;
     h = await startShim({

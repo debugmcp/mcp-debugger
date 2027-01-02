@@ -121,6 +121,7 @@ const senders: [file: string, lines: number[], command: string][] = [
   ['../packages/adapter-cobol/src/shim/router', [1171], 'continue'],
   ['../packages/adapter-cobol/src/shim/router', [1218], 'evaluate'],
   ['../packages/adapter-cobol/src/shim/router', [1491], 'continuation'],
+  ['../packages/adapter-cobol/src/shim/handlers/stack-trace', [52], 'evaluate'],
   ['../packages/adapter-cobol/src/shim/memory-reader', [197], 'evaluate'],
   ['../packages/adapter-cobol/src/shim/perform-escape', [27], 'evaluate'],
   ['../packages/adapter-cobol/src/shim/perform-frames', [36, 47, 55, 70], 'evaluate'],

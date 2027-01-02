@@ -227,6 +227,9 @@ export interface CobolProgram {
   entryStatement?: CobolStatementLocation;
   /** Every `#line` row of the generated C in order — lets the shim map a generated-C stop back to COBOL. */
   lineMap: CobolLineMapEntry[];
+  /** Attach only. Generated coordinates without the dump routine's source-location updates. */
+  plainLineMap?: CobolLineMapEntry[];
+  plainControlFlow?: CobolControlFlow;
 }
 
 export interface CobolControlFlow {
