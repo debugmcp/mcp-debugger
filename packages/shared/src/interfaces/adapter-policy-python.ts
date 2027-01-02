@@ -71,6 +71,97 @@ const PYDEVD_PAUSED_AT_NOTE = '(note: full exception trace is shown but executio
  */
 const PYDEVD_CURRENT_FRAME_MARK = ' (Current frame)';
 
+/**
+ * The same marker in the exception's traceback text (issue #1296).
+ * `build_exception_info_response` (`pydevd_comm.py`, debugpy 1.8.20) builds
+ * that text one block per exception of the chain: the frames, rendered by
+ * `traceback.StackSummary.format()` (`traceback.format_list` before Python
+ * 3.11), then `"%s: %s\n" % (stype, exc_desc)` (the class's qualname
+ * untrimmed and the description verbatim, any number of lines), then the
+ * block's `exc_context_msg`; the blocks are joined cause first. The marker is
+ * in the `FrameSummary` name, so it ends a frame header.
+ *
+ * A block's frame section is CPython's closed grammar for a formatted stack,
+ * read in `traceback.py` of CPython 3.13.12 (`StackSummary.format`,
+ * `format_frame_summary`), as pydevd calls it (no locals, no colour):
+ *   - a frame header, `  File "<path>", line <n>, in <name>`, the one form
+ *     whose trailing marker is taken off;
+ *   - under a header, lines indented by four spaces: the source line, the
+ *     caret/anchor lines (`~` and `^`, Python 3.11 and later) and, in the
+ *     3.13.12 source read, a multi-line statement's further lines and its
+ *     `...<n lines>...`;
+ *   - after a header, the repetition summary,
+ *     `  [Previous line repeated <n> more time(s)]`.
+ * The section ends at the first line that is none of these: the exception's
+ * own text, and everything after it is kept as written until one of pydevd's
+ * two chain sentences (`_cause_message`, `_context_message` in
+ * `pydevd_frame_utils.py`), alone on a line between two empty lines, starts
+ * the next block's frames.
+ *
+ * Plain text has limits the grammar cannot remove: the program's own text
+ * that looks like a frame header, a source line or a chain boundary (a
+ * message that reproduces a whole boundary and then a marked header, a class
+ * named with four leading spaces or like a header) cannot be told from the
+ * real thing, and a marked header quoted there loses the marker. A header
+ * split over lines by a newline in its file or function name is not a header
+ * of the grammar: the section ends at the first physical line that is not a
+ * traceback line, and the rest of that block keeps its marks, because reading
+ * on would mean guessing where the header ends, which a message could
+ * imitate. The split header's own first line can itself look like a complete
+ * header (a name such as `helper (Current frame)\npart`, or a file name
+ * holding `", line 1, in x (Current frame)`): it is read as one, and loses
+ * that suffix.
+ *
+ * The text comes from the debugged program (paths, names, messages), so the
+ * read is linear in its length: each line is tested with `startsWith` /
+ * `endsWith` first, and only then against a pattern with no unbounded
+ * wildcard.
+ */
+const PYDEVD_FRAME_LINE_START = '  File "';
+const PYDEVD_FRAME_LINE_SHAPE = /", line \d+, in /;
+const PYDEVD_FRAME_BODY_INDENT = '    ';
+const PYDEVD_REPEAT_LINE = /^ {2}\[Previous line repeated \d+ more times?\]$/;
+const PYDEVD_CHAIN_SENTENCES: ReadonlySet<string> = new Set([
+  'The above exception was the direct cause of the following exception:',
+  'During handling of the above exception, another exception occurred:'
+]);
+
+function withoutCurrentFrameMarks(text: string): string {
+  const lines = text.split('\n');
+  // Keep a `\r\n` ending as it was: the marker sits before the `\r`.
+  const bodyOf = (line: string | undefined): string | undefined =>
+    line !== undefined && line.endsWith('\r') ? line.slice(0, -1) : line;
+  let changed = false;
+  let inFrames = true;
+  let underHeader = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const body = bodyOf(line) as string;
+    if (!inFrames) {
+      if (PYDEVD_CHAIN_SENTENCES.has(body) && bodyOf(lines[i - 1]) === '' && bodyOf(lines[i + 1]) === '') {
+        inFrames = true;
+        underHeader = false;
+        i++; // the empty line after the sentence; the next block's frames follow it
+      }
+      continue;
+    }
+    if (body.startsWith(PYDEVD_FRAME_LINE_START) && PYDEVD_FRAME_LINE_SHAPE.test(body)) {
+      underHeader = true;
+      if (body.endsWith(PYDEVD_CURRENT_FRAME_MARK)) {
+        lines[i] = body.slice(0, -PYDEVD_CURRENT_FRAME_MARK.length) + line.slice(body.length);
+        changed = true;
+      }
+      continue;
+    }
+    if (underHeader && (body.startsWith(PYDEVD_FRAME_BODY_INDENT) || PYDEVD_REPEAT_LINE.test(body))) {
+      continue;
+    }
+    // Not the grammar: the exception's own text, kept as written until a chain sentence.
+    inFrames = false;
+  }
+  return changed ? lines.join('\n') : text;
+}
+
 /** debugpy's unverified-breakpoint sentence when `pydevd_file_utils.exists` finds no file on the target (issue #1320). */
 const DEBUGPY_MISSING_FILE_MESSAGE = 'Breakpoint in file that does not exist.';
 
@@ -418,10 +509,15 @@ export const PythonAdapterPolicy = {
   // At a user-unhandled stop pydevd (`pydevd_comm.py`) suffixes the exception
   // name — on the stopped event's `text`, the exceptionInfo `exceptionId` and
   // `typeName` alike — with where execution is paused. The class is what the
-  // snapshot reports (issue #985).
-  normalizeExceptionTypeName: (name: string): string => {
-    const note = name.indexOf(PYDEVD_PAUSED_AT_NOTE);
-    return note === -1 ? name : name.slice(0, note).trimEnd();
+  // snapshot reports (issue #985). In the traceback text it marks the live
+  // frame's header the way it marks the frame's name (issues #1143, #1296);
+  // only each block's frame section is read, with the limits stated above.
+  normalizeExceptionText: (text: string, part: 'typeName' | 'stackTrace'): string => {
+    if (part === 'stackTrace') {
+      return withoutCurrentFrameMarks(text);
+    }
+    const note = text.indexOf(PYDEVD_PAUSED_AT_NOTE);
+    return note === -1 ? text : text.slice(0, note).trimEnd();
   },
 
   // debugpy does not suspend a running target on attach, so an explicit

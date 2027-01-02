@@ -185,9 +185,9 @@ export async function composeStopSnapshot(
       // stored record at the write (issue #1047); applying the same lens here
       // keeps the snapshot right for a record written before that, and reads
       // the pair's shape through it.
-      const normalizeTypeName = ctx.selectPolicy?.(session.language)?.normalizeExceptionTypeName;
+      const normalizeText = ctx.selectPolicy?.(session.language)?.normalizeExceptionText;
       const withoutPausedAtNote = (value: string | undefined): string | undefined =>
-        value === undefined || normalizeTypeName === undefined ? value : normalizeTypeName(value);
+        value === undefined || normalizeText === undefined ? value : normalizeText(value, 'typeName');
       // The merged exceptionInfo's typed fields win over the raw stopped-event
       // pair: adapters disagree on the pair's orientation — the repo's own
       // pins show debugpy and the JDI bridge putting the exception NAME in

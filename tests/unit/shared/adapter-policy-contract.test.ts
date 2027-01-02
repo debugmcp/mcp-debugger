@@ -181,8 +181,8 @@ interface PinnedCapabilities {
   launchTargetKeys: readonly string[] | undefined;
   /** Whether the policy reads the launch config before answering a mode's filter ids (issue #985: python's pytest launches). */
   exceptionFiltersForLaunch: boolean;
-  /** Whether the policy undecorates the exception name its adapter reports (issue #985: pydevd's paused-at note). */
-  normalizeExceptionTypeName: boolean;
+  /** Whether the policy undecorates the exception text its adapter reports (issue #985: pydevd's paused-at note; #1296: its (Current frame) marker). */
+  normalizeExceptionText: boolean;
   /** Whether `next` stops once per token position, so step_over repeats it on the same line (issue #879). */
   stepsByTokenPosition: boolean | undefined;
   /** Whether a pause is preceded by an evaluation that gives an idle program something to run (issue #1146). */
@@ -244,7 +244,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: ['program', 'module', 'code'],
     exceptionFiltersForLaunch: true,
-    normalizeExceptionTypeName: true,
+    normalizeExceptionText: true,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -269,7 +269,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -294,7 +294,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: true,
     holdsBreakpointsWhilePauseArmed: true,
@@ -319,7 +319,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -345,7 +345,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -370,7 +370,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -396,7 +396,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: 'stopAtEntry',
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -422,7 +422,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -448,7 +448,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -474,7 +474,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: true,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -499,7 +499,7 @@ const PINNED: Record<DebugLanguage, PinnedCapabilities> = {
     entryStopLaunchKey: undefined,
     launchTargetKeys: undefined,
     exceptionFiltersForLaunch: false,
-    normalizeExceptionTypeName: false,
+    normalizeExceptionText: false,
     stepsByTokenPosition: undefined,
     wakesBeforePause: false,
     holdsBreakpointsWhilePauseArmed: undefined,
@@ -773,8 +773,8 @@ describe.each(LANGUAGES)('AdapterPolicy contract — %s', (language) => {
     expect(typeof policy.exceptionFiltersForLaunch === 'function').toBe(pinned.exceptionFiltersForLaunch);
   });
 
-  it('pins whether the policy undecorates the exception name its adapter reports (issue #985)', () => {
-    expect(typeof policy.normalizeExceptionTypeName === 'function').toBe(pinned.normalizeExceptionTypeName);
+  it('pins whether the policy undecorates the exception text its adapter reports (issues #985, #1296)', () => {
+    expect(typeof policy.normalizeExceptionText === 'function').toBe(pinned.normalizeExceptionText);
   });
 
   it('pins whether the policy explains an attach-time unbound breakpoint message (issues #357, #1320)', () => {
