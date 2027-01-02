@@ -761,7 +761,8 @@ export class Router {
       const body = response.body as DebugProtocol.StackTraceResponse['body'] | undefined;
       if (!response.success || !body || !Array.isArray(body.stackFrames) || generation !== this.state.generation) return response;
       this.state.lastThreadId = args.threadId;
-      annotateStackFrames(this.state, body.stackFrames, args.threadId, 0);
+      await annotateStackFrames(this.engine, this.state, body.stackFrames, args.threadId);
+      if (generation !== this.state.generation) return response;
       const nativeCount = body.totalFrames ?? body.stackFrames.length;
       const inserted = await insertPerformFrames(this.engine, this.state, this.logger, args.threadId, body.stackFrames);
       body.totalFrames = nativeCount + inserted;
@@ -799,7 +800,8 @@ export class Router {
         return undefined;
       }
       const raw = body.stackFrames.map((frame) => ({ ...frame, source: frame.source ? { ...frame.source } : undefined }));
-      annotateStackFrames(this.state, body.stackFrames, threadId, 0);
+      await annotateStackFrames(this.engine, this.state, body.stackFrames, threadId);
+      if (generation !== this.state.generation) return undefined;
       if (levels >= WALK_UP_STACK_LEVELS) {
         this.state.deepFetched.add(threadId);
       }

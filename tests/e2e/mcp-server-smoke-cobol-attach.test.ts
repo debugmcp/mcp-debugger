@@ -7,7 +7,7 @@
  * libcob / C$SLEEP (no COBOL source at the top of the stack), and the stack,
  * scopes and locals still show PAUSE's WORKING-STORAGE with WS-TICK counting.
  * Once with the symbol manifest regenerated from `sources` at attach time
- * (translate-only `cobc -C`, the binary untouched), once with `manifestDirs`
+ * (translate-only `cobc -x -C`, the binary untouched), once with `manifestDirs`
  * pointing at that regeneration. `detach_from_process` leaves the job alive.
  *
  * Self-skips without cobc (@requires-cobol). On Linux, Yama ptrace scope 1
@@ -23,7 +23,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely, createStatePoller } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked, type SkippableContext } from '../test-utils/helpers/adapter-spawn.js';
-import { hasCobolToolchain, prepareCobolExample, cobcEnv } from './cobol-example-utils.js';
+import { findCobc, GnuCobolBuilder } from '@debugmcp/adapter-cobol';
+import { hasCobolToolchain, cobolSourcePath, cobcEnv } from './cobol-example-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,7 +41,22 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
   let sessionId: string | null = null;
   let debuggee: ChildProcess | null = null;
 
+  const sourcePath = cobolSourcePath('pause');
+  let pauseBinary: string;
+
   beforeAll(async () => {
+    // The generic prebuilt fixtures omit -fdump=ALL, which changes generated
+    // line numbers. Exercise the same executable layout as a source launch.
+    const cobc = await findCobc();
+    if (!cobc) throw new Error('cobc unavailable');
+    const build = await new GnuCobolBuilder({ cobc }).build({
+      program: sourcePath,
+      mode: 'executable',
+      artifactRoot: path.join(path.dirname(sourcePath), '.debug-mcp-test', 'attach')
+    });
+    if (!build.success || !build.binaryPath) throw new Error(build.error ?? 'No pause executable');
+    pauseBinary = build.binaryPath;
+
     const distEntry = path.join(ROOT, 'dist', 'index.js');
     if (!existsSync(distEntry)) {
       throw new Error(`Debug MCP dist build missing at ${distEntry}. Run "pnpm build" before executing tests.`);
@@ -103,7 +119,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
   }
 
   function spawnPauseExample(): { sourcePath: string; binaryPath: string; pid: number } {
-    const { sourcePath, binaryPath } = prepareCobolExample('pause');
+    const binaryPath = pauseBinary;
     expect(existsSync(binaryPath)).toBe(true);
     // libcob's DLL lives beside cobc on Windows/MSYS2: the example needs that PATH.
     debuggee = spawn(binaryPath, [], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: cobcEnv() });
@@ -111,7 +127,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
     return { sourcePath, binaryPath, pid: debuggee.pid! };
   }
 
-  async function attachOrSkip(ctx: SkippableContext, pid: number, adapterConfig: Record<string, unknown>): Promise<void> {
+  async function attachOrSkip(ctx: SkippableContext, pid: number, adapterConfig: Record<string, unknown>): Promise<Record<string, unknown>> {
     const attachResponse = await call('attach_to_process', { processId: pid, stopOnEntry: true, adapterConfig });
     if (!attachResponse.success) {
       skipIfSpawnBlocked(ctx, attachResponse, 'COBOL');
@@ -122,6 +138,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
       throw new Error(`attach_to_process failed: ${JSON.stringify(attachResponse, null, 2)}`);
     }
     await pollState('paused', 20000);
+    return attachResponse;
   }
 
   /** The newest artifact directory a regeneration for the pause binary produced (beside the binary, under the host's environment root — issue #1035). */
@@ -143,7 +160,8 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
       expect(debuggee!.exitCode).toBeNull();
 
       sessionId = (await call('create_debug_session', { language: 'cobol', name: 'cobol-attach-sources' })).sessionId as string;
-      await attachOrSkip(ctx, pid, { program: binaryPath, sources: [sourcePath] });
+      const attached = await attachOrSkip(ctx, pid, { program: binaryPath, sources: [sourcePath] });
+      expect(attached.location).toMatchObject({ line: 12 });
 
       // Paused inside libcob / the OS sleep: the visible stack still names the COBOL frame.
       const frames = (await call('get_stack_trace', {})).stackFrames as Frame[];

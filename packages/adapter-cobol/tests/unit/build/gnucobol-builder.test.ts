@@ -277,9 +277,17 @@ describe('cobcArguments', () => {
     ]);
     // Several sources into one module: -b (cobc refuses `-m -o` with more than one input).
     expect(cobcArguments({ program: '/src/main.cob', mode: 'module', sources: ['/src/sub.cob'] }, '/out/MAIN.so', '/out/MAIN.lst', ['/src/main.cob', '/src/sub.cob'])[0]).toBe('-b');
-    expect(cobcArguments({ program: '/bin/app', mode: 'manifest-only', sources }, undefined, '/out/app.lst', sources)).toEqual([
-      '-C', '-g', '-fdump=ALL', '--save-temps', '-t', '/out/app.lst', '-ftsymbols', '-A', '-O0 -gdwarf-4', '-I', '/src', '/src/hello.cob', '/src/sub.cob'
-    ]);
+    expect(cobcArguments({ program: '/bin/mod' + moduleExtension(process.platform), mode: 'manifest-only' }, undefined, '/out/mod.lst', sources)[0]).toBe('-C');
+  });
+
+  it('translates with the executable main wrapper and all build options, without linking', () => {
+    const options = { dialect: 'ibm', runtimeChecks: true, copybookDirs: ['/cpy'], cobcFlags: ['-Wall'] };
+    const build = cobcArguments({ ...options, program: sources[0], mode: 'executable' }, undefined, '/out/app.lst', sources);
+    for (const program of ['/bin/app', sources[0]]) {
+      const regen = cobcArguments({ ...options, program, mode: 'manifest-only' }, undefined, '/out/app.lst', sources);
+      expect(regen).toContain('-C');
+      expect(regen.filter(arg => arg !== '-C')).toEqual(build);
+    }
   });
 
   it('emits -fixed for fixed format and nothing when the format is left to cobc', () => {
@@ -838,11 +846,27 @@ describe('GnuCobolBuilder', () => {
       const artifactDir = path.join(artifactRoot, ENV, 'app-manifest', result.buildKey);
       expect(result.artifactDir).toBe(artifactDir);
       expect(spawn.calls[0].args).toEqual([
-        '-C', '-g', '-fdump=ALL', '--save-temps', '-t', path.join(artifactDir, 'app.lst'), '-ftsymbols', '-A', '-O0 -gdwarf-4', '-I', path.dirname(program), program
+        '-x', '-C', '-g', '-fdump=ALL', '--save-temps', '-t', path.join(artifactDir, 'app.lst'), '-ftsymbols', '-A', '-O0 -gdwarf-4', '-I', path.dirname(program), program
       ]);
       expect(spawn.calls[0].args).not.toContain('-o');
       expect(readJson<ManifestIndex>(path.join(artifactDir, MANIFEST_INDEX_NAME))).toMatchObject({ mode: 'manifest-only', binary: exe, outputName: 'app' });
       expect(result.manifestPaths).toEqual([path.join(artifactDir, `hello${MANIFEST_SUFFIX}`)]);
+    });
+
+    it('only gives the first translation unit an executable entry point', async () => {
+      const spawn = fakeSpawn();
+      const sub = path.join(srcDir, 'sub.cob');
+      fs.writeFileSync(sub, 'SUB');
+      const result = await makeBuilder(spawn).build({ program: exe, sources: [program, sub], mode: 'manifest-only', artifactRoot });
+      expect(result.success).toBe(true);
+      expect(spawn.calls).toHaveLength(2);
+      const [mainArgs, subArgs] = spawn.calls.map(call => call.args);
+      expect(mainArgs.slice(0, 2)).toEqual(['-x', '-C']);
+      expect(mainArgs).not.toContain(sub);
+      expect(subArgs[0]).toBe('-C');
+      expect(subArgs).not.toContain('-x');
+      expect(subArgs).not.toContain(program);
+      expect(subArgs).toContain(sub);
     });
 
     it('reuses a fresh manifest-only artifact without needing an output binary', async () => {

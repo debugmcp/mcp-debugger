@@ -29,6 +29,34 @@ describe('cobol shim stackTrace and scopes', () => {
     h = undefined;
   });
 
+  it.each([
+    ['matching statement', '32', HELLO_COB, HELLO_C, true],
+    ['different statement', '34', HELLO_COB, HELLO_C, false],
+    ['different source', '32', SUB_COB, HELLO_C, false],
+    ['unavailable statement', undefined, HELLO_COB, HELLO_C, false],
+    ['different generated file', '32', HELLO_COB, MAIN_C, false]
+  ] as const)('checks a regenerated attach mapping against the running module (%s)', async (_, line, source, generated, matches) => {
+    const manifest = helloManifest(ROOT);
+    manifest.generator.argv = ['-x', '-C', '-g'];
+    h = await startShim({
+      manifests: [manifest],
+      engineSetup: engine => {
+        engine.on('evaluate', (args: { expression: string }) => {
+          if (!line || !args.expression.includes('module_stmt')) return engineError('unavailable');
+          return { result: args.expression.includes('module_sources') ? JSON.stringify(source) : line, variablesReference: 0 };
+        });
+      }
+    });
+    await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
+    const raw = frame(1, 'HELLO_', generated, 130);
+    const [result] = await stopWithFrames(h, [raw]);
+    if (matches) {
+      expect(result).toMatchObject({ source: { path: HELLO_COB }, line: 32 });
+    } else {
+      expect(result).toEqual(raw);
+    }
+  });
+
   it('lists the active PERFORMs as frames under the program, and reads their scopes in the real frame', async () => {
     const manifest = helloManifest(ROOT);
     manifest.programs[0].procedure.paragraphs[0].labelId = 4;

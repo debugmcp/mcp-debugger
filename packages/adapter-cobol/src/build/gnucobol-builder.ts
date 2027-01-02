@@ -5,7 +5,7 @@
  * Three modes share one invocation shape:
  * - `executable`: `cobc -x … -o <dir>/<name>[.exe] <sources>` — source launch.
  * - `module`: `cobc -m … -o <dir>/<name>.<dll|so|dylib> <source>` — dynamically CALLed programs.
- * - `manifest-only`: `cobc -C … <sources>` — translate only; regenerates the
+ * - `manifest-only`: `cobc [-x] -C … <sources>` — translate only; regenerates the
  *   manifest for a prebuilt executable without touching it.
  *
  * Measured constraints (issue #759 spike):
@@ -183,17 +183,22 @@ export function cobcArguments(
   request: CobolBuildRequest,
   outputPath: string | undefined,
   listingPath: string,
-  sources: string[]
+  sources: string[],
+  unit: 'all' | 'main' | 'subprograms' = 'all'
 ): string[] {
   const args: string[] = [];
-  if (request.mode === 'executable') {
+  // -C stops before compilation. Keep -x for an executable's main wrapper:
+  // omitting it moves every generated statement in the body (#1294).
+  const translate = request.mode === 'manifest-only';
+  if (request.mode === 'executable' || (translate && unit !== 'subprograms' && !isCobolModuleFile(request.program))) {
     args.push('-x');
-  } else if (request.mode === 'module') {
+  }
+  if (request.mode === 'module') {
     // `-m` takes one input per module; several statically linked sources go into one
     // module with `-b` (measured: `-m -o X a.cob b.cob` is "-o option invalid in this
     // combination" on cobc 3.2, `-b` builds a single DYNMAIN.dll that cobcrun runs).
     args.push(sources.length > 1 ? '-b' : '-m');
-  } else {
+  } else if (translate) {
     args.push('-C');
   }
   args.push('-g', '-fdump=ALL', '--save-temps', '-t', listingPath, '-ftsymbols', '-A', C_COMPILE_FLAGS);
@@ -218,11 +223,24 @@ export function cobcArguments(
     args.push('--debug');
   }
   args.push(...(request.cobcFlags ?? []));
-  if (outputPath) {
+  if (outputPath && !translate) {
     args.push('-o', outputPath);
   }
-  args.push(...sources);
+  args.push(...(unit === 'main' ? sources.slice(0, 1) : unit === 'subprograms' ? sources.slice(1) : sources));
   return args;
+}
+
+// With -x -C cobc treats *every* source as a main program, rejecting
+// PROCEDURE DIVISION USING. Keep the same search path for both passes.
+function compilerRuns(request: CobolBuildRequest, output: string | undefined, listing: string, sources: string[]) {
+  if (request.mode !== 'manifest-only' || isCobolModuleFile(request.program) || sources.length === 1) {
+    return [{ argv: cobcArguments(request, output, listing, sources), listing }];
+  }
+  const subListing = listing + '.sub.lst';
+  return [
+    { argv: cobcArguments(request, output, listing, sources, 'main'), listing },
+    { argv: cobcArguments(request, output, subListing, sources, 'subprograms'), listing: subListing }
+  ];
 }
 
 /** The argv with output/listing paths removed — the part of the command that belongs in the build key. */
@@ -564,7 +582,7 @@ export class GnuCobolBuilder {
     // Reuse the previous artifact when nothing it depended on changed — its
     // content key was computed after the build over the same file set.
     if (previous && previousIndex && previousIndex.contentKey === buildKey && !request.forceRebuild) {
-      const reusedArgs = cobcArguments(request, previousIndex.binary, path.join(previous.artifactDir, `${name}.lst`), sources);
+      const reusedArgs = compilerRuns(request, previousIndex.binary, path.join(previous.artifactDir, `${name}.lst`), sources)[0].argv;
       this.deps.logger?.info?.(`[GnuCobolBuilder] Reusing artifacts ${previous.artifactDir} (build key ${previousIndex.buildKey}, unchanged inputs)`);
       const manifests = previousIndex.manifests.map((file) => readJson<CobolManifest>(file)).filter((m): m is CobolManifest => m !== undefined);
       return {
@@ -584,27 +602,30 @@ export class GnuCobolBuilder {
     const artifactDir = this.claimArtifactDir(programRoot, buildKey);
     const outputPath = this.outputPathFor(request, artifactDir, name);
     const listingPath = path.join(artifactDir, `${name}.lst`);
-    const args = cobcArguments(request, outputPath, listingPath, sources);
-
-    this.deps.logger?.info?.(`[GnuCobolBuilder] ${this.deps.cobc.path} ${args.join(' ')} (cwd ${artifactDir})`);
-    const run = await this.runCobc(args, artifactDir);
+    const runs = compilerRuns(request, outputPath, listingPath, sources);
+    const args = runs[0].argv;
     const diagnostics: string[] = [];
-    if (run.stderr.trim().length > 0) {
-      diagnostics.push(sanitizeStderrTail(run.stderr, { maxLines: 20, maxChars: 2000 }));
-    }
-    if (!run.ok) {
-      const detail = sanitizeStderrTail(run.stderr || run.stdout, { maxLines: 50, maxChars: 4000 });
-      return {
-        success: false,
-        error: run.error ?? `cobc exited with code ${run.code}${detail ? `: ${detail}` : ''}`,
-        artifactDir,
-        manifestPaths: [],
-        manifests: [],
-        buildKey,
-        compiled: true,
-        diagnostics,
-        argv: args
-      };
+    const deadline = Date.now() + this.timeoutMs;
+    for (const { argv } of runs) {
+      this.deps.logger?.info?.(`[GnuCobolBuilder] ${this.deps.cobc.path} ${argv.join(' ')} (cwd ${artifactDir})`);
+      const run = await this.runCobc(argv, artifactDir, Math.max(1, deadline - Date.now()));
+      if (run.stderr.trim().length > 0) {
+        diagnostics.push(sanitizeStderrTail(run.stderr, { maxLines: 20, maxChars: 2000 }));
+      }
+      if (!run.ok) {
+        const detail = sanitizeStderrTail(run.stderr || run.stdout, { maxLines: 50, maxChars: 4000 });
+        return {
+          success: false,
+          error: run.error ?? `cobc exited with code ${run.code}${detail ? `: ${detail}` : ''}`,
+          artifactDir,
+          manifestPaths: [],
+          manifests: [],
+          buildKey,
+          compiled: true,
+          diagnostics,
+          argv
+        };
+      }
     }
     if (request.mode !== 'manifest-only' && outputPath && !fs.existsSync(outputPath)) {
       return {
@@ -632,13 +653,14 @@ export class GnuCobolBuilder {
         continue;
       }
       try {
+        const unit = source === sources[0] ? runs[0] : runs[1] ?? runs[0];
         const manifest = parseGeneratedC({
           cPath,
-          lstPath: fs.existsSync(listingPath) ? listingPath : undefined,
+          lstPath: fs.existsSync(unit.listing) ? unit.listing : undefined,
           generator: {
             cobcVersion: this.deps.cobc.versionLine ?? 'unknown',
             cobcPath: this.deps.cobc.path,
-            argv: args,
+            argv: unit.argv,
             dialect: request.dialect,
             format: request.format ?? 'auto',
             buildKey,
@@ -854,7 +876,7 @@ export class GnuCobolBuilder {
     }
   }
 
-  private runCobc(args: string[], cwd: string): Promise<{ ok: boolean; code: number | null; stdout: string; stderr: string; error?: string }> {
+  private runCobc(args: string[], cwd: string, timeoutMs: number): Promise<{ ok: boolean; code: number | null; stdout: string; stderr: string; error?: string }> {
     return new Promise((resolve) => {
       let stdout = '';
       let stderr = '';
@@ -876,7 +898,7 @@ export class GnuCobolBuilder {
       const timer = setTimeout(() => {
         try { child.kill(); } catch { /* ignore */ }
         finish({ ok: false, code: null, error: `cobc timed out after ${this.timeoutMs} ms` });
-      }, this.timeoutMs);
+      }, timeoutMs);
       child.stdout?.on('data', (data: Buffer | string) => { stdout += data.toString(); });
       child.stderr?.on('data', (data: Buffer | string) => { stderr += data.toString(); });
       child.on('error', (err: unknown) => finish({ ok: false, code: null, error: `Failed to start cobc: ${err instanceof Error ? err.message : String(err)}` }));
