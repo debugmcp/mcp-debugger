@@ -852,6 +852,7 @@ describe('CobolDebugAdapter', () => {
         program: path.join(tmp, 'bin', 'payroll'),
         sources: [path.join(tmp, 'src', 'payroll.cob'), path.join(tmp, 'src', 'sub.cob')],
         mode: 'manifest-only',
+        attach: true,
         dialect: 'ibm',
         format: undefined,
         copybookDirs: [path.join(tmp, 'cpy')],
@@ -868,6 +869,13 @@ describe('CobolDebugAdapter', () => {
         expect(result).not.toHaveProperty(key);
       }
       expect(adapter.buildAdapterCommand(adapterConfig({ logDir: '' })).args).toContain(buildResult('payroll').artifactDir);
+    });
+
+    it('consumes runner for module attach without a program hint', async () => {
+      buildMock.mockResolvedValue(buildResult('pause'));
+      const result = await adapter.transformAttachConfig({ request: 'attach', processId: 7, runner: 'cobcrun', sources: ['pause.cob'] });
+      expect(result).not.toHaveProperty('runner');
+      expect(buildMock).toHaveBeenCalledWith(expect.objectContaining({ mode: 'manifest-only', runner: 'cobcrun' }));
     });
 
     it('anchors the regeneration on the first source when no program is named', async () => {
