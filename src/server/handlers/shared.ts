@@ -406,7 +406,10 @@ export function emittableStopInfo(ctx: ToolContext, stop:
 export function redactionSummary(
   items: Array<{ redacted?: boolean }>
 ): { masked: number; notice: string } | undefined {
-  const masked = items.filter(item => item.redacted).length;
+  return redactionSummaryFromCount(items.filter(item => item.redacted).length);
+}
+
+export function redactionSummaryFromCount(masked: number): { masked: number; notice: string } | undefined {
   return masked > 0 ? { masked, notice: REDACTION_NOTICE } : undefined;
 }
 
