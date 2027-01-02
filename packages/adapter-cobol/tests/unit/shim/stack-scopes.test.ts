@@ -102,15 +102,18 @@ describe('cobol shim stackTrace and scopes', () => {
       throw new Error('capture only');
     } }, state, [frame(1, 'HELLO_', HELLO_C, 130)], () => {});
     // Execute the shim's fixed /py expression against zeroed, maintained and plain modules.
-    const probe = spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', `
+    // Skip unless a Python really runs: on Windows a bare `python` can be the Store stub, which exits non-zero.
+    const python = process.platform === 'win32' ? 'python' : 'python3';
+    const usable = spawnSync(python, ['-c', 'print(1)'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+    if (usable.error || usable.status !== 0 || usable.stdout.trim() !== '1') return ctx.skip();
+    const probe = spawnSync(python, ['-c', `
 from types import SimpleNamespace as NS
 for name, table in [(0, 0), (1, 1), (1, 0)]:
     fields = dict(module_name=name, module_sources=table, module_stmt=0)
     module = NS(GetChildMemberWithName=lambda key: NS(GetValueAsUnsigned=lambda default=0: fields[key]))
     lldb = NS(frame=NS(FindVariable=lambda key: NS(Dereference=lambda: module)))
     print(${expression.slice(4)})
-`], { encoding: 'utf8', windowsHide: true });
-    if ((probe.error as NodeJS.ErrnoException)?.code === 'ENOENT') return ctx.skip();
+`], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
     expect(probe.status, probe.stderr).toBe(0);
     expect(probe.stdout.trim().split(/\r?\n/)).toEqual(['unreadable', 'unreadable', 'unmaintained']);
   });
