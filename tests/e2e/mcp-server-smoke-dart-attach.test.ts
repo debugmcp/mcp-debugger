@@ -11,7 +11,7 @@ import { existsSync, mkdtempSync, rmSync } from 'fs';
 import { spawn, type ChildProcess } from 'child_process';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
-import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
+import { parseSdkToolResult, callToolSafely, createStatePoller } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked } from '../test-utils/helpers/adapter-spawn.js';
 import { DART_EXAMPLES, DART_PROBE_DIR, bpLine, dartEnv, findDartSync, hasDartToolchain, prepareDartProbe } from './dart-example-utils.js';
 
@@ -67,15 +67,7 @@ describe.skipIf(SKIP_DART)('MCP Server Dart Attach Smoke Test @requires-dart', (
     return sessions.find(s => s.id === sessionId);
   }
 
-  async function pollState(want: string, timeoutMs: number) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const snap = await getSession();
-      if (snap?.state === want) return snap;
-      await wait(250);
-    }
-    return undefined;
-  }
+  const pollState = createStatePoller(getSession, 250);
 
   function startTarget(vmArgs: string[]): ChildProcess {
     const dart = findDartSync()!;

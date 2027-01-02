@@ -21,7 +21,7 @@ import { existsSync, readdirSync, statSync } from 'fs';
 import { spawn, type ChildProcess } from 'child_process';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { Client } from '@modelcontextprotocol/client';
-import { parseSdkToolResult, callToolSafely } from './smoke-test-utils.js';
+import { parseSdkToolResult, callToolSafely, createStatePoller } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked, type SkippableContext } from '../test-utils/helpers/adapter-spawn.js';
 import { hasCobolToolchain, prepareCobolExample, cobcEnv } from './cobol-example-utils.js';
 
@@ -82,21 +82,12 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
     return parseSdkToolResult(await mcpClient!.callTool({ name, arguments: { sessionId, ...args } })) as Record<string, unknown>;
   }
 
-  async function sessionState(): Promise<string | undefined> {
+  async function getSession() {
     const res = parseSdkToolResult(await mcpClient!.callTool({ name: 'list_debug_sessions', arguments: {} }));
-    return ((res.sessions ?? []) as Array<{ id: string; state?: string }>).find(s => s.id === sessionId)?.state;
+    return ((res.sessions ?? []) as Array<{ id: string; state?: string }>).find(s => s.id === sessionId);
   }
 
-  async function pollState(want: string, timeoutMs: number): Promise<boolean> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if ((await sessionState()) === want) {
-        return true;
-      }
-      await wait(400);
-    }
-    return false;
-  }
+  const pollState = createStatePoller(getSession, 400);
 
   async function localsByName(): Promise<Map<string, Variable>> {
     const res = await call('get_local_variables', {});
@@ -130,7 +121,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
       }
       throw new Error(`attach_to_process failed: ${JSON.stringify(attachResponse, null, 2)}`);
     }
-    expect(await pollState('paused', 20000), 'attached session should be paused (stopOnEntry)').toBe(true);
+    await pollState('paused', 20000);
   }
 
   /** The newest artifact directory a regeneration for the pause binary produced (beside the binary, under the host's environment root — issue #1035). */
@@ -180,10 +171,10 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
 
       // Let the job run, pause it again: WS-TICK moved on and is read from the new stop.
       expect((await call('continue_execution', {})).success).toBe(true);
-      expect(await pollState('running', 5000)).toBe(true);
+      await pollState('running', 5000);
       await wait(2500);
       expect((await call('pause_execution', {})).success).toBe(true);
-      expect(await pollState('paused', 10000)).toBe(true);
+      await pollState('paused', 10000);
       const tick2 = await readTick();
       expect(tick2).toBeGreaterThan(tick1);
 
@@ -212,7 +203,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
       const set = await call('set_breakpoint', { file: sourcePath, line: 12, condition: `WS-TICK NOT < ${target}` });
       expect(set.success, JSON.stringify(set)).toBe(true);
       expect((await call('continue_execution', {})).success).toBe(true);
-      expect(await pollState('paused', 15000), 'the job should stop once WS-TICK reaches the target').toBe(true);
+      await pollState('paused', 15000);
       expect(await readTick()).toBe(target);
 
       expect((await call('detach_from_process', {})).success).toBe(true);
