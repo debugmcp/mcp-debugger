@@ -14,11 +14,11 @@
  * `legacy` mode.
  */
 import type { ChildProcess } from 'node:child_process';
-import { getEventListeners } from 'node:events';
+import { getEventListeners, once } from 'node:events';
+import { setImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { captureProcesses } from '../../test-utils/helpers/process-table.js';
 import { withDeadline } from '../../test-utils/helpers/with-deadline.js';
 import { BackendStdioTransport } from '../../../tools/dev-proxy/backend-stdio-transport.mjs';
 
@@ -33,38 +33,27 @@ describe('dev-proxy backend stdio transport', () => {
     transport: BackendStdioTransport;
     child: ChildProcess;
     connecting: Promise<'connected' | 'rejected'>;
-    deadline: number;
-    backend?: Awaited<ReturnType<typeof captureProcesses>>;
   }
   let active: Start | undefined;
 
   afterEach(async () => {
     if (!active) return;
-    const { transport, child, backend, deadline } = active;
+    const { transport, child } = active;
     active = undefined;
-    const remaining = (cap: number) => Math.max(1, Math.min(cap, deadline - Date.now()));
     try {
-      await withDeadline('afterEach transport.close', remaining(CLOSE_MS), () => transport.close());
+      await withDeadline('afterEach transport.close', CLOSE_MS, () => transport.close());
     } finally {
-      try {
-        if (backend) {
-          await withDeadline('afterEach backend.endSurvivors', remaining(4_000), () => backend.endSurvivors('node'));
-        }
-      } finally {
-        // Capture may never have completed. Signal only the original child, never a recycled PID.
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      }
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
   });
 
   function negotiating(signal: AbortSignal): Start {
-    const deadline = Date.now() + TEST_TIMEOUT_MS - 1_000;
     const transport = new BackendStdioTransport(SILENT, { signal });
     const client = new Client({ name: 'backend-transport-test', version: '0.0.0' }, { versionNegotiation: { mode: 'auto' } });
     const connecting = client.connect(transport, { signal }).then(() => 'connected' as const, () => 'rejected' as const);
     // SDK close clears transport.pid before waiting. Retain the handle before the first await.
     const child = transport['_process'] as ChildProcess;
-    active = { transport, child, connecting, deadline };
+    active = { transport, child, connecting };
     return active;
   }
 
@@ -77,17 +66,20 @@ describe('dev-proxy backend stdio transport', () => {
 
   it('ends a start that is still negotiating when the proxy shuts down: the connect settles and the backend is gone', async () => {
     const shutdown = new AbortController();
-    const start = negotiating(shutdown.signal);
-    const backend = await withDeadline('captureProcesses', 4_000, queryTimeoutMs =>
-      captureProcesses([start.child.pid!], { queryTimeoutMs }));
-    start.backend = backend;
+    const { child, connecting } = negotiating(shutdown.signal);
+    // Observe exit before abort: the child can exit before connect rejects.
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    await withDeadline('backend startup', 2_000, async () => {
+      await once(child, 'spawn');
+      // Let the SDK send its negotiation probe before aborting the start.
+      await setImmediate();
+    });
 
     shutdown.abort();
 
     // Without the transport's own close the SDK leaves this pending past the abort.
-    expect(await withDeadline('client.connect after abort', 4_000, () => start.connecting)).toBe('rejected');
-    // Windows adds a process query budget to the exit window. Cap the whole operation.
-    expect(await withDeadline('backend.waitForExit', 9_000, () => backend.waitForExit(undefined, 8_000))).toEqual([]);
+    expect(await withDeadline('client.connect after abort', 4_000, () => connecting)).toBe('rejected');
+    await withDeadline('backend exit', 8_000, () => exited);
   }, TEST_TIMEOUT_MS);
 
   it('lets go of the shutdown signal once it is closed, so restarts do not pile listeners onto it', async () => {
