@@ -277,7 +277,7 @@ describe('cobcArguments', () => {
     ]);
     // Several sources into one module: -b (cobc refuses `-m -o` with more than one input).
     expect(cobcArguments({ program: '/src/main.cob', mode: 'module', sources: ['/src/sub.cob'] }, '/out/MAIN.so', '/out/MAIN.lst', ['/src/main.cob', '/src/sub.cob'])[0]).toBe('-b');
-    expect(cobcArguments({ program: '/bin/mod' + moduleExtension(process.platform), mode: 'manifest-only' }, undefined, '/out/mod.lst', sources)[0]).toBe('-C');
+    expect(cobcArguments({ program: '/bin/cobcrun', mode: 'manifest-only', runner: 'cobcrun' }, undefined, '/out/mod.lst', sources)[0]).toBe('-C');
   });
 
   it('translates with the executable main wrapper and all build options, without linking', () => {
@@ -867,6 +867,31 @@ describe('GnuCobolBuilder', () => {
       expect(subArgs).not.toContain('-x');
       expect(subArgs).not.toContain(program);
       expect(subArgs).toContain(sub);
+      expect(parseGeneratedC).toHaveBeenCalledWith(expect.objectContaining({
+        cPath: path.join(result.artifactDir!, 'sub.c'),
+        lstPath: subArgs[subArgs.indexOf('-t') + 1],
+        generator: expect.objectContaining({ argv: subArgs })
+      }));
+      expect(subArgs[subArgs.indexOf('-t') + 1]).not.toBe(mainArgs[mainArgs.indexOf('-t') + 1]);
+    });
+
+    it('charges the first translation against the second timeout', async () => {
+      const sub = path.join(srcDir, 'sub.cob');
+      fs.writeFileSync(sub, 'SUB');
+      const spawn = fakeSpawn();
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+      const timers = vi.spyOn(globalThis, 'setTimeout');
+      try {
+        const builder = makeBuilder(spawn, { timeoutMs: 500, spawnFn: (...args) => {
+          now.mockReturnValue(1300);
+          return spawn.spawnFn(...args);
+        } });
+        await builder.build({ program: exe, sources: [program, sub], mode: 'manifest-only', artifactRoot });
+        expect(timers.mock.calls.map(call => call[1])).toContain(200);
+      } finally {
+        timers.mockRestore();
+        now.mockRestore();
+      }
     });
 
     it('reuses a fresh manifest-only artifact without needing an output binary', async () => {

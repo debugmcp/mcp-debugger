@@ -16,6 +16,7 @@
 import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import type { CachedFrame, SessionState } from '../session-state.js';
+import type { CobolSourceFile } from '../../manifest/schema.js';
 import type { EngineRequester } from '../engine-client.js';
 import { normalisePath, type ProgramEntry } from '../manifest-registry.js';
 
@@ -34,25 +35,64 @@ function identifyProgram(state: SessionState, frame: DebugProtocol.StackFrame): 
   return owners.length === 1 ? owners[0] : undefined;
 }
 
-// libcob's COB_GET_LINE_NUM and COB_GET_FILE_NUM split module_stmt at bit 20.
-// Read the running module's own source table: its indices aren't manifest IDs.
-async function matchesStatement(engine: EngineRequester, frameId: number, source: string, line: number): Promise<boolean> {
-  const read = async (expression: string) => {
-    const response = await engine.request('evaluate', { expression, frameId, context: 'variables' });
-    return response.success ? (response.body as DebugProtocol.EvaluateResponse['body'])?.result : undefined;
-  };
+// One fixed CodeLLDB expression reads libcob's packed line and source in the
+// selected frame. The source index belongs to the module, not the manifest.
+const STATEMENT_EXPRESSION =
+  '/py (lambda m: (lambda n: "%d|%s" % (n & 0xfffff, ' +
+  'm.GetChildMemberWithName("module_sources").GetChildAtIndex(n >> 20, True, True).GetSummary()) if n else "")' +
+  '(m.GetChildMemberWithName("module_stmt").GetValueAsUnsigned()))(lldb.frame.FindVariable("module").Dereference())';
+
+interface Statement { source: CobolSourceFile; line: number }
+
+async function readStatement(engine: EngineRequester, frameId: number, entry: ProgramEntry, timeout: number): Promise<Statement | undefined> {
   try {
-    if (Number(await read('/nat (unsigned int)(module->module_stmt & 0xfffff)')) !== line) return false;
-    const result = await read('/nat module->module_sources[module->module_stmt >> 20]');
-    const file: unknown = result && JSON.parse(result);
-    return typeof file === 'string' && normalisePath(file) === normalisePath(source);
+    const response = await engine.request('evaluate', { expression: STATEMENT_EXPRESSION, frameId, context: 'variables' }, timeout);
+    const result = (response.body as DebugProtocol.EvaluateResponse['body'])?.result;
+    if (!response.success || !result) return;
+    // CodeLLDB quotes the Python string. The inner LLDB summary quotes the path.
+    const value: string = result.startsWith('"') ? JSON.parse(result) : result;
+    const parts = /^(\d+)\|(?:0x[\da-f]+\s+)?(".*")$/i.exec(value);
+    if (!parts || !Number(parts[1])) return;
+    const file = normalisePath(JSON.parse(parts[2]));
+    const sources = entry.manifest.sources;
+    const segments = file.split('/').filter(part => part && part !== '..' && part !== '.');
+    while (segments.length) {
+      const suffix = '/' + segments.join('/');
+      const matches = sources.filter(source => ('/' + normalisePath(source.path)).endsWith(suffix));
+      if (matches.length === 1) return { source: matches[0], line: Number(parts[1]) };
+      if (matches.length > 1) return;
+      segments.shift();
+    }
   } catch {
-    // Without readable debug data keep the engine location.
-    return false;
+    // Timeout, missing symbols or an unreadable summary: retain the normal mapping.
   }
 }
 
-async function annotateOne(engine: EngineRequester, state: SessionState, frame: DebugProtocol.StackFrame, index: number, threadId: number): Promise<CachedFrame> {
+/** Client stack only. Keep the cache used by stepping and PERFORM reconstruction unchanged. */
+export async function readRuntimeStatements(engine: EngineRequester, state: SessionState, frames: DebugProtocol.StackFrame[], warn: () => void): Promise<Map<number, Statement>> {
+  const updates = new Map<number, Statement>();
+  if (state.mode !== 'attach') return updates;
+  const generation = state.generation;
+  const deadline = Date.now() + 250;
+  const seen = new Set<ProgramEntry>();
+  let fallback = false;
+  for (const frame of frames) {
+    const entry = state.registry.programByFunction(frame.name);
+    if (!entry || frame.name !== entry.program.cFunction || seen.has(entry)) continue;
+    seen.add(entry); // Recursive activations share the newest module statement.
+    if (!entry.manifest.generator?.argv?.includes('-C') || !state.registry.isGeneratedSource(entry, frame.source?.path)) continue;
+    const remaining = deadline - Date.now();
+    const statement = remaining > 0 && await state.memoise('module-stmt:' + entry.program.cFunction,
+      () => readStatement(engine, frame.id, entry, remaining));
+    if (generation !== state.generation) return new Map();
+    if (statement) updates.set(frame.id, statement);
+    else fallback = true;
+  }
+  if (fallback) warn();
+  return updates;
+}
+
+function annotateOne(state: SessionState, frame: DebugProtocol.StackFrame, index: number, threadId: number, statement?: Statement): CachedFrame {
   const entry = identifyProgram(state, frame);
   const base: CachedFrame = {
     id: frame.id,
@@ -73,14 +113,8 @@ async function annotateOne(engine: EngineRequester, state: SessionState, frame: 
   let remappedFromC: CachedFrame['remappedFromC'];
 
   if (isBody && !state.registry.isManifestSource(location.sourcePath) && state.registry.isGeneratedSource(entry, location.sourcePath)) {
-    const mapped = state.registry.mapGeneratedLine(entry, frame.line);
+    const mapped = statement ?? state.registry.mapGeneratedLine(entry, frame.line);
     if (mapped) {
-      if (state.mode === 'attach' && entry.manifest.generator?.argv?.includes('-C')) {
-        if (path.basename(normalisePath(location.sourcePath ?? '')) !== path.basename(normalisePath(program.generated.c))) return base;
-        const matches = await state.memoise(`module-stmt:${frame.id}`, () =>
-          matchesStatement(engine, frame.id, mapped.source.path, mapped.line));
-        if (!matches) return base;
-      }
       remappedFromC = { path: location.sourcePath ?? '', line: frame.line };
       location.sourcePath = path.normalize(mapped.source.path);
       location.line = mapped.line;
@@ -114,16 +148,18 @@ async function annotateOne(engine: EngineRequester, state: SessionState, frame: 
 }
 
 /** Rewrite the frames in place and cache them for this generation. */
-export async function annotateStackFrames(engine: EngineRequester, state: SessionState, frames: DebugProtocol.StackFrame[], threadId: number, startFrame = 0): Promise<CachedFrame[]> {
+export function annotateStackFrames(state: SessionState, frames: DebugProtocol.StackFrame[], threadId: number, startFrame = 0, statements?: Map<number, Statement>): CachedFrame[] {
   state.ensureManifests();
   const cached: CachedFrame[] = [];
-  const generation = state.generation;
-  for (const [i, frame] of frames.entries()) {
-    const entry = await annotateOne(engine, state, frame, startFrame + i, threadId);
-    if (generation !== state.generation) break;
+  frames.forEach((frame, i) => {
+    const statement = statements?.get(frame.id);
+    // Preserve the original step origin and PERFORM cache. Only the client's
+    // copy uses the live statement, bypassing the generated line map.
+    const entry = annotateOne(state, statement ? { ...frame } : frame, startFrame + i, threadId);
+    if (statement) annotateOne(state, frame, startFrame + i, threadId, statement);
     state.cacheFrame(entry);
     cached.push(entry);
-  }
+  });
   return cached;
 }
 

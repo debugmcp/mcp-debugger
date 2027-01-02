@@ -36,6 +36,8 @@ export interface CobolBuildRequest {
   /** Additional sources compiled in the same invocation (static link), or the sources of a prebuilt binary. */
   sources?: string[];
   mode: CobolBuildMode;
+  /** Translate a module loaded by cobcrun without an executable wrapper. */
+  runner?: 'cobcrun';
   /** Basename of the output (defaults to the program's basename without extension). */
   outputName?: string;
   /** `-std=<dialect>` (ibm, mf, cobol85, default, …). */
@@ -190,7 +192,7 @@ export function cobcArguments(
   // -C stops before compilation. Keep -x for an executable's main wrapper:
   // omitting it moves every generated statement in the body (#1294).
   const translate = request.mode === 'manifest-only';
-  if (request.mode === 'executable' || (translate && unit !== 'subprograms' && !isCobolModuleFile(request.program))) {
+  if (request.mode === 'executable' || (translate && unit !== 'subprograms' && request.runner !== 'cobcrun')) {
     args.push('-x');
   }
   if (request.mode === 'module') {
@@ -233,7 +235,7 @@ export function cobcArguments(
 // With -x -C cobc treats *every* source as a main program, rejecting
 // PROCEDURE DIVISION USING. Keep the same search path for both passes.
 function compilerRuns(request: CobolBuildRequest, output: string | undefined, listing: string, sources: string[]) {
-  if (request.mode !== 'manifest-only' || isCobolModuleFile(request.program) || sources.length === 1) {
+  if (request.mode !== 'manifest-only' || request.runner === 'cobcrun' || sources.length === 1) {
     return [{ argv: cobcArguments(request, output, listing, sources), listing }];
   }
   const subListing = listing + '.sub.lst';

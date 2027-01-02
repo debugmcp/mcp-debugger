@@ -24,7 +24,7 @@ import { Client } from '@modelcontextprotocol/client';
 import { parseSdkToolResult, callToolSafely, createStatePoller } from './smoke-test-utils.js';
 import { skipIfSpawnBlocked, type SkippableContext } from '../test-utils/helpers/adapter-spawn.js';
 import { findCobc, GnuCobolBuilder } from '@debugmcp/adapter-cobol';
-import { hasCobolToolchain, cobolSourcePath, cobcEnv } from './cobol-example-utils.js';
+import { hasCobolToolchain, cobolSourcePath, cobcEnv, prepareCobolExample } from './cobol-example-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -118,8 +118,7 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
     return Number(tick!.value);
   }
 
-  function spawnPauseExample(): { sourcePath: string; binaryPath: string; pid: number } {
-    const binaryPath = pauseBinary;
+  function spawnPauseExample(binaryPath = pauseBinary): { sourcePath: string; binaryPath: string; pid: number } {
     expect(existsSync(binaryPath)).toBe(true);
     // libcob's DLL lives beside cobc on Windows/MSYS2: the example needs that PATH.
     debuggee = spawn(binaryPath, [], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: cobcEnv() });
@@ -151,6 +150,20 @@ describe.skipIf(SKIP_COBOL)('MCP Server COBOL Attach Smoke Test @requires-cobol'
     expect(dirs.length, `artifact directories under ${root}`).toBeGreaterThan(0);
     return dirs[0];
   }
+
+  it('keeps COBOL scopes and evaluation on a plain cobc -x -g build', async ctx => {
+    const { binaryPath, pid } = spawnPauseExample(prepareCobolExample('pause').binaryPath);
+    await wait(1200);
+    sessionId = (await call('create_debug_session', { language: 'cobol', name: 'plain-attach' })).sessionId as string;
+    await attachOrSkip(ctx, pid, { program: binaryPath, sources: [sourcePath] });
+    const raw = (await call('get_stack_trace', { includeInternals: true })).stackFrames as Frame[];
+    expect(raw.some(f => f.name?.includes('PAUSE: 0000-MAIN') && f.file?.endsWith('pause.cob'))).toBe(true);
+    const scopes = (await call('get_scopes', { frameId: raw[0].id })).scopes as Array<{ name: string }>;
+    expect(scopes[0].name).toContain('WORKING-STORAGE of PAUSE');
+    expect(String((await call('evaluate_expression', { expression: 'WS-TICK' })).result)).toBe(String(await readTick()));
+    expect((await call('detach_from_process', {})).success).toBe(true);
+    sessionId = null;
+  }, 120000);
 
   it(
     'attaches to a running COBOL job, regenerates its manifest from sources and shows WORKING-STORAGE from inside C$SLEEP',

@@ -8,6 +8,9 @@ import type { DebugProtocol } from '@vscode/debugprotocol';
 import { engineError, installMemory, type FakeEngine } from './fake-engine.js';
 import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtures.js';
 import { bringUp, frame, startShim, stopWithFrames, tick, type Harness } from './harness.js';
+import { SessionState } from '../../../src/shim/session-state.js';
+import { NOOP_LOGGER } from '../../../src/shim/logger.js';
+import { readRuntimeStatements } from '../../../src/shim/handlers/stack-trace.js';
 import { DEPTH_EXPRESSION } from '../../../src/shim/perform-frames.js';
 import { PERFORM_FRAME_ID_BASE } from '../../../src/shim/perform-stack.js';
 
@@ -30,31 +33,75 @@ describe('cobol shim stackTrace and scopes', () => {
   });
 
   it.each([
-    ['matching statement', '32', HELLO_COB, HELLO_C, true],
-    ['different statement', '34', HELLO_COB, HELLO_C, false],
-    ['different source', '32', SUB_COB, HELLO_C, false],
-    ['unavailable statement', undefined, HELLO_COB, HELLO_C, false],
-    ['different generated file', '32', HELLO_COB, MAIN_C, false]
-  ] as const)('checks a regenerated attach mapping against the running module (%s)', async (_, line, source, generated, matches) => {
+    ['attach', true, '34|"../hello.cob"', 34, 1],
+    ['attach', true, '38|"hello.cob"', 38, 1],
+    ['attach', true, '38|"other.cob"', 32, 1],
+    ['attach', true, '', 32, 1],
+    ['launch', true, '34|"hello.cob"', 32, 0],
+    ['attach', false, '34|"hello.cob"', 32, 0]
+  ] as const)('keeps COBOL scopes for %s regenerated=%s statement=%s', async (mode, regen, value, line, reads) => {
     const manifest = helloManifest(ROOT);
-    manifest.generator.argv = ['-x', '-C', '-g'];
-    h = await startShim({
-      manifests: [manifest],
-      engineSetup: engine => {
-        engine.on('evaluate', (args: { expression: string }) => {
-          if (!line || !args.expression.includes('module_stmt')) return engineError('unavailable');
-          return { result: args.expression.includes('module_sources') ? JSON.stringify(source) : line, variablesReference: 0 };
-        });
-      }
-    });
+    manifest.generator.argv = regen ? ['-x', '-C'] : ['-x'];
+    let count = 0;
+    h = await startShim({ manifests: [manifest], engineSetup: engine => {
+      installMemory(engine, helloMemory());
+      const memory = engine.handler('evaluate')!;
+      engine.on('evaluate', (args: { expression: string }, request) => {
+        if (!args.expression.includes('module_stmt')) return memory(args, request);
+        count++;
+        return value ? { result: JSON.stringify(value), variablesReference: 0 } : engineError('unavailable');
+      });
+    } });
+    await h.client.request(mode, { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
+    const frames = await stopWithFrames(h, [frame(1, 'HELLO_', HELLO_C, 130), frame(2, 'HELLO_', HELLO_C, 139)]);
+    expect(frames.map(f => f.line)).toEqual([line, 34]);
+    expect(frames[0].source?.path).toBe(HELLO_COB);
+    expect(frames[0].name).toContain(line === 38 ? '1000-INIT' : '0000-MAIN');
+    expect(scopesOf(await h.client.request('scopes', { frameId: 1 }))[0].name).toBe('WORKING-STORAGE');
+    await h.client.request('stackTrace', { threadId: 1, format: { hex: true } });
+    expect(count).toBe(reads);
+    await stopWithFrames(h, [frame(1, 'HELLO_', HELLO_C, 130)]);
+    expect(count).toBe(2 * reads);
+    if (!value) expect(h.client.events('output').filter(e => e.body.output.includes('manifestDirs'))).toHaveLength(1);
+  });
+
+  it('reads each module separately, including the caller, even in reverse manifest order', async () => {
+    const manifest = callsManifest(ROOT);
+    manifest.generator.argv = ['-C'];
+    manifest.programs.reverse();
+    h = await startShim({ manifests: [manifest], engineSetup: engine => {
+      engine.on('evaluate', (args: { expression: string; frameId: number }) => args.expression.includes('module_stmt')
+        ? { result: JSON.stringify(args.frameId === 1 ? '16|"sub.cob"' : '14|"main.cob"'), variablesReference: 0 }
+        : engineError('unavailable'));
+    } });
     await h.client.request('attach', { pid: 4242, __cobol: { manifestDirs: [h.manifestDir] } });
-    const raw = frame(1, 'HELLO_', generated, 130);
-    const [result] = await stopWithFrames(h, [raw]);
-    if (matches) {
-      expect(result).toMatchObject({ source: { path: HELLO_COB }, line: 32 });
-    } else {
-      expect(result).toEqual(raw);
-    }
+    const frames = await stopWithFrames(h, [frame(1, 'CALLSUB_', 'sub.c', 60), frame(2, 'CALLMAIN_', MAIN_C, 139)]);
+    expect(frames.map(f => f.line)).toEqual([16, 14]);
+  });
+
+  it.each(['throw', 'resume'])('stops runtime annotation safely on %s', async action => {
+    const state = new SessionState({ manifestDirs: [], engineScopes: false, refCheck: 'warn' }, NOOP_LOGGER);
+    state.mode = 'attach';
+    const manifest = callsManifest(ROOT);
+    manifest.generator.argv = ['-C'];
+    state.registry.addManifest(manifest);
+    const frames = [frame(1, 'CALLSUB_', 'sub.c', 60), frame(2, 'CALLMAIN_', MAIN_C, 139)];
+    const original = structuredClone(frames);
+    let reads = 0;
+    let warnings = 0;
+    const timeouts: Array<number | undefined> = [];
+    const statements = await readRuntimeStatements({ request: async (_, _args, timeout) => {
+      reads++;
+      timeouts.push(timeout);
+      if (action === 'throw') throw new Error('engine timeout');
+      state.bumpGeneration('resume');
+      return { seq: 1, type: 'response', request_seq: 1, command: 'evaluate', success: true, body: { result: '16|"sub.cob"' } };
+    } }, state, frames, () => { warnings++; });
+    for (const timeout of timeouts) expect(timeout).toBeLessThanOrEqual(250);
+    expect(statements.size).toBe(0);
+    expect(frames).toEqual(original);
+    expect(reads).toBe(action === 'resume' ? 1 : 2);
+    expect(warnings).toBe(action === 'resume' ? 0 : 1);
   });
 
   it('lists the active PERFORMs as frames under the program, and reads their scopes in the real frame', async () => {

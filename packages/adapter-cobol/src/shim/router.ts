@@ -32,7 +32,7 @@ import { parseCobolExpression } from './cobol-expression.js';
 import { EngineTimeoutError, type EngineClient, type EngineInbound } from './engine-client.js';
 import { EvaluateHandler } from './handlers/evaluate.js';
 import { entryStopLocation } from './entry-stop.js';
-import { annotateStackFrames, isCobolProgramFrame, isLandedCobolFrame } from './handlers/stack-trace.js';
+import { readRuntimeStatements, annotateStackFrames, isCobolProgramFrame, isLandedCobolFrame } from './handlers/stack-trace.js';
 import { VariablesHandler } from './handlers/variables.js';
 import type { ShimLogger } from './logger.js';
 import { conditionEvaluator, matchingRoles, validateOperands } from './breakpoint-condition.js';
@@ -394,7 +394,7 @@ export class Router {
         this.onSetFunctionBreakpoints(request);
         return;
       case 'stackTrace':
-        this.serve(request, () => this.onStackTrace(request));
+        this.serve(request, output => this.onStackTrace(request, output));
         return;
       case 'scopes':
         this.serve(request, () => this.onScopes(request));
@@ -746,7 +746,9 @@ export class Router {
     }
   }
 
-  private async onStackTrace(request: DebugProtocol.Request): Promise<DebugProtocol.Response | { forward: DebugProtocol.Request }> {
+  private warnedRegeneratedLine = false;
+
+  private async onStackTrace(request: DebugProtocol.Request, output: EmitOutput): Promise<DebugProtocol.Response | { forward: DebugProtocol.Request }> {
     const args = this.argsOf<DebugProtocol.StackTraceArguments>(request);
     if (this.state.registry.programCount === 0) return { forward: request };
     const generation = this.state.generation;
@@ -761,8 +763,13 @@ export class Router {
       const body = response.body as DebugProtocol.StackTraceResponse['body'] | undefined;
       if (!response.success || !body || !Array.isArray(body.stackFrames) || generation !== this.state.generation) return response;
       this.state.lastThreadId = args.threadId;
-      await annotateStackFrames(this.engine, this.state, body.stackFrames, args.threadId);
+      const statements = await readRuntimeStatements(this.engine, this.state, body.stackFrames, () => {
+        if (this.warnedRegeneratedLine) return;
+        this.warnedRegeneratedLine = true;
+        output({ category: 'console', output: 'COBOL source location unavailable. Lines from a regenerated manifest may be off unless build options match. Use manifestDirs from the actual build for exact mapping.\n' });
+      });
       if (generation !== this.state.generation) return response;
+      annotateStackFrames(this.state, body.stackFrames, args.threadId, 0, statements);
       const nativeCount = body.totalFrames ?? body.stackFrames.length;
       const inserted = await insertPerformFrames(this.engine, this.state, this.logger, args.threadId, body.stackFrames);
       body.totalFrames = nativeCount + inserted;
@@ -800,8 +807,7 @@ export class Router {
         return undefined;
       }
       const raw = body.stackFrames.map((frame) => ({ ...frame, source: frame.source ? { ...frame.source } : undefined }));
-      await annotateStackFrames(this.engine, this.state, body.stackFrames, threadId);
-      if (generation !== this.state.generation) return undefined;
+      annotateStackFrames(this.state, body.stackFrames, threadId, 0);
       if (levels >= WALK_UP_STACK_LEVELS) {
         this.state.deepFetched.add(threadId);
       }
