@@ -19,7 +19,7 @@ import { expect, it } from 'vitest';
 // packages/adapter-dotnet/src/utils/netcoredbg-bridge-core.ts:175 stdin relay
 // packages/shared/src/interfaces/adapter-policy-js.ts:1584,1585
 //   setVariable and setExpression route to the child through generic dispatch.
-// packages/adapter-cobol/src/shim/router.ts:387,388,1013
+// packages/adapter-cobol/src/shim/router.ts:387,388,1012
 //   setVariable and setExpression forward unless rejected for COBOL data.
 //
 // Paths relative to src/. Moving sites at 2c9a3934, stop reads at row 7.
@@ -117,10 +117,10 @@ const senders: [file: string, lines: number[], command: string][] = [
   ['../packages/shared/src/interfaces/adapter-policy-js', [1314], 'launch'],
   // COBOL's shim has its own engine below the worker's observation boundary.
   ['../packages/adapter-cobol/src/shim/router', [289], 'request'],
-  ['../packages/adapter-cobol/src/shim/router', [1128], 'command'],
-  ['../packages/adapter-cobol/src/shim/router', [1350], 'continue'],
-  ['../packages/adapter-cobol/src/shim/router', [1389], 'evaluate'],
-  ['../packages/adapter-cobol/src/shim/router', [1840], 'continuation'],
+  ['../packages/adapter-cobol/src/shim/router', [1127], 'command'],
+  ['../packages/adapter-cobol/src/shim/router', [1349], 'continue'],
+  ['../packages/adapter-cobol/src/shim/router', [1388], 'evaluate'],
+  ['../packages/adapter-cobol/src/shim/router', [1839], 'continuation'],
   ['../packages/adapter-cobol/src/shim/handlers/stack-trace', [52], 'evaluate'],
   ['../packages/adapter-cobol/src/shim/memory-reader', [197], 'evaluate'],
   ['../packages/adapter-cobol/src/shim/perform-escape', [27], 'evaluate'],

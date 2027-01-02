@@ -779,11 +779,13 @@ export class Router {
   /** A mirror client may ask for data before listing stacks. Never change the reported stop or selected thread. */
   private readSiblingStacks(threadId: number): Promise<number[]> {
     const generation = this.state.generation;
+    // Cache failures too. Repeated lookups at this stop must not pay another timeout.
     return this.state.memoise('sibling-stacks:' + threadId, async () => {
       try {
         const response = await this.engine.request('threads', {});
         if (!response.success || this.inactive || generation !== this.state.generation) return [];
         const listed = (response.body as DebugProtocol.ThreadsResponse['body'] | undefined)?.threads ?? [];
+        // Keep engine order within the eight-sibling budget. CodeLLDB usually lists the program thread first.
         const ids = (readThreadList(listed, LLDB_THREAD_PLACEHOLDERS)?.threads ?? listed)
           .map(thread => thread.id).filter(id => id !== threadId).slice(0, MAX_SIBLING_STACKS);
         await Promise.all(ids.filter(id => !this.state.deepFetched.has(id)).map(id => this.fetchStack(id, WALK_UP_STACK_LEVELS)));
@@ -947,10 +949,6 @@ export class Router {
       if (frame.isCobol) {
         return { frame, note: '' };
       }
-    } else if (this.state.lastThreadId === undefined) {
-      return undefined;
-    } else if (this.state.framesOfThread(this.state.lastThreadId).length === 0) {
-      await this.fetchStack(this.state.lastThreadId, WALK_UP_STACK_LEVELS);
     }
     const threadId = frame?.threadId ?? this.state.lastThreadId;
     if (threadId === undefined) {
@@ -965,6 +963,7 @@ export class Router {
       // one frame): the COBOL frame it is inside of is further down. Fetch deeper once per
       // thread and generation; a stack that has none stays known to have none.
       await this.fetchStack(threadId, WALK_UP_STACK_LEVELS);
+      if (generation !== this.state.generation) return;
       nearest = nearestCobol();
     }
     if (!nearest && frameId === undefined && generation === this.state.generation) {

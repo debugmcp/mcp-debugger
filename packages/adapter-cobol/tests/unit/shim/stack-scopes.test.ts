@@ -9,7 +9,7 @@ import path from 'node:path';
 import type { DebugProtocol } from '@vscode/debugprotocol';
 import { engineError, installMemory, type FakeEngine } from './fake-engine.js';
 import { callsManifest, callsMemory, helloManifest, helloMemory } from './fixtures.js';
-import { bringUp, frame, startShim, stopWithFrames, type Harness } from './harness.js';
+import { bringUp, frame, startShim, stopWithFrames, waitFor, type Harness } from './harness.js';
 import { SessionState } from '../../../src/shim/session-state.js';
 import { NOOP_LOGGER } from '../../../src/shim/logger.js';
 import { annotateStackFrames, readRuntimeStatements } from '../../../src/shim/handlers/stack-trace.js';
@@ -663,7 +663,126 @@ for name, table in [(0, 0), (1, 1), (1, 0)]:
     expect(engine.received('stackTrace').map(r => r.arguments.threadId)).toEqual([7, 1]);
     // A named worker frame must never borrow another thread's data.
     engine.on('scopes', () => ({ scopes: [] }));
-    expect(scopesOf(await client.request('scopes', { frameId: 71 })).map(scope => scope.name)).not.toContain('WORKING-STORAGE');
+    const names = scopesOf(await client.request('scopes', { frameId: 71 })).map(scope => scope.name);
+    expect(names.some(name => name.startsWith('WORKING-STORAGE'))).toBe(false);
+    expect(await client.request('evaluate', { expression: 'WS-COUNT', frameId: 71 }))
+      .toMatchObject({ success: false, message: expect.stringContaining('no COBOL frame') });
+  });
+
+  describe('sibling lookup', () => {
+    const program = (id: number) => frame(id, 'HELLO_', HELLO_COB, 40);
+    const worker = (id: number) => frame(id, 'worker', undefined, 0);
+    const stack = (top: DebugProtocol.StackFrame) => ({ stackFrames: [top], totalFrames: 1 });
+    const threads = (...ids: number[]) => ({ threads: ids.map(id => ({ id, name: 'thread ' + id })) });
+
+    async function startLookup(timeout = 3000) {
+      h = await startShim({
+        manifests: [helloManifest(ROOT)], timing: { engineRequestTimeoutMs: timeout },
+        engineSetup: engine => installMemory(engine, helloMemory())
+      });
+      await bringUp(h);
+      const { client, engine } = h;
+      engine.on('threads', () => threads(7, 1));
+      engine.on('stackTrace', ({ threadId }) => stack(threadId === 7 ? worker(71) : program(threadId * 10 + 3)));
+      engine.on('scopes', () => ({ scopes: [] }));
+      const stop = () => engine.emit('stopped', { reason: 'pause', threadId: 7 });
+      stop();
+      await client.nextEvent('stopped');
+      const evaluate = () => client.request('evaluate', { expression: 'WS-COUNT' });
+      const reads = () => engine.received('stackTrace').map(r => r.arguments.threadId);
+      return { client, engine, evaluate, reads, stop };
+    }
+
+    it('reads a changed thread list at the next stop', async () => {
+      const { client, engine, evaluate, stop, reads } = await startLookup();
+      expect((await evaluate()).body.result).toContain('on thread 1)');
+      engine.emit('continued', { threadId: 7 });
+      engine.on('threads', () => threads(7, 2));
+      stop();
+      await client.nextEvent('stopped');
+      expect((await evaluate()).body.result).toContain('on thread 2)');
+      expect(reads()).toEqual([7, 1, 7, 2]);
+    });
+
+    it('limits reads to the first eight siblings in engine order', async () => {
+      const { engine, evaluate, reads } = await startLookup();
+      engine.on('threads', () => threads(7, 12, 11, 10, 9, 8, 6, 5, 4, 3, 2, 1));
+      expect((await evaluate()).body.result).toContain('on thread 12)');
+      expect(reads()).toEqual([7, 12, 11, 10, 9, 8, 6, 5, 4]);
+    });
+
+    it('prefers the current COBOL stack without asking for siblings', async () => {
+      const { engine, evaluate, reads } = await startLookup();
+      engine.on('stackTrace', ({ threadId }) => stack(program(threadId * 10 + 3)));
+      expect((await evaluate()).body.result).toBe('3 (evaluated in HELLO: 1000-INIT, 0 frames up)');
+      expect(engine.received('threads')).toHaveLength(0);
+      expect(reads()).toEqual([7]);
+    });
+
+    it('reuses a fully cached sibling stack', async () => {
+      const { client, evaluate, reads } = await startLookup();
+      await client.request('stackTrace', { threadId: 1 });
+      await client.request('stackTrace', { threadId: 7 });
+      expect((await evaluate()).body.result).toContain('on thread 1)');
+      expect(reads()).toEqual([1, 7]);
+    });
+
+    it.each(['threads error', 'threads timeout', 'stack error', 'stack timeout'])('contains and remembers a %s until the next stop', async failure => {
+      const { client, engine, evaluate, reads, stop } = await startLookup(300);
+      const fail = () => failure.endsWith('timeout') ? new Promise(() => {}) : engineError('unavailable');
+      const list = failure.startsWith('threads');
+      if (list) engine.on('threads', fail);
+      else engine.on('stackTrace', ({ threadId }) => threadId === 7 ? stack(worker(71)) : fail());
+      for (let i = 0; i < 2; i++) {
+        expect(await evaluate()).toMatchObject({ success: false, message: expect.stringContaining('no COBOL frame') });
+      }
+      expect(engine.received('threads')).toHaveLength(1);
+      expect(reads()).toEqual(list ? [7] : [7, 1]);
+      engine.on('threads', () => threads(7, 1));
+      engine.on('stackTrace', ({ threadId }) => stack(threadId === 7 ? worker(71) : program(13)));
+      stop();
+      await client.nextEvent('stopped');
+      expect((await evaluate()).body.result).toContain('on thread 1)');
+    });
+
+    it.each(['thread list', 'explicit current stack', 'explicit sibling', 'frameless sibling', 'frameless current stack'])(
+      'discards a stale %s read across resume and frame ID reuse', async phase => {
+        const { client, engine, reads } = await startLookup();
+        const list = phase === 'thread list';
+        const current = phase.endsWith('current stack');
+        const explicit = phase.startsWith('explicit');
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let entered!: () => void;
+        const pending = new Promise<void>(resolve => { entered = resolve; });
+        const hold = async () => { entered(); await gate; };
+        if (list) engine.on('threads', async () => { await hold(); return threads(7, 1); });
+        engine.on('stackTrace', async ({ threadId }) => {
+          if (!list && threadId === (current ? 7 : 1)) await hold();
+          return stack(threadId === 7 ? worker(71) : program(13));
+        });
+        const old = explicit ? client.request('scopes', { frameId: 13 }) : client.request('evaluate', { expression: 'WS-COUNT' });
+        await pending;
+        engine.emit('continued', { threadId: 7 });
+        const freshThread = current ? 7 : 1;
+        engine.emit('stopped', { reason: 'pause', threadId: freshThread });
+        // Stop delivery is ordered behind the pending reply. Wait for the new
+        // generation, then use its PERFORM depth read as a cache barrier.
+        await waitFor(() => h!.logs.filter(line => line.includes('(stopped)')).length === 2);
+        const freshId = phase === 'explicit current stack' ? 14 : 13;
+        engine.on('stackTrace', () => stack(program(freshId)));
+        const depth = engine.waitForRequest('evaluate');
+        const fresh = client.request('stackTrace', { threadId: freshThread });
+        expect((await depth).arguments.expression).toBe(DEPTH_EXPRESSION);
+        release();
+        if (explicit) expect(scopesOf(await old)).toEqual([]);
+        else expect(await old).toMatchObject({ success: false, message: expect.stringContaining('no COBOL frame') });
+        expect((await fresh).success).toBe(true);
+        expect(reads()).toEqual(current || list ? [7, freshThread] : [7, 1, 1]);
+        if (current) expect(engine.received('threads')).toHaveLength(0);
+        expect(scopesOf(await client.request('scopes', { frameId: freshId }))[0].name).toBe('WORKING-STORAGE');
+      }
+    );
   });
 
   it('forwards the original pause stop for shared thread selection', async () => {
